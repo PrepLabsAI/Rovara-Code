@@ -13,6 +13,11 @@ export interface SlackTokenDependencies {
   environment: string;
   /** undefined means the secret does not exist; a failed read must throw. */
   readSecret(name: string): Promise<string | undefined>;
+  /**
+   * #1649: the install's own Slack workspace (SLACK_TEAM_ID). `rovara init` keeps its bot token in the install's Slack app secret (agentx/<env>/slack), not in the company's
+   * store, so when its company has no token of its own the install's token is read, whatever company the workspace is bound to (init and upgrade bind it to the install's
+   * company, #1612). No other workspace ever gets it.
+   */
   legacyTeamId?: string;
   legacyToken?: () => Promise<string | undefined>;
   now?: () => number;
@@ -37,7 +42,7 @@ export function createSlackWorkspaceTokens(deps: SlackTokenDependencies): SlackW
       if (now() - started > 10_000) return undefined;
       let token: unknown;
       if (raw === undefined) {
-        if (company !== IMPLICIT_COMPANY_ID || team !== deps.legacyTeamId) return undefined;
+        if (team !== deps.legacyTeamId) return undefined;
         token = await deps.legacyToken?.();
       } else {
         if (typeof raw !== "string" || Buffer.byteLength(raw) > 8192) return undefined;

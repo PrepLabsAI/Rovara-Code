@@ -1,8 +1,8 @@
 // DEC 254o (b), L2-2 PR 18c: Slack company mode's one factory. Every Slack consumer that takes part builds its company dependencies here, and only here, from its own
 // environment: nothing unless the State table, the environment's name and the install's team are all present (#1614: company mode is the only mode).
 // Without them, consumers keep their legacy exports exactly (each export checks for undefined and builds today's handler).
-// The token is read by the consumer's own role (agentx/<env>/slack-workspaces/<company>/<team>, 18a's grants), always through the team's binding; the install's team stays
-// on the legacy path in every consumer (slack-company-split.ts), so its token, notices and checks are today's.
+// The token is read by the consumer's own role, always through the team's binding: the company's own (agentx/<env>/slack-workspaces/<company>/<team>, 18a's grants), or for
+// the install's own workspace when its company has none, the install's Slack app secret (agentx/<env>/slack, where `rovara init` keeps it, #1649).
 import { installTeamOnLegacyPath } from "./slack-company-split.js";
 import { GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
@@ -39,12 +39,6 @@ export interface SlackCompanyClients {
   linkOrigin?: string;
   /** Replaces the store's writes for a consumer with no State write (the Slack Lambda: #126): the broker issues the notice. */
   linkNotice?: (teamId: string, userId: string) => Promise<string | undefined>;
-  /**
-   * DEC 254zzz35: the install's own workspace has no company secret, so a consumer that posts for it through this wiring (the broker's hosted Slack task threads,
-   * slack-thread-channel.ts) reads the install's bot token from the install's Slack app secret, agentx/<env>/slack (control-plane.ts SlackSecret; the broker's read is
-   * granted under the switch's condition). Only for the built-in company's binding of the install's own team (slack-workspace-tokens.ts). Absent: no install token, as before.
-   */
-  installToken?: true;
 }
 
 
@@ -57,17 +51,16 @@ export function slackCompanyDependenciesFromEnvironment(env: NodeJS.ProcessEnv, 
   const bindings = createSlackWorkspaceBindings({ client: clients.documentClient, tableName, legacyTeamId });
   const tokens = createSlackWorkspaceTokens({
     bindings, environment, legacyTeamId,
-    // The install's team never reaches a company token read in a consumer with the legacy split, so only a consumer that asks (installToken) gets the install-token fallback.
-    ...(clients.installToken === true ? {
-      async legacyToken() {
-        const answer = await clients.secrets.send(new GetSecretValueCommand({ SecretId: `agentx/${environment}/slack` }) as never) as { SecretString?: string };
-        const raw = answer.SecretString;
-        if (typeof raw !== "string" || Buffer.byteLength(raw) > 8192) return undefined;
-        const value: unknown = JSON.parse(raw);
-        const token = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as { botToken?: unknown }).botToken : undefined;
-        return typeof token === "string" ? token : undefined;
-      },
-    } : {}),
+    // #1649: init and upgrade bind the install's own workspace to the install's company (#1612), so every consumer reads its token through the company path. When that
+    // company has no token of its own, the install's Slack app secret is read (a consumer without read access on it gets none, and refuses as before).
+    async legacyToken() {
+      const answer = await clients.secrets.send(new GetSecretValueCommand({ SecretId: `agentx/${environment}/slack` }) as never) as { SecretString?: string };
+      const raw = answer.SecretString;
+      if (typeof raw !== "string" || Buffer.byteLength(raw) > 8192) return undefined;
+      const value: unknown = JSON.parse(raw);
+      const token = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as { botToken?: unknown }).botToken : undefined;
+      return typeof token === "string" ? token : undefined;
+    },
     async readSecret(name) {
       try {
         const answer = await clients.secrets.send(new GetSecretValueCommand({ SecretId: name }) as never) as { SecretString?: string };

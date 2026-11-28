@@ -1,8 +1,8 @@
-import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
+import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies, type SlackWorkspaceAccess } from "./slack-person.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { splitBySlackIngressTeam } from "./slack-company-split.js";
-import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
+import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
 import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slack-workspace-removal.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
@@ -405,18 +405,8 @@ export function createSlackAdapterFront(deps: {
       if (!ours) return ignore(log, "not_rovara_thread");
     }
     if (deps.workspaces !== undefined) {
-      try {
-        const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
-        if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
-        await deps.workspaces.requireCompany(mention.thread.teamId);
-        const token = await slackWorkspaceToken(deps.workspaces, mention.thread.teamId);
-        const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId);
-        if (person.kind !== "linked") {
-          const text = await slackLinkNotice(deps, mention.thread.teamId, mention.userId);
-          if (text !== undefined) await slackRequestWorkspace.run({ teamId: mention.thread.teamId, companyId: person.companyId, token }, () => deps.postEphemeral?.({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, user: mention.userId, text }));
-          return respond(200, { ok: true });
-        }
-      } catch { return ignore(log, "channel_not_bound"); }
+      const refused = await adapterCompanyRefusal({ ...deps, workspaces: deps.workspaces }, mention, log);
+      if (refused !== undefined) return refused;
     }
     try {
       await deps.handOff(inboundOfSlackMention(mention, now()));
@@ -479,11 +469,11 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     if (mention.appPosted && !dependencies.appPosted?.accept) return ignore(log, "app_posted_disabled");
     const { thread } = mention;
     if (dependencies.workspaces !== undefined) {
+      const checked = await companyChecks(dependencies.workspaces, thread.teamId, log);
+      if ("ignored" in checked) return checked.ignored;
       try {
-        const companyId = await dependencies.workspaces.requireCompany(thread.teamId);
-        const token = await slackWorkspaceToken(dependencies.workspaces, thread.teamId);
-        return await slackRequestWorkspace.run({ teamId: thread.teamId, companyId, token }, () => companyRoute(mention));
-      } catch { return ignore(log, "channel_not_bound"); }
+        return await slackRequestWorkspace.run(checked.workspace, () => companyRoute(mention));
+      } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
     }
     return route(mention);
   };
@@ -1188,6 +1178,32 @@ async function releaseQuietly(
 
 function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
+}
+
+/** The adapter front's company checks (the team's company and token, the channel's binding, the person's link): an answer when the mention goes no further, else undefined. */
+async function adapterCompanyRefusal(deps: SlackCompanyDependencies & { workspaces: SlackWorkspaceAccess; getBinding?: SlackIngressDependencies["getBinding"]; postEphemeral?: SlackIngressDependencies["postEphemeral"] },
+  mention: SlackMention, log: SlackIngressLog): Promise<HttpResponse | undefined> {
+  const checked = await companyChecks(deps.workspaces, mention.thread.teamId, log);
+  if ("ignored" in checked) return checked.ignored;
+  try {
+    const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
+    if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
+    const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId);
+    if (person.kind === "linked") return undefined;
+    const text = await slackLinkNotice(deps, mention.thread.teamId, mention.userId);
+    if (text !== undefined) await slackRequestWorkspace.run(checked.workspace, () => deps.postEphemeral?.({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, user: mention.userId, text }));
+    return respond(200, { ok: true });
+  } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
+}
+
+/**
+ * #1649: the checks every Slack event of the company path gets first: the team is bound to a company, and that company has a bot token for it. Each refusal is logged with
+ * its own reason (`workspace_not_connected`, `workspace_token_missing`), so a missing token is never reported as an unbound channel.
+ */
+async function companyChecks(workspaces: SlackWorkspaceDelivery, teamId: string, log: SlackIngressLog): Promise<{ workspace: { teamId: string; companyId: string; token: string } } | { ignored: HttpResponse }> {
+  let companyId: string;
+  try { companyId = await workspaces.requireCompany(teamId); } catch { return { ignored: ignore(log, "workspace_not_connected") }; }
+  try { return { workspace: { teamId, companyId, token: await slackWorkspaceToken(workspaces, teamId) } }; } catch { return { ignored: ignore(log, "workspace_token_missing") }; }
 }
 
 function ignore(log: SlackIngressLog, reason: string, fields: Record<string, string> = {}): HttpResponse {

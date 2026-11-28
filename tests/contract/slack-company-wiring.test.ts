@@ -62,7 +62,7 @@ describe("the factory", () => {
     expect((send.mock.calls[0] as unknown as [{ input: Record<string, unknown> }])[0].input).toMatchObject({ ProjectionExpression: "pk, sk, companyId", Limit: 1, ExpressionAttributeValues: { ":pk": "PROJECT#payments" } });
   });
 
-  it("reads the token from this environment's per-company secret, through the team's binding, never the install token", async () => {
+  it("reads the token from this environment's per-company secret, through the team's binding; another team never gets the install token", async () => {
     const names: string[] = [];
     const send = vi.fn(async (command: { input: Record<string, unknown> }): Promise<unknown> => {
       const input = command.input;
@@ -79,12 +79,12 @@ describe("the factory", () => {
     expect(await wiring.workspaces.tokenForCompany(B, OTHER)).toBe(slackTokens("b").bot);
     expect(await wiring.workspaces.tokenForCompany(A, OTHER)).toBeUndefined();
     expect(names).toEqual([`agentx/staging/slack-workspaces/${B}/${OTHER}`]);
-    // The install's team without a company secret gets no install-token fallback here (the split keeps it on the legacy path).
+    // #1649: the install's team with no company secret reads the install's Slack app secret (missing here, so no token), and only after its company's own.
     expect(await wiring.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBeUndefined();
-    expect(names.at(-1)).toBe(`agentx/staging/slack-workspaces/${IMPLICIT_COMPANY_ID}/${INSTALL}`);
+    expect(names.slice(-2)).toEqual([`agentx/staging/slack-workspaces/${IMPLICIT_COMPANY_ID}/${INSTALL}`, "agentx/staging/slack"]);
   });
 
-  it("DEC 254zzz35: with installToken, the install's own team in the built-in company reads the install's Slack app secret; no other team or company ever does", async () => {
+  it("#1649: the install's own team reads the install's Slack app secret when its company has no token, whatever company it is bound to; no other team or company ever does", async () => {
     const names: string[] = [];
     const binding = (team: string, companyId: string) => ({ Item: { pk: `SLACK_TEAM#${team}`, sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: team, companyId, boundAt: "2026-11-17T00:00:00.000Z", boundBy: "operator" } });
     const send = vi.fn(async (command: { input: Record<string, unknown> }): Promise<unknown> => {
@@ -95,30 +95,35 @@ describe("the factory", () => {
         throw Object.assign(new Error("missing"), { name: "ResourceNotFoundException" });
       }
       const key = input.Key as { pk: string } | undefined;
-      if (key?.pk === `SLACK_TEAM#${INSTALL}`) return binding(INSTALL, IMPLICIT_COMPANY_ID);
+      if (key?.pk === `SLACK_TEAM#${INSTALL}`) return binding(INSTALL, installCompany);
       if (key?.pk === `SLACK_TEAM#${OTHER}`) return binding(OTHER, B);
       return {};
     });
-    const wiring = slackCompanyDependenciesFromEnvironment(ON, { ...clients(send), installToken: true })!;
+    // Bound to the built-in company (an install never moved), as before.
+    let installCompany = IMPLICIT_COMPANY_ID;
+    const wiring = slackCompanyDependenciesFromEnvironment(ON, clients(send))!;
     expect(await wiring.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBe(slackTokens("install").bot);
     expect(names).toEqual([`agentx/staging/slack-workspaces/${IMPLICIT_COMPANY_ID}/${INSTALL}`, "agentx/staging/slack"]);
+    // Bound to the install's own company by init or upgrade (#1612): the same token, through that company. A fresh wiring (the token cache is per process).
+    installCompany = A;
+    names.length = 0;
+    const moved = slackCompanyDependenciesFromEnvironment(ON, clients(send))!;
+    expect(await moved.workspaces.tokenForCompany(A, INSTALL)).toBe(slackTokens("install").bot);
+    expect(names).toEqual([`agentx/staging/slack-workspaces/${A}/${INSTALL}`, "agentx/staging/slack"]);
+    expect(await moved.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBeUndefined();
     // Another company's team (no company secret here) never falls back to the install token; nor does a company asking for the install's team.
     names.length = 0;
     expect(await wiring.workspaces.tokenForCompany(B, OTHER)).toBeUndefined();
     expect(await wiring.workspaces.tokenForCompany(B, INSTALL)).toBeUndefined();
     expect(names).not.toContain("agentx/staging/slack");
-    // Without installToken (every other consumer): no install-token read at all.
-    names.length = 0;
-    expect(await slackCompanyDependenciesFromEnvironment(ON, clients(send))!.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBeUndefined();
-    expect(names).not.toContain("agentx/staging/slack");
   });
 
-  it("the broker's Slack company wiring asks for the install token (root wiring)", async () => {
+  it("#1649: every consumer gets the install token for the install's team, with no flag to ask for it (root wiring)", async () => {
     const { readFile } = await import("node:fs/promises");
     const source = await readFile(new URL("../../packages/broker/src/aws/broker.ts", import.meta.url), "utf8");
     const calls = source.match(/slackCompanyDependenciesFromEnvironment\(process\.env, \{[^}]*\}/gu) ?? [];
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain("installToken: true");
+    expect(calls[0]).not.toContain("installToken");
   });
 
   it("builds link URLs only from the given origin, and hands a no-write consumer's notice to the broker", async () => {
@@ -250,10 +255,11 @@ describe("the Slack Lambda's export", () => {
 describe("DeveloperIdentity's directory split", () => {
   const legacyDirectory = {} as never;
   const workspaces = { requireCompany: async (team: string) => (team === OTHER ? B : IMPLICIT_COMPANY_ID), tokenForCompany: async () => slackTokens("b").bot };
-  it("answers the install's team and an unscoped read as today (refused: company sign-in has no install directory), another team with its own directory", async () => {
-    const directory = createWorkspaceSlackDirectory({ legacy: legacyDirectory, workspaces, legacyTeamId: INSTALL, fetch: vi.fn() as never, now: Date.now });
+  it("#1649: serves the install's team through its company like any other team, refuses an unscoped read, and gives another team its own directory", async () => {
+    const directory = createWorkspaceSlackDirectory({ legacy: legacyDirectory, workspaces, fetch: vi.fn() as never, now: Date.now });
     await expect(directory(undefined)).rejects.toThrow("This Slack workspace is not available.");
-    await expect(directory({ companyId: IMPLICIT_COMPANY_ID, teamId: INSTALL })).rejects.toThrow("This Slack workspace is not available.");
+    const install = await directory({ companyId: IMPLICIT_COMPANY_ID, teamId: INSTALL });
+    expect(install).not.toBe(legacyDirectory);
     const own = await directory({ companyId: B, teamId: OTHER });
     expect(own).not.toBe(legacyDirectory);
     await expect(directory({ companyId: A, teamId: OTHER })).rejects.toThrow("This Slack workspace is not available.");
