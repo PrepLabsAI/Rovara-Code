@@ -250,12 +250,16 @@ All take `--project <name>`, test a read, and register the project's next revisi
 | Command | What it does |
 |---|---|
 | `login <url>` / `logout` / `whoami` | Sign in to an environment, sign out, and see your projects. |
+| `login <url> --company <id> --invite <invite>` | Join a company with an invite. The person who invited you sends the whole command. |
 | `workspaces [--no-ui]` | Your projects and the workspaces in them. |
 | `sessions [--mine\|--shared\|--project <name>]` | List sessions. |
 | `session start <instructions> --project <name>` | Start work on a project and print the link to its page. |
 | `session show\|watch\|comment\|tell\|answer\|stop\|retry\|share <session-id>` | Look at, steer or share a session. |
 | `company show` | Your company: its name, ID, your role in it and how many members it has. |
 | `company rename <name>` | Give your company a new name (1 to 80 characters). Only an owner or administrator of the company can. |
+| `company invite <email> [--expires-in-hours <n>]` | Invite a teammate as a member and print the one-time command they run to join. An invite lasts 168 hours (one week) unless you choose 1 to 720. Owners and administrators only. See [company-and-projects.md](company-and-projects.md#invite-a-teammate). |
+| `company invites [--email <email>]` | Your company's invites: pending, joined, withdrawn and expired. Owners and administrators only. |
+| `company invites withdraw <email>` | Withdraw an invite, so its command no longer works. Owners and administrators only. |
 | `mcp install --client claude-code\|codex\|cursor` | Add Rovara's MCP server to your AI tool. See [mcp-install.md](mcp-install.md). |
 | `chatgpt connect` / `status` / `disconnect` | Use your own ChatGPT plan. See [chatgpt.md](chatgpt.md). |
 

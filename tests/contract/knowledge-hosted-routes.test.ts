@@ -170,9 +170,12 @@ describe("the knowledge routes at the developer router", () => {
     // #1613 (rule D): the company details rows (show and rename) are additive, full access only; removing exactly those 2 rows gives back the pins below.
     const companyDetails = ["GET /v1/dev/company/details full", "PUT /v1/dev/company/details full"];
     expect(all.filter((row) => companyDetails.includes(row))).toEqual(companyDetails);
-    const withPreview = all.filter((row) => !added.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row));
+    // #1647 (rule D): the company invites list row is additive, full access only; removing exactly that row gives back the pins below.
+    const inviteList = "GET /v1/dev/company/preapprovals full";
+    expect(all.filter((row) => row === inviteList)).toEqual([inviteList]);
+    const withPreview = all.filter((row) => !added.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 20);
+    expect(others).toHaveLength(DEV_ROUTES.length - 21);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);

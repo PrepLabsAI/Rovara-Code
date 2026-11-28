@@ -9,7 +9,8 @@ import { taskOwnerView } from "../developer/task-owner-view.js";
 import { slackRecordScope } from "./slack-workspace-tokens.js";
 import { listSlackWorkspaceScopes, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
 import { SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
-import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanySelfCreateResponse } from "@agentx/contracts";
+import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanyPreapprovalList, type CompanySelfCreateResponse } from "@agentx/contracts";
+import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
 import { Membership, membershipKey, boundedCompanyReads, companyReadActions, ownPartitionRow, recordInCompany, resolveCompany, strictLiveMembership, type CompanyMembershipReader } from "./company-check.js";
 import { grantsPkFor, namedCompany, namedCompanyLatestRevisionRow, namedCompanyProjectArchived } from "./company-layout.js";
@@ -206,6 +207,8 @@ export interface DeveloperApiConfiguration {
   companies?: CompanyMembershipReader;
   /** False: refused or unreachable. A pre-approval's answer carries its expiry (epoch seconds), which is its invite link's (DEC 254h). */
   companyPreapprovals?: (request: CompanyPreapprovalRequest) => Promise<false | { expiresAt?: number }>;
+  /** #1647: the company's invites, through the sign-in Lambda (company-preapproval-list.ts). Absent: the list is unknown. */
+  companyPreapprovalList?: (companyId: string) => Promise<StoredPreapprovals | false>;
   /** DEC 253z: `POST /v1/dev/company`'s forward to the sign-in Lambda (companySelfCreateThroughLambda). Absent: that route is unknown. */
   companySelfCreate?: (request: CompanySelfCreateRequest) => Promise<CompanySelfCreateAnswer>;
   /** DEC 254a: the install's invite codes and self-serve switch, through the sign-in Lambda (companyInvitesThroughLambda), for an install administrator's changes and list. */
@@ -2497,12 +2500,13 @@ export function developerTaskRouteDependencies(
 
 const CompanyInviteInput = z.object({ email: z.string().trim().min(3).max(320).email(), role: z.literal("member"), expiresInHours: z.number().int().min(1).max(720) }).strict();
 type CompanyPreapprovalAction =
+  | { kind: "list" }
   | { kind: "create" }
   | { kind: "resend"; emailHash: string }
   | { kind: "withdraw"; emailHash: string };
 
 function parseCompanyPreapprovalAction(method: string, pathname: string): CompanyPreapprovalAction | undefined {
-  if (method === "POST" && pathname === "/v1/dev/company/preapprovals") return { kind: "create" };
+  if (pathname === "/v1/dev/company/preapprovals") return method === "POST" ? { kind: "create" } : method === "GET" ? { kind: "list" } : undefined;
   const resendHash = /^\/v1\/dev\/company\/preapprovals\/([a-f0-9]{64})\/resend$/.exec(pathname)?.[1];
   if (method === "POST" && resendHash !== undefined) return { kind: "resend", emailHash: resendHash };
   const hash = /^\/v1\/dev\/company\/preapprovals\/([a-f0-9]{64})$/.exec(pathname)?.[1];
@@ -2527,7 +2531,7 @@ async function requireCompanyAdminMember(
 }
 
 function buildCompanyPreapprovalForward(
-  action: CompanyPreapprovalAction,
+  action: Exclude<CompanyPreapprovalAction, { kind: "list" }>,
   request: AdaptedHttpRequest,
   companyId: string,
   developerId: string,
@@ -2548,10 +2552,10 @@ function buildCompanyPreapprovalForward(
 }
 
 /**
- * DEC 254h / 254zzz184: `POST` makes a single-use link; `POST .../{inviteId}/resend` atomically replaces it for a live pending invite. `DELETE`
+ * DEC 254h / 254zzz184: `GET` lists the company's invites (#1647); `POST` makes a single-use link; `POST .../{inviteId}/resend` atomically replaces it for a live pending invite. `DELETE`
  * withdraws the pre-approval. The secret is answered once and only its SHA-256 travels to the sign-in Lambda and is stored.
  */
-async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<CompanyPreapprovalCreated | { ok: true }> {
+async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<CompanyPreapprovalCreated | CompanyPreapprovalList | { ok: true }> {
   const notFound = () => agentXError("NOT_FOUND", "not found");
   if (deps.companies === undefined) throw agentXError("NOT_FOUND", "route not found");
   const action = parseCompanyPreapprovalAction(request.method, url.pathname);
@@ -2562,6 +2566,8 @@ async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   const member = await requireCompanyAdminMember(deps, caller, companyId, notFound);
+  // #1647: the list, for the company of the live membership just read.
+  if (action.kind === "list") return await listCompanyPreapprovals(deps.developer.companyPreapprovalList, member.companyId, deps.now());
   if (action.kind === "resend" && caller.webApp !== true) throw agentXError("FORBIDDEN", "resending an invite is done in the Rovara web app");
   const { forwarded, link } = buildCompanyPreapprovalForward(action, request, member.companyId, caller.developerId);
   let answer: false | { expiresAt?: number } | undefined;

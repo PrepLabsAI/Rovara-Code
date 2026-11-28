@@ -86,7 +86,9 @@ it("only the strict member helper constructs member kinds; broker sources never 
   for (const source of sources.filter((entry) => entry.path.startsWith("packages/broker/src/") && !operatorOwners.has(entry.path))) {
     expect(source.text, source.path).not.toContain("company-operator");
     const allowed = source.path === "packages/broker/src/aws/developer-routes.ts" ? ["company-preapprove", "company-preapproval-withdraw", "company-preapproval-resend", "company-invite-create", "company-invite-list", "company-invite-revoke", "company-self-serve-set", "company-self-create"] : source.path === "packages/broker/src/aws/company-member-forwarding.ts" ? ["company-member-revoke", "company-member-role-set", "company-member-list"]
-      : source.path === "packages/broker/src/aws/company-details-routes.ts" ? ["company-rename"] : [];
+      : source.path === "packages/broker/src/aws/company-details-routes.ts" ? ["company-rename"]
+        // #1647: the company's invites, for the route that pins the live owner or admin's company.
+        : source.path === "packages/broker/src/aws/company-preapproval-list.ts" ? ["company-preapprovals-list"] : [];
     for (const kind of operatorKinds.filter((kind) => !allowed.includes(kind))) {
       expect(source.text, source.path).not.toMatch(new RegExp(`["'\x60]${kind}["'\x60]`));
     }

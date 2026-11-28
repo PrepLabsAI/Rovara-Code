@@ -271,6 +271,29 @@ describe("invite link secret (DEC 254h)", () => {
     expect(memberOf(w, person("frank"))?.companyId).not.toBe(X);
   });
 
+  it("#1647: the CLI redeems an invite (login --company --invite), and a later plain sign-in lands in the same company", async () => {
+    const { w, owner } = await ready();
+    const invite = await mint(w, owner, "carol@example.test");
+    const joined = await w.signIn("carol", { cli: true, company: X, invite: invite.secret });
+    expect(joined.refused).toBeUndefined();
+    // The CLI's token is checked by the broker's own claim check; its session names the company it joined.
+    expect(await w.cliCheck(joined.access!)).toBe(200);
+    expect(memberOf(w, person("carol"))).toMatchObject({ companyId: X, role: "member", joinedVia: "preapproval" });
+    const later = await w.signIn("carol", { cli: true });
+    expect(later.refused).toBeUndefined();
+    expect(await w.cliCheck(later.access!)).toBe(200);
+    expect(w.sessionOf(person("carol")).map((row) => row.companyId)).toEqual([X, X]);
+  });
+
+  it("#1647: a Slack sign-in from another workspace carries no email Rovara trusts, so it cannot redeem an invite", async () => {
+    const { w, owner } = await ready();
+    const invite = await mint(w, owner, "invited@other.test");
+    const slack = await w.signIn("U0INVITE1", { cli: true, company: X, invite: invite.secret, slackTeam: OTHER });
+    expect(slack.refused).toBe("This sign-in has no verified email. Sign in with the invited email.");
+    expect(memberOf(w, slackId(`${OTHER}:U0INVITE1`))).toBeUndefined();
+    expect(linkRow(w, X, invite.secret)).toMatchObject({ status: "live" });
+  });
+
   it("withdrawing an expired invitation whose link row has aged out (TTL) still works", async () => {
     const { w, owner } = await ready();
     const invite = await mint(w, owner, "old@example.test", 1);

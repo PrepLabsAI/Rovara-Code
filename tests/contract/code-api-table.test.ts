@@ -18,8 +18,9 @@ describe("the one route table", () => {
     // RD-2d: one app row for the file behind a link of the checks read, GET /v1/app/tasks/{taskId}/evidence/{sha}, after the merge rows (111 became 112). It carries only its scope: no schema, no version bump.
     // #1589: one app row for the task's agent activity, GET /v1/app/sessions/{sessionId}/activity, after the session log's row (112 became 113). Only its scope, as RD-2d's.
     // #1613: two developer rows for the caller's own company, GET and PUT /v1/dev/company/details, after the learning model's rows (179 became 181).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([181, 113]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("31492053b189311c8900801698e1f56d5517bb4d146f62ad6b1bb1bb663c7f10");
+    // #1647: one developer row for the company's invites, GET /v1/dev/company/preapprovals, after the invite POST row (181 became 182).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([182, 113]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("d27e93b20e5605ce2acd9ad7b25ab36c42e5d43754e22cf557b030f1db929c97");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("f40c2f404a4db5174de53b97ac33d9888dbaae998201a32d83ac7139fe75c68e");
   });
 

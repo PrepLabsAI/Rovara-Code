@@ -1,11 +1,30 @@
 // agentx login <url> (FR-011): the developer sign-in. It needs no AWS credentials.
-import { CLI_PACKAGE_NAME, AGENTX_CLI_CLIENT_ID, AgentXConfigurationSchema, DEVELOPER_API_VERSION, DeveloperTokenResponseSchema, agentXError, apiVersionCompatible, type AgentXConfiguration } from "@agentx/contracts";
+import { CLI_PACKAGE_NAME, AGENTX_CLI_CLIENT_ID, AgentXConfigurationSchema, AgentXError, COMPANY_INVITE_LINK_MAX, COMPANY_INVITE_LINK_PREFIX, DEVELOPER_API_VERSION, DeveloperTokenResponseSchema, OrgIdSchema, agentXError, apiVersionCompatible, type AgentXConfiguration } from "@agentx/contracts";
 import { createCallbackListener, createPkceParameters, openSystemBrowser } from "../auth.js";
 import type { TokenStore } from "../token-store.js";
 import { developerTokenKey, saveDeveloperEnvironment } from "./config.js";
 import { serverReason } from "./session.js";
 
-export interface DeveloperLoginOptions { url: string; allowLoopback: boolean; browser: boolean; home: string; tokenStore: TokenStore; fetch: typeof fetch; openBrowser?: (url: string) => Promise<void>; write: (line: string) => void; timeoutMs?: number; callbackPort?: number }
+export interface DeveloperLoginOptions {
+  url: string; allowLoopback: boolean; browser: boolean; home: string; tokenStore: TokenStore; fetch: typeof fetch; openBrowser?: (url: string) => Promise<void>; write: (line: string) => void; timeoutMs?: number; callbackPort?: number;
+  /** #1647: an invite from a company owner or admin (`rovara company invite`): the company's ID and the link's single-use secret, both or neither. */
+  invite?: { companyId: string; secret: string };
+}
+
+/** #1647: the invite's two parts, checked before anything is sent. */
+export function loginInvite(companyId: string | undefined, secret: string | undefined): { companyId: string; secret: string } | undefined {
+  if (companyId === undefined && secret === undefined) return undefined;
+  if (companyId === undefined || secret === undefined) throw agentXError("CONFIG_INVALID", "an invite needs both --company and --invite; copy the whole command the person who invited you sent");
+  if (!OrgIdSchema.safeParse(companyId).success) throw agentXError("CONFIG_INVALID", "--company is not a company ID (org_ and 20 letters or digits); copy the whole command the person who invited you sent");
+  if (!secret.startsWith(COMPANY_INVITE_LINK_PREFIX) || secret.length > COMPANY_INVITE_LINK_MAX) throw agentXError("CONFIG_INVALID", `--invite is not an invite (it starts with ${COMPANY_INVITE_LINK_PREFIX}); copy the whole command the person who invited you sent`);
+  return { companyId, secret };
+}
+
+/** The server gives one answer for every invite that does not work (unknown, used, withdrawn or expired); say what that can mean. */
+const INVITE_REFUSED = "this invite did not work: it may have expired, been used already or been withdrawn. Ask the person who invited you for a new one";
+function inviteRefusal(error: unknown): unknown {
+  return error instanceof AgentXError && error.code === "AUTH_REQUIRED" && /: not invited$/u.test(error.message) ? agentXError("AUTH_REQUIRED", `sign-in refused: ${INVITE_REFUSED}`) : error;
+}
 
 /** The only hosts --allow-loopback lets use plain http (URL.hostname keeps the brackets on IPv6). */
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -58,6 +77,7 @@ export async function developerLogin(options: DeveloperLoginOptions): Promise<{ 
     for (const [key, value] of Object.entries({
       response_type: "code", client_id: AGENTX_CLI_CLIENT_ID, redirect_uri: listener.redirectUri, state: pkce.state,
       code_challenge: pkce.challenge, code_challenge_method: "S256",
+      ...(options.invite === undefined ? {} : { company: options.invite.companyId, invite: options.invite.secret }),
     })) authorize.searchParams.set(key, value);
     if (options.browser) {
       options.write(`Opening your browser to sign in to AgentX environment ${configuration.env}. If it does not open, open this link: ${authorize.toString()}`);
@@ -65,7 +85,7 @@ export async function developerLogin(options: DeveloperLoginOptions): Promise<{ 
     } else {
       options.write(`Open this link in a browser on this computer to sign in to AgentX environment ${configuration.env}: ${authorize.toString()}`);
     }
-    const code = await listener.code;
+    const code = await listener.code.catch((error: unknown) => { throw options.invite === undefined ? error : inviteRefusal(error); });
     let response: Response;
     try {
       response = await options.fetch(configuration.tokenEndpoint, {
