@@ -19,6 +19,8 @@ export const COMPANY_CHECKED_ROUTES = ["GET /v1/dev/tasks/{taskId}", "GET /v1/de
   "POST /v1/dev/company/slack/install", "POST /v1/dev/company/slack/install/complete", "POST /v1/dev/company/slack/disconnect", "GET /v1/dev/company/slack",
   "GET /v1/dev/company/slack/channels", "GET /v1/dev/company/slack/projects/{id}/channel", "PUT /v1/dev/company/slack/projects/{id}/channel", "DELETE /v1/dev/company/slack/projects/{id}/channel",
   "POST /v1/dev/company/slack/projects/{id}/channel/check",
+  // #1649: `rovara channel add`'s bind; two-company cases in tests/contract/slack-project-binding.test.ts.
+  "PUT /v1/dev/company/slack/projects/{id}/bindings/{id}/{id}",
   "GET /v1/dev/company/linear", "POST /v1/dev/company/linear/connect", "POST /v1/dev/company/linear/complete", "DELETE /v1/dev/company/linear",
   "GET /v1/dev/company/linear/projects/{id}", "PUT /v1/dev/company/linear/projects/{id}", "DELETE /v1/dev/company/linear/projects/{id}",
   "GET /v1/dev/company/engine-model", "PUT /v1/dev/company/engine-model",

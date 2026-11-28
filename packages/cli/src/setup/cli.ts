@@ -6,6 +6,7 @@ import { readSlackBotToken } from "../init/slack-app.js";
 import { definedEntries, secretSource } from "../signin/cli.js";
 import { alertsTopicArn, sendTestAlarm } from "./alerts.js";
 import { registerAdapterCommands } from "./adapter-commands.js";
+import { bindCompanyChannel } from "../admin/slack.js";
 import { addChannel } from "./channel-add.js";
 import type { SetupCommandContext } from "./command-context.js";
 import { addAsana } from "./connectors/asana.js";
@@ -102,16 +103,19 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
     .option("--no-check", "bind only; skip waiting for a reply")
     .action(async (options: { channel?: string; check: boolean }, command: Command) => {
       const projectName = projectOption(command, "the project to bind the channel to");
-      const run = await context.open(command);
+      // #1649: the bind is made as the person signed in with `rovara login`, in their company; the install admin sign-in only reads the mention check's turns.
+      const run = await context.openPerson(command);
       const botToken = await readSlackBotToken(run.secrets, run.env);
       const identity = await run.services.slackIdentity(botToken);
       const bound = await addChannel({
-        session: run.session, botToken, teamId: identity.teamId, botUserId: identity.botUserId, projectName,
+        bind: (channelId) => bindCompanyChannel({ ...run.session, teamId: identity.teamId, channelId, projectName }, run.services.fetch),
+        botToken, teamId: identity.teamId, botUserId: identity.botUserId, projectName,
         prompter: run.prompter, write: run.write, sleep: run.sleep, now: run.now, services: run.services, flags: definedEntries<{ channel?: string }>({ channel: options.channel }),
       });
       if (options.check) {
+        const admin = await context.open(command);
         await waitForThreadedReply({
-          env: run.env, session: run.session, fetch: run.services.fetch, teamId: identity.teamId, channelId: bound.channelId, channelName: bound.channelName, botUserId: identity.botUserId,
+          env: run.env, session: admin.session, fetch: run.services.fetch, teamId: identity.teamId, channelId: bound.channelId, channelName: bound.channelName, botUserId: identity.botUserId,
           rerun: `agentx --env ${run.env} channel add --project ${projectName} --channel ${bound.channelName}`, write: run.write, sleep: run.sleep, now: run.now,
         });
       }

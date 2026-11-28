@@ -41,7 +41,7 @@ error says so and suggests `--region` or `agentx env list`.
 | Option | Meaning |
 |---|---|
 | `--env <name>` | The environment. Default `production`. |
-| `--project <name>` | The project a command acts on (`channel add`, `connector add`, `admin slack bind`). |
+| `--project <name>` | The project a command acts on (`channel add`, `connector add`). |
 | `--json` | Print the result as one JSON document on stdout. |
 | `--config-dir <dir>` | Where project files live. Default `~/.agentx/projects`. |
 | `--accept-unchecked-model <reason>` | Register a project whose default model failed its check anyway, with the reason recorded. |
@@ -206,8 +206,8 @@ agentx --env <env> doctor --json
 | `project setup-approve --project-name <name>` | Show a project's setup plan again and approve or decline it. |
 | `project model-check discover` | List the models this account can use for AI navigation. |
 | `project model-check test [--model <id>] [--yes]` | Run a small, real navigation test of a model. Shows the worst-case cost and asks first. |
-| `channel add --channel <name> [--no-check]` | Link a Slack channel to `--project`, invite the bot and check for a reply. Linking another channel replaces the current one. |
-| `admin slack bind --team <id> --channel <id>` / `unbind` | Link or unlink a channel by Slack IDs, for installs not made with `init`. |
+| `channel add --channel <name> [--no-check]` | Link a Slack channel to `--project`, as you, in your company, invite the bot and check for a reply. Sign in with `login <url>` first; only an owner or admin of your company, or the project's admin, can link its channel. |
+| `admin slack unbind --team <id> --channel <id>` | Unlink a channel by Slack IDs. |
 
 `project add` options:
 

@@ -8,6 +8,7 @@ import { readEnvironmentSettings, type EnvironmentSettings } from "../environmen
 import { tokenClaimValues, userPoolId } from "../setup/admin-session.js";
 import { ensureCognitoAdmin } from "../setup/admin-user.js";
 import { alertsTopicArn, ensureSubscribed, sendTestAlarm, subscribeAlertsEarly, type AlertTarget } from "../setup/alerts.js";
+import { bindSlackChannel } from "../admin/slack.js";
 import { addChannel } from "../setup/channel-add.js";
 import { addAsana } from "../setup/connectors/asana.js";
 import { addJira } from "../setup/connectors/jira.js";
@@ -156,8 +157,10 @@ export function firstProjectStep(): InitStep<InitContext> {
         let waitingFor: string | undefined;
         let bound: Awaited<ReturnType<typeof addChannel>>;
         try {
+          const projectName = project.name;
           bound = await addChannel({
-            session, botToken: await readSlackBotToken(context.secrets, context.env), teamId: slack.teamId, botUserId: slack.botUserId, projectName: project.name,
+            bind: (channelId) => bindSlackChannel({ ...session, teamId: slack.teamId, channelId, projectName }, context.setup.fetch),
+            botToken: await readSlackBotToken(context.secrets, context.env), teamId: slack.teamId, botUserId: slack.botUserId, projectName,
             prompter: context.prompter, write: context.write, sleep: context.sleep, now: context.now, services: context.setup, flags: context.flags,
             onWaiting: (channelName) => {
               waitingFor = channelName;

@@ -1,4 +1,4 @@
-import { SlackChannelIdSchema, SlackTeamIdSchema, agentXError } from "@agentx/contracts";
+import { AgentXNameSchema, SlackChannelIdSchema, SlackTeamIdSchema, agentXError } from "@agentx/contracts";
 import { readJsonResponse, serverError } from "./http.js";
 
 interface SlackChannelInput {
@@ -15,6 +15,15 @@ export async function bindSlackChannel(
   return sendBindingRequest(input, "PUT", fetchImplementation, JSON.stringify({ projectName: input.projectName }));
 }
 
+/** #1649: `rovara channel add`'s bind, as the person signed in with `rovara login`, in their company (never the install admin sign-in). */
+export async function bindCompanyChannel(
+  input: SlackChannelInput & { projectName: string },
+  fetchImplementation: typeof fetch = fetch,
+): Promise<unknown> {
+  const projectName = AgentXNameSchema.parse(input.projectName);
+  return sendBindingRequest(input, "PUT", fetchImplementation, undefined, `/v1/dev/company/slack/projects/${projectName}/bindings`);
+}
+
 export async function unbindSlackChannel(
   input: SlackChannelInput,
   fetchImplementation: typeof fetch = fetch,
@@ -27,11 +36,12 @@ async function sendBindingRequest(
   method: "PUT" | "DELETE",
   fetchImplementation: typeof fetch,
   body?: string,
+  base = "/v1/admin/slack/bindings",
 ): Promise<unknown> {
   const teamId = SlackTeamIdSchema.parse(input.teamId);
   const channelId = SlackChannelIdSchema.parse(input.channelId);
   const response = await fetchImplementation(
-    `${input.controlPlaneUrl.replace(/\/$/, "")}/v1/admin/slack/bindings/${teamId}/${channelId}`,
+    `${input.controlPlaneUrl.replace(/\/$/, "")}${base}/${teamId}/${channelId}`,
     {
       method,
       headers: {

@@ -97,34 +97,23 @@ describe("AgentX administration workflow", () => {
     expect(output).toBe("The task was already cancelled.\n");
   });
 
-  it("binds a Slack channel to the selected project", async () => {
+  it("#1649: has no admin slack bind; a channel is bound with channel add, as the signed-in person", async () => {
     const context = await administratorContext("agentx-cli-bind-");
-    const fetchImplementation = vi.fn<typeof fetch>(async (input, init) => {
-      const url = new URL(requestUrl(input));
-      expect(url.pathname).toBe("/v1/admin/slack/bindings/T0123456789/C0123456789");
-      expect(init?.method).toBe("PUT");
-      if (typeof init?.body !== "string") throw new Error("expected JSON request body");
-      // A binding names the project; a new thread picks up its latest registered revision.
-      expect(JSON.parse(init.body)).toEqual({ projectName: "payments" });
-      return Response.json({ binding: { teamId: "T0123456789", channelId: "C0123456789" } });
-    });
-    let output = "";
-
+    const fetchImplementation = vi.fn<typeof fetch>(async () => { throw new Error("nothing may be sent"); });
     const exitCode = await executeCli([
       ...context.globals,
-      "--json",
       "admin", "slack", "bind",
       "--team", "T0123456789",
       "--channel", "C0123456789",
     ], {
       fetchImplementation,
       tokenStore: context.tokens,
-      stdout: { write(text) { output += text; } },
-      stderr: { write(text) { throw new Error(text); } },
+      stdout: { write() { throw new Error("nothing may be printed"); } },
+      stderr: { write() { return undefined; } },
     });
 
-    expect(exitCode).toBe(0);
-    expect(JSON.parse(output)).toMatchObject({ ok: true, data: { binding: { channelId: "C0123456789" } } });
+    expect(exitCode).not.toBe(0);
+    expect(fetchImplementation).not.toHaveBeenCalled();
   });
 
   it("reads its connection settings from the deployment file, not from a project file", async () => {

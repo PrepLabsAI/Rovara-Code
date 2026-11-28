@@ -34,7 +34,7 @@ import { authorizeCredential, expectedAccountEmail, secretsManagerAuthorizeSecre
 import { listCredentials, registerCredential } from "./admin/credential.js";
 import { requestRuntimeInstallChallenge, submitRuntimeInstallProposal } from "./admin/runtime-installation.js";
 import { cliRuntimeBinding, registerProject } from "./admin/register.js";
-import { bindSlackChannel, unbindSlackChannel } from "./admin/slack.js";
+import { unbindSlackChannel } from "./admin/slack.js";
 import { setTaskShareMode } from "./admin/task-share-mode.js";
 import { cancelWorkspaceTask } from "./admin/cancel.js";
 import { askToApply, exportChanges, runCliChange } from "./admin/changes.js";
@@ -656,9 +656,9 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
       .option("--yes", "apply without asking; the change is still printed", false)
       .action(async (options: { project?: string; developer?: string; yes: boolean }, command: Command) => {
         // Checked here, not by commander, so the refusal is AgentX's own and names what to do.
-        // The program's own --project can take the value first, as it does for admin slack bind.
+        // The program's own --project can take the value first, as it does for channel add.
         const globals = globalOptions(command);
-        // The global --project takes the value when given (as for admin slack bind), so read both.
+        // The global --project takes the value when given (as for channel add), so read both.
         const projectName = options.project ?? globals.project;
         if (projectName === undefined) throw agentXError("CONFIG_INVALID", `--project is required: name the project, such as agentx admin project ${action} --project payments --developer U0123456789`);
         const project = AgentXNameSchema.safeParse(projectName);
@@ -879,24 +879,8 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
         : typeof finished === "string" ? `The task had already finished as ${finished}, so nothing was cancelled.` : result;
       services.stdout.write(formatSuccess(globals.json ? result : plain, globals.json));
     });
-  const adminSlack = admin.command("slack").description("bind Slack channels to this project for the hosted orchestrator");
-  adminSlack
-    .command("bind")
-    .description("bind a Slack channel to this project; new threads use its latest registered revision")
-    .requiredOption("--team <team-id>", "Slack team ID, for example T0123456789")
-    .requiredOption("--channel <channel-id>", "Slack channel ID, for example C0123456789")
-    .action(async (options: { team: string; channel: string }, command: Command) => {
-      const globals = globalOptions(command);
-      const { settings, accessToken } = await authenticate(globals, services.tokenStore);
-      const result = await bindSlackChannel({
-        controlPlaneUrl: settings.controlPlaneUrl,
-        accessToken,
-        teamId: options.team,
-        channelId: options.channel,
-        projectName: AgentXNameSchema.parse(requireProject(globals)),
-      }, services.fetchImplementation);
-      services.stdout.write(formatSuccess(result, globals.json));
-    });
+  // #1649: a channel is bound with `channel add`, as the signed-in person in their company.
+  const adminSlack = admin.command("slack").description("unbind Slack channels from projects");
   adminSlack
     .command("unbind")
     .description("remove a Slack channel binding; existing thread workspaces are kept")
@@ -1527,11 +1511,6 @@ async function projectFromFile(path: string, allowLoopback: boolean): Promise<Pr
     configDirectory: dirname(absolute),
     allowLoopback,
   });
-}
-
-function requireProject(options: Pick<GlobalOptions, "project">): string {
-  if (!options.project) throw agentXError("CONFIG_INVALID", "--project is required");
-  return options.project;
 }
 
 function parsePort(value: string): number {

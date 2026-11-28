@@ -195,8 +195,8 @@ describe("doctor: Slack and GitHub (Task 6 polish)", () => {
     const scope = await channelCheck(new AgentXError("CONFIG_INVALID", "Slack conversations.list refused: missing_scope; reinstall the Slack app from its manifest so it has channels:read, groups:read and channels:join", 400));
     expect(scope.fix).toContain("reinstall the Slack app");
     expect(scope.fix).not.toContain("network");
-    const many = await channelCheck(new AgentXError("CONFIG_INVALID", "the workspace has more than 50000 channels to search; bind the channel by id with agentx admin slack bind --team <team-id> --channel <channel-id> --project <name>", 400));
-    expect(many.fix).toBe("bind it by ID: agentx admin slack bind --team T0TEAM --channel C0123456789 --project payments");
+    const many = await channelCheck(new AgentXError("CONFIG_INVALID", "the workspace has more than 50000 channels to search", 400));
+    expect(many.fix).toBe("the workspace has too many channels for this check to search; check in Slack that the bot is in the channel");
     const network = await channelCheck(new TypeError("fetch failed"));
     expect(network.fix).toContain("network access to slack.com");
     const refused = await channelCheck(new AgentXError("RUNTIME_UNAVAILABLE", "Slack conversations.list refused: invalid_auth", 503));

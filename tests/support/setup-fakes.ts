@@ -209,6 +209,8 @@ export function fakeControlPlane(): FakeControlPlane {
         return json(200, { name: definition.name, revision: definition.revision, preflight: { connectors } });
       }
       if (parsed.pathname.startsWith("/v1/admin/slack/bindings/") && method === "PUT") { plane.bindings.push(parsed.pathname.split("/").slice(-2).join("/")); return json(200, { bound: true }); }
+      // #1649: `channel add`'s bind, as the signed-in person.
+      if (/^\/v1\/dev\/company\/slack\/projects\/[^/]+\/bindings\/[^/]+\/[^/]+$/.test(parsed.pathname) && method === "PUT") { plane.bindings.push(parsed.pathname.split("/").slice(-2).join("/")); return json(200, { status: "linked" }); }
       if (parsed.pathname === "/v1/admin/turns") return json(200, { turns: plane.turns });
       return json(404, { error: { code: "NOT_FOUND", message: `no route ${method} ${parsed.pathname}` } });
     },

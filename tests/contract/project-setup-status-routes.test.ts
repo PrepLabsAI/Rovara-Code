@@ -1333,9 +1333,12 @@ describe("what did not change", () => {
     // #1649 (rule D): `rovara project add`'s own registration row is additive, with the create scope; removing exactly that row gives back the pins below.
     const personProjectAdd = ["POST /v1/dev/projects projects:create"];
     expect(rows.filter((row) => personProjectAdd.includes(row))).toEqual(personProjectAdd);
-    const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row));
+    // #1649 (rule D): `rovara channel add`'s bind row is additive, full access only; removing exactly that row gives back the pins below.
+    const channelAddBind = ["PUT /v1/dev/company/slack/projects/{project}/bindings/{team}/{channel} full"];
+    expect(rows.filter((row) => channelAddBind.includes(row))).toEqual(channelAddBind);
+    const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row));
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 23);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 24);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);
