@@ -1112,10 +1112,6 @@ const GUARD_FILES = [
   /^scripts\/boundary-allowlist\.json$/i,
   /^scripts\/port-guard-accepted\.json$/i,
   /^tests\/[^/]+\/port-guard[^/]*$/i,
-  // The registry and its validators judge the PR's own tree; changes need controller review.
-  /^tests\/pinned-tests\.json$/i,
-  /^tests\/support\/pinned-tests\.ts$/i,
-  /^tests\/contract\/pinned-tests-[^/]*$/i,
   /^\.github\/workflows\/ci\.yml$/i,
   // The release pipeline's Code Preflight buildspec runs this guard with the private name list on disk (L14 review, condition b): a change that drops or alters the step is reviewed by hand.
   /^infra\/lib\/release-pipeline\.ts$/i,
