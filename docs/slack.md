@@ -182,10 +182,11 @@ Then configure the Slack app:
   ID. Reinstall the app after changing scopes.
 - Invite the app to the project channel with `/invite @AgentX`.
 
-Finally, bind the channel to the project. Binding requires an administrator login:
+Finally, bind the channel to the project, signed in with `login <url>` as an owner or admin of
+your company, or as the project's admin:
 
 ```sh
-agentx --project project-a admin slack bind --team T0123456789 --channel C0123456789
+agentx --project project-a channel add --channel project-a
 ```
 
 A channel is bound to one project, not to a revision. A thread's workspace is built from the

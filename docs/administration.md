@@ -62,7 +62,7 @@ agentx admin project register \
   --launch-template-id <Ec2WorkerLaunchTemplateId> \
   --subnets <Ec2WorkerSubnets>
 
-agentx --project payments admin slack bind --team T0123456789 --channel C0123456789
+agentx --project payments channel add --channel payments
 ```
 
 `login` performs OIDC Authorization Code + PKCE, opens the managed login page, receives the
@@ -120,7 +120,7 @@ and how commands behave without a terminal. Run `agentx --help` or `agentx <comm
 `signin show|enable|disable|check`, `project add`, `channel add`,
 `connector add linear|jira|asana|mcp`, `alerts test`, `login`, `logout`, `whoami`, `workspaces`,
 `mcp`, `mcp install`, `admin project register`, `admin workspace cancel|stop`,
-`admin slack bind|unbind`, `admin credential register|authorize|list`, `admin turns export`, and
+`admin slack unbind`, `admin credential register|authorize|list`, `admin turns export`, and
 `admin task share-mode`. Developer commands are `login <url>`, `whoami`, `workspaces`, `logout`,
 `mcp` and `mcp install`. Coding work happens in Slack, or in a developer's AI tool through
 `agentx mcp`.

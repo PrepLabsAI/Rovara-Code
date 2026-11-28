@@ -15,13 +15,13 @@ const safeCode = (code: string | undefined) => (code !== undefined && /^[a-z0-9_
 /** The fix for a failed channel lookup, by what failed: slackChannelApi throws CONFIG_INVALID for a
  * missing scope and for a workspace too large to search, RUNTIME_UNAVAILABLE for Slack's other
  * refusals and HTTP errors, and a non-AgentX error when Slack cannot be reached at all. */
-function channelLookupFix(error: unknown, reinstall: string, project: { name: string; channelId?: string | undefined; teamId?: string | undefined } | undefined): string {
+function channelLookupFix(error: unknown, reinstall: string): string {
   const network = "check this computer's network access to slack.com, then run agentx doctor again";
   if (error instanceof SlackRateLimitedError) return "Slack is rate limiting the bot; run agentx doctor again in a minute";
   if (!(error instanceof AgentXError)) return network;
   const message = plainMessage(error);
   if (message.includes("refused: missing_scope")) return `${reinstall} (its manifest grants channels:read, groups:read and channels:join)`;
-  if (error.code === "CONFIG_INVALID") return `bind it by ID: agentx admin slack bind --team ${project?.teamId ?? "<team-id>"} --channel ${project?.channelId ?? "<channel-id>"} --project ${project?.name ?? "<name>"}`;
+  if (error.code === "CONFIG_INVALID") return "the workspace has too many channels for this check to search; check in Slack that the bot is in the channel";
   if (message.includes(" refused: ")) return `Slack refused the bot's request (its error code is above); ${reinstall}`;
   return network;
 }
@@ -86,7 +86,7 @@ export async function slackChecks(context: DoctorContext): Promise<DoctorCheck[]
   try {
     found = await services.slackChannels.find(token, channel);
   } catch (error) {
-    checks.push(check("slack", `#${channel}`, "fail", plainMessage(error), channelLookupFix(error, reinstall, progress?.project)));
+    checks.push(check("slack", `#${channel}`, "fail", plainMessage(error), channelLookupFix(error, reinstall)));
     return checks;
   }
   if (found === undefined) checks.push(check("slack", `#${channel}`, "fail", "the channel no longer exists, or it is private and the bot is not in it", `in #${channel}, type /invite @${bot}, or bind another channel with agentx --env ${env} channel add --project ${progress?.project?.name ?? "<project>"}`));

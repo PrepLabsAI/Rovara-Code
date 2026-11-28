@@ -38,7 +38,7 @@ import type { LessonsSlackSwitchApi } from "../core-host/lessons-slack-switch-ap
 import type { KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { isCompanyMemberPath, routeCompanyMembers, type CompanyMemberActions, type CompanyMemberRouteContext } from "./company-member-routes.js";
 import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "./slack-company-install.js";
-import { isSlackChannelLinkPath, routeSlackChannelLink, type SlackChannelWiring } from "./slack-channel-link.js";
+import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
 import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
 import {
   AgentXNameSchema, AgentXError,
@@ -2722,6 +2722,21 @@ async function slackChannelLinkRoute(deps: DeveloperRouteDependencies, request: 
   return routeSlackChannelLink({ documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now, wiring }, caller, companyId, request, url);
 }
 
+/**
+ * #1649: `rovara channel add` binds a channel it already joined, as the person signed in with `rovara login`, in their company (slack-channel-link.ts). It makes no Slack
+ * call, so it needs no Slack wiring. Someone in no company is refused as the other company Slack routes refuse them.
+ */
+async function slackProjectBindingRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  if (deps.companies === undefined) throw agentXError("NOT_FOUND", "route not found");
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  const caller = await authenticateCaller(deps, request.headers.authorization, route);
+  const companyId = await resolveCompany(deps.companies, caller.developerId);
+  if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
+  return routeSlackProjectBinding({ documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now,
+    log: (entry) => { console.log(JSON.stringify({ component: "broker", ...entry })); } }, caller, companyId, request, url);
+}
+
 /** Guided onboarding PR 7: the Linear connect routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function linearConnectRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   if (isLinearAccountLinkPath(url.pathname)) return linearAccountLinkRoute(deps, request, url);
@@ -2908,6 +2923,7 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   if (isCompanyMemberPath(url.pathname)) return companyAdminRoute(deps, request, url);
   if (isGithubConnectPath(url.pathname)) return githubConnectRoute(deps, request, url);
   if (isGithubLinkPath(url.pathname)) return githubLinkRoute(deps, request, url);
+  if (isSlackProjectBindingPath(url.pathname)) return slackProjectBindingRoute(deps, request, url);
   if (isSlackChannelLinkPath(url.pathname)) return slackChannelLinkRoute(deps, request, url);
   if (isSlackInstallPath(url.pathname)) return slackInstallRoute(deps, request, url);
   if (isLinearConnectPath(url.pathname)) return linearConnectRoute(deps, request, url);

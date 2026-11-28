@@ -274,6 +274,8 @@ export const ROUTES: readonly Route[] = [
   { method: "PUT", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/slack/projects/{project}/channel", requires: "full" },
   { method: "POST", path: "/v1/dev/company/slack/projects/{project}/channel/check", requires: "full" },
+  // #1649: `rovara channel add` binds a channel it already joined, as the signed-in person, in their company.
+  { method: "PUT", path: "/v1/dev/company/slack/projects/{project}/bindings/{team}/{channel}", requires: "full" },
   // Guided onboarding PR 7: connect Linear by OAuth (live owner/admin), the connection's status (any member), disconnect (live owner), and a project's Linear team
   // (owner/admin or the project's admin).
   { method: "POST", path: "/v1/dev/company/linear/connect", requires: "full" },

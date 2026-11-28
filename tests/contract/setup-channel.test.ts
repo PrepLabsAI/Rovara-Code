@@ -11,6 +11,7 @@ import type { MemoryParameterStore } from "../support/memory-parameter-store.js"
 import { CONTROL_PLANE, STAGING_SETTINGS, accessToken, fakeControlPlane, fakeSlackChannels, setupServices, turn } from "../support/setup-fakes.js";
 
 const session = { controlPlaneUrl: CONTROL_PLANE, accessToken: "admin-token" };
+const bind = async () => undefined;
 const TEAM = "T0123456789";
 const BOT = "U0BOT00001";
 const BOT_TOKEN = "xoxb-fake-bot-token-value";
@@ -28,7 +29,7 @@ describe("agentx channel add (FR-041)", () => {
   it("gives up at the deadline with the normal message when Slack keeps rate limiting (fix round 1)", async () => {
     const slack = fakeSlackChannels([{ id: "C0PAY00001", name: "payments", isPrivate: false, isMember: true }], { rateLimitedFinds: Number.POSITIVE_INFINITY, retryAfterMs: 60_000 });
     const time = clock();
-    await expect(addChannel({ session, botToken: "xoxb-1", teamId: TEAM, botUserId: BOT, projectName: "p", prompter: scriptedPrompter([]), write: () => undefined, ...time, services: { fetch: fakeControlPlane().fetch, slackChannels: slack }, flags: { channel: "payments" } }))
+    await expect(addChannel({ bind, botToken: "xoxb-1", teamId: TEAM, botUserId: BOT, projectName: "p", prompter: scriptedPrompter([]), write: () => undefined, ...time, services: { slackChannels: slack }, flags: { channel: "payments" } }))
       .rejects.toThrow("the bot cannot see a channel named #payments after 10 minutes; create it in Slack (or invite the bot to it, if it is private), then run this again");
     expect(time.now() - T0).toBe(10 * 60_000);
     expect(slack.finds()).toBe(11);
@@ -36,7 +37,7 @@ describe("agentx channel add (FR-041)", () => {
 
   it("refuses a typed name that is not a channel name, before asking Slack", async () => {
     const slack = fakeSlackChannels([]);
-    await expect(addChannel({ session, botToken: "xoxb-1", teamId: TEAM, botUserId: BOT, projectName: "p", prompter: scriptedPrompter([]), write: () => undefined, ...clock(), services: { fetch: fakeControlPlane().fetch, slackChannels: slack }, flags: { channel: "no spaces here" } }))
+    await expect(addChannel({ bind, botToken: "xoxb-1", teamId: TEAM, botUserId: BOT, projectName: "p", prompter: scriptedPrompter([]), write: () => undefined, ...clock(), services: { slackChannels: slack }, flags: { channel: "no spaces here" } }))
       .rejects.toThrow("--channel must be a Slack channel name, such as payments");
     expect(slack.finds()).toBe(0);
   });
@@ -171,14 +172,14 @@ describe("agentx channel add on the command line (F9)", () => {
   function fakeSetupContext(plane = fakeControlPlane(), slack = fakeSlackChannels([{ id: "C0PAY00001", name: "payments", isPrivate: false, isMember: false }])) {
     const time = clock();
     const lines: string[] = [];
-    const run = (): SetupRun => ({
-      env: "staging", settings: STAGING_SETTINGS, session: { controlPlaneUrl: CONTROL_PLANE, accessToken: accessToken({ "cognito:groups": ["agentx-admin"] }) },
+    const run = (as: "admin" | "person" = "admin"): SetupRun => ({
+      env: "staging", settings: STAGING_SETTINGS, session: { controlPlaneUrl: CONTROL_PLANE, accessToken: as === "person" ? "person-token" : accessToken({ "cognito:groups": ["agentx-admin"] }) },
       secrets: memoryInitSecrets({ "agentx/staging/slack": SLACK_SECRET }),
       services: setupServices({ fetch: plane.fetch, slackChannels: slack }),
       prompter: scriptedPrompter([]), write: (line) => { lines.push(line); }, ...time,
       print: (_result, text) => { lines.push(text); },
     });
-    const context: SetupCommandContext = { open: async () => run(), openAws: async () => { throw new Error("test setup: openAws not expected"); }, openPerson: async () => { throw new Error("test setup: openPerson not expected"); } };
+    const context: SetupCommandContext = { open: async () => run(), openAws: async () => { throw new Error("test setup: openAws not expected"); }, openPerson: async () => run("person") };
     return { context, lines, slack };
   }
   async function cli(argv: string[], setup: SetupCommandContext) {
@@ -197,6 +198,15 @@ describe("agentx channel add on the command line (F9)", () => {
     expect(plane.bindings).toEqual([]);
   });
 
+  it("#1649: binds as the person signed in with rovara login, in their company, never as the install admin", async () => {
+    const plane = fakeControlPlane();
+    const { context } = fakeSetupContext(plane);
+    const result = await cli(["--project", "payments-api", "channel", "add", "--env", "staging", "--channel", "payments", "--no-check"], { ...context, open: async () => { throw new Error("test setup: the install admin sign-in is not expected"); } });
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(plane.requests.filter((request) => request.method === "PUT")).toEqual([{ method: "PUT", path: `/v1/dev/company/slack/projects/payments-api/bindings/${TEAM}/C0PAY00001`, token: "person-token" }]);
+  });
+
   it("by default waits for the threaded reply before it reports", async () => {
     const plane = fakeControlPlane();
     plane.turns = [turn({ subject: `${TEAM}/C0PAY00001/1.1`, receivedAt: new Date(T0 + 1000).toISOString() })];
@@ -205,7 +215,9 @@ describe("agentx channel add on the command line (F9)", () => {
     expect(result.stderr).toBe("");
     expect(result.code).toBe(0);
     expect(lines).toContain("AgentX replied in #payments in 8 seconds.");
-    expect(plane.requests.some((request) => request.path === "/v1/admin/turns")).toBe(true);
+    // The bind as the person; only the mention check's turns are read as the install admin.
+    expect(plane.requests.find((request) => request.method === "PUT")).toMatchObject({ path: `/v1/dev/company/slack/projects/payments-api/bindings/${TEAM}/C0PAY00001`, token: "person-token" });
+    expect(plane.requests.find((request) => request.path === "/v1/admin/turns")?.token).not.toBe("person-token");
   });
 });
 
@@ -214,15 +226,12 @@ describe("agentx channel add's next step (fix round 1)", () => {
     const plane = fakeControlPlane();
     plane.turns = [turn({ subject: `${TEAM}/C0PAY00001/1.1`, receivedAt: new Date(T0 + 1000).toISOString(), disposition: "failed", error: { name: "WorkerUnavailable" } })];
     const time = clock();
-    const setup: SetupCommandContext = {
-      open: async () => ({
-        env: "staging", settings: STAGING_SETTINGS, session, secrets: memoryInitSecrets({ "agentx/staging/slack": JSON.stringify({ botToken: BOT_TOKEN }) }),
-        services: setupServices({ fetch: plane.fetch, slackChannels: fakeSlackChannels([{ id: "C0PAY00001", name: "payments", isPrivate: false, isMember: true }]) }),
-        prompter: scriptedPrompter([]), write: () => undefined, ...time, print: () => undefined,
-      }),
-      openAws: async () => { throw new Error("test setup: openAws not expected"); },
-      openPerson: async () => { throw new Error("test setup: openPerson not expected"); },
-    };
+    const run = (): SetupRun => ({
+      env: "staging", settings: STAGING_SETTINGS, session, secrets: memoryInitSecrets({ "agentx/staging/slack": JSON.stringify({ botToken: BOT_TOKEN }) }),
+      services: setupServices({ fetch: plane.fetch, slackChannels: fakeSlackChannels([{ id: "C0PAY00001", name: "payments", isPrivate: false, isMember: true }]) }),
+      prompter: scriptedPrompter([]), write: () => undefined, ...time, print: () => undefined,
+    });
+    const setup: SetupCommandContext = { open: async () => run(), openAws: async () => { throw new Error("test setup: openAws not expected"); }, openPerson: async () => run() };
     const stderr: string[] = [];
     const code = await executeCli(["--project", "payments-api", "channel", "add", "--env", "staging", "--channel", "#Payments"], { setup, stdout: { write: () => undefined }, stderr: { write: (text: string) => stderr.push(text) } });
     expect(code).not.toBe(0);
@@ -253,11 +262,10 @@ describe("the invite wait, told to the install page (spec 040 phase 3)", () => {
   it("calls onWaiting once, with the channel's name, when the bot cannot see it yet", async () => {
     const waited: string[] = [];
     const lines: string[] = [];
-    const plane = fakeControlPlane();
     const bound = await addChannel({
-      session, botToken: "xoxb-1", teamId: TEAM, botUserId: BOT, projectName: "payments-api",
+      bind, botToken: "xoxb-1", teamId: TEAM, botUserId: BOT, projectName: "payments-api",
       prompter: scriptedPrompter(["payments"]), write: (line) => { lines.push(line); }, ...clock(),
-      services: { fetch: plane.fetch, slackChannels: fakeSlackChannels([{ id: "C0PAY00001", name: "payments", isPrivate: true, isMember: true }], { visibleAfterFinds: 3 }) },
+      services: { slackChannels: fakeSlackChannels([{ id: "C0PAY00001", name: "payments", isPrivate: true, isMember: true }], { visibleAfterFinds: 3 }) },
       flags: {}, onWaiting: (name) => { waited.push(name); },
     });
     expect(bound).toEqual({ channelId: "C0PAY00001", channelName: "payments" });

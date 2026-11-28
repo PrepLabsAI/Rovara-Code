@@ -3,9 +3,8 @@
 // Everything here needs only the manifest's channels:read, groups:read and channels:join
 // (SLACK_BOT_SCOPES in init/slack-app.ts). The bot token goes only in the authorization header.
 import { AgentXError, agentXError, errorStatus } from "@agentx/contracts";
-import { bindSlackChannel } from "../admin/slack.js";
 import type { Prompter } from "../init/prompts.js";
-import type { AdminSession, SetupServices } from "./services.js";
+import type { SetupServices } from "./services.js";
 
 export interface SlackChannel { id: string; name: string; isPrivate: boolean; isMember: boolean }
 export interface SlackChannelApi {
@@ -61,7 +60,7 @@ export function slackChannelApi(fetchImplementation: typeof fetch): SlackChannel
         cursor = (body.response_metadata as { next_cursor?: string } | undefined)?.next_cursor ?? "";
         if (cursor === "") return undefined;
       }
-      throw agentXError("CONFIG_INVALID", `the workspace has more than ${MAX_LIST_PAGES * LIST_PAGE_SIZE} channels to search; bind the channel by id with agentx admin slack bind --team <team-id> --channel <channel-id> --project <name>`);
+      throw agentXError("CONFIG_INVALID", `the workspace has more than ${MAX_LIST_PAGES * LIST_PAGE_SIZE} channels to search`);
     },
     async join(token, channelId) {
       await call("conversations.join", token, { channel: channelId });
@@ -74,9 +73,11 @@ export function channelName(typed: string): string {
 }
 
 export async function addChannel(input: {
-  session: AdminSession; botToken: string; teamId: string; botUserId: string; projectName: string;
+  /** Binds the found and joined channel to the project. #1649: `channel add` binds as the signed-in person (bindCompanyChannel). */
+  bind: (channelId: string) => Promise<unknown>;
+  botToken: string; teamId: string; botUserId: string; projectName: string;
   prompter: Prompter; write: (line: string) => void; sleep: (ms: number) => Promise<void>; now: () => number;
-  services: Pick<SetupServices, "fetch" | "slackChannels">; flags: { channel?: string };
+  services: Pick<SetupServices, "slackChannels">; flags: { channel?: string };
   /** The install page's channel card (spec 040 phase 3): told once, with the invite line. */
   onWaiting?: (channelName: string) => void;
 }): Promise<{ channelId: string; channelName: string }> {
@@ -114,7 +115,7 @@ export async function addChannel(input: {
     await input.services.slackChannels.join(input.botToken, channel.id);
     input.write(`The bot joined #${name}.`);
   }
-  await bindSlackChannel({ controlPlaneUrl: input.session.controlPlaneUrl, accessToken: input.session.accessToken, teamId: input.teamId, channelId: channel.id, projectName: input.projectName }, input.services.fetch);
+  await input.bind(channel.id);
   input.write(`Bound #${name} to project ${input.projectName}.`);
   return { channelId: channel.id, channelName: name };
 }
