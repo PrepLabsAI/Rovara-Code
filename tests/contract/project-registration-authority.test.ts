@@ -1,14 +1,23 @@
-import { describe, expect, it } from "vitest";
-import { createDeveloperTaskBroker } from "../support/developer-task-broker.js";
-import { call } from "../support/slack-broker.js";
+import { createHash } from "node:crypto";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
+import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { createBroker, issuer, loadSlackBroker } from "../support/slack-broker.js";
 
 // Task AUTH1 (finding N2b of the Task 3.1 reviews): registering a revision of an existing project does not make the registrant its administrator.
 // A first registration does; a revision needs the project's own administrator membership; an instance administrator takes a project over only by asking
 // for it, with a reason, and the takeover is recorded.
+// #1650: a project is registered in its company (the name-only `POST /v1/admin/projects` with an admin JWT alone is refused), so these drive the company's
+// registration (registerProjectForTests), its repository checked against the company's GitHub App binding.
 
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
+const INSTALLATION = 77;
 const FIRST = { subject: "admin-subject", admin: true };
 const OTHER = { subject: "another-projects-admin", admin: true };
 const DEVELOPER = { subject: "plain-developer", admin: false };
+const identityOf = (user: { subject: string; admin: boolean }) => ({
+  issuer, subject: user.subject, ownerKey: createHash("sha256").update(issuer).update("\0").update(user.subject).digest("hex"), isAdministrator: user.admin, claims: {},
+});
 
 const binding = { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" };
 const definitionOf = (name: string, revision: number) => ({
@@ -16,11 +25,34 @@ const definitionOf = (name: string, revision: number) => ({
   setup: [], readiness: [], orchestratorInstructions: `Delegate work (revision ${revision}).`,
 });
 
+type Module = { registerProjectForTests: (input: unknown, identity: unknown, value: unknown, companyId: string) => Promise<Record<string, unknown>> };
+let module: Module;
+beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; });
+
 async function brokerWithPayments() {
-  // The harness registers payments revision 1 as FIRST, which makes FIRST its administrator.
-  const harness = await createDeveloperTaskBroker();
-  const register = (user: { subject: string; admin: boolean }, revision: number, extra: Record<string, unknown> = {}, name = "payments") =>
-    call(harness.handler, { method: "POST", path: "/v1/admin/projects", user, body: { definition: definitionOf(name, revision), runtimeBinding: binding, ...extra } });
+  const db = new FakeDynamoDb();
+  const githubBindings = new GithubInstallationBindings(db, "state");
+  await githubBindings.backfill(async () => []);
+  await githubBindings.claim(COMPANY, INSTALLATION, "example", "operator");
+  const { brokerInput } = createBroker({ slack: false, extra: {
+    documentClient: db, githubBindings,
+    githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => INSTALLATION) },
+    githubBindingInstallations: { get: async () => undefined, page: async () => ({ installations: [], more: false }) },
+  } });
+  /** The company's registration, answered as the route answered it (201 and the result, or the error's status and body). */
+  const register = async (user: { subject: string; admin: boolean }, revision: number, extra: Record<string, unknown> = {}, name = "payments"): Promise<{ status: number; body: Record<string, unknown> }> => {
+    try {
+      return { status: 201, body: await module.registerProjectForTests(brokerInput, identityOf(user), { definition: definitionOf(name, revision), runtimeBinding: binding, ...extra }, COMPANY) };
+    } catch (error) {
+      const { code, statusCode, message } = error as { code?: string; statusCode?: number; message: string };
+      if (code === undefined) return { status: (error as Error).name === "ZodError" ? 400 : 500, body: { error: { message } } };
+      return { status: statusCode ?? 500, body: { error: { code, message } } };
+    }
+  };
+  // Payments revision 1, registered by FIRST, which makes FIRST its administrator.
+  const first = await register(FIRST, 1);
+  if (first.status !== 201) throw new Error(`project registration failed: ${JSON.stringify(first.body)}`);
+  const harness = { db };
   const revisions = (name = "payments") => harness.db.find((row) => row.entityType === "PROJECT" && (row.definition as { name?: string }).name === name)
     .map((row) => (row.definition as { revision: number }).revision).sort((a, b) => a - b);
   const memberships = (name = "payments") => harness.db.find((row) => row.entityType === "MEMBERSHIP" && row.projectName === name && row.role === "administrator");

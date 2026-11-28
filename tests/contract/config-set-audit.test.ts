@@ -223,7 +223,7 @@ describe("the recorded config change routes (#205)", () => {
     expect(again.status).toBe(400);
     expect(harness.audit(changeId)).toMatchObject({ status: "applied", outcome: "confirmed" });
 
-    const proposed = await harness.propose({ kind: "unbind_channel", channel: "C0123456789" }, ["cli"]);
+    const proposed = await harness.propose({ kind: "set_workspace_limits", perPerson: 2 }, ["cli"]);
     const proposedId = (proposed.body.change as { changeId: string }).changeId;
     expect((await harness.admin("POST", `/v1/admin/changes/${proposedId}/outcome`, { body: { outcome: "applied" } })).status).toBe(400);
     expect(harness.audit(proposedId)).toMatchObject({ status: "pending" });

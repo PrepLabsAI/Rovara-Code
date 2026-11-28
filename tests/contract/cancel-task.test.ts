@@ -1,30 +1,27 @@
+// #1650: the old engine's thread workspaces (and so their running tasks) can no longer be made, and the name-only admin cancel of such a workspace refuses: the
+// workspace names its project by name alone, which no company holds. #1662 deletes these routes. A core task's stop is tested with the core.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import {
-  SLACK_CHANNEL, SLACK_TEAM, call, createBroker, ensureWorkspace, loadSlackBroker, markReady, registerSlackProject, serviceCall,
-} from "../support/slack-broker.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
 
-const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
-const pratik = "U0123456789";
 const bob = "U0456789012";
 const slackThread = { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1695500000.000001" };
+const at = "2026-11-28T12:00:00.000Z";
 
 beforeAll(async () => {
   await loadSlackBroker();
 });
 
-/** A bound thread whose workspace is running one coding task. */
-async function runningTask() {
+/** A company's project, and an old-engine workspace row of it (named by project name alone) running one task. */
+function oldWorkspaceRunningTask() {
   const broker = createBroker();
-  await registerSlackProject(broker.handler);
-  const workspaceId = (await ensureWorkspace(broker.handler, thread, pratik)).body.workspaceId as string;
-  markReady(broker.db, workspaceId);
-  const conversation = await serviceCall(broker.handler, thread, pratik, "POST", `/v1/service/workspaces/${workspaceId}/conversations`);
-  const task = await serviceCall(broker.handler, thread, pratik, "POST", `/v1/service/workspaces/${workspaceId}/tasks`, {
-    requestId: randomUUID(), conversationId: (conversation.body.conversation as { id: string }).id, prompt: "run the tests",
-  });
-  expect(task.status).toBe(202);
-  const taskOperationId = (task.body.operation as { id: string }).id;
+  seedCompanyProject(broker.db);
+  const workspaceId = randomUUID();
+  const taskOperationId = randomUUID();
+  broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: "o".repeat(64), projectName: "payments", projectRevision: 1,
+    deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "BUSY", activeOperationId: taskOperationId, fence: 1, createdAt: at, updatedAt: at });
+  broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: `OPERATION#${taskOperationId}`, entityType: "OPERATION", id: taskOperationId, workspaceId, kind: "task", status: "RUNNING", fence: 1, createdAt: at, updatedAt: at });
   return { ...broker, workspaceId, taskOperationId };
 }
 
@@ -38,83 +35,32 @@ async function stopEvent(handler: ReturnType<typeof createBroker>["handler"], us
 describe("the Slack stop command, in the broker (#126)", () => {
 
   it("refuses a thread in an unbound channel", async () => {
-    const { handler } = await runningTask();
+    const { handler } = oldWorkspaceRunningTask();
     const refused = await stopEvent(handler, bob, { ...slackThread, channelId: "C0999999999" });
     expect(refused).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN" } } });
   });
 
   it("never takes the internal path for a request that came through API Gateway", async () => {
-    const { db, handler, workspaceId, taskOperationId } = await runningTask();
+    const { db, handler, workspaceId, taskOperationId } = oldWorkspaceRunningTask();
     const response = await (handler as unknown as (event: unknown) => Promise<{ statusCode: number }>)({
       source: "agentx.slack-ingress", action: "stop-task", thread: slackThread, userId: bob,
       version: "2.0", rawPath: "/v1/anything", headers: {}, requestContext: { requestId: "r", http: { method: "POST" } },
     });
     expect(response.statusCode).not.toBe(200);
-    expect(db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${taskOperationId}`)).not.toMatchObject({ status: "CANCEL_REQUESTED" });
+    expect(db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${taskOperationId}`)).toMatchObject({ status: "RUNNING" });
   });
 });
 
-describe("an administrator cancelling a task (#126)", () => {
-  it("cancels any workspace's running task, and only for an administrator", async () => {
-    const { db, handler, workspaceId, taskOperationId } = await runningTask();
+describe("an administrator cancelling an old-engine workspace's task (#126, #1650)", () => {
+  it("still refuses a non-administrator, and refuses the administrator with no company, cancelling nothing", async () => {
+    const { db, handler, workspaceId, taskOperationId } = oldWorkspaceRunningTask();
     const path = `/v1/admin/workspaces/${workspaceId}/cancel`;
     const denied = await call(handler, { method: "POST", path, user: { subject: "not-an-admin" } });
     expect(denied.status).toBe(403);
-    const cancelled = await call(handler, { method: "POST", path, user: { subject: "admin-subject", admin: true } });
-    expect(cancelled).toMatchObject({ status: 202, body: { outcome: "CANCEL_REQUESTED", targetOperationId: taskOperationId } });
-    expect(db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${taskOperationId}`)).toMatchObject({ status: "CANCEL_REQUESTED" });
-    const again = await call(handler, { method: "POST", path, user: { subject: "admin-subject", admin: true } });
-    expect(again.body).toMatchObject({ outcome: "NOTHING_RUNNING" });
+    const refused = await call(handler, { method: "POST", path, user: { subject: "admin-subject", admin: true } });
+    expect(refused).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } } });
+    expect(db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${taskOperationId}`)).toMatchObject({ status: "RUNNING" });
+    expect(db.find((item) => item.entityType === "OPERATION" && item.kind === "cancel")).toHaveLength(0);
+    expect(db.find((item) => item.entityType === "OUTBOX")).toHaveLength(0);
   });
-});
-
-/**
- * Final review I2: the cancel is being written when its target's own result lands first
- * ("finished"), or when something else changed the target meanwhile ("changed").
- */
-function raceTheCancel(db: ReturnType<typeof createBroker>["db"], workspaceId: string, taskOperationId: string, mode: "finished" | "changed") {
-  const original = db.send;
-  let raced = 0;
-  db.send = async (command) => {
-    if (raced === 0 && command.constructor.name === "TransactWriteCommand" && JSON.stringify(command.input).includes("\"CANCEL_REQUESTED\"")) {
-      raced += 1;
-      if (mode === "finished") db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${taskOperationId}`)!.status = "SUCCEEDED";
-      throw Object.assign(new Error("Transaction cancelled"), { name: "TransactionCanceledException", CancellationReasons: [{ Code: "ConditionalCheckFailed" }] });
-    }
-    return original(command);
-  };
-  return () => raced;
-}
-
-const cancelOperations = (db: ReturnType<typeof createBroker>["db"], workspaceId: string) =>
-  db.find((item) => item.entityType === "OPERATION" && item.workspaceId === workspaceId && item.kind === "cancel");
-
-describe("the cancel routes when the cancel races its target (final review I2)", () => {
-
-  it("the administrator cancel reads a finished target as nothing running, and a changed one as WORKSPACE_BUSY", async () => {
-    const finished = await runningTask();
-    raceTheCancel(finished.db, finished.workspaceId, finished.taskOperationId, "finished");
-    const path = (workspaceId: string) => `/v1/admin/workspaces/${workspaceId}/cancel`;
-    const nothing = await call(finished.handler, { method: "POST", path: path(finished.workspaceId), user: { subject: "admin-subject", admin: true } });
-    expect(nothing).toMatchObject({ status: 202, body: { outcome: "NOTHING_RUNNING", workspaceId: finished.workspaceId } });
-    expect(nothing.body).not.toHaveProperty("cancelOperationId");
-
-    const changed = await runningTask();
-    raceTheCancel(changed.db, changed.workspaceId, changed.taskOperationId, "changed");
-    const busy = await call(changed.handler, { method: "POST", path: path(changed.workspaceId), user: { subject: "admin-subject", admin: true } });
-    expect(busy.body).toMatchObject({ error: { code: "WORKSPACE_BUSY" } });
-  });
-});
-
-describe("a task that finishes just before the cancel is written (#196)", () => {
-
-  it("the administrator cancel names the final status too when the task had finished before the cancel read it", async () => {
-    const { db, handler, workspaceId, taskOperationId } = await runningTask();
-    // The result is recorded but the workspace still names the task as its active operation.
-    db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${taskOperationId}`)!.status = "FAILED";
-    const answer = await call(handler, { method: "POST", path: `/v1/admin/workspaces/${workspaceId}/cancel`, user: { subject: "admin-subject", admin: true } });
-    expect(answer).toMatchObject({ status: 202, body: { outcome: "NOTHING_RUNNING", workspaceId, finishedStatus: "FAILED" } });
-    expect(cancelOperations(db, workspaceId)).toHaveLength(0);
-  });
-
 });

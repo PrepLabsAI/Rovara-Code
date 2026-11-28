@@ -1,6 +1,6 @@
 // tests/contract/config-limits-change.test.ts
 // Spec 025 FR-053, E17, E19: agentx config set limits.* plans the change, shows it, asks, and applies
-// it through the admin change path with the cli method; the broker's next creation uses it.
+// it through the admin change path with the cli method.
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { executeCli } from "../../packages/cli/src/main.js";
 import { InMemoryTokenStore } from "../../packages/cli/src/token-store.js";
 import { runConfigSet, type ConfigServices } from "../../packages/cli/src/config/commands.js";
 import { createAdminChangeBroker } from "../support/admin-change-broker.js";
-import { SLACK_CHANNEL, SLACK_TEAM, ensureWorkspace } from "../support/slack-broker.js";
+import { SLACK_TEAM } from "../support/slack-broker.js";
 import { configServicesFor } from "../support/config-services.js";
 import { MemoryParameterStore } from "../support/memory-parameter-store.js";
 
@@ -28,9 +28,11 @@ const LEGACY_REFUSAL = "limits.workspacesPerMember changes through AgentX's admi
 const SESSION = { controlPlaneUrl: "https://abc123.execute-api.us-east-1.amazonaws.com", accessToken: "admin-token-for-tests" };
 
 describe("agentx config set limits.* (FR-053, owner requirement)", () => {
-  it("shows who is over the new limit, asks, and the next creation uses it", async () => {
+  it("shows who is over the new limit, asks, and applies it", async () => {
     const harness = await createAdminChangeBroker();
-    for (const ts of ["1695500000.000401", "1695500000.000402", "1695500000.000403"]) await ensureWorkspace(harness.handler, `${SLACK_TEAM}/${SLACK_CHANNEL}/${ts}`, "U0PRIYA001");
+    // The member's open-workspace counters, as the Slack workspace path keeps them (seeded: the old thread workspace route refuses since #1650).
+    harness.db.set({ pk: `SLACK_LIMIT#${SLACK_TEAM}`, sk: "MEMBER#U0PRIYA001", count: 3 });
+    harness.db.set({ pk: `SLACK_LIMIT#${SLACK_TEAM}`, sk: "ORGANIZATION", count: 3 });
     const asked: string[] = [];
     const services: ConfigServices = await configServicesFor({
       adminSession: async () => ({ controlPlaneUrl: "https://abc123.execute-api.us-east-1.amazonaws.com", accessToken: "admin-token-for-tests" }),
@@ -42,9 +44,6 @@ describe("agentx config set limits.* (FR-053, owner requirement)", () => {
     expect(harness.db.get("SETTINGS", "WORKSPACE_LIMITS")).toMatchObject({ perPerson: 2, perOrganization: 20 });
     const audit = harness.db.find((item) => item.entityType === "ADMIN_CHANGE_AUDIT")[0];
     expect(audit).toMatchObject({ kind: "set_workspace_limits", methodUsed: "cli", outcome: "confirmed" });
-    // Existing workspaces keep running; the next one for this member is refused, another member's is not.
-    expect((await ensureWorkspace(harness.handler, `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000404`, "U0PRIYA001")).body).toMatchObject({ outcome: "LIMIT_REACHED", limit: "MEMBER", maximum: 2 });
-    expect((await ensureWorkspace(harness.handler, `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000405`, "U0OMAR0001")).body).toMatchObject({ outcome: "WORKSPACE", created: true });
   });
 
   it("refuses a value out of range before anything is planned", async () => {

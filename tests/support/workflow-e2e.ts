@@ -85,7 +85,7 @@ import { signedInClient, type ToolAnswer } from "./mcp-broker-client.js";
 import { FAUX_MODEL, fauxModelRuntime } from "./faux-model.js";
 import { workflowModel, type WorkflowTurn } from "./faux-scripts.js";
 import { planAnswer, planDocument, turnPlanIntoMarkdown } from "./plan-documents.js";
-import { SLACK_CHANNEL, SLACK_TEAM, call, orchestratorPrincipal, registerSlackProject, type Handler } from "./slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, call, orchestratorPrincipal, seedCompanyProject, type Handler } from "./slack-broker.js";
 import { SlackPostError } from "../../packages/broker/src/aws/slack-web.js";
 import type { SlackRequestQueue } from "../../packages/broker/src/developer/page-comments.js";
 import { StrictSlackWeb } from "./strict-slack.js";
@@ -413,8 +413,11 @@ export async function createWorkflowE2E(options: {
       firstSignInAt: "x", lastSignInAt: "x", revoked: false });
   }
   const readiness = options.readiness ?? [E2E_CHECK];
-  await registerSlackProject(harness.handler, { readiness,
+  // #1650: project "payments" as a company install holds it (its company's own partition and channel binding); the name-only admin registration refuses now.
+  seedCompanyProject(db, { readiness,
     ...(options.optionalChecks === undefined ? {} : { developerTasks: { optionalWorkflowChecks: options.optionalChecks } }) });
+  // This harness's Slack runs without company mode, so its channel binding is still read from the unscoped row (the Slack half of #1650 removes that read).
+  db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "a".repeat(64), updatedAt: "2026-11-28T12:00:00.000Z" });
   if (options.e2ePolicy !== undefined) {
     // Model a previously approved project setup policy without exercising the separate setup-approval workflow here.
     const project = db.find((item) => item.entityType === "PROJECT" && item.definition !== undefined && (item.definition as { name: string }).name === "payments")[0];

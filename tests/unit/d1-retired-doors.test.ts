@@ -10,9 +10,12 @@ import { RETIRED_SCHEDULE_ANSWER, RETIRED_SCHEDULE_SOURCES, isRetiredScheduleEve
 import { SLACK_RETIRED_BUTTON_CODE, SLACK_RETIRED_BUTTON_WORDS, recordRetiredSlackButtonNote } from "../../packages/broker/src/aws/slack-retired-buttons.js";
 import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../../packages/broker/src/developer/workflow-actions.js";
 import { createDeveloperTaskBroker, MAYA } from "../support/developer-task-broker.js";
-import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, ensureWorkspace, loadSlackBroker, markReady, registerSlackProject, serviceCall } from "../support/slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, loadSlackBroker, seedCompanyProject, serviceCall } from "../support/slack-broker.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { SLACK_THREAD_OWNER_ISSUER } from "@agentx/contracts";
+import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
 const thread = { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1695500000.000100" };
@@ -172,18 +175,21 @@ describe("the admin routes of the old engine are not routes", () => {
 describe("the oldest engine's workspace routes do not reach a core task's workspace (the outbox gap)", () => {
   const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
   const user = "U0123456789";
+  const at = "2026-11-28T12:00:00.000Z";
   beforeAll(async () => { await loadSlackBroker(); });
 
   it("a task posted to a workspace the core holds is refused as a missing workspace and writes nothing at all (no operation, no outbox row)", async () => {
     const broker = createBroker();
-    await registerSlackProject(broker.handler);
-    const workspaceId = (await ensureWorkspace(broker.handler, thread, user)).body.workspaceId as string;
-    markReady(broker.db, workspaceId);
-    const conversation = await serviceCall(broker.handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/conversations`);
-    const body = { requestId: randomUUID(), conversationId: (conversation.body.conversation as { id: string }).id, prompt: "run the tests" };
-    // The workspace is the oldest engine's: the same post is taken (the control).
+    seedCompanyProject(broker.db);
+    // The install's unscoped channel binding, and a thread workspace row as the oldest engine wrote it (its project named by name alone).
+    broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "operator", updatedAt: at });
+    const workspaceId = randomUUID();
+    broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: ownerKeyForSubject(SLACK_THREAD_OWNER_ISSUER, thread), projectName: "payments",
+      projectRevision: 1, deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "READY", activeOperationId: null, fence: 1, createdAt: at, updatedAt: at });
+    const body = { requestId: randomUUID(), conversationId: randomUUID(), prompt: "run the tests" };
+    // The workspace is the oldest engine's: the post reaches its project lookup, which names no company (#1650) (the control).
     const control = await serviceCall(broker.handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/tasks`, body);
-    expect(control.status).toBe(202);
+    expect(control).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } } });
     // Make it a core task's workspace: its task pointer and the task's mark exist.
     const coreTaskId = randomUUID();
     broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "DEVELOPER_TASK", entityType: "DEVELOPER_TASK_POINTER", taskId: coreTaskId });
@@ -193,6 +199,7 @@ describe("the oldest engine's workspace routes do not reach a core task's worksp
     expect(refused).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND" } } });
     expect(JSON.stringify(refused.body)).toContain("workspace not found");
     expect(broker.db.find(() => true).length).toBe(before);
+    expect(broker.db.find((row) => row.entityType === "OPERATION" || row.entityType === "OUTBOX")).toEqual([]);
   });
 });
 

@@ -11,8 +11,8 @@ import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.j
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import type { CoreEntryCaller, CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import type { ChatThreadInput, ChatThreadInputResult } from "../../packages/broker/src/core-host/chat-thread-input.js";
-import { bindSlackChannelInCompany, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
-import { SLACK_CHANNEL, SLACK_TEAM, loadSlackBroker } from "../support/slack-broker.js";
+import { createDeveloperTaskBroker } from "../support/developer-task-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa";
 const USER = "U0SHARED00";
@@ -27,11 +27,11 @@ beforeAll(async () => { await loadSlackBroker(); });
 
 /** A company-mode broker (one Slack workspace of company A, one linked person) over a fake core entry that records each reply it is given. */
 async function world(options: { entry?: "none" | "no-thread-input"; stamp?: boolean; guard?: Record<string, unknown> | null; company?: string; installTeam?: true } = {}) {
-  const h = await createDeveloperTaskBroker({ channelMembers: async (r) => ({ ok: true, memberOf: r.channelIds }) });
+  const h = await createDeveloperTaskBroker({ register: false, channelMembers: async (r) => ({ ok: true, memberOf: r.channelIds }) });
   const store = new MemoryDocumentStore();
   const company = options.company ?? A;
-  // DEC 254zzz80: a NAMED company's channel binding lives in its own partition.
-  bindSlackChannelInCompany(h.db, company);
+  // DEC 254zzz80 / #1650: the project, and the channel's binding, live in the company's own partition.
+  seedCompanyProject(h.db, { companyId: company });
   const workspaces = { store, getProject: async () => ({ companyId: company }), linkUrl: (code: string) => `https://example.test/review/link/${code}`,
     requireCompany: async (team: string): Promise<string> => { if (team !== SLACK_TEAM) throw Error("private"); return company; }, tokenForEvent: vi.fn(async () => ({ companyId: company, token: "x" })) };
   const code = await issueChannelLinkCode({ store, orgId: company, now: Date.now }, { channel: "slack", tenant: SLACK_TEAM, userId: USER });

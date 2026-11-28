@@ -1,13 +1,13 @@
+// #1650: the old engine's thread routes the Slack service's thread client calls (thread workspaces, preparation, closure, project models) find the channel's project
+// by name alone, which no company holds, so they refuse; #1662 deletes them. What stays here: the client's request bodies and how it reports a refusal.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { parseSlackThreadSubject } from "../../packages/contracts/src/slack.js";
 import { createSignedServiceFetch } from "../../packages/slack-service/src/signing-fetch.js";
 import { createThreadApi } from "../../packages/slack-service/src/thread-api.js";
 import { brokerFetch } from "../support/broker-fetch.js";
-import {
-  SLACK_CHANNEL, SLACK_TEAM, createBroker, ensureWorkspace, finishOperation, lazyEnsureWorkspace, loadSlackBroker, markReady, registerSlackProject, serviceCall,
-  type Handler,
-} from "../support/slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, createBroker, loadSlackBroker, seedCompanyProject, type Handler } from "../support/slack-broker.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const pratik = "U0123456789";
@@ -29,94 +29,34 @@ function threadApi(handler: Handler, sent: unknown[] = []) {
   return createThreadApi({ controlPlaneUrl: "https://agentx.example.test", signedFetch });
 }
 
+/** A company's project, plus the install's unscoped channel binding the old thread routes read, so the refusal is the project lookup's. */
+function brokerWithBoundChannel() {
+  const broker = createBroker();
+  seedCompanyProject(broker.db);
+  broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
+    projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
+  return broker;
+}
+
 describe("the Slack service's thread client", () => {
-  it("prepares a thread with no compute through the prepare route", async () => {
-    const { handler } = createBroker();
-    await registerSlackProject(handler);
-    const workspaceId = (await lazyEnsureWorkspace(handler, thread, pratik)).body.workspaceId as string;
-    expect(await threadApi(handler).prepareWorkspace!(randomUUID())).toEqual({
-      outcome: "WORKSPACE", workspaceId, status: "PREPARING", operationId: expect.any(String) as string, created: true,
-    });
-  });
-
-  it("answers a close request in an empty thread as before the move", async () => {
-    const { handler } = createBroker();
-    await registerSlackProject(handler);
-    expect(await threadApi(handler).startClose(randomUUID())).toEqual({ outcome: "NOT_FOUND" });
-  });
-
   it("sends explicit discard authorization only when requested", async () => {
-    const { handler } = createBroker();
-    await registerSlackProject(handler);
+    const { handler } = brokerWithBoundChannel();
     const sent: unknown[] = [];
     const requestId = randomUUID();
-    await threadApi(handler, sent).startClose(requestId, true);
-    expect(sent).toEqual([{ requestId, includeSharedTask: true, discard_unpublished: true }]);
+    await threadApi(handler, sent).startClose(requestId, true).catch(() => undefined);
+    await threadApi(handler, sent).startClose(requestId).catch(() => undefined);
+    expect(sent).toEqual([{ requestId, includeSharedTask: true, discard_unpublished: true }, { requestId, includeSharedTask: true }]);
   });
 
-  it("reports a refused request with the broker's code, as before the move", async () => {
-    const { handler } = createBroker();
-    await registerSlackProject(handler, { bind: false });
-    await expect(threadApi(handler).ensureWorkspace(randomUUID())).rejects.toThrow(/^thread workspace request failed: FORBIDDEN /);
-    await expect(threadApi(handler).prepareWorkspace!(randomUUID())).rejects.toThrow(/^thread workspace preparation failed: FORBIDDEN /);
-    await expect(threadApi(handler).listProjectModels!()).rejects.toThrow(/^project model list failed: FORBIDDEN /);
-  });
-
-  it("lists and selects the bound project's coding model through signed service routes", async () => {
-    const { handler } = createBroker();
-    await registerSlackProject(handler, { models: {
-      default: { provider: "amazon-bedrock", modelId: "balanced", label: "Balanced" },
-      approved: [
-        { provider: "amazon-bedrock", modelId: "balanced", label: "Balanced" },
-        { provider: "amazon-bedrock", modelId: "fast", label: "Fast" },
-      ],
-    } });
+  it("reports the old thread routes' no-company refusal with the broker's code and message, and finds no workspace to prepare or close", async () => {
+    const { handler } = brokerWithBoundChannel();
     const api = threadApi(handler);
-    await expect(api.listProjectModels!()).resolves.toMatchObject({ source: "default", current: { label: "Balanced" } });
-    await expect(api.selectProjectModel!({ provider: "amazon-bedrock", modelId: "fast" })).resolves.toMatchObject({ source: "selection", current: { label: "Fast" } });
-  });
-
-  // Issue 167: the turn that gave up for good cancels its task through the existing cancel route.
-  describe("cancelling a thread's task", () => {
-    async function runningTask() {
-      const broker = createBroker();
-      await registerSlackProject(broker.handler);
-      const workspaceId = (await ensureWorkspace(broker.handler, thread, pratik)).body.workspaceId as string;
-      markReady(broker.db, workspaceId);
-      const conversation = await serviceCall(broker.handler, thread, pratik, "POST", `/v1/service/workspaces/${workspaceId}/conversations`);
-      const task = await serviceCall(broker.handler, thread, pratik, "POST", `/v1/service/workspaces/${workspaceId}/tasks`, {
-        requestId: randomUUID(), conversationId: (conversation.body.conversation as { id: string }).id, prompt: "run the tests",
-      });
-      expect(task.status).toBe(202);
-      return { ...broker, workspaceId, operationId: (task.body.operation as { id: string }).id };
-    }
-
-    it("asks the worker to cancel the running task through the operation cancel route", async () => {
-      const { db, handler, workspaceId, operationId } = await runningTask();
-      const paths: string[] = [];
-      const toBroker = brokerFetch(handler);
-      const signedFetch = createSignedServiceFetch({
-        region: "us-east-1", credentials: { accessKeyId: "test-key", secretAccessKey: "test-secret" },
-        thread: parseSlackThreadSubject(thread), userId: pratik,
-        baseFetch: async (input, init) => {
-          paths.push(`${init?.method ?? "GET"} ${new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).pathname}`);
-          return toBroker(input, init);
-        },
-      });
-      expect(await createThreadApi({ controlPlaneUrl: "https://agentx.example.test", signedFetch }).cancelOperation!(workspaceId, operationId))
-        .toEqual({ outcome: "requested" });
-      expect(paths).toEqual([`POST /v1/service/workspaces/${workspaceId}/operations/${operationId}/cancel`]);
-      expect(db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${operationId}`)).toMatchObject({ status: "CANCEL_REQUESTED" });
-      const cancel = db.find((item) => item.entityType === "OUTBOX" && (item.invocation as { kind?: string } | undefined)?.kind === "cancel")[0];
-      expect(cancel?.invocation).toMatchObject({ kind: "cancel", payload: { targetOperationId: operationId } });
-    });
-
-    it("answers a task that already finished as finished, with its status, and queues no cancel", async () => {
-      const { db, handler, workspaceId, operationId } = await runningTask();
-      await finishOperation(handler, db, workspaceId, operationId, "SUCCEEDED");
-      expect(await threadApi(handler).cancelOperation!(workspaceId, operationId)).toEqual({ outcome: "finished", status: "SUCCEEDED" });
-      expect(db.find((item) => item.entityType === "OUTBOX" && (item.invocation as { kind?: string } | undefined)?.kind === "cancel")).toHaveLength(0);
-    });
-
+    const refused = (failure: string) => `${failure}: FORBIDDEN ${NO_COMPANY_REFUSED}`;
+    await expect(api.ensureWorkspace(randomUUID())).rejects.toThrow(refused("thread workspace request failed"));
+    // No thread workspace could be made, so there is none to prepare or close.
+    await expect(api.prepareWorkspace!(randomUUID())).rejects.toThrow(/^thread workspace preparation failed: NOT_FOUND /);
+    await expect(api.startClose(randomUUID())).resolves.toEqual({ outcome: "NOT_FOUND" });
+    await expect(api.listProjectModels!()).rejects.toThrow(refused("project model list failed"));
+    await expect(api.selectProjectModel!({ provider: "amazon-bedrock", modelId: "fast" })).rejects.toThrow(refused("project model selection failed"));
   });
 });

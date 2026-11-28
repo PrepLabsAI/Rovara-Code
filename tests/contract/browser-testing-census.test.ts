@@ -80,7 +80,8 @@ describe("accounts are renewed only after a PASSED browser check, after its verd
 describe("the old admin route keeps refusing a company's e2e registration", () => {
   it("broker.ts still refuses a named company's e2e policy or setup approval, and its words point to the Browser testing page", () => {
     const broker = read("aws/broker.ts");
-    expect(broker).toContain("if (ownCompany !== undefined && (definition.e2e !== undefined || setupApproval !== undefined)) throw agentXError(\"FORBIDDEN\", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);");
+    // #1650: every registration names a company now (requireNamedCompany), so the refusal is unconditional.
+    expect(broker).toContain("if (definition.e2e !== undefined || setupApproval !== undefined) throw agentXError(\"FORBIDDEN\", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);");
     expect(broker).toMatch(/NAMED_COMPANY_SETUP_APPROVAL_REFUSED = "[^"]*Browser testing page/u);
     // The legacy account rows are still written under the legacy company only by that route; the new path never names it.
     for (const path of browserFiles) expect(read(path), path).not.toMatch(/LEGACY_E2E_COMPANY|IMPLICIT_COMPANY_ID/u);
