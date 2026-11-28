@@ -90,7 +90,12 @@ web app; owner decision 254zzz91): changing a member's role or removing them, ma
 changing a project's cost or approval settings or loosening its merge rules, allowing automatic runs, and
 disconnecting GitHub, Slack or Linear (owner decision 254zzz99). Any other
 client (the Rovara CLI, an AI tool, another full-access client) gets 403 "Do this on the Rovara website". There is no
-extra confirm step. An `acr_values` value (`step-up` included) is ignored: the
+extra confirm step.
+
+Changes to a company's people are the exception (#1648): changing a member's role, removing a member, finishing a
+removal's hand-over and resending an invite are also accepted from the Rovara CLI's own sign-in (`rovara login <url>`),
+so an owner or admin can run their company without the website. Any other sign-in client, even with full access, gets
+403 "Do this on the Rovara website or with the rovara CLI". An `acr_values` value (`step-up` included) is ignored: the
 sign-in is an ordinary one, and no token carries `step_up_at` or `step_up_amr`. There is no factor email, no passkey
 and no `StepUpEmailSender` stack parameter.
 

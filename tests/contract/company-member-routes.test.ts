@@ -3,7 +3,7 @@
 // The hand-over itself (DEC 254zzz84 (5)) is company-member-handover.test.ts.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { AgentXError } from "@agentx/contracts";
+import { AGENTX_CLI_CLIENT_ID, AgentXError, DEVELOPER_TOKEN_AUDIENCE, PEOPLE_CHANGE_CLIENTS_MESSAGE } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyMemberActionsThroughLambda } from "../../packages/broker/src/aws/company-member-forwarding.js";
@@ -27,9 +27,12 @@ const member = (id: string, action: "removal-preview" | "removal" | "role") => `
 const ROLES: Record<string, string> = { [OWNER]: "owner", [ADMIN]: "admin", [MEMBER]: "member", [OWNER2]: "owner", [OTHER]: "admin" };
 const nothingMoved = { agents: 0, chains: 0, projects: 0, tasks: 0, tasksLeft: 0 };
 
-function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boolean } = {}) {
+function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boolean; cli?: boolean } = {}) {
   const db = new FakeDynamoDb({ seed: 7 });
-  const claims: Record<string, unknown> = { azp: "web-app", env: "test", sub: ADMIN, sid: "s-admin", amr: "slack" };
+  // #1648: `cli` signs in with the Rovara CLI's own token (no sign-in client), as `rovara login <url>` does.
+  const claims: Record<string, unknown> = options.cli === true
+    ? { iss: "https://signin.example.test", aud: DEVELOPER_TOKEN_AUDIENCE, azp: AGENTX_CLI_CLIENT_ID, env: "test", sub: ADMIN, sid: "s-admin", amr: "slack" }
+    : { azp: "web-app", env: "test", sub: ADMIN, sid: "s-admin", amr: "slack" };
   db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, installLevel: true, secretHash: "f".repeat(64), ...(options.fullAccess === false ? { scopes: ["tasks:read"] } : { fullAccess: true }),
     // Owner DEC 254zzz91: the operator-marked Rovara website client by default (role changes and removals are its acts alone).
     ...(options.webApp === false || options.fullAccess === false ? {} : { webApp: true }), createdAt: TIME, updatedAt: TIME, updatedBy: "admin" });
@@ -39,7 +42,7 @@ function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boole
   };
   for (const [id, name] of [[OWNER, "Olive"], [ADMIN, "Ada"], [MEMBER, "Max"], [OWNER2, "Odo"], [OTHER, "Bea"]] as const) {
     db.set({ pk: `DEVELOPER#${id}`, sk: "META", developerId: id, provider: "slack", displayName: name, email: `${name.toLowerCase()}@example.test`, revoked: false });
-    db.set({ pk: `SESSION#${SESSIONS[id]}`, sk: "META", sessionId: SESSIONS[id], developerId: id, amr: "slack", clientId: "web-app", startedAt: new Date(NOW - 60_000).toISOString(), endsAt: NOW / 1000 + 3600 });
+    db.set({ pk: `SESSION#${SESSIONS[id]}`, sk: "META", sessionId: SESSIONS[id], developerId: id, amr: "slack", ...(options.cli === true ? {} : { clientId: "web-app" }), startedAt: new Date(NOW - 60_000).toISOString(), endsAt: NOW / 1000 + 3600 });
   }
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(MEMBER, A, "member"); join(OTHER, B, "admin");
   const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
@@ -169,6 +172,26 @@ describe("who may use the routes", () => {
 });
 
 describe("removal and role change", () => {
+
+  // #1648 (owner decision 2026-11-28): the Rovara CLI's own token changes a company's people as the website's client does.
+  it("the CLI's own token changes a role and removes a member", async () => {
+    const h = world({ cli: true });
+    expect(await h.call("PUT", member(MEMBER, "role"), { role: "admin" })).toEqual({ status: 200, body: { ok: true } });
+    expect(h.role(MEMBER)).toBe("admin");
+    expect((await h.call("POST", member(MEMBER, "removal"), { requestId: randomUUID(), expectedRole: "admin" })).status).toBe(200);
+    expect(h.revoked(MEMBER)).toBe(true);
+    // The role rules still hold: an admin never changes an owner.
+    expect(await h.call("PUT", member(OWNER, "role"), { role: "member" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
+  });
+
+  it("a full-access client that is neither the website's nor the CLI's changes no one, and says where to", async () => {
+    const h = world({ webApp: false });
+    expect(await h.call("PUT", member(MEMBER, "role"), { role: "admin" })).toEqual(refusal(403, "FORBIDDEN", PEOPLE_CHANGE_CLIENTS_MESSAGE));
+    expect(await h.call("POST", member(MEMBER, "removal"))).toEqual(refusal(403, "FORBIDDEN", PEOPLE_CHANGE_CLIENTS_MESSAGE));
+    expect(h.role(MEMBER)).toBe("member");
+    // Reads stay open to it.
+    expect((await h.call("GET", MEMBERS)).status).toBe(200);
+  });
 
   it("an admin promotes a member to admin with no step-up, and T3b's removed-member refusal keeps its fixed words", async () => {
     const h = world();

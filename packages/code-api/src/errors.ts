@@ -174,6 +174,12 @@ export const TRASH_EXPIRED_MESSAGE = "This discarded work was removed after 7 da
  */
 export const ON_THE_WEBSITE_MESSAGE = "Do this on the Rovara website: the command line and AI tools cannot make this change.";
 
+/**
+ * #1648 (owner decision 2026-11-28): what a change to a company's people (a role, a removal, a hand-over, an invite's resend) says (403 FORBIDDEN) when it comes from a
+ * sign-in client that is neither the Rovara website's own nor the Rovara CLI's own token. Those two may make it.
+ */
+export const PEOPLE_CHANGE_CLIENTS_MESSAGE = "Do this on the Rovara website or with the rovara CLI: this sign-in cannot make this change.";
+
 /** What LAST_OWNER (409) says: the organization's last owner may not step down, leave or be removed. */
 export const LAST_OWNER_MESSAGE = "An organization needs at least one owner. Make someone else an owner first.";
 

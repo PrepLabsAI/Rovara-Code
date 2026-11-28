@@ -15,8 +15,8 @@
 //   - A person of another company, a missing person and an id that does not read all answer the same "member not found".
 //   - Only an owner may change or remove an owner, or make someone an owner (DEC 232e). A live owner may step down in their own role, but cannot leave their company without another live owner.
 //     Self-removal and an admin's self-change are refused.
-//   - DEC 254zzz73: there is no step-up; a removal or a role change needs the signed-in admin's live membership and the role rules above, read now, and (DEC 254zzz91)
-//     the Rovara website's own client (`webApp`): the CLI's token or an AI tool's is refused with ON_THE_WEBSITE_MESSAGE.
+//   - DEC 254zzz73: there is no step-up; a removal or a role change needs the signed-in admin's live membership and the role rules above, read now, and the
+//     Rovara website's own client (`webApp`) or, since #1648, the Rovara CLI's own token; any other sign-in client is refused with PEOPLE_CHANGE_CLIENTS_MESSAGE.
 //   - DEC 254zzz84 (5), removal with a hand-over (company-member-handover.ts): the remover picks a successor (default: themselves), a live member of the same company.
 //     The removal fences the role the remover saw and the live successor inside T3b's own transaction, then moves what the person owned (agents, chains, open tasks
 //     the successor can own) in ONE transaction with the removal record and the audit record. The request id makes it idempotent: the same id finishes or repeats
@@ -30,7 +30,7 @@
 //     leaves the removal "not finished" (the same request drops it); sessions never block. Their administrator grants are the hand-over's. Code keeps no monthly limit override per member to drop.
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { AgentXError, ON_THE_WEBSITE_MESSAGE, OrgIdSchema, agentXError, companyLog, type DocumentStore, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, type OrgRole } from "@agentx/contracts";
+import { AgentXError, OrgIdSchema, PEOPLE_CHANGE_CLIENTS_MESSAGE, agentXError, companyLog, type DocumentStore, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, type OrgRole } from "@agentx/contracts";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { Membership, membershipKey, ownPartitionRow, recordInCompany } from "./company-check.js";
 import { grantsPkFor, namedCompany } from "./company-layout.js";
@@ -204,7 +204,7 @@ function unwrap(reply: CompanyMemberReply): Extract<CompanyMemberReply, { ok: tr
  * Company admin routes. The caller is already authenticated and its route row (`full`) applied; `companyId` is the company its live membership names (resolveCompany).
  * The membership is read again here, so a role or company that changed since is what counts.
  */
-export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input: { caller: DeveloperCaller; companyId: string; webApp?: boolean }, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input: { caller: DeveloperCaller; companyId: string; mayChange?: boolean }, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const { caller, companyId } = input;
   let me: z.infer<typeof Membership> | undefined;
   try { me = await membershipOf(ctx, caller.developerId); } catch (error) { rethrowMembershipReadFailure(error); me = undefined; }
@@ -239,8 +239,9 @@ export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input:
   }
   const selfStepDown = targetId === caller.developerId && target.role === "owner" && me.role === "owner" && match[2] === "role";
   if (targetId === caller.developerId && !selfStepDown) throw agentXError("FORBIDDEN", OWN_MEMBERSHIP);
-  // Owner DEC 254zzz91: a role change or a removal is made only from the Rovara website's own client (never the CLI's or an AI tool's token); reads and the preview are not.
-  if (input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
+  // A role change, a removal or a hand-over is made only from the Rovara website's own client or, since #1648 (owner decision 2026-11-28), the Rovara CLI's own token
+  // (`changesCompanyPeople`); any other sign-in client is refused. Reads and the preview are not limited.
+  if (input.mayChange !== true) throw agentXError("FORBIDDEN", PEOPLE_CHANGE_CLIENTS_MESSAGE);
   if (match[2] === "handover") {
     const parsed = FinishBody.safeParse(body(request));
     if (!parsed.success) throw agentXError("CONFIG_INVALID", FINISH_BODY);
