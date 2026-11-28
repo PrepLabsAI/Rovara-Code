@@ -14,6 +14,7 @@ import { withoutGithubSignIn } from "../support/github-signin-template.js";
 import { withoutDnsFirewall, withoutDnsFirewallAccess, withoutGatewayAccess, withoutSwitchoverControlPlaneParity } from "../support/switchover-parity-template.js";
 import { normalizedTemplate } from "../support/template-snapshot.js";
 import { withoutInstallCompanyOutput } from "../support/install-company-output-template.js";
+import { withInstallCompanyJoinGrant, withoutInstallCompanyJoinGrant } from "../support/install-company-join-grant-template.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 import { withoutSlackCompanyMode, withoutSlackCompanyService } from "../support/slack-company-template.js";
 import { createHash } from "node:crypto";
@@ -301,7 +302,8 @@ describe("named environment templates", () => {
       it("removing only Batch F additions preserves code/next's agentx-staging-control-plane template", () => {
         // F1 L1a-1: the two deleted invitation switches are put back innermost (Rule D, tests/support/task-people-invitations-template.ts), so this older pin holds as recorded.
         // Linear webhook guard: the Linear route's throttle and alarm are asserted and taken out too (outermost), so this recorded pin still holds.
-        const beforeBatchF = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBatchFAdditions(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyOutput(stack.stackName, normalizedTemplate(stack))))), "named")), { named: true, sites: PUBLIC_API_SITES }), { env: "staging" }), STAGING)))));
+        // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
+        const beforeBatchF = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBatchFAdditions(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyOutput(stack.stackName, withoutInstallCompanyJoinGrant(normalizedTemplate(stack)))))), "named")), { named: true, sites: PUBLIC_API_SITES }), { env: "staging" }), STAGING)))));
         // D1-2 (declared change set, D1-PLAN section 8, rebased onto train 90): every pin below moved for exactly the removal of the three recovery Schedules, the two Scheduler roles and their policies (and, in the named template, the PlanEvidence function, its log group, role and policy); the removed resources were in every older state these pins describe.
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was e9e3bb2f...
         expect(createHash("sha256").update(JSON.stringify(beforeBatchF)).digest("hex")).toBe("9a8064823cfec3a675dc9dbfd5991fde22f166e3abffe61089a3bab8049929db");
@@ -309,7 +311,8 @@ describe("named environment templates", () => {
     }
     it(`${stack.stackName} is unchanged`, () => {
       // DEC 254zzz432: the alarm is taken out first, so every pin below holds as recorded (checked to be exactly one resource).
-      let template = stack.stackName === "agentx-staging-control-plane" ? withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutInstallCompanyOutput(stack.stackName, normalizedTemplate(stack)), STAGING)) : withoutInstallCompanyOutput(stack.stackName, normalizedTemplate(stack));
+      // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
+      let template = stack.stackName === "agentx-staging-control-plane" ? withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutInstallCompanyOutput(stack.stackName, withoutInstallCompanyJoinGrant(normalizedTemplate(stack))), STAGING)) : withoutInstallCompanyOutput(stack.stackName, normalizedTemplate(stack));
       // SIGNIN-MEMBER-CONDITIONCHECK, DEC 254zzz282 B014-A: pin the new full synth
       // before the existing normalizers, then preserve every old policy/snapshot assertion.
       if (stack.stackName === "agentx-staging-control-plane") {
@@ -363,6 +366,8 @@ describe("named environment templates", () => {
         // same strippers (the machine-gone additions and the relay setting out first, as on code/next) are applied to `template` itself rather than to the put-back copy the pins above were taken from.
         const currentBeforePublicApi = withoutPublicApiUrl(structuredClone(withoutLinearWebhookGuard(withoutCoreOutboxStreamRelay(structuredClone(withRelayOnly)))), { named: true, sites: PUBLIC_API_SITES });
         template = withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutApiAccessLog(withoutDispatcherLessonsPeople(currentBeforePublicApi), { env: "staging" })));
+        // #1643: the INSTALL_COMPANY key is put back for the exact sign-in policy assertion below (tests/support/company-import-reads-template.ts).
+        template = withInstallCompanyJoinGrant(template);
       }
       // COGNITO-WRITE-ATTRIBUTES (2026-11-25): the identity stack's client WriteAttributes and the pool's UserAttributeUpdateSettings are asserted exactly and taken out, so the recorded snapshot holds.
       if (stack.stackName === "agentx-staging-identity") template = withoutCognitoWriteAttributes(structuredClone(template));

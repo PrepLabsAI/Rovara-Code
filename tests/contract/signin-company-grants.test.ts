@@ -8,6 +8,7 @@ import { buildAgentXApp } from "../../infra/lib/app.js";
 import { companyScoped, IMPLICIT_COMPANY_ID, newCompanyInviteCode } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { CompanyImportStore } from "../../packages/broker/src/developer/company-import.js";
+import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { companyIssuerSecretName } from "../../packages/broker/src/developer/company-issuer.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
@@ -73,6 +74,32 @@ describe("the sign-in function's company grants (DEC 254zzz33)", () => {
     for (const call of seen.filter((call) => needed.includes(shape(call)))) expect(before.allows(call), shape(call)).toBe(false);
     // Every company-scoped partition read or written is X's, B's or the built-in company's own (no other).
     expect([...new Set(seen.filter((call) => call.pk.startsWith("ORG#")).map((call) => call.pk.split("#")[1]))].filter((id) => id !== X && id !== B && id !== IMPLICIT_COMPANY_ID)).toEqual([]);
+  });
+
+  it("(1) #1643: a member's and the owner's join into the install's own company: every call allowed now; the member's install record check was refused before", async () => {
+    const w = sharedSignInWorld();
+    const install = new InstallCompanyStore({ company: w.company, documentClient: w.db, tableName: "signin", now: w.now, newCompanyId: () => "org_" + "i".repeat(20) });
+    w.deps.installCompany = install;
+    await install.ensure({ name: "Acme", ownerEmail: "owner@example.test" });
+    const seen = enforce(w);
+    // The owner's email takes the owner seat (an Update on the install record); anyone else from the install's own OIDC joins as a member (a ConditionCheck on it).
+    expect((await w.signIn("owner", { cli: true })).refused).toBeUndefined();
+    expect((await w.signIn("carol", { cli: true })).refused).toBeUndefined();
+    expect(seen.filter((call) => !call.allowed).map(shape)).toEqual([]);
+    expect(distinct(seen)).toEqual(expect.arrayContaining(["dynamodb:ConditionCheckItem INSTALL_COMPANY", "dynamodb:UpdateItem INSTALL_COMPANY"]));
+    // With INSTALL_COMPANY taken out of the condition check's keys (0.5.12's policy) the member's check is refused: the "not invited" of #1643.
+    type PolicyTemplate = { Resources: Record<string, { Properties?: { PolicyDocument?: { Statement?: Array<{ Action?: unknown; Condition?: Record<string, Record<string, unknown>> }> } } }> };
+    const template = structuredClone(now.template) as unknown as PolicyTemplate;
+    let dropped = 0;
+    for (const resource of Object.values(template.Resources)) for (const statement of resource.Properties?.PolicyDocument?.Statement ?? []) {
+      const keys = statement.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"];
+      if (statement.Action === "dynamodb:ConditionCheckItem" && Array.isArray(keys) && keys.includes("INSTALL_COMPANY")) { statement.Condition!["ForAllValues:StringLike"]!["dynamodb:LeadingKeys"] = keys.filter((key) => key !== "INSTALL_COMPANY"); dropped++; }
+    }
+    expect(dropped).toBe(1);
+    const released = signInRolePolicy({ template });
+    const check = seen.find((call) => shape(call) === "dynamodb:ConditionCheckItem INSTALL_COMPANY")!;
+    expect(released.allows(check)).toBe(false);
+    expect(now.allows(check)).toBe(true);
   });
 
   it("(5) the operator's company import undo deletes exactly the imported rows: allowed now, refused before", async () => {
