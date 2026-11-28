@@ -272,6 +272,11 @@ export interface DeveloperRouteDependencies {
   lessonsSlackSwitch?: Pick<LessonsSlackSwitchApi, "answer">;
   /** L4-JA7: the company's "Knowledge stays in Rovara" and a project's "local coding tools can fetch lessons" (`core-host/knowledge-switch-api.ts`). It does not depend on the lessons switch. Absent: its routes are not found. */
   knowledgeSwitch?: Pick<KnowledgeSwitchApi, "answer">;
+  /**
+   * #1649: `POST /v1/dev/projects`, a project definition `rovara project add` built, registered as the signed-in person in `companyId` (theirs, from live membership,
+   * where they are an owner or admin). The server sets each repository's GitHub credential reference. Absent: the route is not found.
+   */
+  registerPersonProject?: (developerId: string, companyId: string, body: unknown) => Promise<unknown>;
   /** Spec 065b: a project from one GitHub repository, as a sign-in client's signed-in Rovara administrator. */
   createClientProject?: (developerId: string, input: CreateClientProjectRequest, naming?: ClientProjectNaming) => Promise<{ name: string; latestRevision: number; companyId?: string }>;
   /** Spec 065b: the repositories the GitHub App can reach, to choose one for a new project. */
@@ -3017,8 +3022,23 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (settings !== null) return projectSettingsRoute(deps, caller, request, settings[1]!);
   if (url.pathname === "/v1/dev/company/settings-compliance") return projectSettingsComplianceRoute(deps, caller, url);
   if (request.method === "GET" && url.pathname === "/v1/dev/projects") return routeDeveloperProjectsList(deps, caller);
+  if (request.method === "POST" && url.pathname === "/v1/dev/projects") return routePersonProjectRegistration(deps, caller, request);
   if (request.method === "GET" && url.pathname === "/v1/dev/workspaces") return listWorkspaces(deps, caller);
   return undefined;
+}
+
+/** #1649: who may add a project with `rovara project add`, in which company. Fixed words: nothing the request carried is echoed. */
+export const PERSON_PROJECT_ADD_REFUSED = "only an owner or admin of your company can add a project";
+
+/**
+ * #1649: `rovara project add` registers its project as the signed-in person, never as the install admin: in the company they are a live owner or admin of (membership,
+ * read now), so the project, its grant and its Slack bindings all live in that company. Anyone else is refused before anything is read about the project.
+ */
+async function routePersonProjectRegistration(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> {
+  if (deps.registerPersonProject === undefined) throw agentXError("NOT_FOUND", "adding projects is not set up in this deployment");
+  const companyId = await deps.companyProjectCreator?.(caller.developerId);
+  if (companyId === undefined || !await companyMayCreateProjects(deps, { developerId: caller.developerId, companyId })) throw agentXError("FORBIDDEN", PERSON_PROJECT_ADD_REFUSED);
+  return deps.registerPersonProject(caller.developerId, companyId, jsonBody(request));
 }
 
 function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {

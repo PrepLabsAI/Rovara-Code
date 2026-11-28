@@ -28,11 +28,6 @@ const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 const tmp = async (prefix: string) => { const dir = await mkdtemp(join(tmpdir(), prefix)); dirs.push(dir); return dir; };
 
-const LINEAR_KEY = `lin_api_${"k".repeat(40)}SECRETlinearKEY`;
-// FINISH with Linear connected: yes to the offer, the key (typed on the page), the team (the
-// default, the key's only team), then no to Jira and Asana.
-const FINISH_WITH_LINEAR = ["acme/payments-api", "", true, "payments", true, LINEAR_KEY, "", false, false, true];
-
 describe("agentx init --ui", () => {
   it("FR-009: the page is open before the release is fetched, so a failed download is a failure screen", async () => {
     const h = await harness();
@@ -50,22 +45,19 @@ describe("agentx init --ui", () => {
 
   it("FR-012: no secret typed on the page reaches the page's state, the log, the terminal, SSM or the cache", async () => {
     const h = await harness();
-    // FINISH_WITH_LINEAR: the finishing steps' own secret, the Linear API key, is typed on the page too.
-    const { code, operator } = await h.runUi([...FIRST_RUN, ...SLACK, ...SIGNIN, ...FINISH_WITH_LINEAR]);
+    // #1649: init adds no project, so it offers no connector and asks for no connector secret; the Slack app's are the ones typed on the page.
+    const { code, operator } = await h.runUi([...FIRST_RUN, ...SLACK, ...SIGNIN, ...FINISH]);
     expect(code).toBe(0);
     expect(operator.remaining()).toBe(0);
-    expect(operator.asked).toContain("Linear API key");
     const seen = JSON.stringify(operator.states);
     const everywhere = await h.everywhere();
-    for (const secret of [TEST_BOT_TOKEN, TEST_SIGNING_SECRET, "fedcba9876543210fedcba9876543210", LINEAR_KEY]) {
+    for (const secret of [TEST_BOT_TOKEN, TEST_SIGNING_SECRET, "fedcba9876543210fedcba9876543210"]) {
       expect(secret.length).toBeGreaterThan(10);
       expect(seen).not.toContain(secret);
       expect(everywhere).not.toContain(secret);
     }
     // The secrets really were collected and stored, so the absence above means something.
     expect(h.secrets.values.get("agentx/staging/slack")).toContain(TEST_BOT_TOKEN);
-    expect(JSON.parse(h.secrets.values.get("agentx/staging/connectors/linear") ?? "{}")).toEqual({ apiKey: LINEAR_KEY });
-    expect(h.plane.credentials).toContainEqual({ ref: "linear", type: "static-secret", secretName: "agentx/staging/connectors/linear" });
   });
 
   it("FR-006: a part-finished install opens on a resume screen naming what is done and what is next", async () => {

@@ -3,9 +3,10 @@
 A one-page tour of `agentx init`, the day-2 commands and developer sign-in. [Installing Rovara](install.md) and [Running Rovara](day-two.md) have the full detail.
 
 `agentx init` installs a complete Rovara environment in your own AWS account, step by step: its
-stacks, its own GitHub App and Slack app, developer sign-in, your first project and its Slack
-channel, and, if you want them now, the Linear, Jira and Asana connectors (any other MCP server is
-added afterwards with `connector add mcp`). It prints everything it
+stacks, its own GitHub App and Slack app, and developer sign-in. Projects come after the install: an
+owner or admin of your company signs in with `agentx login <url>` and adds each one with
+`agentx project add`, then links its Slack channel with `channel add` and adds connectors with
+`connector add`. It prints everything it
 will create and an estimated monthly cost before it creates anything, and running it again resumes
 where it stopped.
 
@@ -15,7 +16,7 @@ installed on your computer. From a terminal, the whole install is one command:
 `npx @preplabsai/rovara-code init --env <name>`.
 
 On your own computer, `init` opens an install page in your browser, served only from this computer,
-and asks everything there, from the AWS account to the first reply in Slack. Pass `--no-ui` to
+and asks everything there, from the AWS account to developer sign-in. Pass `--no-ui` to
 answer in the terminal instead. SSH sessions, CloudShell, CI and `--yes` use the terminal on their
 own. See [docs/install.md](install.md#the-install-page).
 
@@ -49,11 +50,9 @@ To install with the CDK, through a platform team, or from a source checkout, see
 5. checks that Slack can reach Rovara;
 6. sets up developer sign-in: Slack, your company's sign-in (OIDC), or both;
 7. creates your admin user and signs you in;
-8. sets up your first project (on EC2 workers) and its Slack channel;
-9. offers the Linear, Jira and Asana connectors (other MCP servers are added after the install);
-10. subscribes alerts, sets the monthly budget and sends a test alarm;
-11. ends once a person mentions the bot in the channel and gets a threaded reply, and prints the
-    command developers use to sign in.
+8. subscribes alerts, sets the monthly budget and sends a test alarm;
+9. ends by printing the command developers use to sign in. It adds no project: once you have signed
+   in, `project add` adds one in your company and `channel add` links its Slack channel.
 
 `init` deploys published CloudFormation templates by default; `--engine cdk --source <checkout>`
 deploys with the CDK from a clean checkout of the release's tag instead. In a terminal on your own

@@ -109,7 +109,7 @@ export interface PreMadeGitHubApp { appId: string; installationId: string }
 
 /** Phase 15d2's answers for the finishing steps, from flags (every one also has a prompt). */
 export interface FinishFlags {
-  adminEmail?: string; projectName?: string; repository?: string; setupCommand?: string; testCommand?: string; channel?: string;
+  adminEmail?: string; channel?: string;
   connectors?: string; linearKey?: SecretSource; jiraToken?: SecretSource; jiraSite?: string; jiraProject?: string;
   asanaClientId?: string; asanaClientSecret?: SecretSource; asanaBotEmail?: string; asanaProject?: string; linearTeam?: string;
 }

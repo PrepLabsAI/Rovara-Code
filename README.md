@@ -42,8 +42,8 @@ Rovara has no merge path.
 
 |        | Step                    | Example                                                                                       |
 | ------ | ----------------------- | --------------------------------------------------------------------------------------------- |
-| **01** | Install in your account | `agentx init` sets up the stacks, a GitHub App, a Slack app and your first project.           |
-| **02** | Bind a project          | Point a Slack channel at a project: its repositories, setup steps and readiness checks.       |
+| **01** | Install in your account | `agentx init` sets up the stacks, a GitHub App and a Slack app.                               |
+| **02** | Add and bind a project  | Sign in, run `agentx project add`, then point a Slack channel at it: its repositories, setup steps and readiness checks. |
 | **03** | Delegate and review     | _"@AgentX fix the navigation bug."_ Start the suggested Quick or Full path, approve the plan, then review the draft PR. |
 
 <br/>

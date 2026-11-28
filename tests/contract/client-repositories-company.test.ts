@@ -228,8 +228,9 @@ it("registers every client-created project with the registration preflight on", 
   const end = source.indexOf("\nfunction ", start + 1);
   const body = source.slice(start, end);
   expect(start).toBeGreaterThan(0);
-  expect(body.match(/registerProject\(/gu)).toHaveLength(2);
-  expect(body.match(/preflight: true/gu)).toHaveLength(2);
+  // #1649: the third is `rovara project add`'s own registration (registerPersonProject), with the preflight on as the other two.
+  expect(body.match(/registerProject\(/gu)).toHaveLength(3);
+  expect(body.match(/preflight: true/gu)).toHaveLength(3);
   expect(body).not.toContain("preflight: false");
 });
 

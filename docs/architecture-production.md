@@ -376,8 +376,7 @@ bot token, the Slack signing secret, the OpenRouter API key) are never a flag's 
 hidden prompt, or from `--<name>-file <path>` or `--<name>-env <NAME>`.
 
 The finishing steps (9 to 13) take their own flags too, so `--yes` still needs no prompt: `--admin-email
-<email>` for the admin user; `--repository <owner/name>` for the first project (also `--project-name`,
-`--setup-command` and `--test-command`); `--channel <name>` for its Slack channel; `--connectors <list>`
+<email>` for the admin user; `--connectors <list>`
 (comma-separated `linear`, `jira`, `asana`, or `none`) for which connectors to add now, plus each
 connector's own flags (`--linear-key-file` or `-env` and `--linear-team`; `--jira-site`, `--jira-project`
 and `--jira-token-file` or `-env`; `--asana-client-id`, `--asana-client-secret-file` or `-env`,
@@ -424,9 +423,11 @@ Secrets Manager: `agentx/<env>/github-app`, `agentx/<env>/slack`, for a webhook 
 are stored just before the answers are saved, so a secret that fails to store leaves no answers and the
 next run asks again; once the answers are saved, a rerun resumes without asking.
 
-The first project is also written to `~/.agentx/projects/<name>.yaml` (or under `--config-dir`, if
-given), the file `agentx admin project register --file` takes; it holds no secret, only credential
-references. `agentx connector add` reads this file and registers its next revision from it.
+`init` adds no project. `agentx project add`, run by an owner or admin of the company signed in with
+`agentx login`, registers each one in their company and writes it to `~/.agentx/projects/<name>.yaml`
+(or under `--config-dir`, if given), the file `agentx admin project register --file` takes; it holds no
+secret, only credential references. `agentx connector add` reads this file and registers its next
+revision from it.
 
 After the install, day-2 work runs with the operator role that `init` created: `agentx --env <env>
 project add` registers another project the same way; `agentx --env <env> channel add --project

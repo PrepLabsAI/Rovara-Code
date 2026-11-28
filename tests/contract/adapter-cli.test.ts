@@ -35,7 +35,7 @@ function harness(answer: (method: string, path: string) => { status: number; bod
     services: setupServices({ fetch: fetchFn }), prompter: scriptedPrompter([]), write: (line) => { lines.push(line); },
     now: () => T0, sleep: async () => undefined, print: (_result, text) => { lines.push(text); },
   });
-  const context: SetupCommandContext = { open: async () => run(), openAws: async () => run() };
+  const context: SetupCommandContext = { open: async () => run(), openAws: async () => run(), openPerson: async () => run() };
   const cli = async (...args: string[]) => {
     const stderr: string[] = [];
     const code = await executeCli([...args, "--env", "staging"], { setup: context, stdout: { write: () => undefined }, stderr: { write: (text: string) => stderr.push(text) } });

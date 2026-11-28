@@ -1282,11 +1282,7 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
     .option("--worker-image <digest-ref>", "worker image by digest; an agentx built from source needs it with --engine cdk when the tag has no published release.json")
     .option("--slack-image <digest-ref>", "Slack service image by digest; an agentx built from source needs it with --engine cdk when the tag has no published release.json")
     .option("--admin-email <email>", "Cognito: your email, for the AgentX admin user")
-    .option("--repository <owner/name>", "the first project's repository")
-    .option("--project-name <name>", "the first project's name (default: the repository's)")
-    .option("--setup-command <command>", "the first project's setup command, or \"\" for none")
-    .option("--test-command <command>", "the first project's test command, or \"\" for none")
-    .option("--channel <name>", "the Slack channel for the first project")
+    .option("--channel <name>", "the Slack channel of a first project an earlier run of init added")
     .option("--connectors <list>", "connectors to add now: comma-separated linear, jira, asana, or none")
     .option("--linear-key-file <path>", "file holding the Linear API key")
     .option("--linear-key-env <NAME>", "environment variable holding the Linear API key")
@@ -1595,8 +1591,8 @@ function initOptions(globals: GlobalOptions, options: InitCommandOptions, comman
   // A --connectors typo fails here, before anything is asked or deployed.
   if (options.connectors !== undefined) parseConnectorsFlag(options.connectors);
   const finishFlags = definedEntries<FinishFlags>({
-    adminEmail: options.adminEmail, repository: options.repository, projectName: options.projectName,
-    setupCommand: options.setupCommand, testCommand: options.testCommand, channel: options.channel,
+    // #1649: init adds no project, so it takes no project flags; --channel binds one an earlier run added.
+    adminEmail: options.adminEmail, channel: options.channel,
     // Under --yes, no --connectors means none: an unattended run never starts a connector's questions.
     connectors: options.connectors ?? (options.yes ? "none" : undefined),
     linearKey: secretSource(options.linearKeyFile, options.linearKeyEnv), linearTeam: options.linearTeam,

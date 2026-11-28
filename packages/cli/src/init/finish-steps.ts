@@ -12,8 +12,6 @@ import { addChannel } from "../setup/channel-add.js";
 import { addAsana } from "../setup/connectors/asana.js";
 import { addJira } from "../setup/connectors/jira.js";
 import { addLinear } from "../setup/connectors/linear.js";
-import { addProject } from "../setup/project-add.js";
-import { installationToken } from "../setup/project-files.js";
 import { REPLY_WAIT_MS, waitForThreadedReply } from "../setup/reply-watch.js";
 import { AI_TOOL_PROMPT_LABEL, aiToolPrompt } from "./ai-tool-prompt.js";
 import { BUDGET_TAG_NOTE, checkAlertWebhook } from "./answers.js";
@@ -136,35 +134,22 @@ export function adminUserStep(): InitStep<InitContext> {
   };
 }
 
-/** FR-040 and FR-041: the first project, on EC2 workers, and its Slack channel. */
+/** #1649: what init says instead of adding the first project, and the connectors and the mention check that need it. */
+export const NO_FIRST_PROJECT_NOTE = "no project yet: a project is added by a company owner or admin signed in with rovara login, with rovara project add";
+
+/**
+ * FR-040 and FR-041: the first project, on EC2 workers, and its Slack channel. #1649: init no longer adds the project. A project is added as the person who owns
+ * it (`rovara login`, then `rovara project add`), in their company, and init runs before anyone has signed in. A project an earlier run recorded keeps its channel step.
+ */
 export function firstProjectStep(): InitStep<InitContext> {
   return {
     id: "first-project",
     title: STEP_PLAN["first-project"].title,
     async run(context, progress) {
-      const session = await context.adminSession();
       let project = progress.current().project;
-      let shown = false;
-      if (project === undefined) {
-        const installationId = progress.current().github?.installationId;
-        const githubToken = await installationToken({
-          env: context.env, secrets: context.secrets, github: context.setup.github,
-          ...(installationId === undefined ? {} : { installationId }),
-          nowSeconds: Math.floor(context.now() / 1000),
-        });
-        let repository: string | undefined;
-        const added = await addProject({
-          env: context.env, session, githubToken, prompter: context.prompter, write: context.write, services: context.setup, flags: context.flags,
-          onRepository: (fullName) => { repository = fullName; },
-        });
-        project = { name: added.name, revision: added.revision };
-        await progress.update({ project });
-        context.surface?.card(projectCard({ name: added.name, revision: added.revision, ...(repository === undefined ? {} : { repository }) }));
-        shown = true;
-      }
-      // A project an earlier run recorded is shown without its repository, as is one added by an
-      // unchanged rerun with --project-name, which chooses no repository.
-      if (!shown) context.surface?.card(projectCard({ name: project.name, revision: project.revision }));
+      if (project === undefined) return { status: "done", note: NO_FIRST_PROJECT_NOTE };
+      const session = await context.adminSession();
+      context.surface?.card(projectCard({ name: project.name, revision: project.revision }));
       if (project.channelId === undefined) {
         const slack = progress.current().slack;
         if (slack === undefined) throw agentXError("CONFIG_INVALID", "install progress has no Slack app facts; the Slack app step must finish first, so run agentx init again");
@@ -221,7 +206,8 @@ export function connectorsStep(): InitStep<InitContext> {
     async run(context, progress) {
       const wanted = context.flags.connectors === undefined ? undefined : parseConnectorsFlag(context.flags.connectors);
       const project = progress.current().project;
-      if (project === undefined) throw agentXError("CONFIG_INVALID", "install progress has no project; the first-project step must finish first, so run agentx init again");
+      // #1649: init adds no project, so there is nothing to connect yet; `connector add` does it once the project exists.
+      if (project === undefined) return { status: "done", note: NO_FIRST_PROJECT_NOTE };
       const done = new Set((progress.current().connectors ?? []).map((entry) => entry.type));
       for (const type of CONNECTOR_TYPES) {
         if (done.has(type)) continue;
@@ -346,7 +332,9 @@ export function e2eStep(): InitStep<InitContext> {
     title: STEP_PLAN.e2e.title,
     async run(context, progress) {
       const { project, slack } = progress.current();
-      if (project?.channelId === undefined || project.channelName === undefined || slack === undefined) {
+      // #1649: with no project there is no channel to mention yet.
+      if (project === undefined) return { status: "done", note: NO_FIRST_PROJECT_NOTE };
+      if (project.channelId === undefined || project.channelName === undefined || slack === undefined) {
         throw agentXError("CONFIG_INVALID", "install progress has no bound channel; the first-project step must finish first, so run agentx init again");
       }
       const where = { channelName: project.channelName, channelId: project.channelId, teamId: slack.teamId };

@@ -63,6 +63,8 @@ export async function registerProject(
     setupApproval?: { proposalRef: string; proposalSha256: string; decision: "approve" | "decline" };
     /** An instance administrator who does not administer an existing project takes it over only by asking, with a reason; the control plane records it. */
     takeOwnership?: { reason: string };
+    /** #1649: the route; `/v1/dev/projects` registers as the signed-in person in their company. Default: the install admin's `/v1/admin/projects`. */
+    path?: "/v1/admin/projects" | "/v1/dev/projects";
   },
   fetchImplementation: typeof fetch = fetch,
 ): Promise<unknown> {
@@ -72,7 +74,7 @@ export async function registerProject(
   const definition = ProjectDefinitionSchema.parse(options.definition);
   WorkspaceDeploymentModeSchema.parse(options.runtimeBinding.deploymentMode);
   Ec2RuntimeBindingSchema.parse(options.runtimeBinding);
-  const response = await fetchImplementation(`${options.controlPlaneUrl.replace(/\/$/, "")}/v1/admin/projects`, {
+  const response = await fetchImplementation(`${options.controlPlaneUrl.replace(/\/$/, "")}${options.path ?? "/v1/admin/projects"}`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${options.accessToken}`,

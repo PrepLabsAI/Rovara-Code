@@ -178,7 +178,7 @@ describe("agentx channel add on the command line (F9)", () => {
       prompter: scriptedPrompter([]), write: (line) => { lines.push(line); }, ...time,
       print: (_result, text) => { lines.push(text); },
     });
-    const context: SetupCommandContext = { open: async () => run(), openAws: async () => { throw new Error("test setup: openAws not expected"); } };
+    const context: SetupCommandContext = { open: async () => run(), openAws: async () => { throw new Error("test setup: openAws not expected"); }, openPerson: async () => { throw new Error("test setup: openPerson not expected"); } };
     return { context, lines, slack };
   }
   async function cli(argv: string[], setup: SetupCommandContext) {
@@ -221,6 +221,7 @@ describe("agentx channel add's next step (fix round 1)", () => {
         prompter: scriptedPrompter([]), write: () => undefined, ...time, print: () => undefined,
       }),
       openAws: async () => { throw new Error("test setup: openAws not expected"); },
+      openPerson: async () => { throw new Error("test setup: openPerson not expected"); },
     };
     const stderr: string[] = [];
     const code = await executeCli(["--project", "payments-api", "channel", "add", "--env", "staging", "--channel", "#Payments"], { setup, stdout: { write: () => undefined }, stderr: { write: (text: string) => stderr.push(text) } });

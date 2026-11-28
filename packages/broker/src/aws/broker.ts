@@ -7196,7 +7196,7 @@ function linkingRouteDependencies(dependencies: AwsBrokerDependencies, linking: 
 }
 
 /** Spec 065b: a sign-in client's signed-in Rovara administrator creates a project from one GitHub repository. Guided onboarding PR 6: or from several, or one per repository. */
-function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependencies): Pick<DeveloperRouteDependencies, "createClientProject" | "createClientProjects" | "createClientProjectsBulk" | "clientRepositories" | "clientRepositoryChoices" | "companyProjectCreator" | "companyReads"> {
+function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependencies): Pick<DeveloperRouteDependencies, "createClientProject" | "createClientProjects" | "createClientProjectsBulk" | "clientRepositories" | "clientRepositoryChoices" | "companyProjectCreator" | "companyReads" | "registerPersonProject"> {
   const dependencies = withClientGithubBindings(brokerDependencies_);
   const clientProjects = dependencies.clientProjects; if (clientProjects === undefined) return dependencies.companyReads === undefined ? {} : { companyReads: dependencies.companyReads };
   const rules = { ...(dependencies.githubBindings === undefined ? {} : { bindings: dependencies.githubBindings }),
@@ -7310,6 +7310,21 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
         ...(input.name === undefined ? {} : { name: input.name }), ...(input.setupCommands === undefined ? {} : { setupCommands: input.setupCommands }),
         ...(input.testCommands === undefined ? {} : { testCommands: input.testCommands }),
       }, commitBy, naming);
+    },
+    /**
+     * #1649: `rovara project add`'s own definition, registered as the person (their developer ID owns it, so they administer it) in their company (the route checked
+     * they are its live owner or admin). Only the definition is taken (no setup approval, takeover or worker binding); the registration preflight always runs, as for every client create. Each repository's GitHub
+     * credential reference is the install's own, set here, so the CLI needs no install-admin lookup. Today's global names: the project's id is its name, as before.
+     */
+    async registerPersonProject(developerId, companyId, body) {
+      const input = object(body, "project registration");
+      const parsed = ProjectDefinitionSchema.safeParse(input.definition);
+      if (!parsed.success) throw agentXError("CONFIG_INVALID", `the project definition is invalid: ${parsed.error.issues[0]?.path.join(".") || "definition"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
+      const definition = { ...parsed.data, repositories: parsed.data.repositories.map((repository) => ({ ...repository, credentialRef: clientProjects.credentialRef })) };
+      const identity: AuthenticatedIdentity = { issuer: "sign-in-client", subject: developerId, ownerKey: developerId, isAdministrator: true, claims: {} };
+      // The workers are the install's own (the same binding every client create uses), never a launch template or subnets the request names: only the install admin chooses those.
+      return registerProject(dependencies, identity, { definition, runtimeBinding: await clientProjects.workerBinding(), preflight: true },
+        { githubCompany: { companyId, budget: boundedCompanyReads(dependencies.documentClient) } });
     },
     async createClientProjectsBulk(developerId, input, naming) {
       const commitBy = Date.now() + COMMIT_DEADLINE_MS;

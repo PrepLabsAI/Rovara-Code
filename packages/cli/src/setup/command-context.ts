@@ -2,6 +2,7 @@
 // session (the same check init uses), the secrets store, prompts, and the injected services.
 // main.ts builds the real one; tests pass their own through CliDependencies.setup.
 import { agentXError } from "@agentx/contracts";
+import { homedir } from "node:os";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import type { Command } from "commander";
 import { openSystemBrowser } from "../auth.js";
@@ -13,6 +14,7 @@ import { processPrompter, unattendedPrompter, type Prompter, type TextWriter } f
 import { formatSuccess } from "../output.js";
 import type { TokenStore } from "../token-store.js";
 import { openAdminSession } from "./admin-session.js";
+import { developerAccessToken } from "../developer/session.js";
 import { awsPrerequisiteChecks } from "../init/prerequisites.js";
 import { realCommandRunner } from "../deploy/commands.js";
 import { runModelCheck } from "../init/run-model-check.js";
@@ -37,6 +39,8 @@ export interface SetupCommandContext {
   open(command: Command): Promise<SetupRun>;
   /** The same without the admin session, for a command that only talks to AWS (F19). */
   openAws(command: Command): Promise<Omit<SetupRun, "session">>;
+  /** #1649: AWS as openAws, and the person's own sign-in (`rovara login`) for the environment as `session`, never the install admin's. */
+  openPerson(command: Command): Promise<SetupRun>;
 }
 
 /** No terminal to ask on: a question with a default takes it, but a choice among several (which
@@ -100,6 +104,11 @@ export function realSetupContext(input: {
   };
   return {
     openAws,
+    async openPerson(command) {
+      const run = await openAws(command);
+      const signedIn = await developerAccessToken({ home: input.home ?? homedir(), tokenStore: input.tokenStore, fetch: input.fetch }, run.env);
+      return { ...run, session: { controlPlaneUrl: signedIn.entry.url, accessToken: signedIn.accessToken } };
+    },
     async open(command) {
       const run = await openAws(command);
       const session = await openAdminSession({
