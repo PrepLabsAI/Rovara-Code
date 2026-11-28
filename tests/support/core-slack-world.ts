@@ -107,7 +107,7 @@ export async function coreSlackWorld(options: { roundCap?: () => Promise<{ limit
     taskActions: (caller, taskId) => entry.taskActions!(caller, taskId),
     taskAction: (caller, input) => entry.taskAction!(caller, input),
     stopWorkspaceForAdmin: async (workspaceId, administrator, authorize) => stopWorkspaceAsAdministrator((await app.runtimeFor(FAKE_COMPANY)).flow.deps, workspaceId,
-      { id: administrator.id, companyOf: async () => (administrator.id === adminKey ? FAKE_COMPANY : undefined) }, authorize),
+      { id: administrator.id, companyOf: async () => (administrator.id === adminKey ? FAKE_COMPANY : undefined) }, (project) => authorize(project, FAKE_COMPANY)),
   };
   const harness = await createDeveloperTaskBroker({ developerExtra: { coreTasks } });
   const rows = [

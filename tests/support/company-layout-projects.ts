@@ -27,6 +27,7 @@ export function validDefinition(name: string, revision: number, fields: Row = {}
  * partition names it). Otherwise: the legacy row with `extra` (including any `companyId`) as given.
  */
 export function companyProjectRow(companyId: string | undefined, name: string, revision: number, definition: Row = {}, extra: Row = {}): Row {
-  if (namedCompany(companyId) !== undefined) return { ...extra, ...revisionKeyFor(companyId, name, revision), entityType: "PROJECT", definition: validDefinition(name, revision, definition) };
+  const named = namedCompany(companyId);
+  if (named !== undefined) return { ...extra, ...revisionKeyFor(named, name, revision), entityType: "PROJECT", definition: validDefinition(name, revision, definition) };
   return { pk: `PROJECT#${name}`, sk: `REV#${String(revision).padStart(12, "0")}`, entityType: "PROJECT", ...(companyId === undefined ? {} : { companyId }), ...extra, definition: { name, revision, ...definition } };
 }

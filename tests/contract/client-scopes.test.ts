@@ -128,8 +128,9 @@ function seedCompany(scopes: string[], people: ReadonlyArray<readonly [string, s
 function projectRevision(definition: Record<string, unknown>) {
   const full = { name: "payments", setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
     repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }], ...definition };
-  db.set({ pk: `ORG#${COMPANY}#PROJECT#payments`, sk: `REV#${String(full.revision).padStart(12, "0")}`, entityType: "PROJECT", companyId: COMPANY, definition: full });
-  db.set({ pk: `ORG#${COMPANY}#PROJECT_CATALOG`, sk: "PROJECT#payments", entityType: "PROJECT_CATALOG", companyId: COMPANY, name: "payments", latestRevision: full.revision });
+  const revision = (full as Record<string, unknown>)["revision"] as number;
+  db.set({ pk: `ORG#${COMPANY}#PROJECT#payments`, sk: `REV#${String(revision).padStart(12, "0")}`, entityType: "PROJECT", companyId: COMPANY, definition: full });
+  db.set({ pk: `ORG#${COMPANY}#PROJECT_CATALOG`, sk: "PROJECT#payments", entityType: "PROJECT_CATALOG", companyId: COMPANY, name: "payments", latestRevision: revision });
 }
 
 beforeEach(async () => {

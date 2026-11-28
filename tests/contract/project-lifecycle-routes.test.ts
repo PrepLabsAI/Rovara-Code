@@ -40,8 +40,8 @@ function harness(options: { companies?: boolean; fullAccess?: boolean; engine?: 
   const join = (id: string, companyId: string, role: "owner" | "admin" | "member", revoked = false) => (companyOfPerson.set(id, companyId), db.set({ pk: `COMPANY_MEMBER#${id}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: id, companyId, role, joinedAt: TIME, ...(revoked ? { revokedAt: TIME } : {}) }));
   // DEC 254zzz80 (R2-F1): a NAMED company's project lives in its own partition (`revisionKeyFor`, a schema-valid definition, as the core writes it); the built-in company's and an
   // unstamped project keep the legacy row.
-  const project = (name: string, companyId: string | undefined, revision = 1) => namedCompany(companyId) !== undefined
-    ? db.set({ ...revisionKeyFor(companyId, name, revision), entityType: "PROJECT", definition: { ...definition, name, revision } })
+  const project = (name: string, companyId: string | undefined, revision = 1, named = namedCompany(companyId)) => named !== undefined
+    ? db.set({ ...revisionKeyFor(named, name, revision), entityType: "PROJECT", definition: { ...definition, name, revision } })
     : db.set({ pk: `PROJECT#${name}`, sk: `REV#${String(revision).padStart(12, "0")}`, entityType: "PROJECT", ...(companyId === undefined ? {} : { companyId }), definition: { name, revision } });
   const grantPk = (id: string) => { const companyId = companyOfPerson.get(id); return companyId === undefined || companyId === IMPLICIT_COMPANY_ID ? `MEMBER#${id}` : `ORG#${companyId}#MEMBER#${id}`; };
   const grant = (id: string, name: string, role: "administrator" | "developer") => db.set({ pk: grantPk(id), sk: `PROJECT#${name}`, entityType: "MEMBERSHIP", ownerKey: id, projectName: name, role, grantedAt: TIME });
