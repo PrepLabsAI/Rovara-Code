@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { AgentXError, ON_THE_WEBSITE_MESSAGE, POLICY_FIELDS, POLICY_FIELD_SURFACES, policyFieldPageOnly, IMPLICIT_COMPANY_ID, orgProjectCatalogKey, orgSettingsKey, projectRevisionKey } from "@agentx/contracts";
+import { AgentXError, ON_THE_WEBSITE_MESSAGE, POLICY_FIELDS, POLICY_FIELD_SURFACES, policyFieldPageOnly, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, orgProjectCatalogKey, projectRevisionKey } from "@agentx/contracts";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
 import { createProjectSettingsPolicySource } from "../../packages/broker/src/aws/project-settings.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -11,8 +11,8 @@ const now = 1_800_000_000_000;
 const person = "d".repeat(64);
 const path = "/v1/dev/projects/web/settings";
 const install = makeKey("install"); const hookKey = makeKey("hook");
-/** DEC 254zzz80: where a person's grants live for this company. */
-const grantPk = (companyId: string) => companyId === IMPLICIT_COMPANY_ID ? `MEMBER#${person}` : `ORG#${companyId}#MEMBER#${person}`;
+/** DEC 254zzz80: where a person's grants live for this company (#1650: always its own partition). */
+const grantPk = (companyId: string) => `ORG#${companyId}#MEMBER#${person}`;
 /** The switch-over layout (staging 2026-11-17): the company's own catalog pointer and selected revision, with NO companyId (the partition key names the company). */
 function partitionProject(db: FakeDynamoDb, companyId: string, name = "web", revision = 1, extra: Record<string, unknown> = {}) {
   db.set({ ...projectRevisionKey(companyId, name, revision), entityType: "PROJECT", definition: { name, revision } });
@@ -34,12 +34,9 @@ function world(options: { webApp?: boolean } = {}) {
   db.set({ pk: "SESSION#session", sk: "META", sessionId: "session", developerId: person, amr: "slack", startedAt: new Date(now).toISOString(), endsAt: now / 1000 + 3600, ...(web ? { clientId: "web-app" } : {}) });
   if (web) db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, installLevel: true, secretHash: "f".repeat(64), fullAccess: true, webApp: true, createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), updatedBy: "admin" });
   db.set({ pk: `DEVELOPER#${person}`, sk: "META", displayName: "Test", revoked: false });
-  // A project in BOTH layouts: the legacy shared row (read only by the implicit company's unmarked path) and the company partition rows, without companyId as the switch-over left them.
-  const project = (cid: string) => {
-    db.set({ pk: "PROJECT#web", sk: "REV#000000000001", companyId: cid, entityType: "PROJECT", definition: { name: "web", revision: 1 } });
-    partitionProject(db, cid);
-  };
-  // DEC 254zzz80: a named company's grant lives in its own partition (the implicit company's in the legacy row); `stamp` names a company on the row itself (drift when it differs).
+  // A project in the company partition, without companyId as the switch-over left it.
+  const project = (cid: string) => partitionProject(db, cid);
+  // DEC 254zzz80: a company's grant lives in its own partition; `stamp` names a company on the row itself (drift when it differs).
   const role = (value = "administrator", cid = COMPANY, stamp = cid) => db.set({ pk: grantPk(cid), sk: "PROJECT#web", companyId: stamp, projectName: "web", role: value });
   project(COMPANY); role();
   const send = vi.spyOn(db, "send");
@@ -98,12 +95,6 @@ it("failed project and administrator reads never echo their cause", async () => 
     w.db.injectFault({ command: "GetCommand", match: (input) => JSON.stringify(input).includes(marker), error: { name: "InternalServerError", message: "private-canary" } });
     await expect(w.call("PUT", { expectedRevision: 0, preset: "balanced" })).rejects.toThrow(/^(settings unavailable|AgentX could not reach AWS just now; try again in a moment)$/);
   }
-  // The implicit company's legacy path: the shared project query and its grant read.
-  for (const command of ["QueryCommand", "GetCommand"]) {
-    const w = world(); w.setCompany(IMPLICIT_COMPANY_ID); w.project(IMPLICIT_COMPANY_ID); w.role("administrator", IMPLICIT_COMPANY_ID);
-    w.db.injectFault({ command, ...(command === "GetCommand" ? { match: (input) => JSON.stringify(input).includes("MEMBER#") } : {}), error: { name: "InternalServerError", message: "private-canary" } });
-    await expect(w.call("PUT", { expectedRevision: 0, preset: "balanced" })).rejects.toThrow(/^(settings unavailable|AgentX could not reach AWS just now; try again in a moment)$/);
-  }
 });
 
 /** Only the switch-over layout: no shared rows at all, no companyId on any project row, and the grant row in the company's own partition without a company field (DEC 254zzz80). */
@@ -130,29 +121,16 @@ it.each([
   expect(reads(w).some((input) => input.includes("PROJECT_SETTINGS") || input.includes("MEMBER#"))).toBe(false);
 });
 
-it("the implicit company keeps today's shared path until it is marked, then reads its partition; a malformed mark refuses", async () => {
-  const I = IMPLICIT_COMPANY_ID;
-  const w = world(); w.setCompany(I);
-  // Unmarked: the legacy shared row (no companyId reads as the implicit company's) and the legacy grant rule, exactly as before.
+it("#1650: the built-in company has no projects: its caller is refused before any project read, and nothing is written", async () => {
+  const w = world(); w.setCompany(IMPLICIT_COMPANY_ID);
+  // An old unscoped revision and grant: never read.
   w.db.set({ pk: "PROJECT#web", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "web", revision: 1 } });
   w.db.set({ pk: `MEMBER#${person}`, sk: "PROJECT#web", projectName: "web", role: "administrator" });
-  expect(await w.call("PUT", { expectedRevision: 0, preset: "careful" })).toMatchObject({ revision: 1 });
-  expect(reads(w).some((input) => input.includes(`ORG#${I}#PROJECT_CATALOG`))).toBe(false);
-  // The legacy grant rule is projectGrant's, unchanged: only the stored companyId counts (an orgId or projectName on the row is not read there, as before).
-  w.db.set({ pk: `MEMBER#${person}`, sk: "PROJECT#web", projectName: "other", orgId: B, role: "administrator" });
-  expect(await w.call("PUT", { expectedRevision: 1, preset: "balanced" })).toMatchObject({ revision: 2 });
-  // A grant naming a named company is refused on the legacy path (projectGrant's stored-company rule).
-  w.db.set({ pk: `MEMBER#${person}`, sk: "PROJECT#web", companyId: COMPANY, projectName: "web", role: "administrator" });
-  await expect(w.call("PUT", { expectedRevision: 2, preset: "lightweight" })).rejects.toMatchObject({ code: "FORBIDDEN" });
-  // Marked: only the partition counts, so a shared-only project is not found.
-  w.db.set({ ...orgSettingsKey(I, "PROJECT_CATALOG_INDEX"), verifiedAt: new Date(now).toISOString(), count: 1, runId: "run-1" });
-  await expect(w.call()).rejects.toMatchObject({ code: "NOT_FOUND", message: "project not found" });
-  partitionProject(w.db, I);
-  expect(await w.call()).toMatchObject({ revision: 2 });
-  w.db.set({ ...orgSettingsKey(I, "PROJECT_CATALOG_INDEX"), verifiedAt: "private-canary" });
-  await expect(w.call()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: "settings unavailable" });
+  w.send.mockClear();
+  for (const method of ["GET", "PUT"]) await expect(w.call(method, { expectedRevision: 0, preset: "careful" })).rejects.toMatchObject({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
+  expect(reads(w).some((input) => input.includes("PROJECT#web") || input.includes("PROJECT_CATALOG"))).toBe(false);
+  expect(w.db.find((row) => row.entityType === "PROJECT_SETTINGS")).toEqual([]);
 });
-
 
 it("the engine seam rereads settings and rejects a foreign opaque scope before reading", async () => {
   const w = world();

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ON_THE_WEBSITE_MESSAGE, orgProjectCatalogKey, projectRevisionKey, type ClientScope, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { APP_ROUTES, appRouteOf } from "../../packages/broker/src/aws/dev-route-scopes.js";
 import { CORE_APP_SIGN_IN_AGAIN, CORE_APP_UNAVAILABLE, coreAppEntryFrom, type CoreAppEntry } from "../../packages/broker/src/aws/core-app-routes.js";
-import { deployedCallerFromMembership, membershipWithRoleFromDynamo, personStandingFromDynamo, projectGrantFromDynamo } from "../../packages/broker/src/aws/core-engine-root.js";
+import { deployedCallerFromMembership, liveCompanyGrantRole, membershipWithRoleFromDynamo, personStandingFromDynamo, projectGrantRoleFromDynamo } from "../../packages/broker/src/aws/core-engine-root.js";
 import type { DeveloperApiConfiguration } from "../../packages/broker/src/aws/developer-routes.js";
 import type { CoreTaskEntry, CoreEntryCaller } from "../../packages/broker/src/aws/engine-boundary.js";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -265,9 +265,11 @@ async function coreOver(world: FakeWorld): Promise<{ entry: CoreAppEntry; log: A
     runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: { honest: true as const, ciMode: () => "their_ci_fix" as const } }),
   });
   const membershipOf = membershipWithRoleFromDynamo(db, "signin");
+  // #1650: the grant is read in the company of the person's live membership (as the deployed root wires it); no company has no grant.
+  const grantRole = liveCompanyGrantRole(membershipOf, projectGrantRoleFromDynamo(db, "state"));
   const routes = createCoreDevRoutes({
     app, companyOf: async (caller) => await membershipOf(caller.principal.personId),
-    wiring: () => ({ origin: () => "https://api.example", scriptTokens: {}, canReadProject: projectGrantFromDynamo(db, "state") }),
+    wiring: () => ({ origin: () => "https://api.example", scriptTokens: {}, canReadProject: async (personId, project, companyId) => (await grantRole(personId, project, companyId)) !== undefined }),
   });
   const registry = await app.registry();
   const personErase = createPersonEraseRoute({
@@ -289,7 +291,8 @@ describe("the core's /v1/app routes over the core, two companies", () => {
     membership(ADA, FAKE_COMPANY, "admin");
     membership(BO, OTHER, "admin");
     membership(CY, FAKE_COMPANY, "member", new Date(T0 - 86_400_000).toISOString());
-    for (const who of [ADA, BO]) db.set({ pk: `MEMBER#${who}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: who, projectName: "payments", role: "developer" });
+    // #1650: each grant lives in its company's own partition; BO also holds one in ADA's company, for the case that makes BO an owner there.
+    for (const [who, companyId] of [[ADA, FAKE_COMPANY], [BO, OTHER], [BO, FAKE_COMPANY]] as const) db.set({ pk: `ORG#${companyId}#MEMBER#${who}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: who, projectName: "payments", role: "developer" });
     // Owner DEC 254zzz91: the Rovara website's own client (operator-marked: full access AND webApp), with a web session for each person.
     const at = new Date(T0 - 60_000).toISOString();
     db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, secretHash: "f".repeat(64), fullAccess: true, webApp: true, createdAt: at, updatedAt: at, updatedBy: "admin" });

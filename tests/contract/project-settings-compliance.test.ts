@@ -1,6 +1,6 @@
 // M4a slice 3 (TE-D8): the company admin's view of every project against the company's bounds. Read-only, company administrator or owner only.
 import { expect, it, vi } from "vitest";
-import { AgentXError, IMPLICIT_COMPANY_ID, companyScoped, canonicalJson, orgProjectCatalogKey, orgSettingsKey, projectRevisionKey } from "@agentx/contracts";
+import { AgentXError, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, companyScoped, canonicalJson, orgProjectCatalogKey, projectRevisionKey } from "@agentx/contracts";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { COMPANY, ISSUER, fakeService, makeKey, settingsFor, signerOf } from "../unit/policy-hook-fixture.js";
@@ -11,14 +11,13 @@ const person = "d".repeat(64);
 const COMPLIANCE = "/v1/dev/company/settings-compliance";
 const install = makeKey("install"); const hookKey = makeKey("hook");
 const I = IMPLICIT_COMPANY_ID;
-const catalogRow = (name: string) => ({ pk: "PROJECT_CATALOG", sk: `PROJECT#${name}`, entityType: "PROJECT_CATALOG", name, latestRevision: 1 });
 /** The switch-over layout (staging 2026-11-17): the company's own catalog and revision rows, with NO companyId attribute (the partition key names the company). */
 function partitionRows(db: FakeDynamoDb, name: string, companyId: string, revisions = 1) {
   for (let revision = 1; revision <= revisions; revision++) db.set({ ...projectRevisionKey(companyId, name, revision), entityType: "PROJECT", registeredAt: new Date(now).toISOString(), registeredBy: person, definition: { name, revision } });
   db.set({ ...orgProjectCatalogKey(companyId, name), entityType: "PROJECT_CATALOG", firstRegisteredAt: new Date(now).toISOString(), name, latestRevision: revisions });
 }
 
-/** `initial` is the caller's company. A named company reads its own partition; the implicit company (unflagged) still reads the legacy shared catalog. */
+/** `initial` is the caller's company, which reads its own partition only (#1650: the built-in company has no shared catalog to read, and is refused). */
 function world(initial = COMPANY) {
   const db = new FakeDynamoDb();
   let clock = now;
@@ -31,12 +30,8 @@ function world(initial = COMPANY) {
   db.set({ pk: `DEVELOPER#${person}`, sk: "META", displayName: "Test", revoked: false });
   const member = (role: string, extra: Record<string, unknown> = {}, companyId = initial) => db.set({ pk: `COMPANY_MEMBER#${person}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: person, companyId, role, joinedAt: new Date(now).toISOString(), ...extra });
   member("admin");
-  // A project in BOTH layouts: the legacy shared rows (still read by the project page and by the implicit company's unflagged list) and the company partition rows without companyId.
-  const project = (name: string, companyId = initial) => {
-    db.set({ pk: `PROJECT#${name}`, sk: "REV#000000000001", companyId, entityType: "PROJECT", definition: { name, revision: 1 } });
-    db.set(catalogRow(name));
-    partitionRows(db, name, companyId);
-  };
+  // A project in the company's partition, rows without companyId.
+  const project = (name: string, companyId = initial) => partitionRows(db, name, companyId);
   const admin = (name: string) => db.set({ pk: `MEMBER#${person}`, sk: `PROJECT#${name}`, companyId: COMPANY, projectName: name, role: "administrator" });
   const send = vi.spyOn(db, "send");
   const call = (path: string, query = "", method = "GET") => routeDeveloperRequest(deps, { method, path, headers: { authorization: "Bearer fixture" }, requestId: "r1" },
@@ -84,58 +79,6 @@ it("a revoked, foreign or missing membership is refused with sign-in words, neve
   await expect(w.get()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
 });
 
-it("legacy shared catalog (implicit company, unflagged): pages 250 projects in order, each exactly once, with bounded reads per page and foreign projects interleaved", async () => {
-  const w = world(I);
-  const names = Array.from({ length: 250 }, (_, index) => `p${String(index).padStart(3, "0")}`);
-  for (const name of names) { w.project(name); w.project(`${name}x`, B); }
-  w.settings("p007", { overrides: { extra_review: true } });
-  const seen: string[] = []; let cursor: string | null = null; let pages = 0;
-  do {
-    w.send.mockClear();
-    const page: Page = await w.get(`?limit=50${cursor === null ? "" : `&cursor=${cursor}`}`);
-    expect(page.projects.length).toBeLessThanOrEqual(50);
-    expect(w.send.mock.calls.length).toBeLessThan(512);
-    seen.push(...page.projects.map((row) => row.project));
-    // The cursor names only this company's last project (or counts entries): never another company's name.
-    if (page.nextCursor !== null) expect(page.nextCursor).toMatch(/^p\d{3}~\d+$/);
-    cursor = page.nextCursor; pages++;
-  } while (cursor !== null && pages < 50);
-  expect(seen).toEqual(names);
-  expect(pages).toBeGreaterThanOrEqual(5);
-}, 20_000);
-
-it("legacy shared catalog (implicit company, unflagged): a run of other companies' names longer than the cursor can count is refused with fixed words, never cut or looped", async () => {
-  const w = world(I);
-  for (let index = 0; index < 1300; index++) w.project(`a${String(index).padStart(4, "0")}`, B);
-  w.project("z-mine");
-  let cursor: string | null = null; let pages = 0; let failure: unknown;
-  while (failure === undefined && pages < 10) {
-    try { cursor = (await w.get(cursor === null ? "" : `?cursor=${cursor}`)).nextCursor; } catch (error) { failure = error; }
-    pages++;
-  }
-  expect(failure).toMatchObject({ code: "CONFIG_INVALID", message: "company read limit exceeded" });
-  expect(pages).toBe(6);
-}, 30_000);
-
-it("legacy shared catalog (implicit company, unflagged): a cursor can only start at one of the caller's own projects: a foreign or unknown name is refused alike, so no name can be probed", async () => {
-  const w = world(I);
-  for (let index = 0; index < 250; index++) w.project(`k${String(index).padStart(3, "0")}-secret`, B);
-  w.project("m-mine"); w.project("n-mine");
-  for (let index = 0; index < 250; index++) w.project(`q${String(index).padStart(3, "0")}-filler`, B);
-  const refused = [];
-  // A real foreign name, a one-letter-off name, an unknown name and a name of nobody: the same refusal, with nothing that differs.
-  for (const cursor of ["k010-secret~0", "k010-secres~0", "zzz~0", "k249-secret~5"]) refused.push(await w.get(`?cursor=${cursor}`).then(() => "ok", (error: Error & { code?: string }) => `${error.code}:${error.message}`));
-  expect(new Set(refused)).toEqual(new Set(["CONFIG_INVALID:invalid settings compliance request"]));
-  // Own names work, and nothing in any response carries another company's name.
-  const own = await w.get("?cursor=m-mine~0");
-  expect(own.projects.map((row) => row.project)).toEqual(["n-mine"]);
-  const first = await w.get("");
-  for (const page of [own, first]) expect(JSON.stringify(page)).not.toMatch(/secret|filler/);
-  expect(first.nextCursor).toBe("~200");
-  // A forged count past the bound is refused too.
-  await expect(w.get("?cursor=m-mine~1001")).rejects.toMatchObject({ code: "CONFIG_INVALID" });
-});
-
 it("an unreadable stored row or an unanswered rules service marks that project unavailable with fixed words, never defaults", async () => {
   const w = world(); w.project("alpha"); w.project("beta");
   w.settings("alpha", { overrides: { extra_review: "private-canary" } });
@@ -161,14 +104,6 @@ it("refuses bad limits, cursors and filters with fixed words that echo nothing",
   expect((await w.get("?limit=50&filter=below_company_bound")).projects).toEqual([]);
 });
 
-it("legacy shared catalog (implicit company, unflagged): a catalog name with no revision is never listed, and a corrupt catalog name stops the read with fixed words instead of cutting the list", async () => {
-  const w = world(I); w.project("mine");
-  w.db.set(catalogRow("orphan"));
-  expect((await w.get()).projects.map((row) => row.project)).toEqual(["mine"]);
-  w.db.set({ pk: "PROJECT_CATALOG", sk: "PROJECT#NOT A NAME", name: "x" });
-  await expect(w.get()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: "settings unavailable" });
-});
-
 it("a stored-row failure reads fail closed: the store's own error never reaches the caller", async () => {
   const w = world(); w.project("alpha");
   w.db.injectFault({ command: "QueryCommand", match: (input) => JSON.stringify(input).includes("PROJECT_CATALOG"), error: { name: "InternalServerError", message: "private-canary" } });
@@ -180,9 +115,6 @@ it("a stored-row failure reads fail closed: the store's own error never reaches 
 const c2 = (companyId: string, after: string, extra = {}) => "c2." + Buffer.from(canonicalJson({ v: 2, companyId, after, ...extra })).toString("base64url");
 /** A project in the company partition ONLY (the switch-over layout: no shared catalog or shared revisions, no companyId attribute). */
 const own = (w: ReturnType<typeof world>, name: string, companyId = COMPANY, revisions = 1) => partitionRows(w.db, name, companyId, revisions);
-function flag(w: ReturnType<typeof world>, companyId = COMPANY) {
-  w.db.set({ pk: companyScoped(companyId, "SETTINGS"), sk: "PROJECT_CATALOG_INDEX", verifiedAt: new Date(now).toISOString(), count: 1, runId: "catalog-test" });
-}
 
 it("cursors: cross-company replay, forgery and v1 are refused with identical fixed words, even when the other company has the same name", async () => {
   const w = world(); own(w, "alpha"); own(w, "beta"); own(w, "alpha", B); own(w, "gamma", B);
@@ -230,15 +162,10 @@ it("a row in the company's partition that names another company, or selects no p
   own(w, "approved"); w.db.set({ ...w.db.get(projectRevisionKey(COMPANY, "approved", 1).pk, "REV#000000000001")!, candidate: true });
   expect((await w.get()).projects.map((row) => row.project)).toEqual(["approved", "web"]);
 });
-it("implicit company: unflagged behavior stays v1; unmark restores it; flagged deadline resumes in v2; a malformed flag fails closed", async () => {
-  const w = world(I); for (let i = 0; i < 12; i++) w.project(`p${String(i).padStart(2, "0")}`);
-  expect((await w.get("?limit=1")).nextCursor).toBe("p00~0");
-  flag(w, I); w.hook(() => { w.advance(1100); return {}; });
-  const first = await w.get("?limit=12"); expect(first.projects).toHaveLength(4); expect(first.nextCursor).toBe(c2(I, "p03"));
-  expect((await w.get(`?cursor=${first.nextCursor}`)).projects[0]?.project).toBe("p04");
-  const key = orgSettingsKey(I, "PROJECT_CATALOG_INDEX"); w.db.delete(key.pk, key.sk);
-  expect((await w.get("?limit=1")).nextCursor).toBe("p00~0");
-  w.db.set({ ...key, garbage: true });
-  await expect(w.get()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: "settings unavailable" });
-});
 
+it("#1650: the built-in company has no projects to read: its administrator is refused, with no catalog read", async () => {
+  const w = world(I);
+  w.send.mockClear();
+  await expect(w.get()).rejects.toMatchObject({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
+  expect(JSON.stringify(w.send.mock.calls)).not.toContain("PROJECT_CATALOG");
+});

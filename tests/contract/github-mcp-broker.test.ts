@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
-import { GitHubMcpCatalogSchema } from "../../packages/contracts/src/github-mcp.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 
 describe("thread-authenticated GitHub MCP routes", () => {
-  it("enforces owner, membership, revision policy and repository before discovery, and durably deduplicates writes", async () => {
+  it("refuses discovery and calls for a workspace whose project is found by name alone (#1650)", async () => {
     Object.assign(process.env, {
       AWS_REGION: "us-east-1", STATE_TABLE_NAME: "unused", ARTIFACT_BUCKET_NAME: "unused",
       OIDC_ISSUER: "https://identity.example.test",
@@ -17,7 +17,6 @@ describe("thread-authenticated GitHub MCP routes", () => {
     const teamId = "T0123456789";
     const channelId = "C0123456789";
     const thread = `${teamId}/${channelId}/1758240000.000100`;
-    const otherThread = `${teamId}/${channelId}/1758240000.000200`;
     const orchestratorRoleArn = "arn:aws:iam::111122223333:role/service/AgentXSlackOrchestrator-TaskRole";
     const orchestratorPrincipal = "arn:aws:sts::111122223333:assumed-role/AgentXSlackOrchestrator-TaskRole/task";
     const ownerKey = ownerKeyForSubject("slack-thread", thread);
@@ -97,8 +96,12 @@ describe("thread-authenticated GitHub MCP routes", () => {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       requestContext: { requestId: randomUUID(), http: { method }, authorizer: { iam: { userArn: orchestratorPrincipal } } },
     });
-    expect((await request("GET", otherThread)).statusCode).toBe(404);
-    expect((await request("GET", thread, undefined, "unknown")).statusCode).toBe(404);
+    // #1650: the route found the workspace's project and grant by name alone (`PROJECT#demo`, `MEMBER#<owner>`), which no company holds, so discovery and calls refuse
+    // before any credential or GitHub connection; #1662 deletes the route.
+    for (const answer of [await request("GET"), await request("POST", thread, { requestId: randomUUID(), repository: "demo", tool: "issue_write", schemaHash: "a".repeat(64), arguments: { method: "create" } })]) {
+      expect(answer.statusCode).toBe(403);
+      expect((JSON.parse(answer.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+    }
     // The retired OIDC developer path reaches no workspace route at all.
     const throughOidc = await handler({
       version: "2.0", rawPath: `/v1/workspaces/${workspaceId}/github/tools`,
@@ -107,45 +110,11 @@ describe("thread-authenticated GitHub MCP routes", () => {
     });
     expect(throughOidc.statusCode).toBe(403);
     expect(throughOidc.body).toContain("Slack");
-    const membership = records.get(membershipKey)!;
-    records.delete(membershipKey);
-    expect((await request("GET")).statusCode).toBe(404);
-    records.set(membershipKey, membership);
-    records.set(key("PROJECT#demo", "REV#000000000002"), { definition: { revision: 2, repositories: [repository] } });
-    expect((await request("GET")).statusCode).toBe(403);
-    records.set(key("PROJECT#demo", "REV#000000000002"), { definition });
     expect(credentials).not.toHaveBeenCalled();
     expect(connect).not.toHaveBeenCalled();
-
-    const discovered = await request("GET");
-    expect(discovered.statusCode).toBe(200);
-    expect(discovered.body).not.toContain("server-secret");
-    const catalogEnvelope = JSON.parse(discovered.body) as { catalog: unknown };
-    const tool = GitHubMcpCatalogSchema.parse(catalogEnvelope.catalog).tools[0]!;
-    const input = { requestId: randomUUID(), repository: "demo", tool: "issue_write", schemaHash: tool.schemaHash, arguments: { method: "create", title: "Native tool" } };
-    const first = await request("POST", thread, input);
-    expect(JSON.parse(first.body)).toMatchObject({ result: { requestId: input.requestId, status: "SUCCEEDED", replayed: false } });
-    expect(JSON.parse((await request("POST", thread, input)).body)).toMatchObject({ result: { requestId: input.requestId, status: "SUCCEEDED", replayed: true } });
-    expect((await request("POST", thread, { ...input, arguments: { ...input.arguments, title: "Changed" } })).statusCode).toBe(409);
-    expect((await request("POST", thread, { ...input, arguments: { ...input.arguments, owner: "another" } })).statusCode).toBe(403);
-    expect((await request("POST", thread, { ...input, token: "caller-controlled" })).statusCode).toBe(400);
-    expect(call).toHaveBeenCalledExactlyOnceWith("issue_write", { method: "create", title: "Native tool", owner: "example", repo: "demo" });
-    expect(credentials).toHaveBeenLastCalledWith(repository, "write");
+    expect(call).not.toHaveBeenCalled();
     expect(resolveCredential).not.toHaveBeenCalled();
-    // The invocation records the revision whose policy authorized it, not the workspace's.
-    expect(records.get(key(`WORKSPACE#${workspaceId}`, `GITHUB_MCP#${input.requestId}`))).toMatchObject({
-      settingsRevision: 2,
-    });
-
-    // A newer revision that withdraws the tool rejects the next call, including one whose schema
-    // was discovered while the tool was still approved.
-    records.set(key("PROJECT#demo", "REV#000000000003"), {
-      definition: { revision: 3, repositories: [repository], integrations: { githubMcp: { tools: [{ name: "list_issues", access: "read" }] } } },
-    });
-    const withdrawn = await request("POST", thread, { ...input, requestId: randomUUID() });
-    expect(withdrawn.statusCode).toBe(403);
-    expect(call).toHaveBeenCalledOnce();
-    expect(JSON.stringify([...records.values()])).not.toContain("server-secret");
+    expect([...records.keys()].some((recordKey) => recordKey.includes("GITHUB_MCP#"))).toBe(false);
     expect(records.get(key(`WORKSPACE#${workspaceId}`, "META"))?.status).toBe("READY");
   });
 });

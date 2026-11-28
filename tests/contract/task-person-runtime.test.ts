@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { createTaskAuthorityAdmission } from "../../packages/broker/src/aws/task-authority-admission.js";
-import { createTaskPersonRuntime, ownCompanyAuthorityRows, taskPersonLatestRevisionQuery, taskPersonNamedLatestRevision, taskPersonRevisionFromResponse, TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES, TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES, type TaskPersonRuntimePorts } from "../../packages/broker/src/aws/task-person-runtime.js";
+import { createTaskPersonRuntime, ownCompanyAuthorityRows, taskPersonNamedLatestRevision, taskPersonRevisionFromResponse, TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES, TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES, type TaskPersonRuntimePorts } from "../../packages/broker/src/aws/task-person-runtime.js";
 import { checkTaskPersonIdentity } from "../../packages/broker/src/developer/task-person-identity.js";
 import { evaluateProjectAuthority } from "../../packages/broker/src/developer/task-project-access.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -15,12 +15,14 @@ const slackUserId = "U0123456789";
 const slackTeamId = "T0123456789";
 const channelId = "C0123456789";
 const nativeDeveloperId = developerIdForSlackUser(slackUserId);
+/** #1650: a task always names its company, whose own partition holds the project, grants and bindings. */
+const COMPANY = `org_${"c".repeat(20)}`;
 
 function nativeTask(): DeveloperTaskRecord {
   return {
     pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId,
     developerId: nativeDeveloperId, provider: "slack", developerName: "Maya", slackUserId,
-    project: "payments-api", share: { teamId: slackTeamId, channelId },
+    project: "payments-api", share: { teamId: slackTeamId, channelId }, companyId: COMPANY,
   } as DeveloperTaskRecord;
 }
 
@@ -34,13 +36,13 @@ function ports(input: { task?: DeveloperTaskRecord; memberOf?: string[]; develop
     return input.developerRecord as never;
   });
   const projectAuthorityReader = {
-    // R2-F1 (DEC 254zzz80): each read is of the asked company's partition (a named company's own `ORG#<company>#...` keys), else the legacy rows.
+    // Each read is of the asked company's own partition (`ORG#<company>#...` keys).
     latestRevision: vi.fn(async (_project: string, _admission: unknown, signal: AbortSignal, company?: string) => ({
-      revision: { pk: company === undefined ? "PROJECT#payments-api" : `ORG#${company}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7, definition: {} }, complete: !signal.aborted,
+      revision: { pk: `ORG#${company}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7, definition: {} }, complete: !signal.aborted,
     })),
     memberships: vi.fn(async (_developerId: string, _admission: unknown, signal: AbortSignal, company?: string) => { void company; return { items: [], complete: !signal.aborted }; }),
     bindings: vi.fn(async (_teamId: string, _admission: unknown, signal: AbortSignal, company?: string) => ({
-      items: [{ pk: company === undefined ? `SLACK_BINDING#${slackTeamId}` : `ORG#${company}#SLACK_BINDING#${slackTeamId}`, sk: `CHANNEL#${channelId}`, teamId: slackTeamId, channelId, projectName: "payments-api", updatedAt: "2026-01-01T00:00:00.000Z" }], complete: !signal.aborted,
+      items: [{ pk: `ORG#${company}#SLACK_BINDING#${slackTeamId}`, sk: `CHANNEL#${channelId}`, teamId: slackTeamId, channelId, projectName: "payments-api", updatedAt: "2026-01-01T00:00:00.000Z" }], complete: !signal.aborted,
     })),
   };
   const taskPersonProof = vi.fn<TaskPersonRuntimePorts["taskPersonProof"]>(async (request, admission) => {
@@ -75,19 +77,19 @@ describe("task person runtime factory", () => {
 
     await expect(checker.stateAuthorityWitnessForOwnerActor(nativeTask(), taskOwnerKey(nativeDeveloperId, taskId))).resolves.toMatchObject({
       taskId, developerId: nativeDeveloperId, project: "payments-api", access: "channel",
-      projectRevision: { pk: "PROJECT#payments-api", sk: "REV#000000000007", revision: 7, developerTasksPresent: false },
-      binding: { pk: `SLACK_BINDING#${slackTeamId}`, sk: `CHANNEL#${channelId}`, teamId: slackTeamId, channelId, projectName: "payments-api" },
+      projectRevision: { pk: `ORG#${COMPANY}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7, developerTasksPresent: false },
+      binding: { pk: `ORG#${COMPANY}#SLACK_BINDING#${slackTeamId}`, sk: `CHANNEL#${channelId}`, teamId: slackTeamId, channelId, projectName: "payments-api" },
     });
     expect(injected.projectAuthorityReader.latestRevision.mock.calls).toHaveLength(2);
 
     injected.projectAuthorityReader.latestRevision.mockImplementationOnce(async () => ({
-      revision: { pk: "PROJECT#payments-api", sk: "REV#000000000008", revision: 8, definition: {} }, complete: true,
+      revision: { pk: `ORG#${COMPANY}#PROJECT#payments-api`, sk: "REV#000000000008", revision: 8, definition: {} }, complete: true,
     }));
     await expect(checker.stateAuthorityWitnessForOwnerActor(nativeTask(), taskOwnerKey(nativeDeveloperId, taskId))).resolves.toBeUndefined();
 
     await checker.checkTaskPerson(nativeTask(), nativeDeveloperId);
     injected.projectAuthorityReader.latestRevision.mockImplementationOnce(async () => ({
-      revision: { pk: "PROJECT#payments-api", sk: "REV#000000000007", revision: 7, definition: { developerTasks: { enabled: false } } }, complete: true,
+      revision: { pk: `ORG#${COMPANY}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7, definition: { developerTasks: { enabled: false } } }, complete: true,
     }));
     await expect(checker.stateAuthorityWitnessForOwnerActor(nativeTask(), taskOwnerKey(nativeDeveloperId, taskId))).resolves.toBeUndefined();
   });
@@ -96,7 +98,7 @@ describe("task person runtime factory", () => {
     const admission = createTaskAuthorityAdmission({ now: () => 1_000, lambdaRemainingMs: 20_000 });
     const injected = ports({ memberOf: [] });
     injected.projectAuthorityReader.memberships.mockResolvedValue({
-      items: [{ pk: `MEMBER#${nativeDeveloperId}`, sk: "PROJECT#payments-api", projectName: "payments-api", role: "developer" }] as never,
+      items: [{ pk: `ORG#${COMPANY}#MEMBER#${nativeDeveloperId}`, sk: "PROJECT#payments-api", projectName: "payments-api", role: "developer" }] as never,
       complete: true,
     });
     const checker = runtime(admission, injected);
@@ -107,8 +109,8 @@ describe("task person runtime factory", () => {
 
     await expect(checker.stateAuthorityWitnessForEligiblePerson(nativeTask(), nativeDeveloperId)).resolves.toMatchObject({
       taskId, developerId: nativeDeveloperId, project: "payments-api", access: "granted",
-      membership: { pk: `MEMBER#${nativeDeveloperId}`, sk: "PROJECT#payments-api", projectName: "payments-api", role: "developer" },
-      projectRevision: { pk: "PROJECT#payments-api", sk: "REV#000000000007", revision: 7, developerTasksPresent: false },
+      membership: { pk: `ORG#${COMPANY}#MEMBER#${nativeDeveloperId}`, sk: "PROJECT#payments-api", projectName: "payments-api", role: "developer" },
+      projectRevision: { pk: `ORG#${COMPANY}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7, developerTasksPresent: false },
     });
   });
 
@@ -138,7 +140,7 @@ describe("task person runtime factory", () => {
       injected.projectAuthorityReader.latestRevision.mockResolvedValue({ revision: undefined, complete: true } as never);
     } else {
       injected.projectAuthorityReader.latestRevision.mockResolvedValue({
-        revision: { pk: "PROJECT#payments-api", sk: "REV#000000000007", revision: 7, definition: { developerTasks: { enabled: false, channelMembersMayUse: true } } }, complete: true,
+        revision: { pk: `ORG#${COMPANY}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7, definition: { developerTasks: { enabled: false, channelMembersMayUse: true } } }, complete: true,
       });
     }
 
@@ -297,7 +299,7 @@ describe("task person runtime: the web proof", () => {
   const companyA = `org_${"a".repeat(20)}`;
   const companyB = `org_${"b".repeat(20)}`;
   const webTask = () => ({ ...nativeTask(), companyId: companyA }) as DeveloperTaskRecord;
-  /** `revisionCompany`: the company the project revision row names (the default is the task's company; `"unstamped"` leaves it out, as a row of the implicit company does). */
+  /** `revisionCompany`: the company the project revision row names (the default is the task's company; `"unstamped"` leaves it out). */
   const webPorts = (options: { membership?: Record<string, unknown> | "throw" | undefined; grantRole?: string; channelPolicy?: boolean; revisionCompany?: unknown } = {}) => {
     const injected = ports({
       task: webTask(),
@@ -314,16 +316,16 @@ describe("task person runtime: the web proof", () => {
       if (membership === "throw") throw new Error("down");
       return membership;
     });
-    // The grant in the asked company's partition (lane 2: `ORG#<company>#MEMBER#<person>` for a named company).
+    // The grant in the asked company's partition (`ORG#<company>#MEMBER#<person>`).
     injected.projectAuthorityReader.memberships.mockImplementation(async (_developerId, _admission, signal, company?: string) => ({
-      items: (options.grantRole === "none" ? [] : [{ pk: company === undefined ? `MEMBER#${webDeveloperId}` : `ORG#${company}#MEMBER#${webDeveloperId}`, sk: "PROJECT#payments-api", projectName: "payments-api", role: options.grantRole ?? "developer" }]) as never[],
+      items: (options.grantRole === "none" ? [] : [{ pk: `ORG#${company}#MEMBER#${webDeveloperId}`, sk: "PROJECT#payments-api", projectName: "payments-api", role: options.grantRole ?? "developer" }]) as never[],
       complete: !signal.aborted,
     }));
     const revisionCompany = "revisionCompany" in options ? options.revisionCompany : companyA;
-    // DEC 254zzz80: the reader is asked for the task company's partition; a named company's revision key is its own partition's.
+    // The reader is asked for the task company's partition; the revision key is its own partition's.
     injected.projectAuthorityReader.latestRevision.mockImplementation(async (_project, _admission, signal, company?: string) => ({
       revision: {
-        pk: company === undefined ? "PROJECT#payments-api" : `ORG#${company}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7,
+        pk: `ORG#${company}#PROJECT#payments-api`, sk: "REV#000000000007", revision: 7,
         ...(revisionCompany === "unstamped" ? {} : { companyId: revisionCompany }),
         definition: options.channelPolicy === true ? { developerTasks: { enabled: true, channelMembersMayUse: true } } : {},
       }, complete: !signal.aborted,
@@ -398,7 +400,7 @@ describe("task person runtime: the web proof", () => {
     expect(injected.projectAuthorityReader.memberships.mock.calls).toHaveLength(0);
   });
 
-  it("passes a revision of the task's own company, and an unstamped revision on a task of the implicit company", async () => {
+  it("passes a revision of the task's own company; a task of the built-in company is refused (unavailable) before any project read (#1650)", async () => {
     const admission = createTaskAuthorityAdmission({ now: () => 1_000, lambdaRemainingMs: 20_000 });
     await expect(runtime(admission, webPorts({ revisionCompany: companyA })).checkTaskPerson(webTask(), webDeveloperId)).resolves.toMatchObject({ eligible: true, channelMember: true });
     const implicitTask = { ...webTask(), companyId: IMPLICIT_COMPANY_ID } as DeveloperTaskRecord;
@@ -412,7 +414,8 @@ describe("task person runtime: the web proof", () => {
         { pk: `DEVTASK#${taskId}`, sk: `PERSON#${personId}`, schemaVersion: 1, personId, developerId: webDeveloperId, name: "Gale", method: "github", issuer: ghIssuer, subject: "gh-77", createdAt },
       ].find((record) => record.sk === sortKey));
     await expect(runtime(createTaskAuthorityAdmission({ now: () => 1_000, lambdaRemainingMs: 20_000 }), implicit).checkTaskPerson(implicitTask, webDeveloperId))
-      .resolves.toMatchObject({ eligible: true, channelMember: true });
+      .rejects.toMatchObject({ code: "SLACK_UNAVAILABLE" });
+    expect(implicit.projectAuthorityReader.latestRevision.mock.calls).toHaveLength(0);
   });
 
   it("reads COMPANY_MEMBER only for the checked person", async () => {
@@ -432,14 +435,7 @@ describe("task person runtime: the web proof", () => {
 
 // Row 3654 #3: what the dispatcher's reader asks for and hands the runtime, so the second company lock has the company to compare.
 describe("task person runtime: the dispatcher's latest-revision read", () => {
-  const stamped = { pk: "PROJECT#payments-api", sk: "REV#000000000007", companyId: `org_${"a".repeat(20)}`, definition: { revision: 7, developerTasks: { enabled: true } } };
-
-  it("asks for the revision's key, its company and the two definition fields, newest first, consistently, one row", () => {
-    const query = taskPersonLatestRevisionQuery("state", "payments-api");
-    expect(query).toMatchObject({ TableName: "state", ConsistentRead: true, Limit: 1, ScanIndexForward: false, ExpressionAttributeValues: { ":pk": "PROJECT#payments-api", ":prefix": "REV#" } });
-    expect(query.ProjectionExpression).toBe("#pk, #sk, #companyId, #definition.#revision, #definition.#developerTasks");
-    expect(query.ExpressionAttributeNames).toMatchObject({ "#companyId": "companyId" });
-  });
+  const stamped = { pk: `ORG#org_${"a".repeat(20)}#PROJECT#payments-api`, sk: "REV#000000000007", companyId: `org_${"a".repeat(20)}`, definition: { revision: 7, developerTasks: { enabled: true } } };
 
   it("carries the stored company to the runtime, and leaves an unstamped row without one", () => {
     expect(taskPersonRevisionFromResponse({ Items: [stamped] })).toStrictEqual({
@@ -470,15 +466,15 @@ describe("DEC 254zzz80: the dispatcher's revision read for a named company's pro
     db.set({ pk: `ORG#${A}#PROJECT#payments-api`, sk: rev(6), entityType: "PROJECT", definition: definition(6) });
     db.set({ pk: `ORG#${A}#PROJECT#payments-api`, sk: rev(7), entityType: "PROJECT", definition: definition(7, { developerTasks: { enabled: true } }) });
     db.set({ pk: `ORG#${A}#PROJECT_CATALOG`, sk: "PROJECT#payments-api", entityType: "PROJECT_CATALOG", latestRevision: 7 });
-    // A legacy row of the same name is never read for a named company.
+    // A row of the same name under the old no-company key is never read.
     db.set({ pk: "PROJECT#payments-api", sk: rev(9), companyId: A, definition: definition(9) });
     const { answer, admitted } = await read(db);
     expect(answer).toEqual({ complete: true, revision: { pk: `ORG#${A}#PROJECT#payments-api`, sk: rev(7), revision: 7, definition: { developerTasks: { enabled: true } } } });
     expect(admitted).toBe(2);
-    // The proof's evaluation accepts this company's partition key with a team set, and refuses it for the legacy key's company.
+    // The proof's evaluation accepts this company's partition key with a team set, finds nothing with no company (#1650), and refuses it for another company.
     const input = { project: "payments-api", developerId: "d".repeat(64), teamId: "T0AAAAAAA", revision: answer.revision!, memberships: [], bindings: [] };
     expect(evaluateProjectAuthority({ ...input, companyId: A }).kind).not.toBe("unavailable");
-    expect(evaluateProjectAuthority(input).kind).toBe("unavailable");
+    expect(evaluateProjectAuthority(input).kind).toBe("not-found");
     expect(evaluateProjectAuthority({ ...input, companyId: B }).kind).toBe("unavailable");
   });
 

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CredentialUnavailable } from "@agentx/gateway";
 import { redactSecrets, type ChannelInfoRequest, type ChannelMembersRequest } from "@agentx/contracts";
 import { fieldDiff, looksLikeSecret, planChange, stateHash, type PlanDependencies } from "../../packages/broker/src/aws/admin-change-plans.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { CredentialRegistry } from "../../packages/broker/src/aws/credentials.js";
 import { createAdminReadBroker } from "../support/admin-read-broker.js";
 import { SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
@@ -32,93 +33,31 @@ async function harness(options: { channelByName?: PlanDependencies["channelByNam
   const module = await import("../../packages/broker/src/aws/broker.js") as unknown as { createPlanDependencies(input: never): PlanDependencies };
   const developer = (broker.brokerInput as { developer: object }).developer;
   const deps = module.createPlanDependencies({ ...broker.brokerInput, ...(options.channelByName ? { developer: { ...developer, channelByName: options.channelByName } } : {}) } as never);
-  // The registering admin's owner key: registration wrote its administrator membership.
+  // The administrator's owner key: the harness seeded their grant on the company's project.
   const membership = broker.db.find((item) => item.entityType === "MEMBERSHIP" && item.role === "administrator")[0]!;
   return { ...broker, deps, channelMembers, identity: { ...admin, ownerKey: String(membership.ownerKey) } };
 }
 
 describe("binding and unbinding (E7, E12)", () => {
 
-  it("D045 bind/unbind exposes six unknown categories before confirm", async () => {
-    const { deps, identity, db } = await harness();
-    const input = { kind: "bind_channel" as const, channel: "C0LEDGER01", project: "payments" };
-    const unbound = await planChange(deps, identity, input);
-    expect(unbound.effect).toContain("It is bound to nothing today.");
-    expect(unbound.effect).toContain("New threads in #ledger-dev will use payments revision 1.");
-    expect(unbound.details).toEqual({ channelId: input.channel, project: "payments", currentProject: null, revision: 1 });
-    expect(unbound.snapshot).toEqual({ teamId: SLACK_TEAM, channelId: input.channel, binding: null, latestRevision: 1 });
-    const previous = { projectName: "ledger", updatedAt: "2026-11-20T12:00:00.000Z" };
-    const membership = db.find((item) => item.entityType === "MEMBERSHIP" && item.role === "administrator")[0]!;
-    db.set({ ...membership, sk: "PROJECT#ledger", projectName: "ledger" });
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: "CHANNEL#C0LEDGER01", teamId: SLACK_TEAM, channelId: "C0LEDGER01", ...previous });
-    const replacing = await planChange(deps, identity, input);
-    expect(replacing.effect).toContain("It is bound to ledger today; its existing threads keep their workspaces.");
-    expect(replacing.details).toEqual({ channelId: input.channel, project: "payments", currentProject: "ledger", revision: 1 });
-    expect(replacing.snapshot).toEqual({ teamId: SLACK_TEAM, channelId: input.channel, binding: previous, latestRevision: 1 });
-    expect(stateHash(replacing.snapshot)).not.toBe(stateHash(unbound.snapshot));
-    const revision = db.find((item) => item.pk === "PROJECT#payments" && String(item.sk).startsWith("REV#"))[0]!;
-    db.set({ ...revision, sk: "REV#000000000002", definition: { ...revision.definition as object, revision: 2 } });
-    const latest = await planChange(deps, identity, input);
-    expect(latest.effect).toContain("payments revision 2.");
-    expect(latest.snapshot).toEqual({ teamId: SLACK_TEAM, channelId: input.channel, binding: previous, latestRevision: 2 });
-    expect(stateHash(latest.snapshot)).not.toBe(stateHash(replacing.snapshot));
-    const unbind = await planChange(deps, identity, { kind: "unbind_channel", channel: input.channel });
-    expect(unbind.details).toEqual({ channelId: input.channel, project: "ledger" });
-    expect(unbind.snapshot).toEqual({ teamId: SLACK_TEAM, channelId: input.channel, binding: previous });
-    expect(unbind.effect).toContain("Unbind channel #ledger-dev (C0LEDGER01) from project ledger.");
-    expect(unbind.effect).toContain("New messages there will get no reply; existing thread workspaces are kept.");
-    for (const plan of [unbound, replacing, latest, unbind]) {
-      for (const category of ["Projects", "Running work", "Queued work", "Schedules", "People", "Channels"]) {
-        expect(plan.effect).toContain(`${category}: unknown (freshness unknown).`);
-      }
-      expect(plan.effect).toContain("Dependency counts are not available from this plan.");
-      expect(plan.effect).toContain("Keep the current binding");
-      expect(plan.effect).toContain("Test the replacement first; this plan does not test replacement routing.");
-    }
-    expect(unbind.effect).toContain("Retained workspaces do not establish ongoing task permission.");
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: "CHANNEL#C0LEDGER01", teamId: SLACK_TEAM, channelId: "C0LEDGER01", projectName: "payments", updatedAt: previous.updatedAt });
-    await expect(planChange(deps, identity, input)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
-    await expect(planChange(deps, identity, { kind: "unbind_channel", channel: "C0UNBOUND01" })).rejects.toMatchObject({ code: "NOT_FOUND" });
-  });
-
-  it("D045 private member vs outsider projection", async () => {
-    const { deps, identity } = await harness();
-    const input = { kind: "bind_channel" as const, channel: "C0PRIVATE01", project: "payments" };
-    const member = await planChange(deps, identity, input, { slackUserId: MEMBER_ADMIN });
-    const outsider = await planChange(deps, identity, input, { slackUserId: "U0OUTSIDER" });
-    expect(member.confirmationEffect).toContain("#secret-launch");
-    expect(member.effect).not.toContain("secret-launch");
-    expect(JSON.stringify([member.details, member.snapshot, outsider])).not.toContain("secret-launch");
-    expect(stateHash(member.snapshot)).toBe(stateHash(outsider.snapshot));
-    for (const effect of [member.effect, member.confirmationEffect!, outsider.effect]) {
-      expect(effect).toContain("Channels: unknown (freshness unknown).");
-      expect(effect).toContain("Keep the current binding until you have checked the replacement channel and its audience.");
-    }
-  });
-
-  it("D045 preview never binds or unbinds", async () => {
-    const { deps, identity, db } = await harness();
+  // #1650: a bind or unbind plan names its project by name alone, with no company, so the administrator check refuses it (NO_COMPANY_REFUSED) before anything is
+  // planned or written; #1662 removes these planners. The channel is still read first, so a malformed or unknown channel answers as before.
+  it("refuses a bind or an unbind with NO_COMPANY_REFUSED, and never binds or unbinds", async () => {
+    const { deps, identity, db } = await harness({ channelByName: async () => ({ ok: true }) });
     const bind = vi.spyOn(deps.handlers, "bindChannel");
     const unbind = vi.spyOn(deps.handlers, "unbindChannel");
-    const plannedBind = await planChange(deps, identity, { kind: "bind_channel", channel: "C0LEDGER01", project: "payments" });
-    const reviewed = db.get(`SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`)!;
-    const plannedUnbind = await planChange(deps, identity, { kind: "unbind_channel", channel: SLACK_CHANNEL });
+    // The install team's unscoped binding the plan reads (Slack bindings are unchanged by #1650).
+    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, projectName: "payments", updatedAt: "2026-11-20T12:00:00.000Z" });
+    const before = db.find((item) => String(item.pk).includes("SLACK_BINDING#"));
+    const refused = { code: "FORBIDDEN", message: `FORBIDDEN: ${NO_COMPANY_REFUSED}` };
+    await expect(planChange(deps, identity, { kind: "bind_channel", channel: "C0LEDGER01", project: "payments" })).rejects.toMatchObject(refused);
+    await expect(planChange(deps, identity, { kind: "bind_channel", channel: "C0PRIVATE01", project: "payments" }, { slackUserId: MEMBER_ADMIN })).rejects.toMatchObject(refused);
+    await expect(planChange(deps, identity, { kind: "unbind_channel", channel: SLACK_CHANNEL })).rejects.toMatchObject(refused);
+    await expect(planChange(deps, identity, { kind: "unbind_channel", channel: "C0UNBOUND01" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(planChange(deps, identity, { kind: "bind_channel", channel: "#secret-launch", project: "payments" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: no public channel with that name in this Slack workspace; give a private channel by its ID" });
     expect(bind).not.toHaveBeenCalled();
     expect(unbind).not.toHaveBeenCalled();
-    await plannedBind.apply(identity);
-    expect(bind).toHaveBeenCalledExactlyOnceWith(identity, SLACK_TEAM, "C0LEDGER01", "payments", null);
-    expect(db.get(`SLACK_BINDING#${SLACK_TEAM}`, "CHANNEL#C0LEDGER01")).toMatchObject({ projectName: "payments" });
-    await plannedUnbind.apply(identity);
-    expect(unbind).toHaveBeenCalledExactlyOnceWith(identity, SLACK_TEAM, SLACK_CHANNEL, { projectName: "payments", updatedAt: reviewed.updatedAt });
-    expect(db.get(`SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`)).toBeUndefined();
-  });
-
-  it("names a private channel by ID only, and refuses a private channel's name", async () => {
-    const { deps, identity } = await harness({ channelByName: async () => ({ ok: true }) });
-    const plan = await planChange(deps, identity, { kind: "bind_channel", channel: "C0PRIVATE01", project: "payments" });
-    expect(plan.effect).toContain("Bind channel C0PRIVATE01 (a private channel) to project payments.");
-    expect(JSON.stringify(plan)).not.toContain("secret-launch");
-    await expect(planChange(deps, identity, { kind: "bind_channel", channel: "#secret-launch", project: "payments" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: no public channel with that name in this Slack workspace; give a private channel by its ID" });
+    expect(db.find((item) => String(item.pk).includes("SLACK_BINDING#"))).toEqual(before);
   });
 
   it("refuses a channel that is neither an ID nor a channel name", async () => {
@@ -129,12 +68,13 @@ describe("binding and unbinding (E7, E12)", () => {
 
 describe("a project revision (E7, E11)", () => {
 
-  it("refuses a first revision, an existing revision, a retired field and an invalid definition", async () => {
+  // #1650: the plan finds the project's latest revision by name alone, with no company, so there is none: even the company's own project (the harness seeds payments)
+  // has "no revision yet" here. A company's revisions are registered on the company's own routes; #1662 removes this planner.
+  it("refuses every revision plan as a project with no revision, the company's own included", async () => {
     const { deps, identity } = await harness();
-    await expect(planChange(deps, identity, { kind: "register_project_revision", definition: { name: "ledger", revision: 1 } })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: project ledger has no revision yet; register its first revision with agentx admin project register" });
-    await expect(planChange(deps, identity, { kind: "register_project_revision", definition: { name: "payments", revision: 1, repositories: [repository], setup: [], readiness: [], orchestratorInstructions: "x" } })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: "CONFIG_INVALID: revision 1 is not newer than the latest, 1; use 2" });
-    await expect(planChange(deps, identity, { kind: "register_project_revision", definition: { name: "payments", revision: 2, schemaVersion: 1, repositories: [repository], setup: [], readiness: [], orchestratorInstructions: "x" } })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: "CONFIG_INVALID: project definition must not contain schemaVersion; remove them and register again" });
-    await expect(planChange(deps, identity, { kind: "register_project_revision", definition: { name: "payments", revision: 2 } })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringMatching(/^CONFIG_INVALID: the project definition is invalid: repositories: .+; fix it and plan again$/) as unknown });
+    for (const name of ["ledger", "payments"]) {
+      await expect(planChange(deps, identity, { kind: "register_project_revision", definition: { name, revision: 2, repositories: [repository], setup: [], readiness: [], orchestratorInstructions: "x" } })).rejects.toMatchObject({ code: "NOT_FOUND", message: `NOT_FOUND: project ${name} has no revision yet; register its first revision with agentx admin project register` });
+    }
   });
 });
 

@@ -15,6 +15,8 @@ const TASK_ID = "11111111-1111-4111-8111-111111111111";
 const WORKSPACE_ID = "22222222-2222-4222-8222-222222222222";
 const OWNER = "a".repeat(64);
 const OWNER_SLACK = "U0OWNER001";
+/** #1650: the company a task's project, grants and bindings live in (its own partition). */
+const COMPANY = `org_${"c".repeat(20)}`;
 
 function task(): DeveloperTaskRecord {
   return {
@@ -55,6 +57,13 @@ function harness(withPeople = true) {
     eligible: true, channelMember: true,
   }));
   return { db, current, outbox, checkTaskPerson };
+}
+
+/** The task, stamped with its company (#1650: an unstamped task is refused). */
+function stamped<T extends ReturnType<typeof harness>>(h: T): T {
+  h.current.companyId = COMPANY;
+  h.db.set(h.current as unknown as Record<string, unknown>);
+  return h;
 }
 
 describe("task dispatch access", () => {
@@ -130,12 +139,12 @@ describe("task dispatch access", () => {
   });
 
   it.each(["deleted", "downgraded"] as const)("requalifies after the sole developer grant is %s before the final State fence", async (change) => {
-    const h = harness();
+    const h = stamped(harness());
     const revision = {
-      pk: "PROJECT#payments", sk: "REV#000000000007",
+      pk: `ORG#${COMPANY}#PROJECT#payments`, sk: "REV#000000000007",
       definition: { revision: 7, developerTasks: { enabled: true, channelMembersMayUse: false } },
     };
-    const membership = { pk: `MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "developer" };
+    const membership = { pk: `ORG#${COMPANY}#MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "developer" };
     h.db.set(revision);
     h.db.set(membership);
     h.checkTaskPerson.mockImplementationOnce(async () => ({
@@ -177,12 +186,12 @@ describe("task dispatch access", () => {
   });
 
   it("allows dispatch on an unchanged administrator membership, fencing the role it saw (#630)", async () => {
-    const h = harness();
+    const h = stamped(harness());
     const revision = {
-      pk: "PROJECT#payments", sk: "REV#000000000007",
+      pk: `ORG#${COMPANY}#PROJECT#payments`, sk: "REV#000000000007",
       definition: { revision: 7, developerTasks: { enabled: true, channelMembersMayUse: false } },
     };
-    const membership = { pk: `MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "administrator" as const };
+    const membership = { pk: `ORG#${COMPANY}#MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "administrator" as const };
     h.db.set(revision);
     h.db.set(membership);
     const fenced: unknown[] = [];
@@ -245,6 +254,17 @@ describe("task dispatch access", () => {
     expect(await run(channelWitness(A, `ORG#${A}#SLACK_BINDING#T0PEOPLE1`))).not.toBe("ALLOWED");
   });
 
+  it("#1650: a task stored without a company never dispatches on a witness of the old no-company keys", async () => {
+    const h = harness();
+    const revision = { pk: "PROJECT#payments", sk: "REV#000000000007", definition: { revision: 7, developerTasks: { enabled: true, channelMembersMayUse: false } } };
+    const membership = { pk: `MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "developer" as const };
+    h.db.set(revision); h.db.set(membership);
+    const witness: ProjectAuthorityWitness & { taskId: string; developerId: string; project: string } = { taskId: TASK_ID, developerId: OWNER, project: "payments", access: "granted",
+      projectRevision: { pk: revision.pk, sk: revision.sk, revision: 7, developerTasksPresent: true, developerTasks: revision.definition.developerTasks }, membership };
+    expect(await guardTaskDispatch({ documentClient: h.db, tableName: "state", checkTaskPerson: h.checkTaskPerson,
+      stateAuthorityWitnessForOwnerActor: async (_task, actorId) => actorId === taskOwnerKey(OWNER, TASK_ID) ? witness : undefined }, h.outbox).catch((error: unknown) => error)).not.toBe("ALLOWED");
+  });
+
   it("R2-F1 review round 4: a task naming a malformed company never dispatches on a witness", async () => {
     const h = harness();
     h.db.set({ ...(h.current as unknown as Record<string, unknown>), companyId: "not-a-company" });
@@ -258,12 +278,12 @@ describe("task dispatch access", () => {
   });
 
   it.each(["binding", "policy"] as const)("requalifies after the qualifying channel %s changes before the final State fence", async (changedWitness) => {
-    const h = harness();
+    const h = stamped(harness());
     const revision = {
-      pk: "PROJECT#payments", sk: "REV#000000000007",
+      pk: `ORG#${COMPANY}#PROJECT#payments`, sk: "REV#000000000007",
       definition: { revision: 7, developerTasks: { enabled: true, channelMembersMayUse: true } },
     };
-    const binding = { pk: "SLACK_BINDING#T0PEOPLE1", sk: "CHANNEL#C0PEOPLE1", teamId: "T0PEOPLE1", channelId: "C0PEOPLE1", projectName: "payments", updatedAt: "2026-10-11T10:00:00.000Z" };
+    const binding = { pk: `ORG#${COMPANY}#SLACK_BINDING#T0PEOPLE1`, sk: "CHANNEL#C0PEOPLE1", teamId: "T0PEOPLE1", channelId: "C0PEOPLE1", projectName: "payments", updatedAt: "2026-10-11T10:00:00.000Z" };
     h.db.set(revision);
     h.db.set(binding);
     h.checkTaskPerson.mockImplementationOnce(async () => ({
@@ -307,7 +327,7 @@ describe("task dispatch access", () => {
   });
 
   it("parks without demoting the owner when the final authority query is unavailable", async () => {
-    const h = harness();
+    const h = stamped(harness());
     await expect(guardTaskDispatch({
       documentClient: h.db, tableName: "state", checkTaskPerson: h.checkTaskPerson,
       stateAuthorityWitnessForOwnerActor: async () => { throw new Error("project query unavailable"); },
@@ -319,13 +339,13 @@ describe("task dispatch access", () => {
   });
 
   it("requalifies through current channel policy after a direct developer grant is removed", async () => {
-    const h = harness();
+    const h = stamped(harness());
     const revision = {
-      pk: "PROJECT#payments", sk: "REV#000000000007",
+      pk: `ORG#${COMPANY}#PROJECT#payments`, sk: "REV#000000000007",
       definition: { revision: 7, developerTasks: { enabled: true, channelMembersMayUse: true } },
     };
-    const membership = { pk: `MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "developer" };
-    const binding = { pk: "SLACK_BINDING#T0PEOPLE1", sk: "CHANNEL#C0PEOPLE1", teamId: "T0PEOPLE1", channelId: "C0PEOPLE1", projectName: "payments", updatedAt: "2026-10-11T10:00:00.000Z" };
+    const membership = { pk: `ORG#${COMPANY}#MEMBER#${OWNER}`, sk: "PROJECT#payments", projectName: "payments", role: "developer" };
+    const binding = { pk: `ORG#${COMPANY}#SLACK_BINDING#T0PEOPLE1`, sk: "CHANNEL#C0PEOPLE1", teamId: "T0PEOPLE1", channelId: "C0PEOPLE1", projectName: "payments", updatedAt: "2026-10-11T10:00:00.000Z" };
     h.db.set(revision);
     h.db.set(membership);
     h.db.set(binding);

@@ -1,16 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Ec2RuntimeBindingSchema, WorkerInvokeTokenClaimsSchema, WorkspaceSessionSchema } from "../../packages/contracts/src/session.js";
 import { WorkspaceDeploymentModeSchema, WorkspaceInstanceSchema } from "../../packages/contracts/src/workspace.js";
-// The broker's copy of the contracts (the built package), so its instanceof AgentXError holds.
-import { agentXError } from "@agentx/contracts";
 import { parseRuntimeBinding } from "../../packages/broker/src/aws/lambda.js";
 import { createDispatcherHandler } from "../../packages/broker/src/aws/dispatcher.js";
 import { cliRuntimeBinding } from "../../packages/cli/src/admin/register.js";
-import {
-  SLACK_CHANNEL, SLACK_TEAM, account, call, createBroker, finishOperation, lazyEnsureWorkspace, loadSlackBroker, markReady,
-  prepareThread, serviceCall,
-} from "../support/slack-broker.js";
+import { account } from "../support/slack-broker.js";
 
 const binding = {
   deploymentMode: "ec2-ebs" as const,
@@ -199,75 +194,4 @@ describe("ec2-ebs outbox records", () => {
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: "m1" }]);
   });
 
-});
-
-describe("an ec2-ebs project in the broker", () => {
-  const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
-  const member = "U0123456789";
-  const admin = { subject: "admin-subject", admin: true };
-  const definition = {
-    name: "payments",
-    revision: 1,
-    repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
-    setup: [],
-    readiness: [],
-    orchestratorInstructions: "Delegate work.",
-  };
-
-  beforeAll(async () => {
-    await loadSlackBroker();
-  });
-
-  async function registerEc2Project(handler: Parameters<typeof call>[0], runtimeBinding: Record<string, unknown> = binding) {
-    return call(handler, { method: "POST", path: "/v1/admin/projects", user: admin, body: { definition, runtimeBinding } });
-  }
-
-  /** Registers, binds, prepares and runs a close preflight; returns the close completion response. */
-  async function closeEc2Workspace(deleteEc2Session?: (workspaceId: string) => Promise<void>) {
-    const { db, handler } = createBroker({ deleteEc2Session: deleteEc2Session ?? null });
-    expect((await registerEc2Project(handler)).body).toMatchObject({ duplicate: false });
-    const { deploymentMode, ...rest } = binding;
-    expect((await registerEc2Project(handler, { ...rest, deploymentMode })).body).toMatchObject({ duplicate: true });
-    expect((await call(handler, {
-      method: "PUT", path: `/v1/admin/slack/bindings/${SLACK_TEAM}/${SLACK_CHANNEL}`, user: admin, body: { projectName: "payments" },
-    })).status).toBe(200);
-
-    const ensured = await lazyEnsureWorkspace(handler, thread, member);
-    expect(ensured.status).toBe(200);
-    const workspaceId = ensured.body.workspaceId as string;
-    const unprepared = db.get(`WORKSPACE#${workspaceId}`, "META");
-    expect(unprepared).toMatchObject({ deploymentMode: "ec2-ebs" as const, status: "UNPREPARED", });
-    for (const field of ["runtimeArn", "endpointQualifier", "runtimeSessionId", "capacityProviderArn"]) {
-      expect(unprepared).not.toHaveProperty(field);
-    }
-
-    const prepared = await prepareThread(handler, thread, member);
-    expect(prepared.status).toBe(200);
-    const operationId = prepared.body.operationId as string;
-    const [outbox] = db.find((item) => item.entityType === "OUTBOX" && item.operationId === operationId);
-    expect(outbox).toMatchObject({ status: "PENDING", workspaceId, deploymentMode: "ec2-ebs" });
-    for (const field of ["runtimeArn", "endpointQualifier", "runtimeSessionId"]) expect(outbox).not.toHaveProperty(field);
-
-    await finishOperation(handler, db, workspaceId, operationId, "SUCCEEDED");
-    markReady(db, workspaceId);
-    const closing = await serviceCall(handler, thread, member, "POST", "/v1/service/threads/workspace/close", { requestId: randomUUID() });
-    expect(closing.status).toBe(202);
-    const closeOperationId = closing.body.operationId as string;
-    await finishOperation(handler, db, workspaceId, closeOperationId, "SUCCEEDED", { safeToClose: true, repositories: [] });
-    const completed = await serviceCall(handler, thread, member, "POST", "/v1/service/threads/workspace/close/complete", {
-      requestId: randomUUID(), operationId: closeOperationId,
-    });
-    return { db, workspaceId, completed };
-  }
-
-  it("refuses to close rather than leak the volume when the session cannot be deleted", async () => {
-    const refused = await closeEc2Workspace();
-    expect(refused.completed.status).toBe(503);
-    expect(JSON.stringify(refused.completed.body)).toMatch(/cannot delete ec2-ebs workspace storage/);
-    expect(refused.db.get(`WORKSPACE#${refused.workspaceId}`, "META")).toMatchObject({ status: "CLOSING" });
-
-    const busy = await closeEc2Workspace(async () => { throw agentXError("WORKSPACE_BUSY", "workspace compute is starting or stopping; retry the close"); });
-    expect(busy.completed.status).toBe(409);
-    expect(busy.db.get(`WORKSPACE#${busy.workspaceId}`, "META")).toMatchObject({ status: "CLOSING" });
-  });
 });

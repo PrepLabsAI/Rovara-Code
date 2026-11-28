@@ -85,12 +85,10 @@ describe("AWS lifecycle follows workspace discovery", () => {
     expect(db.get(pk, "META")).not.toHaveProperty("activeOperationId");
     expect(db.get(`WORKSPACE#${workspaceId}`, "META")).not.toHaveProperty("status");
   });
-  it("reads the scoped workspace project for turn exports and runtime binding", async () => {
+  it("reads the scoped workspace project for turn exports; the old engine's name-only runtime binding read gives none (#1650)", async () => {
     const { workspaceId } = seed({ deploymentMode: "ec2-ebs", projectName: "payments", projectRevision: 1 });
     expect(await workspaceProjectReader(db, "state")(workspaceId)).toBe("payments");
-    const binding = { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0aaaaaaaaaaaaaaaa" }], volumeSizeGiB: 20, volumeType: "gp3" };
-    db.set({ pk: "PROJECT#payments", sk: "REV#000000000001", runtimeBinding: binding });
-    expect(await workspaceBinding(db, "state", workspaceId)).toEqual(binding);
+    expect(await workspaceBinding(db, "state", workspaceId)).toBeUndefined();
   });
   it.each(["missing", "foreign", "org mismatch"])("skips a %s scoped workspace while reaping a healthy session", async (fault) => {
     const operationId = randomUUID(); const { workspaceId, pk } = seed({ activeOperationId: operationId }); ready(workspaceId);
@@ -102,7 +100,6 @@ describe("AWS lifecycle follows workspace discovery", () => {
     for (const read of [
       () => sessions.claimStop((db.get(`WORKSPACE#${workspaceId}`, "SESSION")) as never),
       () => failActiveOperation(db, "state", workspaceId, "lost"),
-      () => workspaceBinding(db, "state", workspaceId),
       () => workspaceProjectReader(db, "state")(workspaceId),
     ]) {
       warn.mockClear();

@@ -10,9 +10,15 @@ import { developerTokenVerifier } from "../../packages/broker/src/developer/veri
 import { createAdminBroker, type AdminHandler } from "../support/admin-broker.js";
 import { localSigner } from "../support/developer-fakes.js";
 import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { TEST_COMPANY, seedCompanyProject } from "../support/slack-broker.js";
 
 const ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 const developerId = "d".repeat(64);
+// #1650: every project is a company's, so Ada is in a named company: her sessions are that company's, through the install's own OIDC (installMethod, uuid session ids), the
+// sign-in clients are that company's, and her projects and grants live in its partition. A channel's project needs the company's Slack workspace service, which this harness
+// does not wire, so the projects here are reached by grant or by administering them.
+const CLIENT_SESSION = "550e8400-e29b-41d4-a716-446655440201", CLI_SESSION = "550e8400-e29b-41d4-a716-446655440202";
+const grantKey = (project: string) => ({ pk: `ORG#${TEST_COMPANY}#MEMBER#${developerId}`, sk: `PROJECT#${project}` });
 const T0 = Date.parse("2026-09-27T12:00:00.000Z");
 const SECRET = "scheduler-secret-0123456789abcdefghijklmnop";
 const signer = localSigner();
@@ -24,7 +30,7 @@ const rules: AccessCheckRule[] = [];
 let channelMembers: ReturnType<typeof vi.fn<(request: ChannelMembersRequest) => Promise<ChannelMembersResponse>>>;
 
 const clientClaims = (overrides: Record<string, unknown> = {}) => ({
-  iss: ISSUER, aud: "scheduler", azp: "scheduler", sub: developerId, amr: "oidc", env: "staging", sid: "s-client", iat: T0 / 1000, nbf: T0 / 1000, exp: T0 / 1000 + 3600, ...overrides,
+  iss: ISSUER, aud: "scheduler", azp: "scheduler", sub: developerId, amr: "oidc", env: "staging", sid: CLIENT_SESSION, iat: T0 / 1000, nbf: T0 / 1000, exp: T0 / 1000 + 3600, ...overrides,
 });
 async function signed(jwt: Record<string, unknown>): Promise<string> {
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: (await signer.publicJwk()).kid })).toString("base64url");
@@ -52,21 +58,19 @@ beforeEach(async () => {
   const config: DeveloperApiConfiguration = {
     issuer: ISSUER, env: "staging", methods: { slack: true, oidc: true }, slackTeamId: "T0TEAM1", signInTableName: "signin", channelMembers,
     verifyAccessToken: developerTokenVerifier({ issuer: ISSUER, keys: async () => [await signer.publicJwk()], now: () => Date.now() }),
-    accessRules: rules,
+    accessRules: rules, companies: { companyOf: async () => TEST_COMPANY, membershipOf: async () => ({ companyId: TEST_COMPANY, role: "member" }) },
   };
   ({ db, handler } = await createAdminBroker({ developer: config }));
   const at = new Date(T0 - 60_000).toISOString();
-  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#scheduler", entityType: "SIGN_IN_CLIENT", clientId: "scheduler", name: "Scheduler", audience: "scheduler", redirectUris: ["https://scheduler.example.com/callback"], loopback: true,
+  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#scheduler", entityType: "SIGN_IN_CLIENT", clientId: "scheduler", companyId: TEST_COMPANY, name: "Scheduler", audience: "scheduler", redirectUris: ["https://scheduler.example.com/callback"], loopback: true,
     secretHash: createHash("sha256").update(SECRET).digest("hex"), createdAt: at, updatedAt: at, updatedBy: "admin" });
-  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#dashboard", entityType: "SIGN_IN_CLIENT", clientId: "dashboard", name: "Dashboard", audience: "dashboard", redirectUris: ["https://dash.example.com/cb"], loopback: false, createdAt: at, updatedAt: at, updatedBy: "admin" });
-  db.set({ pk: "SESSION#s-client", sk: "META", sessionId: "s-client", developerId, amr: "oidc", clientId: "scheduler", administrator: true, startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
-  db.set({ pk: "SESSION#s-cli", sk: "META", sessionId: "s-cli", developerId, amr: "oidc", startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
+  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#dashboard", entityType: "SIGN_IN_CLIENT", clientId: "dashboard", companyId: TEST_COMPANY, name: "Dashboard", audience: "dashboard", redirectUris: ["https://dash.example.com/cb"], loopback: false, createdAt: at, updatedAt: at, updatedBy: "admin" });
+  db.set({ pk: `SESSION#${CLIENT_SESSION}`, sk: "META", sessionId: CLIENT_SESSION, developerId, amr: "oidc", companyId: TEST_COMPANY, installMethod: true, clientId: "scheduler", administrator: true, startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
+  db.set({ pk: `SESSION#${CLI_SESSION}`, sk: "META", sessionId: CLI_SESSION, developerId, amr: "oidc", companyId: TEST_COMPANY, installMethod: true, startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
   db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "oidc", issuer: "https://idp.example.test", subject: "ada", displayName: "Ada", slackUserId: "U0ADA0001", firstSignInAt: "x", lastSignInAt: "x", revoked: false });
-  db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAY0001", teamId: "T0TEAM1", channelId: "C0PAY0001", projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
-  db.set({ pk: "PROJECT#payments-api", sk: "REV#000000000007", entityType: "PROJECT", definition: { name: "payments-api", revision: 7 } });
-  db.set({ pk: "PROJECT#solo", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "solo", revision: 1 } });
-  db.set({ pk: "PROJECT#hidden", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "hidden", revision: 1 } });
-  db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#solo", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "solo", role: "developer" });
+  // Each project's administrator is someone else; Ada holds developer grants on payments-api and solo.
+  for (const [name, revision] of [["payments-api", 7], ["solo", 1], ["hidden", 1]] as const) seedCompanyProject(db, { name, revision, administrator: "f".repeat(64), bind: false });
+  for (const project of ["payments-api", "solo"]) db.set({ ...grantKey(project), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: project, role: "developer" });
 });
 
 describe("POST /v1/dev/access with the person's token for the service (FR-004)", () => {
@@ -75,7 +79,7 @@ describe("POST /v1/dev/access with the person's token for the service (FR-004)",
     expect(answer.status).toBe(200);
     expect(answer.body).toMatchObject({
       developerId, displayName: "Ada", nameChosen: false, administrator: true, notices: [],
-      projects: [{ name: "payments-api", access: "channel" }, { name: "solo", access: "granted" }],
+      projects: [{ name: "payments-api", access: "granted" }, { name: "solo", access: "granted" }],
     });
   });
 
@@ -85,34 +89,34 @@ describe("POST /v1/dev/access with the person's token for the service (FR-004)",
   });
 
   it("lists the projects they administer too (spec 065), once each, and only a registered one", async () => {
-    db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#hidden", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "hidden", role: "administrator" });
-    db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#gone", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "gone", role: "administrator" });
+    db.set({ ...grantKey("hidden"), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "hidden", role: "administrator" });
+    db.set({ ...grantKey("gone"), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "gone", role: "administrator" });
     expect((await bearer()).body.projects).toEqual([
-      { name: "payments-api", access: "channel" }, { name: "solo", access: "granted" }, { name: "hidden", access: "administrator" },
+      { name: "payments-api", access: "granted" }, { name: "solo", access: "granted" }, { name: "hidden", access: "administrator" },
     ]);
   });
 
   it("reads grants live: a revoked grant is gone on the next call", async () => {
-    db.delete(`MEMBER#${developerId}`, "PROJECT#solo");
-    expect((await bearer()).body.projects).toEqual([{ name: "payments-api", access: "channel" }]);
+    db.delete(grantKey("solo").pk, grantKey("solo").sk);
+    expect((await bearer()).body.projects).toEqual([{ name: "payments-api", access: "granted" }]);
   });
 
   it("is not an administrator unless the session recorded it", async () => {
-    db.set({ ...db.get("SESSION#s-client", "META")!, administrator: undefined });
+    db.set({ ...db.get(`SESSION#${CLIENT_SESSION}`, "META")!, administrator: undefined });
     expect((await bearer()).body.administrator).toBe(false);
   });
 
   it("refuses an ended, revoked or admin-ended sign-in, and a revoked developer, with the same 401", async () => {
     const refusals: Array<() => void> = [
-      () => db.set({ ...db.get("SESSION#s-client", "META")!, revokedAt: new Date(T0).toISOString() }),
-      () => db.set({ ...db.get("SESSION#s-client", "META")!, endsAt: T0 / 1000 - 1 }),
+      () => db.set({ ...db.get(`SESSION#${CLIENT_SESSION}`, "META")!, revokedAt: new Date(T0).toISOString() }),
+      () => db.set({ ...db.get(`SESSION#${CLIENT_SESSION}`, "META")!, endsAt: T0 / 1000 - 1 }),
       () => db.set({ ...db.get(`DEVELOPER#${developerId}`, "META")!, sessionsEndedAt: new Date(T0 + 1_000).toISOString() }),
       () => db.set({ ...db.get(`DEVELOPER#${developerId}`, "META")!, revoked: true }),
       () => db.delete("SIGNIN_CLIENTS", "CLIENT#scheduler"),
     ];
     const bodies = new Set<string>();
     for (const refuse of refusals) {
-      const before = { session: db.get("SESSION#s-client", "META")!, developer: db.get(`DEVELOPER#${developerId}`, "META")!, client: db.get("SIGNIN_CLIENTS", "CLIENT#scheduler") };
+      const before = { session: db.get(`SESSION#${CLIENT_SESSION}`, "META")!, developer: db.get(`DEVELOPER#${developerId}`, "META")!, client: db.get("SIGNIN_CLIENTS", "CLIENT#scheduler") };
       refuse();
       const answer = await bearer();
       expect(answer.status).toBe(401);
@@ -126,9 +130,9 @@ describe("POST /v1/dev/access with the person's token for the service (FR-004)",
 
   it("refuses another client's token, the CLI's token, and a session of another client", async () => {
     expect((await bearer({ aud: "dashboard", azp: "dashboard" })).status).toBe(401);
-    expect((await bearer({ aud: "agentx-developer", azp: undefined, sid: "s-cli" })).status).toBe(401);
+    expect((await bearer({ aud: "agentx-developer", azp: undefined, sid: CLI_SESSION })).status).toBe(401);
     expect((await bearer({ aud: "scheduler", azp: "dashboard" })).status).toBe(401);
-    expect((await bearer({ sid: "s-cli" })).status).toBe(401);
+    expect((await bearer({ sid: CLI_SESSION })).status).toBe(401);
     expect((await access("Bearer not-a-token")).status).toBe(401);
   });
 });
@@ -164,7 +168,7 @@ describe("a host's stricter rules on the access check (owner decision 132)", () 
     rules.push((context) => { seen.push(context); return undefined; });
     expect((await bearer()).status).toBe(200);
     expect((await access(basic("scheduler", SECRET), { developerId })).status).toBe(200);
-    expect(seen[0]).toEqual({ clientId: "scheduler", via: "token", developerId, session: { sessionId: "s-client", amr: "oidc", startedAt: new Date(T0).toISOString(), administrator: true }, now: T0 });
+    expect(seen[0]).toEqual({ clientId: "scheduler", via: "token", developerId, session: { sessionId: CLIENT_SESSION, amr: "oidc", startedAt: new Date(T0).toISOString(), administrator: true }, now: T0 });
     expect(seen[1]).toEqual({ clientId: "scheduler", via: "client_secret", developerId, now: T0 });
   });
 
@@ -195,7 +199,7 @@ describe("a host's stricter rules on the access check (owner decision 132)", () 
   });
 
   it("never gives back a project the rules took away, even one the person administers (spec 065)", async () => {
-    db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#hidden", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "hidden", role: "administrator" });
+    db.set({ ...grantKey("hidden"), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "hidden", role: "administrator" });
     // Positive control: without a rule the administered project is in the answer.
     expect((await bearer()).body.projects).toContainEqual({ name: "hidden", access: "administrator" });
     rules.push(() => ({ projects: ["solo"] }));
@@ -218,7 +222,7 @@ describe("a host's stricter rules on the access check (owner decision 132)", () 
     });
     const answer = await access(basic("scheduler", SECRET), { developerId });
     expect(answer.status).toBe(200);
-    expect(answer.body).toMatchObject({ developerId, administrator: false, projects: [{ name: "payments-api", access: "channel" }, { name: "solo", access: "granted" }] });
+    expect(answer.body).toMatchObject({ developerId, administrator: false, projects: [{ name: "payments-api", access: "granted" }, { name: "solo", access: "granted" }] });
     expect(answer.body.projects).toHaveLength(2);
   });
 

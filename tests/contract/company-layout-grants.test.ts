@@ -1,10 +1,7 @@
 // DEC 254zzz80 (owner, option A), R2-F1 lane 2 (grants): for a NAMED company, its own partition is the ONE place its project grants live
 // (`ORG#<company>#MEMBER#<person>` / `PROJECT#<name>`, reverse rows `ORG#<company>#PROJECT_MEMBERS#<name>` / `DEVELOPER#<person>`), for every reader and writer.
-// The built-in company and a Code with no company layer keep the legacy keys byte-for-byte. The world below reproduces staging's sign-in exactly (an OIDC session
+// #1650: the built-in company and no company hold no grants (refused). The world below reproduces staging's sign-in exactly (an OIDC session
 // through the install's shared method, Code's company membership, client routes always on, DEC 254zzz81) and staging's grant rows (role developer, projectRole maintainer, grantId, ...).
-//
-// Revisions are lane 1's (revision readers). So that these grant tests do not depend on which revision layout the readers of this commit use, `project()` seeds the
-// company's own-layout revision rows exactly as staging holds them AND a legacy revision row stamped with the same company. Grants are only ever seeded in ONE layout.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AgentXError, IMPLICIT_COMPANY_ID } from "@agentx/contracts";
@@ -45,14 +42,13 @@ function world() {
   db.set({ ...companyKey(A), entityType: "COMPANY", companyId: A, name: "Rovara Demo", status: "active", createdAt: TIME, createdBy: "operator" });
   db.set({ ...companyKey(B), entityType: "COMPANY", companyId: B, name: "Beta Labs", status: "active", createdAt: TIME, createdBy: "operator" });
   join(OWNER, A, "owner"); join(MEMBER, A, "member"); join(BOB, B, "member"); join(LEGACY, IMPLICIT_COMPANY_ID, "member");
-  /** A project as staging holds demo-tasklog (own-layout META, catalog, revisions), plus the stamped legacy revision (see the top of the file). */
+  /** A project as staging holds demo-tasklog (own-layout META, catalog, revisions). */
   const project = (companyId: string, name: string, revisions = 1) => {
     db.set({ pk: `ORG#${companyId}#PROJECT#${name}`, sk: "META", entityType: "PROJECT_META", name, status: "active", createdAt: TIME, createdBy: OWNER, description: "demo" });
     db.set({ pk: `ORG#${companyId}#PROJECT_CATALOG`, sk: `PROJECT#${name}`, entityType: "PROJECT_CATALOG", latestRevision: revisions });
     for (let revision = 1; revision <= revisions; revision += 1) {
       db.set({ pk: `ORG#${companyId}#PROJECT#${name}`, sk: rev(revision), entityType: "PROJECT", registeredAt: TIME, registeredBy: OWNER, definition: definition(name, revision) });
     }
-    db.set({ pk: `PROJECT#${name}`, sk: rev(revisions), entityType: "PROJECT", companyId, registeredAt: TIME, registeredBy: OWNER, definition: definition(name, revisions) });
   };
   /** A grant exactly as staging's `ORG#<company>#MEMBER#<person>` rows. */
   const grant = (companyId: string, id: string, name: string, role = "developer") =>
@@ -230,33 +226,25 @@ describe("DEC 254zzz80 grants: a named company's grants live only in its own par
     expect(await role(BOB, "demo-tasklog", A)).toBeUndefined();
   });
 
-  it("golden: the implicit company and no company read and write exactly the legacy rows, byte for byte", async () => {
+  it("#1650: the implicit company and no company hold no grants: every grant action refuses and writes nothing", async () => {
     const w = world();
     const actions = { documentClient: w.db, tableName: "State", limitDefaults: { member: 0, organization: 0 }, now: () => NOW };
     const by = { issuer: "sign-in-client:demo-web", subject: OWNER };
+    const before = w.db.find(() => true).length;
     for (const company of [undefined, IMPLICIT_COMPANY_ID]) {
-      expect(await grantProjectAccess(actions, by, "old-app", LEGACY, company)).toEqual({ granted: true, already: false });
-      const row = w.db.get(`MEMBER#${LEGACY}`, "PROJECT#old-app")!;
-      expect(row).toEqual({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", entityType: "MEMBERSHIP", ownerKey: LEGACY, projectName: "old-app", role: "developer", grantId: row.grantId, grantedBy: by, grantedAt: new Date(NOW).toISOString() });
-      expect(w.db.get("PROJECT_MEMBERS#old-app", `DEVELOPER#${LEGACY}`)).toEqual({ pk: "PROJECT_MEMBERS#old-app", sk: `DEVELOPER#${LEGACY}`, entityType: "PROJECT_MEMBER", role: "developer", grantedAt: new Date(NOW).toISOString() });
-      expect(projectMemberKey("old-app", LEGACY, company)).toEqual({ pk: "PROJECT_MEMBERS#old-app", sk: `DEVELOPER#${LEGACY}` });
-      expect(await listProjectMembers(actions, "old-app", company)).toEqual([{ developerId: LEGACY, role: "developer", grantedAt: new Date(NOW).toISOString() }]);
-      expect(await projectGrantRoleFromDynamo(w.db, "State")(LEGACY, "old-app", company)).toBe("developer");
-      expect(await revokeProjectAccess(actions, "old-app", LEGACY, company)).toEqual({ revoked: true });
-      expect(w.grantRows(LEGACY, "old-app")).toEqual([]);
+      await expect(grantProjectAccess(actions, by, "old-app", LEGACY, company as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(listProjectMembers(actions, "old-app", company as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(projectGrant(actions, "old-app", LEGACY, company as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(revokeProjectAccess(actions, "old-app", LEGACY, company as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(() => projectMemberKey("old-app", LEGACY, company as string)).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+      expect(await projectGrantRoleFromDynamo(w.db, "State")(LEGACY, "old-app", company)).toBeUndefined();
     }
-    // The legacy stored-company rule is kept as it was: a legacy row stamped for a named company is not the built-in company's grant (no company: no check).
-    w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#stamped", projectName: "stamped", role: "developer", companyId: B });
-    expect(await projectGrant(actions, "stamped", LEGACY, IMPLICIT_COMPANY_ID)).toBeUndefined();
-    expect(await projectGrant(actions, "stamped", LEGACY)).toMatchObject({ role: "developer" });
-    // The implicit company's member through the routes: the legacy grant is the one read.
+    expect(w.db.find(() => true)).toHaveLength(before);
+    // The implicit company's member through the routes: an old no-company grant (or a row under the built-in company's id) gives nothing.
     w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", projectName: "old-app", role: "developer" });
     w.db.set({ pk: "PROJECT#old-app", sk: "REV#0001", definition: { name: "old-app", revision: 3, repositories: [] } });
-    expect(await w.names(LEGACY)).toEqual(["old-app"]);
-    expect(await w.start(LEGACY, "old-app")).toMatchObject({ access: "granted", revision: 3 });
-    // An own-layout row under the implicit company's id is never read.
     w.db.set({ pk: `ORG#${IMPLICIT_COMPANY_ID}#MEMBER#${LEGACY}`, sk: "PROJECT#other-app", projectName: "other-app", role: "developer" });
-    w.db.set({ pk: "PROJECT#other-app", sk: "REV#0001", definition: { name: "other-app", revision: 1, repositories: [] } });
-    expect(await w.names(LEGACY)).toEqual(["old-app"]);
+    expect((await w.access(LEGACY)).projects).toEqual([]);
+    expect(await w.start(LEGACY, "old-app")).toBe("PROJECT_NOT_FOUND");
   });
 });

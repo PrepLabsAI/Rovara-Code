@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ProjectDefinitionSchema } from "../../packages/contracts/src/index.js";
 import { BUILT_IN_CONNECTOR_TYPES, resolveConnectors } from "../../packages/broker/src/aws/connector-types.js";
-import { CredentialRegistry } from "../../packages/broker/src/aws/credentials.js";
+import { CredentialRegistry, type ConnectorCredentialsConfiguration } from "../../packages/broker/src/aws/credentials.js";
+import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { linearConnectorType } from "../../packages/broker/src/aws/linear-connector-type.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
-import { adminCall, createAdminBroker } from "../support/admin-broker.js";
+import { call, createBroker, issuer, loadSlackBroker } from "../support/slack-broker.js";
 
 const CHARTERARC = "c408e946-78aa-4db8-923e-f78053dd954f";
 const tools = [{ name: "list_issues", access: "read" }, { name: "save_issue", access: "write" }];
@@ -75,26 +77,59 @@ const runtimeBinding = {
 };
 const secretsFor = (types: Record<string, unknown>) => ({ read: vi.fn(async (name: string) => types[name] === undefined ? undefined : JSON.stringify(types[name])) });
 
-describe("registering a project with a linear connector", () => {
-  const register = (handler: Parameters<typeof adminCall>[0], connectors: unknown[], revision = 1) =>
-    adminCall(handler, { method: "POST", path: "/v1/admin/projects", body: { definition: { ...project(connectors), revision }, runtimeBinding } });
+// #1650: a project is registered in its company (the name-only `POST /v1/admin/projects` with an admin JWT alone is refused), so these checks drive the company's
+// registration (registerProjectForTests), its repository checked against the company's GitHub App binding.
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
+const INSTALLATION = 77;
+const ADMIN = { subject: "admin-subject", admin: true };
+const IDENTITY = { issuer, subject: ADMIN.subject, ownerKey: createHash("sha256").update(issuer).update("\0").update(ADMIN.subject).digest("hex"), isAdministrator: true, claims: {} };
+type Module = { registerProjectForTests: (input: unknown, identity: unknown, value: unknown, companyId: string) => Promise<Record<string, unknown>> };
+let module: Module;
+beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; });
 
+/** The broker over one table with the company's GitHub App installation bound; `register` answers the error as the route did (its code and message). */
+async function companyBroker(connectorCredentials?: ConnectorCredentialsConfiguration) {
+  const db = new FakeDynamoDb();
+  const githubBindings = new GithubInstallationBindings(db, "state");
+  await githubBindings.backfill(async () => []);
+  await githubBindings.claim(COMPANY, INSTALLATION, "example", "operator");
+  const credentialRegistry = connectorCredentials === undefined ? undefined : new CredentialRegistry({ ...connectorCredentials, documentClient: db as never, tableName: "state" });
+  const { brokerInput, handler } = createBroker({
+    slack: false,
+    ...(connectorCredentials === undefined ? {} : { connectorCredentials }),
+    ...(credentialRegistry === undefined ? {} : { credentialRegistry }),
+    extra: {
+      documentClient: db, githubBindings,
+      githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => INSTALLATION) },
+      githubBindingInstallations: { get: async () => undefined, page: async () => ({ installations: [], more: false }) },
+    },
+  });
+  const register = async (connectors: unknown[]): Promise<{ error?: { code?: string; message: string } }> => {
+    try {
+      await module.registerProjectForTests(brokerInput, IDENTITY, { definition: project(connectors), runtimeBinding }, COMPANY);
+      return {};
+    } catch (error) {
+      const { code, message } = error as { code?: string; message: string };
+      return { error: { ...(code === undefined ? {} : { code }), message: code !== undefined && message.startsWith(`${code}: `) ? message.slice(code.length + 2) : message } };
+    }
+  };
+  return { handler, register };
+}
+
+describe("registering a project with a linear connector", () => {
   it("refuses when the deployment has no credential registry", async () => {
-    const { handler } = await createAdminBroker();
-    const response = await register(handler, [linear()]);
-    expect(response.status).toBe(400);
-    expect(response.body.error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: connector credentials are not configured in this deployment" });
+    const { register } = await companyBroker();
+    expect((await register([linear()])).error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: connector credentials are not configured in this deployment" });
   });
 
   it("refuses an unregistered reference, an OAuth credential and the built-in GitHub App, naming each", async () => {
-    const { handler } = await createAdminBroker({ connectorCredentials: {
+    const { handler, register } = await companyBroker({
       secrets: secretsFor({ "agentx/connectors/linear-oauth": { clientId: "c", clientSecret: "s", scopes: ["read"] } }),
       githubApp: { ref: "github-app", secretName: "agentx/github-app" },
-    } });
-    expect((await adminCall(handler, { method: "POST", path: "/v1/admin/credentials", body: { ref: "linear-oauth", type: "oauth-client-credentials", secretName: "agentx/connectors/linear-oauth" } })).status).toBe(201);
-    expect((await register(handler, [linear()])).body.error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: credential linear-charterarc is not registered; run agentx admin credential register first" });
-    expect((await register(handler, [linear({ credentialRef: "linear-oauth" })])).body.error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: credential linear-oauth is oauth-client-credentials; a Linear connector needs static-secret" });
-    expect((await register(handler, [linear({ credentialRef: "github-app" })])).body.error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: credential github-app is github-app; a Linear connector needs static-secret" });
+    });
+    expect((await call(handler, { method: "POST", path: "/v1/admin/credentials", user: ADMIN, body: { ref: "linear-oauth", type: "oauth-client-credentials", secretName: "agentx/connectors/linear-oauth" } })).status).toBe(201);
+    expect((await register([linear()])).error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: credential linear-charterarc is not registered; run agentx admin credential register first" });
+    expect((await register([linear({ credentialRef: "linear-oauth" })])).error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: credential linear-oauth is oauth-client-credentials; a Linear connector needs static-secret" });
+    expect((await register([linear({ credentialRef: "github-app" })])).error).toEqual({ code: "CONFIG_INVALID", message: "connector linear: credential github-app is github-app; a Linear connector needs static-secret" });
   });
-
 });

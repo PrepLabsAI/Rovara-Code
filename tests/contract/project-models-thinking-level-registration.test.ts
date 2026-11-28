@@ -1,8 +1,14 @@
 // Spec 053 FR-003 (Ruling 5): saving a project's models refuses an approved thinking level the model
-// does not support, listing the supported levels, on both save paths: the registration route and an
-// admin change plan. A model the catalog does not know is accepted and checked at first use.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adminCall, createAdminBroker, type AdminHandler } from "../support/admin-broker.js";
+// does not support, listing the supported levels. A model the catalog does not know is accepted and checked at first use.
+// #1650: a project is always registered in a company, so this drives the company's own registration.
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createBroker, issuer, loadSlackBroker } from "../support/slack-broker.js";
+
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
+const IDENTITY = { issuer, subject: "admin-subject", ownerKey: "a".repeat(64), isAdministrator: true, claims: {} };
+type Module = { registerProjectForTests: (input: unknown, identity: unknown, value: unknown, companyId: string) => Promise<unknown> };
+let module: Module;
+beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; });
 
 beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => undefined); });
 afterEach(() => vi.restoreAllMocks());
@@ -27,20 +33,18 @@ const runtimeBinding = {
   volumeType: "gp3" as const,
 };
 
-function register(handler: AdminHandler, models: unknown) {
-  return adminCall(handler, { method: "POST", path: "/v1/admin/projects", body: { definition: definition(models), runtimeBinding } });
+function register(brokerInput: unknown, models: unknown) {
+  return module.registerProjectForTests(brokerInput, IDENTITY, { definition: definition(models), runtimeBinding }, COMPANY);
 }
 
 describe("registering a project's models", () => {
   it("refuses a level the model does not support, names the supported levels, and stores nothing", async () => {
-    const { handler, db } = await createAdminBroker({});
-    const refused = await register(handler, { default: sonnet, approved: [sonnet, glm("medium")] });
-    expect(refused.status).toBe(400);
-    expect(refused.body.error).toEqual({
-      code: "CONFIG_INVALID",
-      message: 'GLM 5.3 (z-ai/glm-5.3) does not support thinking level "medium"; supported: low, high',
+    const { brokerInput, db } = createBroker({ slack: false });
+    await expect(register(brokerInput, { default: sonnet, approved: [sonnet, glm("medium")] })).rejects.toMatchObject({
+      code: "CONFIG_INVALID", statusCode: 400,
+      message: 'CONFIG_INVALID: GLM 5.3 (z-ai/glm-5.3) does not support thinking level "medium"; supported: low, high',
     });
-    expect(db.get("PROJECT#payments", "REV#000000000001")).toBeUndefined();
+    expect(db.find((row) => row.entityType === "PROJECT")).toEqual([]);
   });
 
 });

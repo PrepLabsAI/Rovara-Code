@@ -1,45 +1,35 @@
 // Spec 051 Task 3 (P-1, Review Focus 5): the task invocation carries the project's current readiness commands, so the
 // worker can rerun them, and a payload from an older broker, without them, still parses.
+// #1650: the old engine's thread workspace task route finds the project by name alone, which no company holds, so it refuses and queues no invocation (and the
+// thread routes no longer make such a workspace: tests/contract/slack-lazy-workspace.test.ts); #1662 deletes it.
 import { randomUUID } from "node:crypto";
-import { WorkerInvocationSchema } from "@agentx/contracts";
+import { SLACK_THREAD_OWNER_ISSUER, WorkerInvocationSchema } from "@agentx/contracts";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createBroker, ensureWorkspace, loadSlackBroker, markReady, registerSlackProject, serviceCall, SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
+import { createBroker, loadSlackBroker, seedCompanyProject, serviceCall, SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const user = "U0123456789";
+const at = "2026-11-28T12:00:00.000Z";
 const check = (args: string[]) => ({ cwd: "repo/demo", executable: "npm", args, timeoutSeconds: 300 });
 
 beforeAll(loadSlackBroker);
 
-async function taskInvocation(registrations: Array<{ revision: number; readiness: unknown[] }>, prepareAfter = 1) {
-  const { handler, db } = createBroker();
-  let workspaceId = "";
-  for (const registration of registrations) {
-    await registerSlackProject(handler, registration);
-    if (registration.revision === prepareAfter) {
-      const workspace = await ensureWorkspace(handler, thread, user);
-      workspaceId = workspace.body.workspaceId as string;
-      markReady(db, workspaceId);
-    }
-  }
-  const conversation = await serviceCall(handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/conversations`, {});
-  const conversationId = (conversation.body.conversation as { id: string }).id;
-  const task = await serviceCall(handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/tasks`, { requestId: randomUUID(), conversationId, prompt: "test it" });
-  expect(task.status).toBe(202);
-  const operationId = (task.body.operation as { id: string }).id;
-  return db.find((item) => item.entityType === "OUTBOX" && item.operationId === operationId)[0]!.invocation as { payload: Record<string, unknown> };
-}
-
 describe("the task invocation's readiness (spec 051)", () => {
-
-  // Ruling J: the latest revision's checks, which publication gates on. The worker gives a check that preparation did
-  // not run, and no task has run since, no before result, so one that already fails is never the agent's regression.
-  it("carries the latest revision's readiness, as publication does, for a workspace pinned to an older one", async () => {
-    const invocation = await taskInvocation([
-      { revision: 1, readiness: [check(["test"])] },
-      { revision: 2, readiness: [check(["run", "lint"]), check(["test"])] },
-    ]);
-    expect(invocation.payload.readiness).toEqual([check(["run", "lint"]), check(["test"])]);
+  it("is never queued by the old engine's task route, which refuses with no company (#1650)", async () => {
+    const { handler, db } = createBroker();
+    seedCompanyProject(db, { readiness: [check(["test"])] });
+    // The install's unscoped channel binding the old thread routes read, and an old-engine workspace of the thread, named by project name alone.
+    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
+      projectName: "payments", updatedBy: "operator", updatedAt: at });
+    const workspaceId = randomUUID();
+    db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: ownerKeyForSubject(SLACK_THREAD_OWNER_ISSUER, thread),
+      projectName: "payments", projectRevision: 1, deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "READY", fence: 1, createdAt: at, updatedAt: at });
+    const task = await serviceCall(handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/tasks`, { requestId: randomUUID(), conversationId: randomUUID(), prompt: "test it" });
+    expect(task.status).toBe(403);
+    expect(task.body.error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+    expect(db.find((item) => item.entityType === "OUTBOX" || item.entityType === "OPERATION")).toHaveLength(0);
   });
 
   it("refuses a readiness entry that is not a project command", () => {

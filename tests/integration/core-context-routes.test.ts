@@ -1,7 +1,9 @@
 import { artifactObjectKey } from "../../packages/broker/src/services/callbacks.js";
 import { createHash } from "node:crypto";
 import { world as reviewWorld, toRound, nextJob, taskOf, NOW } from "../support/design-review-flow-world.js";
-import { COMPANY, SIGNING_KEY } from "../support/task-flow-harness.js";
+import { SIGNING_KEY } from "../support/task-flow-harness.js";
+import type { OrgId } from "@agentx/contracts";
+const REVIEW_COMPANY = "org_reviewcompany0000000" as OrgId;
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { allocateSlotBudgets } from "../../packages/broker/src/core/design-review/slot-keys.js";
 import { randomUUID } from "node:crypto";
@@ -111,7 +113,8 @@ describe("hosted context routes through API priority, outer broker and real comp
   });
 
   it("records a complete review round through real outer artifact and result callbacks after packet and model delivery", async () => {
-    const review = await reviewWorld({ tier: "standard", capUsd: 60 });
+    // #1650: the hosted broker serves a named company only (never the built-in placeholder one), so the review runs in one.
+    const review = await reviewWorld({ tier: "standard", capUsd: 60, companyId: REVIEW_COMPANY });
     review.runtime.model = async () => ({ selection: agentModelIdentity("claude-sonnet-4-6"), route: { alias: "claude-sonnet-4-6", api: "anthropic-messages", catalog: "claude-sonnet-4-6" }, sourceId: "company-gateway" });
     review.h.deps.modelAccess = { route: async () => ({ alias: "claude-sonnet-4-6", api: "anthropic-messages", catalog: "claude-sonnet-4-6" }) };
     await toRound(review);
@@ -119,13 +122,13 @@ describe("hosted context routes through API priority, outer broker and real comp
     const binding = DesignReviewBindingSchema.parse(round.operation.designReview);
     // The core hands over at DISPATCHING; its event callback does not rewrite this to RUNNING.
     expect(round.operation.status).toBe("DISPATCHING");
-    const w = await setup(true, { store: review.h.store, clock: review.h.clock, signingKey: SIGNING_KEY, companyId: COMPANY, developerId: (await taskOf(review)).developerId });
+    const w = await setup(true, { store: review.h.store, clock: review.h.clock, signingKey: SIGNING_KEY, companyId: REVIEW_COMPANY, developerId: (await taskOf(review)).developerId });
     await review.h.store.put({ item: { ...coreTaskMarkKey(review.taskId), coreEngine: { engine: "core", areas: { flow: "core", build: "core", merge: "core" }, flags: "on", stampedAt: NOW } } });
-    await review.h.store.put({ item: { pk: `WORKSPACE#${review.workspaceId}`, sk: "META", entityType: "WORKSPACE_COMPANY_POINTER", workspaceId: review.workspaceId, companyId: COMPANY } });
-    const opKey = operationKey(COMPANY, review.workspaceId, round.operation.id);
+    await review.h.store.put({ item: { pk: `WORKSPACE#${review.workspaceId}`, sk: "META", entityType: "WORKSPACE_COMPANY_POINTER", workspaceId: review.workspaceId, companyId: REVIEW_COMPANY } });
+    const opKey = operationKey(REVIEW_COMPANY, review.workspaceId, round.operation.id);
     await review.h.store.put({ item: { ...(await review.h.store.get(opKey))!, requester: { personId: "a".repeat(64) } } });
     const input = { brokerUrl: "https://api.example", capability: round.invocation.callbackCapability, fetch: w.transport };
-    const storedWorkspace = (await review.h.store.get(workspaceKey(COMPANY, review.workspaceId)))!;
+    const storedWorkspace = (await review.h.store.get(workspaceKey(REVIEW_COMPANY, review.workspaceId)))!;
     expect({ activeOperationId: storedWorkspace["activeOperationId"], fence: storedWorkspace["fence"] }).toEqual({ activeOperationId: round.operation.id, fence: round.operation.fence });
     const probe = await w.transport(`https://api.example/v1/internal/design-review/packet?slot=${binding.reviewers[0]!.keySlot}`, { method: "GET", headers: { "x-agentx-callback-capability": input.capability } });
     expect(probe.status, await probe.text()).toBe(200);

@@ -9,11 +9,11 @@
 //   - The picker marks a repository with the caller's company's projects only (its own catalog, ORG#<company>#PROJECT_CATALOG, and each project's
 //     latest revision, kept only when that revision is the company's).
 // Today's rule is kept: a repository may be in several projects of a company; the picker shows them so the person can choose.
-import { AgentXError, errorStatus, orgProjectCatalogPk, type AgentXErrorCode, OrgIdSchema, PROJECT_CATALOG_PK, REPOSITORY_CHOICES_PAGE_DEFAULT, type BulkCreateClientProjectsResponse,
+import { AgentXError, errorStatus, orgProjectCatalogPk, type AgentXErrorCode, OrgIdSchema, REPOSITORY_CHOICES_PAGE_DEFAULT, type BulkCreateClientProjectsResponse,
   type BulkProjectRefusal, type ClientRepositoriesResponse, type ClientRepositoryChoicesResponse } from "@agentx/contracts";
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { recordInCompany, type boundedCompanyReads, type CompanyMembershipReader } from "./company-check.js";
-import { namedCompany, namedCompanyLatestRevisionRow } from "./company-layout.js";
+import { type boundedCompanyReads, type CompanyMembershipReader } from "./company-check.js";
+import { namedCompanyLatestRevisionRow, requireNamedCompany } from "./company-layout.js";
 import { isProjectUnreadable, logProjectLeftOut } from "../core/project-left-out.js";
 import type { GithubInstallationBindings } from "./github-credentials.js";
 
@@ -144,11 +144,11 @@ export async function bulkCreate(repositories: readonly string[], options: {
 
 /**
  * The company's projects that hold each repository (`owner/name`, lower case): its own catalog, then each project's latest revision, kept only when
- * that revision is the company's. Without a company (the legacy install) the install's catalog. Bounded; anything malformed or too large throws, so
- * no partial mark is ever shown.
+ * that revision is the company's. #1650: a missing or built-in company is refused. Bounded; anything malformed or too large throws, so no partial mark is ever shown.
  */
-export async function projectsByRepository(store: { send(command: unknown): Promise<unknown> }, tableName: string, companyId: string | undefined, budget: Budget): Promise<Map<string, string[]>> {
-  const pk = companyId === undefined ? PROJECT_CATALOG_PK : orgProjectCatalogPk(OrgIdSchema.parse(companyId));
+export async function projectsByRepository(store: { send(command: unknown): Promise<unknown> }, tableName: string, companyId: string, budget: Budget): Promise<Map<string, string[]>> {
+  const named = requireNamedCompany(companyId);
+  const pk = orgProjectCatalogPk(named);
   const names: string[] = [];
   let cursor: Record<string, unknown> | undefined;
   do {
@@ -163,14 +163,12 @@ export async function projectsByRepository(store: { send(command: unknown): Prom
     cursor = page.LastEvaluatedKey;
   } while (cursor !== undefined);
   const marks = new Map<string, string[]>();
-  // DEC 254zzz80: a named company's projects are read from its own partition (company-layout.ts checks it); the legacy rows keep their stored-company check.
-  const named = namedCompany(companyId);
+  // The company's projects are read from its own partition (company-layout.ts checks it).
   await eachLimited(names, LOOKUP_CONCURRENCY, async (name) => {
     // One project whose current revision cannot be read (arch rule 9) marks nothing; it never fails the whole picker.
-    const record = (named !== undefined ? await namedCompanyLatestRevisionRow(budget.client, tableName, named, name).catch((error: unknown) => { if (!isProjectUnreadable(error)) throw error; logProjectLeftOut(named, name); return undefined; }) : ((await budget.client.send(new QueryCommand({ TableName: tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :revision)",
-      ExpressionAttributeValues: { ":pk": `PROJECT#${name}`, ":revision": "REV#" }, ScanIndexForward: false, Limit: 1, ConsistentRead: true })) as { Items?: unknown[] }).Items?.[0])) as { definition?: { name?: unknown; repositories?: unknown } } | undefined;
+    const record = (await namedCompanyLatestRevisionRow(budget.client, tableName, named, name).catch((error: unknown) => { if (!isProjectUnreadable(error)) throw error; logProjectLeftOut(named, name); return undefined; })) as { definition?: { name?: unknown; repositories?: unknown } } | undefined;
     // A catalog row whose project is missing or not the company's marks nothing.
-    if (record === undefined || (named === undefined && !recordInCompany(record, companyId)) || record.definition?.name !== name || !Array.isArray(record.definition.repositories)) return;
+    if (record === undefined || record.definition?.name !== name || !Array.isArray(record.definition.repositories)) return;
     for (const repository of record.definition.repositories as Array<{ url?: unknown }>) {
       const key = typeof repository?.url === "string" ? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/i.exec(repository.url) : null;
       if (key === null) continue;

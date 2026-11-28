@@ -24,8 +24,10 @@ export type TaskPersonInviteStateCondition =
 
 function projectRevisionCondition(witness: TaskPersonProjectAuthorityWitness, project: string): TaskPersonInviteStateCondition | undefined {
   const revision = witness.projectRevision;
-  if (!Number.isSafeInteger(revision.revision) || revision.revision < 0
-    || revision.pk !== revisionPkFor(orgOfProjectPk(revision.pk), project) || revision.sk !== `REV#${String(revision.revision).padStart(12, "0")}`
+  // #1650: a revision key that names no company (the old `PROJECT#<name>`) never fences an invitation.
+  const company = orgOfProjectPk(revision.pk);
+  if (company === undefined || !Number.isSafeInteger(revision.revision) || revision.revision < 0
+    || revision.pk !== revisionPkFor(company, project) || revision.sk !== `REV#${String(revision.revision).padStart(12, "0")}`
     || typeof revision.developerTasksPresent !== "boolean") return undefined;
   const hasValue = Object.hasOwn(revision, "developerTasks");
   if (revision.developerTasksPresent !== hasValue) return undefined;
@@ -43,6 +45,7 @@ function positiveRowCondition(
 ): TaskPersonInviteStateCondition | undefined {
   // R2-F1 review round 3: the company the witness's revision key names; a NAMED company's grant and binding keys are its own partition's.
   const company = orgOfProjectPk(witness.projectRevision.pk);
+  if (company === undefined) return undefined;
   if (witness.access === "granted") {
     const membership = witness.membership;
     if (membership === undefined || witness.binding !== undefined
@@ -64,7 +67,7 @@ function positiveRowCondition(
 /** Derives the exact positive State predicates required alongside an invitation receipt CAS. */
 export function taskPersonInviteStateConditions(input: {
   taskId: string;
-  /** The task's company (taskCompanyId): the witnesses' revision must be of this company's own partition (a NAMED company) or the legacy rows (the built-in company). */
+  /** The task's company (taskCompanyId): the witnesses' revision must be of this company's own partition. */
   companyId: string;
   project: string;
   teamId: string;
@@ -74,7 +77,7 @@ export function taskPersonInviteStateConditions(input: {
   const { taskId, project, teamId, actor, target } = input;
   // Review round 4: both witnesses' revisions name the task's own company (another company's same-named project never fences this task's invitation).
   const company = namedCompany(input.companyId);
-  if (orgOfProjectPk(actor.projectRevision.pk) !== company || orgOfProjectPk(target.projectRevision.pk) !== company) return undefined;
+  if (company === undefined || orgOfProjectPk(actor.projectRevision.pk) !== company || orgOfProjectPk(target.projectRevision.pk) !== company) return undefined;
   if (actor.taskId !== taskId || target.taskId !== taskId || actor.project !== project || target.project !== project
     || !/^[a-f0-9]{64}$/.test(actor.developerId) || !/^[a-f0-9]{64}$/.test(target.developerId)) return undefined;
   const actorRevision = projectRevisionCondition(actor, project);

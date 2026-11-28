@@ -35,7 +35,8 @@ describe("GET /v1/admin/health (FR-030, A13)", () => {
       ],
       slack: { status: "ok", detail: "the bot token works for team T0BSHLLUGBD" },
       github: { status: "ok", detail: "installed on 1 account" },
-      workerModes: [{ mode: "ec2-ebs", configured: true, latestDispatchFailure: { at, operationId: "11111111-1111-4111-8111-111111111111", error: "RUNTIME_UNAVAILABLE: no capacity" } }],
+      // #1650: the install admin's project list names no company, so it finds no project (admin-reads.ts adminProjects), and no revision binds the mode.
+      workerModes: [{ mode: "ec2-ebs", configured: false, latestDispatchFailure: { at, operationId: "11111111-1111-4111-8111-111111111111", error: "RUNTIME_UNAVAILABLE: no capacity" } }],
       workspaces: {}, workspacesTruncated: false, requestId: expect.any(String) as unknown,
     });
   });

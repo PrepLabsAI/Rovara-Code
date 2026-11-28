@@ -12,11 +12,11 @@
 //   - GitHub's page where the installation itself is removed, for the disconnect answer.
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { AgentXNameSchema, agentXError, companyLog, orgProjectCatalogPk, PROJECT_CATALOG_PK } from "@agentx/contracts";
+import { AgentXNameSchema, agentXError, companyLog, orgProjectCatalogPk, type OrgId } from "@agentx/contracts";
 import { parseGitHubRepository } from "../github-app.js";
 import { verifyGithubWebhookSignature } from "../plugins/code-host/github/signature.js";
-import { boundedCompanyReads, recordInCompany } from "./company-check.js";
-import { namedCompany, namedCompanyLatestRevisionRow } from "./company-layout.js";
+import { boundedCompanyReads } from "./company-check.js";
+import { namedCompanyLatestRevisionRow, requireNamedCompany } from "./company-layout.js";
 import { isProjectUnreadable } from "../core/project-left-out.js";
 import { REPOSITORY_MOVES_MAX, repositoryFullName, type GithubInstallationBindings, type LifecycleAction } from "./github-credentials.js";
 import { GITHUB_WEBHOOK_SIGNATURE_INVALID, GithubWebhookRefusal, GithubWebhookRetryableError } from "./github-webhooks.js";
@@ -181,27 +181,23 @@ export class ProjectJoinLimit extends Error {}
 export async function projectsUsingInstallation(deps: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number }, companyId: string,
   installation: { installationId: number; accountLogin: string; ownerElsewhere?: boolean }, sharedBudget?: ReturnType<typeof boundedCompanyReads>): Promise<string[]> {
   const budget = sharedBudget ?? boundedCompanyReads(deps.documentClient, deps.now);
-  // DEC 254zzz80: a named company's projects live only in its own partition: its own catalog, and each project's latest revision there (company-layout.ts checks the partition).
-  const named = namedCompany(companyId);
+  // A company's projects live only in its own partition: its own catalog, and each project's latest revision there (company-layout.ts checks the partition). #1650: no company is refused.
+  const named = requireNamedCompany(companyId);
   const names = await installationProjectNames(budget, deps.tableName, named, sharedBudget !== undefined);
   const using: string[] = [];
   for (let index = 0; index < names.length; index += READS_AT_ONCE) {
     const batch = names.slice(index, index + READS_AT_ONCE);
     const settled = await Promise.allSettled(batch.map(async (name) => {
       // A current revision that cannot be read (arch rule 9 refuses it) counts as using the installation, as it always did: fail closed.
-      if (named !== undefined) return namedCompanyLatestRevisionRow(budget.client, deps.tableName, named, name).catch((error: unknown) => { if (isProjectUnreadable(error)) return undefined; throw error; });
-      const response = await budget.client.send(new QueryCommand({ TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-        ExpressionAttributeValues: { ":pk": `PROJECT#${name}`, ":rev": "REV#" }, ConsistentRead: true, ScanIndexForward: false, Limit: 1 })) as { Items?: unknown[] };
-      return response.Items?.[0];
+      return namedCompanyLatestRevisionRow(budget.client, deps.tableName, named, name).catch((error: unknown) => { if (isProjectUnreadable(error)) return undefined; throw error; });
     }));
     const failed = settled.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
     const latest = settled.map(result => result.status === "fulfilled" ? result.value : undefined);
     batch.forEach((name, offset) => {
       const row = latest[offset];
-      // A named company's catalog entry with no usable revision (unreadable, or drift naming another company) counts as using it, as an unreadable legacy revision does: fail closed.
-      if (named !== undefined && row === undefined) { using.push(name); return; }
-      if (row === undefined || (named === undefined && !recordInCompany(row, companyId))) return;
+      // A catalog entry with no usable revision (unreadable, or drift naming another company) counts as using it: fail closed.
+      if (row === undefined) { using.push(name); return; }
       const repositories = (row as { definition?: { repositories?: unknown } }).definition?.repositories;
       if (!Array.isArray(repositories) || repositories.some((repository) => repositoryUsesInstallation(repository, installation))) using.push(name);
     });
@@ -211,13 +207,13 @@ export async function projectsUsingInstallation(deps: { documentClient: { send(c
 }
 
 /** Read the full catalog before joining any project's latest revision. */
-async function installationProjectNames(budget: ReturnType<typeof boundedCompanyReads>, tableName: string, named: ReturnType<typeof namedCompany>, complete: boolean): Promise<string[]> {
+async function installationProjectNames(budget: ReturnType<typeof boundedCompanyReads>, tableName: string, named: OrgId, complete: boolean): Promise<string[]> {
   const names: string[] = [];
   const continuations = new Set<string>();
   let startKey: Record<string, unknown> | undefined;
   do {
     const page = await budget.client.send(new QueryCommand({ TableName: tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-      ExpressionAttributeValues: { ":pk": named === undefined ? PROJECT_CATALOG_PK : orgProjectCatalogPk(named), ":prefix": "PROJECT#" }, ConsistentRead: true, Limit: CATALOG_PAGE,
+      ExpressionAttributeValues: { ":pk": orgProjectCatalogPk(named), ":prefix": "PROJECT#" }, ConsistentRead: true, Limit: CATALOG_PAGE,
       ...(startKey === undefined ? {} : { ExclusiveStartKey: startKey }) })) as { Items?: Array<{ sk?: unknown }>; LastEvaluatedKey?: Record<string, unknown> };
     if (complete && (!Array.isArray(page.Items) || page.Items.length > CATALOG_PAGE)) throw new Error("invalid project page");
     appendProjectNames(names, page.Items ?? []);
@@ -240,10 +236,10 @@ function appendProjectNames(names: string[], items: Array<{ sk?: unknown }>): vo
   }
 }
 
-function checkProjectContinuation(startKey: Record<string, unknown>, previousKey: Record<string, unknown> | undefined, named: ReturnType<typeof namedCompany>, continuations: Set<string>): void {
+function checkProjectContinuation(startKey: Record<string, unknown>, previousKey: Record<string, unknown> | undefined, named: OrgId, continuations: Set<string>): void {
   if (startKey === null || typeof startKey !== "object" || Array.isArray(startKey) || Object.keys(startKey).length === 0
         || typeof startKey.pk !== "string" || typeof startKey.sk !== "string"
-        || startKey.pk !== (named === undefined ? PROJECT_CATALOG_PK : orgProjectCatalogPk(named))
+        || startKey.pk !== orgProjectCatalogPk(named)
         || Object.keys(startKey).length !== 2 || !startKey.sk.startsWith("PROJECT#")
         || !AgentXNameSchema.safeParse(startKey.sk.slice("PROJECT#".length)).success
         || (previousKey !== undefined && startKey.sk <= String(previousKey.sk))) throw new Error("invalid project continuation");

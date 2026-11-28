@@ -1,7 +1,7 @@
 // Guided onboarding PR 6: several repositories in one project, one project per repository (bulk), and the repository picker, with company
 // isolation: two companies, each with its own GitHub installation; an unbound, a suspended and an unknown repository too.
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { IMPLICIT_COMPANY_ID, orgProjectCatalogKey, type ClientRepositoriesResponse } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, orgProjectCatalogKey, type ClientRepositoriesResponse } from "@agentx/contracts";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { REPOSITORIES_NOT_AVAILABLE } from "../../packages/broker/src/aws/client-project-create.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
@@ -25,6 +25,12 @@ const LISTED = [
   installation(66, "paused", [], "suspended"),
 ];
 const ownerOf = (url: string) => /^https:\/\/github\.com\/([^/]+)\//.exec(url)![1]!;
+/** A readable revision row in `partition`'s company partition, stamped `stamp` (another company's stamp there is drift, never that company's project). */
+const revision = (partition: string, project: string, stamp: string, definitionName: string, repositories: Array<{ name: string; url: string }>) => ({
+  pk: `ORG#${partition}#PROJECT#${project}`, sk: "REV#000000000001", entityType: "PROJECT", companyId: stamp,
+  definition: { name: definitionName, revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
+    repositories: repositories.map((entry) => ({ ...entry, path: `repo/${entry.name}`, defaultBranch: "main", credentialRef: "github-app" })) },
+});
 
 beforeAll(loadSlackBroker);
 
@@ -152,7 +158,9 @@ describe("one project from several repositories", () => {
 describe("one project per repository (bulk)", () => {
   it("answers one row per repository, in order: created, or refused with a fixed reason", async () => {
     const h = await world();
-    h.db.set({ pk: "PROJECT#docs", sk: "REV#000000000001", entityType: "PROJECT", companyId: B, definition: { name: "docs", revision: 1 } });
+    // #1650: a name is taken within the caller's company; A already has a project named docs (B's same name would not block it).
+    h.db.set({ ...orgProjectCatalogKey(A, "docs"), entityType: "PROJECT_CATALOG", companyId: A, name: "docs", latestRevision: 1 });
+    h.db.set(revision(A, "docs", A, "docs", [{ name: "docs", url: "https://github.com/acme-a/docs.git" }]));
     const response = await h.call("/v1/dev/client/projects/bulk", { repositories: ["acme-a/web", "acme-b/secret", "loose/x", "paused/y", "ghost/z", "acme-a/api", "acme-a/docs"] });
     expect(response.statusCode).toBe(200);
     expect(json(response)).toEqual({ results: [
@@ -191,16 +199,16 @@ describe("the repository picker", () => {
     expect((await h.call("/v1/dev/client/projects", { repositories: ["acme-a/web"] })).statusCode).toBe(200);
     // B's project holding A's repository (by URL), and a row in A's catalog whose project is B's: neither is shown to A.
     h.db.set({ ...orgProjectCatalogKey(B, "b-shadow"), entityType: "PROJECT_CATALOG", name: "b-shadow" });
-    h.db.set({ pk: "PROJECT#b-shadow", sk: "REV#000000000001", entityType: "PROJECT", companyId: B, definition: { name: "b-shadow", revision: 1, repositories: [{ name: "web", url: "https://github.com/acme-a/web.git" }] } });
+    h.db.set(revision(B, "b-shadow", B, "b-shadow", [{ name: "web", url: "https://github.com/acme-a/web.git" }]));
     h.db.set({ ...orgProjectCatalogKey(A, "b-planted"), entityType: "PROJECT_CATALOG", name: "b-planted" });
-    h.db.set({ pk: "PROJECT#b-planted", sk: "REV#000000000001", entityType: "PROJECT", companyId: B, definition: { name: "b-planted", revision: 1, repositories: [{ name: "docs", url: "https://github.com/acme-a/docs.git" }] } });
+    h.db.set(revision(A, "b-planted", B, "b-planted", [{ name: "docs", url: "https://github.com/acme-a/docs.git" }]));
     return h;
   }
 
   it("ignores a catalog row from another partition, a revision naming another project, and refuses more than 500 projects whole", async () => {
     const h = await withProjects();
     h.db.set({ ...orgProjectCatalogKey(A, "renamed"), entityType: "PROJECT_CATALOG" });
-    h.db.set({ pk: "PROJECT#renamed", sk: "REV#000000000001", entityType: "PROJECT", companyId: A, definition: { name: "other", revision: 1, repositories: [{ name: "docs", url: "https://github.com/acme-a/docs.git" }] } });
+    h.db.set(revision(A, "renamed", A, "other", [{ name: "docs", url: "https://github.com/acme-a/docs.git" }]));
     const docs = (json(await h.call("/v1/dev/client/repositories/available")).repositories as Array<{ fullName: string; projects: string[] }>).find((row) => row.fullName === "acme-a/docs");
     expect(docs?.projects).toEqual([]);
     const query = h.db.send.bind(h.db);
@@ -267,7 +275,7 @@ describe("company owners and admins create projects", () => {
   it("A's admin cannot create from B's repository on any route, nor see B's repositories or projects in the picker", async () => {
     const h = await signedIn({ companyId: A, role: "admin" });
     h.db.set({ ...orgProjectCatalogKey(B, "b-own"), entityType: "PROJECT_CATALOG", name: "b-own" });
-    h.db.set({ pk: "PROJECT#b-own", sk: "REV#000000000001", entityType: "PROJECT", companyId: B, definition: { name: "b-own", revision: 1, repositories: [{ name: "web", url: "https://github.com/acme-a/web.git" }] } });
+    h.db.set(revision(B, "b-own", B, "b-own", [{ name: "web", url: "https://github.com/acme-a/web.git" }]));
     const single = await h.call("/v1/dev/client/projects", { repository: "acme-b/secret" });
     expect(json(single)).toEqual({ error: { code: "CONFIG_INVALID", message: "the GitHub App cannot access acme-b/secret; install it on acme-b with access to that repository" }, requestId: "golden" });
     expect(json(await h.call("/v1/dev/client/projects", { repositories: ["acme-a/web", "acme-b/secret"] }))).toEqual({ error: REFUSED, requestId: "golden" });
@@ -287,7 +295,7 @@ describe("company owners and admins create projects", () => {
     expect(b.db.get(`ORG#${B}#PROJECT#${json(bWeb).name as string}`, "REV#000000000001")?.companyId).toBe(B);
   });
 
-  it("leaves the Rovara administrator byte-identical, and lets one whose company role is only member create as before", async () => {
+  it("leaves the Rovara administrator byte-identical; in the built-in placeholder company nobody creates or lists", async () => {
     const { readFileSync } = await import("node:fs");
     const h = await world(A);
     h.repositoryInstallation.mockImplementation(async () => ({ installationId: 77, suspended: false }));
@@ -295,14 +303,16 @@ describe("company owners and admins create projects", () => {
     const created = await h.call("/v1/dev/client/projects", { repository: "example/demo" });
     expect(JSON.stringify(created) + "\n").toBe(readFileSync("tests/fixtures/github-company-goldens/client-create-legacy.json", "utf8"));
     expect(JSON.stringify(await h.call("/v1/dev/client/projects", {})) + "\n").toBe(readFileSync("tests/fixtures/github-company-goldens/client-missing-field-legacy.json", "utf8"));
-    // On a company-layout install the Rovara administrator signs in to the install's own company; a member role there changes nothing.
+    // #1650: the built-in placeholder company holds no projects, so a Rovara administrator signed in to it is refused on every route and nothing is written.
     const member = await world(IMPLICIT_COMPANY_ID, { membership: { companyId: IMPLICIT_COMPANY_ID, role: "member" } });
     await member.bindings.claim(IMPLICIT_COMPANY_ID, 99, "loose", "operator");
+    const before = member.projectRows().length;
     for (const [path, body] of [["/v1/dev/client/projects", { repository: "loose/x" }], ["/v1/dev/client/projects", { repositories: ["loose/y"] }], ["/v1/dev/client/projects/bulk", { repositories: ["loose/z"] }],
       ["/v1/dev/client/repositories/available", undefined], ["/v1/dev/client/repositories", undefined]] as const) {
-      expect((await member.call(path, body)).statusCode).toBe(200);
+      const response = await member.call(path, body);
+      expect(response.statusCode).toBe(403);
+      expect(json(response).error).toEqual({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
     }
-    expect(member.db.get("PROJECT#x", "REV#000000000001")?.companyId).toBe(IMPLICIT_COMPANY_ID);
-    expect(member.db.get(`MEMBER#${PERSON}`, "PROJECT#y")).toMatchObject({ role: "administrator" });
+    expect(member.projectRows()).toHaveLength(before);
   });
 });

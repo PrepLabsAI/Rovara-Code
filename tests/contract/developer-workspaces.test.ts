@@ -1,7 +1,8 @@
 // Spec 041: GET /v1/dev/workspaces -- the projects a developer may use, with the workspaces in
-// them, read through the sparse byWorkspaceProject index.
+// them, read through the sparse byWorkspaceProject index. #1650: every project is a company's, so the developer is a member of one company, whose own
+// partition holds the projects and grants and whose index partition (`workspaceProjectIndexValue`) holds the workspaces.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WORKSPACE_PROJECT_INDEX, type ChannelMembersRequest, type ChannelMembersResponse } from "@agentx/contracts";
+import { WORKSPACE_PROJECT_INDEX, workspaceProjectIndexValue, type ChannelMembersRequest, type ChannelMembersResponse } from "@agentx/contracts";
 import type { DeveloperApiConfiguration } from "../../packages/broker/src/aws/developer-routes.js";
 import { developerTokenVerifier } from "../../packages/broker/src/developer/verify-token.js";
 import { createAdminBroker, type AdminHandler } from "../support/admin-broker.js";
@@ -11,6 +12,7 @@ import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
 const ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 const developerId = "d".repeat(64);
 const T0 = Date.parse("2026-09-27T12:00:00.000Z");
+const COMPANY = "org_devworkspacesaaaaaaa";
 
 let db: FakeDynamoDb;
 let handler: AdminHandler;
@@ -36,11 +38,12 @@ function workspace(input: { id: string; project: string; created: string; status
     pk: `WORKSPACE#${input.id}`,
     sk: "META",
     entityType: "WORKSPACE",
-    [WORKSPACE_PROJECT_INDEX.partitionKey]: input.project,
+    [WORKSPACE_PROJECT_INDEX.partitionKey]: workspaceProjectIndexValue(COMPANY, input.project),
     [WORKSPACE_PROJECT_INDEX.sortKey]: created,
     id: input.id,
     ownerKey: "o".repeat(64),
     projectName: input.project,
+    orgId: COMPANY,
     projectRevision: input.revision ?? 7,
     deploymentMode: "ec2-ebs",
     rootPath: "/mnt/workspace",
@@ -70,16 +73,19 @@ beforeEach(async () => {
   channelMembers = vi.fn(async () => ({ ok: true as const, memberOf: ["C0PAY0001"] }));
   config = {
     issuer: ISSUER, env: "staging", methods: { slack: true, oidc: false }, slackTeamId: "T0TEAM1", signInTableName: "signin", channelMembers,
+    companies: { companyOf: async () => COMPANY },
     verifyAccessToken: developerTokenVerifier({ issuer: ISSUER, keys: async () => [await signer.publicJwk()], now: () => Date.now() }),
   };
   ({ db, handler } = await createAdminBroker({ developer: config }));
   db.set({ pk: "SESSION#s-1", sk: "META", sessionId: "s-1", developerId, amr: "slack", slackUserId: "U0MAYA001", startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
   db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "slack", issuer: "https://slack.com", subject: "U0MAYA001", displayName: "Maya Chen", slackUserId: "U0MAYA001", firstSignInAt: "x", lastSignInAt: "x", revoked: false });
-  db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAY0001", teamId: "T0TEAM1", channelId: "C0PAY0001", projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
-  db.set({ pk: "PROJECT#payments-api", sk: "REV#000000000007", entityType: "PROJECT", definition: { name: "payments-api", revision: 7 } });
-  db.set({ pk: "PROJECT#solo", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "solo", revision: 1 } });
-  db.set({ pk: "PROJECT#ledger", sk: "REV#000000000002", entityType: "PROJECT", definition: { name: "ledger", revision: 2 } });
-  db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#solo", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "solo", role: "developer" });
+  for (const [name, revision] of [["payments-api", 7], ["solo", 1], ["ledger", 2]] as const) {
+    db.set({ pk: `ORG#${COMPANY}#PROJECT#${name}`, sk: `REV#${String(revision).padStart(12, "0")}`, entityType: "PROJECT", companyId: COMPANY, definition: { name, revision, setup: [], readiness: [],
+      orchestratorInstructions: "Delegate work.", repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }] } });
+    db.set({ pk: `ORG#${COMPANY}#PROJECT_CATALOG`, sk: `PROJECT#${name}`, entityType: "PROJECT_CATALOG", companyId: COMPANY, name, latestRevision: revision });
+  }
+  // The developer may use payments-api and solo (grants in the company's partition), not ledger.
+  for (const name of ["payments-api", "solo"]) db.set({ pk: `ORG#${COMPANY}#MEMBER#${developerId}`, sk: `PROJECT#${name}`, entityType: "MEMBERSHIP", ownerKey: developerId, projectName: name, role: "developer" });
 });
 
 describe("GET /v1/dev/workspaces (spec 041 FR-001, FR-002)", () => {

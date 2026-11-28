@@ -3,8 +3,8 @@
 // installMethod), 15 `ORG#<c>#MEMBER#<owner>` / `PROJECT#<p>` grants (role developer, projectRole maintainer) and 15 projects in the company layout
 // (`ORG#<c>#PROJECT#<p>` META + REV rows, `ORG#<c>#PROJECT_CATALOG` rows), the Slack binding at `ORG#<c>#SLACK_BINDING#<team>` / `CHANNEL#<ch>`, and NO legacy
 // `MEMBER#` / `PROJECT#` / `PROJECT_MEMBERS#` / `SLACK_BINDING#` rows at all. Company sign-in (Code's company layer) is on.
-// Besides the owner: an admin and a member of the same company with 0 grants, and a second company with a same-named project. The built-in (implicit)
-// company keeps the legacy keys byte for byte.
+// Besides the owner: an admin and a member of the same company with 0 grants, and a second company with a same-named project. #1650: a person of the
+// built-in (implicit) company, with old no-company rows, reaches nothing.
 // Entry points: POST /v1/dev/access, GET /v1/dev/client/projects/{p}, GET .../setup-status, PUT/DELETE/GET .../members, the core's task start check
 // (hostedTaskAccess with the root's own membership and grant readers), the Slack channel -> project resolution (linkedProjectOf), and the live role rules
 // the core uses for an owner or admin (setupRunStandingFrom, wikiProjectRoleFrom).
@@ -94,7 +94,7 @@ function world() {
   // The second company: its own demo-tasklog (another repository owner: a canary), and Bob's grant on it.
   project(BETA, "demo-tasklog", 1, BETA_CANARY); grant(BETA, BOB, "demo-tasklog");
 
-  // The built-in company: legacy keys only (a project, a grant, a Slack binding), exactly as before R2-F1.
+  // Old no-company rows of a person in the built-in company (a project, a grant, a Slack binding): #1650 never reads them.
   db.set({ pk: "PROJECT#old-app", sk: rev(1), entityType: "PROJECT", registeredAt: TIME, registeredBy: LEGACY, definition: definition("old-app", 1) });
   db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", entityType: "MEMBERSHIP", ownerKey: LEGACY, projectName: "old-app", role: "developer", grantedAt: TIME });
   db.set({ pk: `PROJECT_MEMBERS#old-app`, sk: `DEVELOPER#${LEGACY}`, developerId: LEGACY, projectName: "old-app", role: "developer", grantedAt: TIME });
@@ -329,65 +329,46 @@ describe("R2-F1 e2e: the staging shape, company sign-in on, the whole journey", 
     expect(JSON.stringify(read.body)).not.toContain(BETA_CANARY);
   });
 
-  it("the built-in (implicit) company is unchanged: legacy keys only, read and written byte for byte", async () => {
+  it("#1650: the built-in (implicit) company holds no project: its keys are refused, and its person's old no-company rows are never read", async () => {
     const w = world();
-    // The helpers pick the legacy keys for the built-in company.
-    expect(revisionPkFor(IMPLICIT_COMPANY_ID, "old-app")).toBe("PROJECT#old-app");
-    expect(revisionKeyFor(IMPLICIT_COMPANY_ID, "old-app", 1)).toEqual({ pk: "PROJECT#old-app", sk: rev(1) });
-    expect(grantKeyFor(IMPLICIT_COMPANY_ID, LEGACY, "old-app")).toEqual({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app" });
-    expect(projectMemberRowKeyFor(IMPLICIT_COMPANY_ID, "old-app", LEGACY)).toEqual({ pk: "PROJECT_MEMBERS#old-app", sk: `DEVELOPER#${LEGACY}` });
-
+    for (const key of [() => revisionPkFor(IMPLICIT_COMPANY_ID, "old-app"), () => revisionKeyFor(IMPLICIT_COMPANY_ID, "old-app", 1),
+      () => grantKeyFor(IMPLICIT_COMPANY_ID, LEGACY, "old-app"), () => projectMemberRowKeyFor(IMPLICIT_COMPANY_ID, "old-app", LEGACY)]) {
+      expect(key).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+    }
     const answer = await w.access(LEGACY);
     expect(answer.status).toBe(200);
-    expect(answer.body.projects).toEqual([{ name: "old-app", access: "granted" }]);
-    expect((await w.read(LEGACY, "old-app")).body).toEqual({ name: "old-app", latestRevision: 1, access: "granted", repositories: [
-      { name: "rovara-old-app", url: "https://github.com/acme/rovara-old-app.git", defaultBranch: "branch-r1", fullName: "acme/rovara-old-app" },
-    ] });
-    expect((await w.setupStatus(LEGACY, "old-app")).status).toBe(200);
-    expect(await w.start(IMPLICIT_COMPANY_ID, LEGACY, "old-app")).toEqual({ allowed: true });
-    expect(await w.channelProject(IMPLICIT_COMPANY_ID, LEGACY_TEAM, LEGACY_CHANNEL)).toBe("old-app");
-    // The built-in company never reaches the named companies' layouts, and they never reach its legacy project.
-    for (const name of ["demo-tasklog", "demo-shop"]) expect((await w.read(LEGACY, name)).status).toBe(404);
+    expect(answer.body.projects).toEqual([]);
+    expect((await w.read(LEGACY, "old-app")).status).toBe(404);
+    expect((await w.setupStatus(LEGACY, "old-app")).status).toBe(403);
+    expect(await w.start(IMPLICIT_COMPANY_ID, LEGACY, "old-app")).toEqual({ allowed: false, code: "FORBIDDEN", message: NO_PROJECT_GRANT });
+    expect(await w.channelProject(IMPLICIT_COMPANY_ID, LEGACY_TEAM, LEGACY_CHANNEL)).toBeUndefined();
+    // Named companies never reach the old rows either.
     expect((await w.read(OWNER, "old-app")).status).toBe(404);
     expect((await w.read(BOB, "old-app")).status).toBe(404);
     expect(await w.start(DEMO, OWNER, "old-app")).toEqual({ allowed: false, code: "FORBIDDEN", message: NO_PROJECT_GRANT });
     expect(await w.channelProject(DEMO, LEGACY_TEAM, LEGACY_CHANNEL)).toBeUndefined();
-    // Nothing the journey did wrote a company-layout row for the built-in company.
     expect(w.db.find((item) => String(item.pk).startsWith(`ORG#${IMPLICIT_COMPANY_ID}#`))).toEqual([]);
   });
 });
 
-describe("R2-F1 follow-up (DEC 254zzz106): the review's legacy-row and race findings", () => {
-  it("M1: a named company's revoke also removes a legacy developer grant of that person (and its reverse row), never a legacy administrator row", async () => {
+describe("R2-F1 follow-up (DEC 254zzz106): the review's race findings", () => {
+  it("#1650: a named company's revoke removes only its own partition's grant, never an old no-company row", async () => {
     const w = world();
-    // Pre-R2-F1 rows on the same name: the member's legacy developer grant and reverse row, the admin's legacy administrator row.
-    w.db.set({ pk: `MEMBER#${MEMBER}`, sk: "PROJECT#demo-tasklog", entityType: "MEMBERSHIP", ownerKey: MEMBER, projectName: "demo-tasklog", role: "developer", grantedAt: TIME });
-    w.db.set({ pk: "PROJECT_MEMBERS#demo-tasklog", sk: `DEVELOPER#${MEMBER}`, developerId: MEMBER, projectName: "demo-tasklog", role: "developer", grantedAt: TIME });
-    w.db.set({ pk: `MEMBER#${ADMIN}`, sk: "PROJECT#demo-tasklog", entityType: "MEMBERSHIP", ownerKey: ADMIN, projectName: "demo-tasklog", role: "administrator", grantedAt: TIME });
-    // A legacy-only grant is revoked too (the company layout holds none for the member yet).
-    expect((await w.removeMember(OWNER, "demo-tasklog", MEMBER)).body).toMatchObject({ outcome: "revoked" });
-    expect(grantRowsOf(w, MEMBER)).toEqual([]);
-    // Granted in the company layout and present again in the legacy one: one revoke removes both.
-    w.db.set({ pk: `MEMBER#${MEMBER}`, sk: "PROJECT#demo-tasklog", entityType: "MEMBERSHIP", ownerKey: MEMBER, projectName: "demo-tasklog", role: "developer", grantedAt: TIME });
+    const old = { pk: `MEMBER#${MEMBER}`, sk: "PROJECT#demo-tasklog", entityType: "MEMBERSHIP", ownerKey: MEMBER, projectName: "demo-tasklog", role: "developer", grantedAt: TIME };
+    w.db.set(old);
     expect((await w.addMember(OWNER, "demo-tasklog", MEMBER)).body).toMatchObject({ outcome: "granted" });
     expect((await w.removeMember(OWNER, "demo-tasklog", MEMBER)).body).toMatchObject({ outcome: "revoked" });
-    expect(grantRowsOf(w, MEMBER)).toEqual([]);
-    // The legacy administrator row is never removed by a revoke.
-    await w.removeMember(OWNER, "demo-tasklog", ADMIN);
-    expect(w.db.get(`MEMBER#${ADMIN}`, "PROJECT#demo-tasklog")).toMatchObject({ role: "administrator" });
+    expect(grantRowsOf(w, MEMBER)).toEqual([old]);
   });
 
-  it("M1 golden: the built-in company's revoke is the one legacy delete, as before", async () => {
+  it("#1650: a revoke in the built-in company is refused and sends nothing", async () => {
     const w = world();
-    w.db.set({ pk: `MEMBER#${OWNER}`, sk: "PROJECT#old-app", entityType: "MEMBERSHIP", ownerKey: OWNER, projectName: "old-app", role: "developer", grantedAt: TIME });
     const { revokeProjectAccess } = await import("../../packages/broker/src/aws/admin-actions.js");
     const sent: string[] = [];
     const client = { send: async (command: unknown) => { sent.push((command as { constructor: { name: string } }).constructor.name); return w.db.send(command as never); } };
-    expect(await revokeProjectAccess({ documentClient: client, tableName: "State" }, "old-app", LEGACY, IMPLICIT_COMPANY_ID)).toEqual({ revoked: true });
-    expect(sent).toEqual(["TransactWriteCommand"]);
-    expect(grantRowsOf(w, LEGACY)).toEqual([]);
-    // The same delete for a person of the built-in company never touches a named company's rows.
-    expect(w.db.get(`MEMBER#${OWNER}`, "PROJECT#old-app")).toBeDefined();
+    await expect(revokeProjectAccess({ documentClient: client, tableName: "State" }, "old-app", LEGACY, IMPLICIT_COMPANY_ID)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(sent).toEqual([]);
+    expect(w.db.get(`MEMBER#${LEGACY}`, "PROJECT#old-app")).toBeDefined();
   });
 
   it("L3: a person moved between the core's membership check and its grant read never has another company's same-named grant counted", async () => {

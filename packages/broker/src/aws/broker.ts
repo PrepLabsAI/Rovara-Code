@@ -3,7 +3,7 @@ import { coreKeepPullRequests } from "./slack-core-feedback.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
 import { isServerReadRequest } from "./developer-routes.js";
 import { createHostedBrokerCoreServices } from "./core-job-services.js"; import { codeSettingsReader, companyCodeSettingsReader } from "./project-code-settings.js"; import { hostedPolicySource } from "./core-policy-source.js";
-import { guardCoreProjectSource, planCoreProjectWrites, planCanonicalProjectIdentity, coreProjectSnapshotFence } from "./core-project-backfill.js"; import { coreCopyRefusalWords } from "./core-copy-refusal.js";
+import { planCanonicalProjectIdentity, coreProjectSnapshotFence } from "./project-registration-identity.js"; import { coreCopyRefusalWords } from "./core-copy-refusal.js";
 import { listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
 import { createSlackPersonResolver, slackBindingCompany, slackCompanyPerson, slackCompanyProject, type SlackCompanyDependencies } from "./slack-person.js";
 import { latestRevisionRowFor } from "./company-layout.js";
@@ -32,7 +32,7 @@ import { machineSizePicker, optionalPicker } from "./worker-machines/machine-siz
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, projectCatalogKey, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, type PlanApprovalRef, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
+import { AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, type PlanApprovalRef, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
 import { selectE2EExecutionPlan } from "@agentx/contracts/e2e-execution-plan";
 import { compileE2EScenarios, collectE2EActualCliRun, e2eSnapshotSourceDigest, parseE2EFirstPartyCapture, e2ePrivateTransferMaxBytes } from "@agentx/verifier";
 
@@ -53,7 +53,7 @@ import { assertNoUntrustedRoutingFields } from "../authorization.js";
 import { isWebhookSecretMissing, parseGitHubRepository, pullRequestBodyWithDraftNote } from "../github-app.js";
 import { createGitHubAppCredentials, filterInstallationsFor, githubBindingRefusal, githubDisconnectedRefusal, GithubInstallationBindings, isGithubDisconnected } from "./github-credentials.js"; import { handleGithubInstallationWebhook } from "./github-lifecycle.js"; import { GitHubAppCredentialProvider as GitHubAppClient } from "../plugins/code-host/github/client.js"; import { bulkCreate, COMMIT_DEADLINE_MS, companyProjectCreatorOf, eachLimited, LOOKUP_CONCURRENCY, nameTaken, notAvailable, onCompanyInstallations, projectRepositoryName, projectsByRepository, repositoryChoices, REPOSITORY_CHOICES_UNAVAILABLE, unavailable, uniqueRepositoryNames } from "./client-project-create.js"; import { brokerCoreCodeHost } from "./core-code-host.js"; import { companyNameClaimWrites, companyNameTaken, companyProjectNaming, type ClientProjectNaming } from "./company-project-names.js";
 import { linearCompanyWiring } from "./linear-wiring.js";
-import { readTaskLegacyProject, boundedCompanyReads, ownPartitionRow, recordInCompany } from "./company-check.js"; import { grantKeyFor, namedCompany, revisionKeyFor } from "./company-layout.js";
+import { boundedCompanyReads, ownPartitionRow, recordInCompany } from "./company-check.js"; import { grantKeyFor, noCompanyRefusal, requireNamedCompany, revisionKeyFor } from "./company-layout.js";
 
 import { handleGithubWebhookRoute } from "./github-webhook-route.js";
 
@@ -114,7 +114,7 @@ import { assertNoRequalifyHold, rethrowAsDeferredIfHeld, requalifyHoldFence, req
 
 
 
-import { EGRESS_ADDRESSES_VARIABLE, SLACK_ANSWER_SERVICE_PATH, SLACK_MODEL_ACCESS_SERVICE_PATH, OrgIdSchema, QuickAutoStartRequestSchema, REQUEST_ROUTE_MESSAGE_MAX, SLACK_INTAKE_RECORD_SECONDS, type QuickAutoStartResult } from "@agentx/contracts"; import { EVIDENCE_RETENTION_TAGS } from "../core-host/hosted-evidence.js";
+import { EGRESS_ADDRESSES_VARIABLE, SLACK_ANSWER_SERVICE_PATH, SLACK_MODEL_ACCESS_SERVICE_PATH, QuickAutoStartRequestSchema, REQUEST_ROUTE_MESSAGE_MAX, SLACK_INTAKE_RECORD_SECONDS, type QuickAutoStartResult } from "@agentx/contracts"; import { EVIDENCE_RETENTION_TAGS } from "../core-host/hosted-evidence.js";
 import { quickAutoStartRefusal } from "../core/intake/quick-auto-start.js";
 
 import { handleE2EModelBudgetCallback } from "../e2e/model-budget-endpoint.js";
@@ -153,9 +153,9 @@ import { adaptHttpApiEvent, identityFromJwtClaims, isAssumedRoleOf, ownerKeyForS
 import { slackWorkflowCaller } from "./slack-workflow-caller.js";
 import { can, resolveTaskAccess, type TaskAccess, type TaskAction } from "../developer/task-access.js";
 import { taskAccessFence } from "../developer/task-people.js";
-import { MAX_ARTIFACT_BYTES, MAX_SETUP_PROPOSAL_BYTES, MAX_SETUP_EVIDENCE_BYTES, LEGACY_E2E_COMPANY, SETUP_ARTIFACT_CHUNK_BYTES, EVENT_TRANSACTION_CHUNK, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type MembershipRecord, type PullRequestRecord, type CodeBuildRecord, type AwsBrokerDependencies, type AwsBrokerInput, type SlackServiceConfiguration, DOT_SEGMENT, DEVELOPER_ROUTE_KEY, CORE_APP_ROUTE_KEY, FEEDBACK_REVIEW_ROUTE_KEY, CLIENT_PROJECT_INSTRUCTIONS, TASK_ID_PATTERN, LEGACY_REVISION_GRANT } from "./broker-types.js";
+import { MAX_ARTIFACT_BYTES, MAX_SETUP_PROPOSAL_BYTES, MAX_SETUP_EVIDENCE_BYTES, LEGACY_E2E_COMPANY, SETUP_ARTIFACT_CHUNK_BYTES, EVENT_TRANSACTION_CHUNK, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type MembershipRecord, type PullRequestRecord, type CodeBuildRecord, type AwsBrokerDependencies, type AwsBrokerInput, type SlackServiceConfiguration, DOT_SEGMENT, DEVELOPER_ROUTE_KEY, CORE_APP_ROUTE_KEY, FEEDBACK_REVIEW_ROUTE_KEY, CLIENT_PROJECT_INSTRUCTIONS, TASK_ID_PATTERN, revisionGrantCompany } from "./broker-types.js";
 import { type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, type SlackIntakeRecordEvent, type SlackThreadNoteEvent } from "./slack-broker-events.js";
-import { projectSetupPolicy, plannedAgentRoute, untestedAgentRouteNote, brokerDependencies, adminCompanyReader, sharedThread, sharedThreadOpen, slackThreadOwnRow, taskLegacyScope, readWorkspaceTaskLegacyProject, getSlackBinding, developerRequested, requireOwnedWorkspace, requireWorkspace, getDefaultWorkspace, getThreadWorkspace, slackCallerRouteDependencies, channelLinkRouteDependencies, channelConversationDependencies, conversationStarterId, conversationProjectName, requireLatestProject, getProjectModels, putProjectModel, resolveProjectModel, requirePullRequest, adoptLegacyPullRequest, requireMembership, getMembership, grantCompany, storedCompanyOf, requireAdministrator, requireAdministratorGrant, closeReleasesStorage, workspaceRuntime, workspaceItem, membershipRecord, workspaceKey, pullRequestKey, codeBuildKey, issueRepositoryGrant, requireGithubProjectBinding, verifyCapability, object, parseBody, uuid, name, positiveInteger, encodeCursor, decodeCursor, startsConversation, isStatus, parseStoredEvent, json } from "./broker-primitives.js";
+import { projectSetupPolicy, plannedAgentRoute, untestedAgentRouteNote, brokerDependencies, adminCompanyReader, sharedThread, sharedThreadOpen, slackThreadOwnRow, taskLegacyScope, readWorkspaceTaskLegacyProject, getSlackBinding, developerRequested, requireOwnedWorkspace, requireWorkspace, getDefaultWorkspace, getThreadWorkspace, slackCallerRouteDependencies, channelLinkRouteDependencies, channelConversationDependencies, conversationStarterId, conversationProjectName, requireLatestProject, getProjectModels, putProjectModel, resolveProjectModel, requirePullRequest, adoptLegacyPullRequest, requireMembership, getMembership, storedCompanyOf, requireAdministrator, requireAdministratorGrant, closeReleasesStorage, workspaceRuntime, workspaceItem, membershipRecord, workspaceKey, pullRequestKey, codeBuildKey, issueRepositoryGrant, requireGithubProjectBinding, verifyCapability, object, parseBody, uuid, name, positiveInteger, encodeCursor, decodeCursor, startsConversation, isStatus, parseStoredEvent, json } from "./broker-primitives.js";
 import { dispatchAdminHttpRoute, dispatchCoreAndOperatorEvent, dispatchPreAuthHttpRoute, dispatchSlackIngressEvent } from "./broker-router.js";
 export { PROJECT_SETUP_CAPTURE_POLICY, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type AwsBrokerInput } from "./broker-types.js";
 export { type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackWorkflowFeedbackFindingsDecisionEvent, type SlackWorkflowFeedbackNoteEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskAuthorizationEvent, isSlackWorkflowStartEvent, type SlackIntakeRecordEvent, isSlackIntakeRecordEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowCloseEvent, isSlackWorkflowReviewRetryEvent, type SlackWorkflowPublishRetryEvent, isSlackWorkflowPublishRetryEvent, type SlackWorkflowKeepPullRequestsEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, type SlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowFeedbackReviewRetryEvent, type SlackThreadNoteEvent, isSlackThreadNoteEvent, isSlackStopTaskEvent } from "./slack-broker-events.js";
@@ -214,8 +214,9 @@ function adminChangeHandlers(dependencies: AwsBrokerDependencies): AdminChangeHa
         const issue = error.issues[0];
         throw agentXError("CONFIG_INVALID", `the project definition is invalid: ${issue?.path.join(".") || "definition"}: ${issue?.message ?? "invalid"}; fix it and plan again`);
       }
-      // DEC 254zzz80: the revision's key in the company registration will write to (registerProject's own company rule: no developer, no company).
-      const planCompany = identity.developer === undefined ? undefined : await githubCallerCompany(dependencies, identity.developer.developerId, boundedCompanyReads(dependencies.documentClient));
+      // The revision's key in the company registration will write to (registerProject's own company rule). #1650: no developer, no company: refused.
+      if (identity.developer === undefined) throw noCompanyRefusal();
+      const planCompany = await githubCallerCompany(dependencies, identity.developer.developerId, boundedCompanyReads(dependencies.documentClient));
       if (await getItem(dependencies, revisionKeyFor(planCompany, definition.name, definition.revision)) !== undefined) {
         throw agentXError("CONFIG_INVALID", `revision ${definition.revision} of ${definition.name} is already registered; use a newer revision number`);
       }
@@ -1282,28 +1283,18 @@ function parseRegistrationInput(value: unknown): { definition: ProjectDefinition
 
 const TAKEOVER_REASON_MAX = 500;
 
-/** Missing membership wiring cannot turn on the legacy path when bindings are enabled. */
-async function githubCallerCompany(dependencies: AwsBrokerDependencies, personId: string, budget: ReturnType<typeof boundedCompanyReads>) {
-  if (dependencies.githubBindings === undefined) return undefined;
+/** #1650: the caller's company, from their live membership. No membership reader, or no named company, is refused: there is no layout without a company to fall back to. */
+async function githubCallerCompany(dependencies: AwsBrokerDependencies, personId: string, budget: ReturnType<typeof boundedCompanyReads>): Promise<OrgId> {
   if (personId === "") throw agentXError("AUTH_REQUIRED", "your AgentX sign-in has ended; run agentx login <url> again");
-  return budget.read(() => resolveCompany(dependencies.companies ?? { companyOf: async () => undefined }, personId));
+  if (dependencies.companies === undefined) throw noCompanyRefusal();
+  return requireNamedCompany(await budget.read(() => resolveCompany(dependencies.companies, personId)));
 }
 
-async function checkRegistrationCompany(dependencies: AwsBrokerDependencies, name: string, companyId: string | undefined, budget: ReturnType<typeof boundedCompanyReads>) {
-  // DEC 254zzz80: a named company registers in its own partition; this legacy check stays for it too, so an id another company (or the built-in one) holds in the install's
-  // rows is still refused: project ids stay unique against the legacy namespace.
-  if (companyId === undefined) return;
-  const response = await budget.client.send(new QueryCommand({ TableName: dependencies.tableName,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :revision)", ExpressionAttributeValues: { ":pk": `PROJECT#${name}`, ":revision": "REV#" },
-    ScanIndexForward: false, Limit: 1, ConsistentRead: true })) as { Items?: unknown[] };
-  if (response.Items?.[0] !== undefined && !recordInCompany(response.Items[0], companyId)) throw agentXError("NOT_FOUND", "registered project not found");
-}
-
-async function checkCompanyRepository(dependencies: AwsBrokerDependencies, companyId: string | undefined, url: string, budget: ReturnType<typeof boundedCompanyReads>) {
-  if (dependencies.githubBindings === undefined) return;
+async function checkCompanyRepository(dependencies: AwsBrokerDependencies, companyId: string, url: string, budget: ReturnType<typeof boundedCompanyReads>) {
   const repository = parseGitHubRepository(url);
   try {
-    if (companyId === undefined || dependencies.githubPullRequests.installationIdFor === undefined) throw githubBindingRefusal();
+    // #1650: without the GitHub App's company bindings a repository cannot be shown to be the company's, so it is refused (never accepted unchecked).
+    if (dependencies.githubBindings === undefined || dependencies.githubPullRequests.installationIdFor === undefined) throw githubBindingRefusal();
     const installationId = await budget.read(() => dependencies.githubPullRequests.installationIdFor!(url));
     await dependencies.githubBindings.withBudget(budget).requireBound(companyId, installationId);
   } catch (error) {
@@ -1313,7 +1304,7 @@ async function checkCompanyRepository(dependencies: AwsBrokerDependencies, compa
 }
 
 /** Registration's refusals and preflight, for a new revision; registerProject and a change plan share them. */
-async function registrationChecks(dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, definition: ProjectDefinition, wantsPreflight: boolean, scoped?: { companyId: string | undefined; budget: ReturnType<typeof boundedCompanyReads> }): Promise<PreflightOutcome | undefined> {
+async function registrationChecks(dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, definition: ProjectDefinition, wantsPreflight: boolean, scoped?: { companyId: string; budget: ReturnType<typeof boundedCompanyReads> }): Promise<PreflightOutcome | undefined> {
   const budget = toolBudget(approvedToolCount(definition));
   const connectors = () => resolveConnectors(definition, connectorTypeContext(dependencies), dependencies.connectorTypes);
   const nameProblems = presentedNameProblems(definition);
@@ -1327,7 +1318,6 @@ async function registrationChecks(dependencies: AwsBrokerDependencies, identity:
   // A repository the GitHub App cannot reach would otherwise fail only at prepare (#123).
   const companyBudget = scoped?.budget ?? boundedCompanyReads(dependencies.documentClient);
   const companyId = scoped === undefined ? await githubCallerCompany(dependencies, identity.developer?.developerId ?? "", companyBudget) : scoped.companyId;
-  await checkRegistrationCompany(dependencies, definition.name, companyId, companyBudget);
   for (const repository of definition.repositories) {
     await checkCompanyRepository(dependencies, companyId, repository.url, companyBudget);
     await dependencies.checkRepositoryAccess?.(repository);
@@ -1449,23 +1439,15 @@ function assertImmutableProjectMatch(
 function resolveRegistrationAttemptCompany(
   record: RegisteredProjectRecord,
   snapshot: Awaited<ReturnType<typeof readNamedCompanyCatalogSnapshot>>,
-  companyId: string | undefined,
 ): void {
-  // Ownership may be carried forward only from the stored legacy revision (or the checked membership already used above).
+  // The newest stored revision is the company's own-partition row: one that names another company is drift, never carried forward.
   const storedCompany = snapshot.newest?.companyId;
-  if (storedCompany !== undefined) {
-    if (!OrgIdSchema.safeParse(storedCompany).success || (record.companyId !== undefined && storedCompany !== record.companyId)) {
-      throw agentXError("PROJECT_REVISION_MISMATCH", "core project ownership conflict");
-    }
-    record.companyId = storedCompany;
-  } else if (record.companyId !== undefined && companyId === undefined) {
-    throw agentXError("PROJECT_REVISION_MISMATCH", "core project ownership conflict");
-  }
+  if (storedCompany !== undefined && storedCompany !== record.companyId) throw agentXError("PROJECT_REVISION_MISMATCH", "core project ownership conflict");
 }
 
 function registrationCatalogUpdateItem(
   dependencies: AwsBrokerDependencies,
-  ownCompany: OrgId | undefined,
+  ownCompany: OrgId,
   projectName: string,
   latestRevision: number,
   now: string,
@@ -1475,19 +1457,17 @@ function registrationCatalogUpdateItem(
   const condition = snapshot.catalog === undefined ? "attribute_not_exists(pk)"
     : snapshot.catalog.latestRevision === undefined ? "attribute_not_exists(latestRevision)"
       : "latestRevision = :observed AND latestRevision < :revision";
-  const updateExpression = ownCompany !== undefined
-    ? "SET entityType = :entity, #name = :name, companyId = :company, incarnationRevision = :incarnation, latestRevision = :revision, firstRegisteredAt = if_not_exists(firstRegisteredAt, :now)"
-    : "SET entityType = :entity, #name = :name, incarnationRevision = :incarnation, latestRevision = :revision, firstRegisteredAt = if_not_exists(firstRegisteredAt, :now)";
+  const updateExpression = "SET entityType = :entity, #name = :name, companyId = :company, incarnationRevision = :incarnation, latestRevision = :revision, firstRegisteredAt = if_not_exists(firstRegisteredAt, :now)";
   return { Update: {
     TableName: dependencies.tableName,
-    Key: ownCompany !== undefined ? orgProjectCatalogKey(ownCompany, projectName) : projectCatalogKey(projectName),
+    Key: orgProjectCatalogKey(ownCompany, projectName),
     UpdateExpression: updateExpression,
     ConditionExpression: condition,
     ExpressionAttributeNames: { "#name": "name" },
     ExpressionAttributeValues: {
       ":entity": "PROJECT_CATALOG", ":name": projectName, ":revision": latestRevision, ":now": now,
       ":incarnation": incarnationRevision,
-      ...(ownCompany === undefined ? {} : { ":company": ownCompany }),
+      ":company": ownCompany,
       ...(snapshot.catalog?.latestRevision === undefined ? {} : { ":observed": snapshot.catalog.latestRevision }),
     },
   } };
@@ -1498,7 +1478,7 @@ function registrationAuthorityItems(
   authority: "first" | "administrator" | "takeover",
   identity: AuthenticatedIdentity,
   definition: ProjectDefinition,
-  grantCompanyId: OrgId | undefined,
+  grantCompanyId: OrgId,
   takeover: ReturnType<typeof parseRegistrationInput>["takeover"],
   now: string,
 ): TransactItems {
@@ -1573,9 +1553,9 @@ async function commitProjectRegistration(
     runtimeBinding: RegisteredProjectRecord["runtimeBinding"];
     setupApprovalBinding: RegisteredProjectRecord["setupApproval"];
     takeover: ReturnType<typeof parseRegistrationInput>["takeover"];
-    companyId: string | undefined;
-    ownCompany: OrgId | undefined;
-    grantCompanyId: OrgId | undefined;
+    companyId: string;
+    ownCompany: OrgId;
+    grantCompanyId: OrgId;
     companyBudget: ReturnType<typeof boundedCompanyReads>;
     now: string;
     inCompany: (row: unknown) => boolean;
@@ -1593,12 +1573,12 @@ async function commitProjectRegistration(
     const snapshot = await context.readCatalogSnapshot();
     const latestRevision = Math.max(context.definition.revision, snapshot.newestRevision);
     const updateCatalog = snapshot.catalog?.latestRevision !== latestRevision;
-    resolveRegistrationAttemptCompany(context.record, snapshot, context.companyId);
+    resolveRegistrationAttemptCompany(context.record, snapshot);
     // An existing project changes (its test accounts included) only at the hand of one of its administrators, or of an instance administrator who takes it over explicitly.
     // Judged against the project as it is on this attempt: an administrator who raced a first registration and lost finds the project there on the next one.
     const authority = await context.judgeAuthority(snapshot.newestRevision);
     const accounts = await context.planAccounts();
-    let corePlan: Awaited<ReturnType<typeof planCoreProjectWrites>>;
+    let corePlan: Awaited<ReturnType<typeof planRegistrationCoreWrites>>;
     try {
       corePlan = await planRegistrationCoreWrites({ tableName: dependencies.tableName, documentClient: context.companyBudget.client }, context.ownCompany, context.record, snapshot);
     } catch {
@@ -1640,7 +1620,7 @@ async function handleExistingProjectRegistration(
   identity: AuthenticatedIdentity,
   existing: RegisteredProjectRecord,
   context: {
-    companyId: string | undefined;
+    companyId: string;
     companyBudget: ReturnType<typeof boundedCompanyReads>;
     definition: ProjectDefinition;
     runtimeBinding: RegisteredProjectRecord["runtimeBinding"];
@@ -1666,19 +1646,18 @@ async function registerProject(
   dependencies: AwsBrokerDependencies,
   identity: AuthenticatedIdentity,
   value: unknown,
-  checked?: { preflight?: PreflightOutcome; githubCompany?: { companyId: string | undefined; budget: ReturnType<typeof boundedCompanyReads> }; nameClaim?: { name: string } },
+  checked?: { preflight?: PreflightOutcome; githubCompany?: { companyId: string; budget: ReturnType<typeof boundedCompanyReads> }; nameClaim?: { name: string } },
 ): Promise<{ project: Omit<RegisteredProjectRecord, "pk" | "sk">; duplicate: boolean; warnings?: string[]; preflight?: RegistrationPreflight }> {
   if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
   const { definition, runtimeBinding, wantsPreflight, setupApproval, takeover } = parseRegistrationInput(value);
   const companyBudget = checked?.githubCompany?.budget ?? boundedCompanyReads(dependencies.documentClient);
-  const companyId = checked?.githubCompany === undefined ? await githubCallerCompany(dependencies, identity.developer?.developerId ?? "", companyBudget) : checked.githubCompany.companyId;
-  // DEC 254zzz80: a named company's revision, catalog pointer and checks live in its own partition (company-layout.ts); the built-in company and no company keep the legacy rows.
-  const ownCompany = namedCompany(companyId);
-  // The admin setup-approval run (its execution, dispatch and terminal checks) reads only the legacy revision row: a named company's setup goes through the project setup flow instead.
-  if (ownCompany !== undefined && (definition.e2e !== undefined || setupApproval !== undefined)) throw agentXError("FORBIDDEN", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);
-  /** A stored revision is this registration's company's: by its own partition for a named company (a row there may leave its company out), else by its stored company. */
-  const inCompany = (row: unknown) => ownCompany !== undefined ? row !== null && typeof row === "object" && ownPartitionRow(row as Record<string, unknown>, ownCompany) : recordInCompany(row, companyId);
-  await checkRegistrationCompany(dependencies, definition.name, companyId, companyBudget);
+  // The revision, catalog pointer and checks live in the company's own partition (company-layout.ts). #1650: no company is refused (requireNamedCompany).
+  const ownCompany = requireNamedCompany(checked?.githubCompany === undefined ? await githubCallerCompany(dependencies, identity.developer?.developerId ?? "", companyBudget) : checked.githubCompany.companyId);
+  const companyId: string = ownCompany;
+  // The admin setup-approval run (its execution, dispatch and terminal checks) reads only revisions found by name alone: a company's setup goes through the project setup flow instead.
+  if (definition.e2e !== undefined || setupApproval !== undefined) throw agentXError("FORBIDDEN", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);
+  /** A stored revision is this registration's company's by its own partition (a row there may leave its company out). */
+  const inCompany = (row: unknown) => row !== null && typeof row === "object" && ownPartitionRow(row as Record<string, unknown>, ownCompany);
   const { setupApprovalBinding, setupApprovedAt, setupRuntimeAdmission } = await resolveRegistrationSetupApproval(dependencies, identity, definition, runtimeBinding, setupApproval);
   let setupExecutionCreated = false;
   let ownershipTakenOver = false;
@@ -1699,11 +1678,9 @@ async function registerProject(
    * registrant to administer the project already; an instance administrator who does not can take it over only by asking explicitly, with a reason.
    * Judged against the project as it is now, and again on every attempt, so a registrant who lost a race for the first revision is refused on the next one.
    */
-  // DEC 254zzz98 (one rule; review L1): the registrant's grant lives where this revision is stored. The revision's key is `revisionKeyFor(companyId, …)`, so the grant's is
-  // `grantKeyFor(companyId, …)`: never the company a stamped legacy row names (a registration with no company writes the legacy revision, so its grant is the legacy row).
-  const grantCompanyId = grantCompany(dependencies, companyId);
+  // The registrant's grant lives where this revision is stored: the company's own partition.
+  const grantCompanyId = ownCompany;
   const judgeAuthority = async (newestRevision: number): Promise<"first" | "administrator" | "takeover"> => {
-    await checkRegistrationCompany(dependencies, definition.name, companyId, companyBudget);
     if (newestRevision === 0) return "first";
     const authority = await getItem<{ role?: unknown }>(dependencies, grantKeyFor(grantCompanyId, identity.ownerKey, definition.name));
     if (authority?.role === "administrator") return "administrator";
@@ -1711,8 +1688,8 @@ async function registerProject(
     throw agentXError("FORBIDDEN", `only an administrator of project ${definition.name} can register a new revision of it. An instance administrator who is not one can take the project over by asking explicitly: send takeOwnership: true with a takeOwnershipReason (agentx admin project register --take-ownership --ownership-reason <why>); the takeover is recorded`);
   };
   const key = revisionKeyFor(companyId, definition.name, definition.revision);
-  const readCatalogSnapshot = () => ownCompany !== undefined ? readNamedCompanyCatalogSnapshot(dependencies, ownCompany, definition.name) : readProjectCatalogSnapshot(dependencies, definition.name);
-  const repairCatalogPointerFromHistory = () => ownCompany !== undefined ? repairNamedCompanyCatalogPointer(dependencies, ownCompany, definition.name, definition.revision) : repairProjectCatalogPointerFromHistory(dependencies, definition.name);
+  const readCatalogSnapshot = () => readNamedCompanyCatalogSnapshot(dependencies, ownCompany, definition.name);
+  const repairCatalogPointerFromHistory = () => repairNamedCompanyCatalogPointer(dependencies, ownCompany, definition.name, definition.revision);
   const existing = await getItem<RegisteredProjectRecord>(dependencies, key);
   if (existing) {
     const duplicate = await handleExistingProjectRegistration(dependencies, identity, existing, {
@@ -1729,7 +1706,7 @@ async function registerProject(
   const record: RegisteredProjectRecord = {
     ...key,
     entityType: "PROJECT",
-    ...(companyId === undefined ? {} : { companyId }),
+    companyId,
     definition,
     runtimeBinding,
     registeredBy: identity.ownerKey,
@@ -1761,43 +1738,15 @@ async function registerProject(
 /** The identity and source fences join the registration transaction, in their original order. */
 async function planRegistrationCoreWrites(
   deps: Parameters<typeof planCanonicalProjectIdentity>[0],
-  company: OrgId | undefined,
+  company: OrgId,
   record: RegisteredProjectRecord,
   snapshot: Awaited<ReturnType<typeof readNamedCompanyCatalogSnapshot>>,
-): ReturnType<typeof planCoreProjectWrites> {
-  // A named company's record IS its own-partition row (no legacy source to copy from).
-  const identity = company === undefined ? undefined : await planCanonicalProjectIdentity(deps, company, record.definition.name, snapshot.newestRevision > 0 || snapshot.catalog !== undefined);
-  const plan = identity !== undefined ? { status: "ready" as const, writes: identity.writes, incarnationRevision: identity.revision } : await planCoreProjectWrites(deps, record);
-  if (plan.status === "unknown_company") brokerLogLine({ event: "core.project_copy_skipped", reason: "unknown_company" });
-  if (snapshot.newest !== undefined) {
-    if (company === undefined) plan.writes = guardCoreProjectSource(deps, snapshot.newest, plan.writes);
-    else plan.writes.push({ ConditionCheck: { TableName: deps.tableName, Key: revisionKeyFor(company, record.definition.name, snapshot.newestRevision), ...coreProjectSnapshotFence(snapshot.newest) } });
-  }
-  return plan;
-}
-
-async function readProjectCatalogSnapshot(dependencies: AwsBrokerDependencies, projectName: string, task?: { companyId?: unknown }): Promise<{ catalog: { entityType?: string; name?: string; latestRevision?: number } | undefined; newestRevision: number; newest?: RegisteredProjectRecord }> {
-  const catalog = await getItem<{ entityType?: string; name?: string; latestRevision?: number }>(dependencies, projectCatalogKey(projectName));
-  if (catalog !== undefined && (catalog.entityType !== "PROJECT_CATALOG" || catalog.name !== projectName
-    || (catalog.latestRevision !== undefined && (!Number.isSafeInteger(catalog.latestRevision) || catalog.latestRevision < 1)))) {
-    throw agentXError("PROJECT_REVISION_MISMATCH", "project catalog is unavailable or invalid");
-  }
-  let newestRevision = 0;
-  let newest: RegisteredProjectRecord | undefined;
-  try {
-    newest = task === undefined ? await requireLatestProject(dependencies, projectName)
-      : await readTaskLegacyProject(await taskLegacyScope(dependencies, task), () => requireLatestProject(dependencies, projectName));
-    newestRevision = newest.definition.revision;
-    if (newest.definition.name !== projectName || !Number.isSafeInteger(newestRevision) || newestRevision < 1) {
-      throw agentXError("PROJECT_REVISION_MISMATCH", "registered project revision history is invalid");
-    }
-  } catch (error) {
-    if (!(error instanceof AgentXError) || error.code !== "NOT_FOUND") throw error;
-  }
-  if (catalog?.latestRevision !== undefined && catalog.latestRevision > newestRevision) {
-    throw agentXError("PROJECT_REVISION_MISMATCH", "project catalog is ahead of registered revision history");
-  }
-  return { catalog, newestRevision, ...(newest === undefined ? {} : { newest }) };
+): Promise<{ writes: TransactItems; incarnationRevision: number }> {
+  // The company's record IS its own-partition row (there is no other copy to make).
+  const identity = await planCanonicalProjectIdentity(deps, company, record.definition.name, snapshot.newestRevision > 0 || snapshot.catalog !== undefined);
+  const writes: TransactItems = [...identity.writes];
+  if (snapshot.newest !== undefined) writes.push({ ConditionCheck: { TableName: deps.tableName, Key: revisionKeyFor(company, record.definition.name, snapshot.newestRevision), ...coreProjectSnapshotFence(snapshot.newest) } });
+  return { writes, incarnationRevision: identity.revision };
 }
 
 /**
@@ -1856,87 +1805,6 @@ async function repairNamedCompanyCatalogPointer(dependencies: AwsBrokerDependenc
   } catch (error) {
     if (!isConditional(error)) throw error;
     throw agentXError("PROJECT_REVISION_MISMATCH", "project catalog pointer changed without revision history advancing");
-  }
-}
-
-async function planCatalogRepairCoreWrites(
-  dependencies: AwsBrokerDependencies,
-  coreBudget: ReturnType<typeof boundedCompanyReads>,
-  snapshot: Awaited<ReturnType<typeof readProjectCatalogSnapshot>>,
-  projectName: string,
-): ReturnType<typeof planCoreProjectWrites> {
-  let corePlan: Awaited<ReturnType<typeof planCoreProjectWrites>>;
-  try {
-    corePlan = await planCoreProjectWrites({ tableName: dependencies.tableName, documentClient: coreBudget.client }, snapshot.newest!);
-    corePlan.writes = guardCoreProjectSource(dependencies, snapshot.newest!, corePlan.writes);
-  } catch {
-    throw agentXError("PROJECT_REVISION_MISMATCH", await coreCopyRefusalWords({ tableName: dependencies.tableName, documentClient: coreBudget.client }, snapshot.newest?.companyId, projectName));
-  }
-  if (corePlan.status === "unknown_company") brokerLogLine({ event: "core.project_copy_skipped", reason: "unknown_company" });
-  return corePlan;
-}
-
-function legacyCatalogRepairUpdateItem(
-  tableName: string,
-  projectName: string,
-  targetRevision: number,
-  snapshot: Awaited<ReturnType<typeof readProjectCatalogSnapshot>>,
-): TransactItems[number] {
-  const condition = snapshot.catalog === undefined ? "attribute_not_exists(pk)"
-    : snapshot.catalog.latestRevision === undefined
-      ? "entityType = :entity AND #name = :name AND attribute_not_exists(latestRevision)"
-      : "entityType = :entity AND #name = :name AND latestRevision = :observed AND latestRevision < :revision";
-  return { Update: {
-    TableName: tableName,
-    Key: projectCatalogKey(projectName),
-    UpdateExpression: "SET entityType = :entity, #name = :name, latestRevision = :revision, firstRegisteredAt = if_not_exists(firstRegisteredAt, :now)",
-    ConditionExpression: condition,
-    ExpressionAttributeNames: { "#name": "name" },
-    ExpressionAttributeValues: {
-      ":entity": "PROJECT_CATALOG", ":name": projectName, ":revision": targetRevision,
-      ":now": new Date().toISOString(),
-      ...(snapshot.catalog?.latestRevision === undefined ? {} : { ":observed": snapshot.catalog.latestRevision }),
-    },
-  } };
-}
-
-async function assertCatalogRepairRetryable(
-  dependencies: AwsBrokerDependencies,
-  projectName: string,
-  options: { createCatalogRow?: boolean; task?: { companyId?: unknown } },
-  snapshot: Awaited<ReturnType<typeof readProjectCatalogSnapshot>>,
-  attempt: number,
-  error: unknown,
-): Promise<void> {
-  if (!isConditional(error)) throw error;
-  if (attempt === 2) throw agentXError("PROJECT_REVISION_MISMATCH", "project catalog pointer could not be reconciled with immutable revision history");
-  const refreshed = await readProjectCatalogSnapshot(dependencies, projectName, options.task);
-  if (refreshed.newestRevision <= snapshot.newestRevision
-    && (refreshed.catalog?.latestRevision ?? 0) <= (snapshot.catalog?.latestRevision ?? 0)) {
-    throw agentXError("PROJECT_REVISION_MISMATCH", "project catalog pointer changed without revision history advancing");
-  }
-}
-
-async function repairProjectCatalogPointerFromHistory(dependencies: AwsBrokerDependencies, projectName: string, options: { createCatalogRow?: boolean; task?: { companyId?: unknown } } = {}): Promise<void> {
-  // Legacy index repair and the known-company core copy commit together. No legacy revision is rewritten.
-  const coreBudget = boundedCompanyReads(dependencies.documentClient);
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const snapshot = await readProjectCatalogSnapshot(dependencies, projectName, options.task);
-    const targetRevision = snapshot.newestRevision;
-    if (targetRevision < 1) throw agentXError("PROJECT_REVISION_MISMATCH", "registered project revision history is unavailable");
-    if (snapshot.catalog === undefined && options.createCatalogRow === false) throw agentXError("PROJECT_REVISION_MISMATCH", "catalog-row-absent");
-    const corePlan = await planCatalogRepairCoreWrites(dependencies, coreBudget, snapshot, projectName);
-    const repairLegacy = snapshot.catalog?.latestRevision !== targetRevision;
-    if (!repairLegacy && corePlan.status !== "ready") return;
-    try {
-      await dependencies.documentClient.send(new TransactWriteCommand({ TransactItems: [
-        ...corePlan.writes,
-        ...(repairLegacy ? [legacyCatalogRepairUpdateItem(dependencies.tableName, projectName, targetRevision, snapshot)] : []),
-      ] }));
-      return;
-    } catch (error) {
-      await assertCatalogRepairRetryable(dependencies, projectName, options, snapshot, attempt, error);
-    }
   }
 }
 
@@ -2297,7 +2165,7 @@ async function retryProjectSetupAsAdministrator(
     setupExecutionId: nextExecution.setupExecutionId, operationId: nextOperation.operationId, retryActorKey: identity.ownerKey,
     originalCreatorKey: parked.ownerKey, createdAt: new Date().toISOString() };
   const now = new Date().toISOString();
-  const terminalAuthorityChecks = projectSetupTerminalAuthorityChecks(dependencies.tableName, parked, runtime, session, LEGACY_REVISION_GRANT);
+  const terminalAuthorityChecks = projectSetupTerminalAuthorityChecks(dependencies.tableName, parked, runtime, session, revisionGrantCompany());
   const { priorExecutionMutation, priorOperationMutation } = buildSetupRetryPriorMutations(
     dependencies.tableName, setupExecutionId, executionKey, priorOperationKey, parked, expiredDispatchRetry, now,
   );
@@ -2378,7 +2246,7 @@ async function prepareWorkspace(
         { Put: { TableName: dependencies.tableName, Item: { pk: `IDEMPOTENCY#${identity.ownerKey}#ADMIN`, sk: `REQUEST#${requestId}`, entityType: "IDEMPOTENCY", operationId: preparation.operationId, workspaceId: preparation.workspace.id }, ConditionExpression: "attribute_not_exists(pk)" } },
       ] }));
     } catch (error) {
-      if (!isConditional(error) || !await membershipMovedSince(dependencies, targetOwnerKey, project.definition.name, preparation.membership, LEGACY_REVISION_GRANT)) throw error;
+      if (!isConditional(error) || !await membershipMovedSince(dependencies, targetOwnerKey, project.definition.name, preparation.membership, revisionGrantCompany())) throw error;
       continue;
     }
     return { operationId: preparation.operationId, workspace: publicWorkspace(preparation.workspace), alreadyReady: false };
@@ -2390,7 +2258,7 @@ async function prepareWorkspace(
 const MEMBERSHIP_PREPARATION_ATTEMPTS = 3;
 
 /** True when the membership row is no longer the one a transaction was built from: gone, created, or another role or grantId. */
-async function membershipMovedSince(dependencies: AwsBrokerDependencies, ownerKey: string, projectName: string, observed: MembershipRecord | undefined, companyId: string | undefined): Promise<boolean> {
+async function membershipMovedSince(dependencies: AwsBrokerDependencies, ownerKey: string, projectName: string, observed: MembershipRecord | undefined, companyId: string): Promise<boolean> {
   const current = await getMembership(dependencies, ownerKey, projectName, companyId);
   return current?.role !== observed?.role || current?.grantId !== observed?.grantId;
 }
@@ -2405,10 +2273,10 @@ function membershipPreparationItem(
   ownerKey: string,
   projectName: string,
   observed: MembershipRecord | undefined,
-  companyId: string | undefined,
+  companyId: string,
   grantedBy?: { issuer: string; subject: string },
 ): TransactItems[number] {
-  // DEC 254zzz98: `companyId` is where the grant beside the revision is (LEGACY_REVISION_GRANT for the legacy revisions every caller here reads).
+  // DEC 254zzz98: `companyId` is where the grant beside the revision is (#1650: a revision found by name alone has none, revisionGrantCompany).
   if (observed === undefined) {
     const created: MembershipRecord = { ...membershipRecord(ownerKey, projectName, "developer", companyId), ...(grantedBy === undefined ? {} : { grantedBy, grantedAt: new Date().toISOString() }) };
     return { Put: { TableName: dependencies.tableName, Item: created, ConditionExpression: "attribute_not_exists(pk)" } };
@@ -2493,7 +2361,7 @@ async function newWorkspacePreparation(
     },
   };
   const outbox = outboxRecord(workspace, invocation, project.runtimeBinding);
-  const existingMembership = await getMembership(dependencies, targetOwnerKey, projectName, LEGACY_REVISION_GRANT);
+  const existingMembership = await getMembership(dependencies, targetOwnerKey, projectName, revisionGrantCompany());
   return {
     workspace,
     operationId,
@@ -2503,7 +2371,7 @@ async function newWorkspacePreparation(
       { Put: { TableName: dependencies.tableName, Item: { pk: `OWNER#${targetOwnerKey}`, sk: `PROJECT#${projectName}`, entityType: "DEFAULT_WORKSPACE", workspaceId }, ConditionExpression: "attribute_not_exists(pk)" } },
       { Put: { TableName: dependencies.tableName, Item: operation, ConditionExpression: "attribute_not_exists(pk)" } },
       { Put: { TableName: dependencies.tableName, Item: outbox, ConditionExpression: "attribute_not_exists(pk)" } },
-      membershipPreparationItem(dependencies, targetOwnerKey, projectName, existingMembership, LEGACY_REVISION_GRANT, options.grantedBy),
+      membershipPreparationItem(dependencies, targetOwnerKey, projectName, existingMembership, revisionGrantCompany(), options.grantedBy),
     ],
   };
 }
@@ -3278,7 +3146,7 @@ async function createEagerSlackThreadWorkspace(
     } catch (error) {
       if (!isConditional(error)) throw error;
       // The membership changed since it was read: decide again from the row as it now is, never over it.
-      if (await membershipMovedSince(dependencies, identity.ownerKey, projectName, attempted.membership, LEGACY_REVISION_GRANT)) continue;
+      if (await membershipMovedSince(dependencies, identity.ownerKey, projectName, attempted.membership, revisionGrantCompany())) continue;
       const concurrent = await getDefaultWorkspace(dependencies, identity.ownerKey, projectName);
       if (concurrent) {
         return existingThreadWorkspace(dependencies, identity, requestId, concurrent, flags.include, flags.includeSettingsRevision, flags.includeOpenTaskCount);
@@ -3335,7 +3203,7 @@ async function createUnpreparedThreadWorkspace(
   let workspace: WorkspaceInstance | undefined;
   for (let attempt = 0; attempt < MEMBERSHIP_PREPARATION_ATTEMPTS; attempt += 1) {
     const attempted = unpreparedWorkspace(project, identity.ownerKey);
-    const existingMembership = await getMembership(dependencies, identity.ownerKey, projectName, LEGACY_REVISION_GRANT);
+    const existingMembership = await getMembership(dependencies, identity.ownerKey, projectName, revisionGrantCompany());
     try {
       await dependencies.documentClient.send(new TransactWriteCommand({ TransactItems: [
         { Put: { TableName: dependencies.tableName, Item: workspaceItem(attempted), ConditionExpression: "attribute_not_exists(pk)" } },
@@ -3345,7 +3213,7 @@ async function createUnpreparedThreadWorkspace(
           ConditionExpression: "attribute_not_exists(pk)",
         } },
         // Created only when absent; an existing row is required to be as it was read, never rewritten.
-        membershipPreparationItem(dependencies, identity.ownerKey, projectName, existingMembership, LEGACY_REVISION_GRANT),
+        membershipPreparationItem(dependencies, identity.ownerKey, projectName, existingMembership, revisionGrantCompany()),
         { Put: {
           TableName: dependencies.tableName,
           Item: { pk: `IDEMPOTENCY#${identity.ownerKey}#THREAD`, sk: `REQUEST#${requestId}`, entityType: "IDEMPOTENCY", workspaceId: attempted.id },
@@ -3365,7 +3233,7 @@ async function createUnpreparedThreadWorkspace(
     } catch (error) {
       if (!isConditional(error)) throw error;
       // The membership changed since it was read: decide again from the row as it now is, never over it.
-      if (await membershipMovedSince(dependencies, identity.ownerKey, projectName, existingMembership, LEGACY_REVISION_GRANT)) continue;
+      if (await membershipMovedSince(dependencies, identity.ownerKey, projectName, existingMembership, revisionGrantCompany())) continue;
       // Another first message in this thread created the record.
       const concurrent = await getDefaultWorkspace(dependencies, identity.ownerKey, projectName);
       if (concurrent) return existingThreadWorkspace(dependencies, identity, requestId, concurrent, include, includeSettingsRevision);
@@ -5097,7 +4965,7 @@ async function cancelWorkspaceTask(
   identity: AuthenticatedIdentity,
   workspaceId: string,
 ): Promise<TaskCancellation | CoreStopOutcome> {
-  const core = await coreAdminStop(dependencies, dependencies.developer?.coreTasks, identity, workspaceId, (project) => requireAdministratorGrant(dependencies, identity, project)); if (core !== undefined) return core; // S2: a core task's workspace: the core's stop (core-stop-entry.ts), which binds the grant to the task's company itself (D2)
+  const core = await coreAdminStop(dependencies, dependencies.developer?.coreTasks, identity, workspaceId, (project, companyId) => requireAdministratorGrant(dependencies, identity, project, companyId)); if (core !== undefined) return core; // S2: a core task's workspace: the core's stop (core-stop-entry.ts), which binds the grant to the task's company itself (D2)
   const workspace = await requireWorkspace(dependencies, workspaceId); await requireAdministrator(dependencies, identity, workspace.projectName);
   return cancelRunningTask(dependencies, workspace, {});
 }
@@ -5629,7 +5497,7 @@ async function readSetupChunk(dependencies: AwsBrokerDependencies, key: string):
 async function requireProjectSetupCapability(
   dependencies: AwsBrokerDependencies, request: AdaptedHttpRequest, setupExecutionId: string, action: "read-execution" | "write-evidence" | "result",
 ): Promise<{ execution: ReturnType<typeof ProjectSetupExecutionSchema.parse>; claims: NonNullable<ReturnType<typeof verifyProjectSetupCapability>>;
-  runtime: ReturnType<typeof ProjectSetupRuntimeRecordSchema.parse>; session: ReturnType<typeof ProjectSetupSessionSchema.parse>; companyId: string | undefined }> {
+  runtime: ReturnType<typeof ProjectSetupRuntimeRecordSchema.parse>; session: ReturnType<typeof ProjectSetupSessionSchema.parse>; companyId: string }> {
   const token = request.headers["x-agentx-callback-capability"];
   const claims = token ? verifyProjectSetupCapability(dependencies.callbackSigningKey, token) : undefined;
   if (!claims || claims.setupExecutionId !== setupExecutionId || !claims.actions.includes(action)) throw agentXError("CALLBACK_FORBIDDEN", "setup capability does not authorize this artifact action");
@@ -5661,7 +5529,7 @@ async function requireProjectSetupCapability(
     throw agentXError("CALLBACK_FORBIDDEN", "current project setup approval is no longer valid");
   }
   // DEC 254zzz98 (one rule): `project` is the legacy revision (requireProject), so the owner's grant is the legacy row beside it.
-  const companyId = LEGACY_REVISION_GRANT;
+  const companyId = revisionGrantCompany();
   const member = await getMembership(dependencies, execution.data.ownerKey, execution.data.projectName, companyId);
   const catalogId = dependencies.projectSetupRuntimeCatalogId;
   if (member?.role !== "administrator" || !catalogId) throw agentXError("CALLBACK_FORBIDDEN", "project setup owner authority or runtime catalog is unavailable");
@@ -7205,21 +7073,22 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
     TableName: dependencies.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
     ExpressionAttributeValues: { ":pk": pk, ":rev": "REV#" }, Limit: 1, ConsistentRead: true,
   })) as { Items?: unknown[] }).Items ?? []).length > 0;
-  // DEC 254zzz80: a named company's fresh id must be free in its own partition (any revision, a candidate too) as well as globally.
-  const projectExists = async (name: string, owner?: string) => await revisionIn(`PROJECT#${name}`) || (namedCompany(owner) !== undefined && await revisionIn(revisionKeyFor(owner, name, 1).pk)); const names = companyProjectNaming(projectExists, (company, name) => companyNameTaken(dependencies.documentClient, dependencies.tableName, company, name)); // L2-1
-  // DEC 254zzz80: today's global names (id == name) created for a named company are registered in its own partition, so a name it already holds there is taken too.
-  const nameTaken_ = async (owner: string | undefined, companyId: string | undefined, name: string) => await names.taken(owner, name) || (owner === undefined && namedCompany(companyId) !== undefined && await projectExists(name, companyId));
+  // #1650: a project id is free when the company's own partition has no revision of it (any revision, a candidate too); there is no global namespace without a company.
+  const projectIn = async (company: string, name: string) => await revisionIn(revisionKeyFor(company, name, 1).pk);
+  const projectExists = async (name: string, owner?: string) => owner !== undefined && await projectIn(owner, name); const names = companyProjectNaming(projectExists, (company, name) => companyNameTaken(dependencies.documentClient, dependencies.tableName, company, name)); // L2-1
+  // Today's names (id == name) are taken when the caller's own company already holds one, whatever naming the create uses.
+  const nameTaken_ = async (owner: string | undefined, companyId: string, name: string) => await names.taken(owner, name) || (owner === undefined && await projectIn(companyId, name));
   /**
    * Guided onboarding PR 6: one project from `repositories`, for `companyId` (the caller's, from membership). Every repository is checked against the
    * company's bindings with GitHub's live answer before any token is made for any of them; one that fails refuses the whole create, in one fixed answer.
    */
-  const createFromRepositories = async (developerId: string, companyId: string | undefined, repositories: readonly string[], options: { name?: string; setupCommands?: string[]; testCommands?: string[] }, commitBy: number, naming?: ClientProjectNaming) => {
+  const createFromRepositories = async (developerId: string, companyId: string, repositories: readonly string[], options: { name?: string; setupCommands?: string[]; testCommands?: string[] }, commitBy: number, naming?: ClientProjectNaming) => {
     const urls = repositories.map((repository) => `https://github.com/${repository}.git`);
     const budget = boundedCompanyReads(dependencies.documentClient);
     if (!await onCompanyInstallations(rules, companyId, urls, budget)) throw notAvailable();
     let found: Array<{ name: string; defaultBranch: string }>;
     try {
-      found = await eachLimited(urls, LOOKUP_CONCURRENCY, (url) => companyId === undefined ? clientProjects.repositoryDefaults(url) : budget.read(() => clientProjects.repositoryDefaults(url)));
+      found = await eachLimited(urls, LOOKUP_CONCURRENCY, (url) => budget.read(() => clientProjects.repositoryDefaults(url)));
     } catch (error) {
       throw (error as { code?: unknown }).code === "NOT_FOUND" ? notAvailable() : unavailable();
     }
@@ -7247,9 +7116,10 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
       if ((error as { code?: unknown }).code === "CONFIG_INVALID" && /^CONFIG_INVALID: the GitHub App cannot access /.test((error as Error).message)) throw notAvailable();
       throw error;
     }
-    return { name: id, latestRevision: 1, ...(companyId === undefined ? {} : { companyId }) };
+    return { name: id, latestRevision: 1, companyId };
   };
-  const unboundRepositories = async () => { if (((dependencies.developer ?? dependencies.linking)?.companies ?? dependencies.companies) !== undefined) throw githubBindingRefusal(); return clientProjects.repositories(); }; return { // DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 3): without the company GitHub bindings the App's installations cannot be filtered to a company: with a company layer, refused (never unfiltered); without one, as before. One line, so the line-keyed inventory sites below do not move.
+  // #1650: without the GitHub App's company bindings no repository can be shown as a company's, so the lists are refused (never every installation's).
+  const unboundRepositories = async (): Promise<never> => { throw githubBindingRefusal(); }; return { // DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 3): without the company GitHub bindings the App's installations cannot be filtered to a company: with a company layer, refused (never unfiltered); without one, as before. One line, so the line-keyed inventory sites below do not move.
     ...(dependencies.companyReads === undefined ? {} : { companyReads: dependencies.companyReads }), ...companyProjectCreatorOf(dependencies.githubBindings !== undefined, dependencies.companies),
     async clientRepositories(developerId) {
       if (dependencies.githubBindings === undefined) return unboundRepositories();
@@ -7257,7 +7127,7 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
       const companyId = await githubCallerCompany(dependencies, developerId ?? "", budget);
       try {
         const listed = await budget.read(() => clientProjects.repositories());
-        return await filterInstallationsFor(companyId!, listed, dependencies.githubBindings, budget);
+        return await filterInstallationsFor(companyId, listed, dependencies.githubBindings, budget);
       } catch { throw githubBindingRefusal(); }
     },
     async clientRepositoryChoices(developerId, query) {
@@ -7267,7 +7137,7 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
       if (dependencies.githubBindings === undefined) installations = await unboundRepositories();
       else {
         try {
-          installations = await filterInstallationsFor(companyId!, await budget.read(() => clientProjects.repositories()), dependencies.githubBindings, budget);
+          installations = await filterInstallationsFor(companyId, await budget.read(() => clientProjects.repositories()), dependencies.githubBindings, budget);
         } catch { throw githubBindingRefusal(); }
       }
       let marks: Map<string, string[]>;
@@ -7285,7 +7155,7 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
         const repository = parseGitHubRepository(url);
         throw agentXError("CONFIG_INVALID", `the GitHub App cannot access ${repository.owner}/${repository.name}; install it on ${repository.owner} with access to that repository`);
       }
-      const found = companyId === undefined ? await clientProjects.repositoryDefaults(url) : await budget.read(() => clientProjects.repositoryDefaults(url));
+      const found = await budget.read(() => clientProjects.repositoryDefaults(url));
       const repositoryName = projectRepositoryName(found.name);
       const name = input.name ?? repositoryName; const nameOwner = names.owner(naming, companyId);
       if (await nameTaken_(nameOwner, companyId, name)) throw agentXError("CONFIG_INVALID", `a project named ${name} already exists; choose another name`); const id = await names.idFor(nameOwner, name);
@@ -7301,7 +7171,7 @@ function clientProjectRouteDependencies(brokerDependencies_: AwsBrokerDependenci
       // As the person: their developer ID owns the project, so they administer it and it is listed for them.
       const identity: AuthenticatedIdentity = { issuer: "sign-in-client", subject: developerId, ownerKey: developerId, isAdministrator: true, claims: {} };
       try { await registerProject(dependencies, identity, { definition, runtimeBinding: await clientProjects.workerBinding(), preflight: true }, { githubCompany: { companyId, budget }, ...names.claim(nameOwner, name) }); } catch (error) { if (nameOwner !== undefined && await names.taken(nameOwner, name).catch(() => false)) throw nameTaken(name); if (nameOwner !== undefined && (error as { code?: unknown }).code === "NOT_FOUND") throw unavailable(); throw error; } // L2-1
-      return { name: id, latestRevision: 1, ...(companyId === undefined ? {} : { companyId }) };
+      return { name: id, latestRevision: 1, companyId };
     },
     async createClientProjects(developerId, input, naming) {
       const commitBy = Date.now() + COMMIT_DEADLINE_MS;
@@ -7351,7 +7221,7 @@ async function adminTaskShareMode(dependencies: AwsBrokerDependencies, identity:
   if (task === undefined) throw agentXError("TASK_NOT_FOUND", `no task ${taskId}`);
   // FR-015's membership check, answered FORBIDDEN (requireAdministrator's missing-membership answer
   // is NOT_FOUND, which would read as "no such task").
-  const membership = await getMembership(dependencies, identity.ownerKey, task.project, grantCompany(dependencies, storedCompanyOf(task)));
+  const membership = await getMembership(dependencies, identity.ownerKey, task.project, requireNamedCompany(storedCompanyOf(task)));
   if (membership?.role !== "administrator" || !await administratorOfTaskCompany(dependencies, identity, task)) throw agentXError("FORBIDDEN", "administrator project membership is required");
   const claimed = [identity.claims.name, identity.claims.email].find((claim): claim is string => typeof claim === "string" && claim.trim() !== "");
   return adminShareMode(
@@ -7837,7 +7707,7 @@ export function adminChangeHandlersForTests(input: AwsBrokerInput): AdminChangeH
 }
 
 /** R2-F1 review M3: registerProject itself, so tests drive a named company's registration (second revision, duplicate, pending candidate) directly. */
-export function registerProjectForTests(input: AwsBrokerInput, identity: AuthenticatedIdentity, value: unknown, companyId: string | undefined): ReturnType<typeof registerProject> {
+export function registerProjectForTests(input: AwsBrokerInput, identity: AuthenticatedIdentity, value: unknown, companyId: string): ReturnType<typeof registerProject> {
   const brokerInput: Omit<AwsBrokerInput, "core"> = { ...input };
   delete (brokerInput as AwsBrokerInput).core;
   return registerProject(brokerDependencies(brokerInput), identity, value, { githubCompany: { companyId, budget: boundedCompanyReads(input.documentClient) } });

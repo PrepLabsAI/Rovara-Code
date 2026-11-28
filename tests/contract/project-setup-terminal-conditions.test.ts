@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE } from "@agentx/contracts";
 import { projectSetupTerminalAuthorityChecks } from "../../packages/broker/src/aws/project-setup-terminal-conditions.js";
 
-const checksFor = (companyId: string | undefined) => projectSetupTerminalAuthorityChecks("state", {
+const checksFor = (companyId: string) => projectSetupTerminalAuthorityChecks("state", {
       setupExecutionId: "00000000-0000-4000-8000-000000000002",
       ownerKey: "OWNER#1", projectName: "orders", projectRevision: 3, runtimeCatalogId: "catalog-1", runtimeCatalogRevision: 4,
       bindingDigest: "a".repeat(64), runtimeGeneration: 9, transportCorrelationId: "00000000-0000-4000-8000-000000000001",
@@ -20,9 +21,9 @@ const checksFor = (companyId: string | undefined) => projectSetupTerminalAuthori
       generation: 9, transportCorrelationId: "00000000-0000-4000-8000-000000000001", bindingDigest: "a".repeat(64), approvalRevision: 1 }, companyId);
 
 describe("project setup terminal authority transaction checks", () => {
-  it("DEC 254zzz80: a named company's project checks the owner's grant in the company's own partition; the built-in company keeps the legacy key", () => {
+  it("DEC 254zzz80: a company's project checks the owner's grant in the company's own partition; #1650: the built-in company is refused, never given the legacy key", () => {
     expect(checksFor("org_aaaaaaaaaaaaaaaaaaaa")[0]?.ConditionCheck.Key).toEqual({ pk: "ORG#org_aaaaaaaaaaaaaaaaaaaa#MEMBER#OWNER#1", sk: "PROJECT#orders" });
-    expect(checksFor("org_00000000000000000000")[0]?.ConditionCheck.Key).toEqual({ pk: "MEMBER#OWNER#1", sk: "PROJECT#orders" });
+    expect(() => checksFor(IMPLICIT_COMPANY_ID)).toThrow(NOT_IN_A_COMPANY_MESSAGE);
   });
 
 });

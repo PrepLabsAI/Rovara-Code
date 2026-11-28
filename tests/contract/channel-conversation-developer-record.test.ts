@@ -1,12 +1,15 @@
 // Review test (lead 4 Opus, PEOPLE-IDENTITY-RECORD-FIX): an adapter conversation's linked developer is read from the sign-in row
 // `DEVELOPER#<id>` / `META`, which keeps the id only in its key on real rows. A key-only row must work; a row that names someone else
 // (its `pk`, or a disagreeing `developerId` attribute) must be refused.
+// #1650: the adapter and binding admin routes, and the conversation's workspace, name the project by name alone, which no company holds, so they refuse
+// (tests/contract/channel-conversation-routes.test.ts); #1662 deletes them. The adapter and binding are written straight to the table here, and a developer the
+// check accepts reaches that project lookup and its no-company refusal, while one it refuses is turned away before it with the developer check's own words.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { channelLinkKey, conversationSubject } from "@agentx/contracts";
-import { SLACK_TEAM, call, createBroker, loadSlackBroker, orchestratorPrincipal, registerSlackProject, type Handler } from "../support/slack-broker.js";
+import { channelAdapterKey, channelAdapterSecretName, channelBindingAttributes, channelBindingKey, channelLinkKey, conversationSubject } from "@agentx/contracts";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { SLACK_TEAM, call, createBroker, loadSlackBroker, orchestratorPrincipal, seedCompanyProject, type Handler } from "../support/slack-broker.js";
 
-const admin = { subject: "admin-subject", admin: true };
 const developerId = "d".repeat(64);
 const otherId = "e".repeat(64);
 const conversation = { channel: "whatsapp", tenant: "+14155550100", space: "group=AbC-12_x", thread: "main" };
@@ -27,14 +30,13 @@ async function setup(shape: Shape, record: { provider?: string; revoked?: boolea
       },
     },
   });
-  await registerSlackProject(harness.handler);
-  const as = (method: string, path: string, body?: unknown) => call(harness.handler, { method, path, user: admin, ...(body === undefined ? {} : { body }) });
-  expect((await as("PUT", "/v1/admin/channels/whatsapp", {
-    callbackUrl: "https://adapter.example.com/rovara",
-    capabilities: { threads: false, buttons: 3, edits: false, maxTextLength: 4096, proactive: false },
-    projects: ["payments"],
-  })).status).toBe(200);
-  expect((await as("PUT", `/v1/admin/channels/whatsapp/bindings/${encodeURIComponent(conversation.tenant)}/${encodeURIComponent(conversation.space)}`, { projectName: "payments" })).status).toBe(200);
+  seedCompanyProject(harness.db);
+  const at = "2026-11-08T10:00:00.000Z";
+  harness.db.set({ ...channelAdapterKey("whatsapp"), entityType: "CHANNEL_ADAPTER", channel: "whatsapp", callbackUrl: "https://adapter.example.com/rovara",
+    capabilities: { threads: false, buttons: 3, edits: false, maxTextLength: 4096, proactive: false }, projects: ["payments"], stepUp: ["plan_approval", "admin"],
+    secretName: channelAdapterSecretName("agentx/test/", "whatsapp"), createdAt: at, updatedAt: at, updatedBy: "operator" });
+  const space = { channel: "whatsapp", tenant: conversation.tenant, space: conversation.space };
+  harness.db.set({ ...channelBindingKey(space), ...channelBindingAttributes({ ...space, projectName: "payments", updatedAt: at }), updatedBy: "operator" });
   harness.db.set({ ...channelLinkKey(actor), entityType: "CHANNEL_LINK", actor, developerId, linkedAt: "2026-11-08T10:00:00.000Z" });
   const attribute = shape === "attribute" ? { developerId } : shape === "mismatch" ? { developerId: otherId } : {};
   harness.db.set({
@@ -68,44 +70,49 @@ const ensure = (handler: Handler) => call(handler, {
   body: { requestId: randomUUID(), lazyPreparation: true, includeSettingsRevision: true },
 });
 
+/** The developer check let the call through: what stops it is the project lookup's no-company refusal (#1650), not the developer. */
+function accepted(answer: Awaited<ReturnType<typeof ensure>>): void {
+  expect(answer.status).toBe(403);
+  expect(answer.body.error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+}
+
+/** The developer check turned the call away, before any project was read. */
+function refused(answer: Awaited<ReturnType<typeof ensure>>): void {
+  expect(answer.status).toBe(403);
+  expect(answer.body.error).toEqual({ code: "FORBIDDEN", message: "the linked Rovara sign-in is no longer active" });
+}
+
 describe("an adapter conversation's linked developer, on the stored sign-in row shape", () => {
   it.each(["key", "attribute"] as const)("is accepted with record shape=%s (the id from the key)", async shape => {
     const { handler, db } = await setup(shape);
     if (shape === "key") expect(db.get(`DEVELOPER#${developerId}`, "META")).not.toHaveProperty("developerId");
-    const answer = await ensure(handler);
-    expect(answer.status).toBe(200);
-    expect(answer.body).toMatchObject({ outcome: "WORKSPACE", created: true });
+    accepted(await ensure(handler));
   });
 
   it.each(["mismatch", "foreign-pk"] as const)("is refused when the row names another person (%s)", async shape => {
     const { handler } = await setup(shape);
-    const answer = await ensure(handler);
-    expect(answer.status).toBe(403);
+    refused(await ensure(handler));
   });
 });
 
 describe("an adapter conversation's linked developer whose surviving record signs in with GitHub", () => {
   it("is accepted: GitHub is a sign-in method the broker already serves, so the linked person is active", async () => {
     const { handler } = await setup("key", { provider: "github" });
-    const answer = await ensure(handler);
-    expect(answer.status).toBe(200);
-    expect(answer.body).toMatchObject({ outcome: "WORKSPACE", created: true });
+    accepted(await ensure(handler));
   });
 
   it("is accepted for a merged person: the Slack record was merged into the GitHub survivor the link names", async () => {
     const { handler } = await setup("key", { provider: "github", mergedSlackId: "c".repeat(64) });
-    expect((await ensure(handler)).status).toBe(200);
+    accepted(await ensure(handler));
   });
 
   it("is still refused when the GitHub record is revoked (the other checks are unchanged)", async () => {
     const { handler } = await setup("key", { provider: "github", revoked: true });
-    const answer = await ensure(handler);
-    expect(answer.status).toBe(403);
-    expect(JSON.stringify(answer.body)).toContain("no longer active");
+    refused(await ensure(handler));
   });
 
   it("is still refused when the GitHub row names another person", async () => {
     const { handler } = await setup("mismatch", { provider: "github" });
-    expect((await ensure(handler)).status).toBe(403);
+    refused(await ensure(handler));
   });
 });

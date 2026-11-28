@@ -1,13 +1,14 @@
 // gh-bindings (batch 20): the hosted broker's client project routes (repository list, picker, creates) get the company GitHub bindings through
 // `clientProjects.bindings` and the sign-in configuration's own membership reader, exactly as buildBrokerHandler wires them: no top-level
 // `githubBindings` and no top-level `companies`. The staging shape: one installation bound to one company (backfill marker written), that
-// company's owner, admin and member, and a legacy member of the implicit company; plus a second company with its own installation.
+// company's owner, admin and member; plus a second company with its own installation.
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, type ClientRepositoriesResponse } from "@agentx/contracts";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { REPOSITORIES_NOT_AVAILABLE } from "../../packages/broker/src/aws/client-project-create.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { createBroker, loadSlackBroker } from "../support/slack-broker.js";
 
@@ -73,7 +74,6 @@ async function hosted(options: { company?: string; role?: Role; administrator?: 
   return { ...h, bindings, clientProjects, extra, broker, call, membershipOf };
 }
 const json = (response: { body: string }) => JSON.parse(response.body) as Record<string, unknown>;
-const ids = (response: { body: string }) => (json(response)["installations"] as Array<{ installationId: number }>).map((row) => row.installationId);
 const FORBIDDEN = { code: "FORBIDDEN", message: "only a Rovara administrator can create a project" };
 const ROUTES = [["/v1/dev/client/repositories", undefined], ["/v1/dev/client/repositories/available", undefined],
   ["/v1/dev/client/projects", { repository: "acme-staging/web" }], ["/v1/dev/client/projects/bulk", { repositories: ["acme-staging/docs"] }]] as const;
@@ -115,15 +115,16 @@ describe("hosted client project routes with the company GitHub bindings", () => 
     expect(h.clientProjects.repositoryDefaults).not.toHaveBeenCalled();
   });
 
-  it("without a company layer nothing changes: the App's installations are listed as before and the bindings are not read", async () => {
+  it("#1650: without a company layer the repository list and the create are refused, and nothing is written", async () => {
     const h = await hosted({ administrator: true, companyLayer: false });
-    const send = vi.spyOn(h.db, "send");
-    expect(ids(await h.call("/v1/dev/client/repositories"))).toEqual([STAGING_INSTALLATION, OTHER_INSTALLATION, 99]);
-    const bindingReads = send.mock.calls.filter(([command]) => JSON.stringify((command as { input?: unknown }).input ?? {}).includes("GITHUB_INSTALLATION"));
-    expect(bindingReads).toEqual([]);
-    // A create too: the administrator's legacy create from an installation bound to no company, unscoped as before.
-    expect((await h.call("/v1/dev/client/projects", { repository: "unbound/x" })).statusCode).toBe(200);
-    expect(h.db.get("PROJECT#x", "REV#000000000001")?.companyId).toBeUndefined();
+    const list = await h.call("/v1/dev/client/repositories");
+    const create = await h.call("/v1/dev/client/projects", { repository: "unbound/x" });
+    expect(list.statusCode).toBe(403);
+    expect(json(list)["error"]).toMatchObject({ code: "GITHUB_NOT_CONNECTED" });
+    expect(h.clientProjects.repositories).not.toHaveBeenCalled();
+    expect(create.statusCode).toBe(403);
+    expect(json(create)["error"]).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+    expect(h.db.find((item) => typeof item.pk === "string" && /(^|#)PROJECT#/.test(item.pk))).toEqual([]);
   });
 
 });

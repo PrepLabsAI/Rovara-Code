@@ -130,7 +130,7 @@ describe("the health route's grants (A13)", () => {
       "packages/contracts/src/admin.ts", "packages/broker/src/aws/activity-index.ts", "packages/broker/src/aws/admin-reads.ts", "infra/lib/control-plane.ts",
       "packages/broker/src/aws/developer-task-notifier.ts", "packages/broker/src/aws/broker.ts",
       // Permanent project identity NEVER expires: these guards refuse/fence an expiry field rather than writing a TTL.
-      "packages/broker/src/core/project-incarnation.ts", "packages/broker/src/aws/core-project-backfill.ts",
+      "packages/broker/src/core/project-incarnation.ts", "packages/broker/src/aws/project-registration-identity.ts",
       // D1-2: the one fixed answer to a press of a retired Slack workflow button leaves a private note for the thread (a REFUSAL row, delivered within the hour), expiring on it.
       "packages/broker/src/aws/slack-retired-buttons.ts",
       "packages/contracts/src/admin-changes.ts", "packages/broker/src/aws/admin-changes.ts",

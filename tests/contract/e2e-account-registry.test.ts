@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   E2EApplicationAccountDefinitionSchema, E2EApplicationPlanIntentSchema, E2EApplicationSelectionRecordSchema, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX,
   canonicalJson, createE2ESyntheticAccountDefinition, deriveE2EApplicationRuntimeAccountRef, deriveE2ESyntheticRuntimeAccountRef, e2eApplicationAccountDefinitionDigest,
@@ -409,92 +409,40 @@ describe("the retry offered when the test accounts changed", () => {
 
 // ---- through the broker ----
 
-describe("the broker's project registration writes the accounts (Task 3.1, owner decision D5)", () => {
+// #1650: every project belongs to a company, and a company's registration refuses a setup approval sent with it (its setup goes through the project's setup flow,
+// tests/contract/company-project-names.test.ts), so the install administrator's registration that wrote these accounts is refused and writes none.
+describe("the broker's project registration and the accounts (Task 3.1, owner decision D5)", () => {
   const admin = { subject: "admin-subject", admin: true };
-  const otherAdmin = { subject: "another-projects-admin", admin: true };
   type Proposal = { ref: string; sha: string; policy: unknown };
   async function brokerWith(initial: ReturnType<typeof snapshotOf>) {
-    const source = { current: initial };
-    const harness = await createSingleAnswerPlanBroker({ brokerExtra: { projectSetupSource: { capture: async () => source.current }, e2eFeatureRuntimeCatalogId: "catalog", projectSetupRuntimeCatalogId: "setup-catalog" } });
-    const projectRows = () => harness.db.find((row) => row.entityType === "PROJECT" && (row.definition as { name?: string } | undefined)?.name === "payments")
-      .sort((left, right) => Number((left.definition as { revision: number }).revision) - Number((right.definition as { revision: number }).revision));
-    const propose = async (user = admin): Promise<Proposal> => {
-      const response = await call(harness.handler, { method: "POST", path: "/v1/admin/projects/setup-proposals", user, body: { repositoryUrl: "https://github.com/example/demo.git", ref: "main" } });
+    const harness = await createSingleAnswerPlanBroker({ brokerExtra: { projectSetupSource: { capture: async () => initial }, e2eFeatureRuntimeCatalogId: "catalog", projectSetupRuntimeCatalogId: "setup-catalog" } });
+    const projectRows = () => harness.db.find((row) => row.entityType === "PROJECT" && (row.definition as { name?: string } | undefined)?.name === "payments");
+    const propose = async (): Promise<Proposal> => {
+      const response = await call(harness.handler, { method: "POST", path: "/v1/admin/projects/setup-proposals", user: admin, body: { repositoryUrl: "https://github.com/example/demo.git", ref: "main" } });
       expect(response.status, JSON.stringify(response.body)).toBe(200);
       return { ref: String(response.body.proposalRef), sha: String(response.body.proposalSha256), policy: response.body.policy };
     };
-    /** `approvedAt` pins the order in which setups were approved (the table stamps the clock, which can repeat within a millisecond). */
-    const approve = async (proposal: Proposal, approvedAt?: string, user = admin) => {
-      const response = await call(harness.handler, { method: "POST", path: "/v1/admin/projects/setup-approvals", user,
+    const approve = async (proposal: Proposal) => {
+      const response = await call(harness.handler, { method: "POST", path: "/v1/admin/projects/setup-approvals", user: admin,
         body: { projectName: "payments", proposalRef: proposal.ref, proposalSha256: proposal.sha, decision: "approve" } });
       expect(response.status, JSON.stringify(response.body)).toBe(200);
-      if (approvedAt !== undefined) harness.db.set({ ...harness.db.get("PROJECT_SETUP#payments", `PROPOSAL#${proposal.sha}`)!, approvedAt });
     };
-    const register = (proposal: Proposal, user = admin, revision?: number) => {
-      const rows = projectRows();
-      const definition = rows.at(-1)!.definition as Record<string, unknown> & { revision: number };
-      return call(harness.handler, { method: "POST", path: "/v1/admin/projects", user,
-        body: { definition: { ...definition, revision: revision ?? Number((rows.at(-1)!.definition as { revision: number }).revision) + 1, e2e: proposal.policy }, runtimeBinding: rows.at(-1)!.runtimeBinding,
+    const register = (proposal: Proposal) => {
+      const latest = projectRows()[0]!;
+      const definition = latest.definition as Record<string, unknown> & { revision: number };
+      return call(harness.handler, { method: "POST", path: "/v1/admin/projects", user: admin,
+        body: { definition: { ...definition, revision: definition.revision + 1, e2e: proposal.policy }, runtimeBinding: latest.runtimeBinding,
           setupApproval: { proposalRef: proposal.ref, proposalSha256: proposal.sha, decision: "approve" } } });
     };
-    const rows = () => harness.db.find((row) => row.pk === testProjectPk("payments") && String(row.sk).startsWith("E2E_ACCOUNT")).map((row) => String(row.sk)).sort();
-    const latest = (): Record<string, number> => Object.fromEntries(harness.db.find((row) => row.pk === testProjectPk("payments") && String(row.sk).startsWith("E2E_ACCOUNT_LATEST#"))
-      .map((row): [string, number] => [String(row.sk).split("#")[2]!, Number(row.revision)]));
-    const latestRow = (profile: string) => harness.db.get(testProjectPk("payments"), `E2E_ACCOUNT_LATEST#${ORDERS_APPLICATION_ID}#${profile}`);
-    const definitionRow = (profile: string, revision: number) => harness.db.get(testProjectPk("payments"), `E2E_ACCOUNT#${ORDERS_APPLICATION_ID}#${profile}#REV#${revision}`);
-    return { harness, source, propose, approve, register, rows, latest, latestRow, definitionRow, projectRows };
+    const rows = () => harness.db.find((row) => String(row.sk).startsWith("E2E_ACCOUNT")).map((row) => String(row.sk)).sort();
+    return { harness, propose, approve, register, rows, projectRows };
   }
-  const fourSnapshot = (...edits: Array<(e2e: Parameters<typeof withOwnerB>[0]) => void>) =>
-    snapshotOf({ "package.json": ordersManifestWith((e2e) => { withOwnerB(e2e); for (const edit of edits) edit(e2e); }) });
-  const T1 = "2026-10-01T00:00:00.000Z";
-  const T2 = "2026-10-02T00:00:00.000Z";
-  const PROFILES = ["synthetic", "orders-owner", "orders-viewer", "orders-owner-b"];
+  const fourSnapshot = () => snapshotOf({ "package.json": ordersManifestWith(withOwnerB) });
 
   it("changes nothing when a setup is approved but not registered", async () => {
     const broker = await brokerWith(fourSnapshot());
     await broker.approve(await broker.propose());
     expect(broker.rows()).toEqual([]);
-  });
-
-  it("writes revision 1 of the four profiles of the fixture contract with the project revision, in one transaction, and records which setup approval wrote them", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const proposal = await broker.propose();
-    await broker.approve(proposal, T1);
-    const transactions: Array<Array<{ Put?: { Item?: Record<string, unknown> } }>> = [];
-    const send = broker.harness.db.send.bind(broker.harness.db);
-    broker.harness.db.send = async (command) => {
-      if (command.constructor.name === "TransactWriteCommand") transactions.push((command as unknown as { input: { TransactItems: Array<{ Put?: { Item?: Record<string, unknown> } }> } }).input.TransactItems);
-      return send(command);
-    };
-    const registered = await broker.register(proposal);
-    expect(registered.status, JSON.stringify(registered.body)).toBe(201);
-    const withAccounts = transactions.filter((items) => items.some((item) => String(item.Put?.Item?.sk).startsWith("E2E_ACCOUNT")));
-    expect(withAccounts).toHaveLength(1);
-    expect(withAccounts[0]!.some((item) => item.Put?.Item?.entityType === "PROJECT")).toBe(true);
-    expect(broker.rows()).toEqual(PROFILES.flatMap((profile) => [`E2E_ACCOUNT#${ORDERS_APPLICATION_ID}#${profile}#REV#1`, `E2E_ACCOUNT_LATEST#${ORDERS_APPLICATION_ID}#${profile}`]).sort());
-    expect(broker.latest()).toEqual({ synthetic: 1, "orders-owner": 1, "orders-viewer": 1, "orders-owner-b": 1 });
-    expect(broker.definitionRow("orders-owner-b", 1)).toMatchObject({ entityType: "E2E_ACCOUNT", profileId: "orders-owner-b", tenantIdDigest: sha256Hex(canonicalJson("tenant-b")), credentialHandleId: null, connectionRef: null });
-    expect(broker.latestRow("orders-viewer")).toMatchObject({ setupApprovedAt: T1, setupProposalSha256: proposal.sha });
-  });
-
-  it("writes nothing when the same setup is registered again, and revision 2 of orders-viewer only when a newer setup changes its role", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const first = await broker.propose();
-    await broker.approve(first, T1);
-    expect((await broker.register(first)).status).toBe(201);
-    const before = broker.rows();
-    expect((await broker.register(first)).status).toBe(201);
-    expect(broker.rows()).toEqual(before);
-    broker.source.current = fourSnapshot(withViewerRole("auditor"));
-    const second = await broker.propose();
-    await broker.approve(second, T2);
-    expect((await broker.register(second)).status).toBe(201);
-    expect(broker.latest()).toEqual({ synthetic: 1, "orders-owner": 1, "orders-viewer": 2, "orders-owner-b": 1 });
-    expect(broker.rows().filter((sk) => sk.includes("#REV#2"))).toEqual([`E2E_ACCOUNT#${ORDERS_APPLICATION_ID}#orders-viewer#REV#2`]);
-    expect(broker.definitionRow("orders-viewer", 2)).toMatchObject({ roleRef: "auditor", revision: 2 });
-    // Revision 1 stays as it was: the registry only appends.
-    expect(broker.definitionRow("orders-viewer", 1)).toMatchObject({ roleRef: "viewer", revision: 1 });
-    expect(broker.latestRow("orders-viewer")).toMatchObject({ setupApprovedAt: T2, setupProposalSha256: second.sha });
   });
 
   it("writes no definition for a declined setup", async () => {
@@ -506,255 +454,16 @@ describe("the broker's project registration writes the accounts (Task 3.1, owner
     expect(broker.rows()).toEqual([]);
   });
 
-  it("refuses to register an older approved setup over a newer one, rolls no account back, and registers no project revision", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const older = await broker.propose();
-    await broker.approve(older, T1);
-    broker.source.current = fourSnapshot(withViewerRole("auditor"));
-    const newer = await broker.propose();
-    await broker.approve(newer, T2);
-    expect((await broker.register(older)).status).toBe(201);
-    expect((await broker.register(newer)).status).toBe(201);
-    expect(broker.definitionRow("orders-viewer", 2)).toMatchObject({ roleRef: "auditor" });
-    const rowsBefore = broker.rows();
-    const revisionsBefore = broker.projectRows().length;
-    const rollback = await broker.register(older);
-    expect(rollback.status, JSON.stringify(rollback.body)).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(rollback.body)).toMatch(/newer approved setup.*orders-viewer.*roll the account back/s);
-    expect(broker.rows()).toEqual(rowsBefore);
-    expect(broker.latest()["orders-viewer"]).toBe(2);
-    expect(broker.projectRows()).toHaveLength(revisionsBefore);
-  });
-
-  it("lets only an administrator of the project register a setup that writes its accounts", async () => {
+  it("refuses the install administrator's registration of an approved setup, and writes no account and no project revision", async () => {
     const broker = await brokerWith(fourSnapshot());
     const proposal = await broker.propose();
-    await broker.approve(proposal, T1);
-    expect((await broker.register(proposal)).status).toBe(201);
-    const rowsBefore = broker.rows();
-    // Another administrator, with a setup of their own approval for the same project name, does not get to write this project's accounts.
-    broker.source.current = fourSnapshot(withViewerRole("auditor"));
-    const theirs = await broker.propose(otherAdmin);
-    await broker.approve(theirs, T2, otherAdmin);
-    const refused = await broker.register(theirs, otherAdmin);
-    expect(refused.status).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(refused.body)).toContain("administrator of project payments");
-    expect(broker.rows()).toEqual(rowsBefore);
-    // Nor with the first administrator's approval: it is bound to its owner.
-    const stolen = await broker.register(proposal, otherAdmin);
-    expect(stolen.status).toBeGreaterThanOrEqual(400);
-    expect(broker.rows()).toEqual(rowsBefore);
-    expect(broker.harness.db.find((row) => row.pk === testProjectPk("billing"))).toEqual([]);
-  });
-
-  it("stays correct when two registrations race for the same accounts: one revision between them, whichever setup wins", async () => {
-    const same = await brokerWith(fourSnapshot());
-    const proposal = await same.propose();
-    await same.approve(proposal, T1);
-    const raced = await Promise.all([same.register(proposal), same.register(proposal, admin, same.projectRows().length + 100)]);
-    expect(raced.map((response) => response.status).sort()).toEqual([201, 201]);
-    expect(same.latest()).toEqual({ synthetic: 1, "orders-owner": 1, "orders-viewer": 1, "orders-owner-b": 1 });
-    expect(same.rows().filter((sk) => sk.includes("#REV#"))).toHaveLength(4);
-
-    const different = await brokerWith(fourSnapshot());
-    const older = await different.propose();
-    await different.approve(older, T1);
-    different.source.current = fourSnapshot(withViewerRole("auditor"));
-    const newer = await different.propose();
-    await different.approve(newer, T2);
-    expect((await different.register(older)).status).toBe(201);
-    const results = await Promise.all([different.register(older, admin, 40), different.register(newer, admin, 41)]);
-    // The newer setup always ends up registered; the older one either went in first or was refused as superseded, never over it.
-    expect(results.some((response) => response.status === 201)).toBe(true);
-    expect(different.definitionRow("orders-viewer", different.latest()["orders-viewer"]!)).toMatchObject({ roleRef: "auditor" });
-    expect(different.latest()["orders-owner"]).toBe(1);
-  });
-
-  it("remembers a newer setup that registered unchanged: an older setup that changes the role is still refused afterwards (S1, S3 identical to S1, then S2)", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const s1 = await broker.propose();
-    await broker.approve(s1, "2026-10-01T00:00:00.000Z");
-    broker.source.current = fourSnapshot(withViewerRole("auditor"));
-    const s2 = await broker.propose();
-    await broker.approve(s2, "2026-10-02T00:00:00.000Z");
-    // S3 declares exactly S1's accounts (only an unrelated file differs, so it is a proposal of its own), approved after S2.
-    broker.source.current = snapshotOf({ "package.json": ordersManifestWith(withOwnerB), "README.md": "the same accounts as S1\n" });
-    const s3 = await broker.propose();
-    await broker.approve(s3, "2026-10-03T00:00:00.000Z");
-    expect((await broker.register(s1)).status).toBe(201);
-    expect((await broker.register(s3)).status).toBe(201);
-    expect(broker.latest()).toEqual({ synthetic: 1, "orders-owner": 1, "orders-viewer": 1, "orders-owner-b": 1 });
-    expect(broker.latestRow("orders-viewer")).toMatchObject({ setupApprovedAt: "2026-10-03T00:00:00.000Z", setupProposalSha256: s3.sha });
-    const refused = await broker.register(s2);
-    expect(refused.status, JSON.stringify(refused.body)).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(refused.body)).toMatch(/newer approved setup.*orders-viewer.*roll the account back/s);
-    expect(broker.latest()["orders-viewer"]).toBe(1);
-    expect(broker.definitionRow("orders-viewer", 2)).toBeUndefined();
-  });
-
-  it("treats a pointer that records no setup approval as the oldest: a registration backfills it, and a later older setup is then refused", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const s1 = await broker.propose();
-    await broker.approve(s1, "2026-10-02T00:00:00.000Z");
-    expect((await broker.register(s1)).status).toBe(201);
-    const { setupApprovedAt: _approvedAt, setupProposalSha256: _sha, ...bare } = broker.latestRow("orders-viewer")!;
-    void _approvedAt; void _sha;
-    broker.harness.db.set(bare);
-    expect(broker.latestRow("orders-viewer")).not.toHaveProperty("setupApprovedAt");
-    expect((await broker.register(s1)).status).toBe(201);
-    expect(broker.latestRow("orders-viewer")).toMatchObject({ setupApprovedAt: "2026-10-02T00:00:00.000Z" });
-    broker.source.current = fourSnapshot(withViewerRole("auditor"));
-    const older = await broker.propose();
-    await broker.approve(older, "2026-10-01T00:00:00.000Z");
-    expect((await broker.register(older)).status).toBeGreaterThanOrEqual(400);
-    expect(broker.latest()["orders-viewer"]).toBe(1);
-  });
-
-  it("checks the administrator authority again on every attempt: of two administrators racing a first registration of a new project name, the loser is refused", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const base = broker.projectRows().at(-1)!;
-    const proposalFor = async (user: typeof admin) => {
-      const response = await call(broker.harness.handler, { method: "POST", path: "/v1/admin/projects/setup-proposals", user, body: { repositoryUrl: "https://github.com/example/demo.git", ref: "main" } });
-      expect(response.status, JSON.stringify(response.body)).toBe(200);
-      const approval = await call(broker.harness.handler, { method: "POST", path: "/v1/admin/projects/setup-approvals", user,
-        body: { projectName: "billing", proposalRef: String(response.body.proposalRef), proposalSha256: String(response.body.proposalSha256), decision: "approve" } });
-      expect(approval.status, JSON.stringify(approval.body)).toBe(200);
-      return response.body;
-    };
-    const registerBilling = (user: typeof admin, proposal: Record<string, unknown>, revision: number) => call(broker.harness.handler, { method: "POST", path: "/v1/admin/projects", user,
-      body: { definition: { ...(base.definition as Record<string, unknown>), name: "billing", revision, e2e: proposal.policy }, runtimeBinding: base.runtimeBinding,
-        setupApproval: { proposalRef: String(proposal.proposalRef), proposalSha256: String(proposal.proposalSha256), decision: "approve" } } });
-    const first = await proposalFor(admin);
-    const second = await proposalFor(otherAdmin);
-    // Both see no project yet; the first administrator commits while the second is between planning and commit.
-    let committed: Awaited<ReturnType<typeof registerBilling>> | undefined;
-    let fired = false;
-    const send = broker.harness.db.send.bind(broker.harness.db);
-    broker.harness.db.send = async (command) => {
-      const items = command.constructor.name === "TransactWriteCommand" ? (command as unknown as { input: { TransactItems: Array<{ Put?: { Item?: Record<string, unknown> } }> } }).input.TransactItems : [];
-      if (!fired && items.some((item) => item.Put?.Item?.entityType === "PROJECT" && (item.Put.Item.definition as { revision?: number } | undefined)?.revision === 2)) {
-        fired = true;
-        committed = await registerBilling(admin, first, 1);
-      }
-      return send(command);
-    };
-    const loser = await registerBilling(otherAdmin, second, 2);
-    expect(committed?.status, JSON.stringify(committed?.body)).toBe(201);
-    expect(loser.status, JSON.stringify(loser.body)).toBe(403);
-    expect(JSON.stringify(loser.body)).toContain("administrator of project billing");
-    expect(broker.harness.db.find((row) => row.entityType === "PROJECT" && (row.definition as { name?: string }).name === "billing")).toHaveLength(1);
-    // Only the first administrator's setup wrote accounts, once.
-    expect(broker.harness.db.find((row) => row.pk === testProjectPk("billing") && String(row.sk).startsWith("E2E_ACCOUNT_LATEST#"))).toHaveLength(4);
-    expect(broker.harness.db.find((row) => row.pk === testProjectPk("billing") && String(row.sk).includes("#REV#2"))).toHaveLength(0);
-  });
-
-  describe("an account pointer that moves between planning and commit", () => {
-    /** Runs `competitor` once, just before the registration's first transaction that writes accounts commits. */
-    const beforeAccountTransaction = (broker: Awaited<ReturnType<typeof brokerWith>>, competitor: () => void) => {
-      let fired = false;
-      const send = broker.harness.db.send.bind(broker.harness.db);
-      broker.harness.db.send = async (command) => {
-        const items = command.constructor.name === "TransactWriteCommand" ? (command as unknown as { input: { TransactItems: Array<{ Put?: { Item?: Record<string, unknown> } }> } }).input.TransactItems : [];
-        if (!fired && items.some((item) => String(item.Put?.Item?.sk).startsWith("E2E_ACCOUNT"))) { fired = true; competitor(); }
-        return send(command);
-      };
-    };
-    const twoSetups = async () => {
-      const broker = await brokerWith(fourSnapshot());
-      const s1 = await broker.propose();
-      await broker.approve(s1, "2026-10-01T00:00:00.000Z");
-      expect((await broker.register(s1)).status).toBe(201);
-      broker.source.current = fourSnapshot(withViewerRole("auditor"));
-      const s2 = await broker.propose();
-      await broker.approve(s2, "2026-10-02T00:00:00.000Z");
-      return { broker, s2 };
-    };
-    const viewerRevision2 = (broker: Awaited<ReturnType<typeof brokerWith>>, changes: Record<string, unknown>): Record<string, unknown> => {
-      const first = broker.definitionRow("orders-viewer", 1)!;
-      return { ...first, sk: String(first.sk).replace("#REV#1", "#REV#2"), revision: 2, ...changes };
-    };
-
-    it("never overwrites a definition row that already exists, whatever the pointer says", async () => {
-      const { broker, s2 } = await twoSetups();
-      const projectRevisions = broker.projectRows().length;
-      beforeAccountTransaction(broker, () => broker.harness.db.set(viewerRevision2(broker, { roleRef: "competitor" })));
-      const response = await broker.register(s2);
-      expect(response.status, JSON.stringify(response.body)).toBeGreaterThanOrEqual(400);
-      expect(broker.definitionRow("orders-viewer", 2)).toMatchObject({ roleRef: "competitor" });
-      expect(broker.latest()["orders-viewer"]).toBe(1);
-      expect(broker.projectRows()).toHaveLength(projectRevisions);
-    });
-
-    it("moves a pointer only from the revision it read: a pointer that moved first fails the commit, and the registration plans again and writes after it", async () => {
-      const { broker, s2 } = await twoSetups();
-      // A competing writer moved the pointer to revision 2 but its definition row is not (yet) there.
-      beforeAccountTransaction(broker, () => broker.harness.db.set({ ...broker.latestRow("orders-viewer")!, revision: 2, setupApprovedAt: "2026-10-01T00:00:00.000Z" }));
-      const response = await broker.register(s2);
-      expect(response.status, JSON.stringify(response.body)).toBe(201);
-      expect(broker.latest()["orders-viewer"]).toBe(3);
-      expect(broker.definitionRow("orders-viewer", 3)).toMatchObject({ roleRef: "auditor", revision: 3 });
-      expect(broker.definitionRow("orders-viewer", 2)).toBeUndefined();
-    });
-
-    it("refuses, as superseded, when the competing write is a newer setup's: it plans again after the conflict and sees the newer approval", async () => {
-      const { broker, s2 } = await twoSetups();
-      beforeAccountTransaction(broker, () => {
-        const row = viewerRevision2(broker, { roleRef: "newer-role" });
-        const { pk: _pk, sk: _sk, entityType: _entity, ...body } = row;
-        void _pk; void _sk; void _entity;
-        broker.harness.db.set(row);
-        broker.harness.db.set({ ...broker.latestRow("orders-viewer")!, revision: 2, definitionDigest: e2eApplicationAccountDefinitionDigest(E2EApplicationAccountDefinitionSchema.parse(body)),
-          setupApprovedAt: "2026-10-03T00:00:00.000Z" });
-      });
-      const response = await broker.register(s2);
-      expect(response.status).toBeGreaterThanOrEqual(400);
-      expect(JSON.stringify(response.body)).toMatch(/newer approved setup.*orders-viewer.*roll the account back/s);
-      expect(broker.definitionRow("orders-viewer", 2)).toMatchObject({ roleRef: "newer-role" });
-    });
-  });
-
-  it("repairs an account whose rows cannot be read by registering the setup again, and leaves the others alone", async () => {
-    const broker = await brokerWith(fourSnapshot());
-    const proposal = await broker.propose();
-    await broker.approve(proposal, T1);
-    expect((await broker.register(proposal)).status).toBe(201);
-    broker.harness.db.set({ ...broker.latestRow("orders-viewer")!, revision: "garbage" });
-    const repaired = await broker.register(proposal);
-    expect(repaired.status, JSON.stringify(repaired.body)).toBe(201);
-    expect(broker.latest()).toEqual({ synthetic: 1, "orders-owner": 1, "orders-viewer": 2, "orders-owner-b": 1 });
-    expect(broker.definitionRow("orders-viewer", 2)).toMatchObject({ roleRef: "viewer", revision: 2 });
-    expect(broker.rows().filter((sk) => sk.includes("#REV#2"))).toHaveLength(1);
-  });
-
-  describe("renewal: registering the setup again renews a definition before it expires", () => {
-    const at = async (days: number, assert: (broker: Awaited<ReturnType<typeof brokerWith>>, proposal: Proposal) => void | Promise<void>) => {
-      const broker = await brokerWith(fourSnapshot());
-      const proposal = await broker.propose();
-      await broker.approve(proposal, T1);
-      vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-10-20T00:00:00.000Z") });
-      try {
-        expect((await broker.register(proposal)).status).toBe(201);
-        vi.setSystemTime(Date.parse("2026-10-20T00:00:00.000Z") + days * DAY);
-        await assert(broker, proposal);
-      } finally { vi.useRealTimers(); }
-    };
-
-    it("writes nothing on day 75, with fifteen days left", () => at(75, async (broker, proposal) => {
-      expect((await broker.register(proposal)).status).toBe(201);
-      expect(Object.values(broker.latest())).toEqual([1, 1, 1, 1]);
-    }));
-
-    it("writes revision 2 with a fresh expiry on day 89, before the definitions expire", () => at(89, async (broker, proposal) => {
-      expect((await broker.register(proposal)).status).toBe(201);
-      expect(broker.latest()).toEqual({ synthetic: 2, "orders-owner": 2, "orders-viewer": 2, "orders-owner-b": 2 });
-      expect(broker.definitionRow("orders-viewer", 2)!.expiresAt).toBe("2027-04-17T00:00:00.000Z");
-      expect(broker.definitionRow("orders-viewer", 1)!.expiresAt).toBe("2027-01-18T00:00:00.000Z");
-    }));
-
-    it("writes revision 2 on day 91 too, after they expired", () => at(91, async (broker, proposal) => {
-      expect((await broker.register(proposal)).status).toBe(201);
-      expect(broker.latest()).toEqual({ synthetic: 2, "orders-owner": 2, "orders-viewer": 2, "orders-owner-b": 2 });
-    }));
+    await broker.approve(proposal);
+    const revisions = broker.projectRows().length;
+    const refused = await broker.register(proposal);
+    expect(refused.status, JSON.stringify(refused.body)).toBe(401);
+    expect(refused.body.error).toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(broker.rows()).toEqual([]);
+    expect(broker.projectRows()).toHaveLength(revisions);
   });
 });
 

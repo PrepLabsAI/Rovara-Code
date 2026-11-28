@@ -1,5 +1,5 @@
-// #759 batch fix: the install's own Slack team (the deployment's SlackTeamId) belongs to the implicit company until the workspace backfill binds it. With the company check on and
-// no workspace service (how the deployed broker runs company sign-in today), the implicit company keeps its channel projects exactly as before; another company never sees them.
+// #759 batch fix, #1650: the install's own Slack team (the deployment's SlackTeamId) used to give the built-in placeholder company its channel projects. Every project
+// belongs to a named company now, so the placeholder company reaches no project through that team, and another company's project is never listed or usable through it.
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { companyRouteHarness } from "../support/company-route-harness.js";
@@ -7,25 +7,18 @@ import { companyRouteHarness } from "../support/company-route-harness.js";
 const OTHER = `org_${"b".repeat(20)}`;
 
 describe("the install's own Slack team with the workspace service wired", () => {
-  async function wired(companyId: string, boundTo?: string): Promise<unknown[]> {
+  it("gives the built-in placeholder company no project through its team (#1650)", async () => {
     const { createSlackWorkspaceBindings } = await import("../../packages/broker/src/aws/slack-workspace-binding.js");
     const h = companyRouteHarness();
-    h.deps.companies = { companyOf: async () => companyId };
-    const db = h.deps.documentClient as unknown as { set(item: Record<string, unknown>): void };
-    if (boundTo !== undefined) db.set({ pk: "SLACK_TEAM#T0SHARED", sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: "T0SHARED", companyId: boundTo, boundAt: "2026-11-16T00:00:00.000Z", boundBy: "operator" });
+    h.deps.companies = { companyOf: async () => IMPLICIT_COMPANY_ID };
     h.deps.workspaces = createSlackWorkspaceBindings({ client: h.deps.documentClient, tableName: h.deps.tableName, legacyTeamId: "T0SHARED" });
     h.project(undefined, "channel");
     const answer = await h.read("/v1/dev/projects");
-    return (JSON.parse(answer.body) as { projects?: unknown[] }).projects ?? [answer.body];
-  }
-
-  it("gives the implicit company its team before the backfill binds it", async () => {
-    expect(await wired(IMPLICIT_COMPANY_ID)).toHaveLength(1);
+    expect(JSON.stringify(JSON.parse(answer.body))).not.toContain("shared-project");
   });
-
 });
 
-describe("the install's own team stays inside the implicit company on every path (#759 REVIEW-GOLDEN-FIX H1, M1)", () => {
+describe("the install's own team never reaches another company's project (#759 REVIEW-GOLDEN-FIX H1, M1)", () => {
   async function setup(companyId: string, projectCompany?: string) {
     const h = companyRouteHarness();
     h.deps.companies = { companyOf: async () => companyId };
@@ -38,23 +31,14 @@ describe("the install's own team stays inside the implicit company on every path
     const h = await setup(IMPLICIT_COMPANY_ID, OTHER);
     expect(await listed(h, "/v1/dev/projects")).not.toContain("shared-project");
     expect(await listed(h, "/v1/dev/workspaces")).not.toContain("shared-project");
-  });
-
-  it("gives /v1/dev/workspaces the implicit company's own channel project, and never another company's member", async () => {
-    expect(await listed(await setup(IMPLICIT_COMPANY_ID), "/v1/dev/workspaces")).toContain("shared-project");
     expect(await listed(await setup(OTHER), "/v1/dev/workspaces")).not.toContain("shared-project");
   });
 
-  it("lets the implicit company use its channel project through the access check (a channel start), and refuses another company", async () => {
+  it("refuses the channel access check for the placeholder company, another company, and a foreign team", async () => {
     const { checkProjectAccess } = await import("../../packages/broker/src/aws/developer-routes.js");
     const caller = { developerId: "d".repeat(64), slackUserId: "U0SHARED" };
-    const mine = await setup(IMPLICIT_COMPANY_ID);
-    await expect(checkProjectAccess(mine.deps, caller, "shared-project")).resolves.toMatchObject({ access: "channel", channelIds: ["C0SHARED"] });
-    const theirs = await setup(OTHER);
-    await expect(checkProjectAccess(theirs.deps, caller, "shared-project")).rejects.toThrow();
-    const slackThread = await setup(IMPLICIT_COMPANY_ID);
-    slackThread.deps.workspace = { companyId: IMPLICIT_COMPANY_ID, teamId: "T0SHARED" };
-    await expect(checkProjectAccess(slackThread.deps, caller, "shared-project")).resolves.toMatchObject({ access: "channel" });
+    await expect(checkProjectAccess((await setup(IMPLICIT_COMPANY_ID)).deps, caller, "shared-project")).rejects.toThrow();
+    await expect(checkProjectAccess((await setup(OTHER)).deps, caller, "shared-project")).rejects.toThrow();
     const foreignTeam = await setup(IMPLICIT_COMPANY_ID);
     foreignTeam.deps.workspace = { companyId: IMPLICIT_COMPANY_ID, teamId: "T0FOREIGN" };
     await expect(checkProjectAccess(foreignTeam.deps, caller, "shared-project")).rejects.toThrow();

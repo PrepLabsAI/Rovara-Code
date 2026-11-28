@@ -1,4 +1,5 @@
 // Shared AWS broker record shapes, dependency interfaces, and protocol constants (extracted from aws/broker.ts).
+import { noCompanyRefusal } from "./company-layout.js";
 import { e2ePrivateTransferMaxBytes } from "@agentx/verifier";
 import { type AdminChangeOutcome, type ClientRepositoriesResponse, type CodeBuildCheckResult, type DeveloperRequester, type E2ESourceSnapshot, type Ec2RuntimeBinding, IMPLICIT_COMPANY_ID, type ModelIdentifier, type OfferedAgentModels, OrgIdSchema, type ProjectDefinition } from "@agentx/contracts";
 import type { SlackRequester } from "./slack-broker-events.js";
@@ -294,13 +295,9 @@ export const CLIENT_PROJECT_INSTRUCTIONS = "Delegate every repository read, edit
 export const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * DEC 254zzz98 (one rule): a project's grants live where its revisions live. Where the revision's key is picked by a company (registration's `revisionKeyFor(companyId)`,
- * a task of a named company), that company picks the grant's layout too: a NAMED company's own partition, else the legacy keys (company-layout.ts `grantKeyFor`). A LEGACY
- * revision's grant is always the legacy row (LEGACY_REVISION_GRANT), whatever company a stamped legacy row names. No separate company-layer check here.
+ * #1650: the company of the grant beside a revision found by name alone (the old engine's workspace and setup-run paths). Such a revision has no company, so this refuses
+ * (company-layout.ts NO_COMPANY_REFUSED) instead of naming the old `MEMBER#<person>` row; #1662 removes its callers.
  */
-/**
- * DEC 254zzz98 (one rule; delta review M1): the grant beside a LEGACY revision (`PROJECT#<name>`, read by requireProject / requireLatestProject / the workflow paths) is the
- * legacy `MEMBER#<person>` row, whatever company a stamped legacy row names. Every legacy-revision reader, writer and fence (workspace preparation, thread workspaces, the
- * setup run's owner checks and terminal fence, requireMembership) keys its grant with this.
- */
-export const LEGACY_REVISION_GRANT: undefined = undefined;
+export function revisionGrantCompany(): never {
+  throw noCompanyRefusal();
+}

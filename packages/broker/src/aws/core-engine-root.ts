@@ -406,26 +406,27 @@ export function membershipWithRoleFromDynamo(client: DynamoSender, tableName: st
 }
 
 /**
- * The person's project grant role (the broker's own rows, FR-013.1): `developer` or `administrator`, else undefined. DEC 254zzz80: `companyId` is the company the grant is read
- * in (the caller's LIVE membership, or the runtime's company): a NAMED company's grant is `ORG#<company>#MEMBER#<person>` / `PROJECT#<name>` only (company-layout.ts), and a row
- * there that names another company is none; the built-in company and no company read the legacy `MEMBER#<person>` / `PROJECT#<name>` row exactly as before.
+ * The person's project grant role (the broker's own rows, FR-013.1): `developer` or `administrator`, else undefined. `companyId` is the company the grant is read in (the caller's
+ * LIVE membership, or the runtime's company): `ORG#<company>#MEMBER#<person>` / `PROJECT#<name>` only (company-layout.ts), and a row there that names another company is none.
+ * #1650: no company (or the built-in one) has no grant: nothing is read, so the caller refuses.
  */
 export function projectGrantRoleFromDynamo(client: DynamoSender, tableName: string): (personId: string, project: string, companyId?: string) => Promise<"developer" | "administrator" | undefined> {
   return async (personId, project, companyId) => {
     if (typeof personId !== "string" || personId === "" || /[#\s]/u.test(personId) || typeof project !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(project)) return undefined;
-    const key = grantKeyFor(companyId, personId, project);
+    const company = namedCompany(companyId);
+    if (company === undefined) return undefined;
+    const key = grantKeyFor(company, personId, project);
     // A grant read that throws is "the read failed" (a retryable 503, membership-read.ts), never "no grant".
     const response = await readingMembership(() => client.send(new GetCommand({ TableName: tableName, Key: key, ConsistentRead: true }))) as { Item?: Record<string, unknown> };
     const row = response?.Item;
     if (row === undefined || row["pk"] !== key.pk || row["sk"] !== key.sk || row["projectName"] !== project) return undefined;
-    const company = namedCompany(companyId);
-    if (company !== undefined && !ownPartitionRow(row, company)) return undefined;
+    if (!ownPartitionRow(row, company)) return undefined;
     return mayUseProject(row["role"]) ? row["role"] : undefined;
   };
 }
 
 /**
- * DEC 254zzz80: a grant reader that reads each person's grant in the company of their LIVE membership (none: the legacy row, as before). A membership read that fails throws.
+ * A grant reader that reads each person's grant in the company of their LIVE membership (none: no grant, #1650). A membership read that fails throws.
  * Review L3: a caller that has just checked the person's live membership passes that company (`checkedCompany`), so the grant is read in the company it checked and membership is
  * not read a second time (a person moved between two reads can never have another company's same-named grant counted).
  */
@@ -448,12 +449,6 @@ export function personStandingFromDynamo(client: DynamoSender, tableName: string
     if (!parsed.success || parsed.data.personId !== personId || parsed.data.companyId !== companyId) return "unknown";
     return parsed.data.revokedAt === undefined ? "member" : "former";
   };
-}
-
-/** Whether the person holds a project grant that lets them use the project (developer or administrator: the broker's own rule). */
-export function projectGrantFromDynamo(client: DynamoSender, tableName: string): (personId: string, project: string) => Promise<boolean> {
-  const role = projectGrantRoleFromDynamo(client, tableName);
-  return async (personId, project) => (await role(personId, project)) !== undefined;
 }
 
 /**
@@ -1523,7 +1518,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       if (companyId === undefined) throw agentXError("NOT_FOUND", WORKSPACE_NOT_FOUND);
       const flow: TaskFlowDeps = (await app.runtimeFor(companyId)).flow.deps;
       // Q2: the administrator's company is their live membership in the sign-in table (the reader every core caller is judged by); the core binds the grant to the task's company with it.
-      return await stopWorkspaceAsAdministrator(flow, workspaceId, { id: administrator.id, companyOf: async () => (await membershipOf(administrator.id))?.companyId }, authorize);
+      return await stopWorkspaceAsAdministrator(flow, workspaceId, { id: administrator.id, companyOf: async () => (await membershipOf(administrator.id))?.companyId }, (project) => authorize(project, companyId));
     };
     const coreTasks = {
       route: accessRetryRoute(entry, { caller: deployedCallerFromMembership(membershipOf), flowFor: async (companyId) => (await app.runtimeFor(companyId)).flow.deps }),

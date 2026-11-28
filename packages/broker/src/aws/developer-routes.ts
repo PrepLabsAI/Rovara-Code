@@ -13,7 +13,7 @@ import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREAT
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
 import { Membership, membershipKey, boundedCompanyReads, companyReadActions, ownPartitionRow, recordInCompany, resolveCompany, strictLiveMembership, type CompanyMembershipReader } from "./company-check.js";
-import { grantsPkFor, namedCompany, namedCompanyLatestRevisionRow, namedCompanyProjectArchived } from "./company-layout.js";
+import { grantsPkFor, namedCompany, namedCompanyLatestRevisionRow, namedCompanyProjectArchived, noCompanyRefusal, requireNamedCompany } from "./company-layout.js";
 import { isProjectUnreadable, logProjectLeftOut } from "../core/project-left-out.js";
 import { slackChannelBindingPkFor } from "./slack-company-layout.js";
  import { putCodeSettings, readCodeSettings } from "./project-code-settings.js"; import { putEvalNone, putSkip, readProjectSetupStatus } from "./project-setup-status.js"; import { LIFECYCLE_NOT_FOUND, routeProjectLifecycle, type LifecycleAction } from "./project-lifecycle-routes.js";
@@ -753,29 +753,9 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
 
 /** The latest revision's number and task policy: the only fields read, so only they are fetched. */
 async function latestDefinition(deps: DeveloperRouteDependencies, project: string, companyId?: string): Promise<{ revision: number; developerTasks?: unknown } | undefined> {
-  // DEC 254zzz80: a named company's projects live only in its own partition.
+  // A company's projects live only in its own partition. #1650: no company (or the built-in one) has none.
   const named = namedCompany(companyId);
-  if (named !== undefined) return namedCompanyDefinition(deps, named, project);
-  // T4a's project provider owns company identity; the legacy policy projection may be unstamped.
-  let storageCompanyId = companyId;
-  if (companyId !== undefined && deps.workspaces?.getProject !== undefined) {
-    try {
-      if (!recordInCompany(await deps.workspaces.getProject(project), companyId)) return undefined;
-      storageCompanyId = undefined;
-    } catch { throw new SlackWorkspaceRefused(); }
-  }
-  const response = await deps.documentClient.send(new QueryCommand({
-    TableName: deps.tableName,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-    ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":prefix": "REV#" },
-    ProjectionExpression: "#definition.#revision, #definition.#developerTasks" + (storageCompanyId === undefined ? "" : ", #companyId"),
-    ExpressionAttributeNames: { "#definition": "definition", "#revision": "revision", "#developerTasks": "developerTasks", ...(storageCompanyId === undefined ? {} : { "#companyId": "companyId" }) },
-    ScanIndexForward: false,
-    Limit: 1,
-    ConsistentRead: true,
-  })) as { Items?: Array<{ definition: { revision: number; developerTasks?: unknown } }> };
-  const row = response.Items?.[0];
-  return recordInCompany(row, storageCompanyId) ? row?.definition : undefined;
+  return named === undefined ? undefined : namedCompanyDefinition(deps, named, project);
 }
 
 /**
@@ -908,22 +888,22 @@ function markedReads(deps: DeveloperRouteDependencies): DeveloperRouteDependenci
 }
 
 /**
- * DEC 254zzz80: a person's grant rows for the company named by their LIVE membership. A named company's are read from its own partition only (`ORG#<company>#MEMBER#<person>`,
- * company-layout.ts), and a row there whose keys disagree with its project name, or that names another company, is never this company's grant. The built-in company and no
- * company read the legacy rows exactly as before.
+ * A person's grant rows for the company named by their LIVE membership, read from its own partition only (`ORG#<company>#MEMBER#<person>`, company-layout.ts); a row there whose
+ * keys disagree with its project name, or that names another company, is never this company's grant. #1650: no company (or the built-in one) has no grants.
  */
 async function grantRowsOf<T extends { pk?: unknown; sk?: unknown; projectName: string; role?: string }>(deps: DeveloperRouteDependencies, personId: string, companyId: string | undefined, maxItems?: number): Promise<T[]> {
-  const pk = grantsPkFor(companyId, personId);
-  const rows = await queryAll<T>(deps, pk, "PROJECT#", maxItems);
   const company = namedCompany(companyId);
-  if (company === undefined) return rows;
+  if (company === undefined) return [];
+  const pk = grantsPkFor(company, personId);
+  const rows = await queryAll<T>(deps, pk, "PROJECT#", maxItems);
   return rows.filter((row) => row.pk === pk && typeof row.projectName === "string" && row.sk === `PROJECT#${row.projectName}` && ownPartitionRow(row as Record<string, unknown>, company));
 }
 
-/** DEC 254zzz80: the NAMED company of a person's LIVE membership (where their grants live), read now; undefined: no company layer, or the built-in company (the legacy keys). */
-async function liveNamedCompany(deps: DeveloperRouteDependencies, personId: string): Promise<string | undefined> {
+/** The company of a person's LIVE membership (where their grants live), read now. #1650: no membership reader, or no named company, is refused. */
+async function liveNamedCompany(deps: DeveloperRouteDependencies, personId: string): Promise<string> {
   const reader = deps.companies ?? deps.developer.companies;
-  return reader === undefined ? undefined : namedCompany(await resolveCompany(reader, personId));
+  if (reader === undefined) throw noCompanyRefusal();
+  return requireNamedCompany(await resolveCompany(reader, personId));
 }
 
 async function legacyBindingsOf(deps: DeveloperRouteDependencies, workspace?: SlackWorkspaceScope, companyId?: string): Promise<SlackChannelBinding[]> {
@@ -989,7 +969,7 @@ async function callerWorkspace(deps: DeveloperRouteDependencies, caller: Project
     const company = await resolveCompany(deps.companies ?? deps.developer.companies, caller.developerId);
     if (company !== scope.companyId || await deps.workspaces.requireCompany(scope.teamId) !== company) throw new SlackWorkspaceRefused();
     return scope;
-  } catch { throw new SlackWorkspaceRefused(); }
+  } catch (error) { rethrowMembershipReadFailure(error); throw new SlackWorkspaceRefused(); }
 }
 
 /** One answer for every refusal at the access check, so it tells a caller nothing about why. */
@@ -1305,14 +1285,9 @@ async function readClientProject(deps: DeveloperRouteDependencies, developerId: 
   if (access === undefined) throw agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
   const mine = access.projects.find((entry) => entry.name === project);
   if (mine === undefined) throw agentXError("NOT_FOUND", "project not found");
-  // DEC 254zzz80: a named company's revision from its own partition (company-layout.ts checks the partition); the legacy row keeps its stored-company check.
-  const named = namedCompany(companyId);
-  const row = named !== undefined ? await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, named, project) as { definition?: { revision?: unknown; repositories?: unknown } } | undefined
-    : (await deps.documentClient.send(new QueryCommand({
-      TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-      ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":rev": "REV#" }, ScanIndexForward: false, Limit: 1, ConsistentRead: true,
-    })) as { Items?: Array<{ definition?: { revision?: unknown; repositories?: unknown } }> }).Items?.[0];
-  if (named === undefined ? !recordInCompany(row, companyId) : row === undefined) throw agentXError("NOT_FOUND", "project not found");
+  // The revision from the company's own partition (company-layout.ts checks the partition). #1650: no company is refused.
+  const row = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, requireNamedCompany(companyId), project) as { definition?: { revision?: unknown; repositories?: unknown } } | undefined;
+  if (row === undefined) throw agentXError("NOT_FOUND", "project not found");
   scope?.check();
   const definition = row?.definition;
   if (definition === undefined || typeof definition.revision !== "number") throw agentXError("NOT_FOUND", "project not found");
@@ -1534,14 +1509,14 @@ async function taskReaderPerson(deps: DeveloperRouteDependencies, developerId: s
     } catch (error) { rethrowMembershipReadFailure(error); return { name, projectMember: held, mayStart: false }; }
   };
   // DEC 254zzz80 / 254zzz98 (review L2): a reader of a task must be a LIVE member of the TASK's company, and their grant is read where that company keeps it (beside its
-  // revision): never in the reader's own other company, so a share never says whether a person of another company holds a grant there. No live company: no grant.
-  // With no company layer at all, nothing here is company-scoped: the legacy grant, byte for byte as before.
-  if ((deps.companies ?? deps.developer.companies) === undefined) return answer(await projectGrant(memberActions(deps), project, developerId, undefined) !== undefined);
+  // revision): never in the reader's own other company, so a share never says whether a person of another company holds a grant there. No live company (#1650: no company
+  // layer either): no grant.
+  if ((deps.companies ?? deps.developer.companies) === undefined) return { name, projectMember: false };
   let company: string | undefined;
   // A membership read that FAILED is not "not a member": it goes up as the retryable 503 (membership-read.ts), so the task's own person is never told "no such task" for it.
   try { company = await liveNamedCompany(deps, developerId); } catch (error) { rethrowMembershipReadFailure(error); return { name, projectMember: false }; }
   const owning = taskCompany === undefined ? company : namedCompany(taskCompany);
-  if (owning !== company) return { name, projectMember: false };
+  if (owning === undefined || owning !== company) return { name, projectMember: false };
   return answer(await projectGrant(memberActions(deps), project, developerId, owning) !== undefined);
 }
 
@@ -1590,8 +1565,9 @@ async function routeClientCodeSettings(deps: DeveloperRouteDependencies, request
   if (access === undefined) throw agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
   if (!access.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
   const store = { documentClient: deps.documentClient, tableName: deps.tableName };
-  if (request.method === "GET") return { settings: await readCodeSettings(store, companyId ?? IMPLICIT_COMPANY_ID, project) };
-  const own = await projectGrant(memberActions(deps), project, person.developerId, namedCompany(companyId));
+  const company = requireNamedCompany(companyId);
+  if (request.method === "GET") return { settings: await readCodeSettings(store, company, project) };
+  const own = await projectGrant(memberActions(deps), project, person.developerId, company);
   const companyAdmin = await isClientCompanyAdmin(deps, person, companyId);
   return putCodeSettings({ ...store, now: deps.now, // The file's one company-less logger (already in the log-site inventory), with the company added when there is one.
     log: (entry) => logDeveloperEvent({ ...entry, ...(companyId === undefined ? {} : { companyId }) }) }, {
@@ -1627,22 +1603,10 @@ async function loadClientSetupStatusProject(
   let project: string;
   try { project = decodeURIComponent(rawProject); } catch { throw agentXError("NOT_FOUND", "project not found"); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", "project not found");
-  const named = namedCompany(companyId);
-  const row = named !== undefined
-    ? await namedCompanyLatestRevisionRow(scopeClient, deps.tableName, named, project) as { definition?: { revision?: unknown; repositories?: unknown; readiness?: unknown }; noAutomatedTests?: unknown } | undefined
-    : (await scopeClient.send(new QueryCommand({
-      TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-      ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":rev": "REV#" }, ScanIndexForward: false, Limit: 1, ConsistentRead: true,
-    })) as { Items?: Array<{ definition?: { revision?: unknown; repositories?: unknown; readiness?: unknown }; noAutomatedTests?: unknown }> }).Items?.[0];
+  // The revision from the company's own partition. #1650: no company is refused.
+  const row = await namedCompanyLatestRevisionRow(scopeClient, deps.tableName, requireNamedCompany(companyId), project) as { definition?: { revision?: unknown; repositories?: unknown; readiness?: unknown }; noAutomatedTests?: unknown } | undefined;
   const definition = row?.definition;
-  if ((named === undefined ? !recordInCompany(row, companyId) : row === undefined) || definition === undefined || typeof definition.revision !== "number") {
-    throw agentXError("NOT_FOUND", "project not found");
-  }
-  if (companyId === undefined) {
-    const access = await projectsAPersonUses({ ...deps, documentClient: scopeClient }, personId, undefined);
-    if (access === undefined) throw agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
-    if (!access.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
-  }
+  if (row === undefined || definition === undefined || typeof definition.revision !== "number") throw agentXError("NOT_FOUND", "project not found");
   return { project, revision: definition.revision, definition: { revision: definition.revision, repositories: definition.repositories, readiness: definition.readiness }, noAutomatedTests: row?.noAutomatedTests };
 }
 
@@ -1655,7 +1619,7 @@ async function resolveSetupStatusPermissions(
 ): Promise<{ role: OrgRole | undefined; projectAdmin: boolean; mayChange: boolean }> {
   const membership = companyId === undefined ? undefined : await deps.companies?.membershipOf?.(person.developerId);
   const role = membership !== undefined && membership.companyId === companyId ? membership.role : undefined;
-  const own = await projectGrant({ ...memberActions(deps), documentClient: scopeClient }, project, person.developerId, namedCompany(companyId));
+  const own = await projectGrant({ ...memberActions(deps), documentClient: scopeClient }, project, person.developerId, requireNamedCompany(companyId));
   const projectAdmin = own?.role === "administrator";
   const mayChange = projectAdmin || (companyId === undefined ? person.administrator : role === "admin" || role === "owner");
   return { role, projectAdmin, mayChange };
@@ -1671,7 +1635,7 @@ async function applyClientSetupEvalNone(
   request: AdaptedHttpRequest,
 ): Promise<unknown> {
   if (request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
-  const changed = await putEvalNone({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: companyId ?? IMPLICIT_COMPANY_ID, project: loaded.project, revision: loaded.revision, personId: person.developerId, mayChange, body: () => jsonBody(request) });
+  const changed = await putEvalNone({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, revision: loaded.revision, personId: person.developerId, mayChange, body: () => jsonBody(request) });
   scope.check();
   logDeveloperEvent({ event: "client.project_setup_eval_none_changed", clientId: person.client.clientId, by: person.developerId, project: loaded.project, noEvals: changed.noEvals ? "true" : "false", ...(companyId === undefined ? {} : { companyId }) });
   return changed;
@@ -1687,7 +1651,7 @@ async function applyClientSetupSkip(
   request: AdaptedHttpRequest,
 ): Promise<unknown> {
   if (request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
-  const changed = await putSkip({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: companyId ?? IMPLICIT_COMPANY_ID, project: loaded.project, personId: person.developerId, mayChange, body: () => jsonBody(request) });
+  const changed = await putSkip({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, personId: person.developerId, mayChange, body: () => jsonBody(request) });
   scope.check();
   logDeveloperEvent({ event: "client.project_setup_skip_changed", clientId: person.client.clientId, by: person.developerId, project: loaded.project, row: changed.row, skipped: changed.skipped ? "true" : "false", ...(companyId === undefined ? {} : { companyId }) });
   return changed;
@@ -1705,7 +1669,7 @@ async function routeClientSetupStatus(deps: DeveloperRouteDependencies, request:
   if (change === "/skips") return applyClientSetupSkip(deps, scope, person, loaded, companyId, mayChange, request);
   if (request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
   const status = await readProjectSetupStatus({
-    documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: companyId ?? IMPLICIT_COMPANY_ID, project: loaded.project, definition: loaded.definition, noAutomatedTests: loaded.noAutomatedTests,
+    documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, definition: loaded.definition, noAutomatedTests: loaded.noAutomatedTests,
     viewer: { companyRole: role ?? null, projectAdmin },
     readers: { channels: () => projectChannelLinks({ ...deps, documentClient: scope.client }, loaded.project, companyId), ...linearTeamReader(deps, companyId, loaded.project) },
   });
@@ -1786,15 +1750,9 @@ async function companyManagesProject(deps: DeveloperRouteDependencies, caller: {
   const membership = await reader.membershipOf(caller.developerId);
   if (membership === undefined || (membership.role !== "owner" && membership.role !== "admin")) return false;
   if (caller.companyId !== undefined && caller.companyId !== membership.companyId) return false;
-  // DEC 254zzz80: a named company's project is one with a revision in its own partition.
+  // The company's project is one with a revision in its own partition. #1650: no company (or the built-in one) manages none.
   const named = namedCompany(membership.companyId);
-  if (named !== undefined) return await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, named, project) !== undefined;
-  const latest = await deps.documentClient.send(new QueryCommand({
-    TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-    ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":rev": "REV#" }, ScanIndexForward: false, Limit: 1, ConsistentRead: true,
-  })) as { Items?: unknown[] };
-  const row = latest.Items?.[0];
-  return row !== undefined && recordInCompany(row, membership.companyId);
+  return named !== undefined && await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, named, project) !== undefined;
 }
 
 async function routeClientCompanyAudit(
@@ -1914,14 +1872,9 @@ async function routeClientProjectMembers(
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", "project not found");
   const actions = memberActions(deps);
   const grantCompany = await liveNamedCompany(deps, caller.developerId);
-  const namedCaller = namedCompany(caller.companyId);
-  const latest = namedCaller !== undefined
-    ? await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, namedCaller, project)
-    : ((await deps.documentClient.send(new QueryCommand({
-      TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-      ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":rev": "REV#" }, Limit: 1, ScanIndexForward: false, ConsistentRead: true,
-    }))) as { Items?: unknown[] }).Items?.[0];
-  if (caller.companyId !== undefined && (latest === undefined || (namedCaller === undefined && !recordInCompany(latest, caller.companyId)))) throw agentXError("NOT_FOUND", "project not found");
+  // #1650: the caller's token names their company, whose own partition holds the project; a token with none is refused.
+  const latest = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, requireNamedCompany(caller.companyId), project);
+  if (latest === undefined) throw agentXError("NOT_FOUND", "project not found");
   const own = await projectGrant(actions, project, caller.developerId, grantCompany);
   if (!caller.administrator && own?.role !== "administrator" && !await companyManagesProject(deps, caller, project)) throw agentXError("FORBIDDEN", CLIENT_MEMBERS_NOT_ALLOWED);
   if (latest === undefined) throw agentXError("NOT_FOUND", `project ${project} is not registered`);
@@ -1933,7 +1886,7 @@ async function executeClientProjectMembersChange(
   actions: ReturnType<typeof memberActions>,
   caller: Awaited<ReturnType<typeof authenticateClientToken>>,
   project: string,
-  grantCompany: string | undefined,
+  grantCompany: string,
   method: string,
   rawTarget: string | undefined,
 ): Promise<unknown> {
@@ -1947,7 +1900,7 @@ async function executeClientProjectMembersChange(
     return { project, members: named } satisfies ClientProjectMembersResponse;
   }
   if (rawTarget === undefined || (method !== "PUT" && method !== "DELETE")) throw agentXError("NOT_FOUND", "route not found");
-  const target = await resolveDeveloper(actions, decodeURIComponent(rawTarget), grantCompany ?? caller.companyId);
+  const target = await resolveDeveloper(actions, decodeURIComponent(rawTarget), grantCompany);
   if (method === "PUT") {
     const granted = await grantProjectAccess(actions, by, project, target.developerId, grantCompany);
     console.log(JSON.stringify({ component: "broker", event: "client.project_member_granted", clientId: caller.client.clientId, by: caller.developerId, developerId: target.developerId, project, already: granted.already }));
@@ -2146,6 +2099,7 @@ export async function checkProjectAccess(
     revision: { revision: known.revision, definition: { developerTasks: known.policy } },
     memberships: projectMemberships,
     bindings,
+    ...(companyId === undefined ? {} : { companyId }),
     ...(freshMemberOf === undefined ? {} : { freshMemberOf }),
     ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }),
   });
@@ -2377,7 +2331,7 @@ export function developerTaskRouteDependencies(
       const revision = await pending;
       if (revision === undefined) throw agentXError("PROJECT_NOT_FOUND", "task person project was not found");
       const memberships = await grantRowsOf<{ pk?: string; sk?: string; projectName: string; role?: string }>(markedReads(deps), targetDeveloperId, companyId, WEB_PROOF_GRANT_ROWS_MAX);
-      const result = evaluateProjectAuthority({ project, revision: { revision: revision.revision, definition: { developerTasks: revision.developerTasks } }, memberships, bindings: [] });
+      const result = evaluateProjectAuthority({ project, revision: { revision: revision.revision, definition: { developerTasks: revision.developerTasks } }, memberships, bindings: [], ...(companyId === undefined ? {} : { companyId }) });
       if (result.kind === "allowed") return result.access === "granted";
       if (result.kind === "denied" && result.reason === "project-access") return false;
       throw agentXError("SLACK_UNAVAILABLE", "task person identity proof is unavailable");
@@ -2428,6 +2382,7 @@ export function developerTaskRouteDependencies(
           revision: { revision: revision.revision, definition: { developerTasks: revision.developerTasks } },
           memberships,
           bindings: allBindings,
+          ...(workspace?.companyId === undefined ? {} : { companyId: workspace.companyId }),
           freshMemberOf,
           ...(subject.slackUserId === undefined ? {} : { slackUserId: subject.slackUserId }),
         });
@@ -2801,7 +2756,7 @@ async function applyMachineSizeChoice(
 ): Promise<void> {
   const membership = await deps.companies?.membershipOf?.(caller.developerId);
   const companyAdmin = membership !== undefined && membership.companyId === companyId && (membership.role === "owner" || membership.role === "admin");
-  const own = await projectGrant(memberActions(deps), project, caller.developerId, companyId);
+  const own = await projectGrant(memberActions(deps), project, caller.developerId, requireNamedCompany(companyId));
   requireMachineSizeRole(companyAdmin, own?.role === "administrator");
   const body = jsonBody(request);
   const rowId = body !== null && typeof body === "object" ? (body as Record<string, unknown>)["rowId"] : undefined;
@@ -2829,7 +2784,7 @@ async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: Deve
   const project = decodeClientProjectName(rawProject);
   const projects = await listProjects(deps, caller, companyId);
   if (!projects.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
-  const orgId = companyId ?? IMPLICIT_COMPANY_ID;
+  const orgId = requireNamedCompany(companyId);
   const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
   const testEnvDeps = { store, now: deps.now };
   if (request.method === "POST") await applyMachineSizeChoice(deps, testEnvDeps, caller, orgId, companyId, project, request);
@@ -3282,7 +3237,7 @@ export function webOnlyTaskPersonReader(deps: DeveloperRouteDependencies): NonNu
       const revision = await latestDefinition(local, project, companyId);
       if (revision === undefined) return noSlack();
       const memberships = await grantRowsOf<{ pk?: string; sk?: string; projectName: string; role?: string }>(deps, id, companyId, WEB_PROOF_GRANT_ROWS_MAX);
-      const result = evaluateProjectAuthority({ project, revision: { revision: revision.revision, definition: { developerTasks: revision.developerTasks } }, memberships, bindings: [] });
+      const result = evaluateProjectAuthority({ project, revision: { revision: revision.revision, definition: { developerTasks: revision.developerTasks } }, memberships, bindings: [], ...(companyId === undefined ? {} : { companyId }) });
       if (result.kind === "allowed") return result.access === "granted";
       if (result.kind === "denied" && result.reason === "project-access") return false;
       return noSlack();

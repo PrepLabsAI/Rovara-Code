@@ -1,6 +1,7 @@
-// DEC 254zzz80 (R2-F1): one place picks a project-revision or project-grant key. A named company uses its own partition; the built-in company and no company keep the legacy keys.
+// DEC 254zzz80 (R2-F1): one place picks a project-revision or project-grant key: the named company's own partition. #1650: the built-in company, no company and a
+// malformed id are refused (NOT_IN_A_COMPANY_MESSAGE), never given the old unscoped keys.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, PROJECT_REVISION_UNREADABLE, projectMetaKey } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, PROJECT_REVISION_UNREADABLE, type OrgId, projectMetaKey } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import {
   grantKeyFor, grantsPkFor, latestRevisionRowFor, namedCompany, namedCompanyLatestRevisionRow, projectMemberRowKeyFor, projectMembersPkFor, revisionKeyFor, revisionPkFor,
@@ -15,16 +16,17 @@ const definition = (name: string, revision: number) => ({
 });
 
 describe("company-layout keys", () => {
-  it("a named company uses its own partition; the built-in company, no company and a malformed id keep the legacy keys", () => {
+  it("a named company uses its own partition; the built-in company, no company and a malformed id are refused", () => {
     expect(namedCompany(A)).toBe(A);
-    for (const legacy of [undefined, IMPLICIT_COMPANY_ID, "not-an-org", `${A}#x`]) {
-      expect(namedCompany(legacy)).toBeUndefined();
-      expect(revisionPkFor(legacy, "p")).toBe("PROJECT#p");
-      expect(revisionKeyFor(legacy, "p", 4)).toEqual({ pk: "PROJECT#p", sk: "REV#000000000004" });
-      expect(grantsPkFor(legacy, P)).toBe(`MEMBER#${P}`);
-      expect(grantKeyFor(legacy, P, "p")).toEqual({ pk: `MEMBER#${P}`, sk: "PROJECT#p" });
-      expect(projectMembersPkFor(legacy, "p")).toBe("PROJECT_MEMBERS#p");
-      expect(projectMemberRowKeyFor(legacy, "p", P)).toEqual({ pk: "PROJECT_MEMBERS#p", sk: `DEVELOPER#${P}` });
+    for (const unnamed of [undefined, IMPLICIT_COMPANY_ID, "not-an-org", `${A}#x`]) {
+      const company = unnamed as OrgId;
+      expect(namedCompany(unnamed)).toBeUndefined();
+      expect(() => revisionPkFor(company, "p")).toThrow(NOT_IN_A_COMPANY_MESSAGE);
+      expect(() => revisionKeyFor(company, "p", 4)).toThrow(NOT_IN_A_COMPANY_MESSAGE);
+      expect(() => grantsPkFor(company, P)).toThrow(NOT_IN_A_COMPANY_MESSAGE);
+      expect(() => grantKeyFor(company, P, "p")).toThrow(NOT_IN_A_COMPANY_MESSAGE);
+      expect(() => projectMembersPkFor(company, "p")).toThrow(NOT_IN_A_COMPANY_MESSAGE);
+      expect(() => projectMemberRowKeyFor(company, "p", P)).toThrow(NOT_IN_A_COMPANY_MESSAGE);
     }
     expect(revisionKeyFor(A, "p", 4)).toEqual({ pk: `ORG#${A}#PROJECT#p`, sk: "REV#000000000004" });
     expect(grantKeyFor(A, P, "p")).toEqual({ pk: `ORG#${A}#MEMBER#${P}`, sk: "PROJECT#p" });
@@ -50,10 +52,10 @@ describe("company-layout keys", () => {
     // The CURRENT revision (the newest non-candidate, with no pointer) that does not parse is refused with the stable sentence, never reported absent and never swapped for an older one (arch rule 9).
     rev(2, { definition: { name: "p", revision: 2 } });
     await expect(namedCompanyLatestRevisionRow(db, "S", A, "p")).rejects.toThrow(PROJECT_REVISION_UNREADABLE);
-    // The legacy partition for the built-in company, unchanged.
+    // #1650: an old unscoped row is never read; the built-in company and no company are refused.
     db.set({ pk: "PROJECT#p", sk: "REV#0001", definition: { revision: 9 } });
-    expect(((await latestRevisionRowFor(db, "S", IMPLICIT_COMPANY_ID, "p"))?.definition as { revision: number }).revision).toBe(9);
-    expect(((await latestRevisionRowFor(db, "S", undefined, "p"))?.definition as { revision: number }).revision).toBe(9);
+    await expect(latestRevisionRowFor(db, "S", IMPLICIT_COMPANY_ID, "p")).rejects.toThrow(NOT_IN_A_COMPANY_MESSAGE);
+    await expect(latestRevisionRowFor(db, "S", undefined as unknown as OrgId, "p")).rejects.toThrow(NOT_IN_A_COMPANY_MESSAGE);
   });
 });
 

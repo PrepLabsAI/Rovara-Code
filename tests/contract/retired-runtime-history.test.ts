@@ -1,20 +1,13 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { WorkspaceInstanceSchema, workspaceRecordFields } from "../../packages/contracts/src/workspace.js";
+import { expect, it, vi } from "vitest";
 import { createDispatcherHandler } from "../../packages/broker/src/aws/dispatcher.js";
 import { parseRuntimeBinding } from "../../packages/broker/src/aws/lambda.js";
-import {
-  SLACK_CHANNEL, SLACK_TEAM, call, createBroker, ensureWorkspace, loadSlackBroker,
-  registerSlackProject, serviceCall,
-} from "../support/slack-broker.js";
 
 // Representative wire values from the retired architecture, kept with its design history.
 const routing = JSON.parse(readFileSync(new URL("../fixtures/retired-runtime/historical-routing.json", import.meta.url), "utf8")) as {
   runtimeArn: string; endpointQualifier: string; capacityProviderArn: string; runtimeSessionId: string;
 };
-const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
-const member = "U0123456789";
 
 function historicalBinding(deploymentMode: "instances-ebs" | "demo-microvm") {
   return {
@@ -23,55 +16,10 @@ function historicalBinding(deploymentMode: "instances-ebs" | "demo-microvm") {
   };
 }
 
-beforeAll(async () => { await loadSlackBroker(); });
-
-describe.each(["instances-ebs", "demo-microvm"] as const)("retired %s history", (mode) => {
-  it("reads closed workspaces and operations pinned to an old project revision without dispatching", async () => {
-    const { db, handler, deleteEc2Session } = createBroker();
-    await registerSlackProject(handler);
-    const prepared = await ensureWorkspace(handler, thread, member);
-    expect(prepared.status).toBe(200);
-    const workspaceId = prepared.body.workspaceId as string;
-    const operationId = prepared.body.operationId as string;
-    const now = new Date().toISOString();
-    const workspace = db.get(`WORKSPACE#${workspaceId}`, "META")!;
-    const project = db.get("PROJECT#payments", "REV#000000000001")!;
-    db.set({ ...project, runtimeBinding: historicalBinding(mode) });
-    db.set({ ...workspace, ...historicalBinding(mode), runtimeSessionId: routing.runtimeSessionId,
-      status: "CLOSED", closedAt: now, closeOperationId: operationId, activeOperationId: null });
-    const operation = db.get(`WORKSPACE#${workspaceId}`, `OPERATION#${operationId}`)!;
-    db.set({ ...operation, kind: "close", status: "SUCCEEDED", result: { safeToClose: true, repositories: [] } });
-
-    const stored = db.get(`WORKSPACE#${workspaceId}`, "META")!;
-    expect(WorkspaceInstanceSchema.parse(workspaceRecordFields(stored))).toMatchObject({ deploymentMode: mode, runtimeArn: routing.runtimeArn });
-    const outboxCount = db.find((item) => item.entityType === "OUTBOX").length;
-    const read = await serviceCall(handler, thread, member, "GET", `/v1/service/workspaces/${workspaceId}/operations/${operationId}`);
-    expect(read.status).toBe(200);
-    expect(read.body.operation).toMatchObject({ id: operationId, status: "SUCCEEDED" });
-    const closed = await serviceCall(handler, thread, member, "POST", "/v1/service/threads/workspace/close/complete", {
-      requestId: randomUUID(), operationId,
-    });
-    expect(closed.status).toBe(200);
-    expect(closed.body).toMatchObject({ outcome: "CLOSED", storageReleased: mode === "instances-ebs" });
-    expect(deleteEc2Session).not.toHaveBeenCalled();
-    expect(db.find((item) => item.entityType === "OUTBOX")).toHaveLength(outboxCount);
-  });
-
-  it("rejects a new registration and refuses workspace creation from an old revision", async () => {
-    const { db, handler } = createBroker();
-    await registerSlackProject(handler);
-    const project = db.get("PROJECT#payments", "REV#000000000001")!;
-    const binding = historicalBinding(mode);
-    expect(() => parseRuntimeBinding(binding)).toThrow(/CONFIG_INVALID/);
-    const registration = await call(handler, { method: "POST", path: "/v1/admin/projects",
-      user: { subject: "admin-subject", admin: true }, body: { definition: project.definition, runtimeBinding: binding } });
-    expect(registration.status).toBe(400);
-    db.set({ ...project, runtimeBinding: binding });
-    const response = await ensureWorkspace(handler, thread, member);
-    expect(response.status).toBe(400);
-    expect(JSON.stringify(response.body)).toContain("retired project revision");
-    expect(db.find((item) => item.entityType === "WORKSPACE" || item.entityType === "OUTBOX")).toEqual([]);
-  });
+// #1650: the old engine's Slack thread workspace routes that read and closed these pinned revisions refuse now (a project is found in its company), so only the
+// registration check and the dispatcher's handling of retired outbox work remain here.
+it.each(["instances-ebs", "demo-microvm"] as const)("refuses a retired %s runtime binding as a new registration's binding", (mode) => {
+  expect(() => parseRuntimeBinding(historicalBinding(mode))).toThrow(/CONFIG_INVALID/);
 });
 
 it("fails outstanding retired outbox work without delivering it to EC2, and acknowledges terminal history", async () => {

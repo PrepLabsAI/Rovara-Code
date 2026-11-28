@@ -1,5 +1,5 @@
 // Guided onboarding L2-1 (DEC 254o a): per-company project names. Two companies can each have a project named X; no name check, refusal, bulk outcome
-// or read reveals whether another company has a name. The Rovara administrator's create keeps today's global names (id == name), byte-identical.
+// or read reveals whether another company has a name. The Rovara administrator's create keeps today's names (id == name), checked in the caller's company (#1650).
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AGENTX_NAME_PATTERN, orgProjectCatalogKey, orgProjectNameClaimKey, projectMetaKey, type ClientRepositoriesResponse } from "@agentx/contracts";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
@@ -141,7 +141,7 @@ describe("the claim is taken in the registration's own transaction", () => {
 });
 
 describe("the Rovara administrator's create is unchanged", () => {
-  it("without per-company naming: id == name, the global check, no claim row", async () => {
+  it("without per-company naming: id == name, the company's own check, no claim row", async () => {
     const h = await world();
     // The create answers the company it wrote in (DEC 254zzz80: the route reads the project back there).
     expect(await h.deps.createClientProjects(PERSON, { repositories: ["acme-a/web"] })).toEqual({ name: "web", latestRevision: 1, companyId: A });
@@ -151,10 +151,10 @@ describe("the Rovara administrator's create is unchanged", () => {
     expect(await reason(h.deps.createClientProjects(PERSON, { repositories: ["acme-a/web"] }))).toBe("name_taken");
     await expect(h.deps.createClientProject(PERSON, { repository: "acme-a/api" })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: "CONFIG_INVALID: a project named api already exists; choose another name" });
     expect((await h.deps.createClientProjectsBulk(PERSON, { repositories: ["acme-a/api"] })).results).toEqual([{ repository: "acme-a/api", outcome: "refused", reason: "name_taken" }]);
-    // A name in the install's legacy rows (the shared namespace) is still taken for every company.
+    // #1650: there is no shared namespace: an old no-company row of a name takes it from no company.
     h.db.set({ pk: "PROJECT#docs", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "docs", revision: 1 } });
     h.as(B);
-    expect(await reason(h.deps.createClientProject(PERSON, { repository: "acme-b/web", name: "docs" }))).toBe("CONFIG_INVALID");
+    expect(await reason(h.deps.createClientProject(PERSON, { repository: "acme-b/web", name: "docs" }))).toBe("created");
     // DEC 254zzz80 with lane 2 (DEC 254zzz98: grants in the company's own partition): two companies may each hold a project of one name; B's administrator creates B's own.
     expect(await h.deps.createClientProjects(PERSON, { repositories: ["acme-b/web"] })).toEqual({ name: "web", latestRevision: 1, companyId: B });
     expect((await h.deps.createClientProjectsBulk(PERSON, { repositories: ["acme-b/api"] })).results).toEqual([{ repository: "acme-b/api", outcome: "created", project: "api" }]);
@@ -213,12 +213,12 @@ describe("ids and lookups", () => {
 });
 
 describe("review fixes (L2-1 Opus review)", () => {
-  /** Plants a B-owned revision at the fresh id the create just checked, so registration meets a project that is not the company's. */
+  /** Plants a B-stamped revision at the fresh id the create just checked in A's partition, so registration meets a project that is not the company's. */
   const plantAtFreshId = (h: Awaited<ReturnType<typeof world>>) => async () => {
     const asked = h.sent.map((command) => (command as { input?: { ExpressionAttributeValues?: Record<string, unknown> } }).input?.ExpressionAttributeValues?.[":pk"])
-      .filter((pk): pk is string => typeof pk === "string" && /^PROJECT#web-[a-z0-9]{6}$/.test(pk));
+      .filter((pk): pk is string => typeof pk === "string" && new RegExp(`^ORG#${A}#PROJECT#web-[a-z0-9]{6}$`).test(pk));
     const pk = asked.at(-1)!;
-    h.db.set({ pk, sk: "REV#000000000001", entityType: "PROJECT", companyId: B, definition: { name: pk.slice("PROJECT#".length), revision: 1 } });
+    h.db.set({ pk, sk: "REV#000000000001", entityType: "PROJECT", companyId: B, definition: { name: pk.slice(`ORG#${A}#PROJECT#`.length), revision: 1 } });
     return { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" };
   };
 
@@ -231,7 +231,7 @@ describe("review fixes (L2-1 Opus review)", () => {
       expect(error).toMatchObject({ code: "RUNTIME_UNAVAILABLE", reason: "unavailable" });
       expect(error?.message).not.toMatch(/not found|org_/);
       expect(h.db.get(orgProjectNameClaimKey(A, "web").pk, orgProjectNameClaimKey(A, "web").sk)).toBeUndefined();
-      expect(h.db.find((item) => item.companyId === A && typeof item.pk === "string" && item.pk.startsWith("PROJECT#"))).toEqual([]);
+      expect(h.db.find((item) => item.companyId === A && typeof item.pk === "string" && /(^|#)PROJECT#/.test(item.pk))).toEqual([]);
     }
   });
 
@@ -260,7 +260,7 @@ describe("R2-F1 review: a named company's registration in its own partition", ()
     name: "web", revision, orchestratorInstructions: "Delegate.", setup: [], readiness: [],
     repositories: [{ name: "web", url: `https://github.com/${owner}/web.git`, path: "repo/web", defaultBranch: `b${revision}`, credentialRef: "github-app" }], ...extra,
   });
-  /** `companyId` null: no company (the legacy namespace). */
+  /** `companyId` null: no company (refused, #1650). */
   const register = (h: Awaited<ReturnType<typeof world>>, revision: number, companyId: string | null = A, extra: Record<string, unknown> = {}, owner = "acme-a") =>
     module.registerProjectForTests(h.brokerInput, identity, { definition: definition(revision, owner), runtimeBinding: BINDING, ...extra }, companyId ?? undefined);
   const catalog = (h: Awaited<ReturnType<typeof world>>) => h.db.get(orgProjectCatalogKey(A, "web").pk, orgProjectCatalogKey(A, "web").sk)?.latestRevision;
@@ -322,20 +322,13 @@ describe("R2-F1 review: a named company's registration in its own partition", ()
     expect(h.projectRows()).toEqual([]);
   });
 
-  it("review L1 (DEC 254zzz98): a registration with no company over a legacy row stamped with a named company keeps its grant beside the legacy revision, never in that company", async () => {
-    // No company: a broker without GitHub installation bindings (with them, a registration with no company is refused before anything is stored).
+  it("#1650: a registration with no company is refused, even over an old no-company row, and nothing is written", async () => {
     const h = await world({ bindings: false });
-    // Pre-R2-F1 data: the legacy revision 1, stamped with company A, and its legacy administrator grant.
     h.db.set({ pk: "PROJECT#web", sk: rev(1), entityType: "PROJECT", companyId: A, definition: definition(1), runtimeBinding: BINDING, registeredBy: PERSON, registeredAt: "2026-11-01T00:00:00.000Z" });
     h.db.set({ pk: `MEMBER#${PERSON}`, sk: "PROJECT#web", entityType: "MEMBERSHIP", ownerKey: PERSON, projectName: "web", role: "administrator" });
-    expect((await register(h, 2, null)).duplicate).toBe(false);
-    expect(h.db.get("PROJECT#web", rev(2))).toMatchObject({ companyId: A, definition: { revision: 2 } });
-    // The grant read (the administrator check) and anything written are the legacy rows: nothing lands in A's own partition.
-    expect(h.db.find((item) => String(item.pk).startsWith(`ORG#${A}#MEMBER#`) || String(item.pk).startsWith(`ORG#${A}#PROJECT_MEMBERS#`))).toEqual([]);
-    // Without the legacy grant, the same caller is not this project's administrator (an A grant does not count for a legacy revision).
-    h.db.delete(`MEMBER#${PERSON}`, "PROJECT#web");
-    h.db.set({ pk: `ORG#${A}#MEMBER#${PERSON}`, sk: "PROJECT#web", entityType: "MEMBERSHIP", ownerKey: PERSON, projectName: "web", role: "administrator" });
-    await expect(register(h, 3, null)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const before = h.projectRows().length;
+    await expect(register(h, 2, null)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(h.projectRows()).toHaveLength(before);
   });
 
   it("the admin change plan's duplicate check reads the registering company's own revision", async () => {

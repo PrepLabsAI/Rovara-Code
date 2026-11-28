@@ -4,7 +4,7 @@
 // loader and the route both read. What the old suite drove through a Slack-started task on the old engine is the route's and loader's behaviour here, asserted as it is TODAY.
 // Already covered elsewhere and not repeated: the HMAC order and shape (github-webhook-core-branch.test.ts "the signature is checked on the raw body"), the loader's source rules and its 30 s cost cap
 // (contract/github-webhook-secret-loader.test.ts), and a secret added after the container started (contract/github-webhook-signature.test.ts). Here: the same pieces TOGETHER, and the effect on the core task.
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectRevisionKey, prHeadKey } from "@agentx/contracts";
@@ -16,7 +16,7 @@ import { coreTaskMarkItem } from "../../packages/broker/src/core-host/core-task-
 import { recoveryRowKey, taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
 import { githubWorkflowPullRequestKey } from "../../packages/broker/src/developer/task-records.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
-import { call, createBroker, loadSlackBroker, registerSlackProject } from "../support/slack-broker.js";
+import { createBroker, issuer, loadSlackBroker } from "../support/slack-broker.js";
 
 const ORG = "org_aaaaaaaaaaaaaaaaaaaa";
 const TASK = "11111111-1111-4111-8111-111111111111";
@@ -182,25 +182,36 @@ describe("an event the App is not subscribed to", () => {
 describe("registering the same project revision again under DynamoDB's map order [R2]", () => {
   it("is a no-op that answers duplicate (the stored revision comes back with its maps in another order than they were written in), and the same revision with another definition is refused", async () => {
     vi.useRealTimers();
-    await loadSlackBroker();
-    const broker = createBroker();
-    await registerSlackProject(broker.handler);
-    const [project] = broker.db.find((item) => item.entityType === "PROJECT");
-    expect(project).toBeDefined();
+    const module = await loadSlackBroker() as unknown as { registerProjectForTests: (input: unknown, identity: unknown, value: unknown, companyId: string) => Promise<Record<string, unknown>> };
+    // #1650: a project is registered in its company (the name-only admin route refuses), its repository checked against the company's GitHub App binding.
+    const db = new FakeDynamoDb();
+    const bindings = new GithubInstallationBindings(db, "state");
+    await bindings.backfill(async () => []);
+    await bindings.claim(ORG, 77, "example", "operator");
+    const { brokerInput } = createBroker({ slack: false, extra: {
+      documentClient: db, githubBindings: bindings,
+      githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => 77) },
+      githubBindingInstallations: { get: async () => undefined, page: async () => ({ installations: [], more: false }) },
+    } });
+    const ownerKey = createHash("sha256").update(issuer).update("\0").update("admin-subject").digest("hex");
+    const identity = { issuer, subject: "admin-subject", ownerKey, isAdministrator: true, claims: {} };
+    const register = (value: unknown) => module.registerProjectForTests(brokerInput, identity, value, ORG);
+    const runtimeBinding = { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" };
+    await register({ definition: {
+      name: "payments", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work (revision 1).",
+      repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
+    }, runtimeBinding });
+    const [project] = db.find((item) => item.entityType === "PROJECT");
+    expect(project).toMatchObject({ pk: `ORG#${ORG}#PROJECT#payments` });
     const kind = `${String(project!.pk).split("#")[0]}#${String(project!.sk).split("#")[0]}`;
-    const admin = { subject: "admin-subject", admin: true };
-    const reorderedBefore = broker.db.readOrders.get(kind)?.reordered ?? 0;
+    const reorderedBefore = db.readOrders.get(kind)?.reordered ?? 0;
     // The same definition and binding, sent again as a second `agentx project add` sends them.
-    const again = await call(broker.handler, { method: "POST", path: "/v1/admin/projects", user: admin, body: { definition: project!.definition, runtimeBinding: project!.runtimeBinding } });
-    expect(again.status).toBeLessThan(300);
-    expect(again.body).toMatchObject({ duplicate: true });
+    expect(await register({ definition: project!.definition, runtimeBinding: project!.runtimeBinding })).toMatchObject({ duplicate: true });
     // Not vacuous: the table handed the stored revision back in an order of its own, and the comparison still found it equal.
-    expect(broker.db.readOrders.get(kind)!.reordered).toBeGreaterThan(reorderedBefore);
+    expect(db.readOrders.get(kind)!.reordered).toBeGreaterThan(reorderedBefore);
     // The same revision with another definition is not a duplicate: refused, and the stored revision is unchanged.
-    const stored = JSON.stringify(broker.db.get(String(project!.pk), String(project!.sk))!.definition);
-    const changed = await call(broker.handler, { method: "POST", path: "/v1/admin/projects", user: admin,
-      body: { definition: { ...(project!.definition as Record<string, unknown>), orchestratorInstructions: "A different instruction." }, runtimeBinding: project!.runtimeBinding } });
-    expect(changed.status).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(broker.db.get(String(project!.pk), String(project!.sk))!.definition)).toBe(stored);
+    const stored = JSON.stringify(db.get(String(project!.pk), String(project!.sk))!.definition);
+    await expect(register({ definition: { ...(project!.definition as Record<string, unknown>), orchestratorInstructions: "A different instruction." }, runtimeBinding: project!.runtimeBinding })).rejects.toThrow();
+    expect(JSON.stringify(db.get(String(project!.pk), String(project!.sk))!.definition)).toBe(stored);
   });
 });

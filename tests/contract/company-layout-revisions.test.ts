@@ -1,6 +1,6 @@
 // R2-F1 lane 1 (owner DEC 254zzz80, 2026-11-18): for a NAMED company, every reader of a project's revisions reads the company's own partition
-// (`ORG#<company>#PROJECT#<name>` / `REV#…`, catalog pointer, META status), never the legacy `PROJECT#<name>` rows; the built-in company and no company keep the
-// legacy rows exactly. The company is the caller's LIVE membership. These tests seed the staging shape (company-layout revisions, catalog rows and META, no
+// (`ORG#<company>#PROJECT#<name>` / `REV#…`, catalog pointer, META status), never the old no-company `PROJECT#<name>` rows; #1650: the built-in company and no
+// company have no projects. The company is the caller's LIVE membership. These tests seed the staging shape (company-layout revisions, catalog rows and META, no
 // legacy project rows) through the deployed developer API.
 //
 // Grants are lane 2's (DEC 254zzz98, merged here): `grant()` writes only `grantKeyFor(company, person, project)`, exactly the staging shape (no legacy rows at all).
@@ -139,17 +139,13 @@ describe("R2-F1 lane 1: a named company's revisions come from its own partition"
     expect(latest((await w.read(BOB, "demo-tasklog")).body)).toEqual({ latestRevision: 2, branch: "branch-r2" });
   });
 
-  it("the built-in company (golden): legacy rows answer exactly as before, and the company layout of a named company is never read for it", async () => {
+  it("#1650: the built-in company has no projects: old no-company rows are never read for it, nor a named company's partition", async () => {
     const w = world();
     w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", projectName: "old-app", role: "developer" });
     w.db.set({ pk: "PROJECT#old-app", sk: "REV#0001", definition: { name: "old-app", revision: 3, repositories: [{ name: "r", url: "https://github.com/acme/r", defaultBranch: "main" }] } });
     w.project(A, "old-app", 5);
-    expect((await w.access(LEGACY)).body.projects).toEqual([{ name: "old-app", access: "granted" }]);
-    expect((await w.read(LEGACY, "old-app")).body).toEqual({ name: "old-app", latestRevision: 3, access: "granted", repositories: [{ name: "r", url: "https://github.com/acme/r", defaultBranch: "main", fullName: "acme/r" }] });
-    // A legacy row stamped for another company stays out of the built-in company's answer, as before.
-    w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#b-old", projectName: "b-old", role: "developer" });
-    w.db.set({ pk: "PROJECT#b-old", sk: "REV#0001", companyId: B, definition: { name: "b-old", revision: 1, repositories: [] } });
-    expect((await w.access(LEGACY)).body.projects).toEqual([{ name: "old-app", access: "granted" }]);
+    expect((await w.access(LEGACY)).body.projects).toEqual([]);
+    expect((await w.read(LEGACY, "old-app")).status).toBe(404);
   });
 
   it("the latest revision in the core's order: the catalog pointer (an approved candidate too), else the newest non-candidate; an unparsable newest is no revision", async () => {
@@ -320,7 +316,7 @@ describe("R2-F1 lane 1: a named company's revisions come from its own partition"
     expect(await ids(BOB)).toEqual([ID_B]);
   });
 
-  it("GET /v1/dev/workspaces for the built-in company (golden): the bare-name index partition, as before", async () => {
+  it("#1650: GET /v1/dev/workspaces for the built-in company lists nothing from the old bare-name index partition", async () => {
     const w = world();
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", projectName: "old-app", role: "developer" });
@@ -328,14 +324,14 @@ describe("R2-F1 lane 1: a named company's revisions come from its own partition"
     const ID = "00000000-0000-4000-8000-00000000000e";
     w.db.set({ pk: `WORKSPACE#${ID}`, sk: "META", entityType: "WORKSPACE", [WORKSPACE_PROJECT_INDEX.partitionKey]: "old-app", [WORKSPACE_PROJECT_INDEX.sortKey]: TIME,
       id: ID, ownerKey: "o".repeat(64), projectName: "old-app", projectRevision: 1, deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "READY", activeOperationId: null, fence: 1, createdAt: TIME, updatedAt: TIME });
-    expect(((await w.call(LEGACY, "GET", "/v1/dev/workspaces")).body.workspaces as Array<{ id: string }>).map((entry) => entry.id)).toEqual([ID]);
+    expect((await w.call(LEGACY, "GET", "/v1/dev/workspaces")).body.workspaces).toEqual([]);
   });
 });
 
 describe("R2-F1 lane 1: stored-data readers of a named company's revisions", () => {
   const budget = (db: FakeDynamoDb) => boundedCompanyReads(db, () => NOW);
 
-  it("the repository picker's marks (projectsByRepository): a named company's own catalog and own revisions; the built-in company's legacy rows as before", async () => {
+  it("the repository picker's marks (projectsByRepository): a named company's own catalog and own revisions; no company or the built-in one is refused", async () => {
     const w = world();
     w.project(A, "demo-tasklog", 2, "acme");
     w.project(B, "demo-tasklog", 1, "beta");
@@ -346,10 +342,10 @@ describe("R2-F1 lane 1: stored-data readers of a named company's revisions", () 
     // Drift in A's partition (a revision naming B) marks nothing.
     w.db.set({ ...revisionKeyFor(A, "demo-tasklog", 2), entityType: "PROJECT", companyId: B, definition: definition("demo-tasklog", 2, "acme") });
     expect([...(await projectsByRepository(w.db, "State", A, budget(w.db))).entries()]).toEqual([]);
-    // Golden: no company reads the install's catalog and legacy rows.
+    // #1650: the old install catalog is never read; no company, or the built-in one, is refused.
     w.db.set({ pk: "PROJECT_CATALOG", sk: "PROJECT#old-app", entityType: "PROJECT_CATALOG", name: "old-app", latestRevision: 1 });
     w.db.set({ pk: "PROJECT#old-app", sk: rev(1), entityType: "PROJECT", definition: definition("old-app", 1, "old") });
-    expect([...(await projectsByRepository(w.db, "State", undefined, budget(w.db))).entries()]).toEqual([["old/rovara-old-app", ["old-app"]]]);
+    for (const company of [undefined, IMPLICIT_COMPANY_ID]) await expect(projectsByRepository(w.db, "State", company as string, budget(w.db))).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("one project whose current revision cannot be read marks nothing and is logged; the company's other projects still mark (arch rule 9)", async () => {
@@ -382,10 +378,10 @@ describe("R2-F1 lane 1: stored-data readers of a named company's revisions", () 
     w.db.set({ pk: "PROJECT_CATALOG", sk: "PROJECT#old-a", entityType: "PROJECT_CATALOG", name: "old-a", latestRevision: 1 });
     w.db.set({ pk: "PROJECT#old-a", sk: rev(1), entityType: "PROJECT", companyId: A, definition: definition("old-a", 1, "acme") });
     expect(await projectsUsingInstallation(deps, A, installation)).toEqual(["demo-tasklog"]);
-    // Golden: the built-in company still reads the install catalog (old-a is A's there, so not the built-in company's).
+    // #1650: the built-in company has no catalog to read: refused.
     w.db.set({ pk: "PROJECT_CATALOG", sk: "PROJECT#old-app", entityType: "PROJECT_CATALOG", name: "old-app", latestRevision: 1 });
     w.db.set({ pk: "PROJECT#old-app", sk: rev(1), entityType: "PROJECT", definition: definition("old-app", 1, "acme") });
-    expect(await projectsUsingInstallation(deps, IMPLICIT_COMPANY_ID, installation)).toEqual(["old-app"]);
+    await expect(projectsUsingInstallation(deps, IMPLICIT_COMPANY_ID, installation)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("a project id by name (companyProjectIdByName): a named company's claim holds only while the project has a revision in its own partition", async () => {

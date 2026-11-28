@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { beforeAll, expect, it } from "vitest";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { createBroker, loadSlackBroker } from "../support/slack-broker.js";
 
 const NOW = "2026-11-14T12:00:00.000Z";
@@ -39,7 +40,7 @@ function seedLinkedProject(db: FakeDynamoDb, companyId?: string) {
   db.set({ pk: "PROJECT#demo", sk: "REV#000000000001", ...(companyId === undefined ? {} : { companyId }), definition: { repositories: [{ name: "demo", url: "https://github.com/example/demo.git" }] } });
 }
 
-it("the worker grant exchange refuses a foreign installation before minting", async () => {
+it("#1650: the old engine's worker grant exchange finds its project by name only, so it refuses (no company) before minting, even for its own company's installation", async () => {
   const { RepositoryGrantService } = await import("../../packages/broker/src/repository-access.js");
   const { GithubInstallationBindings } = await import("../../packages/broker/src/aws/github-credentials.js");
   const workspaceId = "550e8400-e29b-41d4-a716-446655440010";
@@ -56,15 +57,12 @@ it("the worker grant exchange refuses a foreign installation before minting", as
   db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", deploymentMode: "ec2-ebs", id: workspaceId, ownerKey: "owner".repeat(8), projectName: "demo", projectRevision: 1,
     environmentDigest: `example.test/agentx@sha256:${"a".repeat(64)}`, rootPath: "/mnt/workspace", status: "READY", fence: 1, activeOperationId: operationId, createdAt: NOW, updatedAt: NOW });
   db.set({ pk: `WORKSPACE#${workspaceId}`, sk: `OPERATION#${operationId}`, id: operationId, workspaceId, kind: "prepare", status: "RUNNING", fence: 1 });
-  seedLinkedProject(db, "org_bbbbbbbbbbbbbbbbbbbb");
+  seedLinkedProject(db, "org_aaaaaaaaaaaaaaaaaaaa");
   const invoke = () => handler({ rawPath: `/v1/internal/workspaces/${workspaceId}/operations/${operationId}/repository-credentials`, body: JSON.stringify(repository),
     headers: { "x-agentx-repository-grant": grant }, requestContext: { requestId: "mint", http: { method: "POST" } } });
   const refused = await invoke();
-  expect(JSON.parse(refused.body)).toMatchObject({ error: { code: "GITHUB_NOT_CONNECTED" } });
+  expect(JSON.parse(refused.body)).toMatchObject({ error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } });
   expect(minted).toBe(0);
-  seedLinkedProject(db, "org_aaaaaaaaaaaaaaaaaaaa");
-  expect((await invoke()).statusCode).toBe(200);
-  expect(minted).toBe(1);
 });
 
 it.each([ "connectors/github/tools"])("the GitHub MCP route refuses a foreign installation before discovery: %s", async (path) => {
@@ -92,7 +90,7 @@ it.each([ "connectors/github/tools"])("the GitHub MCP route refuses a foreign in
   expect(minted).toBe(0);
 });
 
-it.each(["github/tools?repository=demo"])("DEC 254zzz98, two companies: a grant in a company's own partition never opens the legacy project these MCP routes read: %s", async (path) => {
+it.each(["github/tools?repository=demo"])("#1650, two companies: grants in companies' own partitions never open the old engine's name-only MCP route; it refuses (no company): %s", async (path) => {
   const { GithubInstallationBindings } = await import("../../packages/broker/src/aws/github-credentials.js");
   const { ownerKeyForSubject } = await import("../../packages/broker/src/aws/lambda.js");
   const { call, orchestratorPrincipal } = await import("../support/slack-broker.js");
@@ -109,16 +107,13 @@ it.each(["github/tools?repository=demo"])("DEC 254zzz98, two companies: a grant 
   db.set({ pk: "SLACK_BINDING#T0123456789", sk: "CHANNEL#C0123456789", teamId: "T0123456789", channelId: "C0123456789", projectName: "demo", projectRevision: 1, updatedAt: NOW });
   db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", deploymentMode: "ec2-ebs", id: workspaceId, ownerKey, projectName: "demo", projectRevision: 1,
     environmentDigest: `example.test/agentx@sha256:${"a".repeat(64)}`, rootPath: "/mnt/workspace", status: "READY", fence: 1, createdAt: NOW, updatedAt: NOW });
-  // Company A's project "demo" (its legacy revision, A's GitHub connectors). The caller holds grants on "demo" only in company layouts: A's own and B's (a same-named project).
+  // An old unscoped revision naming company A. The caller holds grants on "demo" only in company layouts: A's own and B's (a same-named project).
   db.set({ pk: "PROJECT#demo", sk: "REV#000000000001", companyId: A, definition: { name: "demo", revision: 1,
     repositories: [{ name: "demo", url: "https://github.com/example/demo.git", credentialRef: "github" }], integrations: { githubMcp: { tools: [{ name: "get_me", access: "read" }] } } } });
   db.set({ pk: `ORG#${B}#MEMBER#${ownerKey}`, sk: "PROJECT#demo", ownerKey, projectName: "demo", role: "developer" });
   db.set({ pk: `ORG#${A}#MEMBER#${ownerKey}`, sk: "PROJECT#demo", ownerKey, projectName: "demo", role: "developer" });
   const request = () => call(handler, { method: "GET", path: `/v1/service/workspaces/${workspaceId}/${path}`, service: { principal: orchestratorPrincipal, thread, slackUser: "U0123456789" } });
-  expect((await request()).body).toMatchObject({ error: { code: "NOT_FOUND" } });
+  expect((await request()).body).toMatchObject({ error: { code: "FORBIDDEN" } });
   expect(minted).toBe(0);
-  // Control: the legacy grant beside the legacy revision is what opens it (the route then reaches its own checks, never "not found").
-  db.set({ pk: `MEMBER#${ownerKey}`, sk: "PROJECT#demo", ownerKey, projectName: "demo", role: "developer" });
-  expect((await request()).body).not.toMatchObject({ error: { code: "NOT_FOUND" } });
 });
 

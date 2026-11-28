@@ -1,6 +1,6 @@
 import type { DeveloperTaskRouteDependencies } from "../../packages/broker/src/aws/developer-tasks.js";
 // Q2 (web task channel, stacked on S2): the AWS root's administrator stop of a core task's workspace binds the install administrator's project grant to the TASK'S company. A grant row
-// (`MEMBER#<person>` / `PROJECT#<name>`) names a project by name only, and companies A and B both have a "payments" project here; the administrator's company is their live membership in
+// (`ORG#<company>#MEMBER#<person>` / `PROJECT#<name>`) names a project by name within its company, and companies A and B both have a "payments" project here; the administrator's company is their live membership in
 // the sign-in table (`COMPANY_MEMBER#<person>`), the reader every core caller is judged by. Real broker root and core runtime over fake adapters; no network, no AWS.
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -94,8 +94,8 @@ it("two companies: A's administrator, whose grant names 'payments', is refused o
   }
   expect(authorize).not.toHaveBeenCalled();
   expect(await h.activeOperation(B, b.workspaceId)).toBe(running);
-  // The task's own company's administrator: the project check is asked with the stored task's project, and the stop runs.
+  // The task's own company's administrator: the project check is asked with the stored task's project and its company (#1650: the grant is read there), and the stop runs.
   expect(await stop(b.workspaceId, { id: adminB }, authorize)).toEqual({ taskId: b.taskId, nothingRunning: false });
-  expect(authorize).toHaveBeenCalledWith("payments");
+  expect(authorize).toHaveBeenCalledWith("payments", B);
 });
 

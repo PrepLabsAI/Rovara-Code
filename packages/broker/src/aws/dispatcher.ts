@@ -1,19 +1,17 @@
 import "./broker-environment-init.js"; import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { grantKeyFor } from "./company-layout.js";
 import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { machineSizePicker, optionalPicker } from "./worker-machines/machine-size-pick.js";
 import { GetCommand, DynamoDBDocumentClient, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { WORKER_POST_TIMEOUT_MS, CORE_DISPATCH_QUEUE_URL_VARIABLE, Ec2RuntimeBindingSchema, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, redactText, DISPATCH_GAVE_UP_WORDS, type DispatchGaveUpCode, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, type WorkerInvocation } from "@agentx/contracts";
+import { WORKER_POST_TIMEOUT_MS, CORE_DISPATCH_QUEUE_URL_VARIABLE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, redactText, DISPATCH_GAVE_UP_WORDS, type DispatchGaveUpCode, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, type WorkerInvocation } from "@agentx/contracts";
 import { requiredEnvironment, type DurableOutboxRecord, type Ec2OutboxRecord } from "./lambda.js";
 import type { Ec2Delivery } from "./ec2-delivery.js";
 import { failOutboxOperation } from "./outbox-failure.js";
 import { DeliveryFailure, DeliveryRefusal, createEc2Delivery } from "./ec2-delivery.js";
 import { appendOperationEvent } from "./operation-events.js";
 import { ProjectSetupSessionManager, SessionManager, workspaceBinding } from "./sessions.js";
-import { admitProjectSetupRuntime, projectSetupRuntimeKey, ProjectSetupRuntimeRecordSchema } from "./project-setup-runtime-catalog.js";
 import { guardTaskDispatch, isTaskDispatchGuardRetryError } from "./task-dispatch-access.js"; import type { TaskDispatchCandidate, TaskDispatchAccessDependencies } from "./task-dispatch-access.js";
 import { createTaskAuthorityAdmission } from "./task-authority-admission.js";
 import type { CoreDispatchHost } from "./worker-machines/core-dispatch-host.js";
@@ -103,10 +101,8 @@ export function createProjectSetupBindingReader(input: { documentClient: DynamoD
       Key: projectSetupExecutionKey(setupExecutionId), ConsistentRead: true }));
     const row = ProjectSetupExecutionSchema.safeParse(setupDomainRow(item.Item, projectSetupExecutionKey(setupExecutionId), "PROJECT_SETUP_EXECUTION"));
     if (!row.success || row.data.subjectId !== subjectId) return undefined;
-    const project = (await input.documentClient.send(new GetCommand({ TableName: table,
-      Key: { pk: `PROJECT#${row.data.projectName}`, sk: `REV#${String(row.data.projectRevision).padStart(12, "0")}` }, ConsistentRead: true }))).Item as { runtimeBinding?: unknown } | undefined;
-    const binding = Ec2RuntimeBindingSchema.safeParse(project?.runtimeBinding);
-    return binding.success && binding.data.deploymentMode === "ec2-ebs" ? binding.data : undefined;
+    // #1650: the old setup run's project was found by name alone (`PROJECT#<name>`), which no company holds: no binding (#1662 removes it).
+    return undefined;
   };
 }
 
@@ -268,11 +264,6 @@ const setupDomainRow = (item: Record<string, unknown> | undefined, key: { pk: st
   return domain;
 };
 
-const setupRuntimeDomainRow = (item: Record<string, unknown> | undefined, key: { pk: string; sk: string }): Record<string, unknown> | undefined => {
-  const domain = setupDomainRow(item, key, "PROJECT_SETUP_RUNTIME");
-  return domain === undefined ? undefined : { ...domain, entityType: "PROJECT_SETUP_RUNTIME" };
-};
-
 export function createProjectSetupDispatchGuard(input: { documentClient: DynamoDBDocumentClient; tableName: string; runtimeCatalogId: string; now?: () => number }) {
   return async (record: DurableOutboxRecord): Promise<"ALLOWED" | "PARKED"> => {
   const invocation = record.invocation;
@@ -297,36 +288,8 @@ export function createProjectSetupDispatchGuard(input: { documentClient: DynamoD
     || row.executionRef.sha256 !== invocation.payload.executionRef.sha256 || row.executionRef.key !== invocation.payload.executionRef.key
     || operation.data.status !== "ACCEPTED" && operation.data.status !== "DISPATCHING"
     || operation.data.transportCorrelationId !== row.transportCorrelationId || operation.data.fence !== row.fence) return "PARKED";
-  const stateTable = input.tableName;
-  const projectItem = (await input.documentClient.send(new GetCommand({ TableName: stateTable,
-    Key: { pk: `PROJECT#${row.projectName}`, sk: `REV#${String(row.projectRevision).padStart(12, "0")}` }, ConsistentRead: true }))).Item as Record<string, unknown> | undefined;
-  const project = projectItem as { registeredBy?: unknown; definition?: { revision?: unknown }; runtimeBinding?: unknown; setupApproval?: { proposalSha256?: unknown; proposalRef?: unknown; decision?: unknown } } | undefined;
-  if (!project || project.registeredBy !== row.ownerKey || project.definition?.revision !== row.projectRevision
-    || project.setupApproval?.decision !== "approve" || project.setupApproval.proposalSha256 !== row.proposalSha256
-    || project.setupApproval.proposalRef !== row.proposalRef) return "PARKED";
-  // DEC 254zzz98 (one rule; delta review M1): `projectItem` is the LEGACY revision (`PROJECT#<name>`), so the owner's grant is the legacy row beside it, as registration writes it.
-  const membership = (await input.documentClient.send(new GetCommand({ TableName: stateTable,
-    Key: grantKeyFor(undefined, row.ownerKey, row.projectName), ConsistentRead: true }))).Item as { role?: unknown } | undefined;
-  if (membership?.role !== "administrator") return "PARKED";
-  const approved = (await input.documentClient.send(new GetCommand({ TableName: stateTable,
-    Key: { pk: `PROJECT_SETUP#${row.projectName}`, sk: `PROPOSAL#${row.proposalSha256}` }, ConsistentRead: true }))).Item as Record<string, unknown> | undefined;
-  if (!approved || approved.ownerKey !== row.ownerKey || approved.decision !== "approve" || approved.proposalRef !== row.proposalRef
-    || approved.policyDigest !== row.policyDigest) return "PARKED";
-  const binding = Ec2RuntimeBindingSchema.safeParse(project.runtimeBinding);
-  if (!binding.success || binding.data.deploymentMode !== "ec2-ebs") return "PARKED";
-  const catalogItem = await input.documentClient.send(new GetCommand({ TableName: stateTable,
-    Key: projectSetupRuntimeKey(catalogId, row.bindingDigest), ConsistentRead: true }));
-  const catalogKey = projectSetupRuntimeKey(catalogId, row.bindingDigest);
-  const catalog = ProjectSetupRuntimeRecordSchema.safeParse(setupRuntimeDomainRow(catalogItem.Item, catalogKey));
-  if (!catalog.success || catalog.data.runtimeCatalogId !== row.runtimeCatalogId
-    || catalog.data.catalogRevision !== row.runtimeCatalogRevision
-    || catalog.data.transportCorrelationId !== row.transportCorrelationId || catalog.data.generation !== row.runtimeGeneration
-    || !admitProjectSetupRuntime(catalog.data, { runtimeCatalogId: catalogId, binding: binding.data, scope: "source-interface", now: (input.now ?? Date.now)() })) return "PARKED";
-  const storedSession = session.data;
-  if (storedSession.state !== "READY" || storedSession.setupExecutionId !== setupId || storedSession.subjectId !== row.subjectId
-    || storedSession.transportCorrelationId !== row.transportCorrelationId || storedSession.approvalRevision !== row.approvalRevision
-    || storedSession.bindingDigest !== row.bindingDigest || storedSession.generation !== row.runtimeGeneration) return "PARKED";
-  return "ALLOWED";
+  // #1650: the admin setup-approval run found its project by name alone (`PROJECT#<name>`), which no company holds, so its dispatch is parked, never run (#1662 removes it).
+  return "PARKED";
   };
 }
 

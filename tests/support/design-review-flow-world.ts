@@ -1,4 +1,4 @@
-import { IMPLICIT_COMPANY_ID as T1_COMPANY } from "@agentx/contracts";
+import type { OrgId } from "@agentx/contracts";
 // A world to test the design review stage in (the task flow on its fakes, a simulated worker).
 // The design review stage on the task flow's fakes. A Full task whose project asks for design review goes through Understand, the requirements, the design, a round of fresh
 // reviewers (their packets and keys are the broker's), the planner's answer to their findings, a second round, and ends at the owner's approval card: nothing here approves anything, the approval gate does that.
@@ -32,10 +32,11 @@ export const SESSION = ["local", "session", "design", "review"].join("-");
 export const BASE = "b".repeat(40);
 export const NOW = "2026-11-09T10:00:00.000Z";
 
-export interface World { runtime: DesignReviewRuntime; h: Harness; blobs: Map<string, string>; spend: Map<string, number>; results: Map<string, string>; taskId: string; workspaceId: string; seen: Set<string> }
+export interface World { runtime: DesignReviewRuntime; h: Harness; company: OrgId; blobs: Map<string, string>; spend: Map<string, number>; results: Map<string, string>; taskId: string; workspaceId: string; seen: Set<string> }
 
-export async function world(options: { price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[] } = {}): Promise<World> {
-  const h = createHarness({ understandFirst: true, machines: { features: [...WORKER_INVOCATION_FEATURES] }, ...(options.admission === undefined ? {} : { admission: options.admission }) });
+export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[] } = {}): Promise<World> {
+  const company = options.companyId ?? COMPANY;
+  const h = createHarness({ companyId: company, understandFirst: true, machines: { features: [...WORKER_INVOCATION_FEATURES] }, ...(options.admission === undefined ? {} : { admission: options.admission }) });
   const blobs = new Map<string, string>();
   const results = new Map<string, string>();
   const spend = new Map<string, number>();
@@ -55,13 +56,13 @@ export async function world(options: { price?: boolean; mode?: "always" | "auto"
     readArtifactText: async (operation, name) => results.get(`${operation.id}:${name}`),
     putDocument: async (key, body) => { blobs.set(key, body); },
   };
-  h.deps.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), designFirst: (text) => designFirstOf(runtime, COMPANY, text) };
+  h.deps.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), designFirst: (text) => designFirstOf(runtime, company, text) };
   await h.registerProject();
   // The project asks for design review, always (the owner's own setting, held to a company lock that is not there).
   await writeDesignReviewSetting({ get: (key) => h.store.get(key), transact: (items) => h.store.transact(items), now: () => h.clock.now },
-    { orgId: COMPANY, project: "payments", actorId: "local-owner", expectedRevision: 0, designReview: { mode: options.mode ?? "always", tier: options.tier ?? "light", allowSkip: options.allowSkip ?? true, capUsdPerTask: options.capUsd ?? 10, highRiskApprover: { kind: "maintainers" } } });
+    { orgId: company, project: "payments", actorId: "local-owner", expectedRevision: 0, designReview: { mode: options.mode ?? "always", tier: options.tier ?? "light", allowSkip: options.allowSkip ?? true, capUsdPerTask: options.capUsd ?? 10, highRiskApprover: { kind: "maintainers" } } });
   const { task } = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Retry timed-out payments", workflow: true });
-  return { runtime, h, blobs, spend, results, taskId: task.taskId, workspaceId: task.workspaceId, seen: new Set() };
+  return { runtime, h, company, blobs, spend, results, taskId: task.taskId, workspaceId: task.workspaceId, seen: new Set() };
 }
 
 /** The next job the flow hands to the worker for this workspace (the dispatch consumer runs until it does). */
@@ -69,11 +70,11 @@ export async function nextJob(w: World): Promise<{ invocation: WorkerInvocation;
   for (let attempt = 0; attempt < 30; attempt += 1) {
     await w.h.flow.relayOnce();
     await w.h.flow.dispatchOnce({ maxMessages: 10 });
-    const machineId = ((await w.h.store.get(workspaceKey(T1_COMPANY, w.workspaceId)))?.["machine"] as { machineId?: string } | undefined)?.machineId;
+    const machineId = ((await w.h.store.get(workspaceKey(w.company, w.workspaceId)))?.["machine"] as { machineId?: string } | undefined)?.machineId;
     const fresh = machineId === undefined ? undefined : w.h.machines.delivered(machineId).find((job) => !w.seen.has(job.operationId));
     if (fresh !== undefined) {
       w.seen.add(fresh.operationId);
-      return { invocation: fresh, operation: fromDocument<OperationRecord>(await w.h.store.get(operationKey(T1_COMPANY, w.workspaceId, fresh.operationId)))! };
+      return { invocation: fresh, operation: fromDocument<OperationRecord>(await w.h.store.get(operationKey(w.company, w.workspaceId, fresh.operationId)))! };
     }
     w.h.clock.advance(20);
   }
@@ -135,9 +136,9 @@ export async function answerRound(w: World, operation: OperationRecord, findings
 export async function mintKeys(w: World, operation: OperationRecord): Promise<void> {
   const binding = DesignReviewBindingSchema.parse(operation.designReview);
   for (const reviewer of binding.reviewers) {
-    const ceiling = await readSlotCeiling(w.h.store, { orgId: COMPANY, operationId: operation.id, slot: reviewer.keySlot });
+    const ceiling = await readSlotCeiling(w.h.store, { orgId: w.company, operationId: operation.id, slot: reviewer.keySlot });
     expect(ceiling).toBeGreaterThan(0);
-    expect(await putSlotKey(w.h.store, { orgId: COMPANY, operationId: operation.id, slot: reviewer.keySlot, purpose: "reviewer", round: binding.round, keyId: sha(`key:${operation.id}:${reviewer.keySlot}`), expiresAt: Date.now() + 1, budgetUsd: ceiling!, alias: "anthropic/m1", nowMs: Date.now() })).toBe(true);
+    expect(await putSlotKey(w.h.store, { orgId: w.company, operationId: operation.id, slot: reviewer.keySlot, purpose: "reviewer", round: binding.round, keyId: sha(`key:${operation.id}:${reviewer.keySlot}`), expiresAt: Date.now() + 1, budgetUsd: ceiling!, alias: "anthropic/m1", nowMs: Date.now() })).toBe(true);
   }
 }
 
@@ -166,7 +167,7 @@ export function makeGate(w: World) {
       return [...designApprovalRecordItems({ taskId, before, after, attempt, approverId: approver.personId, approverLabel: approver.displayName ?? approver.personId, risk, at }), dispatchRowItem(w.h.deps, taskId, after.revision, "PLAN", at)];
     },
   });
-  const approvers = createLocalOwnerApprovers({ owner: localOwnerPrincipal({ companyId: COMPANY }), verifySession: (token) => token === SESSION });
+  const approvers = createLocalOwnerApprovers({ owner: localOwnerPrincipal({ companyId: w.company }), verifySession: (token) => token === SESSION });
   return createDecisionGate({ store: w.h.store, approvers, audit: createNoopAuditSink(), subjects: [subject, createDesignChoiceSubject({ flow: w.h.deps, reader: w.runtime.reader })], now: () => new Date(w.h.clock.now) });
 }
 
@@ -174,7 +175,7 @@ export function makeGate(w: World) {
 export async function choose(w: World, choice: "run_unpriced" | "raise_cap" | "lower_tier" | "skip", gate = makeGate(w)) {
   const workflow = (await taskOf(w)).workflow;
   return gate.decide({
-    companyId: COMPANY, kind: DESIGN_CHOICE_KIND, subjectId: w.taskId, requestId: newRequestId(), outcome: "approve", seen: { revision: workflow.revision, artifactDigest: designChoiceDigest(workflow)! },
+    companyId: w.company, kind: DESIGN_CHOICE_KIND, subjectId: w.taskId, requestId: newRequestId(), outcome: "approve", seen: { revision: workflow.revision, artifactDigest: designChoiceDigest(workflow)! },
     credentials: [{ method: LOCAL_SESSION_METHOD, token: SESSION }], details: { choice },
   });
 }

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, expect, it, vi } from "vitest";
-import { IMPLICIT_COMPANY_ID, type ClientRepositoriesResponse } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, type ClientRepositoriesResponse } from "@agentx/contracts";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { createBroker, loadSlackBroker, registerSlackProject } from "../support/slack-broker.js";
@@ -71,30 +72,35 @@ it("client creation refuses occupied names across foreign or malformed stored co
   }
 });
 
-it("pins legacy create and missing-field bytes, including the implicit-company enabled path", async () => {
+it("pins the create and missing-field bytes in a company; with no company layer, or the built-in company, the create is refused", async () => {
   const check = (name: string, result: unknown) => {
     const path = `tests/fixtures/github-company-goldens/${name}.json`;
     const bytes = JSON.stringify(result) + "\n";
     expect(bytes).toBe(readFileSync(path, "utf8"));
   };
-  const h = await world(false);
+  const h = await world();
   check("client-create-legacy", await h.call("/v1/dev/client/projects", { repository: "example/demo" }));
   check("client-missing-field-legacy", await h.call("/v1/dev/client/projects", {}));
-  {
-    const scoped = await world(true, IMPLICIT_COMPANY_ID);
-    scoped.db.delete("GITHUB_INSTALLATION#77", "BINDING");
-    scoped.db.delete("GITHUB_INSTALLATION_BINDING", "BACKFILL");
-    await scoped.bindings.backfill(async () => [{ installationId: 77, accountLogin: "account-77" }]);
-    check("client-create-legacy", await scoped.call("/v1/dev/client/projects", { repository: "example/demo" }));
-    check("client-missing-field-legacy", await scoped.call("/v1/dev/client/projects", {}));
-  }
+  // #1650: every project is a company's.
+  const unscoped = await world(false);
+  const refused = await unscoped.call("/v1/dev/client/projects", { repository: "example/demo" });
+  expect(refused.statusCode).toBe(403);
+  expect((JSON.parse(refused.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+  const builtIn = await world(true, IMPLICIT_COMPANY_ID);
+  const placeholder = await builtIn.call("/v1/dev/client/projects", { repository: "example/demo" });
+  expect(placeholder.statusCode).toBe(403);
+  expect((JSON.parse(placeholder.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
+  for (const w of [unscoped, builtIn]) expect(w.db.find((item) => typeof item.pk === "string" && /(^|#)PROJECT#/.test(item.pk))).toEqual([]);
 });
 
 it("refuses missing membership wiring and unreadable bindings without leaking causes", async () => {
   const h = await world();
   delete h.extra.companies;
   const unwired = createBroker({ extra: h.extra });
-  expect((await h.call("/v1/dev/client/repositories", undefined, unwired.handler)).statusCode).toBe(401);
+  // #1650: with no membership reader no company can be named, so the list is refused.
+  const unwiredList = await h.call("/v1/dev/client/repositories", undefined, unwired.handler);
+  expect(unwiredList.statusCode).toBe(403);
+  expect((JSON.parse(unwiredList.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
   expect(JSON.parse((await unwired.handler({ source: "agentx.github-binding-backfill" })).body)).toMatchObject({ more: false });
   h.db.set({ pk: "GITHUB_INSTALLATION#77", sk: "BINDING", companyId: "private-canary", entityType: "invalid" });
   const response = await h.call();
@@ -199,26 +205,29 @@ it("backfill refuses skipped cursors and oversized invalid pages without sealing
 });
 
 
-// DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 3): without the company GitHub bindings the App's installations cannot be filtered to a company. With a company layer, both repository reads refuse in fixed
-// words (never the whole unfiltered list, never another company's account); with no company layer (one company, a Rovara administrator) they are as before.
-it("refuses the repository list and picker when a company layer has no GitHub bindings to filter by, before any installation is read", async () => {
-  // The company layer on, the Rovara administrator in the install's own (implicit) company: the one caller who reaches the list there.
-  const h = await world(false, IMPLICIT_COMPANY_ID);
+// DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 3): without the company GitHub bindings the App's installations cannot be filtered to a company, so both repository reads refuse in fixed
+// words (never the whole unfiltered list, never another company's account). #1650: with no company layer either, they refuse too.
+it("refuses the repository list and picker when there are no GitHub bindings to filter by, before any installation is read", async () => {
+  // The company layer on, a Rovara administrator in company A (the install's own sign-in, in that company).
+  const h = await world(false, A);
+  h.db.set({ ...h.db.get("SESSION#session", "META")!, sessionId: "22222222-2222-4222-8222-222222222222", companyId: A, installMethod: true });
+  h.db.set({ ...h.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")!, installLevel: true });
   // Both places a host gives the company layer: the deployed broker sets it on the sign-in configuration only (developer.companies); a test host may set it on the dependencies.
   const onDependencies = createBroker({ extra: { ...h.extra, companies: { companyOf: h.companyOf } } });
   const onSignIn = createBroker({ extra: { ...h.extra, linking: { ...h.deps.developer, companies: { companyOf: h.companyOf } } } });
-  for (const [path, created] of [["/v1/dev/client/repositories", onDependencies], ["/v1/dev/client/repositories/available", onDependencies], ["/v1/dev/client/repositories", onSignIn], ["/v1/dev/client/repositories/available", onSignIn]] as const) {
+  const GITHUB = '"code":"GITHUB_NOT_CONNECTED"';
+  // The sign-in-only layer reaches the picker's client routes only beside the bindings, so with none (or no company layer at all: `h` itself) the picker names no company and is refused as such.
+  const NO_COMPANY = `"message":"${NO_COMPANY_REFUSED}"`;
+  for (const [path, created, words] of [["/v1/dev/client/repositories", onDependencies, GITHUB], ["/v1/dev/client/repositories/available", onDependencies, GITHUB],
+    ["/v1/dev/client/repositories", onSignIn, GITHUB], ["/v1/dev/client/repositories/available", onSignIn, NO_COMPANY], ["/v1/dev/client/repositories", h, GITHUB],
+    ["/v1/dev/client/repositories/available", h, NO_COMPANY]] as const) {
     const refused = await h.call(path, undefined, created.handler);
-    expect(refused.statusCode, path).not.toBe(200);
-    expect(refused.body, path).toContain('"code":"GITHUB_NOT_CONNECTED"');
+    expect(refused.statusCode, path).toBe(403);
+    expect(refused.body, path).toContain(words);
     expect(refused.body, path).not.toContain("account-88");
     expect(refused.body, path).not.toContain("private-canary");
   }
   expect(h.clientProjects.repositories).not.toHaveBeenCalled();
-  // No company layer: the Rovara administrator's list is as before.
-  const unchanged = await h.call();
-  expect(unchanged.statusCode).toBe(200);
-  expect((JSON.parse(unchanged.body) as { installations: unknown[] }).installations).toHaveLength(3);
 });
 
 // DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 2): a sign-in client's project create registers with the registration preflight ON, as every other registration does (it had `preflight: false`).

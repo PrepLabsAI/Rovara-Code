@@ -1,38 +1,37 @@
+// #1650: the old engine's Slack thread workspaces, and the tasks and cancels asked through them, can no longer be made (the thread routes find the project by
+// name alone, which no company holds: tests/contract/slack-lazy-workspace.test.ts), and #1662 deletes them. Until then the worker callback route still verifies
+// what a late worker of such a workspace sends, so the workspace, its running task and the queued cancel are written here as the cancel path writes them.
 import { createHmac, randomUUID } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { WorkerInvocation } from "../../packages/contracts/src/index.js";
+import type { WorkerInvocation, WorkspaceInstance } from "../../packages/contracts/src/index.js";
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
+import { issueCapability, requestCancellation } from "../../packages/broker/src/aws/cancellation.js";
 import { createWorkerCallbackSinks } from "../../packages/worker/src/callback-client.js";
-import {
-  SLACK_CHANNEL, SLACK_TEAM, call, createBroker, ensureWorkspace, finishOperation,
-  loadSlackBroker, markReady, registerSlackProject, serviceCall,
-} from "../support/slack-broker.js";
+import { call, createBroker, loadSlackBroker } from "../support/slack-broker.js";
 
 // Synthetic vector: HKDF-SHA256(UTF8("c" repeated 64),
 // UTF8("agentx:callback-key-derivation:v1"), UTF8("agentx:cancel-callbacks:v1"), 32).
 // Token fixtures deliberately do not call the production derivation or verifier.
 const ROOT = "c".repeat(64);
 const CHILD = Buffer.from("301ab48332d480814d0c7624fc8f3e3a40e5a811f1a7d236456e6b081189e9db", "hex");
-const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
-const user = "U0123456789";
+const at = "2026-11-28T12:00:00.000Z";
 
 beforeAll(async () => { await loadSlackBroker(); });
 afterEach(() => vi.restoreAllMocks());
 
+/** An old-engine workspace running one task, and the cancel of that task queued for the worker (through the shared cancel path). */
 async function cancellation(options: Parameters<typeof createBroker>[0] = {}) {
   const broker = createBroker(options);
-  await registerSlackProject(broker.handler);
-  const workspaceId = (await ensureWorkspace(broker.handler, thread, user)).body.workspaceId as string;
-  markReady(broker.db, workspaceId);
-  const conversation = await serviceCall(broker.handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/conversations`);
-  const task = await serviceCall(broker.handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/tasks`, {
-    requestId: randomUUID(), conversationId: (conversation.body.conversation as { id: string }).id, prompt: "run tests",
-  });
-  expect(task.status).toBe(202);
-  const targetOperationId = (task.body.operation as { id: string }).id;
-  const stop = await serviceCall(broker.handler, thread, user, "POST", `/v1/service/workspaces/${workspaceId}/operations/${targetOperationId}/cancel`);
-  expect(stop.status).toBe(202);
-  const operationId = (stop.body.operation as { id: string }).id;
+  const workspaceId = randomUUID();
+  const targetOperationId = randomUUID();
+  broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: "o".repeat(64), projectName: "payments", projectRevision: 1,
+    deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "BUSY", activeOperationId: targetOperationId, fence: 1, createdAt: at, updatedAt: at });
+  broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: `OPERATION#${targetOperationId}`, entityType: "OPERATION", eventSequence: 0, id: targetOperationId, workspaceId, kind: "task",
+    requestId: randomUUID(), payloadHash: "a".repeat(64), status: "RUNNING", fence: 1, createdAt: at, updatedAt: at });
+  const workspace = broker.db.get(`WORKSPACE#${workspaceId}`, "META") as unknown as WorkspaceInstance;
+  const stop = await requestCancellation({ documentClient: broker.db, tableName: "state", callbackSigningKey: ROOT }, workspace, targetOperationId, {});
+  expect(stop.duplicate).toBe(false);
+  const operationId = stop.operation.id;
   const invocation = broker.db.find((item) => item.entityType === "OUTBOX" && item.operationId === operationId)[0]!.invocation as WorkerInvocation;
   const claims = {
     version: 1, purpose: "cancel-result", workspaceId, operationId, targetOperationId,
@@ -95,7 +94,12 @@ describe("cancel-only callback verification (#201 Release A)", () => {
 
   it("preserves a target that completed through its own root-signed callback first", async () => {
     const fixture = await cancellation();
-    await finishOperation(fixture.handler, fixture.db, fixture.workspaceId, fixture.targetOperationId, "SUCCEEDED");
+    const finished = await call(fixture.handler, {
+      method: "POST", path: `/v1/internal/workspaces/${fixture.workspaceId}/operations/${fixture.targetOperationId}/result`,
+      headers: { "x-agentx-callback-capability": issueCapability({ callbackSigningKey: ROOT }, fixture.workspaceId, fixture.targetOperationId, fixture.claims.fence) },
+      body: { operationId: fixture.targetOperationId, status: "SUCCEEDED" },
+    });
+    expect(finished.status).toBe(200);
     expect((await callback(fixture, token(fixture.claims))).status).toBe(200);
     expect(fixture.db.get(`WORKSPACE#${fixture.workspaceId}`, `OPERATION#${fixture.targetOperationId}`)).toMatchObject({ status: "SUCCEEDED" });
   });

@@ -2,9 +2,9 @@
 // Spec 025 FR-039, E6, E7: each admin change's plan, computed against current state. A plan
 // changes nothing: it says what will happen, hashes what it read, and says how to apply it through
 // the existing handler. Every value it shows passes through redaction first.
+import { noCompanyRefusal } from "./company-layout.js";
 import {
-  ADMIN_CHANGE_EFFECT_MAX, AgentXNameSchema, CredentialRegistrationSchema, SlackChannelIdSchema, WorkspaceInstanceSchema, agentXError, developerTaskPolicy,
-  redactSecrets, redactText, workspaceRecordFields,
+  ADMIN_CHANGE_EFFECT_MAX, AgentXNameSchema, CredentialRegistrationSchema, SlackChannelIdSchema, WorkspaceInstanceSchema, agentXError, redactSecrets, redactText, workspaceRecordFields,
   type AdminChangeInput, type AdminChangeKind, type ChannelByNameRequest, type ConfirmationMethod, type ChannelByNameResponse, type ProjectDefinition,
   SLACK_CHANNEL, channelBindingPartition, channelBindingSortPrefix,
 } from "@agentx/contracts";
@@ -12,13 +12,13 @@ import type { AuthenticatedIdentity } from "../auth.js";
 import { chatGptSettingsOf, readChatGptSettingsRecord, writeChatGptSettings } from "../chatgpt/settings.js";
 import { MAX_PER_ORGANIZATION, MAX_PER_PERSON, isWholeLimit, readWorkspaceLimits, WORKSPACE_LIMITS_KEY } from "../developer/limits.js";
 import {
-  endSessions, grantProjectAccess, projectGrant, resolveDeveloper, revokeProjectAccess, setWorkspaceLimits,
+  endSessions, resolveDeveloper, setWorkspaceLimits,
   type AdminActionDependencies, type ResolvedDeveloper,
 } from "./admin-actions.js";
 import { adminSlackScope, adminProjects, channelLabels, getStateItem, latestProjectRecord, privateChannelsFor, queryAllItems, workspaceOwner, type AdminReadDependencies } from "./admin-reads.js";
 import { hashJson } from "./broker-shared.js";
 import type { CredentialRegistry } from "./credentials.js";
-import { COMPANY_IMPORT_MEMBERS_MAX, IMPLICIT_COMPANY_ID, CHANNEL_ACCESS_AFTER_REVOKE_WORDS, companyInviteCodeId, type CompanyImportPreview } from "@agentx/contracts";
+import { COMPANY_IMPORT_MEMBERS_MAX, IMPLICIT_COMPANY_ID, companyInviteCodeId, type CompanyImportPreview } from "@agentx/contracts";
 import { resolveAdminCompany } from "./company-check.js";
 import { planCompanyImport, planCompanyImportUndo, type CompanyImportReads } from "./install-company-import.js";
 
@@ -307,10 +307,6 @@ function describeDeveloper(resolved: ResolvedDeveloper): string {
   return `developer ${resolved.developerId.slice(0, 12)}`;
 }
 /** An effect's note for someone who has not signed in yet; a grant says when it takes hold. */
-function notSignedIn(resolved: ResolvedDeveloper, grant: boolean): string {
-  if (resolved.profile !== undefined) return "";
-  return grant && resolved.slackUserId !== undefined ? " (not signed in to AgentX yet; the grant applies when they sign in with Slack)" : " (not signed in to AgentX yet)";
-}
 
 /** The admin claim alone (Q7): org-wide changes name no project. */
 const requireAdminClaim = (identity: AuthenticatedIdentity) => {
@@ -355,56 +351,21 @@ const planStop: Planner = async (deps, identity, input) => {
   };
 };
 
+// #1650: a project's grants live in its company's partition, and these name-only admin routes name no company: no project is found by name alone (projectMustExist
+// answers NOT_FOUND, admin-reads.ts latestProjectRecord), and the refusal below is the backstop. A company's people change grants on the company's own routes; #1662 removes
+// these planners.
 const planGrant: Planner = async (deps, identity, input) => {
   if (input.kind !== "grant_project_access") throw new Error("wrong planner");
   await projectMustExist(deps, identity, input.project);
   await deps.handlers.requireAdministrator(identity, input.project);
-  const adminCompany = await resolveAdminCompany(deps.actions.companies, identity.ownerKey);
-  const resolved = await resolveDeveloper(deps.actions, input.developer, adminCompany);
-  // DEC 254zzz98 (one rule): a grant lives where its project's revision lives. These admin routes find the project by its legacy revision (projectMustExist) and check the
-  // administrator's legacy grant, so the grant they read and change is the legacy row too, never one keyed by the administrator's own company (review M2).
-  const grantCompany = undefined;
-  const current = await projectGrant(deps.actions, input.project, resolved.developerId, grantCompany);
-  if (current?.role === "developer") throw agentXError("CONFIG_INVALID", `${describeDeveloper(resolved)} already has a grant for ${input.project}; there is nothing to change`);
-  if (current?.role === "administrator") throw agentXError("CONFIG_INVALID", `${describeDeveloper(resolved)} already administers ${input.project}; there is nothing to change`);
-  const project = input.project;
-  return {
-    effect: `Grant ${describeDeveloper(resolved)}${notSignedIn(resolved, true)} access to project ${project}. They have no grant today. They can then hand tasks to ${project} from their AI tool.`,
-    details: { developerId: resolved.developerId, via: resolved.via, project },
-    // Who the effect names is state too: a first sign-in since planning changes the effect.
-    snapshot: { grant: null, profile: resolved.profile === undefined ? null : { displayName: resolved.profile.displayName, provider: resolved.profile.provider } },
-    apply: async (applier) => {
-      // E6, FR-015: the applier must still administer the project.
-      await deps.handlers.requireAdministrator(applier, project);
-      return grantProjectAccess(deps.actions, { issuer: applier.issuer, subject: applier.subject }, project, resolved.developerId, grantCompany);
-    },
-  };
+  throw noCompanyRefusal();
 };
 
 const planRevoke: Planner = async (deps, identity, input) => {
   if (input.kind !== "revoke_project_access") throw new Error("wrong planner");
-  const latest = await projectMustExist(deps, identity, input.project);
+  await projectMustExist(deps, identity, input.project);
   await deps.handlers.requireAdministrator(identity, input.project);
-  const adminCompany = await resolveAdminCompany(deps.actions.companies, identity.ownerKey);
-  const resolved = await resolveDeveloper(deps.actions, input.developer, adminCompany);
-  // DEC 254zzz98 (one rule): a grant lives where its project's revision lives. These admin routes find the project by its legacy revision (projectMustExist) and check the
-  // administrator's legacy grant, so the grant they read and change is the legacy row too, never one keyed by the administrator's own company (review M2).
-  const grantCompany = undefined;
-  const current = await projectGrant(deps.actions, input.project, resolved.developerId, grantCompany);
-  // An administrator row is never a grant: revoking never removes an administrator.
-  if (current?.role !== "developer") throw agentXError("NOT_FOUND", `${describeDeveloper(resolved)} has no grant for ${input.project}, so there is nothing to revoke`);
-  const project = input.project;
-  const channelMembersMayUse = developerTaskPolicy(latest.definition).channelMembersMayUse;
-  const channels = channelMembersMayUse ? CHANNEL_ACCESS_AFTER_REVOKE_WORDS : "";
-  return {
-    effect: `Revoke the granted access of ${describeDeveloper(resolved)}${notSignedIn(resolved, false)} to project ${project}. Their running tasks keep running.${channels}`,
-    details: { developerId: resolved.developerId, via: resolved.via, project },
-    snapshot: { grant: current, channelMembersMayUse, profile: resolved.profile === undefined ? null : { displayName: resolved.profile.displayName, provider: resolved.profile.provider } },
-    apply: async (applier) => {
-      await deps.handlers.requireAdministrator(applier, project);
-      return revokeProjectAccess(deps.actions, project, resolved.developerId, grantCompany);
-    },
-  };
+  throw noCompanyRefusal();
 };
 
 const planEndSessions: Planner = async (deps, identity, input) => {

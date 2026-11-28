@@ -179,12 +179,13 @@ describe("merge-up 3 proof record classifications", () => {
   });
 });
 
-it("#1659: the L4 planner has no operator pagination left and preserves company-scoped target constructors", () => {
+it("#1650: registration's identity plan reads only the company's own partition (no shared catalog, no copy of a registration made without a company)", () => {
   const markdown = readFileSync("docs/architecture/company-inventory.md", "utf8");
-  expect(forwardingCoverage(markdown).filter(row => row.site.startsWith("packages/broker/src/aws/core-project-backfill.ts:"))).toEqual([]);
-  const text = readFileSync("packages/broker/src/aws/core-project-backfill.ts", "utf8");
-  expect(text).toContain("projectRevisionKey(company, definition.name, definition.revision)");
-  expect(text).toContain("orgProjectCatalogKey(company, definition.name)");
+  expect(forwardingCoverage(markdown).filter(row => /^packages\/broker\/src\/aws\/(core-project-backfill|project-registration-identity)\.ts:/.test(row.site))).toEqual([]);
+  const text = readFileSync("packages/broker/src/aws/project-registration-identity.ts", "utf8");
+  expect(text).toContain("projectMetaKey(companyId, project)");
+  expect(text).toContain("projectRevisionKey(companyId, project, 1).pk");
+  expect(text).not.toMatch(/"PROJECT_CATALOG"|IMPLICIT_COMPANY_ID|`PROJECT#\$\{/);
 });
 
 it("TE-B4: the Rovara Check record is company-scoped: the same task key in two companies is two rows, and a foreign row is refused", () => {
@@ -213,17 +214,16 @@ it("classifies the M4a S3 compliance route as a company-scoped, full-access, rea
 
 it("pins S3 migration text and every catalog constructor caller, including all writers", () => {
   const inventory = readFileSync("docs/architecture/company-inventory.md", "utf8");
-  for (const text of ["PROJECT_CATALOG_INDEX", "canonical company-bound cursor v2", "no shared fallback and no flag", "the partition key proves the company", "unflagged it keeps the legacy v1/shared paging", "verify --mark refuses a named company", "project_catalog.index_drift", "Future move contract"]) expect(inventory).toContain(text);
+  for (const text of ["canonical company-bound cursor v2", "no shared fallback and no flag", "the partition key proves the company", "project_catalog.index_drift", "the PROJECT_CATALOG_INDEX setting, the install-wide shared PROJECT_CATALOG and the backfill that copied it are gone"]) expect(inventory).toContain(text);
+  for (const text of ["unflagged it keeps the legacy v1/shared paging", "verify --mark refuses a named company", "Future move contract"]) expect(inventory).not.toContain(text);
   // Counts pin every constructor call, not just files. Adding a writer (including to a current reader) requires review here.
   const expected: Record<string, number[]> = {
-    "packages/broker/src/aws/broker.ts": [3, 3], // D1-2: two calls of the deleted old-workflow paths are gone (5 to 3). // registration + repair dual-write corePlan in the legacy transaction; other calls read/check. DEC 254zzz80 (R2-F1 lane 1): a named company's registration reads and moves its OWN catalog pointer (snapshot read, the registration transaction's fenced Update, the duplicate path's fenced forward-only repair)
-    "packages/broker/src/aws/core-project-backfill.ts": [0, 1], // fenced L4 planner, appended atomically by registration/repair (#1659: the operator migration and its second call are gone)
-    "packages/broker/src/aws/admin-name-collision.ts": [1, 1], // DEC 254zzz6 D2: read-only: the legacy catalog row's company and the caller's own named company's catalog row (a name-only admin route's collision refusal); no write
+    "packages/broker/src/aws/broker.ts": [0, 3], // #1650: the shared catalog reads and the legacy repair are gone; a company's registration moves its own catalog pointer. D1-2: two calls of the deleted old-workflow paths are gone (5 to 3). // registration + repair dual-write corePlan in the legacy transaction; other calls read/check. DEC 254zzz80 (R2-F1 lane 1): a named company's registration reads and moves its OWN catalog pointer (snapshot read, the registration transaction's fenced Update, the duplicate path's fenced forward-only repair)
     "packages/broker/src/aws/company-revision-row.ts": [0, 1], // DEC 254zzz80: the named company's catalog pointer read (latest revision in the core's order); no write
     "packages/broker/src/aws/company-project-names.ts": [0, 3], // L2-1: own-company name check reads + one ConditionCheck in the registration transaction; no catalog write
     // D1-2: developer-tasks.ts had one catalog-constructor caller (the legacy task ConditionCheck of the old workflow start); it is deleted with that start.
     "packages/broker/src/aws/project-lifecycle-routes.ts": [0, 2], // DEC 254zzz80 (R2-F1 lane 1): a named company's archive/restore fences on its own catalog pointer (ConditionCheck) and reads it (review L2: a pointer naming another revision is not found); no write
-    "packages/broker/src/aws/project-settings.ts": [1, 2], // v1 read and v2 existence/start-key reads
+    "packages/broker/src/aws/project-settings.ts": [0, 2], // v2 existence/start-key reads (#1650: the v1 shared catalog read is gone)
     "packages/broker/src/core-host/dev-routes.ts": [0, 1], // L4-B3c: owner/admin existence read of the project's catalog row in the membership's own company (the test environment state read)
     "packages/broker/src/core-host/lessons.ts": [0, 1],
     "packages/broker/src/core/e2e/hosted-authority.ts": [0, 1], // hosted round authority reads the company-scoped catalog and returns an atomic condition; no catalog write.
@@ -256,6 +256,6 @@ it("pins S3 migration text and every catalog constructor caller, including all w
   }
   expect(found).toEqual(expected);
   const broker = readFileSync("packages/broker/src/aws/broker.ts", "utf8");
-  expect(broker.match(/\.\.\.corePlan\.writes/g)).toHaveLength(2); // registration and catalog repair
+  expect(broker.match(/\.\.\.corePlan\.writes/g)).toHaveLength(1); // registration (#1650: the legacy catalog repair is gone)
   expect(readFileSync("packages/broker/src/core/setup-agent/apply.ts", "utf8")).toContain('condition: when.eq("latestRevision", row.baseRevision)');
 });

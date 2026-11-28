@@ -1,4 +1,4 @@
-import { planCanonicalProjectIdentity } from "../../packages/broker/src/aws/core-project-backfill.js";
+import { planCanonicalProjectIdentity } from "../../packages/broker/src/aws/project-registration-identity.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { expect, it } from "vitest";
 import { orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type StoredDocument } from "@agentx/contracts";

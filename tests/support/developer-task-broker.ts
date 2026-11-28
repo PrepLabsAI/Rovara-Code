@@ -12,7 +12,7 @@ import { developerTokenVerifier } from "../../packages/broker/src/developer/veri
 import type { BrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { localSigner } from "./developer-fakes.js";
 import type { FakeDynamoDb, FakeDynamoDbOptions } from "./fake-dynamodb.js";
-import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, loadSlackBroker, orchestratorPrincipal, registerSlackProject, type Handler } from "./slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, loadSlackBroker, orchestratorPrincipal, seedCompanyProject, type Handler } from "./slack-broker.js";
 
 export const DEV_ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 export interface Developer { developerId: string; name: string; provider: "slack" | "oidc"; sessionId: string; slackUserId?: string }
@@ -168,7 +168,8 @@ export async function createDeveloperTaskBroker(options: {
       ...(who.slackUserId === undefined ? {} : { slackUserId: who.slackUserId }), firstSignInAt: "x", lastSignInAt: "x", revoked: false,
     });
   }
-  if (options.register !== false) await registerSlackProject(handler);
+  // #1650: project "payments" as a company install holds it (its company's own partition, and the channel binding there): the name-only admin registration refuses now.
+  if (options.register !== false) seedCompanyProject(db);
 
   const dev = async (who: Developer, method: string, path: string, body?: unknown) => {
     const response = await handler({
@@ -250,24 +251,6 @@ export async function registerRevision(handler: Handler, revision: number, devel
     },
   });
   if (response.status !== 201) throw new Error(`registration failed: ${JSON.stringify(response.body)}`);
-}
-
-/**
- * DEC 254zzz80 (R2-F1): a NAMED company keeps its Slack channel bindings only in its own partition (`ORG#<company>#SLACK_BINDING#<team>` / `CHANNEL#<channel>`), the
- * staging layout. This copies the registered (legacy) binding there, with the bound project's revision in the company's partition, so a company-mode world whose workspace
- * belongs to `company` finds its channel bound.
- */
-export function bindSlackChannelInCompany(db: FakeDynamoDb, company: string, team = SLACK_TEAM, channel = SLACK_CHANNEL): void {
-  const legacy = db.get(`SLACK_BINDING#${team}`, `CHANNEL#${channel}`);
-  if (legacy === undefined) throw new Error("no registered Slack binding to copy");
-  db.set({ ...legacy, pk: `ORG#${company}#SLACK_BINDING#${team}` });
-  // The bound project is the company's own (its revision in the company's partition), as the broker checks.
-  const name = String(legacy.projectName);
-  db.set({ pk: `ORG#${company}#PROJECT#${name}`, sk: "REV#000000000001", entityType: "PROJECT", companyId: company, definition: {
-    name, revision: 1, orchestratorInstructions: "x", setup: [{ executable: "npm", args: ["ci"], cwd: "repo/r", timeoutSeconds: 900 }],
-    readiness: [{ executable: "npm", args: ["test"], cwd: "repo/r", timeoutSeconds: 900 }],
-    repositories: [{ name: "r", url: "https://github.com/acme/r", defaultBranch: "main", path: "repo/r", credentialRef: "github-agentx-sdlc" }],
-  } });
 }
 
 /** An admin grant (FR-013), so access does not depend on a bound channel. DEC 254zzz80: a named company's grant lives in its own partition (`namedCompanyId`). */
