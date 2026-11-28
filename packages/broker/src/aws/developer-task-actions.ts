@@ -20,7 +20,6 @@ export interface StoredPullRequest { repository: string; number: number; url: st
 export interface DeveloperTaskActions {
   tableName: string;
   turnRecordsTableName?: string;
-  latestProject(projectName: string): Promise<RegisteredProjectRecord | undefined>;
   /** One registered revision of a project, or undefined when it does not exist. Unchecked: callers must load the owned task and check project access first. */
   projectRevision(projectName: string, revision: number): Promise<RegisteredProjectRecord | undefined>;
   /** Unchecked: callers must load the owned task and check project access first. */

@@ -284,10 +284,6 @@ function developerTaskActions(dependencies: AwsBrokerDependencies): DeveloperTas
   return {
     tableName: dependencies.tableName,
     ...(dependencies.turnRecordsTableName ? { turnRecordsTableName: dependencies.turnRecordsTableName } : {}),
-    latestProject: (name) => requireLatestProject(dependencies, name).catch((error: unknown) => {
-      if (error instanceof AgentXError && error.code === "NOT_FOUND") return undefined;
-      throw error;
-    }),
     projectRevision: (name, revision) => requireProject(dependencies, name, revision).catch((error: unknown) => {
       if (error instanceof AgentXError && error.code === "NOT_FOUND") return undefined;
       throw error;
