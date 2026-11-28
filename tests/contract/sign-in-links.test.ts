@@ -350,12 +350,40 @@ describe("what a link refuses, all with the same words (DEC 254w)", () => {
     expect(await w.link(p, "slack", { slack: "U0LINKME1", team: TEAM })).toEqual(REFUSED);
   });
 
-  it("only the web app's own sign-in client starts a link (never the CLI's session)", async () => {
+  it("the CLI's session starts a link only back to this computer's loopback callback, never to the web app's address or another path (#1648)", async () => {
     const w = world();
     await w.githubMember();
     const cli = await w.signIn("owner", { cli: true });
     expect(cli.refused).toBeUndefined();
     expect(await w.start(cli.access!, "slack")).toEqual(REFUSED);
+    for (const returnTo of ["http://127.0.0.1:45123/elsewhere", "http://localhost:45123/callback", "https://127.0.0.1:45123/callback"]) {
+      expect(await w.start(cli.access!, "slack", { returnTo })).toEqual(REFUSED);
+    }
+  });
+
+  // #1648 (owner decision 2026-11-28): connecting a sign-in from the terminal, as `rovara signins link` does.
+  it("the CLI's own session connects GitHub, back to its loopback callback, finished in the same session; GitHub then signs in as the same person", async () => {
+    const w = world();
+    await w.setup();
+    await w.operator({ kind: "company-preapprove", companyId: X, email: "solo@example.test", role: "member", expiresInHours: 24 });
+    const cli = await w.signIn("U0SOLO001", { slackTeam: TEAM, company: X, cli: true });
+    expect(cli.refused).toBeUndefined();
+    const LOOPBACK = "http://127.0.0.1:45123/callback";
+    const started = await w.start(cli.access!, "github", { returnTo: LOOPBACK });
+    expect(started.status).toBe(200);
+    const { location } = await w.atProvider(started.body.authorizeUrl as string, { github: "octo-two" });
+    expect(location!.origin + location!.pathname).toBe(LOOPBACK);
+    expect(location!.searchParams.get("state")).toBe(STATE);
+    expect(location!.searchParams.get("link_code")).toMatch(/^lnc_/);
+    expect(await w.finish(cli.access!, location!)).toEqual({ status: 200, body: { method: "github" } });
+    const github = await w.githubSignIn("octo-two");
+    expect(decodeJwt(github.access!).sub).toBe(sid("U0SOLO001"));
+  });
+
+  it("the web app's session cannot send a link to a loopback address", async () => {
+    const w = world();
+    const github = await w.githubMember();
+    expect(await w.start(github, "slack", { returnTo: "http://127.0.0.1:45123/callback" })).toEqual(REFUSED);
   });
 
   it("a session that is not live is told to sign in again", async () => {
