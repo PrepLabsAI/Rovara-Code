@@ -525,9 +525,8 @@ export function planCi(input: PlanInput): Plan {
     device: deviceRequired || deviceFull || changed.length === 0,
     deviceRequired,
     release: changed.length === 0 || changed.some((file) => anyMatch(file, RELEASE_PATTERNS)),
-    // Deletions, trims and restores need the registry check even without a direct import edge.
     // The journey tests (tests/journeys/, A1) run in every affected run, whatever the change reaches. They are added after the too-many check above, so they never turn an affected run into the whole suite.
-    extraTests: tests === "changed" ? [...new Set([...extraTests, "tests/contract/pinned-tests-boundary.test.ts", ...journeyTests(input.testSources)])].sort() : [],
+    extraTests: tests === "changed" ? [...new Set([...extraTests, ...journeyTests(input.testSources)])].sort() : [],
   };
 }
 

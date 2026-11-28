@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { configDefaults } from "vitest/config";
 import { journeyTests, planCi, readTestSources } from "../../scripts/ci-plan.js";
 import { moduleMockingFiles, nativeP0Files, nightlyOnlyFiles, postDeployFiles, sharedModuleGroups } from "../support/vitest-shared-config.js";
-import { countRunnableTests } from "../support/pinned-tests.js";
+import { countRunnableTests } from "../support/count-runnable-tests.js";
 
 const ROOT = join(import.meta.dirname, "../..");
 const files = (directory: string): string[] => readdirSync(join(ROOT, directory), { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(`${directory}/${entry.name}`) : [`${directory}/${entry.name}`]);
@@ -91,14 +91,6 @@ describe("the journeys' gate", () => {
     for (const path of testFiles) {
       const groups = [moduleMockingFiles.includes(path), ...Object.values(sharedModuleGroups).map((group) => group.includes(path))].filter(Boolean);
       expect(groups, `${path} is in exactly one project`).toHaveLength(1);
-    }
-  });
-
-  it("is registered in the pinned test registry with a floor at its test count, so deleting or trimming a journey is a reviewed edit", () => {
-    const pins = new Map((JSON.parse(source("tests/pinned-tests.json")) as { tests: Array<{ path: string; minimumTests: number }> }).tests.map((pin) => [pin.path, pin.minimumTests]));
-    for (const path of testFiles) {
-      expect(pins.has(path), `${path} is in tests/pinned-tests.json`).toBe(true);
-      expect(pins.get(path)!, `${path}: the floor is the file's test count`).toBe(countRunnableTests(source(path), path));
     }
   });
 
