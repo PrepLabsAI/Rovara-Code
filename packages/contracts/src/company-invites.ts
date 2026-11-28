@@ -74,3 +74,28 @@ export function newCompanyInviteLink(): { secret: string; secretHash: string } {
 /** `POST /v1/dev/company/preapprovals`'s answer: the link secret, shown once, and when it (and its pre-approval) ends. */
 export const CompanyPreapprovalCreatedSchema = z.object({ ok: z.literal(true), invite: z.object({ secret: z.string().startsWith(COMPANY_INVITE_LINK_PREFIX), expiresAt: z.iso.datetime() }).strict() }).strict();
 export type CompanyPreapprovalCreated = z.infer<typeof CompanyPreapprovalCreatedSchema>;
+
+/**
+ * #1647: a company's pre-approvals (its invites), as `GET /v1/dev/company/preapprovals` answers them to a live owner or admin of that company.
+ * Rovara keeps only the SHA-256 of each invited email (`companyInviteEmailHash`), so the list names an invite by that hash, never by the email;
+ * a person who knows the email finds it by hashing it the same way. The link's secret and its hash are never listed.
+ */
+export const COMPANY_PREAPPROVALS_PATH = "/v1/dev/company/preapprovals";
+export const CompanyInviteEmailHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+/** The hash an invite is stored and named by: SHA-256 of the email, trimmed and lower-cased (the sign-in table's email index, store.ts emailIndexKey). */
+export function companyInviteEmailHash(email: string): string {
+  return createHash("sha256").update(email.trim().toLowerCase(), "utf8").digest("hex");
+}
+export const CompanyPreapprovalViewSchema = z.object({
+  emailHash: CompanyInviteEmailHashSchema,
+  role: z.enum(["admin", "member"]),
+  /** pending: the link still works; used: someone joined with it; withdrawn: an owner or admin ended it (or it was replaced); expired: its time ran out unused. */
+  status: z.enum(["pending", "used", "withdrawn", "expired"]),
+  expiresAt: z.iso.datetime(),
+  createdAt: z.iso.datetime(),
+  usedAt: z.iso.datetime().optional(),
+}).strict();
+export type CompanyPreapprovalView = z.infer<typeof CompanyPreapprovalViewSchema>;
+/** At most 100 invites; `more` says there are others not shown. */
+export const CompanyPreapprovalListSchema = z.object({ invites: z.array(CompanyPreapprovalViewSchema).max(100), more: z.boolean() }).strict();
+export type CompanyPreapprovalList = z.infer<typeof CompanyPreapprovalListSchema>;

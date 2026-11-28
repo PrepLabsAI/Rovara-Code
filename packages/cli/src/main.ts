@@ -46,7 +46,7 @@ import { loadProjectConfig } from "./config.js";
 import { developerLogout, fetchDeveloperProjects, logoutText, whoamiText } from "./developer/commands.js";
 import { resolveDeveloperEnvironment } from "./developer/config.js";
 import { chatGptConnect, chatGptConnectionText, chatGptDisconnect, chatGptDisconnectText, chatGptStatus } from "./developer/chatgpt.js";
-import { developerLogin } from "./developer/login.js";
+import { developerLogin, loginInvite } from "./developer/login.js";
 import { registerLessonsReplayCommand } from "./developer/lessons-replay.js";
 import { fetchDeveloperWorkspaces, type DeveloperWorkspacesResult } from "./developer/workspaces.js";
 import { runWorkspacesCommand } from "./workspaces-ui/index.js";
@@ -330,13 +330,18 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
     .option("--admin", "sign in as an administrator with the admin identity provider (the default when no URL is given)", false)
     .option("--no-browser", "developer sign-in: print the sign-in link instead of opening a browser")
     .option("--callback-port <port>", "fixed loopback callback port registered with the OIDC client", parsePort, DEFAULT_CALLBACK_PORT)
-    .action(async (url: string | undefined, options: { admin: boolean; browser: boolean; callbackPort: number }, command: Command) => {
+    .option("--company <id>", "developer sign-in with an invite: the company's ID, from the invite")
+    .option("--invite <secret>", "developer sign-in with an invite: the invite itself (rvlink_...), which works once")
+    .action(async (url: string | undefined, options: { admin: boolean; browser: boolean; callbackPort: number; company?: string; invite?: string }, command: Command) => {
       const globals = globalOptions(command);
       if (url !== undefined && options.admin) {
         throw agentXError("CONFIG_INVALID", "use either agentx login <url> (developer sign-in) or agentx login --admin, not both");
       }
+      const invite = loginInvite(options.company, options.invite);
+      if (invite !== undefined && url === undefined) throw agentXError("CONFIG_INVALID", "an invite is for developer sign-in: agentx login <url> --company <id> --invite <invite>");
       if (url !== undefined) {
         const result = await developerLogin({
+          ...(invite === undefined ? {} : { invite }),
           url,
           allowLoopback: globals.allowLoopback,
           browser: options.browser,
