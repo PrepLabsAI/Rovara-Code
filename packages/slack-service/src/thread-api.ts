@@ -14,6 +14,7 @@ import {
 } from "@agentx/contracts";
 import { ControlPlaneApi } from "@agentx/orchestrator/control-plane-api";
 import { pollOperation } from "@agentx/orchestrator/event-client";
+import { ServiceRequestError } from "./error-fields.js";
 import type { ThreadServiceApi } from "./processor.js";
 import { threadWorkspaceRequest } from "./thread-workspace-request.js";
 
@@ -27,7 +28,7 @@ export async function serviceRequestWith(signedFetch: typeof fetch, url: string,
   const parsed = await response.json() as Record<string, unknown>;
   if (!response.ok) {
     const error = parsed.error as { code?: string; message?: string } | undefined;
-    throw new Error(`${failure}: ${error?.code ?? response.status} ${error?.message ?? ""}`.trim());
+    throw new ServiceRequestError(`${failure}: ${error?.code ?? response.status} ${error?.message ?? ""}`.trim(), response.status, typeof error?.code === "string" ? error.code : undefined);
   }
   delete parsed.requestId;
   return parsed;

@@ -1,9 +1,11 @@
 // Task 21: a plain top-level @AgentX request, which the Slack ingress queued with the routing mark once Slack had its
-// answer. Small talk gets a fixed reply first (smart intake, no model). Otherwise the classifier model sorts it: a question is answered by the chat agent, like any chat request; anything
+// answer. Small talk gets a fixed reply first (smart intake, no model). Otherwise the classifier model sorts it: a question is answered by the answer service (#1668: on the Slack queue there is no
+// chat agent behind it, so a decline is said in the thread); anything
 // else gets a card suggesting Quick or Full (or, unclear, offering all three), and nothing starts until its requester
 // presses a button there, which the Slack ingress Lambda answers.
 import { DeleteCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import {
+  ANSWER_WORDS,
   quickAutoStartedMessage,
   routedChoiceId,
   slackThreadSubject,
@@ -19,6 +21,7 @@ import {
   type SlackThread,
 } from "@agentx/contracts";
 import type { RequestRoute, RequestRouter } from "@agentx/orchestrator/request-router";
+import { errorFields } from "./error-fields.js";
 import type { ServiceLog } from "./processor.js";
 
 /** Said when the card could not be posted, so the requester is not left in silence. */
@@ -47,14 +50,17 @@ export interface RequestRoutingDependencies {
   autoStart?(input: { message: SlackRequestMessage; requestId: string }): Promise<QuickAutoStartResult>;
   /** Decision 147: records that AgentX answered this request's sender in its thread (small talk, a card, a start, or a chat answer); never throws. */
   answered?(message: SlackRequestMessage): Promise<void>;
-  /** Answers the request as the chat agent does any chat request. */
-  answer(message: SlackRequestMessage): Promise<void>;
+  /**
+   * Answers a question the answer service declined, as the chat agent does any chat request (the channel adapters' path). Absent (the Slack queue, #1668): nothing else answers, so the answer
+   * service's decline is said in the thread, and a question it could not be asked hears the fixed "couldn't answer" words.
+   */
+  answer?(message: SlackRequestMessage): Promise<void>;
   /**
    * Lead 4 J2 (DEC 254z, 254zza): the smart Just answer. Tried first for a question and for an unclear message the classifier read cleanly. `handled`: the answer (or its fixed refusal) is in the thread,
    * and nothing else is done for this request. `declined`: nothing was said, and the request goes the way it always did (the chat agent for a question, the card for an unclear message). Absent: every
    * request goes the way it always did. Never throws.
    */
-  justAnswer?(message: SlackRequestMessage): Promise<"handled" | "declined">;
+  justAnswer?(message: SlackRequestMessage, options?: { final?: boolean }): Promise<"handled" | "declined">;
   /** Tells the thread's queued-request count that this request is done (the chat agent's path does so itself). */
   finish(subject: string): Promise<void>;
   log: ServiceLog;
@@ -83,67 +89,115 @@ async function routeOnce(message: SlackRequestMessage, deps: RequestRoutingDepen
     await finishQuietly(message, deps);
     return;
   }
-  let route: RequestRoute;
-  if (deps.route === undefined) {
-    route = { kind: "unclear", outcome: "unavailable" };
-  } else {
-    try {
-      route = await deps.route(message.text);
-    } catch {
-      route = { kind: "unclear", outcome: "invalid" };
-    }
-  }
+  const route = await classify(message.text, deps);
   const choiceId = routedChoiceId(message.eventId);
   deps.log("route.classified", { eventId: message.eventId, choiceId, kind: route.kind, outcome: route.outcome, latencyMs: Math.max(0, now() - startedAt) });
-  // Answer first (DEC 254z): a question, or an unclear message the classifier read cleanly, is answered by the answer service. A classifier that failed (unavailable, invalid, timeout) still gets the card.
-  if (deps.justAnswer !== undefined && (route.kind === "question" || (route.kind === "unclear" && route.outcome === "ok"))) {
-    let outcome: "handled" | "declined" = "declined";
-    try {
-      outcome = await deps.justAnswer(message);
-    } catch (error) {
-      deps.log("route.just_answer_failed", { eventId: message.eventId, errorName: errorName(error) });
-    }
-    deps.log("route.just_answer", { eventId: message.eventId, choiceId, outcome });
-    if (outcome === "handled") {
-      await finishQuietly(message, deps);
-      return;
-    }
-  }
-  if (route.kind === "question") {
-    await deps.answer(message);
-    return;
-  }
-  // Decision 134: only a usable "small change" answer is tried on its own; unclear, large, or any classifier failure never is.
-  if (route.kind === "small_change" && route.outcome === "ok" && deps.autoStart !== undefined) {
-    let result: QuickAutoStartResult | undefined;
-    try {
-      result = await deps.autoStart({ message, requestId: choiceId });
-    } catch (error) {
-      deps.log("route.auto_start_failed", { eventId: message.eventId, choiceId, errorName: errorName(error) });
-    }
-    if (result?.started === true) {
-      deps.log("route.auto_started", { eventId: message.eventId, choiceId, taskId: result.taskId });
-      const started = quickAutoStartedMessage({ requesterId: message.userId, taskId: result.taskId });
-      await deps.notify(message.thread, started.text, started.blocks)
-        .catch((error: unknown) => deps.log("route.auto_started_notice_failed", { eventId: message.eventId, errorName: errorName(error) }));
-      await finishQuietly(message, deps);
-      return;
-    }
-    if (result !== undefined) deps.log("route.auto_start_skipped", { eventId: message.eventId, choiceId, reason: result.reason, ...(result.code === undefined ? {} : { code: result.code }) });
-  }
+  // A question is always done by answeredFirst.
+  if (await answeredFirst(message, route, choiceId, deps) || route.kind === "question") return;
+  if (await autoStarted(message, route, choiceId, deps)) return;
   try {
     await deps.offer({ thread: message.thread, userId: message.userId, instructions: message.text, choiceId, suggestion: route.kind });
   } catch (error) {
     // Never retried: a redelivery would only come after the queue's 15-minute visibility timeout. The requester is told
     // at once, and the request counts as done, as the chat agent's path does with a request it could not run.
-    deps.log("route.offer_failed", { eventId: message.eventId, choiceId, errorName: errorName(error) });
+    deps.log("route.offer_failed", { eventId: message.eventId, choiceId, ...errorFields(error) });
     await deps.notify(message.thread, ROUTE_CARD_FAILED_TEXT)
       .catch((postError: unknown) => deps.log("route.card_failed_notice_failed", { eventId: message.eventId, errorName: errorName(postError) }));
   }
   await finishQuietly(message, deps);
 }
 
-async function finishQuietly(message: SlackRequestMessage, deps: RequestRoutingDependencies): Promise<void> {
+/** The classifier's route; no classifier is `unavailable`, and one that threw is `invalid`. */
+async function classify(text: string, deps: RequestRoutingDependencies): Promise<RequestRoute> {
+  if (deps.route === undefined) return { kind: "unclear", outcome: "unavailable" };
+  try {
+    return await deps.route(text);
+  } catch {
+    return { kind: "unclear", outcome: "invalid" };
+  }
+}
+
+/**
+ * Answer first (DEC 254z): a question, or an unclear message the classifier read cleanly, is answered by the answer service. A classifier that failed (unavailable, invalid, timeout) still gets the
+ * card. A question is always done here: answered, given to the chat agent where there is one, or (#1668, the Slack queue: nothing behind it) its decline said by the door and anything else said in the
+ * fixed "couldn't answer" words. True when the request is done.
+ */
+async function answeredFirst(message: SlackRequestMessage, route: RequestRoute, choiceId: string, deps: RequestRoutingDependencies): Promise<boolean> {
+  if (deps.justAnswer !== undefined && (route.kind === "question" || (route.kind === "unclear" && route.outcome === "ok"))) {
+    const final = route.kind === "question" && deps.answer === undefined;
+    let outcome: "handled" | "declined" = "declined";
+    try {
+      outcome = final ? await deps.justAnswer(message, { final }) : await deps.justAnswer(message);
+    } catch (error) {
+      deps.log("route.just_answer_failed", { eventId: message.eventId, ...errorFields(error) });
+    }
+    deps.log("route.just_answer", { eventId: message.eventId, choiceId, outcome });
+    if (outcome === "handled") {
+      await finishQuietly(message, deps);
+      return true;
+    }
+  }
+  if (route.kind !== "question") return false;
+  if (deps.answer !== undefined) {
+    await deps.answer(message);
+    return true;
+  }
+  await notifyUnanswered(message, deps);
+  await finishQuietly(message, deps);
+  return true;
+}
+
+/** Decision 134: only a usable "small change" answer is tried on its own; unclear, large, or any classifier failure never is. True when Quick started and the thread was told. */
+async function autoStarted(message: SlackRequestMessage, route: RequestRoute, choiceId: string, deps: RequestRoutingDependencies): Promise<boolean> {
+  if (route.kind !== "small_change" || route.outcome !== "ok" || deps.autoStart === undefined) return false;
+  let result: QuickAutoStartResult | undefined;
+  try {
+    result = await deps.autoStart({ message, requestId: choiceId });
+  } catch (error) {
+    deps.log("route.auto_start_failed", { eventId: message.eventId, choiceId, ...errorFields(error) });
+  }
+  if (result?.started === true) {
+    deps.log("route.auto_started", { eventId: message.eventId, choiceId, taskId: result.taskId });
+    const started = quickAutoStartedMessage({ requesterId: message.userId, taskId: result.taskId });
+    await deps.notify(message.thread, started.text, started.blocks)
+      .catch((error: unknown) => deps.log("route.auto_started_notice_failed", { eventId: message.eventId, errorName: errorName(error) }));
+    await finishQuietly(message, deps);
+    return true;
+  }
+  if (result !== undefined) deps.log("route.auto_start_skipped", { eventId: message.eventId, choiceId, reason: result.reason, ...(result.code === undefined ? {} : { code: result.code }) });
+  return false;
+}
+
+/**
+ * #1668: a request the person asked to have answered, which the Slack ingress queues with no routing mark: "Just answer" (the card's button or a typed `answer`), a `chat:` request, or a plain reply in
+ * a thread. Only the answer service answers these. The chat agent no longer runs on the Slack queue: every control-plane route it used finds a project by name alone, in the old no-company layout, and
+ * is refused. Whatever happens, the thread hears something and the request is done, so nothing is left for SQS to redeliver into the same failure.
+ */
+export async function answerSlackRequest(
+  message: SlackRequestMessage,
+  deps: Pick<RequestRoutingDependencies, "justAnswer" | "notify" | "answered" | "finish" | "log">,
+): Promise<void> {
+  let outcome: "handled" | "declined" = "declined";
+  if (deps.justAnswer !== undefined) {
+    try {
+      outcome = await deps.justAnswer(message, { final: true });
+    } catch (error) {
+      deps.log("answer.request_failed", { eventId: message.eventId, ...errorFields(error) });
+    }
+  }
+  deps.log("answer.request", { eventId: message.eventId, outcome });
+  if (outcome !== "handled") await notifyUnanswered(message, deps);
+  await finishQuietly(message, deps);
+  await deps.answered?.(message);
+}
+
+/** The fixed words for a request that could not be answered at all. Never throws. */
+async function notifyUnanswered(message: SlackRequestMessage, deps: Pick<RequestRoutingDependencies, "notify" | "log">): Promise<void> {
+  await deps.notify(message.thread, ANSWER_WORDS.unavailable)
+    .catch((error: unknown) => deps.log("answer.unanswered_notice_failed", { eventId: message.eventId, ...errorFields(error) }));
+}
+
+async function finishQuietly(message: SlackRequestMessage, deps: Pick<RequestRoutingDependencies, "finish" | "log">): Promise<void> {
   try {
     await deps.finish(slackThreadSubject(message.thread));
   } catch (error) {

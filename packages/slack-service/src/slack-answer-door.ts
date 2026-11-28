@@ -5,14 +5,16 @@
 //   - the answer's words as the answer service wrote them, made safe for Slack (no mention, link or channel notice can come out of a model's or the wiki's words);
 //   - at most ONE button, "Start a Quick task", only when the answer carries it. It is the existing Quick choice (same saved request, same requester-only press, same Start path and checks); the saved
 //     request's text is the person's own question followed by the answer as untrusted data, which the control plane framed. Nothing starts by itself.
-//   - a decline (answers not set up, no role, no bound channel, not a question this door takes) changes nothing: the caller does what it did before, so the chat agent still answers questions and the card
-//     still offers the choices. A refusal (rate, spending limit, a fault) is said once, in fixed words, in the same message.
+//   - a decline (answers not set up, no role, no bound channel, not a question this door takes) changes nothing: the caller does what it did before (the card still offers the choices for an unclear
+//     message). #1668: where nothing else answers (`final`: "Just answer", a `chat:` request, a plain reply in a thread, a routed question), the decline is said in fixed words instead.
+//     A refusal (rate, spending limit, a fault) is said once, in fixed words, in the same message.
 // Nothing the person wrote or the answer said is logged.
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import {
   ANSWER_WORDS, SLACK_ANSWER_QUESTION_MAX, SLACK_ANSWER_WORDS, routedChoiceId, slackAnswerCard, workflowChoiceKey, workflowChoicePut, workflowChoiceQuestionUpdate,
   type AnswerResponse, type SlackAnswerAsk, type SlackAnswerResult, type SlackRequestMessage, type SlackThread,
 } from "@agentx/contracts";
+import { errorFields } from "./error-fields.js";
 import type { ServiceLog } from "./processor.js";
 
 /** The control plane's side of the door: the Slack thread's own client (slack-thread-api.ts `askAnswer`). */
@@ -42,7 +44,8 @@ export interface AnswerDoorDeps {
   log: ServiceLog;
 }
 
-export type AnswerDoor = (message: SlackRequestMessage) => Promise<"handled" | "declined">;
+/** `final` (#1668): nothing else in Slack answers this request, so a decline is said in fixed words too, and the door answers `handled`. */
+export type AnswerDoor = (message: SlackRequestMessage, options?: { final?: boolean }) => Promise<"handled" | "declined">;
 
 const LOOKING_DELAY_MS = 1_500;
 
@@ -53,6 +56,7 @@ export function questionOf(text: string): string | undefined {
 }
 
 const REFUSAL_WORDS = { rate: ANSWER_WORDS.rate, limit_reached: ANSWER_WORDS.limitReached, unavailable: ANSWER_WORDS.unavailable } as const;
+const DECLINE_WORDS = { not_available: SLACK_ANSWER_WORDS.notAvailable, no_role: SLACK_ANSWER_WORDS.noRole, bad_question: SLACK_ANSWER_WORDS.badQuestion } as const;
 
 /** One line of code place, safe inside a Slack code span. */
 const place = (source: AnswerResponse["sources"][number]): string => "kind" in source ? "Task state" : `${source.repo}/${source.path}:${String(source.line)}${source.lineEnd === undefined ? "" : `-${String(source.lineEnd)}`}`.replace(/[`\n\r]/gu, "'");
@@ -76,13 +80,13 @@ export function answerSlackText(answer: AnswerResponse): string {
 
 export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
   const delayMs = deps.lookingDelayMs ?? LOOKING_DELAY_MS;
-  return async function answerDoor(message) {
+  return async function answerDoor(message, options = {}) {
     const fields = { eventId: message.eventId };
     const question = questionOf(message.text);
     const api = deps.api(message);
     if (question === undefined || api.askAnswer === undefined) {
       deps.log("answer.declined", { ...fields, reason: question === undefined ? "not_a_question" : "no_api" });
-      return "declined";
+      return await decline({ thread: message.thread, lookingTs: undefined, words: question === undefined ? SLACK_ANSWER_WORDS.badQuestion : ANSWER_WORDS.unavailable, final: options.final === true, fields });
     }
     const thread = message.thread;
     const choiceId = routedChoiceId(message.eventId);
@@ -98,16 +102,14 @@ export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
     try {
       result = await api.askAnswer({ requestId: choiceId, question });
     } catch (error) {
-      deps.log("answer.failed", { ...fields, errorName: errorName(error) });
+      deps.log("answer.failed", { ...fields, ...errorFields(error) });
     }
     if (timer !== undefined) clearTimeout(timer);
     const lookingTs = looking === undefined ? undefined : await looking;
 
     if (result?.status === "declined") {
       deps.log("answer.declined", { ...fields, reason: result.reason });
-      // The "Looking..." line of an answer that was not made goes away; the caller then does what it did before.
-      if (lookingTs !== undefined) await deps.remove?.(thread, lookingTs).catch((error: unknown) => deps.log("answer.looking_not_removed", { ...fields, errorName: errorName(error) }));
-      return "declined";
+      return await decline({ thread, lookingTs, words: DECLINE_WORDS[result.reason], final: options.final === true, fields });
     }
 
     // Said in fixed words, in the same message.
@@ -139,6 +141,21 @@ export function createAnswerDoor(deps: AnswerDoorDeps): AnswerDoor {
     }
     return "handled";
   };
+
+  /**
+   * A decline. Where nothing else answers the request (`final`, #1668) it is said in fixed words, in the one message. Otherwise nothing is said: the "Looking..." line of an answer that was not made
+   * goes away, and the caller does what it did before. Never throws.
+   */
+  async function decline(input: { thread: SlackThread; lookingTs: string | undefined; words: string; final: boolean; fields: Record<string, string> }): Promise<"handled" | "declined"> {
+    if (input.final) {
+      await deliver({ thread: input.thread, lookingTs: input.lookingTs, text: input.words, fields: input.fields });
+      return "handled";
+    }
+    if (input.lookingTs !== undefined) {
+      await deps.remove?.(input.thread, input.lookingTs).catch((error: unknown) => deps.log("answer.looking_not_removed", { ...input.fields, errorName: errorName(error) }));
+    }
+    return "declined";
+  }
 
   /** Puts the words in Slack: the "Looking..." line edited, or one new message. Answers the message's timestamp, or undefined when nothing could be put there. Never throws. */
   async function deliver(input: { thread: SlackThread; lookingTs: string | undefined; text: string; blocks?: unknown[]; fields: Record<string, string> }): Promise<string | undefined> {

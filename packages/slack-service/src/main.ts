@@ -19,7 +19,7 @@ import {
 } from "@aws-sdk/client-sqs";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import {
-  SLACK_CHAT_ATTRIBUTE, SLACK_NOTE_TS_ATTRIBUTE, SLACK_QUEUED_BEHIND_ATTRIBUTE, SLACK_ROUTE_ATTRIBUTE, SLACK_TASK_ID_ATTRIBUTE, channelEventGroupId, confirmationBlocks,
+  SLACK_CHAT_ATTRIBUTE, SLACK_NOTE_TS_ATTRIBUTE, SLACK_QUEUED_BEHIND_ATTRIBUTE, SLACK_ROUTE_ATTRIBUTE, SLACK_TASK_ID_ATTRIBUTE, channelEventGroupId,
   slackThreadOf, isPageCommentRoute, queuedBehindOf, routeOf, sharedNoticeClaim, taskQuestionOf, usableWebhookSecret, type ChannelEvent, type ConversationRef, type SlackRequestMessage, type SlackThread,
 } from "@agentx/contracts";
 import { channelRequestHandler, readChannelQueueItem } from "./channel-requests.js";
@@ -32,7 +32,6 @@ import type { ProcessorMessage, ServiceLog, ThreadStore, TurnInput } from "./pro
 import { runConsumer } from "./slack-consumer.js";
 import { createSlackAdapterClient } from "./slack-adapter-client.js";
 import { slackChannelRequests } from "./slack-channel.js";
-import { processSlackRequest } from "./slack-processor.js";
 import { withSlackThreadRoutes, type SlackThreadServiceApi } from "./slack-thread-api.js";
 import { createSignedServiceFetch } from "./signing-fetch.js";
 import { createThreadApi } from "./thread-api.js";
@@ -41,9 +40,9 @@ import { classifierTimeoutMs, createHostedClassifier, createHostedRequestRouter,
 import { classifierForTurn, refusalWords, requestRouterFor, resolveTurnModels, turnRefusalWords } from "./slack-company-models.js";
 import { createAnswerChoices, createAnswerDoor } from "./slack-answer-door.js";
 import { createChoiceOffer, routeSlackRequest } from "./request-routing.js";
+import { slackQueueHandler } from "./slack-queue.js";
 import { createContinuationRecorder } from "./thread-continuation.js";
 import { DynamoTurnRecordWriter } from "./turn-records.js";
-import { handlePageComment } from "./page-comment.js";
 import { handleTaskQuestion, runTaskAnswer } from "./task-question.js";
 
 export function createSlackServiceDelivery(options: Parameters<typeof createWorkspaceSlackClients>[0]) {
@@ -536,21 +535,9 @@ log("service.started", {
 });
 const offerChoice = createChoiceOffer({ documentClient, tableName: threadsTableName, post: (thread, text, blocks) => postToSlack(thread, text, blocks), log });
 const rememberAnswered = createContinuationRecorder({ documentClient, tableName: threadsTableName, log });
-await runConsumer(queue, (message, { route, taskQuestion, ...context }) => taskQuestion !== undefined
-  ? handleTaskQuestion(message, taskQuestion, {
-    route: routerFor(message),
-    answer: (question) => runTaskAnswer(message, taskQuestion, question, { api: threadApi(message), runTurn, ...(context.handoff === undefined ? {} : { handoff: context.handoff }) }),
-    post: async (thread, text) => { await postToSlack(thread, text); },
-    postPrivate: (thread, userId, text) => slackDelivery.ephemeral(thread, userId, text),
-    markAnswered: async (input) => {
-      const api = threadApi(message);
-      if (api.markThreadNoteAnswered === undefined) throw new Error("marking a note answered is unavailable in this deployment");
-      await api.markThreadNoteAnswered(input);
-    },
-    finish: (subject) => threads.finish(subject),
-    log })
-  : route === "suggest"
-  ? routeSlackRequest(message, {
+// #1668: the Slack queue's requests go to the company's own services only (slack-queue.ts); none runs the chat agent, whose control-plane routes find a project by name alone and are refused.
+await runConsumer(queue, slackQueueHandler({
+  routing: (message) => ({
     // Decision 147: the person AgentX answered here may reply without a mention for the next 24 hours.
     answered: (request) => rememberAnswered(request.thread, request.userId), route: routerFor(message), offer: offerChoice, justAnswer: answerDoor,
     notify: async (thread, text, blocks) => { await postToSlack(thread, text, blocks); },
@@ -560,47 +547,20 @@ await runConsumer(queue, (message, { route, taskQuestion, ...context }) => taskQ
       if (api.startQuickFromIntake === undefined) return { started: false, reason: "start_refused" };
       return api.startQuickFromIntake({ requestId });
     },
-    answer: (question) => processRequest(question, context).then(async (result) => { await rememberAnswered(question.thread, question.userId, { assistant: true }); return result; }), finish: (subject) => threads.finish(subject), log })
-  : processRequest(message, context).then(async (result) => { await rememberAnswered(message.thread, message.userId, { assistant: true }); return result; }), {
+    finish: (subject) => threads.finish(subject),
+    log,
+  }),
+  postPrivate: (thread, userId, text) => slackDelivery.ephemeral(thread, userId, text),
+}), {
   concurrency,
   maxReceiveCount: MAX_RECEIVE_COUNT,
   visibilitySeconds: VISIBILITY_SECONDS,
   heartbeatMilliseconds: 5 * 60 * 1_000,
   signal: controller.signal,
   handoffMilliseconds: HANDOFF_MILLISECONDS,
-  // Spec 061 slice 2: a task page comment, answered in task mode and written back; nothing is posted in Slack.
-  pageComment: (comment, { handoff }) => {
-    const { pageComment: target, ...request } = comment;
-    const api = threadApi(request);
-    return handlePageComment(comment, {
-      answer: (question) => runTaskAnswer(request, target, question, { api, runTurn, ...(handoff === undefined ? {} : { handoff }) }),
-      markAnswered: async (input) => {
-        if (api.markCommentAnswered === undefined) throw new Error("comment answers are unavailable in this deployment");
-        await api.markCommentAnswered(input);
-      },
-      log,
-    });
-  },
   log,
 });
 
-function processRequest(message: SlackRequestMessage, context: Parameters<typeof processSlackRequest>[2]): Promise<void> {
-  return processSlackRequest(message, {
-    api: threadApi,
-    threads,
-    runTurn,
-    post: async (thread, text) => { await postToSlack(thread, text); },
-    log,
-    confirmations,
-    postConfirmation: async (thread, confirmation, text) => { await postToSlack(thread, text, confirmationBlocks(text, confirmation.confirmationId)); },
-    postWithBlocks: async (thread, text, blocks) => { await postToSlack(thread, text, blocks); },
-    // Issue 219: a progress post Slack does not answer is given up after ten seconds.
-    postProgress: (thread, text) => postToSlack(thread, text, undefined, AbortSignal.timeout(10_000)),
-    updateMessage: (thread, ts, text) => slackDelivery.update(thread, ts, text),
-    turnRecords: new DynamoTurnRecordWriter(documentClient, turnRecordsTableName),
-    userName: (userId) => slackUserName(message.thread, userId),
-  }, context);
-}
 await channelConsumer;
 log("service.stopped", {});
 // Issue 157: a handed-off turn may still be winding down in this process; its message already

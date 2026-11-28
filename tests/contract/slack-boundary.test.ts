@@ -93,6 +93,6 @@ describe("the Slack boundary (spec 062 SC-004)", () => {
 
   it("finds a Slack import where there is one", () => {
     expect(slackUses(`${SERVICE}/slack-processor.ts`)).toContain("imports SlackRequestMessage from @agentx/contracts");
-    expect(slackUses(`${SERVICE}/main.ts`)).toContain("imports Slack module ./slack-processor.js");
+    expect(slackUses(`${SERVICE}/main.ts`)).toContain("imports Slack module ./slack-queue.js");
   });
 });
