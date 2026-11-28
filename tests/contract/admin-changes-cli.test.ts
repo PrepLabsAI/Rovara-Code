@@ -1,6 +1,7 @@
 // tests/contract/admin-changes-cli.test.ts
-// Spec 025 FR-052, E17: the CLI exports change records, and grants or revokes project access
-// through the change path: it shows the effect, asks, and applies with the cli method.
+// Spec 025 FR-052, E17: the CLI exports change records, and makes install admin changes (sign-in clients, invite codes)
+// through the change path: it shows the effect, asks, and applies with the cli method. #1673: project grant and revoke
+// change members as the signed-in person instead (project-access-cli.test.ts); their flag checks stay here.
 import { EventEmitter } from "node:events";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -231,15 +232,6 @@ describe("the commands (E17)", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("revoke: a no declines with the cli method", async () => {
-    const session = await signedIn();
-    const { fetch, calls } = control({ "POST /v1/admin/changes": { change: { ...view("pending"), kind: "revoke_project_access" } }, [`POST /v1/admin/changes/${CHANGE}/decline`]: { change: view("declined") } });
-    expect(await executeCli([...session.globals, "admin", "project", "revoke", "--project", "payments", "--developer", "U0NEW00001"], session.io(fetch, { confirm: async () => false }))).toBe(0);
-    expect(calls[0]?.body).toMatchObject({ change: { kind: "revoke_project_access" } });
-    expect(calls[1]).toMatchObject({ path: `/v1/admin/changes/${CHANGE}/decline`, body: { method: "cli", reason: "declined" } });
-    expect(session.stdout()).toContain("declined");
-  });
-
   it("without --yes and without a terminal, refuses before planning anything", async () => {
     const session = await signedIn();
     const fetch = vi.fn() as unknown as typeof globalThis.fetch;
@@ -263,13 +255,13 @@ describe("the commands (E17)", () => {
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
     try {
       const pipe = new PassThrough();
-      expect(await executeCli([...session.globals, "admin", "project", "grant", "--project", "payments", "--developer", "U0NEW00001"], session.io(fetch, { stdin: pipe }))).toBe(7);
+      expect(await executeCli([...session.globals, "admin", "company-invite", "self-serve", "on"], session.io(fetch, { stdin: pipe }))).toBe(7);
       expect(session.stderr()).toContain("[CONFIRMATION_UNAVAILABLE]");
       expect(calls).toHaveLength(0);
       const terminal: PassThrough & { isTTY?: boolean } = new PassThrough();
       terminal.isTTY = true;
       terminal.write("y\r");
-      expect(await executeCli([...session.globals, "admin", "project", "grant", "--project", "payments", "--developer", "U0NEW00001"], session.io(fetch, { stdin: terminal }))).toBe(0);
+      expect(await executeCli([...session.globals, "admin", "company-invite", "self-serve", "on"], session.io(fetch, { stdin: terminal }))).toBe(0);
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: tty, configurable: true });
     }

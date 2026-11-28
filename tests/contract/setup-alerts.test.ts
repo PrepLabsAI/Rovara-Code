@@ -303,6 +303,8 @@ describe("the connectors step", () => {
         adminSession: async () => ({ controlPlaneUrl: "https://cp.example.test", accessToken: "t" }),
       });
       await expect(connectorsStep().run(made, withProject())).rejects.toThrow("Fix it, then run agentx --env staging init again");
+      // #1673: the revision is registered as the person signed in with `rovara login`; the credential with the install admin's sign-in.
+      expect(plane.requests.filter((request) => request.method === "POST").map((request) => [request.path, request.token])).toEqual([["/v1/admin/credentials", "t"], ["/v1/dev/projects", "person-token"]]);
     } finally {
       await rm(configDir, { recursive: true, force: true });
     }

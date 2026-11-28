@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { tokenStoreKey } from "../../packages/cli/src/auth.js";
+import { developerTokenKey, saveDeveloperEnvironment } from "../../packages/cli/src/developer/config.js";
 import { executeCli } from "../../packages/cli/src/main.js";
 import { writeEnvironmentSettings } from "../../packages/cli/src/environments/settings.js";
 import { InMemoryTokenStore } from "../../packages/cli/src/token-store.js";
@@ -30,6 +31,10 @@ async function context(withModels: boolean) {
   }), "utf8");
   const tokens = new InMemoryTokenStore();
   await tokens.set(tokenStoreKey(deployment.auth), { accessToken: "access-secret", expiresAt: Date.now() + 60_000 });
+  // #1673: the project is registered as the person signed in with `rovara login` for the environment.
+  const issuer = `${deployment.controlPlaneUrl}/v1/auth`;
+  await saveDeveloperEnvironment(directory, "staging", { url: deployment.controlPlaneUrl, issuer, tokenEndpoint: `${issuer}/token`, revocationEndpoint: `${issuer}/revoke` });
+  await tokens.set(developerTokenKey(issuer), { accessToken: "person-token", refreshToken: `agxr_${"a".repeat(43)}`, expiresAt: Date.now() + 3_600_000 });
   const store = new MemoryParameterStore();
   return { directory, projectFile, tokens, store, globals: ["--config-dir", directory, "--deployment-file", deploymentFile, "--allow-loopback", "--env", "staging"] };
 }

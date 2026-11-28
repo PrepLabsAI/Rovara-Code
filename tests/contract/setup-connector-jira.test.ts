@@ -15,6 +15,8 @@ const TOKEN = `ATATT${"t".repeat(187)}`; // about 192 characters, as Atlassian's
 const CLOUD = "0f1e2d3c-4b5a-4968-8776-655443322110";
 const FOUNDATION = { Ec2WorkerLaunchTemplateId: "lt-0123456789abcdef0", Ec2WorkerSubnets: "us-east-1a=subnet-0aaa1111bbbb2222c" };
 const session = { controlPlaneUrl: "https://cp.example.test", accessToken: "admin-token" };
+/** #1673: the person signed in with `rovara login`, who registers the revision. */
+const person = { controlPlaneUrl: "https://cp.example.test", accessToken: "person-token" };
 let configDir: string;
 
 beforeEach(async () => {
@@ -36,7 +38,7 @@ function input(overrides: {
 } = {}) {
   const plane = overrides.plane ?? fakeControlPlane();
   return {
-    env: "staging", session, projectName: "payments-api", secrets: overrides.secrets ?? memoryInitSecrets(),
+    env: "staging", session, person, projectName: "payments-api", secrets: overrides.secrets ?? memoryInitSecrets(),
     prompter: scriptedPrompter(overrides.script ?? []),
     processEnv: {}, write: (line: string) => { overrides.lines?.push(line); },
     services: { fetch: plane.fetch, configDir, stackOutputs: async () => FOUNDATION, vendors: overrides.vendors ?? fakeVendors() },

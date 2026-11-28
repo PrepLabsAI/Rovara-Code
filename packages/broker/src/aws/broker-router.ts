@@ -89,7 +89,6 @@ export interface AdminHttpHooks {
   retryProjectSetupAsAdministrator: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, executionId: string, body: unknown) => Promise<unknown>;
   routeSetupProposal: (dependencies: AwsBrokerDependencies, request: AdaptedHttpRequest, identity: AuthenticatedIdentity, body: unknown) => Promise<BrokerHttpResponse>;
   routeSetupApproval: (dependencies: AwsBrokerDependencies, request: AdaptedHttpRequest, identity: AuthenticatedIdentity, body: unknown) => Promise<BrokerHttpResponse>;
-  registerProject: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, body: unknown) => Promise<unknown>;
   adminModelChecks: (dependencies: AwsBrokerDependencies, method: string, checkId: string | undefined, body: unknown, requestId: string) => Promise<BrokerHttpResponse>;
   prepareWorkspace: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, body: unknown) => Promise<unknown>;
   putSlackBinding: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, teamId: string, channelId: string, body: unknown) => Promise<unknown>;
@@ -417,7 +416,6 @@ async function dispatchAdminRuntimeAndSetup(
   }
   if (request.method === "POST" && url.pathname === "/v1/admin/projects/setup-proposals") return hooks.routeSetupProposal(dependencies, request, identity, body);
   if (request.method === "POST" && url.pathname === "/v1/admin/projects/setup-approvals") return hooks.routeSetupApproval(dependencies, request, identity, body);
-  if (request.method === "POST" && url.pathname === "/v1/admin/projects") return json(await hooks.registerProject(dependencies, identity, body), request.requestId, 201);
   return dispatchAdminCredentialsAndRuntimeStatus(dependencies, identity, request, url, body);
 }
 

@@ -71,6 +71,7 @@ import { READY_LINE, stageLine, STEP_PLAN, stoppedLine, terminalStepLine } from 
 import type { WizardPlan, WizardResume } from "./ui/protocol.js";
 import { kmsTokenSeal, SETUP_LOGIN_PATH, setupPageLogin, type TokenSeal } from "./ui/setup-auth.js";
 import { dynamoSetupStore, type SetupStore } from "./ui/setup-store.js";
+import { developerAccessToken } from "../developer/session.js";
 
 /** The install in the cloud: how long the GitHub step waits for the person on the setup page. */
 export const CLOUD_GITHUB_WAIT_MS = 60 * 60 * 1000;
@@ -1013,6 +1014,11 @@ async function init(options: InitOptions, deps: InitCliDependencies, services: {
     });
   };
 
+  const personSession = async () => {
+    const signedIn = await developerAccessToken({ home: services.home, tokenStore: setup.tokenStore, fetch: fetchImplementation }, env);
+    return { controlPlaneUrl: signedIn.entry.url, accessToken: signedIn.accessToken };
+  };
+
   let deployment: Promise<PreparedDeployment> | undefined;
   const context: InitContext = {
     env,
@@ -1061,6 +1067,7 @@ async function init(options: InitOptions, deps: InitCliDependencies, services: {
     runPrerequisites: () => runPrerequisites(),
     setup,
     adminSession,
+    personSession,
     flags: options.finishFlags,
     cliInvocation: session.invocation,
     ...(options.cloud === undefined ? {} : { setupPageUrl: options.cloud.url, githubWaitMs: CLOUD_GITHUB_WAIT_MS }),

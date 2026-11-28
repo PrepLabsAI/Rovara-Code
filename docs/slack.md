@@ -193,8 +193,8 @@ A channel is bound to one project, not to a revision. A thread's workspace is bu
 project's latest registered revision at the moment its compute is first prepared, which is the
 first request that needs the worker, so registering a revision publishes it to every bound channel
 without binding again. A thread that has only answered connector questions so far has no disk
-yet, so it picks up a revision registered after its first message. `admin slack unbind` removes
-the binding, so new mentions in that channel are ignored, but it keeps existing thread workspaces.
+yet, so it picks up a revision registered after its first message. Unlinking the channel on the
+website removes the binding, so new mentions in that channel are ignored, but it keeps existing thread workspaces.
 
 Once prepared, a thread's checkout stays on the revision it was prepared with: `repositories`,
 `setup`, `devcontainer` and `environment` do not change under a running thread, and a failed

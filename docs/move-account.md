@@ -39,16 +39,13 @@ For GitHub, `init` creates a new GitHub App. To keep the old one instead, pass i
 
 ## 3. Register your projects again
 
-`init` registers no project. Register each one from your copy. Sign in as an
-admin of the new environment, then register each file with the new foundation's worker launch
-template and subnets:
+`init` registers no project. Register each one from your copy. Sign in to the new environment as
+yourself (an owner or admin of your company), then register each file. It runs on the new
+install's own EC2 workers:
 
 ```sh
-agentx --env <new env> login --admin
-aws cloudformation describe-stacks --stack-name agentx-<new env>-foundation --region <region> \
-  --query "Stacks[0].Outputs[?OutputKey=='Ec2WorkerLaunchTemplateId' || OutputKey=='Ec2WorkerSubnets']"
-agentx --env <new env> admin project register --file ~/agentx-projects-<old env>/<name>.yaml \
-  --deployment-mode ec2-ebs --launch-template-id <Ec2WorkerLaunchTemplateId> --subnets <Ec2WorkerSubnets>
+agentx --env <new env> login <your new AgentX URL>
+agentx --env <new env> admin project register --file ~/agentx-projects-<old env>/<name>.yaml
 ```
 
 Then bind each project's channel: `agentx --env <new env> channel add --project <name> --channel

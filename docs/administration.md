@@ -50,22 +50,17 @@ environment, `agentx project add` writes this file for you. See
 [`examples/deployment.yaml`](../examples/deployment.yaml) and
 [`examples/projects/`](../examples/projects/).
 
-Log in as an administrator, register the immutable revision, then bind the project's channel. For
-an environment installed with `agentx init`, add `--env <name>` to each command:
+Sign in as yourself, register the immutable revision, then link the project's channel. For an
+environment installed with `agentx init`, add `--env <name>` to each command:
 
 ```sh
-agentx login --callback-port 8765
-
-agentx admin project register \
-  --file "$HOME/.agentx/projects/payments.yaml" \
-  --deployment-mode ec2-ebs \
-  --launch-template-id <Ec2WorkerLaunchTemplateId> \
-  --subnets <Ec2WorkerSubnets>
+agentx login <your AgentX URL>
+agentx admin project register --file "$HOME/.agentx/projects/payments.yaml"
 
 agentx --project payments channel add --channel payments
 ```
 
-`login` performs OIDC Authorization Code + PKCE, opens the managed login page, receives the
+The other admin commands use the admin sign-in, `agentx login --callback-port 8765`. It performs OIDC Authorization Code + PKCE, opens the managed login page, receives the
 callback at `http://127.0.0.1:8765/callback`, and stores the token in the operating-system
 credential store. It must be an account carrying the configured administrator claim, such as
 membership in the Cognito `agentx-admin` group. Opening the bare Cognito domain directly is not a
@@ -76,13 +71,20 @@ Project revisions and runtime bindings are immutable. Increment the YAML `revisi
 registering a changed repository, setup or readiness definition. The channel binding names
 only the project, so a newly registered revision reaches every new thread without binding again.
 
+`admin project register` registers the revision as you, the person signed in with
+`agentx login <url>`, in your company, the same way `project add` does; only an owner or admin of
+your company can. The admin sign-in cannot register a project, because it names no person and no
+company. The project runs on the install's own EC2 workers. The worker flags that older project
+files name in their header (`--deployment-mode`, `--launch-template-id`, `--subnets`) are accepted
+and not used.
+
 The first registration of a project name makes its registrant the project's administrator. A later
-revision must come from an administrator of that project: an instance administrator who is not one
-is refused with 403. To take a project over on purpose, add `--take-ownership --ownership-reason "<why>"`
-to `agentx admin project register`. The reason is required, you become one of the project's
-administrators, and the control plane records who took it over, which project, when and why (a
-`PROJECT_OWNERSHIP_TAKEOVER` row under `PROJECT_TAKEOVER#<project>` in the main table). The
-takeover is never implied: without the flag, no reason or role gets an instance administrator in.
+revision must come from an administrator of that project; anyone else is refused with 403.
+
+`admin project grant` and `admin project revoke` let a person hand tasks to a project, or take that
+away, as you (signed in with `agentx login <url>`): a company owner or admin, or the project's
+administrator. Name the person by Slack user ID, developer ID, or the email or name they have in
+your company. Each command shows the change and asks first, unless `--yes`.
 
 For a private GitHub repository, set its `credentialRef` to the GitHub App credential reference
 configured on the control plane (the maintainers' deployment uses `github-agentx-sdlc`; in an
@@ -120,7 +122,7 @@ and how commands behave without a terminal. Run `agentx --help` or `agentx <comm
 `signin show|enable|disable|check`, `project add`, `channel add`,
 `connector add linear|jira|asana|mcp`, `alerts test`, `login`, `logout`, `whoami`, `workspaces`,
 `mcp`, `mcp install`, `admin project register`, `admin workspace cancel|stop`,
-`admin slack unbind`, `admin credential register|authorize|list`, `admin turns export`, and
+`admin project grant|revoke`, `admin credential register|authorize|list`, `admin turns export`, and
 `admin task share-mode`. Developer commands are `login <url>`, `whoami`, `workspaces`, `logout`,
 `mcp` and `mcp install`. Coding work happens in Slack, or in a developer's AI tool through
 `agentx mcp`.

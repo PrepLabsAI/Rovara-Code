@@ -3,7 +3,8 @@ import type { TransactItem } from "@agentx/contracts";
 import { devRouteOf } from "./dev-route-scopes.js";
 import { withoutDesignReviewMoney } from "../core/task-flow/money-view.js";
 import type { SlackWorkspaceScope } from "@agentx/contracts";
-import { CompanyReadItemLimit, readTaskLegacyProject, recordInCompany } from "./company-check.js";
+import { CompanyReadItemLimit, recordInCompany } from "./company-check.js";
+import { latestRevisionRowFor, requireNamedCompany } from "./company-layout.js";
 // Spec 025 FR-016 to FR-021: the developer task routes. Every task has its own workspace, reached
 // through the existing handlers (DeveloperTaskActions) with the task's owner key. Nothing here
 // reads the deployment mode (FR-024).
@@ -16,7 +17,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 
 import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
+import { AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
 import { z } from "zod";
 import { channelLabel, decideMode, type BoundChannel } from "../developer/share.js";
 import { releaseConflict, releaseItems } from "../developer/limits.js";
@@ -1344,6 +1345,18 @@ async function reloadAdminShareTask(deps: ShareModeDependencies, taskId: string)
   return fresh;
 }
 
+/**
+ * #1673: the latest revision of the task's project, read from the task's own company (`ORG#<company>#PROJECT#<name>`, company-layout.ts), never found by name alone.
+ * A task stored without a named company is refused (requireNamedCompany).
+ */
+async function taskCompanyProject(deps: ShareModeDependencies, task: DeveloperTaskRecord): Promise<Parameters<typeof developerTaskPolicy>[0] | undefined> {
+  const company = requireNamedCompany(typeof task.companyId === "string" ? task.companyId : undefined);
+  const row = await latestRevisionRowFor(deps.documentClient, deps.tableName, company, task.project);
+  if (row === undefined) return undefined;
+  const definition = readStoredProject(row.definition);
+  return definition.success ? definition.data : undefined;
+}
+
 async function computeAdminShareUpdate(
   deps: ShareModeDependencies,
   current: DeveloperTaskRecord,
@@ -1351,9 +1364,9 @@ async function computeAdminShareUpdate(
 ): Promise<TaskShare | "unchanged"> {
   if (current.closedAt !== undefined) throw agentXError("CONFIG_INVALID", "this task is closed, so its share mode can no longer change");
   if (current.share === undefined) throw agentXError("CONFIG_INVALID", "this task is private; only its developer can share it");
-  const project = await readTaskLegacyProject(current, () => deps.actions.latestProject(current.project));
-  if (project === undefined) throw agentXError("CONFIG_INVALID", "this task's project is no longer registered; register it again first");
-  return withMode(current.share, decideMode(developerTaskPolicy(project.definition), shareMode));
+  const definition = await taskCompanyProject(deps, current);
+  if (definition === undefined) throw agentXError("CONFIG_INVALID", "this task's project is no longer registered; register it again first");
+  return withMode(current.share, decideMode(developerTaskPolicy(definition), shareMode));
 }
 
 async function attemptAdminShareMode(

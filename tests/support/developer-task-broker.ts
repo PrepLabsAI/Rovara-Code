@@ -237,22 +237,6 @@ export async function unbindChannel(handler: Handler, channelId: string): Promis
   if (response.status !== 200) throw new Error(`unbinding failed: ${JSON.stringify(response.body)}`);
 }
 
-/** Registers revision `revision` of payments with the given developerTasks, as an administrator (FR-014). */
-export async function registerRevision(handler: Handler, revision: number, developerTasks: Record<string, unknown>): Promise<void> {
-  const response = await call(handler, {
-    method: "POST", path: "/v1/admin/projects", user: ADMIN,
-    body: {
-      definition: {
-        name: "payments", revision,
-        repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
-        setup: [], readiness: [], orchestratorInstructions: "Delegate work.", developerTasks,
-      },
-      runtimeBinding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" },
-    },
-  });
-  if (response.status !== 201) throw new Error(`registration failed: ${JSON.stringify(response.body)}`);
-}
-
 /** An admin grant (FR-013), so access does not depend on a bound channel. DEC 254zzz80: a named company's grant lives in its own partition (`namedCompanyId`). */
 export function grantProject(db: FakeDynamoDb, who: Developer, projectName = "payments", namedCompanyId?: string): void {
   db.set({ pk: namedCompanyId === undefined ? `MEMBER#${who.developerId}` : `ORG#${namedCompanyId}#MEMBER#${who.developerId}`, sk: `PROJECT#${projectName}`, entityType: "MEMBERSHIP", ownerKey: who.developerId, projectName, role: "developer" });

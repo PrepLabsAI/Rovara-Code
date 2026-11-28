@@ -284,10 +284,6 @@ function developerTaskActions(dependencies: AwsBrokerDependencies): DeveloperTas
   return {
     tableName: dependencies.tableName,
     ...(dependencies.turnRecordsTableName ? { turnRecordsTableName: dependencies.turnRecordsTableName } : {}),
-    latestProject: (name) => requireLatestProject(dependencies, name).catch((error: unknown) => {
-      if (error instanceof AgentXError && error.code === "NOT_FOUND") return undefined;
-      throw error;
-    }),
     projectRevision: (name, revision) => requireProject(dependencies, name, revision).catch((error: unknown) => {
       if (error instanceof AgentXError && error.code === "NOT_FOUND") return undefined;
       throw error;
@@ -793,7 +789,7 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
   const adminHooks = {
     adminChanges, adminReads, tasks,
     retryProjectSetupAsAdministrator,
-    routeSetupProposal, routeSetupApproval, registerProject, adminModelChecks,
+    routeSetupProposal, routeSetupApproval, adminModelChecks,
     prepareWorkspace, putSlackBinding, deleteSlackBinding, cancelWorkspaceTask,
     adminTaskShareMode,
   };
@@ -1634,7 +1630,7 @@ async function registerProject(
     const authority = await getItem<{ role?: unknown }>(dependencies, grantKeyFor(grantCompanyId, identity.ownerKey, definition.name));
     if (authority?.role === "administrator") return "administrator";
     if (takeover !== undefined) return "takeover";
-    throw agentXError("FORBIDDEN", `only an administrator of project ${definition.name} can register a new revision of it. An instance administrator who is not one can take the project over by asking explicitly: send takeOwnership: true with a takeOwnershipReason (agentx admin project register --take-ownership --ownership-reason <why>); the takeover is recorded`);
+    throw agentXError("FORBIDDEN", `only an administrator of project ${definition.name} can register a new revision of it. An instance administrator who is not one can take the project over by asking explicitly: send takeOwnership: true with a takeOwnershipReason; the takeover is recorded`);
   };
   const key = revisionKeyFor(companyId, definition.name, definition.revision);
   const readCatalogSnapshot = () => readNamedCompanyCatalogSnapshot(dependencies, ownCompany, definition.name);

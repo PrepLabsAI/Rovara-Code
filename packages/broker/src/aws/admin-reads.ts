@@ -11,7 +11,6 @@ import {
   ADMIN_INDEX_RETENTION_DAYS,
   ADMIN_LIST_MAX,
   ADMIN_USAGE_READ_MAX,
-  ADMIN_WORKSPACES_DEFAULT_LIMIT,
   AdminUsageGroupBySchema,
   AgentXNameSchema,
   CHANNEL_MEMBERS_MAX_CHANNELS,
@@ -22,16 +21,13 @@ import {
   UsageIndexRecordSchema,
   WORKSPACE_PROJECT_INDEX,
   WorkspaceInstanceSchema,
-  WorkspaceStatusSchema,
   agentXError,
-  developerTaskPolicy,
   parseSlackThreadSubject,
   redactAndCap,
   slackThreadUrl,
   workspaceRecordFields,
   type AdminBindingsResponse,
   type AdminFailuresResponse,
-  type AdminProjectsResponse,
   type AdminUsageResponse,
   type AdminWorkspacesResponse,
   type FailureIndexRecord,
@@ -46,7 +42,6 @@ import {
 import type { AuthenticatedIdentity } from "../auth.js";
 import { adminHealth, type AdminHealthProbes } from "./admin-health.js";
 import { adminIdentityReader, type AdminMeDependencies } from "./admin-me.js";
-import { readWorkspaceLimits } from "../developer/limits.js";
 import { taskKey, taskPointerKey } from "../developer/task-records.js";
 import { listLimitParam, validTime, workspaceProjectReader, type TurnRecordSource } from "./turns.js";
 import { isCoreTaskThatExists } from "./engine-boundary.js";
@@ -112,43 +107,10 @@ export async function latestProjectRecord(deps: AdminReadDependencies, name: str
 
 type LatestProjectRecord = { definition: ProjectDefinition; runtimeBinding: { deploymentMode: string }; registeredAt: string };
 
-/**
- * A3 (Q2): the catalog's names, the environment team's bound projects, and the caller's own
- * membership rows. Sorted and unique; a name is kept only while the project has a revision.
- */
-export async function adminProjectNames(deps: AdminReadDependencies, identity: AuthenticatedIdentity): Promise<string[]> {
-  return (await adminProjects(deps, identity)).map((project) => project.name);
-}
-
 /** A3's names with each one's latest revision. #1650: none; projects found by name alone (no company) do not exist (latestProjectRecord). */
 export async function adminProjects(deps: AdminReadDependencies, identity: AuthenticatedIdentity): Promise<Array<{ name: string; latest: LatestProjectRecord }>> {
   void deps; void identity;
   return [];
-}
-
-type Definition = Omit<ProjectDefinition, "integrations"> & { integrations?: { githubMcp?: unknown; connectors?: Array<{ name?: unknown; type?: unknown }> } };
-
-/** FR-030: name, latest revision, registration time, repositories, mode, connectors and task policy. Never the instructions. */
-async function listProjects(deps: AdminReadDependencies, identity: AuthenticatedIdentity): Promise<AdminProjectsResponse> {
-  const projects: AdminProjectsResponse["projects"] = [];
-  for (const { name, latest } of await adminProjects(deps, identity)) {
-    const definition = latest.definition as Definition;
-    const connectors = (definition.integrations?.connectors ?? [])
-      .filter((entry): entry is { name: string; type: string } => typeof entry.name === "string" && typeof entry.type === "string")
-      .map((entry) => ({ name: entry.name, type: entry.type }));
-    // A revision from before feature 013 names GitHub MCP directly.
-    if (definition.integrations?.githubMcp !== undefined && !connectors.some((entry) => entry.type === "github")) connectors.push({ name: "github", type: "github" });
-    projects.push({
-      name,
-      latestRevision: definition.revision,
-      registeredAt: latest.registeredAt,
-      repositories: definition.repositories.map((repository) => ({ name: repository.name, url: repository.url })),
-      runtimeMode: latest.runtimeBinding.deploymentMode,
-      connectors,
-      developerTasks: developerTaskPolicy(definition),
-    });
-  }
-  return { projects };
 }
 
 /** Resolve from authenticated company and explicit workspace records, never the installation team. */
@@ -590,46 +552,6 @@ export async function workspaceOwner(deps: AdminReadDependencies, workspace: Wor
   return { origin: "slack", owner: {} };
 }
 
-const counterCount = async (deps: AdminReadDependencies, key: { pk: string; sk: string }): Promise<number> => {
-  const count = (await getStateItem(deps, key))?.count;
-  return typeof count === "number" && count >= 0 ? count : 0;
-};
-
-/** How many workspaces one project's read takes before the route sorts and cuts to `limit`. */
-const WORKSPACES_READ_PER_PROJECT = 1_000;
-
-async function listWorkspaces(deps: AdminReadDependencies, identity: AuthenticatedIdentity, url: URL): Promise<AdminWorkspacesResponse> {
-  const project = projectParam(url);
-  const statusText = url.searchParams.get("status");
-  const status = statusText === null ? undefined : WorkspaceStatusSchema.safeParse(statusText);
-  if (status !== undefined && !status.success) throw agentXError("CONFIG_INVALID", `status must be one of ${WorkspaceStatusSchema.options.join(", ")}`);
-  const limit = listLimit(url, ADMIN_WORKSPACES_DEFAULT_LIMIT);
-  const projects = project === undefined ? await adminProjectNames(deps, identity) : [project];
-  const found: WorkspaceInstance[] = [];
-  let truncated = false;
-  for (const name of projects) {
-    const { rows, truncated: more } = await projectWorkspaceRows(deps, name, WORKSPACES_READ_PER_PROJECT);
-    truncated = truncated || more;
-    found.push(...rows.filter((row) => (status === undefined ? row.status !== "CLOSED" : row.status === status.data)));
-  }
-  found.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  if (found.length > limit) truncated = true;
-  const workspaces: AdminWorkspacesResponse["workspaces"] = [];
-  for (const workspace of found.slice(0, limit)) {
-    const { origin, owner } = await workspaceOwner(deps, workspace);
-    workspaces.push({ id: workspace.id, project: workspace.projectName, origin, owner, status: workspace.status, busy: workspace.activeOperationId !== null, lastActivityAt: workspace.updatedAt });
-  }
-  const limits = await readWorkspaceLimits(deps.documentClient, deps.tableName, deps.limitDefaults, (entry) => deps.log(entry));
-  const organization = deps.slackTeamId === undefined ? 0 : await counterCount(deps, { pk: `SLACK_LIMIT#${deps.slackTeamId}`, sk: "ORGANIZATION" });
-  const developerOrganization = await counterCount(deps, { pk: "DEVELOPER_LIMIT#ORGANIZATION", sk: "ORGANIZATION" });
-  return {
-    workspaces,
-    limits: { perPerson: limits.member, perOrganization: limits.organization, source: limits.source },
-    counts: { organization, ...(developerOrganization > 0 ? { developerOrganization } : {}) },
-    truncated,
-  };
-}
-
 /** The answer for an admin read route, or undefined when the request is not one. */
 export async function routeAdminRead(
   deps: AdminReadDependencies,
@@ -648,11 +570,9 @@ type AdminRead = (deps: AdminReadDependencies, identity: AuthenticatedIdentity, 
 
 /** Each later task adds its route here. */
 const ADMIN_READS: Record<string, AdminRead> = {
-  "/v1/admin/projects": (deps, identity) => listProjects(deps, identity),
   "/v1/admin/slack/bindings": (deps, identity, url, request) => listBindings(deps, identity, url, request.headers.authorization),
   "/v1/admin/failures": (deps, _identity, url) => listFailures(deps, url),
   "/v1/admin/usage": (deps, _identity, url) => usageSummary(deps, url),
-  "/v1/admin/workspaces": (deps, identity, url) => listWorkspaces(deps, identity, url),
   "/v1/admin/me": async (deps, identity, _url, request) => {
     const reader = adminReader(deps);
     // Without the reader (a test that sets none), only the token's own claims speak.

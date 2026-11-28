@@ -13,6 +13,8 @@ import { CONTROL_PLANE, fakeControlPlane, fakeVendors } from "../support/setup-f
 const KEY = `lin_api_${"k".repeat(150)}`; // longer than 128: must be stored whole
 const FOUNDATION = { Ec2WorkerLaunchTemplateId: "lt-0123456789abcdef0", Ec2WorkerSubnets: "us-east-1a=subnet-0aaa1111bbbb2222c" };
 const session = { controlPlaneUrl: CONTROL_PLANE, accessToken: "admin-token" };
+/** #1673: the person signed in with `rovara login`, who registers the revision. */
+const person = { controlPlaneUrl: CONTROL_PLANE, accessToken: "person-token" };
 let configDir: string;
 
 beforeEach(async () => {
@@ -28,7 +30,7 @@ afterEach(async () => { await rm(configDir, { recursive: true, force: true }); }
 function input(overrides: { script?: Array<string | boolean>; plane?: ReturnType<typeof fakeControlPlane>; vendors?: ReturnType<typeof fakeVendors>; lines?: string[]; secrets?: ReturnType<typeof memoryInitSecrets>; flags?: { linearTeam?: string } } = {}) {
   const plane = overrides.plane ?? fakeControlPlane();
   return {
-    env: "staging", session, projectName: "payments-api", secrets: overrides.secrets ?? memoryInitSecrets(),
+    env: "staging", session, person, projectName: "payments-api", secrets: overrides.secrets ?? memoryInitSecrets(),
     prompter: scriptedPrompter(overrides.script ?? [KEY, "c408e946-78aa-4db8-923e-f78053dd954f"]),
     processEnv: {}, write: (line: string) => { overrides.lines?.push(line); },
     services: { fetch: plane.fetch, configDir, stackOutputs: async () => FOUNDATION, vendors: overrides.vendors ?? fakeVendors() },
@@ -43,7 +45,7 @@ function withNoPreflight(plane: ReturnType<typeof fakeControlPlane>): ReturnType
   plane.fetch = async (url, init) => {
     const response = await real(url, init);
     const parsed = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
-    if (parsed.pathname !== "/v1/admin/projects" || (init?.method ?? "GET") !== "POST") return response;
+    if (parsed.pathname !== "/v1/dev/projects" || (init?.method ?? "GET") !== "POST") return response;
     const body = (await response.json()) as Record<string, unknown>;
     return new Response(JSON.stringify({ ...body, preflight: { connectors: [] } }), { status: response.status, headers: { "content-type": "application/json" } });
   };
@@ -62,6 +64,8 @@ describe("agentx connector add linear (FR-036 to FR-039)", () => {
     expect(vendors.calls).toEqual(["linearTeams"]);
     expect(JSON.parse(secrets.values.get("agentx/staging/connectors/linear")!)).toEqual({ apiKey: KEY });
     expect(plane.credentials).toContainEqual({ ref: "linear", type: "static-secret", secretName: "agentx/staging/connectors/linear" });
+    // #1673: the credential with the install admin's sign-in; the revision as the person signed in with `rovara login`, on the company route.
+    expect(plane.requests.filter((request) => request.method === "POST").map((request) => [request.path, request.token])).toEqual([["/v1/admin/credentials", "admin-token"], ["/v1/dev/projects", "person-token"]]);
     const registered = plane.registered.at(-1) as { definition: { revision: number; integrations: { connectors: Array<Record<string, unknown>> } } };
     expect(registered.definition.revision).toBe(2);
     expect(registered.definition.integrations.connectors[0]).toMatchObject({ name: "linear", type: "linear", credentialRef: "linear", scopes: [{ alias: "pay", teamId: "c408e946-78aa-4db8-923e-f78053dd954f" }] });

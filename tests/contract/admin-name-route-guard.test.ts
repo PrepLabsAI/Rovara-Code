@@ -49,6 +49,20 @@ describe("#1650: a name-only admin route reaches no project", () => {
   });
 });
 
+// #1673: the CLI registers, lists and grants as the signed-in person in their company now, so the name-only admin routes it used are gone: each answers as a path no
+// admin route serves does.
+describe("#1673: the name-only admin project and workspace routes are gone", () => {
+  it.each([["POST", "/v1/admin/projects"], ["GET", "/v1/admin/projects"], ["GET", "/v1/admin/workspaces"]] as const)("%s %s is served by no admin route and writes nothing", async (method, path) => {
+    const broker = await world({ [ADMIN_KEY]: COMPANY_A });
+    const before = broker.db.items.size;
+    const answer = await call(broker.handler, { method, path, user: ADMIN, ...(method === "POST" ? { body: { definition: { name: "payments", revision: 2 } } } : {}) });
+    const unserved = await call(broker.handler, { method, path: "/v1/admin/no-such-route", user: ADMIN });
+    expect(answer, JSON.stringify(answer.body)).toMatchObject({ status: 403, body: { error: unserved.body.error } });
+    expect(unserved.body.error).toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("this endpoint serves administration only") as unknown });
+    expect(broker.db.items.size).toBe(before);
+  });
+});
+
 describe("D2 (2): the admin reads are given the company reader production sets", () => {
   it("the developer configuration's reader (production's only one) reaches the admin reads: the bindings list asks it for the caller's company and is company-scoped", async () => {
     // #1650: with no company reader there is no company, so there are no bindings to list (the install team's unscoped list is gone).
@@ -92,5 +106,27 @@ describe("an administrator's task route reads their company: a failed read is th
   it("control: the administrator of the task's own company passes the check (the answer is not the 403)", async () => {
     const answer = await replay(await seeded(COMPANY_A));
     expect(JSON.stringify(answer.body)).not.toContain("administrator project membership is required");
+  });
+
+  // #1673: the route read the project by name alone (always refused); it reads the latest revision from the task's own company now.
+  it("changes a shared task's mode within the policy of the project's latest revision in the task's company", async () => {
+    const broker = await seeded(COMPANY_A);
+    const share = { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, mode: "continue", sharedReason: "requested", sharedAt: "2026-11-28T12:00:00.000Z" };
+    broker.db.set({ pk: `DEVTASK#${TASK}`, sk: "META", entityType: "DEVTASK", taskId: TASK, project: "payments", companyId: COMPANY_A, ownerKey: ADMIN_KEY, workspaceId: "11111111-2222-4333-8444-555555555555",
+      developerId: "d".repeat(64), developerName: "Maya", provider: "oidc", client: "test-tool", createdAt: "2026-11-28T11:00:00.000Z", share });
+    const answer = await call(broker.handler, { method: "POST", path: `/v1/admin/tasks/${TASK}/share-mode`, user: ADMIN, body: { requestId: randomUUID(), shareMode: "view" } });
+    expect(answer, JSON.stringify(answer.body)).toMatchObject({ status: 200, body: { task: { taskId: TASK, share: { mode: "view" } } } });
+    expect(broker.db.get(`DEVTASK#${TASK}`, "META")?.share).toMatchObject({ mode: "view" });
+  });
+
+  it("a task whose company holds no such project is told the project is not registered", async () => {
+    const broker = await seeded(COMPANY_A);
+    broker.db.set({ pk: `DEVTASK#${TASK}`, sk: "META", entityType: "DEVTASK", taskId: TASK, project: "payments", companyId: COMPANY_A,
+      share: { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, mode: "continue", sharedReason: "requested", sharedAt: "2026-11-28T12:00:00.000Z" } });
+    // The project's catalog pointer and revisions are gone from the task's company (its grant stays, so the membership check passes).
+    broker.db.delete(`ORG#${COMPANY_A}#PROJECT_CATALOG`, "PROJECT#payments");
+    for (const row of broker.db.find((item) => String(item.pk) === `ORG#${COMPANY_A}#PROJECT#payments`)) broker.db.delete(String(row.pk), String(row.sk));
+    const answer = await call(broker.handler, { method: "POST", path: `/v1/admin/tasks/${TASK}/share-mode`, user: ADMIN, body: { requestId: randomUUID(), shareMode: "view" } });
+    expect(answer).toMatchObject({ status: 400, body: { error: { code: "CONFIG_INVALID", message: "this task's project is no longer registered; register it again first" } } });
   });
 });

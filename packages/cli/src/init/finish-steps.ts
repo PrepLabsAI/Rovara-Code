@@ -8,7 +8,7 @@ import { readEnvironmentSettings, type EnvironmentSettings } from "../environmen
 import { tokenClaimValues, userPoolId } from "../setup/admin-session.js";
 import { ensureCognitoAdmin } from "../setup/admin-user.js";
 import { alertsTopicArn, ensureSubscribed, sendTestAlarm, subscribeAlertsEarly, type AlertTarget } from "../setup/alerts.js";
-import { bindSlackChannel } from "../admin/slack.js";
+import { bindCompanyChannel } from "../admin/slack.js";
 import { addChannel } from "../setup/channel-add.js";
 import { addAsana } from "../setup/connectors/asana.js";
 import { addJira } from "../setup/connectors/jira.js";
@@ -149,7 +149,6 @@ export function firstProjectStep(): InitStep<InitContext> {
     async run(context, progress) {
       let project = progress.current().project;
       if (project === undefined) return { status: "done", note: NO_FIRST_PROJECT_NOTE };
-      const session = await context.adminSession();
       context.surface?.card(projectCard({ name: project.name, revision: project.revision }));
       if (project.channelId === undefined) {
         const slack = progress.current().slack;
@@ -158,8 +157,10 @@ export function firstProjectStep(): InitStep<InitContext> {
         let bound: Awaited<ReturnType<typeof addChannel>>;
         try {
           const projectName = project.name;
+          // #1673: bound as the person signed in with `rovara login`, in their company, as `channel add` binds.
+          const person = await context.personSession();
           bound = await addChannel({
-            bind: (channelId) => bindSlackChannel({ ...session, teamId: slack.teamId, channelId, projectName }, context.setup.fetch),
+            bind: (channelId) => bindCompanyChannel({ ...person, teamId: slack.teamId, channelId, projectName }, context.setup.fetch),
             botToken: await readSlackBotToken(context.secrets, context.env), teamId: slack.teamId, botUserId: slack.botUserId, projectName,
             prompter: context.prompter, write: context.write, sleep: context.sleep, now: context.now, services: context.setup, flags: context.flags,
             onWaiting: (channelName) => {
@@ -216,9 +217,11 @@ export function connectorsStep(): InitStep<InitContext> {
         if (done.has(type)) continue;
         const yes = wanted !== undefined ? wanted.has(type) : await context.prompter.confirm(`Connect ${CONNECTOR_LABELS[type]} to ${project.name} now? (You can add it later with agentx connector add ${type})`, { defaultValue: false });
         if (!yes) continue;
+        // #1673: the person signed in with `rovara login` registers the revision; the install admin's sign-in registers the connector's credential.
+        const person = await context.personSession();
         const session = await context.adminSession();
         // A connector that fails here is fixed by rerunning init, not the day-2 command.
-        const base = { env: context.env, rerun: `agentx --env ${context.env} init`, session, projectName: project.name, secrets: context.secrets, prompter: context.prompter, processEnv: context.processEnv, write: context.write, services: context.setup, flags: context.flags };
+        const base = { env: context.env, rerun: `agentx --env ${context.env} init`, session, person, projectName: project.name, secrets: context.secrets, prompter: context.prompter, processEnv: context.processEnv, write: context.write, services: context.setup, flags: context.flags };
         const result: { ref: string; revision: number; warning?: string } = type === "linear" ? await addLinear(base) : type === "jira" ? await addJira(base) : await addAsana(base);
         // Owner decision 6: a Jira connector that sees more than its project is saved with a
         // warning, and the warning is kept in the install progress (for 15e's doctor).

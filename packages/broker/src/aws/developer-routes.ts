@@ -1773,6 +1773,24 @@ async function routeClientCreateProjectBody(
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
 
+/** Who changes a project's members: a sign-in client acting as its signed-in person (within its scope), or (#1673) the person themselves through the Rovara CLI's own token. */
+interface ProjectMembersCaller { developerId: string; companyId?: string; administrator: boolean; clientId: string }
+
+/**
+ * #1673: the caller of a project member route. The Rovara CLI's own token reaches every row, as the route table says (dev-route-scopes.ts), so `rovara admin project grant`
+ * and `revoke` change members as the signed-in person, with the website's rights: their company is their live membership, and they are never a Rovara administrator here.
+ */
+async function projectMembersCaller(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, route: DevRoute): Promise<ProjectMembersCaller> {
+  const azp = unverifiedBearerAzp(request.headers.authorization);
+  if (typeof azp !== "string" || azp === AGENTX_CLI_CLIENT_ID) {
+    const person = await authenticateCaller(deps, request.headers.authorization, route);
+    return { developerId: person.developerId, companyId: await liveNamedCompany(deps, person.developerId), administrator: false, clientId: AGENTX_CLI_CLIENT_ID };
+  }
+  const client = await authenticateClientToken(deps, request.headers.authorization, Math.floor(deps.now() / 1000));
+  requireRouteScope(route, client);
+  return { developerId: client.developerId, ...(client.companyId === undefined ? {} : { companyId: client.companyId }), administrator: client.administrator, clientId: client.client.clientId };
+}
+
 async function routeClientProjectMembers(
   deps: DeveloperRouteDependencies,
   request: AdaptedHttpRequest,
@@ -1780,8 +1798,7 @@ async function routeClientProjectMembers(
   rawTarget: string | undefined,
   route: DevRoute,
 ): Promise<unknown> {
-  const caller = await authenticateClientToken(deps, request.headers.authorization, Math.floor(deps.now() / 1000));
-  requireRouteScope(route, caller);
+  const caller = await projectMembersCaller(deps, request, route);
   const person = await getSignIn<Pick<DeveloperRecord, "revoked" | "displayName">>(deps, `DEVELOPER#${caller.developerId}`);
   if (person === undefined || person.revoked === true) throw agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
   const project = decodeURIComponent(rawProject);
@@ -1800,13 +1817,13 @@ async function routeClientProjectMembers(
 async function executeClientProjectMembersChange(
   deps: DeveloperRouteDependencies,
   actions: ReturnType<typeof memberActions>,
-  caller: Awaited<ReturnType<typeof authenticateClientToken>>,
+  caller: ProjectMembersCaller,
   project: string,
   grantCompany: string,
   method: string,
   rawTarget: string | undefined,
 ): Promise<unknown> {
-  const by = { issuer: `sign-in-client:${caller.client.clientId}`, subject: caller.developerId };
+  const by = { issuer: `sign-in-client:${caller.clientId}`, subject: caller.developerId };
   if (method === "GET" && rawTarget === undefined) {
     const listed = await listProjectMembers(actions, project, grantCompany);
     const named = await Promise.all(listed.map(async (member) => ({
@@ -1819,11 +1836,11 @@ async function executeClientProjectMembersChange(
   const target = await resolveDeveloper(actions, decodeURIComponent(rawTarget), grantCompany);
   if (method === "PUT") {
     const granted = await grantProjectAccess(actions, by, project, target.developerId, grantCompany);
-    console.log(JSON.stringify({ component: "broker", event: "client.project_member_granted", clientId: caller.client.clientId, by: caller.developerId, developerId: target.developerId, project, already: granted.already }));
+    console.log(JSON.stringify({ component: "broker", event: "client.project_member_granted", clientId: caller.clientId, by: caller.developerId, developerId: target.developerId, project, already: granted.already }));
     return { project, developerId: target.developerId, outcome: granted.already ? "already_member" : "granted" } satisfies ClientProjectMemberChangeResponse;
   }
   const revoked = await revokeProjectAccess(actions, project, target.developerId, grantCompany);
-  console.log(JSON.stringify({ component: "broker", event: "client.project_member_revoked", clientId: caller.client.clientId, by: caller.developerId, developerId: target.developerId, project, revoked: revoked.revoked }));
+  console.log(JSON.stringify({ component: "broker", event: "client.project_member_revoked", clientId: caller.clientId, by: caller.developerId, developerId: target.developerId, project, revoked: revoked.revoked }));
   return { project, developerId: target.developerId, outcome: revoked.revoked ? "revoked" : "not_member" } satisfies ClientProjectMemberChangeResponse;
 }
 

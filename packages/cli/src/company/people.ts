@@ -76,6 +76,12 @@ export function findMember(members: readonly CompanyMemberView[], typed: string)
   throw agentXError("NOT_FOUND", `no member of your company is ${terminalSafe(key)}; rovara company members lists who is in it`);
 }
 
+/** #1673: the live member of the signed-in person's company that `typed` names (email, exact name or person id, as findMember), and how a line names them. */
+export async function companyMember(deps: DeveloperSessionDeps, env: string | undefined, typed: string): Promise<{ member: CompanyMemberView; who: string }> {
+  const member = findMember((await allMembers(deps, env)).members, typed);
+  return { member, who: who(member) };
+}
+
 async function companyName(deps: DeveloperSessionDeps, env: string | undefined): Promise<{ env: string; url: string; name: string; companyId: string }> {
   const details = await appRequest(deps, env, COMPANY_DETAILS_PATH);
   return { env: details.env, url: details.url, name: details.body.name === null || details.body.name === undefined ? "your company" : str(details.body.name), companyId: str(details.body.companyId) };

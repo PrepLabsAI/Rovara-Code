@@ -304,6 +304,8 @@ export function initContext(overrides: Partial<Omit<InitContext, "secrets">> & {
           ? { adminClaim: { claim: identity.adminClaim, values: identity.adminValues } } : {}),
       });
     },
+    // #1673: the person's own `rovara login` sign-in, which registers revisions and binds channels in their company.
+    personSession: async () => ({ controlPlaneUrl: "https://cp.example.test", accessToken: "person-token" }),
     ...overrides,
   };
   return Object.assign(context, { lines, deployer, opened }) as TestInitContext;

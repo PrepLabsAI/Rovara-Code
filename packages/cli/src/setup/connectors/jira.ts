@@ -92,7 +92,7 @@ export async function addJira(input: ConnectorAddInput): Promise<{ ref: string; 
   await storeConnectorSecret(input.secrets, secretName, JSON.stringify({ apiKey: token }));
   await registerCredential({ ...input.session, ref: "jira", type: "static-secret", secretName }, input.services.fetch);
   const { revision } = await addConnectorRevision({
-    env: input.env, session: input.session, projectName: input.projectName, write: input.write, services: input.services, rerun,
+    env: input.env, session: input.person, projectName: input.projectName, write: input.write, services: input.services, rerun,
     connector: { name: "jira", type: "jira", credentialRef: "jira", scopes: [{ alias: scopeAlias(projectKey), cloudId, projectKey, siteUrl }], tools: JIRA_TOOLS },
   });
   return { ref: "jira", revision, ...(warning === undefined ? {} : { warning }) };
