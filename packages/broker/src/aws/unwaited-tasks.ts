@@ -31,8 +31,6 @@ import { WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contract
 import { taskPointerKey } from "../developer/task-records.js";
 import { requestCancellation } from "./cancellation.js";
 import { parseSlackSecrets } from "./slack-ingress.js";
-import { slackNoteIsInstalls } from "./slack-company-notices.js";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 
 /** Owner decision, 2026-10-01: a task idle this long with nobody waiting is stopped. */
 export const UNWAITED_TASK_IDLE_LIMIT_MS = 24 * 60 * 60_000;
@@ -67,8 +65,6 @@ export function lastActivityAt(
 
 export interface UnwaitedTaskSweepDependencies {
   workspaces?: Pick<SlackWorkspaceBindings, "requireCompany">;
-  /** L2-2 PR 18d: the install's team; its own threads keep today's path in company mode. */
-  slackLegacyTeamId?: string;
   client: Client;
   tableName: string;
   /** The Slack threads table, read for the thread's activeTurn. */
@@ -194,11 +190,11 @@ export async function sweepUnwaitedTasks(
     result.cancelled.push(operationId);
     dependencies.log({ event: "unwaited_task.cancelled", ...fields, cancelOperationId: answer.operation.id });
     try {
-      // L2-2 PR 18d: the install's own thread keeps today's path while company mode is on (slack-company-notices.ts).
-      const installs = dependencies.workspaces !== undefined && slackNoteIsInstalls(dependencies.slackLegacyTeamId, found.workspace, thread.teamId);
-      const workspace = dependencies.workspaces === undefined ? undefined : installs ? { companyId: IMPLICIT_COMPANY_ID, teamId: thread.teamId } : slackRecordScope(found.workspace, thread.teamId);
-      if (workspace !== undefined && !installs && await dependencies.workspaces!.requireCompany(workspace.teamId) !== workspace.companyId) throw new Error("This Slack workspace is not available.");
-      await dependencies.postNote({ channelId: thread.channelId, threadTs: thread.threadTs, ...(workspace === undefined ? {} : { workspace }) }, UNWAITED_TASK_NOTE);
+      // #1650: the note is posted in the thread's company's workspace, as its record names it; no company, no note.
+      if (dependencies.workspaces === undefined) throw new Error("This Slack workspace is not available.");
+      const workspace = slackRecordScope(found.workspace, thread.teamId);
+      if (await dependencies.workspaces.requireCompany(workspace.teamId) !== workspace.companyId) throw new Error("This Slack workspace is not available.");
+      await dependencies.postNote({ channelId: thread.channelId, threadTs: thread.threadTs, workspace }, UNWAITED_TASK_NOTE);
     } catch (error) {
       result.noteFailures += 1;
       dependencies.log({ event: "unwaited_task.note_failed", ...fields, errorName: errorName(error) });

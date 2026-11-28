@@ -15,6 +15,7 @@ import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { startFakeAsana, type FakeAsana } from "../support/fake-asana.js";
 import { memorySecretStore } from "../support/refresh-token-fakes.js";
 import { TEST_COMPANY, call, createBroker, issuer, loadSlackBroker, orchestratorPrincipal, seedCompanyProject, type Handler } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const team = "T0BSHLLUGBD";
 const channel = "C0123456789";
@@ -90,10 +91,12 @@ async function setupFake() {
   const githubBindings = new GithubInstallationBindings(db, "state");
   await githubBindings.backfill(async () => []);
   await githubBindings.claim(TEST_COMPANY, 77, "example", "operator");
+  // #1650: the Slack team is the test company's, as every Slack workspace now reaches the product only through its company.
+  const { workspaces, companies } = slackCompanyFake({ teams: [team] });
   const { handler, brokerInput } = createBroker({
     connectorTypes: { github: githubConnectorType, asana },
     connectorCredentials: { secrets, githubApp: { ref: "github-app", secretName: "agentx/connectors/github-app" }, fetchImplementation },
-    extra: { documentClient: db, githubBindings,
+    extra: { documentClient: db, githubBindings, workspaces, companies,
       githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => 77) } },
   });
   const register = () => module.registerProjectForTests(brokerInput, IDENTITY, projectRegistrationBody(), TEST_COMPANY);
@@ -139,8 +142,7 @@ describe("asana connector, end to end against a fake Asana", () => {
     expect((await registerCredential(handler)).status).toBe(201);
     seedCompanyProject(db);
     const at = "2026-11-28T12:00:00.000Z";
-    // The install's unscoped channel binding the old routes read, and an old-engine workspace of the thread, named by project name alone.
-    db.set({ pk: `SLACK_BINDING#${team}`, sk: `CHANNEL#${channel}`, entityType: "SLACK_BINDING", channelId: channel, teamId: team, projectName: "payments", updatedBy: "operator", updatedAt: at });
+    // An old-engine workspace of the thread, named by project name alone, beside the company's channel binding (seedCompanyProject's, in its partition: #1650).
     const workspaceId = randomUUID();
     db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: ownerKeyForSubject("slack-thread", thread), deploymentMode: "ec2-ebs",
       projectName: "payments", projectRevision: 1, rootPath: "/mnt/workspace", status: "READY", fence: 1, createdAt: at, updatedAt: at });

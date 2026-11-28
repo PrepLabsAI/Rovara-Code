@@ -33,11 +33,14 @@ import {
 } from "../../packages/broker/src/aws/slack-details.js";
 import type { SlackModalView } from "../../packages/broker/src/aws/slack-details-view.js";
 import { CLICK_FAILED_TEXT, createAwsSlackInteractivityHandler, createSlackInteractivityHandler, slackApi } from "../../packages/broker/src/aws/slack-interactivity.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const signingSecret = "8f742231b10e8888abcd99yyyzzz85a5";
 const requester = "U0123456789";
 const other = "U0456789012";
 const thread = { teamId: "T0BSHLLUGBD", channelId: "C0123456789", threadTs: "1695500000.000001" };
+// #1650: every click reaches Rovara through the workspace's company (tests/support/slack-company-fake.ts).
+const company = () => slackCompanyFake({ teams: [thread.teamId] });
 const subject = `${thread.teamId}/${thread.channelId}/${thread.threadTs}`;
 const receivedAt = "2026-09-24T10:00:00.000Z";
 const value = `${receivedAt}#EvTURN00001`;
@@ -119,6 +122,7 @@ function harness(options: { items?: Array<Record<string, unknown>>; now?: number
   const log = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => { logs.push({ event, fields }); };
   const { reader, commands } = table(options.items ?? [stored(turn())], options.failRead);
   const handler = createSlackInteractivityHandler({
+    ...company(),
     secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
     now: () => now,
     log,
@@ -232,46 +236,30 @@ describe("the Details view (spec 014 FR-024, FR-025)", () => {
     expect(JSON.stringify(logs)).not.toContain("poisoned record");
   });
 
-  it("treats a click without the payload's team as not from the host workspace, without reading", async () => {
-    const { click, views, commands, logs } = harness();
-    await click(payload({ team: null }));
+  it("drops a click without the payload's team before the company gate, without reading or answering", async () => {
+    // #1650: the workspace is read from the signed payload's team to find its company; with none there is no company, so nothing is read, opened or said.
+    const { click, views, commands, ephemeral } = harness();
+    expect((await click(payload({ team: null }))).statusCode).toBe(200);
     expect(commands).toHaveLength(0);
-    expect(shown(views[0]!.view)).toContain(DETAILS_NOT_FOUND);
-    expect(logs.at(-1)).toMatchObject({ event: "interaction.details_refused", fields: { reason: "external_member" } });
+    expect(views).toHaveLength(0);
+    expect(ephemeral).toHaveLength(0);
   });
 
-  it("lets a member of a sibling workspace in the same Enterprise Grid open it, and refuses one from another enterprise", async () => {
-    const sibling = harness();
-    await sibling.click(payload({ user: other, userTeam: "T0SIBLING01", enterprise: "E0GRID00001", userEnterprise: "E0GRID00001" }));
-    expect(shown(sibling.views[0]!.view)).toContain("tracker__close_item");
-    for (const options of [
-      { userEnterprise: "E0GRID00002", enterprise: "E0GRID00001" },
-      { enterprise: "E0GRID00001" },
-      { userEnterprise: "E0GRID00001" },
-    ]) {
-      const outsider = harness();
-      await outsider.click(payload({ user: other, userTeam: "T0SIBLING01", ...options }));
-      expect(outsider.commands).toHaveLength(0);
-      expect(shown(outsider.views[0]!.view)).toContain(DETAILS_NOT_FOUND);
-      expect(outsider.logs.at(-1)).toMatchObject({ event: "interaction.details_refused", fields: { reason: "external_member" } });
-    }
-    // The enterprise lets the clicker through; the record must still belong to the thread's team.
-    const foreign = harness({ items: [{ ...stored(turn()), requestedBy: { teamId: "T0SIBLING01", userId: requester } }] });
-    await foreign.click(payload({ user: other, userTeam: "T0SIBLING01", enterprise: "E0GRID00001", userEnterprise: "E0GRID00001" }));
-    expect(shown(foreign.views[0]!.view)).toContain(DETAILS_NOT_FOUND);
-    expect(foreign.logs.at(-1)).toMatchObject({ event: "interaction.details_refused", fields: { reason: "mismatch" } });
-  });
-
-  it("tells a member of another workspace who finds no record that there are no details, not that saving failed", async () => {
-    // A Grid sibling's click: the enterprise lets it through, but the user's team is not the thread's
-    // team, so a miss says nothing about the host's record writes. Early or late, the answer is the same.
-    for (const now of [repliedAt + 10_000, repliedAt + 3_600_000]) {
-      const { click, views, commands, logs } = harness({ items: [], now });
-      await click(payload({ user: other, userTeam: "T0SIBLING01", enterprise: "E0GRID00001", userEnterprise: "E0GRID00001" }));
-      expect(commands).toHaveLength(1);
-      expect(shown(views[0]!.view)).toContain(DETAILS_NOT_FOUND);
-      expect(shown(views[0]!.view)).not.toContain("turn_record.write_failed");
-      expect(logs.at(-1)).toMatchObject({ event: "interaction.details_refused", fields: { reason: "not_found_foreign_team" } });
+  it("drops a click from a member of another workspace, a sibling in the same Enterprise Grid included, without reading or answering", async () => {
+    // #1650: a press is a person of the workspace's own company (its user's team is the payload's team); the no-company mode's Grid sibling reading is gone, so a sibling or
+    // another enterprise's member is refused at the company gate, whether or not a record exists.
+    for (const items of [[stored(turn())], []]) {
+      for (const options of [
+        { enterprise: "E0GRID00001", userEnterprise: "E0GRID00001" },
+        { userEnterprise: "E0GRID00002", enterprise: "E0GRID00001" },
+        { enterprise: "E0GRID00001" },
+      ]) {
+        const outsider = harness({ items });
+        expect((await outsider.click(payload({ user: other, userTeam: "T0SIBLING01", ...options }))).statusCode).toBe(200);
+        expect(outsider.commands).toHaveLength(0);
+        expect(outsider.views).toHaveLength(0);
+        expect(outsider.ephemeral).toHaveLength(0);
+      }
     }
   });
 
@@ -295,6 +283,7 @@ describe("the Details modal's time budget (Slack's 3-second trigger window)", ()
     const budgets: number[] = [];
     const { reader } = table([stored(turn())]);
     const handler = createSlackInteractivityHandler({
+      ...company(),
       secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
       handlers: [detailsActionHandler({
         readDetails: async (key) => { vi.advanceTimersByTime(readMs); return reader(key); },
@@ -385,7 +374,7 @@ describe("the Details handler on the ingress Lambda's AWS wiring", () => {
       slack.push({ url, body: JSON.parse(init.body as string) as Record<string, unknown>, timeoutMs: init.signal ? timeouts.get(init.signal) : undefined });
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
-    const handler = createAwsSlackInteractivityHandler();
+    const handler = createAwsSlackInteractivityHandler(company());
     return { handler, lines, queued, dynamo, slack, confirmationId: confirmation.confirmationId };
   }
 
@@ -455,7 +444,7 @@ describe("the Details handler on the ingress Lambda's AWS wiring", () => {
       return { StatusCode: accepted ? 202 : 429 };
     }) as never);
 
-    const handler = createAwsSlackInteractivityHandler();
+    const handler = createAwsSlackInteractivityHandler(company());
     const view = {
       callback_id: "agentx_workflow_review_submission",
       private_metadata: JSON.stringify({ taskId, revision: workflow.revision, digest, decision: "APPROVE", thread }),

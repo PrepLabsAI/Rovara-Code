@@ -40,7 +40,8 @@ const reads = (sid: string, resource: unknown, keys: string[]): Statement => ({
   Sid: sid, Effect: "Allow", Action: "dynamodb:GetItem", Resource: resource,
   Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": keys }, Null: { "dynamodb:LeadingKeys": "false" } },
 });
-const BINDINGS = ["SLACK_TEAM#*", "SLACK_WORKSPACE_BINDING"];
+// #1650: the team's binding only; there is no backfill marker row any more.
+const BINDINGS = ["SLACK_TEAM#*"];
 
 let named: TemplateJson;
 let legacy: TemplateJson;
@@ -106,12 +107,15 @@ describe("Slack company mode (18a; #1614: always on)", () => {
     }
   });
 
-  it("gives the Slack Lambda (only) a NAMED company's own channel-binding rows, by key, with the exact company-id shape and the Null guard (DEC 254zzz80, owner-approved)", () => {
-    const resource = policy(named, "SlackIngressCompanyBindings");
-    expect(roleOf(resource)).toEqual([roleOfFunction(named, "SlackIngress")]);
-    expect(resource.Condition).toBeUndefined();
-    expect(resource.Properties.PolicyName).toBe("slack-company-workspaces-slackingresscompanybindings");
-    expect(statementsOf(resource)).toStrictEqual([reads("ReadCompanySlackChannelBindings", tableArn(named, "State"), ["ORG#org_????????????????????#SLACK_BINDING#*"])]);
+  it("gives the Slack Lambda and the channel API (only) a NAMED company's own channel-binding rows, by key, with the exact company-id shape and the Null guard (DEC 254zzz80, owner-approved)", () => {
+    // #1650: the channel API's built-in Slack adapter reads a Slack channel's binding from its company's partition too (channel-api-lambda.ts companySlackSpaceBinding).
+    for (const [consumer, fn] of [["SlackIngressCompanyBindings", "SlackIngress"], ["ChannelApiCompanyBindings", "ChannelApiIngress"]] as const) {
+      const resource = policy(named, consumer);
+      expect(roleOf(resource)).toEqual([roleOfFunction(named, fn)]);
+      expect(resource.Condition).toBeUndefined();
+      expect(resource.Properties.PolicyName).toBe(`slack-company-workspaces-${consumer.toLowerCase()}`);
+      expect(statementsOf(resource)).toStrictEqual([reads("ReadCompanySlackChannelBindings", tableArn(named, "State"), ["ORG#org_????????????????????#SLACK_BINDING#*"])]);
+    }
     // What the pattern lets in, as DynamoDB's LeadingKeys StringLike matches it (? one character, * any run): the staging company's binding partition and no other family.
     const glob = (pattern: string) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")}$`, "u");
     const allowed = (key: string) => glob("ORG#org_????????????????????#SLACK_BINDING#*").test(key);
@@ -119,12 +123,12 @@ describe("Slack company mode (18a; #1614: always on)", () => {
     for (const key of ["SLACK_BINDING#T0BSHLLUGBD", "ORG#org_demoaaaaaaaaaaaaaaaa#PROJECT#demo-tasklog", "ORG#org_demoaaaaaaaaaaaaaaaa#MEMBER#e46d", "ORG#org_short#SLACK_BINDING#T0BSHLLUGBD",
       "ORG#org_demoaaaaaaaaaaaaaaaa#CHANNEL_LINK#slack/T0BSHLLUGBD", "ORG#org_demoaaaaaaaaaaaaaaaaX#SLACK_BINDING#T0BSHLLUGBD", "SLACK_TEAM#T0BSHLLUGBD"]) expect(allowed(key), key).toBe(false);
     // No other consumer gets it, and the legacy deployment has none of it.
-    const others = Object.entries(named.Resources).filter(([id, r]) => r.Type === "AWS::IAM::Policy" && !id.startsWith("SlackCompanyModeSlackIngressCompanyBindings") && JSON.stringify(r.Properties).includes("#SLACK_BINDING#"));
+    const others = Object.entries(named.Resources).filter(([id, r]) => r.Type === "AWS::IAM::Policy" && !id.startsWith("SlackCompanyModeSlackIngressCompanyBindings") && !id.startsWith("SlackCompanyModeChannelApiCompanyBindings") && JSON.stringify(r.Properties).includes("#SLACK_BINDING#"));
     expect(others.map(([id]) => id)).toEqual([]);
     // #1171: the legacy deployment has it under the same condition only (nothing while Slack company mode is off).
     const legacyPolicies = Object.entries(legacy.Resources).filter(([, r]) => r.Type === "AWS::IAM::Policy" && JSON.stringify(r.Properties).includes("#SLACK_BINDING#"));
-    expect(legacyPolicies.map(([id]) => id.replace(/[0-9A-F]{8}$/u, ""))).toEqual(["SlackCompanyModeSlackIngressCompanyBindings"]);
-    expect(legacyPolicies[0]![1].Condition).toBeUndefined();
+    expect(legacyPolicies.map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["SlackCompanyModeChannelApiCompanyBindings", "SlackCompanyModeSlackIngressCompanyBindings"]);
+    for (const [, resource] of legacyPolicies) expect(resource.Condition).toBeUndefined();
   });
 
   it("gives the Slack Lambda and the channel API a NAMED company's project revisions: Query, keys plus companyId and candidate, the exact company-id shape (R2-F1 lane 1 review M2)", () => {

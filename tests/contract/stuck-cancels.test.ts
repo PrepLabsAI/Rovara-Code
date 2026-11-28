@@ -15,7 +15,7 @@ type Retry = NonNullable<StuckCancelDependencies["retryCancel"]>;
 
 type PostNote = NonNullable<StuckCancelDependencies["postNote"]>;
 
-function setup(options: { retry?: Retry | false; postNote?: PostNote; workspaces?: StuckCancelDependencies["workspaces"]; slackLegacyTeamId?: string } = {}) {
+function setup(options: { retry?: Retry | false; postNote?: PostNote; workspaces?: StuckCancelDependencies["workspaces"] } = {}) {
   const db = new FakeDynamoDb();
   const logs: Array<Record<string, unknown>> = [];
   const retryCancel = vi.fn<Retry>(options.retry === false || options.retry === undefined ? async () => ({ outcome: "REQUEUED", cancelOperationId: randomUUID() }) : options.retry);
@@ -23,7 +23,6 @@ function setup(options: { retry?: Retry | false; postNote?: PostNote; workspaces
     client: db,
     tableName: "state",
     ...(options.workspaces === undefined ? {} : { workspaces: options.workspaces }),
-    ...(options.slackLegacyTeamId === undefined ? {} : { slackLegacyTeamId: options.slackLegacyTeamId }),
     ...(options.retry === false ? {} : { retryCancel }),
     ...(options.postNote === undefined ? {} : { postNote: options.postNote }),
     log: (entry) => { logs.push(entry); },
@@ -217,11 +216,13 @@ describe("a failed first cancel (issue 202)", () => {
 
   it("tells a Slack thread in plain words that its workspace is free again", async () => {
     const postNote = vi.fn<PostNote>(async () => undefined);
-    const { db, sweep } = setup({ postNote });
-    const task = failedCancel(db, 1, {}, { ownerKey: "owner-1" });
-    db.set({ pk: "SLACK_THREAD#owner-1", sk: "META", workspaceId: task.workspaceId, thread: "T1/C1/1695500000.000001" });
+    // #1650: the thread is told through its team's company, the one its workspace record names.
+    const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
+    const { db, sweep } = setup({ postNote, workspaces: { requireCompany: async () => COMPANY } });
+    const task = failedCancel(db, 1, {}, { ownerKey: "owner-1", orgId: COMPANY });
+    db.set({ pk: "SLACK_THREAD#owner-1", sk: "META", workspaceId: task.workspaceId, thread: "T0AAAAAAA/C1/1695500000.000001" });
     await sweep([{ workspaceId: task.workspaceId, compute: "gone" }]);
-    expect(postNote).toHaveBeenCalledExactlyOnceWith({ channelId: "C1", threadTs: "1695500000.000001" }, FAILED_CANCEL_RELEASED_MESSAGE);
+    expect(postNote).toHaveBeenCalledExactlyOnceWith({ channelId: "C1", threadTs: "1695500000.000001", workspace: { companyId: COMPANY, teamId: "T0AAAAAAA" } }, FAILED_CANCEL_RELEASED_MESSAGE);
     expect(FAILED_CANCEL_RELEASED_MESSAGE).not.toMatch(/[\u2013\u2014]/u);
     // Once only: the next run releases nothing, so it posts nothing.
     await sweep([{ workspaceId: task.workspaceId, compute: "gone" }], minutesLater(10));
@@ -332,28 +333,27 @@ describe("where the retry is wired", () => {
   });
 });
 
-it("L2-2 18d: in company mode the install's own thread keeps today's unscoped note, another team's (or a company record's) is scoped", async () => {
-  const IMPLICIT = "org_00000000000000000000", B = "org_bbbbbbbbbbbbbbbbbbbb";
-  for (const [teamId, orgId, scoped] of [["T0INSTALL0", undefined, false], ["T0BBBBBBB", B, true], ["T0INSTALL0", B, true], ["T0BBBBBBB", undefined, true]] as const) {
+it("#1650: the note is posted in the company its workspace record names, only where the thread's team is bound to that company; no company, no note", async () => {
+  const IMPLICIT = "org_00000000000000000000", A = "org_aaaaaaaaaaaaaaaaaaaa", B = "org_bbbbbbbbbbbbbbbbbbbb";
+  // [thread's team, the record's company, the company wiring is there, posted]
+  for (const [teamId, orgId, wired, posted] of [
+    ["T0INSTALL0", A, true, true], ["T0BBBBBBB", B, true, true],
+    // The install's team gets no path of its own: a record of another company, of the placeholder company, or of none posts nothing, as does Slack with no company wiring.
+    ["T0INSTALL0", B, true, false], ["T0INSTALL0", IMPLICIT, true, false], ["T0BBBBBBB", undefined, true, false], ["T0INSTALL0", A, false, false],
+  ] as const) {
     const postNote = vi.fn<PostNote>(async () => undefined);
-    const lookup = vi.fn(async (team: string) => (team === "T0INSTALL0" ? IMPLICIT : B));
-    const { db, sweep } = setup({ postNote, workspaces: { requireCompany: lookup }, slackLegacyTeamId: "T0INSTALL0" });
-    const task = seedTask(db, "INTERRUPTED", 1, {}, { ownerKey: "owner-1" });
-    if (orgId !== undefined) db.get(`WORKSPACE#${task.workspaceId}`, "META")!.orgId = orgId;
+    const lookup = vi.fn(async (team: string) => (team === "T0INSTALL0" ? A : B));
+    const { db, sweep, logs } = setup({ postNote, ...(wired ? { workspaces: { requireCompany: lookup } } : {}) });
+    const task = seedTask(db, "INTERRUPTED", 1, {}, { ownerKey: "owner-1", ...(orgId === undefined ? {} : { orgId }) });
     db.set({ pk: "SLACK_THREAD#owner-1", sk: "META", workspaceId: task.workspaceId, thread: `${teamId}/C0SHARED/1695500000.000001` });
     await sweep([{ workspaceId: task.workspaceId, compute: "gone" }]);
-    const place = postNote.mock.calls[0]?.[0];
-    if (scoped && (teamId === "T0INSTALL0" || orgId === undefined)) {
-      // A record whose company disagrees with the team's binding (another company on the install's team, the implicit company on B's): nothing is posted (fail closed).
-      expect(postNote, `${teamId} ${orgId}`).not.toHaveBeenCalled();
-      expect(lookup).toHaveBeenCalled();
-    } else if (scoped) {
-      expect(place, `${teamId} ${orgId}`).toMatchObject({ workspace: { teamId } });
-      expect(lookup).toHaveBeenCalled();
+    if (posted) {
+      expect(postNote, `${teamId} ${orgId}`).toHaveBeenCalledExactlyOnceWith({ channelId: "C0SHARED", threadTs: "1695500000.000001", workspace: { companyId: orgId, teamId } }, FAILED_CANCEL_RELEASED_MESSAGE);
+      expect(lookup).toHaveBeenCalledWith(teamId);
     } else {
-      // The install's own thread: scoped to the implicit company and its team (the poster posts it as today), with no binding read.
-      expect(postNote).toHaveBeenCalledExactlyOnceWith({ channelId: "C0SHARED", threadTs: "1695500000.000001", workspace: { companyId: IMPLICIT, teamId } }, FAILED_CANCEL_RELEASED_MESSAGE);
-      expect(lookup).not.toHaveBeenCalled();
+      // Fail closed: the release stands, the note is logged by its error name only.
+      expect(postNote, `${teamId} ${orgId} ${wired}`).not.toHaveBeenCalled();
+      expect(logs).toContainEqual({ event: "stuck_cancel.note_failed", workspaceId: task.workspaceId, operationId: task.operationId, errorName: "SlackWorkspaceRefused" });
     }
   }
 });

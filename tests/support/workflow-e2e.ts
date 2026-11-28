@@ -85,7 +85,8 @@ import { signedInClient, type ToolAnswer } from "./mcp-broker-client.js";
 import { FAUX_MODEL, fauxModelRuntime } from "./faux-model.js";
 import { workflowModel, type WorkflowTurn } from "./faux-scripts.js";
 import { planAnswer, planDocument, turnPlanIntoMarkdown } from "./plan-documents.js";
-import { SLACK_CHANNEL, SLACK_TEAM, call, orchestratorPrincipal, seedCompanyProject, type Handler } from "./slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, TEST_COMPANY, call, orchestratorPrincipal, seedCompanyProject, type Handler } from "./slack-broker.js";
+import { slackCompanyFake } from "./slack-company-fake.js";
 import { SlackPostError } from "../../packages/broker/src/aws/slack-web.js";
 import type { SlackRequestQueue } from "../../packages/broker/src/developer/page-comments.js";
 import { StrictSlackWeb } from "./strict-slack.js";
@@ -375,6 +376,7 @@ export async function createWorkflowE2E(options: {
     ? { ...github.gateway, ...mutableGithubReads, getPullRequestFeedback: wireFeedbackReader(github), getPullRequestMergeObservation: mergeObservationReader(github, true, mergeObservationRequests, options.mergeObservation) }
     : { ...github.gateway, ...mutableGithubReads, getPullRequestMergeObservation: mergeObservationReader(github, false, mergeObservationRequests, options.mergeObservation) };
   const workflowDependenciesConfiguration = workflowDependenciesConfigurationFromEnvironment(options.workflowDependenciesEnvironment ?? {});
+  const slackCompany = slackCompanyFake({ teams: [SLACK_TEAM], token: () => "xoxb-e2e" });
   const harness = await createSingleAnswerPlanBroker({
     register: false,
     ...(options.memberLimit === undefined ? {} : { memberLimit: options.memberLimit }),
@@ -391,6 +393,8 @@ export async function createWorkflowE2E(options: {
     } }),
     ...(options.consistency === undefined ? {} : { consistency: options.consistency }),
     brokerExtra: {
+      // #1650: the harness's Slack workspace reaches Rovara through its company, as every workspace does.
+      ...slackCompany,
       githubPullRequests,
       githubWebhookSecret,
       ...(options.descriptionUpdateMaxMs === undefined ? {} : { descriptionUpdateMaxMs: options.descriptionUpdateMaxMs }),
@@ -416,8 +420,6 @@ export async function createWorkflowE2E(options: {
   // #1650: project "payments" as a company install holds it (its company's own partition and channel binding); the name-only admin registration refuses now.
   seedCompanyProject(db, { readiness,
     ...(options.optionalChecks === undefined ? {} : { developerTasks: { optionalWorkflowChecks: options.optionalChecks } }) });
-  // This harness's Slack runs without company mode, so its channel binding is still read from the unscoped row (the Slack half of #1650 removes that read).
-  db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "a".repeat(64), updatedAt: "2026-11-28T12:00:00.000Z" });
   if (options.e2ePolicy !== undefined) {
     // Model a previously approved project setup policy without exercising the separate setup-approval workflow here.
     const project = db.find((item) => item.entityType === "PROJECT" && item.definition !== undefined && (item.definition as { name: string }).name === "payments")[0];
@@ -1076,12 +1078,14 @@ export async function createWorkflowE2E(options: {
     }
   };
   const ingress = createSlackIngressHandler({
+    ...slackCompany,
     secrets: async () => ({ signingSecret: SIGNING_SECRET, botToken: "xoxb-e2e" }),
     // The test's clock (e2e.clock), which Slack's signed timestamps also come from.
     now: () => Date.now(),
     getBinding: async (teamId, channelId) => {
-      const item = db.get(`SLACK_BINDING#${teamId}`, `CHANNEL#${channelId}`);
-      return item === undefined ? undefined : SlackChannelBindingSchema.parse({ teamId: item.teamId, channelId: item.channelId, projectName: item.projectName, updatedAt: item.updatedAt });
+      // #1650: the company's own channel binding (seedCompanyProject), never an unscoped row.
+      const item = db.get(`ORG#${TEST_COMPANY}#SLACK_BINDING#${teamId}`, `CHANNEL#${channelId}`);
+      return item === undefined ? undefined : { ...SlackChannelBindingSchema.parse({ teamId: item.teamId, channelId: item.channelId, projectName: item.projectName, updatedAt: item.updatedAt }), companyId: TEST_COMPANY };
     },
     claimEvent: async (eventId) => {
       if (claimed.has(eventId)) return false;

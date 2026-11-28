@@ -11,7 +11,7 @@ describe("the install's own Slack team with the workspace service wired", () => 
     const { createSlackWorkspaceBindings } = await import("../../packages/broker/src/aws/slack-workspace-binding.js");
     const h = companyRouteHarness();
     h.deps.companies = { companyOf: async () => IMPLICIT_COMPANY_ID };
-    h.deps.workspaces = createSlackWorkspaceBindings({ client: h.deps.documentClient, tableName: h.deps.tableName, legacyTeamId: "T0SHARED" });
+    h.deps.workspaces = createSlackWorkspaceBindings({ client: h.deps.documentClient, tableName: h.deps.tableName });
     h.project(undefined, "channel");
     const answer = await h.read("/v1/dev/projects");
     expect(JSON.stringify(JSON.parse(answer.body))).not.toContain("shared-project");

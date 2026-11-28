@@ -6,7 +6,7 @@ import { noCompanyRefusal } from "./company-layout.js";
 import {
   ADMIN_CHANGE_EFFECT_MAX, AgentXNameSchema, CredentialRegistrationSchema, SlackChannelIdSchema, WorkspaceInstanceSchema, agentXError, redactSecrets, redactText, workspaceRecordFields,
   type AdminChangeInput, type AdminChangeKind, type ChannelByNameRequest, type ConfirmationMethod, type ChannelByNameResponse, type ProjectDefinition,
-  SLACK_CHANNEL, channelBindingPartition, channelBindingSortPrefix,
+  SLACK_CHANNEL, channelBindingSortPrefix,
 } from "@agentx/contracts";
 import type { AuthenticatedIdentity } from "../auth.js";
 import { chatGptSettingsOf, readChatGptSettingsRecord, writeChatGptSettings } from "../chatgpt/settings.js";
@@ -20,6 +20,7 @@ import { hashJson } from "./broker-shared.js";
 import type { CredentialRegistry } from "./credentials.js";
 import { COMPANY_IMPORT_MEMBERS_MAX, IMPLICIT_COMPANY_ID, companyInviteCodeId, type CompanyImportPreview } from "@agentx/contracts";
 import { resolveAdminCompany } from "./company-check.js";
+import { slackChannelBindingPkFor } from "./slack-company-layout.js";
 import { planCompanyImport, planCompanyImportUndo, type CompanyImportReads } from "./install-company-import.js";
 
 /** Internal reviewed value; null means the operator reviewed an absent binding. */
@@ -130,6 +131,13 @@ const CHANNEL_NAME = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 /** A resolved channel: `label` names a private channel by ID; `confirmationLabel` names it to a member admin. */
 export interface ResolvedChannel { channelId: string; label: string; confirmationLabel: string }
 
+/** #1650: the channel ids the company has bound in its workspace (its own partition); with no company workspace, none. */
+async function boundChannelIds(deps: PlanDependencies, teamId: string): Promise<string[]> {
+  const workspace = deps.reads.workspace;
+  if (workspace === undefined) return [];
+  return (await queryAllItems(deps.reads, slackChannelBindingPkFor(workspace.companyId, teamId), channelBindingSortPrefix(SLACK_CHANNEL))).map((item) => String(item.channelId));
+}
+
 /**
  * E12 (Q8): a channel ID as it is; a public channel's name (with or without "#") among the
  * bindings, then through Slack. A private channel is never found by name.
@@ -139,7 +147,7 @@ export async function resolveChannel(deps: PlanDependencies, teamId: string, val
   const text = value.trim().replace(/^#/, "");
   if (SlackChannelIdSchema.safeParse(text).success) return labelled(deps, text, options);
   if (!CHANNEL_NAME.test(text)) throw agentXError("CONFIG_INVALID", "channel must be a Slack channel ID such as C0123456789, or a public channel's name such as #payments-dev");
-  const bound = (await queryAllItems(deps.reads, channelBindingPartition(SLACK_CHANNEL, teamId), channelBindingSortPrefix(SLACK_CHANNEL))).map((item) => String(item.channelId));
+  const bound = await boundChannelIds(deps, teamId);
   // No reveal here: only a public channel's name is ever matched.
   const { labels } = await channelLabels(deps.reads, bound);
   for (const [channelId, label] of labels) {

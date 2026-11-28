@@ -16,7 +16,6 @@ const REQUEST = "11111111-1111-4111-8111-111111111111";
 
 async function world() {
   const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", now: () => NOW });
-  await bindings.backfill();
   await bindings.bind(COMPANY_A.orgId, TEAM.A, "operator");
   await bindings.bind(COMPANY_B.orgId, TEAM.B, "operator");
   const { store } = dynamoWorld();

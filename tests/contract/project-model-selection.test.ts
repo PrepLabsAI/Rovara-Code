@@ -3,7 +3,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { ProjectDefinitionSchema } from "../../packages/contracts/src/project-node.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { createBroker, loadSlackBroker, seedCompanyProject, serviceCall, SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const user = "U0123456789";
@@ -30,17 +32,15 @@ describe("project worker model selection", () => {
   });
 
   it("refuses the Slack service's project model list and selection with no company, and stores no selection", async () => {
-    const { handler, db } = createBroker();
+    // #1650: the team is its company's and the channel's binding is in the company's partition, so the thread caller passes the Slack company check (a team with no company
+    // is refused before either route, with the web sign-in notice). The list then meets its name-only project lookup; a selection from Slack is refused outright, since a
+    // company's project model is chosen on the website.
+    const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+    const { handler, db } = createBroker({ extra: { workspaces, companies } });
     seedCompanyProject(db, { models });
-    // The install's unscoped channel binding the old routes read, so the refusal is the project lookup's.
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
-      projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
-    for (const answer of [
-      await serviceCall(handler, thread, user, "GET", "/v1/service/project/models"),
-      await serviceCall(handler, thread, user, "PUT", "/v1/service/project/model", { provider: "amazon-bedrock", modelId: "fast-model" }),
-    ]) {
-      expect(answer).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } } });
-    }
+    expect(await serviceCall(handler, thread, user, "GET", "/v1/service/project/models")).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } } });
+    const selected = await serviceCall(handler, thread, user, "PUT", "/v1/service/project/model", { provider: "amazon-bedrock", modelId: "fast-model" });
+    expect(selected).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } } });
     expect(db.find((item) => item.entityType === "PROJECT_MODEL_SELECTION")).toEqual([]);
   });
 });

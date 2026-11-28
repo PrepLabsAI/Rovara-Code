@@ -60,7 +60,10 @@ it("failed linked identity resolution never reaches a served route", async () =>
 it("Slack Keep on an unstamped task (an old workflow card) gets the fixed retired-button answer, not the old owner refusal (D1-2)", async () => {
   const { createDeveloperTaskBroker, MAYA } = await import("../support/developer-task-broker.js");
   const { SLACK_TEAM, SLACK_CHANNEL } = await import("../support/slack-broker.js");
-  const w = await createDeveloperTaskBroker();
+  const { slackCompanyFake } = await import("../support/slack-company-fake.js");
+  // #1650: the press reaches the broker only through its workspace's company, with the presser a member of it.
+  const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+  const w = await createDeveloperTaskBroker({ brokerExtra: { workspaces, companies } });
   const answer = await w.handler({ source: "agentx.slack-ingress", action: "workflow-keep-pull-requests", taskId,
     userId: MAYA.slackUserId, thread: { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1695500000.000100" },
     requestId: randomUUID(), expectedRevision: 9 });

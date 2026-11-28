@@ -12,7 +12,7 @@ import {
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DescribeExecutionCommand, SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { machineSizePicker, optionalPicker } from "./worker-machines/machine-size-pick.js";
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SSMClient } from "@aws-sdk/client-ssm";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import type { Ec2RuntimeBinding, WorkspaceSession, WorkspaceSessionState } from "@agentx/contracts";
@@ -24,13 +24,11 @@ import { expireIndexDays, indexSweepWanted } from "./index-expiry.js";
 import { sweepStuckSetups } from "./stuck-setup.js";
 import { callbackSigningKeyWired, loadCallbackSigningKey } from "./callback-signing-key.js";
 import { stuckCancelRetrier, sweepStuckCancels, type StuckCancelCandidate, type StuckCancelCompute, type StuckCancelSweepResult, type StuckCancelWorker } from "./stuck-cancels.js";
-import { slackBotTokenFrom, sweepUnwaitedTasks, unwaitedTaskBackstopConfiguration, type SlackThreadPlace, type UnwaitedTaskSweepResult } from "./unwaited-tasks.js";
-import { cachedSlackPoster } from "./developer-task-notifier.js";
-import { slackNoticeChannelFromEnvironment } from "./slack-notice-channel.js";
+import { sweepUnwaitedTasks, unwaitedTaskBackstopConfiguration, type SlackThreadPlace, type UnwaitedTaskSweepResult } from "./unwaited-tasks.js";
 import { isStaleWorkerAmi, readQualifiedWorkerAmi } from "./worker-ami.js";
 import { renewalAgeMetrics, readRenewalAgeDays } from "./reconciler-renewal-age.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
+import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 
 /** A just-launched instance or just-created volume is not judged until its session has recorded it. */
 export const GRACE_MS = 15 * 60_000;
@@ -502,15 +500,15 @@ export async function stuckCancelRetryFor(env: Record<string, string | undefined
   return stuckCancelRetrier(callbackSigningKey, state);
 }
 
-function stuckCancelSweep(workspaces?: SlackCallerWorkspaces, slackLegacyTeamId?: string): NonNullable<ReconcilerDependencies["sweepStuckCancels"]> {
+function stuckCancelSweep(workspaces?: SlackCallerWorkspaces): NonNullable<ReconcilerDependencies["sweepStuckCancels"]> {
   // Issue 202: a Slack thread whose workspace a failed cancel held is told it is free again, where
   // the reconciler holds the Slack secret (#173's backstop, named environments).
-  const postNote = backstop.state === "on" ? slackThreadPoster(workspaces, slackLegacyTeamId) : undefined;
+  const postNote = backstop.state === "on" ? slackThreadPoster(workspaces) : undefined;
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
   return async (candidates, now) => {
     const retryCancel = await stuckCancelRetryFor(process.env, { client: documentClient, tableName }, log);
     return sweepStuckCancels({
-      client: documentClient, tableName, ...(workspaces === undefined ? {} : { workspaces, ...(slackLegacyTeamId === undefined ? {} : { slackLegacyTeamId }) }), ...(retryCancel === undefined ? {} : { retryCancel }), ...(postNote === undefined ? {} : { postNote }), log,
+      client: documentClient, tableName, ...(workspaces === undefined ? {} : { workspaces }), ...(retryCancel === undefined ? {} : { retryCancel }), ...(postNote === undefined ? {} : { postNote }), log,
     }, candidates, now);
   };
 }
@@ -521,66 +519,44 @@ function stuckCancelSweep(workspaces?: SlackCallerWorkspaces, slackLegacyTeamId?
  * thread's activeTurn (GetItem on THREAD# keys only), and posts the note with the bot token (the
  * Slack secret alone).
  */
-function unwaitedTaskSweep(workspaces?: SlackCallerWorkspaces, slackLegacyTeamId?: string): NonNullable<ReconcilerDependencies["sweepUnwaitedTasks"]> {
+function unwaitedTaskSweep(workspaces?: SlackCallerWorkspaces): NonNullable<ReconcilerDependencies["sweepUnwaitedTasks"]> {
   const threadsTableName = requiredEnvironment("SLACK_THREADS_TABLE_NAME");
-  const postNote = slackThreadPoster(workspaces, slackLegacyTeamId);
+  const postNote = slackThreadPoster(workspaces);
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }));
   // The key is read from Secrets Manager when the sweep runs (cached for the container); a failed read fails the sweep, which the reconciler counts for the UnwaitedTaskFailures alarm.
   return async (workspaceIds, now) => sweepUnwaitedTasks({
     client: documentClient,
     tableName,
     threadsTableName,
-    ...(workspaces === undefined ? {} : { workspaces, ...(slackLegacyTeamId === undefined ? {} : { slackLegacyTeamId }) }),
+    ...(workspaces === undefined ? {} : { workspaces }),
     callbackSigningKey: await loadCallbackSigningKey(process.env),
     postNote,
     log,
   }, workspaceIds, now);
 }
 
-let threadPoster: ((thread: SlackThreadPlace, text: string) => Promise<void>) | undefined;
 
 /**
- * Posts a note into a Slack thread with the bot token (the Slack secret alone), shared by the
- * sweeps that tell a thread what they did. A bad secret fails the note as SlackSecretInvalid, the
- * name the sweeps log; never the secret's text.
+ * Posts a note into a Slack thread, shared by the sweeps that tell a thread what they did: with the token of the thread's company for its workspace (the install's own workspace
+ * may use the install's token, slack-workspace-tokens.ts). #1650: an unscoped note, or no Slack company wiring, is refused.
  */
-export function createSlackThreadPoster(options: {
-  legacyToken(): Promise<string>;
-  workspaces?: SlackCallerWorkspaces;
-  /** L2-2 PR 18d: the install's team; its own threads post with today's poster in company mode. */
-  legacyTeamId?: string;
-  fetch?: typeof fetch;
-  legacyPost?: ReturnType<typeof cachedSlackPoster> | undefined;
-}): (thread: SlackThreadPlace, text: string) => Promise<void> {
-  const legacy = options.legacyPost ?? cachedSlackPoster(() => options.legacyToken(), Date.now, options.fetch);
+export function createSlackThreadPoster(options: { workspaces?: SlackCallerWorkspaces; fetch?: typeof fetch }): (thread: SlackThreadPlace, text: string) => Promise<void> {
   return async (thread, text) => {
-    const input = { channel: thread.channelId, threadTs: thread.threadTs, text };
-    // L2-2 PR 18d: the install's own thread (the implicit company and the install's team, as the sweep scoped it) posts exactly as today; an unscoped note stays refused.
-    if (options.workspaces === undefined || (options.legacyTeamId !== undefined && thread.workspace?.teamId === options.legacyTeamId && thread.workspace.companyId === IMPLICIT_COMPANY_ID)) { await legacy(input); return; }
+    if (options.workspaces === undefined) throw new SlackWorkspaceRefused();
     const token = await slackCallerToken(options.workspaces, thread.workspace);
-    await chatPostMessage(token, input, options.fetch);
+    await chatPostMessage(token, { channel: thread.channelId, threadTs: thread.threadTs, text }, options.fetch);
   };
 }
 
-function slackThreadPoster(workspaces?: SlackCallerWorkspaces, legacyTeamId?: string): (thread: SlackThreadPlace, text: string) => Promise<void> {
-  if (workspaces === undefined && threadPoster !== undefined) return threadPoster;
-  const secrets = new SecretsManagerClient(awsClientConfiguration);
-  const legacyPost = slackNoticeChannelFromEnvironment(secrets)?.post;
-  const post = createSlackThreadPoster({
-    // L2-2 PR 18d: in company mode the install's own threads still post the way they do today (legacyPost), only other teams use the scoped token.
-    ...(legacyPost === undefined ? {} : { legacyPost }), ...(workspaces === undefined ? {} : { workspaces, ...(legacyTeamId === undefined ? {} : { legacyTeamId }) }),
-    legacyToken: () => secrets.send(new GetSecretValueCommand({ SecretId: requiredEnvironment("SLACK_SECRET_ARN") }))
-      .then((secret) => slackBotTokenFrom(secret.SecretString)),
-  });
-  if (workspaces === undefined) threadPoster = post;
-  return post;
+function slackThreadPoster(workspaces?: SlackCallerWorkspaces): (thread: SlackThreadPlace, text: string) => Promise<void> {
+  return createSlackThreadPoster({ ...(workspaces === undefined ? {} : { workspaces }) });
 }
 
 // Issue 173: a half-wired environment runs without the backstop; say so once, by the missing names.
 const backstop = unwaitedTaskBackstopConfiguration(process.env);
 if (backstop.state === "partial") console.log(JSON.stringify({ component: "session-reconciler", event: "reconciler.unwaited_task_backstop_partial", missing: backstop.missing.join(",") }));
 
-export function createAwsReconcilerHandler(workspaces?: SlackCallerWorkspaces, slackLegacyTeamId?: string) {
+export function createAwsReconcilerHandler(workspaces?: SlackCallerWorkspaces) {
 return createReconcilerHandler({
   sessions: new SessionManager({
     documentClient,
@@ -666,12 +642,12 @@ return createReconcilerHandler({
     return item?.["status"] === "CLOSED" && typeof item["closedAt"] === "string" ? item["closedAt"] : undefined;
   },
   binding: (workspaceId) => workspaceBinding(documentClient, tableName, workspaceId),
-  sweepStuckCancels: stuckCancelSweep(workspaces, slackLegacyTeamId),
+  sweepStuckCancels: stuckCancelSweep(workspaces),
   sweepStuckSetups: (now) => sweepStuckSetups(documentClient, tableName, now, (entry) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }))),
   // AUTOREQUALIFY AR-4: wired where the stack names the pin; a deployment without it behaves as before.
   ...(process.env.WORKER_QUALIFIED_AMI_PARAMETER === undefined ? {} : { qualifiedWorkerAmi: () => readQualifiedWorkerAmi(ssm, process.env.WORKER_QUALIFIED_AMI_PARAMETER!) }),
   renewalAgeDays: (now) => readRenewalAgeDays(documentClient, tableName, now),
-  ...(backstop.state === "on" ? { sweepUnwaitedTasks: unwaitedTaskSweep(workspaces, slackLegacyTeamId) } : {}),
+  ...(backstop.state === "on" ? { sweepUnwaitedTasks: unwaitedTaskSweep(workspaces) } : {}),
   ...(indexSweepWanted(process.env) ? { expireIndexDays: (now: Date) => expireIndexDays(documentClient, tableName, now, (entry) => console.log(JSON.stringify({ component: "session-reconciler", ...entry }))) } : {}),
   emit(metrics) {
     console.log(JSON.stringify({
@@ -686,9 +662,9 @@ return createReconcilerHandler({
   },
 });
 }
-/** L2-2 PR 18d: with Slack company mode on (slack-company-wiring.ts) the sweeps' notes use the scoped token for other teams; the install's own threads keep today's poster. */
+/** L2-2 PR 18d: the sweeps' notes post with each thread's company's token (slack-company-wiring.ts); with no wiring, none is posted (#1650). */
 export function reconcilerFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createAwsReconcilerHandler> {
   const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo: new DynamoDBClient(awsClientConfiguration), secrets: new SecretsManagerClient(awsClientConfiguration) });
-  return wiring === undefined ? createAwsReconcilerHandler() : createAwsReconcilerHandler(wiring.workspaces, wiring.legacyTeamId);
+  return wiring === undefined ? createAwsReconcilerHandler() : createAwsReconcilerHandler(wiring.workspaces);
 }
 export const handler = reconcilerFromEnvironment(process.env);

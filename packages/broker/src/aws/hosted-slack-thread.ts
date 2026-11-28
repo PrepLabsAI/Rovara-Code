@@ -11,7 +11,7 @@
 //             otherwise the install's own team is the implicit company's and every other tenant is nobody's. Never "every tenant is yours" (the reader's default for one company), which on an install
 //             of many companies would let company A ask about company B's workspace.
 // Off by default and fail closed: no `SLACK_VIA_CHANNEL=enabled`, no built-in adapter with a commands URL, or an adapter that does not declare `history` gives no command, and the source reads nothing.
-import { IMPLICIT_COMPANY_ID, SLACK_CHANNEL, adapterTakesCommand, type ChannelCommandInput, type ChannelCommandResult, type OrgId } from "@agentx/contracts";
+import { SLACK_CHANNEL, adapterTakesCommand, type ChannelCommandInput, type ChannelCommandResult, type OrgId } from "@agentx/contracts";
 import type { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { checkEndpointAddresses } from "@agentx/gateway";
 import type { ChannelCompanyOf } from "../core/channel/company.js";
@@ -34,8 +34,6 @@ export interface HostedSlackThreadInputs {
   secretsManager: Pick<SecretsManagerClient, "send">;
   /** The workspace bindings of Slack company mode (`slackCompany.workspaces`), when that mode is on. */
   workspaces?: { requireCompany(teamId: string): Promise<string> } | undefined;
-  /** The install's own Slack team (SLACK_TEAM_ID or SLACK_ADAPTER_TEAM_ID). */
-  legacyTeamId?: string | undefined;
   /** Test seams (the real fetch, address check and clock otherwise). */
   fetch?: typeof fetch;
   checkAddresses?: ChannelCommandDependencies["checkAddresses"];
@@ -43,13 +41,12 @@ export interface HostedSlackThreadInputs {
 }
 
 /** Which company a Slack tenant belongs to, as the install knows it now. A tenant that is not a Slack team id, or nobody's, is undefined. */
-export function hostedSlackCompanyOf(input: Pick<HostedSlackThreadInputs, "workspaces" | "legacyTeamId">): ChannelCompanyOf {
+export function hostedSlackCompanyOf(input: Pick<HostedSlackThreadInputs, "workspaces">): ChannelCompanyOf {
   return async (where) => {
     if (where === null || typeof where !== "object" || where.channel !== SLACK_CHANNEL || !slackWorkspaceTeam(where.tenant)) return undefined;
-    if (input.workspaces !== undefined) {
-      try { return await input.workspaces.requireCompany(where.tenant); } catch { return undefined; }
-    }
-    return input.legacyTeamId !== undefined && slackWorkspaceTeam(input.legacyTeamId) && where.tenant === input.legacyTeamId ? IMPLICIT_COMPANY_ID : undefined;
+    // #1650: a tenant's company is its workspace binding's; with no Slack company wiring, no tenant has one.
+    if (input.workspaces === undefined) return undefined;
+    try { return await input.workspaces.requireCompany(where.tenant); } catch { return undefined; }
   };
 }
 

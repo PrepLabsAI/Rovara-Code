@@ -20,6 +20,7 @@ import { createDeveloperTaskBroker } from "../support/developer-task-broker.js";
 import { SLACK_CHANNEL, SLACK_TEAM, call, issuer, loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const OTHER = "org_corehost00000000000b";
 const PROJECT: ProjectDefinition = {
@@ -88,11 +89,11 @@ async function coreWorld(options: { adminStop?: boolean; adminCompanies?: Map<st
     stopWorkspaceForAdmin: async (workspaceId, administrator, authorize) => stopWorkspaceAsAdministrator((await app.runtimeFor(FAKE_COMPANY)).flow.deps, workspaceId,
       { id: administrator.id, companyOf: async () => { const found = adminCompanies.get(administrator.id); if (found instanceof Error) throw found; return found; } }, (project) => authorize(project, FAKE_COMPANY)),
   };
-  // The project, the administrator's grant and the channel binding in the task's company (FAKE_COMPANY).
-  const harness = await createDeveloperTaskBroker({ register: false, developerExtra: { coreTasks } });
+  // The project, the administrator's grant and the channel binding in the task's company (FAKE_COMPANY). #1650: Slack reaches the broker only through the workspace's
+  // company, so the broker has the Slack company wiring (the team is FAKE_COMPANY's; each Slack person a member by their native identity), and the channel's binding is
+  // the company's own (seedCompanyProject), never the removed unscoped `SLACK_BINDING#<team>` row.
+  const harness = await createDeveloperTaskBroker({ register: false, developerExtra: { coreTasks }, brokerExtra: { ...slackCompanyFake({ teams: { [SLACK_TEAM]: FAKE_COMPANY } }) } });
   seedCompanyProject(harness.db, { companyId: FAKE_COMPANY });
-  // This install has no Slack workspace service, so Slack's thread stop reads the install team's own binding row (Slack bindings are not company-scoped here yet).
-  harness.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, projectName: "payments", updatedAt: "2026-11-15T00:00:00.000Z" });
   const rows = [
     ...await partition(world, `DEVTASK#${task.taskId}`), ...await partition(world, coreTaskMarkKey(task.taskId).pk),
     ...await partition(world, workspacePartition(FAKE_COMPANY, task.workspaceId)), ...await partition(world, `WORKSPACE#${task.workspaceId}`),

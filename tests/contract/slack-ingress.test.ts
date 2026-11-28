@@ -8,6 +8,7 @@ import {
   parseSlackSecrets,
   recordThreadNoteThroughBroker,
   stopTaskThroughBroker,
+  SLACK_CHANNEL_NOT_BOUND_NOTICE,
   SLACK_TASK_THREADS_OFF_NOTICE,
   SlackWorkflowStartError,
   slackIngressSettings,
@@ -18,6 +19,7 @@ import { WORKFLOW_CHOICE_WAITING_NOTICE, WorkflowChoiceWaitingError, workflowCho
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { chatPostEphemeral } from "../../packages/broker/src/aws/slack-web.js";
 import { StrictSlackWeb } from "../support/strict-slack.js";
+import { slackCompanyFake, TEST_COMPANY } from "../support/slack-company-fake.js";
 
 const signingSecret = "8f742231b10e8888abcd99yyyzzz85a5";
 const team = "T0BSHLLUGBD";
@@ -80,12 +82,14 @@ function harness(options: {
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   let enqueueFailures = options.failEnqueue ?? 0;
   let releaseFailures = options.failRelease ?? 0;
+  // #1650: the workspace reaches Rovara through its company (tests/support/slack-company-fake.ts).
   const handler = createSlackIngressHandler({
+    ...slackCompanyFake({ teams: [team], token: () => "xoxb-test" }),
     secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
     getBinding: async (teamId, channelId) =>
       options.bound === false || channelId !== channel
         ? undefined
-        : { teamId, channelId, projectName: "payments", updatedAt: "2026-09-23T21:00:00.000Z" },
+        : { teamId, channelId, projectName: "payments", updatedAt: "2026-09-23T21:00:00.000Z", companyId: TEST_COMPANY },
     claimEvent: async (eventId) => {
       if (claimed.has(eventId)) return false;
       claimed.add(eventId);
@@ -580,7 +584,6 @@ describe("Slack mention ingress", () => {
     ["a direct message", { event: { channel: "D0123456789" } }, "not_a_channel"],
     ["a user from another organization", { event: { user_team: "T0OTHERORG" } }, "external_organization_user"],
     ["a non-mention event", { event: { type: "message" } }, "not_app_mention"],
-    ["an unbound channel", { event: { channel: "C0999999999" } }, "channel_not_bound"],
   ])("ignores %s without queueing work", async (_name, overrides, reason) => {
     const { handler, queue, posts, logs } = harness();
     const response = await send(handler, signedEvent(mention(overrides)));
@@ -588,6 +591,16 @@ describe("Slack mention ingress", () => {
     expect(queue).toHaveLength(0);
     expect(posts).toHaveLength(0);
     expect(logs.at(-1)).toMatchObject({ event: "event.ignored", fields: { reason } });
+  });
+
+  it("answers a typed mention in an unbound channel once, through its company, without queueing work", async () => {
+    // DEC 254zzz80: in a company's workspace (the only kind, #1650) a person's mention in a channel bound to no project is told so in its thread, never silent.
+    const { handler, queue, posts, logs } = harness();
+    const response = await send(handler, signedEvent(mention({ event: { channel: "C0999999999" } })));
+    expect(response.status).toBe(200);
+    expect(queue).toHaveLength(0);
+    expect(posts).toEqual([expect.objectContaining({ channel: "C0999999999", text: SLACK_CHANNEL_NOT_BOUND_NOTICE })]);
+    expect(logs.some((entry) => entry.event === "event.channel_not_bound_answered")).toBe(true);
   });
 
   it("asks for a request when the mention has no text", async () => {

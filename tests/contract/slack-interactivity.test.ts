@@ -39,6 +39,8 @@ import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { StrictSlackWeb } from "../support/strict-slack.js";
 import { cleanLine, workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 
 // Every workflow modal a test opens is checked against Slack's limits.
 const strict = new StrictSlackWeb();
@@ -54,6 +56,8 @@ const pending: PendingConfirmation = {
   postedAt: new Date(nowSeconds * 1_000 - 60_000).toISOString(), expiresAt: new Date(nowSeconds * 1_000 - 60_000 + CONFIRMATION_TTL_MS).toISOString(),
 };
 const text = "<@U0123456789>, before I go ahead, please confirm:\n• tracker__close_item: id=TRK-9 (destructive)";
+// #1650: every press reaches Rovara through the workspace's company (tests/support/slack-company-fake.ts).
+const company = slackCompanyFake({ teams: [thread.teamId] });
 
 describe("signed Task People form", () => {
   const taskId = "11111111-1111-4111-8111-111111111111";
@@ -89,19 +93,16 @@ describe("signed Task People form", () => {
     expect(changes[0]?.requestId).toEqual(expect.any(String));
   });
 
-  it("gives the task owner the manual Slack next step when saving a role is refused", async () => {
-    const { handler } = harness({ workflow: {
-      handleAction: async () => undefined,
-      handleSubmission: async () => { throw new Error("hidden service detail"); },
-    } });
+  it("refuses saving a role through the signed endpoint with a web sign-in, before any handler runs", async () => {
+    // #1650: every workspace is a company's, where a task's People are a settings change made on the website (slack-action-classes.ts), never in Slack.
+    const handleSubmission = vi.fn(async () => { throw new Error("hidden service detail"); });
+    const { handler } = harness({ workflow: { handleAction: async () => undefined, handleSubmission } });
     const response = await handler(signed({ type: "view_submission", user: { id: requester, team_id: thread.teamId }, team: { id: thread.teamId },
       view: { callback_id: "agentx_task_people_submission", private_metadata: "{}", state: { values: {} } } }));
-    const body = JSON.parse(response.body) as { errors: Record<string, string> };
     expect(response.statusCode).toBe(200);
-    expect(body.errors.task_person).toContain("invite them to the task channel in Slack");
-    expect(body.errors.task_person).toContain("return and choose their task role");
-    expect(body.errors.task_person).not.toContain("hidden service detail");
-    expect(body.errors.task_person).not.toContain(other);
+    expect(JSON.parse(response.body)).toEqual({ response_action: "errors", errors: { workflow_feedback: SLACK_WEB_SIGNIN_NOTICE } });
+    expect(response.body).not.toContain("hidden service detail");
+    expect(handleSubmission).not.toHaveBeenCalled();
   });
 
   it("binds the actual submitter/workspace and offers ownerless takeover without a role body", async () => {
@@ -218,6 +219,7 @@ function harness(options: { confirmation?: PendingConfirmation | undefined; fail
   const log = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => { logs.push({ event, fields }); };
   const confirmation = "confirmation" in options ? options.confirmation : pending;
   const handler = createSlackInteractivityHandler({
+    ...company,
     secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
     now: () => nowSeconds * 1_000,
     log,
@@ -324,20 +326,22 @@ describe("Slack interactivity request URL (spec 014 D2)", () => {
     await handler(signed(payload({ actionId: "agentx_details", value: "turn-1" })));
     expect(seen).toEqual([{ actionId: "agentx_details", value: "turn-1", userId: requester, userTeamId: thread.teamId, workspaceTeamId: thread.teamId, enterpriseId: "", userEnterpriseId: "", requestStartedAt: nowSeconds * 1_000, thread, messageTs: "1695500001.000002", messageText: text, responseUrl: "https://hooks.slack.com/actions/T0BSHLLUGBD/1/abc", triggerId: "1.2.3", actionTs: "1695500001.000002" }]);
     expect(ephemeral).toEqual([]);
-    // An old button after a rollback, or one from a later release: the clicker hears it, the thread does not.
+    // An old button after a rollback, or one from a later release: the clicker hears it, the thread does not. #1650: in a company's workspace (the only kind) a button
+    // with no action class is refused before it is parsed, with the web sign-in notice (slack-action-classes.ts), not UNKNOWN_BUTTON_TEXT.
     expect((await handler(signed(payload({ actionId: "something_else" })))).statusCode).toBe(200);
-    expect(logs.at(-1)).toMatchObject({ event: "interaction.ignored", fields: { reason: "unknown_action" } });
-    expect(ephemeral).toEqual([UNKNOWN_BUTTON_TEXT]);
+    expect(ephemeral).toEqual([SLACK_WEB_SIGNIN_NOTICE]);
+    expect(ephemeral).not.toContain(UNKNOWN_BUTTON_TEXT);
+    expect(logs.some((entry) => entry.fields.reason === "unknown_action")).toBe(false);
     expect(queue).toHaveLength(0);
   });
 
   it("answers a removed legacy PR-feedback button as unavailable", async () => {
+    // #1650: the button has no action class, so the company gate refuses it with the web sign-in notice before any handler.
     const workflow = { handleAction: vi.fn(async () => undefined), handleSubmission: vi.fn(async () => undefined) };
-    const { handler, ephemeral, logs } = harness({ workflow });
+    const { handler, ephemeral } = harness({ workflow });
     expect((await handler(signed(payload({ actionId: "agentx_github_feedback_approve" })))).statusCode).toBe(200);
-    expect(ephemeral).toEqual([UNKNOWN_BUTTON_TEXT]);
+    expect(ephemeral).toEqual([SLACK_WEB_SIGNIN_NOTICE]);
     expect(workflow.handleAction).not.toHaveBeenCalled();
-    expect(logs.at(-1)).toMatchObject({ event: "interaction.ignored", fields: { reason: "unknown_action" } });
   });
 
   it("queues a click on a confirmation re-posted under the same ID (a redelivered request), rather than dropping it as the earlier click", async () => {
@@ -349,6 +353,7 @@ describe("Slack interactivity request URL (spec 014 D2)", () => {
     const queue: SlackRequestMessage[] = [];
     let current: PendingConfirmation = pending;
     const handler = createSlackInteractivityHandler({
+      ...company,
       secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
       now: () => nowSeconds * 1_000,
       handlers: [confirmationActionHandler({
@@ -379,6 +384,7 @@ describe("Slack interactivity request URL (spec 014 D2)", () => {
     const queue: SlackRequestMessage[] = [];
     let failPending = true;
     const handler = createSlackInteractivityHandler({
+      ...company,
       secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
       now: () => nowSeconds * 1_000,
       handlers: [confirmationActionHandler({
@@ -1668,6 +1674,7 @@ function custom(overrides: Partial<ConfirmationClickDependencies> = {}) {
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const log = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => { logs.push({ event, fields }); };
   const handler = createSlackInteractivityHandler({
+    ...company,
     secrets: async () => ({ signingSecret, botToken: "xoxb-test" }),
     now: () => nowSeconds * 1_000,
     log,

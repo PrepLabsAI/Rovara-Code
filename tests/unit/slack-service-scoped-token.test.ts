@@ -19,8 +19,7 @@ const missing = () => Object.assign(new Error("missing"), { name: "ResourceNotFo
 
 async function world(options: { now?: { t: number }; assumeFails?: boolean; scopedReadFails?: boolean } = {}) {
   const db = new FakeDynamoDb();
-  const bindings = createSlackWorkspaceBindings({ client: db, tableName: "state", legacyTeamId: INSTALL });
-  await bindings.backfill();
+  const bindings = createSlackWorkspaceBindings({ client: db, tableName: "state" });
   await bindings.bind(A, TEAM_A, "operator");
   await bindings.bind(B, TEAM_B, "operator");
   const clock = options.now ?? { t: 1_000_000 };

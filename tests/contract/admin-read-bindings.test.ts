@@ -2,21 +2,33 @@
 // Spec 025 A11: channel bindings, with public channels' names and private channels by ID only.
 import { describe, expect, it, vi } from "vitest";
 import { channelLabels } from "../../packages/broker/src/aws/admin-reads.js";
+import { createSlackWorkspaceBindings } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { createAdminReadBroker } from "../support/admin-read-broker.js";
 import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { SLACK_CHANNEL, SLACK_TEAM, issuer } from "../support/slack-broker.js";
+import { TEST_COMPANY, slackCompanyFake } from "../support/slack-company-fake.js";
+
+const OTHER_TEAM = "T0OTHER0001";
 
 /**
- * The install team's channel binding (`SLACK_BINDING#<team>`, unscoped, which this list reads; #1650 leaves Slack bindings as they are), written straight to the table:
- * the name-only admin binding route that used to write it refuses now.
+ * #1650: the bindings list is the caller's company's only: the admin is a member of TEST_COMPANY (the developer configuration's company reader), the company has the test
+ * team as its Slack workspace (the workspace binding and its company view, as the install writes them), and each channel's binding is in the company's own partition
+ * (`ORG#<company>#SLACK_BINDING#<team>`). The unscoped `SLACK_BINDING#<team>` rows and the environment's own Slack team no longer decide anything.
  */
-async function createBoundBroker(options: Parameters<typeof createAdminReadBroker>[0] = {}, channels = [SLACK_CHANNEL]) {
-  const harness = await createAdminReadBroker(options);
-  for (const channel of channels) bindUnscoped(harness.db, channel);
+async function createBoundBroker(options: Parameters<typeof createAdminReadBroker>[0] & { company?: string | undefined } = {}, channels = [SLACK_CHANNEL]) {
+  const { company, ...rest } = { company: TEST_COMPANY, ...options };
+  const { workspaces } = slackCompanyFake({ teams: [SLACK_TEAM] });
+  const harness = await createAdminReadBroker({
+    ...rest,
+    developerExtra: { companies: { companyOf: async () => company }, ...rest.developerExtra },
+    brokerExtra: { workspaces, ...rest.brokerExtra },
+  });
+  await createSlackWorkspaceBindings({ client: harness.db, tableName: "state" }).bind(TEST_COMPANY, SLACK_TEAM, "operator");
+  for (const channel of channels) bindInCompany(harness.db, channel);
   return harness;
 }
-function bindUnscoped(db: FakeDynamoDb, channelId: string): void {
-  db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${channelId}`, entityType: "SLACK_BINDING", channelId, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
+function bindInCompany(db: FakeDynamoDb, channelId: string): void {
+  db.set({ pk: `ORG#${TEST_COMPANY}#SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${channelId}`, entityType: "SLACK_BINDING", channelId, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
 }
 
 describe("GET /v1/admin/slack/bindings (FR-038, FR-030)", () => {
@@ -30,24 +42,32 @@ describe("GET /v1/admin/slack/bindings (FR-038, FR-030)", () => {
     expect((await failing.admin("GET", "/v1/admin/slack/bindings")).body.notices).toEqual(["channel_names_unavailable"]);
   });
 
-  it("asks for team= where the environment records no Slack team, and refuses a malformed one", async () => {
-    const { admin } = await createBoundBroker({ slackTeamId: null });
-    expect((await admin("GET", "/v1/admin/slack/bindings")).body.error).toEqual({
-      code: "CONFIG_INVALID", message: "this environment records no Slack team; send team=<team ID>, such as team=T0123456789",
-    });
-    expect((await admin("GET", `/v1/admin/slack/bindings?team=${SLACK_TEAM}`)).body.bindings).toHaveLength(1);
-    expect((await admin("GET", "/v1/admin/slack/bindings?team=<script>")).body.error).toMatchObject({ code: "CONFIG_INVALID" });
+  // #1650: the environment's own Slack team (R24) no longer decides the list: team= may name one of the caller's company's workspaces, and is refused for any other.
+  it("lists the caller's company's workspace, with or without its team=, whatever Slack team the environment records", async () => {
+    for (const slackTeamId of [null, undefined] as const) {
+      const { admin } = await createBoundBroker(slackTeamId === null ? { slackTeamId } : {});
+      expect((await admin("GET", "/v1/admin/slack/bindings")).body.bindings).toEqual([expect.objectContaining({ channelId: SLACK_CHANNEL, projectName: "payments" })]);
+      expect((await admin("GET", `/v1/admin/slack/bindings?team=${SLACK_TEAM}`)).body.bindings).toHaveLength(1);
+    }
   });
 
-  // Ruling R24 (A11): an environment that records its Slack team lists that team only.
-  it("refuses team= where the environment records its Slack team, and says to leave it out", async () => {
-    const { admin } = await createBoundBroker();
-    for (const team of [SLACK_TEAM, "T0OTHER0001"]) {
-      expect((await admin("GET", `/v1/admin/slack/bindings?team=${team}`)).body.error).toEqual({
-        code: "CONFIG_INVALID", message: "this environment records its Slack team; leave out team",
-      });
+  // The refusal of another team, or of a caller with no company, is pinned by what it withholds only: adminSlackScope throws SlackWorkspaceRefused, which reaches the route
+  // as an unexpected error (400 CONFIG_INVALID "could not handle this request") rather than listBindings' own SLACK_UNAVAILABLE answer.
+  it("refuses a malformed team, a team that is not the company's workspace, and a caller with no company, listing nothing", async () => {
+    const { admin, db } = await createBoundBroker();
+    // Another team's binding in the company's partition, and an unscoped row of the removed layout: neither is listed.
+    db.set({ pk: `ORG#${TEST_COMPANY}#SLACK_BINDING#${OTHER_TEAM}`, sk: "CHANNEL#C0OTHER0001", entityType: "SLACK_BINDING", channelId: "C0OTHER0001", teamId: OTHER_TEAM, projectName: "payments", updatedAt: "2026-11-28T12:00:00.000Z" });
+    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: "CHANNEL#C0UNSCOPED01", entityType: "SLACK_BINDING", channelId: "C0UNSCOPED01", teamId: SLACK_TEAM, projectName: "payments", updatedAt: "2026-11-28T12:00:00.000Z" });
+    expect((await admin("GET", "/v1/admin/slack/bindings?team=<script>")).body.error).toEqual({ code: "CONFIG_INVALID", message: "team must be a Slack team ID, such as T0123456789" });
+    expect((await admin("GET", "/v1/admin/slack/bindings")).body.bindings).toEqual([expect.objectContaining({ channelId: SLACK_CHANNEL })]);
+    const none = await createBoundBroker({ company: undefined });
+    for (const refused of [await admin("GET", `/v1/admin/slack/bindings?team=${OTHER_TEAM}`), await none.admin("GET", "/v1/admin/slack/bindings")]) {
+      // The same answer as no Slack company wiring, never the catch-all 400.
+      expect(refused.status).toBe(503);
+      expect(refused.body.error).toEqual({ code: "SLACK_UNAVAILABLE", message: "This Slack workspace is not available." });
+      expect(refused.body).not.toHaveProperty("bindings");
+      expect(JSON.stringify(refused.body)).not.toMatch(/C0123456789|C0OTHER0001|C0UNSCOPED01/u);
     }
-    expect((await admin("GET", "/v1/admin/slack/bindings")).body.bindings).toHaveLength(1);
   });
 
 });
@@ -59,12 +79,11 @@ describe("private channel names for a member admin (A11, Q7 as answered)", () =>
   const channelInfo = async (request: { channelIds: string[] }) => ({ ok: true as const, channels: request.channelIds.map((channelId) => (channelId === "C0PRIVATE01" ? { channelId, name: "secret-launch", isPrivate: true } : { channelId, name: "payments-dev", isPrivate: false })) });
   async function broker(options: { linked: boolean; member: boolean; membersFail?: boolean; membersThrow?: boolean; name?: string }) {
     const name = options.name;
-    const harness = await createAdminReadBroker({
+    const harness = await createBoundBroker({
       channelInfo: name === undefined ? channelInfo : async (request) => ({ ok: true as const, channels: (await channelInfo(request)).channels.map((channel) => (channel.isPrivate ? { ...channel, name } : channel)) }),
       channelMembers: async (request) => (options.membersThrow ? Promise.reject(Object.assign(new Error("members down"), { name: "TimeoutError" })) : options.membersFail ? { ok: false, error: "slack_unavailable" } : { ok: true, memberOf: options.member && request.slackUserId === "U0ADA00001" ? request.channelIds.filter((id) => id === "C0PRIVATE01") : [] }),
       brokerExtra: { adminReads: { me: { issuer, fetch: userinfo, slackUserByEmail: async () => (options.linked ? { ok: true, userId: "U0ADA00001" } : { ok: true }) } } },
-    });
-    bindUnscoped(harness.db, "C0PRIVATE01");
+    }, [SLACK_CHANNEL, "C0PRIVATE01"]);
     return harness;
   }
   const privateRow = async (options: { linked: boolean; member: boolean; membersFail?: boolean; membersThrow?: boolean; name?: string }) =>

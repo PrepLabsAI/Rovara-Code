@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ChannelCommandSchema, IMPLICIT_COMPANY_ID, webhookHeaders, type SlackRequestMessage } from "@agentx/contracts";
+import { ChannelCommandSchema, webhookHeaders, type SlackRequestMessage } from "@agentx/contracts";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 import { createSlackIngressHandler, postSlackMessage } from "../../packages/broker/src/aws/slack-ingress.js";
 import { chatPostEphemeral } from "../../packages/broker/src/aws/slack-web.js";
@@ -67,7 +67,8 @@ describe.each([false, true])("Slack workspace byte goldens company=%s", (enabled
     const handler = createSlackIngressHandler({
       ...await companyDependencies(enabled),
       secrets: async () => ({ signingSecret, botToken: token }), now: () => NOW,
-      getBinding: async (teamId, channelId) => name === "unbound" || teamId !== TEAM ? undefined : { teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString() },
+      // #1650: a channel binding carries its team's company.
+      getBinding: async (teamId, channelId) => name === "unbound" || teamId !== TEAM ? undefined : { teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: TEST_COMPANY },
       claimEvent: async (id) => { if (claimed.has(id)) return false; claimed.add(id); return true; },
       releaseEvent: async (id) => { claimed.delete(id); }, changePending: async () => 1,
       enqueue: async (message) => { queue.push(message); },
@@ -87,7 +88,8 @@ describe.each([false, true])("Slack workspace byte goldens company=%s", (enabled
       expect(queue).toEqual([]);
       return;
     }
-    golden(name, { response, calls: web.calls, queue });
+    // #1650: with no company dependencies every event is acknowledged and dropped: the company-less silence of an unbound channel.
+    golden(enabled ? name : "unbound", { response, calls: web.calls, queue });
   });
 
   it.each(["confirm", "cancel"] as const)("admin change %s with admin changes enabled", async (click) => {
@@ -99,7 +101,12 @@ describe.each([false, true])("Slack workspace byte goldens company=%s", (enabled
     });
     const response = await handler(signed({ type: "block_actions", team: { id: TEAM }, user: { id: USER, team_id: TEAM }, channel: { id: "D0DIRECT00" },
       actions: [{ action_id: `agentx_admin_change_${click}`, value: "11111111-1111-4111-8111-111111111111" }], response_url: "https://hooks.slack.com/actions/T0EXAMPLE/1/example" }, true));
-    golden(`${enabled ? "enabled-" : ""}admin-${click}`, { response, calls: web.calls, presses });
+    if (!enabled) {
+      // #1650: with no company dependencies the press is acknowledged and nothing is done or said; the old no-company admin path is gone.
+      expect({ response, calls: web.calls, presses }).toEqual({ response: { statusCode: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ ok: true }) }, calls: [], presses: [] });
+      return;
+    }
+    golden(`enabled-admin-${click}`, { response, calls: web.calls, presses });
   });
 
   it("model selection", async () => {
@@ -107,7 +114,7 @@ describe.each([false, true])("Slack workspace byte goldens company=%s", (enabled
     if (enabled) {
       const selected: unknown[] = [], queue: unknown[] = [];
       const handler = createSlackIngressHandler({ ...await companyDependencies(true), secrets: async () => ({ signingSecret, botToken: token }), now: () => NOW,
-        getBinding: async (teamId, channelId) => ({ teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString() }),
+        getBinding: async (teamId, channelId) => ({ teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: TEST_COMPANY }),
         claimEvent: async () => true, releaseEvent: async () => undefined, changePending: async () => 1, enqueue: async (message) => { queue.push(message); },
         postMessage: async () => undefined, postEphemeral: (input) => chatPostEphemeral(token, input, web.fetchFn) });
       const response = await handler(signed({ type: "event_callback", event_id: "EvGOLDENMODEL", team_id: TEAM,
@@ -155,24 +162,25 @@ describe("Slack workspace operator events", () => {
   const company = "org_aaaaaaaaaaaaaaaaaaaa";
   const other = "org_bbbbbbbbbbbbbbbbbbbb";
   const bind = { source: "agentx.slack-workspace-bind", teamId: TEAM, companyId: company, by: "operator" };
-  it("requires backfill, claims once, and refuses a competing company with fixed bytes", async () => {
+  // #1650: a bind needs no backfill first, and the retired backfill event is no operator event (it is not answered as one and writes nothing).
+  it("claims once without a backfill, and refuses a competing company with fixed bytes", async () => {
     const { handler, db } = createBroker();
-    const before = await handler(bind);
-    expect(before.statusCode).toBe(404);
-    expect(before.body).toBe(JSON.stringify({ outcome: "refused", requestId: "slack-workspace" }));
-    expect(await handler({ source: "agentx.slack-workspace-backfill" })).toMatchObject({ statusCode: 200, body: JSON.stringify({ outcome: "backfilled", teamsRead: 0, requestId: "slack-workspace" }) });
+    const retired = await handler({ source: "agentx.slack-workspace-backfill" });
+    expect(retired.body).not.toContain("backfilled");
+    expect(db.commandNames().filter((name) => name !== "GetCommand" && name !== "QueryCommand")).toEqual([]);
     expect(await handler(bind)).toMatchObject({ statusCode: 200, body: JSON.stringify({ outcome: "bound", requestId: "slack-workspace" }) });
-    const writes = db.commandNames().filter((name) => name === "PutCommand").length;
+    const stored = JSON.stringify(db.find(() => true));
     expect((await handler(bind)).statusCode).toBe(200);
-    expect(db.commandNames().filter((name) => name === "PutCommand")).toHaveLength(writes);
-    expect(await handler({ ...bind, companyId: other })).toEqual(before);
+    expect(JSON.stringify(db.find(() => true))).toBe(stored);
+    const refused = await handler({ ...bind, companyId: other });
+    expect(refused.statusCode).toBe(404);
+    expect(refused.body).toBe(JSON.stringify({ outcome: "refused", requestId: "slack-workspace" }));
     expect(db.get(`SLACK_TEAM#${TEAM}`, "BINDING")?.companyId).toBe(company);
   });
   it("rejects malformed operator events before storage and never echoes fields", async () => {
     for (const event of [
       { ...bind, teamId: null }, { ...bind, companyId: "private-company" }, { ...bind, by: "private operator text" },
       { ...bind, extra: "private-marker" }, { source: bind.source },
-      { source: "agentx.slack-workspace-backfill", extra: "private-marker" },
     ]) {
       const { handler, db } = createBroker();
       expect(await handler(event)).toMatchObject({ statusCode: 404, body: JSON.stringify({ outcome: "refused", requestId: "slack-workspace" }) });
@@ -210,14 +218,14 @@ describe("workspace-bearing channel commands", () => {
   it.each(commands)("refuses missing/unknown workspace without legacy token: $kind", async (command) => {
     const legacy = vi.fn(async () => token);
     const web = network();
-    const workspaces = { requireCompany: async (team: string) => { if (team !== TEAM) throw Error("private"); return IMPLICIT_COMPANY_ID; },
-      tokenForEvent: async (team: string) => team === TEAM ? { companyId: IMPLICIT_COMPANY_ID, token } : undefined };
+    const workspaces = { requireCompany: async (team: string) => { if (team !== TEAM) throw Error("private"); return TEST_COMPANY; },
+      tokenForEvent: async (team: string) => team === TEAM ? { companyId: TEST_COMPANY, token } : undefined };
     const handler = createSlackChannelCommandsHandler({ secret: async () => adapterSecret, botToken: legacy, now: () => NOW, fetch: web.fetchFn, ...{ workspaces } });
     for (const tenant of [undefined, "T0FOREIGN"]) {
       const response = await handler(adapterRequest({ ...base, ...command, ...(tenant === undefined ? {} : { tenant }) }, "/v1/slack/channel-commands"));
       expect(JSON.parse(response.body)).toEqual({ ok: false, error: { code: "workspace_unavailable", message: "This Slack workspace is not available." } });
     }
-    for (const result of [{ companyId: "org_bbbbbbbbbbbbbbbbbbbb", token }, { companyId: IMPLICIT_COMPANY_ID, token: "malformed" }]) {
+    for (const result of [{ companyId: "org_bbbbbbbbbbbbbbbbbbbb", token }, { companyId: TEST_COMPANY, token: "malformed" }]) {
       const mismatched = createSlackChannelCommandsHandler({ secret: async () => adapterSecret, botToken: legacy, now: () => NOW, fetch: web.fetchFn,
         workspaces: { ...workspaces, tokenForEvent: async () => result } });
       const response = await mismatched(adapterRequest({ ...base, ...command, tenant: TEAM }, "/v1/slack/channel-commands"));
@@ -236,7 +244,6 @@ async function companyDependencies(enabled: boolean) {
   if (!enabled) return {};
   // #1650: the team is bound to a named company (with its own workspace token); the built-in placeholder company reaches no project.
   const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", now: () => NOW });
-  await bindings.backfill();
   await bindings.bind(TEST_COMPANY, TEAM, "operator");
   const tokens = createSlackWorkspaceTokens({ bindings, environment: "test", now: () => NOW,
     readSecret: async (name) => name === `agentx/test/slack-workspaces/${TEST_COMPANY}/${TEAM}` ? JSON.stringify({ botToken: token }) : undefined });

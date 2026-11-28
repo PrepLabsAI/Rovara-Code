@@ -22,9 +22,8 @@ async function world(held?: { [ownerKey: string]: Held }) {
     return value;
   });
   const broker = await createDeveloperTaskBroker({ register: false, ...(held === undefined ? {} : { developerExtra: { companies: { companyOf } } }) });
-  seedCompanyProject(broker.db, { companyId: COMPANY_A, bind: false });
-  // The install team's Slack binding (unscoped, unchanged by #1650), as the admin bindings list reads it.
-  broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM, projectName: "payments", updatedBy: ADMIN_KEY, updatedAt: "2026-11-28T12:00:00.000Z" });
+  // #1650: with the company's Slack binding of the test channel (its own partition), the only binding layout there is now.
+  seedCompanyProject(broker.db, { companyId: COMPANY_A });
   const prepare = (projectName = "payments") => call(broker.handler, {
     method: "POST", path: "/v1/admin/workspaces/prepare", user: ADMIN, body: { requestId: randomUUID(), projectName, projectRevision: 1, ownerSubject: ADMIN.subject },
   });
@@ -52,15 +51,16 @@ describe("#1650: a name-only admin route reaches no project", () => {
 
 describe("D2 (2): the admin reads are given the company reader production sets", () => {
   it("the developer configuration's reader (production's only one) reaches the admin reads: the bindings list asks it for the caller's company and is company-scoped", async () => {
+    // #1650: with no company reader there is no company, so there are no bindings to list (the install team's unscoped list is gone).
     const baseline = await world();
     const before = await call(baseline.handler, { method: "GET", path: "/v1/admin/slack/bindings", user: ADMIN });
-    expect(before.status, JSON.stringify(before.body)).toBe(200);
-    expect(JSON.stringify(before.body)).toContain(SLACK_CHANNEL);
+    expect(before, JSON.stringify(before.body)).toMatchObject({ status: 503, body: { error: { code: "SLACK_UNAVAILABLE", message: "This Slack workspace is not available." } } });
+    expect(JSON.stringify(before.body)).not.toContain(SLACK_CHANNEL);
 
     const broker = await world({ [ADMIN_KEY]: COMPANY_A });
     const scoped = await call(broker.handler, { method: "GET", path: "/v1/admin/slack/bindings", user: ADMIN });
     expect(broker.companyOf).toHaveBeenCalledWith(ADMIN_KEY);
-    // With no workspace of the caller's company, the company-scoped read refuses instead of listing the install team's bindings.
+    // With no workspace of the caller's company, the company-scoped read refuses instead of listing the company's bindings.
     expect(scoped.status).not.toBe(200);
     expect(JSON.stringify(scoped.body)).not.toContain(SLACK_CHANNEL);
   });

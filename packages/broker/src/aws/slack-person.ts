@@ -124,8 +124,8 @@ export function createSlackLinkCodes(deps: SlackPersonDependencies) {
  * deliberately a separate optional dependency: an absent reader means unlinked. */
 export interface SlackWorkspaceAccess extends SlackWorkspaceDelivery {
   store: DocumentStore;
-  /** The project's company record: the legacy newest revision's; for a NAMED `companyId` (DEC 254zzz80), its own partition's (a `{ companyId }` when it holds the project). */
-  getProject(name: string, companyId?: string): Promise<unknown>;
+  /** The project's company record in a NAMED company's own partition (a `{ companyId }` when it holds the project), else undefined. */
+  getProject(name: string, companyId: string): Promise<unknown>;
   linkUrl(code: string): string;
   /** L2-2 PR 18c: a consumer without State writes (the Slack Lambda, #126) asks the broker for the notice; the broker runs slackLinkNotice with its own store. */
   linkNotice?(teamId: string, userId: string): Promise<string | undefined>;
@@ -134,20 +134,8 @@ export interface SlackCompanyDependencies {
   workspaces?: SlackWorkspaceAccess;
   companies?: CompanyMembershipReader;
   now?: () => number;
-  /**
-   * L2-2 PR 18b: set only on the install team's legacy view while Slack company mode is on (slack-company-split.ts). A channel binding of any other team is then "not bound"
-   * there, so a request that reaches the legacy handler naming another team (by a path or body the split does not read) can neither read nor write it. Absent (the switch
-   * off), today's rule.
-   */
-  slackInstallTeamOnly?: string;
   /** L2-2 PR 18c: told after the broker accepted a verified removal (#836), to drop this process's cached token. */
   onWorkspaceRemoved?: (teamId: string) => void;
-  /**
-   * DEC 254zzz80 (R2-F1): the install team's company, from its operator binding (`SLACK_TEAM#<team>` / `BINDING`, slack-workspace-binding.ts), given to the install team's legacy
-   * view only while Slack company mode is on (`slackInstallTeamOnly` is set too). A NAMED company keeps its channel bindings only in its own partition, so the install team's
-   * channel bindings are read there when this names one. Absent (company mode off): the legacy keys, as before. A failed read throws (never a guess at the layout).
-   */
-  installTeamCompany?: (teamId: string) => Promise<string>;
 }
 
 export const SLACK_LINK_NOTICE = "link your account: Open in Rovara";
@@ -159,8 +147,9 @@ export async function slackCompanyPerson(deps: SlackCompanyDependencies, teamId:
   return createSlackPersonResolver({ workspaces: deps.workspaces, store: deps.workspaces.store, companies: deps.companies, ...(deps.now === undefined ? {} : { now: deps.now }) })({ teamId, userId });
 }
 
+/** #1650: whether the team's company holds this project. With no Slack company wiring there is no company, so no project is anyone's. */
 export async function slackCompanyProject(deps: SlackCompanyDependencies, teamId: string, name: string): Promise<boolean> {
-  if (deps.workspaces === undefined) return deps.slackInstallTeamOnly === undefined || teamId === deps.slackInstallTeamOnly;
+  if (deps.workspaces === undefined) return false;
   try {
     const company = await deps.workspaces.requireCompany(teamId);
     return OrgIdSchema.safeParse(company).success && recordInCompany(await deps.workspaces.getProject(name, company), company);
@@ -168,30 +157,26 @@ export async function slackCompanyProject(deps: SlackCompanyDependencies, teamId
 }
 
 /**
- * DEC 254zzz80 (R2-F1): the NAMED company whose own partition holds this Slack team's channel bindings, or undefined for the legacy keys (the built-in company, or no company
- * layer). The company is the verified request's (slackRequestWorkspace) when it is for this team, else the team's operator binding: the company handler's `workspaces`, or the
- * install team's legacy view's `installTeamCompany` for exactly the install's team. Never a request field. A binding that cannot be read throws.
+ * The NAMED company whose own partition holds this Slack team's channel bindings: the verified request's (slackRequestWorkspace) when it is for this team, else the team's
+ * binding. Never a request field. #1650: no Slack company wiring, no binding, or the built-in placeholder company is a refusal (SlackWorkspaceRefused), never another layout.
  */
-export async function slackBindingCompany(deps: SlackCompanyDependencies, teamId: string): Promise<OrgId | undefined> {
+export async function slackBindingCompany(deps: SlackCompanyDependencies, teamId: string): Promise<OrgId> {
   const context = slackRequestWorkspace.getStore();
-  if (context !== undefined && context.teamId === teamId) return namedCompany(context.companyId);
-  if (deps.workspaces !== undefined) return namedCompany(await deps.workspaces.requireCompany(teamId));
-  if (deps.installTeamCompany !== undefined && deps.slackInstallTeamOnly !== undefined && teamId === deps.slackInstallTeamOnly) return namedCompany(await deps.installTeamCompany(teamId));
-  return undefined;
+  const company = context !== undefined && context.teamId === teamId ? namedCompany(context.companyId)
+    : deps.workspaces === undefined ? undefined : namedCompany(await deps.workspaces.requireCompany(teamId));
+  if (company === undefined) throw new SlackWorkspaceRefused();
+  return company;
 }
 
-/**
- * Whether a channel binding is this team's company's. A binding read from a NAMED company's own partition (it carries `companyId`: company-layout.ts namedCompanySlackBinding) is
- * the company's by its key, so it must name the team's company now; any other binding keeps today's check (slackCompanyProject: the project's newest revision is the company's).
- */
+/** Whether a channel binding is this team's company's: read from the company's own partition (it carries `companyId`), and naming the team's company now. */
 export async function slackBindingInCompany(deps: SlackCompanyDependencies, teamId: string, binding: { projectName: string; companyId?: string }): Promise<boolean> {
-  if (binding.companyId === undefined) return slackCompanyProject(deps, teamId, binding.projectName);
-  try { return namedCompany(binding.companyId) !== undefined && await slackBindingCompany(deps, teamId) === binding.companyId; } catch { return false; }
+  if (binding.companyId === undefined || namedCompany(binding.companyId) === undefined) return false;
+  try { return await slackBindingCompany(deps, teamId) === binding.companyId; } catch { return false; }
 }
 
-/** Only the verified request establishes this context. Read it once per Web API call. */
-export async function slackCompanyToken(deps: SlackCompanyDependencies, legacy: () => Promise<string>): Promise<string> {
-  if (deps.workspaces === undefined) return legacy();
+/** Only the verified request establishes this context. Read it once per Web API call. #1650: with no Slack company wiring there is no token. */
+export async function slackCompanyToken(deps: SlackCompanyDependencies): Promise<string> {
+  if (deps.workspaces === undefined) throw new SlackWorkspaceRefused();
   const context = slackRequestWorkspace.getStore();
   if (context === undefined) throw new SlackWorkspaceRefused();
   return context.token;

@@ -152,9 +152,9 @@ export class ChannelAdapters extends Construct {
     ingress.addToRolePolicy(new iam.PolicyStatement({
       actions: ["dynamodb:GetItem"],
       resources: [props.state.tableArn],
-      // SLACK_BINDING: the built-in Slack adapter's spaces are Slack channels, bound as they always were; SHARED_TASK: its
-      // router reads whether a thread is a shared task's, as Slack's ingress does.
-      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["CHANNEL_ADAPTERS", "BINDING#*", "CHANNEL_LINK#*", "SLACK_BINDING#*", ...(props.sharedTasks ? ["SHARED_TASK#*"] : [])] } },
+      // SHARED_TASK: its router reads whether a thread is a shared task's, as Slack's ingress does. #1650: no SLACK_BINDING#<team>: a Slack channel's binding is its company's
+      // own (ORG#<company>#SLACK_BINDING#<team>, granted with the Slack company reads in control-plane.ts).
+      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["CHANNEL_ADAPTERS", "BINDING#*", "CHANNEL_LINK#*", ...(props.sharedTasks ? ["SHARED_TASK#*"] : [])] } },
     }));
     ingress.addToRolePolicy(new iam.PolicyStatement({
       actions: ["dynamodb:PutItem"],

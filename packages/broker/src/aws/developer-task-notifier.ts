@@ -11,7 +11,7 @@ import { invokeCoreOutbox, outboxCompanyOf, streamFailures, type StreamBatchResp
 import { chatGptFallbackText } from "../chatgpt/fallback-notice.js";
 import { developerIdForSlackUser } from "./admin-actions.js";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient, SendMessageBatchCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
@@ -27,15 +27,14 @@ import { AUTOFIX_CARD_HOLD_MS, AutoFixAskSchema, autoFixCardLines } from "../dev
 import { deriveTaskStatus, failureCategory, plannerRepliesKey, taskKey, taskPointerKey, type DeveloperTaskPointerRecord, type DeveloperTaskRecord, type OperationFacts, type TaskShare } from "../developer/task-records.js";
 import { isConditional } from "./broker-shared.js";
 import { requiredEnvironment } from "./lambda.js";
-import { parseSlackSecrets } from "./slack-ingress.js";
+
 import { runTaskCanvasCloseout, type CanvasCloseoutStore, type TaskCanvasCloseoutTask } from "./developer-task-closeout.js";
 import { CANVAS_CLOSEOUT_RETRY_WINDOW_MS, WORKFLOW_CARD_RETRY_WINDOW_MS, endsAbandoned, hasNoCanvasesToClose, keepsRetrying } from "./developer-notice-retry-policy.js";
-import { slackNoticeChannelFromEnvironment } from "./slack-notice-channel.js";
+import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 import { SlackPostError, chatPostEphemeral, chatPostMessage, chatUpdate, createTaskPlanCanvas, deleteTaskPlanCanvas, postMayHaveLanded } from "./slack-web.js";
 import { readWorkflowE2ENotifierProjection } from "./workflow-e2e-notifier-projection.js";
 import { renderE2ENotifierSlackBlocks, renderE2EUnavailableSlackBlock } from "../e2e-presentation.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
-import { noticeServedByCompany, splitNoticesBySlackCompany } from "./slack-company-notices.js";
 
 type Client = { send(command: unknown): Promise<unknown> };
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "unknown");
@@ -1578,11 +1577,13 @@ export function cachedSlackClient(loadToken: () => Promise<string>, now: () => n
   update: (input: UpdateInput) => Promise<void>;
   postEphemeral: (input: { workspace?: SlackWorkspaceScope; channel: string; threadTs: string; user: string; text: string }) => Promise<void>;
 } {
-  const withToken = cachedBotToken(loadToken, now);
+  void loadToken; void now;
+  // #1650: every post is in a company's workspace, with that company's token (the install's own workspace may use the install's, slack-workspace-tokens.ts). No company, no post.
+  const token = (workspace: SlackWorkspaceScope | undefined) => workspaces === undefined ? Promise.reject(new SlackWorkspaceRefused()) : slackCallerToken(workspaces, workspace);
   return {
-    post: (input) => workspaces === undefined ? withToken((token) => chatPostMessage(token, input, fetchImplementation)) : slackCallerToken(workspaces, input.workspace).then((token) => chatPostMessage(token, input, fetchImplementation)),
-    update: (input) => workspaces === undefined ? withToken((token) => chatUpdate(token, input, fetchImplementation)) : slackCallerToken(workspaces, input.workspace).then((token) => chatUpdate(token, input, fetchImplementation)),
-    postEphemeral: (input) => workspaces === undefined ? withToken((token) => chatPostEphemeral(token, input, fetchImplementation)) : slackCallerToken(workspaces, input.workspace).then((token) => chatPostEphemeral(token, input, fetchImplementation)),
+    post: (input) => token(input.workspace).then((value) => chatPostMessage(value, input, fetchImplementation)),
+    update: (input) => token(input.workspace).then((value) => chatUpdate(value, input, fetchImplementation)),
+    postEphemeral: (input) => token(input.workspace).then((value) => chatPostEphemeral(value, input, fetchImplementation)),
   };
 }
 
@@ -1703,16 +1704,15 @@ export function canvasCloseoutService(store: CanvasCloseoutStore): NonNullable<N
   };
 }
 
-/** Scoped Canvas transport shared by creation/readback and closeout; legacy calls keep their old token path. */
-export function createNotifierCanvasDelivery(legacyToken: () => Promise<string>, workspaces?: SlackCallerWorkspaces, fetchImplementation: typeof fetch = fetch) {
+/** Scoped Canvas transport shared by creation/readback and closeout: the company's token for its workspace. #1650: no company, no Canvas. */
+export function createNotifierCanvasDelivery(workspaces?: SlackCallerWorkspaces, fetchImplementation: typeof fetch = fetch) {
+  const token = (workspace: SlackWorkspaceScope | undefined) => workspaces === undefined ? Promise.reject(new SlackWorkspaceRefused()) : slackCallerToken(workspaces, workspace);
   return {
     create(input: Parameters<typeof createTaskPlanCanvas>[1] & { workspace?: SlackWorkspaceScope }, onCreated?: (canvasId: string) => Promise<void>) {
-      if (workspaces !== undefined) return slackCallerToken(workspaces, input.workspace).then((token) => createTaskPlanCanvas(token, input, fetchImplementation, onCreated));
-      return cachedBotToken(legacyToken)((token) => createTaskPlanCanvas(token, input, fetchImplementation, onCreated));
+      return token(input.workspace).then((value) => createTaskPlanCanvas(value, input, fetchImplementation, onCreated));
     },
     async delete(workspace: SlackWorkspaceScope | undefined, canvasId: string) {
-      const token = workspaces === undefined ? await legacyToken() : await slackCallerToken(workspaces, workspace);
-      return deleteTaskPlanCanvas(token, canvasId, fetchImplementation);
+      return deleteTaskPlanCanvas(await token(workspace), canvasId, fetchImplementation);
     },
   };
 }
@@ -1722,19 +1722,13 @@ export function createAwsNotifierHandler(workspaces?: SlackCallerWorkspaces) {
   const awsClientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
   const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(awsClientConfiguration), { marshallOptions: { removeUndefinedValues: true } });
   const sqs = new SQSClient(awsClientConfiguration);
-  const secretsManager = new SecretsManagerClient(awsClientConfiguration);
   const s3 = new S3Client(awsClientConfiguration);
   const queueUrl = () => requiredEnvironment("NOTICE_QUEUE_URL");
-  const legacyToken = () => secretsManager.send(new GetSecretValueCommand({ SecretId: requiredEnvironment("SLACK_SECRET_ARN") }))
-    .then((response) => parseSlackSecrets(response.SecretString ?? "").botToken);
-  const slack = cachedSlackClient(legacyToken, Date.now, fetch, workspaces);
-  const canvases = createNotifierCanvasDelivery(legacyToken, workspaces);
-  // Spec 062 Phase 7c: with SlackViaChannel on, every post, edit and Canvas goes through the Slack adapter's commands.
-  const viaChannel = workspaces === undefined ? slackNoticeChannelFromEnvironment(secretsManager) : undefined;
+  const slack = cachedSlackClient(() => Promise.reject(new SlackWorkspaceRefused()), Date.now, fetch, workspaces);
+  const canvases = createNotifierCanvasDelivery(workspaces);
   const closeoutStore = (scope?: SlackWorkspaceScope) => createCanvasCloseoutStore({ documentClient, s3,
     tableName: () => requiredEnvironment("STATE_TABLE_NAME"), bucketName: () => requiredEnvironment("ARTIFACT_BUCKET_NAME"),
     async deleteCanvas(canvasId) {
-      if (viaChannel !== undefined) return viaChannel.deleteCanvas(canvasId);
       return canvases.delete(scope, canvasId);
     },
     now: () => new Date().toISOString(),
@@ -1765,7 +1759,7 @@ export function createAwsNotifierHandler(workspaces?: SlackCallerWorkspaces) {
     async retryLater(receiptHandle, seconds) {
       await sqs.send(new ChangeMessageVisibilityCommand({ QueueUrl: queueUrl(), ReceiptHandle: receiptHandle, VisibilityTimeout: seconds }));
     },
-    post: viaChannel?.post ?? slack.post,
+    post: slack.post,
     ...(reviewUrlBase === undefined ? {} : { reviewUrlBase }),
     async readArtifact(key) {
       const response = await s3.send(new GetObjectCommand({ Bucket: requiredEnvironment("ARTIFACT_BUCKET_NAME"), Key: key }));
@@ -1773,7 +1767,6 @@ export function createAwsNotifierHandler(workspaces?: SlackCallerWorkspaces) {
       return response.Body.transformToString("utf8");
     },
     createPlanCanvas(input, onCreated) {
-      if (viaChannel !== undefined) return viaChannel.createPlanCanvas(input, onCreated);
       return canvases.create(input, onCreated);
     },
     closeTaskCanvases: async (taskId, digest, revision) => {
@@ -1784,8 +1777,8 @@ export function createAwsNotifierHandler(workspaces?: SlackCallerWorkspaces) {
       }
       return canvasCloseoutService(closeoutStore(scope))(taskId, digest, revision);
     },
-    update: viaChannel?.update ?? slack.update,
-    postEphemeral: viaChannel?.postEphemeral ?? slack.postEphemeral,
+    update: slack.update,
+    postEphemeral: slack.postEphemeral,
     now: Date.now,
     log: (entry) => console.log(JSON.stringify({ component: "developer-task-notifier", ...entry })),
     deliveryFailed: () => console.log(JSON.stringify({
@@ -1832,13 +1825,11 @@ export const handler = (event: { Records?: unknown[] }, context?: { getRemaining
   return awsHandler(event, context);
 };
 
-/** L2-2 PR 18d: with Slack company mode on (slack-company-wiring.ts), today's notifier plus a company one, each queued notice routed by its record (slack-company-notices.ts). Off: today's. */
+/** L2-2 PR 18d: the notifier, posting in each task's company's workspace (slack-company-wiring.ts). #1650: with no wiring it posts nothing to Slack. */
 export function notifierFromEnvironment(env: NodeJS.ProcessEnv, make: (workspaces?: SlackCallerWorkspaces) => ReturnType<typeof createNotifierHandler> = createAwsNotifierHandler): ReturnType<typeof createNotifierHandler> {
   const region = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
   const dynamo = new DynamoDBClient(region);
   const documentClient = DynamoDBDocumentClient.from(dynamo);
   const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient, dynamo, secrets: new SecretsManagerClient(region) });
-  if (wiring === undefined) return make();
-  const tableName = env.STATE_TABLE_NAME!;
-  return splitNoticesBySlackCompany(make(), make(wiring.workspaces), (body) => noticeServedByCompany({ documentClient, tableName, legacyTeamId: wiring.legacyTeamId }, body));
+  return wiring === undefined ? make() : make(wiring.workspaces);
 }

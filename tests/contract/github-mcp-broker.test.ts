@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
-import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 
 describe("thread-authenticated GitHub MCP routes", () => {
   it("refuses discovery and calls for a workspace whose project is found by name alone (#1650)", async () => {
@@ -40,9 +40,6 @@ describe("thread-authenticated GitHub MCP routes", () => {
     });
     const membershipKey = key(`MEMBER#${ownerKey}`, "PROJECT#demo");
     records.set(membershipKey, { ownerKey, projectName: "demo", role: "developer" });
-    records.set(key(`SLACK_BINDING#${teamId}`, `CHANNEL#${channelId}`), {
-      teamId, channelId, projectName: "demo", projectRevision: 2, updatedAt: now,
-    });
     const repository = { name: "demo", url: "https://github.com/example/demo.git", credentialRef: "github-app" };
     const policy = { tools: [{ name: "issue_write", access: "write" }] };
     const definition = { revision: 2, repositories: [repository], integrations: { githubMcp: policy } };
@@ -96,11 +93,12 @@ describe("thread-authenticated GitHub MCP routes", () => {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       requestContext: { requestId: randomUUID(), http: { method }, authorizer: { iam: { userArn: orchestratorPrincipal } } },
     });
-    // #1650: the route found the workspace's project and grant by name alone (`PROJECT#demo`, `MEMBER#<owner>`), which no company holds, so discovery and calls refuse
-    // before any credential or GitHub connection; #1662 deletes the route.
+    // #1650: the route found the workspace's project and grant by name alone (`PROJECT#demo`, `MEMBER#<owner>`), which no company holds; #1662 deletes the route. A Slack
+    // caller is now its team's company's member or nobody, and this team has no company, so the thread caller is refused (web sign-in) before the route runs: before any
+    // credential or GitHub connection. A company member meets the route's own NO_COMPANY_REFUSED (tests/contract/generic-connector-routes.test.ts).
     for (const answer of [await request("GET"), await request("POST", thread, { requestId: randomUUID(), repository: "demo", tool: "issue_write", schemaHash: "a".repeat(64), arguments: { method: "create" } })]) {
       expect(answer.statusCode).toBe(403);
-      expect((JSON.parse(answer.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+      expect((JSON.parse(answer.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE });
     }
     // The retired OIDC developer path reaches no workspace route at all.
     const throughOidc = await handler({

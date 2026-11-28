@@ -11,7 +11,7 @@ import { createDispatcherHandler } from "../../packages/broker/src/aws/dispatche
 import type { Ec2Delivery } from "../../packages/broker/src/aws/ec2-delivery.js";
 import type { Ec2OutboxRecord } from "../../packages/broker/src/aws/lambda.js";
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
-import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 
 describe("AWS control-plane handlers", () => {
@@ -264,8 +264,7 @@ describe("AWS control-plane handlers", () => {
     const db = new FakeDynamoDb();
     db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", deploymentMode: "ec2-ebs", id: workspaceId, ownerKey, projectName: "demo", projectRevision: 1,
       environmentDigest: `example.test/agentx@sha256:${"a".repeat(64)}`, rootPath: "/mnt/workspace", status: "READY", activeOperationId: null, fence: 1, createdAt: now, updatedAt: now });
-    // The thread's channel binding and the old name-only project rows the route would read: it is refused before any of them is used.
-    db.set({ pk: "SLACK_BINDING#T0123456789", sk: "CHANNEL#C0123456789", entityType: "SLACK_BINDING", teamId: "T0123456789", channelId: "C0123456789", projectName: "demo", projectRevision: 1, updatedAt: now });
+    // The old name-only project rows the route would read: it is refused before any of them is used.
     db.set({ pk: `MEMBER#${ownerKey}`, sk: "PROJECT#demo", entityType: "MEMBERSHIP", ownerKey, projectName: "demo", role: "developer" });
     db.set({ pk: "PROJECT#demo", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "demo", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
       repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }] } });
@@ -284,9 +283,11 @@ describe("AWS control-plane handlers", () => {
       body: JSON.stringify({ requestId: randomUUID(), repository: "demo", ...body }),
       requestContext: { requestId: "gateway-request", http: { method: "POST" }, authorizer: { iam: { userArn: orchestratorPrincipal } } },
     });
+    // #1650: a Slack caller is its team's company's member or nobody; this handler has no Slack company wiring, so the thread caller is refused (web sign-in) before the
+    // route runs. A company member meets the route's own NO_COMPANY_REFUSED (tests/contract/pull-request-checks.test.ts).
     for (const response of [await thread("pull-requests", { title: "Publish demo" }), await thread("pull-request-actions", { pullRequestNumber: 3, action: "edit", title: "Updated" })]) {
       expect(response.statusCode).toBe(403);
-      expect(JSON.parse(response.body)).toMatchObject({ error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } });
+      expect(JSON.parse(response.body)).toMatchObject({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } });
     }
     expect(db.find((item) => item.entityType === "OUTBOX")).toEqual([]);
     expect(reconcilePullRequest).not.toHaveBeenCalled();

@@ -290,7 +290,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
       ...(github === undefined ? {} : { github }),
     },
     directory,
-    ...(workspaces === undefined ? {} : { directoryForWorkspace: createWorkspaceSlackDirectory({ legacy: directory, workspaces, fetch, now }) }),
+    ...(workspaces === undefined ? {} : { directoryForWorkspace: createWorkspaceSlackDirectory({ workspaces, fetch, now }) }),
     now,
     log,
     // Guided onboarding PR 4: Add to Slack's Slack side, beside the Slack app's client secret.
@@ -311,16 +311,14 @@ export const handler = async (event: HttpApiV2Event | ChannelMembersRequest | Ta
 
 /** One directory per company/team, with a TOTAL bound across all workspaces in this process. */
 export function createWorkspaceSlackDirectory(options: {
-  legacy: ReturnType<typeof slackDirectory>;
   workspaces?: SlackCallerWorkspaces;
   fetch: typeof fetch;
   now(): number;
 }) {
   const cache = new Map<string, ReturnType<typeof slackDirectory>>();
   return async (value: unknown): Promise<ReturnType<typeof slackDirectory>> => {
-    if (options.workspaces === undefined) return options.legacy;
-    // #1649: the install's own workspace is served like any other, through its company (its token may be the install's, slack-workspace-tokens.ts). Before, it was refused
-    // here, so every directory read for it answered "slack_unavailable" once init or upgrade bound it to the install's company.
+    // #1650: every workspace's directory is its company's, the install's own included (its token may be the install's, slack-workspace-tokens.ts). No company, no directory.
+    if (options.workspaces === undefined) throw new SlackWorkspaceRefused();
     const workspaces = options.workspaces;
     try {
       const parsed = SlackWorkspaceScopeSchema.safeParse(value);
@@ -337,7 +335,7 @@ export function createWorkspaceSlackDirectory(options: {
   };
 }
 
-/** L2-2 PR 18c: with Slack company mode on (slack-company-wiring.ts), the company directory for other teams; off, today's handler. */
+/** L2-2 PR 18c: the company directory for every Slack workspace (slack-company-wiring.ts); with no wiring, none. */
 function identityFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createDeveloperIdentityHandler> {
   const region = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
   const dynamo = new DynamoDBClient(region);

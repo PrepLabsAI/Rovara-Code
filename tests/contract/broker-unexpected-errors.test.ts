@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AWS_TEMPORARY_MESSAGE, UNEXPECTED_REQUEST_MESSAGE } from "../../packages/broker/src/aws/broker-shared.js";
 import { adminCall, adminIssuer, createAdminBroker, type AdminHandler } from "../support/admin-broker.js";
 import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { SLACK_TEAM, createBroker, loadSlackBroker } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const AWS_TEXT = "Rate exceeded for table agentx-state-secret-name";
 
@@ -93,11 +95,15 @@ describe("the OIDC route catch-all (#48)", () => {
 });
 
 describe("the Slack stop-task catch-all (#48)", () => {
-  const stop = (handler: AdminHandler, thread: unknown = { teamId: "T0BSHLLUGBD", channelId: "C0123456789", threadTs: "1695500000.000001" }) =>
+  const stop = (handler: AdminHandler, thread: unknown = { teamId: SLACK_TEAM, channelId: "C0123456789", threadTs: "1695500000.000001" }) =>
     handler({ source: "agentx.slack-ingress", action: "stop-task", thread, userId: "U0123456789" });
 
+  // #1650: a Slack caller is the team's company's member, or is refused before any read; so the team here has its company (the fake's, in memory), and the table's error
+  // meets the channel binding read that follows.
   it("never echoes a non-temporary error's own words", async () => {
-    const { handler, db } = await createAdminBroker({});
+    await loadSlackBroker();
+    const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+    const { handler, db } = createBroker({ extra: { workspaces, companies } });
     failing(db, awsError("ValidationException", 400));
     const response = await stop(handler);
     expect(response.statusCode).toBe(400);

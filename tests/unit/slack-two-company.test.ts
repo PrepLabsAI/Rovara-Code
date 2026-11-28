@@ -15,7 +15,6 @@ const NOW = Date.parse("2026-11-15T12:00:00.000Z");
 const companies = [COMPANY_A, COMPANY_B] as const;
 async function surfaces(leakToken = false): Promise<IsolationSurface[]> {
   const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", now: () => NOW });
-  await bindings.backfill();
   const secrets = createCompanySecretStore();
   for (const company of companies) {
     await bindings.bind(company.orgId, TEAMS[company.label], "operator");
@@ -58,7 +57,6 @@ import { slackCompanyToken } from "../../packages/broker/src/aws/slack-person.js
 
 async function hostedSurfaces(wrongEnvelope = false): Promise<IsolationSurface[]> {
   const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", now: () => NOW });
-  await bindings.backfill();
   const { store } = dynamoWorld(); const members = new Map<string, string>(); const secrets = createCompanySecretStore();
   for (const me of companies) {
     await bindings.bind(me.orgId, TEAMS[me.label], "operator");
@@ -76,10 +74,10 @@ async function hostedSurfaces(wrongEnvelope = false): Promise<IsolationSurface[]
   return [{ name: "signed ingress routes and replies to only the owning company", kind: "read", plant: async (me) => ({ handle: TEAMS[me.label] }), observe: (me, pair) => secrets.actingFor(me.orgId, async () => {
     const sent: string[] = [], queued: string[] = [], projects: string[] = [];
     const handler = createSlackIngressHandler({ ...deps, secrets: async () => ({ signingSecret: "hosted-signature", botToken: slackTokens("legacy").bot }), now: () => NOW,
-      getBinding: async (teamId, channelId) => { const owner = companies.find((c) => TEAMS[c.label] === teamId)!; projects.push(owner.canary); return { teamId, channelId, projectName: owner.label === "A" ? "project-a" : "project-b", updatedAt: new Date(NOW).toISOString() }; },
+      getBinding: async (teamId, channelId) => { const owner = companies.find((c) => TEAMS[c.label] === teamId)!; projects.push(owner.canary); return { teamId, channelId, projectName: owner.label === "A" ? "project-a" : "project-b", updatedAt: new Date(NOW).toISOString(), companyId: owner.orgId }; },
       claimEvent: async () => true, releaseEvent: async () => undefined, changePending: async () => 1,
       enqueue: async (message) => { queued.push(message.thread.teamId); },
-      postMessage: async () => { const token = await slackCompanyToken(deps, async () => slackTokens("legacy").bot); sent.push(companies.find((c) => token === slackTokens(c.label).bot)!.canary); },
+      postMessage: async () => { const token = await slackCompanyToken(deps); sent.push(companies.find((c) => token === slackTokens(c.label).bot)!.canary); },
     });
     // wrongEnvelope simulates a router replacing the verified team with a foreign event-body team.
     const payload = { type: "event_callback", team_id: wrongEnvelope ? pair.other : pair.own, event_id: "EvSHAREDHOSTED", event: { type: "app_mention", channel: SHARED.channel, user: SHARED.user, ts: SHARED.thread, text: "hello" } };

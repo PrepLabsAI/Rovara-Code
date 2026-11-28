@@ -78,11 +78,12 @@ describe("channel adapters infrastructure", () => {
     for (const route of routes) expect(route.AuthorizationType).toBe("NONE");
   });
 
-  it("lets the channel API read only adapters, bindings (Slack's too, for the built-in adapter), links and shared task threads by key, and a conversation's state by its fields", () => {
+  it("lets the channel API read only adapters, other channels' bindings, links and shared task threads by key, and a conversation's state by its fields", () => {
+    // #1650: no SLACK_BINDING#<team>: the built-in Slack adapter's channel bindings are read from the company's partition (slack-company-workspaces-infrastructure.test.ts).
     const statements = statementsOf(named, roleOf(named, "ChannelApiIngress"));
     const onState = statements.filter((statement) => JSON.stringify(statement.Resource).includes("State") && !JSON.stringify(statement.Resource).includes("ChannelApiState"));
     expect(onState.map((statement) => [actions(statement), statement.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"]])).toEqual([
-      [["dynamodb:GetItem"], ["CHANNEL_ADAPTERS", "BINDING#*", "CHANNEL_LINK#*", "SLACK_BINDING#*", "SHARED_TASK#*"]],
+      [["dynamodb:GetItem"], ["CHANNEL_ADAPTERS", "BINDING#*", "CHANNEL_LINK#*", "SHARED_TASK#*"]],
       [["dynamodb:PutItem"], ["CHANNEL_LINK_CODE#*"]],
       // Issue #437: the conversation state read.
       [["dynamodb:GetItem"], ["SLACK_THREAD#*"]],

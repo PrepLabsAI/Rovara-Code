@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminChangePendingRecordSchema, type ChannelInfoRequest, type ChannelMembersRequest } from "@agentx/contracts";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { adminChangeOutcomeMessage } from "../../packages/broker/src/developer/change-messages.js";
 import { ADMIN_SLACK, TRACE, createAdminChangeBroker } from "../support/admin-change-broker.js";
 import { adminCall, createAdminBroker } from "../support/admin-broker.js";
@@ -17,6 +18,8 @@ const OTHER = { kind: "revoke_signin" as const, developer: MAYA.developerId };
 const limits = (db: { get(pk: string, sk: string): unknown }) => db.get("SETTINGS", "WORKSPACE_LIMITS") as { perPerson?: number } | undefined;
 const changeId = (answer: { body: Record<string, unknown> }) => (answer.body.change as { changeId: string }).changeId;
 const PLANTED = `ghp_${"P".repeat(36)}`;
+/** #1650: an admin change's Slack buttons were the no-company install's; every press is refused now, before the change is read. */
+const PRESS_REFUSED = { error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } };
 let lines: string[] = [];
 beforeEach(() => { lines = []; vi.spyOn(console, "log").mockImplementation((line: string) => { lines.push(String(line)); }); });
 afterEach(() => vi.restoreAllMocks());
@@ -61,6 +64,7 @@ describe("confirming by the pop-up (FR-040, SC-005)", () => {
     expect(AdminChangePendingRecordSchema.safeParse(broker.pending(id)).success).toBe(true);
   });
 
+  // #1650: the Slack press racing them is refused before it reads the change, so it records no attempt.
   it("applies at most once when two confirmations race", async () => {
     const broker = await createAdminChangeBroker();
     const id = changeId(await broker.propose(LIMITS, ["elicitation", "cli", "slack"]));
@@ -68,11 +72,12 @@ describe("confirming by the pop-up (FR-040, SC-005)", () => {
     const answers = await Promise.all([broker.apply(id), broker.apply(id, "cli"), broker.press(id, "confirm")]);
     const applied = answers.filter((answer) => "body" in answer ? (answer.body.change as { status?: string } | undefined)?.status === "applied" : answer.outcome === "applied");
     expect(applied).toHaveLength(1);
+    expect(answers[2]).toMatchObject(PRESS_REFUSED);
     expect(limits(broker.db)).toMatchObject({ perPerson: 2 });
     expect(broker.metrics).toEqual(["confirmed"]);
     expect(logged("admin_change.claimed")).toHaveLength(1);
     expect(broker.audit(id)).toMatchObject({ status: "applied", outcome: "confirmed" });
-    expect((broker.audit(id)?.refusedAttempts as unknown[])).toHaveLength(2);
+    expect((broker.audit(id)?.refusedAttempts as unknown[])).toHaveLength(1);
   });
 
   it("refuses another admin's apply, decline and Slack step, recording each, and leaves the change pending", async () => {
@@ -181,17 +186,17 @@ describe("confirming by the pop-up (FR-040, SC-005)", () => {
     expect((await broker.decline(id)).body.change).toMatchObject({ status: "declined", methodUsed: "elicitation" });
   });
 
+  // #1650: driven by the pop-up and the CLI now; the Slack press that also met the failed claim is refused before it reads the change (see "the Slack button").
   it("answers unavailable, never not_pending, when the claim's write fails and the change is still pending", async () => {
     const broker = await createAdminChangeBroker();
-    const id = changeId(await broker.propose(LIMITS, ["elicitation", "slack"]));
-    await broker.slack(id);
+    const id = changeId(await broker.propose(LIMITS, ["elicitation", "cli"]));
     const send = broker.db.send;
     const claim = (command: { constructor: { name: string }; input: unknown }) => command.constructor.name === "TransactWriteCommand" && JSON.stringify(command.input).includes(":applying");
     broker.db.send = async (command) => {
       if (claim(command)) throw Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" });
       return send(command);
     };
-    expect(await broker.press(id, "confirm")).toMatchObject({ outcome: "unavailable", changeId: id });
+    expect((await broker.apply(id, "cli")).body.error).toEqual({ code: "RUNTIME_UNAVAILABLE", message: `change ${id} could not be confirmed just now; try again` });
     expect((await broker.apply(id)).body.error).toEqual({ code: "RUNTIME_UNAVAILABLE", message: `change ${id} could not be confirmed just now; try again` });
     expect(broker.pending(id)).toMatchObject({ status: "pending" });
     expect(limits(broker.db)).toBeUndefined();
@@ -201,7 +206,7 @@ describe("confirming by the pop-up (FR-040, SC-005)", () => {
       if (claim(command)) throw Object.assign(new Error("socket hang up"), { name: "TimeoutError" });
       return result;
     };
-    expect(await broker.press(id, "confirm")).toMatchObject({ outcome: "not_pending", changeId: id });
+    expect((await broker.apply(id)).body.error).toEqual({ code: "CONFIRMATION_EXPIRED", message: `change ${id} is being applied now; read it again in a moment` });
     broker.db.send = send;
     expect(broker.pending(id)).toMatchObject({ status: "applying" });
     expect(limits(broker.db)).toBeUndefined();
@@ -231,52 +236,22 @@ describe("confirming by the pop-up (FR-040, SC-005)", () => {
 
 describe("confirming by the Slack button (FR-041, E13, E14)", () => {
 
-  it("refuses another person's press, a press from another team and one without a team, recording each, and stays pending", async () => {
+  // #1650: the Slack buttons were the no-company install's. Every press (the admin's, another person's, another team's, one without a team, one for no change) is refused
+  // with the web sign-in notice before the change is read: nothing is applied, declined or recorded, and the change stays pending for the pop-up or the CLI.
+  it("refuses every press with the web sign-in notice, and leaves the change pending with nothing recorded", async () => {
     const broker = await createAdminChangeBroker();
     const id = changeId(await broker.propose(LIMITS, ["slack"]));
     await broker.slack(id);
-    expect(await broker.press(id, "confirm", "U0BOB00002")).toMatchObject({ outcome: "refused" });
-    expect(await broker.press(id, "confirm", ADMIN_SLACK, "T0OTHERTEAM")).toMatchObject({ outcome: "refused" });
-    expect(await broker.press(id, "cancel", ADMIN_SLACK, null)).toMatchObject({ outcome: "refused" });
+    const presses: Array<[string, "confirm" | "cancel", string, string | null]> = [
+      [id, "confirm", ADMIN_SLACK, SLACK_TEAM], [id, "cancel", ADMIN_SLACK, SLACK_TEAM], [id, "confirm", "U0BOB00002", SLACK_TEAM], [id, "confirm", ADMIN_SLACK, "T0OTHERTEAM"],
+      [id, "cancel", ADMIN_SLACK, null], ["77777777-7777-4777-8777-777777777777", "confirm", ADMIN_SLACK, SLACK_TEAM],
+    ];
+    for (const [change, click, slackUserId, teamId] of presses) expect(await broker.press(change, click, slackUserId, teamId)).toMatchObject(PRESS_REFUSED);
     expect(limits(broker.db)).toBeUndefined();
-    expect(broker.audit(id)).toMatchObject({
-      status: "pending",
-      refusedAttempts: [expect.objectContaining({ reason: "another_person", slackUserId: "U0BOB00002" }), expect.objectContaining({ reason: "wrong_team" }), expect.objectContaining({ reason: "wrong_team" })],
-    });
     expect(broker.pending(id)).toMatchObject({ status: "pending" });
-  });
-
-  it("declines on Cancel, and ignores a press before the Slack step started or after expiry", async () => {
-    const broker = await createAdminChangeBroker();
-    const early = changeId(await broker.propose(LIMITS, ["slack"]));
-    expect(await broker.press(early, "confirm")).toMatchObject({ outcome: "not_pending" });
-    expect(limits(broker.db)).toBeUndefined();
-    await broker.slack(early);
-    expect(await broker.press(early, "cancel")).toMatchObject({ outcome: "declined" });
-    expect(broker.audit(early)).toMatchObject({ outcome: "declined", methodUsed: "slack", pressedBy: ADMIN_SLACK });
-    expect(await broker.press(early, "confirm")).toMatchObject({ outcome: "not_pending" });
-    expect(limits(broker.db)).toBeUndefined();
-    const late = changeId(await broker.propose(OTHER, ["slack"]));
-    await broker.slack(late);
-    broker.clock.advance(10 * 60_000 + 1);
-    expect(await broker.press(late, "confirm")).toMatchObject({ outcome: "expired" });
-    expect(broker.audit(late)).toMatchObject({ outcome: "expired", expiredAt: expect.any(String) as unknown });
-    expect(broker.endedSessions).toEqual([]);
-  });
-
-  it("answers stale for a press on a change whose state moved, and applies nothing", async () => {
-    const broker = await createAdminChangeBroker();
-    const id = changeId(await broker.propose(LIMITS, ["slack"]));
-    await broker.slack(id);
-    broker.db.set({ pk: "SETTINGS", sk: "WORKSPACE_LIMITS", entityType: "SETTING", perPerson: 4, perOrganization: 20, updatedBy: { issuer: "x", subject: "someone-else" }, updatedAt: new Date().toISOString() });
-    expect(await broker.press(id, "confirm")).toMatchObject({ outcome: "stale", changeId: id });
-    expect(limits(broker.db)).toMatchObject({ perPerson: 4 });
-    expect(broker.audit(id)).toMatchObject({ status: "failed", outcome: "failed", methodUsed: "slack", refusedAttempts: [expect.objectContaining({ reason: "stale_state", slackUserId: ADMIN_SLACK })] });
-  });
-
-  it("answers not_found for a press on a change that does not exist", async () => {
-    const broker = await createAdminChangeBroker();
-    expect(await broker.press("77777777-7777-4777-8777-777777777777", "confirm")).toMatchObject({ outcome: "not_found", changeId: "77777777-7777-4777-8777-777777777777" });
+    expect(broker.audit(id)).toMatchObject({ status: "pending" });
+    expect(broker.audit(id)?.refusedAttempts ?? []).toEqual([]);
+    expect(broker.metrics).toEqual([]);
   });
 
   it("refuses the Slack step when it was not offered", async () => {
@@ -284,10 +259,10 @@ describe("confirming by the Slack button (FR-041, E13, E14)", () => {
     const id = changeId(await broker.propose(LIMITS, ["elicitation"]));
     expect((await broker.slack(id)).body.error).toMatchObject({ code: "CONFIRMATION_UNAVAILABLE" });
     expect(broker.pending(id)).not.toHaveProperty("slackRequestedAt");
-    // B4 stores the linked Slack user, but a press still needs the Slack method offered and started.
-    expect(await broker.press(id, "confirm")).toMatchObject({ outcome: "refused" });
+    // #1650: a press is refused before it reads the change, so only the Slack step's refusal is recorded.
+    expect(await broker.press(id, "confirm")).toMatchObject(PRESS_REFUSED);
     expect(limits(broker.db)).toBeUndefined();
-    expect(broker.audit(id)).toMatchObject({ status: "pending", refusedAttempts: [expect.objectContaining({ reason: "method_not_offered" }), expect.objectContaining({ reason: "method_not_offered", slackUserId: ADMIN_SLACK })] });
+    expect(broker.audit(id)).toMatchObject({ status: "pending", refusedAttempts: [expect.objectContaining({ reason: "method_not_offered" })] });
   });
 });
 
@@ -373,8 +348,10 @@ describe("the legacy deployment", () => {
   it("answers NOT_FOUND for the change routes", async () => {
     const { handler } = await createAdminBroker();
     expect((await adminCall(handler, { method: "GET", path: "/v1/admin/changes" })).body.error).toEqual({ code: "NOT_FOUND", message: "admin changes are not set up in this deployment" });
+    // #1650: a Slack press is refused in every deployment, before it asks whether admin changes are set up.
     const press = await handler({ source: "agentx.slack-ingress", action: "admin-change-press", changeId: "77777777-7777-4777-8777-777777777777", click: "confirm", slackUserId: ADMIN_SLACK, teamId: SLACK_TEAM });
-    expect(JSON.parse(press.body)).toMatchObject({ error: { code: "NOT_FOUND", message: "admin changes are not set up in this deployment" } });
+    expect(press.statusCode).toBe(403);
+    expect(JSON.parse(press.body)).toMatchObject(PRESS_REFUSED);
   });
 });
 
@@ -514,22 +491,23 @@ describe("the scoped re-review's fixes (phase 25e)", () => {
 // #1650: a change that names a project by name alone (a channel binding, a grant or a revision) reaches no project: it is refused when planned, and nothing is stored
 // or written. A company's people make these changes on the company's own routes; #1662 removes these planners.
 describe("a project change", () => {
-  it("refuses a bind or unbind with NO_COMPANY_REFUSED, audits the refusal, and stores no change", async () => {
+  // #1650 (Slack): a binding is read only in the team's company's partition, through the company's Slack workspace (the unscoped `SLACK_BINDING#<team>` row is gone);
+  // this harness has no company workspace, so the unbind finds no binding of the test channel and answers NOT_FOUND, before any administrator check.
+  it("refuses a bind with NO_COMPANY_REFUSED and an unbind as not bound, audits both, and stores no change", async () => {
     const broker = await createAdminChangeBroker();
-    // The install team's unscoped binding, so the unbind reaches its administrator check (Slack bindings are unchanged by #1650).
-    broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, projectName: "payments", updatedAt: "2026-11-20T12:00:00.000Z" });
     const bindings = () => broker.db.find((item) => String(item.pk).includes("SLACK_BINDING#"));
     const before = bindings();
-    for (const change of [{ kind: "bind_channel" as const, channel: "C0LEDGER01", project: "payments" }, { kind: "unbind_channel" as const, channel: SLACK_CHANNEL }]) {
-      const answer = await broker.propose(change, ["elicitation", "slack"]);
-      expect(answer.status).toBe(403);
-      expect(answer.body.error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
-    }
+    const bind = await broker.propose({ kind: "bind_channel", channel: "C0LEDGER01", project: "payments" }, ["elicitation", "slack"]);
+    expect(bind.status).toBe(403);
+    expect(bind.body.error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+    const unbind = await broker.propose({ kind: "unbind_channel", channel: SLACK_CHANNEL }, ["elicitation", "slack"]);
+    expect(unbind.status).toBe(404);
+    expect(unbind.body.error).toMatchObject({ code: "NOT_FOUND", message: expect.stringContaining("is not bound to any project") as unknown });
     expect(broker.db.find((item) => item.entityType === "ADMIN_CHANGE")).toEqual([]);
-    expect(broker.db.find((item) => item.entityType === "ADMIN_CHANGE_AUDIT")).toEqual([
-      expect.objectContaining({ status: "failed", outcome: "failed", error: expect.objectContaining({ code: "FORBIDDEN" }) as unknown }),
-      expect.objectContaining({ status: "failed", outcome: "failed", error: expect.objectContaining({ code: "FORBIDDEN" }) as unknown }),
-    ]);
+    expect(broker.db.find((item) => item.entityType === "ADMIN_CHANGE_AUDIT")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "bind_channel", status: "failed", outcome: "failed", error: expect.objectContaining({ code: "FORBIDDEN" }) as unknown }),
+      expect.objectContaining({ kind: "unbind_channel", status: "failed", outcome: "failed", error: expect.objectContaining({ code: "NOT_FOUND" }) as unknown }),
+    ]));
     expect(bindings()).toEqual(before);
   });
 });

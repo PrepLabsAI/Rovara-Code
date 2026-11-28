@@ -1,6 +1,7 @@
 // DEC 254zzz80 (R2-F1): the broker's Slack start (startSlackWorkflow) reads the channel's binding in the team's company's layout. A NAMED company's binding is only its own row,
 // `ORG#<company>#SLACK_BINDING#<team>` / `CHANNEL#<channel>`; a leftover legacy row binds nothing for it. The install team whose operator binding names a NAMED company (staging:
-// T0BSHLLUGBD -> org_demo…) starts as that company: its linked person, its own binding, the core. The built-in company keeps the single-workspace start exactly.
+// T0BSHLLUGBD -> org_demo…) starts as that company: its linked person, its own binding, the core. #1650: the built-in company has no single-workspace start any more; an install
+// team still bound to it starts nothing.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, slackAnswerThreadId } from "@agentx/contracts";
@@ -31,7 +32,7 @@ const companyBinding = (company: string, team = SLACK_TEAM, project = "demo-task
   updatedBy: "e".repeat(64), updatedAt: "2026-10-27T15:07:04.991Z", entityType: "SLACK_BINDING",
 });
 
-/** The install team's own channel binding (`SLACK_BINDING#<team>`), the Slack legacy view's row: Slack bindings are not company-scoped there yet. */
+/** The install team's old unscoped channel binding (`SLACK_BINDING#<team>`); #1650: never read any more. */
 const installTeamBinding = (project = "payments") => ({
   pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, channelId: SLACK_CHANNEL, projectName: project, teamId: SLACK_TEAM,
   updatedBy: "e".repeat(64), updatedAt: "2026-10-27T15:07:04.991Z", entityType: "SLACK_BINDING",
@@ -47,9 +48,9 @@ const companyProject = (company: string, name: string) => ({
 
 /**
  * A broker with Slack company mode on. `installCompany` is what the install team's (SLACK_TEAM's) operator binding names; OTHER_TEAM is company B's (company mode). The person is
- * linked in the install team's company. `legacyInstall`: the install team takes the legacy view (slackWorkspaceLegacyTeamId), as on staging.
+ * linked in the install team's company.
  */
-async function world(options: { installCompany: string; legacyInstall?: boolean; core?: false }) {
+async function world(options: { installCompany: string; core?: false }) {
   const h = await createDeveloperTaskBroker({ channelMembers: async (r) => ({ ok: true, memberOf: r.channelIds }) });
   h.db.set(companyProject(A, "demo-tasklog"));
   h.db.set(companyProject(B, "b-project"));
@@ -75,7 +76,6 @@ async function world(options: { installCompany: string; legacyInstall?: boolean;
   const entry: CoreTaskEntry = { route: options.core === false ? async () => undefined : route, recordThread: vi.fn(async () => true) };
   const module = await loadSlackBroker();
   const handler = module.createAwsBrokerHandler({ ...h.brokerInput, store, workspaces, companies: { companyOf: async (id: string) => members.get(id) },
-    ...(options.legacyInstall === false ? {} : { slackWorkspaceLegacyTeamId: SLACK_TEAM }),
     developer: { ...h.brokerInput.developer!, slackTeamId: SLACK_TEAM, coreTasks: entry, coreApp: { answerForSlackThread: answers } } } as never);
   const start = (team = SLACK_TEAM) => handler({ source: "agentx.slack-ingress", action: "start-workflow", thread: { teamId: team, channelId: SLACK_CHANNEL, threadTs: "1700000000.000001" },
     userId: team === SLACK_TEAM ? USER : USER_B, instructions: "Fix the flaky test", workflowPath: "QUICK", requestId: randomUUID() });
@@ -146,31 +146,26 @@ describe("the Slack start reads the binding in the company's own layout", () => 
     w.db.set(companyBinding(A));
     const handler = (await loadSlackBroker()).createAwsBrokerHandler({ ...w.brokerInput, store: new MemoryDocumentStore(),
       workspaces: { store: new MemoryDocumentStore(), getProject: async () => ({ companyId: A }), linkUrl: () => "https://example.test", requireCompany: async () => A, tokenForEvent: async () => ({ companyId: A, token: "x" }) },
-      companies: { companyOf: async () => undefined }, slackWorkspaceLegacyTeamId: SLACK_TEAM, developer: { ...w.brokerInput.developer!, slackTeamId: SLACK_TEAM, coreTasks: w.entry } } as never);
+      companies: { companyOf: async () => undefined }, developer: { ...w.brokerInput.developer!, slackTeamId: SLACK_TEAM, coreTasks: w.entry } } as never);
     const result = await handler({ source: "agentx.slack-ingress", action: "start-workflow", thread: { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1700000000.000009" },
       userId: USER, instructions: "Fix it", workflowPath: "QUICK", requestId: randomUUID() });
     expect(result.statusCode).toBe(403);
     expect(w.route).not.toHaveBeenCalled();
   });
 
-  it("the built-in company's install team keeps the single-workspace start: the legacy binding and the legacy (Slack-native) caller, exactly as with company mode off", async () => {
-    const run = async (companyMode: boolean) => {
+  // #1650: the built-in company's single-workspace start is gone. An install team still bound to the built-in company, and a broker with no Slack company wiring, start nothing
+  // from the old unscoped binding (or another company's row), and the core is never asked.
+  it("the built-in company's install team, and company mode off, start nothing: the old binding is not read and the core is never asked", async () => {
+    for (const companyMode of [true, false]) {
       const w = await world({ installCompany: IMPLICIT_COMPANY_ID });
       w.db.set(installTeamBinding());
       w.db.set(companyBinding(A)); // another company's row is never read for the built-in company
       const handler = companyMode ? w.handler : (await loadSlackBroker()).createAwsBrokerHandler({ ...w.brokerInput, developer: { ...w.brokerInput.developer!, slackTeamId: SLACK_TEAM, coreTasks: w.entry } } as never);
       const result = await handler({ source: "agentx.slack-ingress", action: "start-workflow", thread: { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1700000000.000001" },
         userId: USER, instructions: "Fix the flaky test", workflowPath: "QUICK", requestId: "33333333-3333-4333-8333-333333333333" });
-      const calls = w.route.mock.calls.map(([request, caller]) => ({ body: JSON.parse(request.body ?? "{}") as unknown, caller }));
-      return { status: result.statusCode, body: result.body, calls };
-    };
-    const on = await run(true);
-    const off = await run(false);
-    expect(on.status, on.body).toBe(off.status);
-    expect(on.body).toBe(off.body);
-    expect(on.calls).toEqual(off.calls);
-    expect(JSON.stringify(on.calls)).toContain('"project":"payments"');
-    expect(JSON.stringify(on.calls)).not.toContain(PERSON);
+      expect(result.statusCode, `companyMode=${String(companyMode)} ${result.body}`).not.toBe(200);
+      expect(w.route).not.toHaveBeenCalled();
+    }
   });
 });
 

@@ -4,7 +4,7 @@
 // Mutants are listed in briefs/lead4/L4-U5d-MUTANTS-20261118.md with the test that kills each.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { IMPLICIT_COMPANY_ID, SLACK_CHANNEL as SLACK, sharedTaskKey } from "@agentx/contracts";
+import { SLACK_CHANNEL as SLACK, sharedTaskKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { issueChannelLinkCode, redeemChannelLinkCode } from "../../packages/broker/src/core/channel/links.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
@@ -52,8 +52,7 @@ async function world(options: { entry?: "none" | "no-thread-input"; stamp?: bool
   };
   const module = await loadSlackBroker();
   const handler = module.createAwsBrokerHandler({ ...h.brokerInput, store, workspaces, companies: { companyOf: async (id: string) => (id === PERSON ? company : undefined) },
-    // DEC 254zzz95: `installTeam`: SLACK_TEAM is the install's own team (its legacy view), as on staging.
-    ...(options.installTeam === true ? { slackWorkspaceLegacyTeamId: SLACK_TEAM } : {}),
+    // DEC 254zzz95: `installTeam`: SLACK_TEAM is the install's own team, as on staging. #1650: it has no legacy view any more; only the developer config names it.
     developer: { ...h.brokerInput.developer!, slackTeamId: options.installTeam === true ? SLACK_TEAM : "T0OTHER000", ...(options.entry === "none" ? {} : { coreTasks: entry }) } } as never);
   if (options.stamp !== false) h.db.set({ ...coreTaskMarkKey(TASK), coreEngine: CORE });
   if (options.guard !== null) {
@@ -82,24 +81,15 @@ describe("DEC 254zzz95: the install team of a NAMED company runs its thread foll
     expect(w.decisions).toEqual([]);
   });
 
-  it("an install team whose company cannot be read answers a retryable error and reaches nothing (never the legacy view's guess)", async () => {
+  // #1650: an install team with no company (unbound, unreadable, or still the built-in company's) is refused like any other team; there is no legacy view to fall back to.
+  it("an install team with no company reaches nothing: neither the core's input nor a press decision", async () => {
     const w = await world({ installTeam: true });
     w.workspaces.requireCompany = async () => { throw new Error("refused"); };
     const result = await w.note({ mention: true });
-    expect(result.statusCode).toBe(503);
+    expect(JSON.parse(result.body)).toEqual({ outcome: "refused" });
     expect(w.calls).toEqual([]);
-    expect((await w.press()).statusCode).toBe(503);
+    expect(JSON.parse((await w.press()).body)).toMatchObject({ status: "refused" });
     expect(w.decisions).toEqual([]);
-  });
-
-  it("the built-in company's install team keeps the legacy view: the core's input is never reached as a linked person", async () => {
-    const w = await world({ installTeam: true, company: IMPLICIT_COMPANY_ID });
-    await w.note({ mention: true });
-    expect(w.calls.filter((call) => (call.caller as { developerId?: string }).developerId === PERSON)).toEqual([]);
-    // The legacy view did run: a core press there is decided as the Slack account's own (legacy) caller, never the linked person.
-    expect((await w.press()).statusCode).toBe(200);
-    expect(w.decisions).toHaveLength(1);
-    expect(w.decisions).not.toEqual([expect.objectContaining({ developerId: PERSON })]);
   });
 });
 

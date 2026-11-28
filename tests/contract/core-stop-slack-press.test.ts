@@ -4,13 +4,17 @@
 // Written FIRST and red against code/next 4204774e0: the old dispatcher sent `agentx_workflow_stop` to the workflow handler, whose `authorize` (the broker's `resolveTaskAccess`) refuses a core task, so the owner and an administrator
 // were told "Only the task owner can stop this task." (the broker logged `workflow.authorize_failed` with TASK_NOT_FOUND) and the core's cancel was never called: no step stopped and no `task.stop_requested` row existed.
 import { beforeAll, describe, expect, it } from "vitest";
-import { loadSlackBroker } from "../support/slack-broker.js";
+import { SLACK_TEAM, loadSlackBroker } from "../support/slack-broker.js";
+import { FAKE_COMPANY } from "../support/core-host-fakes.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 import { SLACK_PEOPLE, coreSlackWorld, hostedPressDispatcher, slackPress } from "../support/core-slack-world.js";
 
 beforeAll(async () => { await loadSlackBroker(); });
 
 const pressStop = async (userId: string, actionId = "agentx_workflow_stop") => {
   const world = await coreSlackWorld();
+  // #1650: the broker maps a Slack account to a Rovara person only through the workspace's company: rebuilt with the Slack company wiring (the thread's team is the task's company's).
+  world.harness.handler = (await loadSlackBroker()).createAwsBrokerHandler({ ...world.harness.brokerInput, ...slackCompanyFake({ teams: { [SLACK_TEAM]: FAKE_COMPANY } }) } as never);
   world.shareThread();
   const dispatcher = hostedPressDispatcher(world);
   const value = actionId === "agentx_workflow_stop" ? { taskId: world.task.taskId } : { t: world.task.taskId, r: 0 };

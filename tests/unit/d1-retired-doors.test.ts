@@ -16,10 +16,13 @@ import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { SLACK_THREAD_OWNER_ISSUER } from "@agentx/contracts";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
 const thread = { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1695500000.000100" };
 const digest = "a".repeat(64);
+/** #1650: a Slack press reaches the broker only through its workspace's company; this one binds SLACK_TEAM and makes the presser a member. */
+const companyWiring = () => { const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] }); return { workspaces, companies }; };
 const base = (action: string, extra: Record<string, unknown> = {}) => ({ source: "agentx.slack-ingress", action, taskId, userId: MAYA.slackUserId, thread, requestId: randomUUID(), expectedRevision: 3, ...extra });
 /** One event of each kind of press an old workflow card carried (the shapes the broker's own guards accept). */
 const PRESSES: ReadonlyArray<readonly [string, () => Record<string, unknown>]> = [
@@ -37,7 +40,7 @@ const PRESSES: ReadonlyArray<readonly [string, () => Record<string, unknown>]> =
 
 describe("an old workflow card's button (ruling a)", () => {
   it("says one fixed sentence with one stable code, whatever the button was, and the words come from one module", async () => {
-    const w = await createDeveloperTaskBroker();
+    const w = await createDeveloperTaskBroker({ brokerExtra: companyWiring() });
     const answers: unknown[] = [];
     for (const [, build] of PRESSES) {
       const answer = await w.handler(build());
@@ -53,7 +56,7 @@ describe("an old workflow card's button (ruling a)", () => {
   });
 
   it("is told privately to the person who pressed (one note row, for the notifier's ephemeral post) and reads and writes nothing else about the task", async () => {
-    const w = await createDeveloperTaskBroker();
+    const w = await createDeveloperTaskBroker({ brokerExtra: companyWiring() });
     // The note is written only for a task that has a record (the old handler read the task first).
     const record = { pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId };
     w.db.set(record);
@@ -70,7 +73,7 @@ describe("an old workflow card's button (ruling a)", () => {
   });
 
   it("writes no note for a task that has no record at all (the answer is the same)", async () => {
-    const w = await createDeveloperTaskBroker();
+    const w = await createDeveloperTaskBroker({ brokerExtra: companyWiring() });
     const answer = await w.handler(base("workflow-close"));
     expect(JSON.parse(answer.body)).toMatchObject({ refused: true, code: SLACK_RETIRED_BUTTON_CODE });
     expect(w.db.find((item) => item.entityType === "WORKFLOW_ACTION_REFUSAL")).toEqual([]);
@@ -179,10 +182,10 @@ describe("the oldest engine's workspace routes do not reach a core task's worksp
   beforeAll(async () => { await loadSlackBroker(); });
 
   it("a task posted to a workspace the core holds is refused as a missing workspace and writes nothing at all (no operation, no outbox row)", async () => {
-    const broker = createBroker();
+    // #1650: the workspace reaches the broker through its company; the channel's binding is the company's own (seedCompanyProject), and a thread workspace row as the oldest
+    // engine wrote it (its project named by name alone).
+    const broker = createBroker({ extra: companyWiring() });
     seedCompanyProject(broker.db);
-    // The install's unscoped channel binding, and a thread workspace row as the oldest engine wrote it (its project named by name alone).
-    broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "operator", updatedAt: at });
     const workspaceId = randomUUID();
     broker.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: ownerKeyForSubject(SLACK_THREAD_OWNER_ISSUER, thread), projectName: "payments",
       projectRevision: 1, deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "READY", activeOperationId: null, fence: 1, createdAt: at, updatedAt: at });
@@ -207,7 +210,7 @@ describe("a press of a button on a CORE task's card, arriving as the legacy invo
   const route = vi.fn(async (request: { method: string; path: string; body?: string }) => ({ statusCode: 200, headers: {}, body: JSON.stringify({ task: { taskId, kept: request.path } }) }));
   const world = async () => {
     route.mockClear();
-    const w = await createDeveloperTaskBroker({ developerExtra: { coreTasks: { route } } });
+    const w = await createDeveloperTaskBroker({ developerExtra: { coreTasks: { route } }, brokerExtra: companyWiring() });
     w.db.set({ ...coreTaskMarkKey(taskId), entityType: "TASK_ENGINE", coreEngine: { engine: "core", areas: { merge: "core", build: "core", flow: "core" }, flags: "cc=on", stampedAt: "2026-11-25T00:00:00.000Z" } });
     return w;
   };
@@ -234,7 +237,7 @@ describe("a press of a button on a CORE task's card, arriving as the legacy invo
   });
 
   it("the same press with no core mark on its task is an old card's: the retired answer (the control)", async () => {
-    const w = await createDeveloperTaskBroker({ developerExtra: { coreTasks: { route } } });
+    const w = await createDeveloperTaskBroker({ developerExtra: { coreTasks: { route } }, brokerExtra: companyWiring() });
     const answer = await w.handler(base("workflow-keep-pull-requests"));
     expect(JSON.parse(answer.body)).toMatchObject({ refused: true, code: SLACK_RETIRED_BUTTON_CODE });
     expect(route).not.toHaveBeenCalled();

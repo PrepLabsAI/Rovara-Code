@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it, type vi } from "vitest";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { SLACK_CHANNEL, SLACK_TEAM, createBroker, loadSlackBroker, seedCompanyProject, serviceCall } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const threadTs = "1695500000.000002";
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/${threadTs}`;
@@ -30,11 +31,11 @@ beforeAll(loadSlackBroker, 60_000);
 
 describe("the old engine's pull-request route (#1650)", () => {
   it("refuses a thread workspace's pull request with no company, and opens nothing", async () => {
-    const { handler, db, brokerInput } = createBroker();
+    // #1650: the team is its company's, so the thread caller passes the Slack company check and the refusal is the route's own project lookup (a team with no company is
+    // refused earlier, with the web sign-in notice). The company's channel binding is seedCompanyProject's; an old-engine workspace of the thread names its project alone.
+    const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+    const { handler, db, brokerInput } = createBroker({ extra: { workspaces, companies } });
     seedCompanyProject(db);
-    // The install's unscoped channel binding the old thread routes read, and an old-engine workspace of the thread, named by project name alone.
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
-      projectName: "payments", updatedBy: "operator", updatedAt: at });
     const workspaceId = randomUUID();
     const ownerKey = ownerKeyForSubject(SLACK_THREAD_OWNER_ISSUER, thread);
     db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey, projectName: "payments", projectRevision: 1,

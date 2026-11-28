@@ -4,7 +4,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { WorkflowSnapshotSchema } from "@agentx/contracts";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { loadSlackBroker } from "../support/slack-broker.js";
+import { SLACK_TEAM, loadSlackBroker } from "../support/slack-broker.js";
+import { FAKE_COMPANY } from "../support/core-host-fakes.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 import { PARSER, TOKEN, code, parserId, report, tokenId } from "../support/task-actions-world.js";
 import { SLACK_PEOPLE, buttonValueOf, coreSlackWorld, hostedPressDispatcher, offersFor, operationsOfMode, seedWorkflow, slackPress, type CoreSlackWorld } from "../support/core-slack-world.js";
 
@@ -13,8 +15,18 @@ beforeAll(async () => { await loadSlackBroker(); });
 const OWNER = SLACK_PEOPLE.owner;
 type Dispatcher = ReturnType<typeof hostedPressDispatcher>;
 
+/**
+ * #1650: the broker maps a Slack account to a Rovara person only through the workspace's company, so the world's broker is rebuilt with the Slack company wiring: the
+ * thread's team is the task's company's, and each Slack person is a member by their native Slack identity.
+ */
+async function inCompany(world: CoreSlackWorld): Promise<CoreSlackWorld> {
+  const broker = await loadSlackBroker();
+  world.harness.handler = broker.createAwsBrokerHandler({ ...world.harness.brokerInput, ...slackCompanyFake({ teams: { [SLACK_TEAM]: FAKE_COMPANY } }) } as never);
+  return world;
+}
+
 async function setup(make: Parameters<typeof seedWorkflow>[1], options: Parameters<typeof coreSlackWorld>[0] = {}) {
-  const world = await coreSlackWorld(options);
+  const world = await inCompany(await coreSlackWorld(options));
   world.shareThread();
   await seedWorkflow(world, make);
   const dispatcher = hostedPressDispatcher(world);
@@ -228,7 +240,7 @@ describe("every move refuses those who may not make it, and writes nothing (the 
   ];
 
   it.each(cases)("$id: an unlinked account, a colleague with no part and another company's administrator get a private refusal and nothing is written", async ({ id, seed, form }) => {
-    const world = await coreSlackWorld();
+    const world = await inCompany(await coreSlackWorld());
     world.shareThread();
     await seed(world);
     const dispatcher = hostedPressDispatcher(world);

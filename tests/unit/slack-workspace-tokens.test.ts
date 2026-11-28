@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 import { createSlackWorkspaceTokens } from "../../packages/broker/src/aws/slack-workspace-tokens.js";
 const A = "org_aaaaaaaaaaaaaaaaaaaa";
 const B = "org_bbbbbbbbbbbbbbbbbbbb";
+const C = "org_cccccccccccccccccccc";
 const TEAM = "T0AAAAAAA";
 const OTHER = "T0BBBBBBB";
 function world() {
@@ -11,13 +11,13 @@ function world() {
   const secrets = new Map<string, string>();
   const reads: string[] = [];
   let time = 0;
-  let legacyReads = 0;
-  const tokens = createSlackWorkspaceTokens({ environment: "test", legacyTeamId: TEAM,
+  let installReads = 0;
+  const tokens = createSlackWorkspaceTokens({ environment: "test", installTeamId: TEAM,
     bindings: { requireCompany: async (team: string) => { const company = bindings.get(team); if (!company) throw new Error("private cause"); return company; } },
     readSecret: async (name) => { reads.push(name); return secrets.get(name); },
-    legacyToken: async () => { legacyReads++; return slackTokens("legacy").bot; }, now: () => time });
+    installToken: async () => { installReads++; return slackTokens("install").bot; }, now: () => time });
   const put = (company: string, team: string, tag: string) => { secrets.set(`agentx/test/slack-workspaces/${company}/${team}`, JSON.stringify({ botToken: slackTokens(tag).bot })); };
-  return { tokens, bindings, secrets, reads, put, advance: (ms: number) => { time += ms; }, legacyReads: () => legacyReads };
+  return { tokens, bindings, secrets, reads, put, advance: (ms: number) => { time += ms; }, installReads: () => installReads };
 }
 const sameToken = (value: unknown, tag: string) => expect(value === slackTokens(tag).bot).toBe(true);
 describe("company-bound Slack tokens", () => {
@@ -25,13 +25,14 @@ describe("company-bound Slack tokens", () => {
     const h = world(); h.put(A, TEAM, "a"); h.put(B, TEAM, "wrong");
     sameToken(await h.tokens.tokenForCompany(A, TEAM), "a");
     expect((await h.tokens.tokenForEvent(OTHER)) === undefined).toBe(true);
-    expect(h.legacyReads()).toBe(0);
-    h.bindings.set(TEAM, IMPLICIT_COMPANY_ID);
-    sameToken((await h.tokens.tokenForEvent(TEAM))?.token, "legacy");
-    expect(h.legacyReads()).toBe(1);
-    h.bindings.set(OTHER, IMPLICIT_COMPANY_ID);
+    expect(h.installReads()).toBe(0);
+    // #1650: the install's own team, bound to a company with no token of its own, uses the install's token; another team bound to that company does not.
+    h.bindings.set(TEAM, C);
+    sameToken((await h.tokens.tokenForEvent(TEAM))?.token, "install");
+    expect(h.installReads()).toBe(1);
+    h.bindings.set(OTHER, C);
     expect((await h.tokens.tokenForEvent(OTHER)) === undefined).toBe(true);
-    expect(h.legacyReads()).toBe(1);
+    expect(h.installReads()).toBe(1);
   });
   it("expires at five minutes, evicts the oldest at 1000 entries, and reads 1000 teams within the test timeout", async () => {
     const h = world();
@@ -43,8 +44,8 @@ describe("company-bound Slack tokens", () => {
     h.advance(300_000); h.put(B, OTHER, "rotated"); sameToken((await h.tokens.tokenForEvent(OTHER))?.token, "rotated");
   });
   it.each(["{}", "null", "a".repeat(1_000_000)])("refuses malformed secrets without falling back or disclosing them", async (secret) => {
-    const h = world(); h.bindings.set(TEAM, IMPLICIT_COMPANY_ID); h.secrets.set(`agentx/test/slack-workspaces/${IMPLICIT_COMPANY_ID}/${TEAM}`, secret);
-    expect((await h.tokens.tokenForEvent(TEAM)) === undefined).toBe(true); expect(h.legacyReads()).toBe(0);
+    const h = world(); h.secrets.set(`agentx/test/slack-workspaces/${A}/${TEAM}`, secret);
+    expect((await h.tokens.tokenForEvent(TEAM)) === undefined).toBe(true); expect(h.installReads()).toBe(0);
   });
   it("does not return or expose read errors, malformed companies, enterprise ids, or late answers", async () => {
     let company = A; let time = 0; let read = 0;

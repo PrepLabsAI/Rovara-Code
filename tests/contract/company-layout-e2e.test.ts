@@ -22,7 +22,7 @@ import { linkedProjectOf, type SlackChannelContext } from "../../packages/broker
 import { namedCompanySlackBinding } from "../../packages/broker/src/aws/slack-company-layout.js";
 import { slackBindingCompany, slackBindingInCompany } from "../../packages/broker/src/aws/slack-person.js";
 import { companyInstallKey } from "../../packages/broker/src/aws/slack-company-install.js";
-import { parseBinding, teamKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
+import { createSlackWorkspaceBindings, teamKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { companyKey } from "../../packages/broker/src/developer/company-membership.js";
 import { mayUseProject } from "../../packages/broker/src/developer/task-project-access.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -138,13 +138,12 @@ function world() {
   const never = async () => { throw new Error("no Slack call in these tests"); };
   const slack: SlackChannelContext = { documentClient: db, tableName: "State", signInTableName: "SignIn", now: () => NOW, wiring: { slack: { channel: never, join: never } as never, log: () => undefined } };
   const channelProject = (companyId: string, teamId: string, channelId: string) => linkedProjectOf(slack, companyId, teamId, channelId);
-  // The @mention path (slack-ingress.ts getBinding + companyRoute), as the install team's legacy view is wired with Slack company mode on: the team's company from its
-  // operator binding (SLACK_TEAM#<team> / BINDING), the binding from that company's own partition, then the binding-in-company check the router makes.
-  const installTeamCompany = async (teamId: string) => parseBinding(db.get(teamKey(teamId).pk, teamKey(teamId).sk)).companyId;
+  // The @mention path (slack-ingress.ts getBinding + companyRoute), as every team is wired since #1650: the team's company from its workspace binding (SLACK_TEAM#<team> /
+  // BINDING, the real directory), the binding from that company's own partition, then the binding-in-company check the router makes. A team with no company is refused.
+  const view = { workspaces: createSlackWorkspaceBindings({ client: db, tableName: "State", now: () => NOW }) as never };
   const mentionProject = async (teamId: string, channelId: string) => {
-    const view = { slackInstallTeamOnly: teamId, installTeamCompany };
-    const company = await slackBindingCompany(view, teamId);
-    if (company === undefined) return undefined;
+    let company: Awaited<ReturnType<typeof slackBindingCompany>>;
+    try { company = await slackBindingCompany(view, teamId); } catch { return undefined; }
     const binding = await namedCompanySlackBinding(db, "State", company, teamId, channelId);
     return binding !== undefined && await slackBindingInCompany(view, teamId, binding) ? binding.projectName : undefined;
   };
@@ -341,7 +340,9 @@ describe("R2-F1 e2e: the staging shape, company sign-in on, the whole journey", 
     expect((await w.read(LEGACY, "old-app")).status).toBe(404);
     expect((await w.setupStatus(LEGACY, "old-app")).status).toBe(403);
     expect(await w.start(IMPLICIT_COMPANY_ID, LEGACY, "old-app")).toEqual({ allowed: false, code: "FORBIDDEN", message: NO_PROJECT_GRANT });
-    expect(await w.channelProject(IMPLICIT_COMPANY_ID, LEGACY_TEAM, LEGACY_CHANNEL)).toBeUndefined();
+    // The built-in company has no channel binding key at all: refused, never the old row.
+    await expect(w.channelProject(IMPLICIT_COMPANY_ID, LEGACY_TEAM, LEGACY_CHANNEL)).rejects.toThrow("This Slack workspace is not available.");
+    expect(await w.mentionProject(LEGACY_TEAM, LEGACY_CHANNEL)).toBeUndefined();
     // Named companies never reach the old rows either.
     expect((await w.read(OWNER, "old-app")).status).toBe(404);
     expect((await w.read(BOB, "old-app")).status).toBe(404);
