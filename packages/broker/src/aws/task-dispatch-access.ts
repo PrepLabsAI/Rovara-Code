@@ -165,7 +165,8 @@ async function allowedStillCurrent(
     // Review round 4: and that company must be the task's own (a witness of another company's same-named project never dispatches this task); a malformed task company refuses.
     let ownCompany: string | undefined;
     try { ownCompany = namedCompany(taskCompanyId(task)); } catch { return false; }
-    if (company !== ownCompany) return false;
+    // #1650: a revision key that names no company (the old `PROJECT#<name>`) never dispatches.
+    if (company === undefined || company !== ownCompany) return false;
     if (witness.taskId !== task.taskId || witness.project !== task.project || witness.projectRevision.pk !== revisionPkFor(company, task.project)
       || witness.projectRevision.sk !== expectedRevisionSk || !Number.isSafeInteger(witness.projectRevision.revision)
       || witness.projectRevision.revision < 0 || (witness.access !== "granted" && witness.access !== "channel")) return false;

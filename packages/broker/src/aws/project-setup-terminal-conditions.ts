@@ -15,8 +15,8 @@ export function projectSetupTerminalAuthorityChecks(
   execution: TerminalExecutionAuthority,
   runtime: TerminalRuntimeIdentity,
   session: TerminalSessionIdentity,
-  /** DEC 254zzz98: where the grant beside the project's revision is (undefined: the legacy row beside a legacy revision, as the broker's setup paths pass it). */
-  companyId: string | undefined,
+  /** Where the grant beside the project's revision is (#1650: always a company; the old setup run's callers refuse before asking, broker-types.ts revisionGrantCompany). */
+  companyId: string,
 ) {
   return [
     { ConditionCheck: {

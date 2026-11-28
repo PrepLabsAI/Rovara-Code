@@ -102,7 +102,7 @@ describe("T1 remaining concrete AWS workspace readers", () => {
     db.set(row);
     expect(await retry(ws, op)).toEqual({ outcome: "SKIPPED", reason: "not-cancel-requested" });
   });
-  it("known gap: reaper runtime binding finds no scoped workspace", async () => {
+  it("known gap: reaper runtime binding finds no scoped workspace, and #1650: no unscoped one either (its name-only project revision is gone)", async () => {
     const { workspaceBinding } = await import("../../../packages/broker/src/aws/sessions.js");
     const { db, brokerInput } = createBroker(); const ws = "reaper-workspace";
     const binding = { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0aaaaaaaaaaaaaaaa" }], volumeSizeGiB: 20, volumeType: "gp3" };
@@ -111,6 +111,6 @@ describe("T1 remaining concrete AWS workspace readers", () => {
     db.set({ ...row, pk: companyScoped("org_00000000000000000000", row.pk) });
     expect(await workspaceBinding(db as never, brokerInput.tableName, ws)).toBeUndefined();
     db.set(row);
-    expect(await workspaceBinding(db as never, brokerInput.tableName, ws)).toEqual(binding);
+    expect(await workspaceBinding(db as never, brokerInput.tableName, ws)).toBeUndefined();
   });
 });

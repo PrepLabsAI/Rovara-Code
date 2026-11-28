@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CHANNEL_ACCESS_AFTER_REVOKE_WORDS } from "@agentx/contracts";
 import { planChange, stateHash, type PlanDependencies } from "../../packages/broker/src/aws/admin-change-plans.js";
-import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { createAdminReadBroker } from "../support/admin-read-broker.js";
 import { MAYA } from "../support/developer-task-broker.js";
 
@@ -18,54 +16,17 @@ async function harness() {
 
 describe("project access (E7, E8, FR-013.1)", () => {
 
-  it("applies the grant once, rechecking administration at apply, and moves the hash when the developer signs in", async () => {
-    const { deps, identity, db, membership } = await harness();
-    const developerId = developerIdForSlackUser("U0NEW00001");
-    const plan = await planChange(deps, identity, { kind: "grant_project_access", project: "payments", developer: "U0NEW00001" });
-    expect(db.get(`MEMBER#${developerId}`, "PROJECT#payments")).toBeUndefined();
-    db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "slack", displayName: "Nia Park", slackUserId: "U0NEW00001" });
-    const signedIn = await planChange(deps, identity, { kind: "grant_project_access", project: "payments", developer: "U0NEW00001" });
-    expect(signedIn.effect).toBe("Grant Nia Park (signs in with Slack) access to project payments. They have no grant today. They can then hand tasks to payments from their AI tool.");
-    expect(stateHash(signedIn.snapshot)).not.toBe(stateHash(plan.snapshot));
-    await signedIn.apply(identity);
-    expect(db.get(`MEMBER#${developerId}`, "PROJECT#payments")).toMatchObject({ role: "developer", ownerKey: developerId, projectName: "payments", grantedBy: { issuer: admin.issuer, subject: admin.subject } });
-    await expect(planChange(deps, identity, { kind: "grant_project_access", project: "payments", developer: "U0NEW00001" })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: "CONFIG_INVALID: Nia Park (signs in with Slack) already has a grant for payments; there is nothing to change" });
-    // An applier who no longer administers the project changes nothing.
-    const other = await planChange(deps, identity, { kind: "grant_project_access", project: "payments", developer: MAYA.developerId });
-    db.delete(String(membership.pk), String(membership.sk));
-    await expect(other.apply(identity)).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(db.get(`MEMBER#${MAYA.developerId}`, "PROJECT#payments")).toBeUndefined();
-  });
-
-  it("DEC 254zzz98 (review M2): an administrator whose live company is a named company grants and revokes the legacy project's legacy grant, never one in their company", async () => {
-    const h = await harness();
-    const named = `org_${"m".repeat(20)}`;
-    const deps = { ...h.deps, actions: { ...h.deps.actions, companies: { companyOf: async () => named } } } as PlanDependencies;
-    const developerId = developerIdForSlackUser("U0NEW00002");
-    h.db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "slack", displayName: "Ola Ruiz", slackUserId: "U0NEW00002" });
-    await (await planChange(deps, h.identity, { kind: "grant_project_access", project: "payments", developer: "U0NEW00002" })).apply(h.identity);
-    // The grant is where the project's (legacy) revision is, so it is read with it; nothing is written under the administrator's company.
-    expect(h.db.get(`MEMBER#${developerId}`, "PROJECT#payments")).toMatchObject({ role: "developer", projectName: "payments" });
-    expect(h.db.find((item) => String(item.pk).startsWith(`ORG#${named}#`))).toEqual([]);
-    // And the revoke finds that legacy grant and removes it.
-    await (await planChange(deps, h.identity, { kind: "revoke_project_access", project: "payments", developer: developerId })).apply(h.identity);
-    expect(h.db.get(`MEMBER#${developerId}`, "PROJECT#payments")).toBeUndefined();
-  });
-
-  it("never revokes an administrator, and rechecks administration at apply", async () => {
-    const { deps, identity, db, membership } = await harness();
-    await expect(planChange(deps, identity, { kind: "revoke_project_access", project: "payments", developer: identity.ownerKey })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    db.set({ pk: `MEMBER#${MAYA.developerId}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: MAYA.developerId, projectName: "payments", role: "developer" });
-    const plan = await planChange(deps, identity, { kind: "revoke_project_access", project: "payments", developer: MAYA.developerId });
-    db.delete(String(membership.pk), String(membership.sk));
-    await expect(plan.apply(identity)).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(db.get(`MEMBER#${MAYA.developerId}`, "PROJECT#payments")).toMatchObject({ role: "developer" });
-  });
-
-  it("refuses a project that is not registered, or whose name is not a project name", async () => {
-    const { deps, identity } = await harness();
-    await expect(planChange(deps, identity, { kind: "grant_project_access", project: "ledger", developer: "U0NEW00001" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: project ledger is not registered; check the project's name, or register it with agentx admin project register" });
+  // #1650: these name-only admin plans find a project by name alone, with no company, so none is found: even the company's own project (the harness seeds payments)
+  // is "not registered" here. A company's people change grants on the company's own routes; #1662 removes these planners.
+  it("refuses a grant or revoke for any project name, the company's own included, and one whose name is not a project name", async () => {
+    const { deps, identity, db } = await harness();
+    const before = db.find((item) => item.entityType === "MEMBERSHIP" || item.entityType === "PROJECT_MEMBER").length;
+    for (const project of ["payments", "ledger"]) {
+      await expect(planChange(deps, identity, { kind: "grant_project_access", project, developer: "U0NEW00001" })).rejects.toMatchObject({ code: "NOT_FOUND", message: `NOT_FOUND: project ${project} is not registered; check the project's name, or register it with agentx admin project register` });
+      await expect(planChange(deps, identity, { kind: "revoke_project_access", project, developer: MAYA.developerId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
     await expect(planChange(deps, identity, { kind: "revoke_project_access", project: "pay#ments", developer: MAYA.developerId })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(db.find((item) => item.entityType === "MEMBERSHIP" || item.entityType === "PROJECT_MEMBER")).toHaveLength(before);
   });
 
 });
@@ -75,7 +36,6 @@ describe("ending a sign-in (E9, Q3)", () => {
     const { deps, identity } = await harness();
     expect((await planChange(deps, identity, { kind: "revoke_signin", developer: MAYA.developerId })).effect).toBe("End every AgentX sign-in session of Maya Chen (signs in with Slack). Their AI tools stop reaching AgentX at once; they may sign in again with agentx login. Their running tasks keep running.");
     await expect(planChange(deps, identity, { kind: "revoke_signin", developer: "U0NEW00001" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: Slack user U0NEW00001 has never signed in to AgentX, so there is no sign-in to end" });
-    await expect(planChange(deps, identity, { kind: "revoke_project_access", project: "payments", developer: "U0NEW00001" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: Slack user U0NEW00001 has no grant for payments, so there is nothing to revoke" });
   });
 
   it("needs the admin claim, moves the hash when sessions were ended since, and applies through the sign-in service", async () => {
@@ -95,15 +55,13 @@ describe("a GitHub person in a change plan (DEC 254p (a))", () => {
     const { deps, identity, db } = await harness();
     const developerId = "b".repeat(64);
     db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "github", issuer: "https://github.com", subject: "2001", displayName: "Octo Named" });
-    const grant = await planChange(deps, identity, { kind: "grant_project_access", project: "payments", developer: developerId });
-    expect(grant.effect).toBe("Grant Octo Named (signs in with GitHub) access to project payments. They have no grant today. They can then hand tasks to payments from their AI tool.");
-    expect(JSON.stringify(grant.snapshot)).toContain("Octo Named");
+    const named = await planChange(deps, identity, { kind: "revoke_signin", developer: developerId });
+    expect(named.effect).toBe("End every AgentX sign-in session of Octo Named (signs in with GitHub). Their AI tools stop reaching AgentX at once; they may sign in again with agentx login. Their running tasks keep running.");
     db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "github", issuer: "https://github.com", subject: "2001", displayName: `<img src=x onerror=alert(1)>[a](https://evil.example)${"q".repeat(400)}` });
-    const hostile = await planChange(deps, identity, { kind: "grant_project_access", project: "payments", developer: developerId });
+    const hostile = await planChange(deps, identity, { kind: "revoke_signin", developer: developerId });
     expect(hostile.effect).not.toMatch(/[<>[\]`]/u);
     expect(hostile.effect.length).toBeLessThan(400);
-    const signin = await planChange(deps, identity, { kind: "revoke_signin", developer: developerId });
-    expect(signin.effect).toContain("(signs in with GitHub)");
+    expect(hostile.effect).toContain("(signs in with GitHub)");
   });
 });
 
@@ -150,17 +108,5 @@ describe("the workspace limits (E19, FR-053)", () => {
     expect(plan.effect).toContain("Slack member U0PERSON09 (2 open), and 4 more.");
     expect(plan.effect).toContain("The organization is at or over its new limit.");
     expect(plan.details).toMatchObject({ organizationCount: 28, over: 14 });
-  });
-});
-
-describe("ARCH RULING (b): what a revoked person keeps through the project's Slack channel", () => {
-  it("says the channel still lets them read and comment but never own a task, in the words-table sentence", async () => {
-    const { deps, identity, db } = await harness();
-    db.set({ pk: `MEMBER#${MAYA.developerId}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: MAYA.developerId, projectName: "payments", role: "developer" });
-    const plan = await planChange(deps, identity, { kind: "revoke_project_access", project: "payments", developer: MAYA.developerId });
-    expect(plan.effect).not.toContain("they keep access through it");
-    expect((plan.snapshot as { channelMembersMayUse?: boolean }).channelMembersMayUse).toBe(true);
-    expect(plan.effect).toContain(CHANNEL_ACCESS_AFTER_REVOKE_WORDS);
-    expect(plan.effect).toContain("Through the project's Slack channel they can still read the plan comments and code changes of tasks shared there, and comment. They cannot open, start or own tasks.");
   });
 });

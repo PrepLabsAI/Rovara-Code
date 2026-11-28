@@ -1,5 +1,5 @@
 // Pure request parsing, DynamoDB key/record helpers, project model resolution, and workspace/membership readers (extracted from aws/broker.ts).
-import { agentXError, type ChannelBinding, channelBindingKey, type ChannelSpaceRef, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_FREE_LIMITS, E2EPolicySchema, type E2ESetupProposal, IMPLICIT_COMPANY_ID, legacyWorkspaceProjectIndexAttributes, modelKey, type ModelRef, type ModelSelection, OrgIdSchema, type ProjectModelOptions, ProjectModelOptionsSchema, ProjectModelSelectionRequestSchema, readChannelBindingItem, sharedTaskKey, type SharedTaskRecord, SharedTaskRecordSchema, SLACK_CHANNEL, unhandledDeploymentMode, type WorkspaceInstance, WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contracts";
+import { agentXError, type ChannelBinding, channelBindingKey, type ChannelSpaceRef, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_FREE_LIMITS, E2EPolicySchema, type E2ESetupProposal, legacyWorkspaceProjectIndexAttributes, modelKey, type ModelRef, type ModelSelection, OrgIdSchema, type ProjectModelOptions, ProjectModelOptionsSchema, ProjectModelSelectionRequestSchema, readChannelBindingItem, sharedTaskKey, type SharedTaskRecord, SharedTaskRecordSchema, SLACK_CHANNEL, unhandledDeploymentMode, type WorkspaceInstance, WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contracts";
 import { slackBindingOf, type SlackChannelBinding, type SlackThread } from "./slack-broker-events.js";
 import { type AwsBrokerDependencies, type AwsBrokerInput, type MembershipRecord, PROJECT_SETUP_CAPTURE_POLICY, type ProjectModelSelectionRecord, type PullRequestRecord, type RegisteredProjectRecord } from "./broker-types.js";
 import { e2eAgentRoutePolicyLimits, planE2EAgentRoute, type PlannedE2EAgentRoute } from "../e2e/model-route-registry.js";
@@ -12,17 +12,16 @@ import { type DeveloperTaskPointerRecord, type DeveloperTaskRecord, taskKey, tas
 import { type CompanyMembershipReader, ownPartitionRow, readTaskLegacyProject, recordInCompany } from "./company-check.js";
 import { createSlackLinkCodes, slackBindingCompany, slackCompanyProject } from "./slack-person.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
-import { grantKeyFor, latestRevisionRowFor, namedCompany } from "./company-layout.js";
+import { grantKeyFor, latestRevisionRowFor, namedCompany, noCompanyRefusal, requireNamedCompany } from "./company-layout.js";
 import { isCoreWorkspace } from "./engine-boundary.js";
 import { slackThreadKey } from "./failed-preparation.js";
 import { companyThenInstallLinkCodes, installAdapterLinkCodes } from "./slack-company-split.js";
 import { type ChannelAdapterDependencies, getChannelAdapter } from "./channel-adapters.js";
 import { linkedDeveloper } from "./channel-links.js";
-import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { type DeveloperRecord, developerRecordKeyedBy } from "../developer/store.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
 import { type ChannelConversationDependencies, channelRequester } from "./channel-conversation.js";
-import { refuseNamedCompanyName } from "./admin-name-collision.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { githubBindingRefusal, githubDisconnectedRefusal, isGithubDisconnected } from "./github-credentials.js";
 import { type GitHubAppCredentialProvider, parseGitHubRepository } from "../github-app.js";
@@ -143,9 +142,10 @@ export function slackThreadOwnRow<T>(identity: AuthenticatedIdentity | undefined
   return bindingOwnRow(identity?.slack?.binding, row);
 }
 
-/** Unstamped persisted tasks belong to the built-in company, including on hosted installs. The project read still refuses named-company rows. */
+/** #1650: a persisted task stored without a company is refused (never read as the built-in company's). */
 export async function taskLegacyScope<T extends { companyId?: unknown; share?: { teamId?: string } }>(_dependencies: AwsBrokerDependencies, task: T): Promise<T> {
-  return task.companyId === undefined ? { ...task, companyId: IMPLICIT_COMPANY_ID } : task;
+  if (namedCompany(typeof task.companyId === "string" ? task.companyId : undefined) === undefined) throw noCompanyRefusal();
+  return task;
 }
 
 /** Validate the task/workspace link; recover only the old single-install scope. Project ownership is checked by readTaskLegacyProject. */
@@ -299,22 +299,13 @@ export function channelAdapterDependencies(dependencies: AwsBrokerDependencies):
   };
 }
 
+/** #1650: a project found by name alone is in no company, so it is refused (company-layout.ts NO_COMPANY_REFUSED); #1662 removes the routes that still ask. */
 export async function requireLatestProject(
   dependencies: AwsBrokerDependencies,
   projectName: string,
 ): Promise<RegisteredProjectRecord> {
-  // Revision sort keys are zero-padded, so the last key in descending order is the highest revision.
-  const response = await dependencies.documentClient.send(new QueryCommand({
-    TableName: dependencies.tableName,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :revision)",
-    ExpressionAttributeValues: { ":pk": `PROJECT#${projectName}`, ":revision": "REV#" },
-    ScanIndexForward: false,
-    Limit: 1,
-    ConsistentRead: true,
-  }));
-  const project = response.Items?.[0] as RegisteredProjectRecord | undefined;
-  if (!project) throw agentXError("NOT_FOUND", "registered project not found");
-  return project;
+  void dependencies; void projectName;
+  throw noCompanyRefusal();
 }
 
 export function projectModelSelectionKey(projectName: string) {
@@ -457,30 +448,25 @@ export async function adoptLegacyPullRequest(
   return record;
 }
 
+/**
+ * #1650: the workflow workspace routes' grant check names a project by name alone (no company), so it is refused (company-layout.ts NO_COMPANY_REFUSED); #1662 removes
+ * those routes.
+ */
 export async function requireMembership(
   dependencies: AwsBrokerDependencies,
   ownerKey: string,
   projectName: string,
 ): Promise<MembershipRecord> {
-  // DEC 254zzz98 (one rule; review M1, the feature 007 and connector MCP routes): a grant is read beside the revision the route reads. Every caller here (the workflow
-  // workspace routes: resolveWorkspace's requireProject, the MCP routes' requireLatestProject, the workspace actions) reads the project's LEGACY revision `PROJECT#<name>`,
-  // so the grant is the legacy `MEMBER#<person>` row, whatever company a stamped legacy row names (as requireAdministratorGrant reads it). A named company's own-partition
-  // grant never opens a legacy revision here; a named company's revoke also removes its legacy row (admin-actions.ts revokeProjectAccess).
-  const membership = await getMembership(dependencies, ownerKey, projectName, undefined);
-  if (!membership) throw agentXError("NOT_FOUND", "project not found");
-  return membership;
+  void dependencies; void ownerKey; void projectName;
+  throw noCompanyRefusal();
 }
 
-/** DEC 254zzz80: a person's grant row, where `companyId` keeps grants (company-layout.ts: a named company's own partition, else the legacy row). A row naming another company is none. */
-export async function getMembership(dependencies: AwsBrokerDependencies, ownerKey: string, projectName: string, companyId: string | undefined) {
-  const key = grantKeyFor(companyId, ownerKey, projectName);
+/** A person's grant row in the company's own partition (company-layout.ts). A row naming another company is none; a missing or built-in company is refused. */
+export async function getMembership(dependencies: AwsBrokerDependencies, ownerKey: string, projectName: string, companyId: string) {
+  const company = requireNamedCompany(companyId);
+  const key = grantKeyFor(company, ownerKey, projectName);
   const row = await getItem<MembershipRecord>(dependencies, key);
-  const company = namedCompany(companyId);
-  return row === undefined || company === undefined || (row.pk === key.pk && row.sk === key.sk && ownPartitionRow(row as unknown as Record<string, unknown>, company)) ? row : undefined;
-}
-
-export function grantCompany(_dependencies: AwsBrokerDependencies, companyId: string | undefined): string | undefined {
-  return companyId;
+  return row === undefined || (row.pk === key.pk && row.sk === key.sk && ownPartitionRow(row as unknown as Record<string, unknown>, company)) ? row : undefined;
 }
 
 /** The company a stored record names (`companyId`), or undefined (unstamped: the built-in company's). */
@@ -490,28 +476,28 @@ export function storedCompanyOf(record: unknown): string | undefined {
 }
 
 /**
- * A name-only admin project route's check: the claim, the name-keyed administrator grant, then (DEC 254zzz6 D2) a refusal when a named company also has a project of
- * that name (admin-name-collision.ts). The collision check runs last, so a caller without the grant gets exactly today's answers.
+ * A name-only admin project route's check: the claim, then (#1650) a refusal. The route names a project by name alone, with no company, so there is no grant to read
+ * (company-layout.ts NO_COMPANY_REFUSED); #1662 removes these routes.
  */
 export async function requireAdministrator(
-  dependencies: AwsBrokerDependencies,
+  _dependencies: AwsBrokerDependencies,
   identity: AuthenticatedIdentity,
   projectName: string,
 ): Promise<void> {
-  await requireAdministratorGrant(dependencies, identity, projectName);
-  await refuseNamedCompanyName({ documentClient: dependencies.documentClient, tableName: dependencies.tableName, companies: adminCompanyReader(dependencies) }, identity.developer?.developerId ?? identity.ownerKey, projectName);
+  void projectName;
+  if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
+  throw noCompanyRefusal();
 }
 
-/** The claim and the name-keyed administrator grant only. Only for a caller that binds the grant to a company itself (the core's administrator stop, core-stop-entry.ts). */
+/** The claim and the administrator grant on the project in `companyId` (the core's administrator stop names the workspace's own company, core-stop-entry.ts). */
 export async function requireAdministratorGrant(
   dependencies: AwsBrokerDependencies,
   identity: AuthenticatedIdentity,
   projectName: string,
+  companyId: string,
 ): Promise<void> {
   if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
-  // The name-keyed (legacy) grant, as DEC 254zzz6 D2 describes these name-only admin routes: a named company's own-partition grant is never read here, and a name a named
-  // company uses is refused by the collision check (requireAdministrator), never served.
-  const membership = await getMembership(dependencies, identity.ownerKey, projectName, undefined);
+  const membership = await getMembership(dependencies, identity.ownerKey, projectName, companyId);
   if (!membership) throw agentXError("NOT_FOUND", "project not found");
   if (membership.role !== "administrator") throw agentXError("FORBIDDEN", "administrator project membership is required");
 }
@@ -554,8 +540,8 @@ export function workspaceItem(workspace: WorkspaceInstance) {
   };
 }
 
-/** DEC 254zzz80: a named company's grant row is in its own partition (company-layout.ts); otherwise the legacy key. */
-export function membershipRecord(ownerKey: string, projectName: string, role: MembershipRecord["role"], companyId?: string): MembershipRecord {
+/** A grant row in the company's own partition (company-layout.ts). */
+export function membershipRecord(ownerKey: string, projectName: string, role: MembershipRecord["role"], companyId: string): MembershipRecord {
   return { ...grantKeyFor(companyId, ownerKey, projectName), entityType: "MEMBERSHIP", ownerKey, projectName, role, grantId: randomUUID() };
 }
 
@@ -605,7 +591,7 @@ export async function requireGithubProjectBinding(dependencies: AwsBrokerDepende
   if (dependencies.githubBindings === undefined) return;
   try {
     const raw = (project as RegisteredProjectRecord & { companyId?: unknown }).companyId;
-    const companyId = OrgIdSchema.parse(raw === undefined ? IMPLICIT_COMPANY_ID : raw);
+    const companyId = requireNamedCompany(typeof raw === "string" ? raw : undefined);
     if (dependencies.githubPullRequests.installationIdFor === undefined) throw githubBindingRefusal();
     await dependencies.githubBindings.requireBound(companyId, await dependencies.githubPullRequests.installationIdFor(repositoryUrl));
   } catch (error) {
@@ -618,7 +604,7 @@ export async function requireGithubProjectBinding(dependencies: AwsBrokerDepende
 export async function githubDisconnectedFor(dependencies: AwsBrokerDependencies, project: RegisteredProjectRecord, repositoryUrl: string): Promise<boolean> {
   try {
     const raw = (project as RegisteredProjectRecord & { companyId?: unknown }).companyId;
-    return await dependencies.githubBindings!.disconnectedFor(OrgIdSchema.parse(raw === undefined ? IMPLICIT_COMPANY_ID : raw), parseGitHubRepository(repositoryUrl).owner);
+    return await dependencies.githubBindings!.disconnectedFor(requireNamedCompany(typeof raw === "string" ? raw : undefined), parseGitHubRepository(repositoryUrl).owner);
   } catch { return false; }
 }
 

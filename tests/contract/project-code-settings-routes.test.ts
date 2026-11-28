@@ -127,10 +127,10 @@ describe("changing a project's merge rules", () => {
     }
   });
 
-  it("without a company layer: the install's company, and the install administrator or the project's administrator", async () => {
+  it("#1650: without a company layer there is no project to change: refused, and nothing is written", async () => {
     const h = harness({ companies: false }); h.project("alpha"); h.grant(ADA, "alpha", "administrator");
-    expect(await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, mergeMethod: "merge" })).toMatchObject({ status: 200 });
-    expect(h.db.get(codeSettingsKey(IMPLICIT_COMPANY_ID, "alpha").pk, "CODE_SETTINGS")).toMatchObject({ companyId: IMPLICIT_COMPANY_ID });
+    expect(await h.call("PUT", PATH(), { requestId: REQUEST, expectedRevision: 0, mergeMethod: "merge" })).toEqual({ status: 404, body: error("NOT_FOUND", "project not found") });
+    expect(h.db.find((item) => item.sk === "CODE_SETTINGS")).toEqual([]);
   });
 });
 

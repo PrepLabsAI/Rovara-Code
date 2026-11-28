@@ -26,58 +26,37 @@ function failing(db: FakeDynamoDb, error: Error, when: (command: { input?: { Key
   };
 }
 
-const runtimeBinding = {
-  deploymentMode: "ec2-ebs" as const,
-  launchTemplateId: "lt-0123456789abcdef0",
-  subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }],
-  volumeSizeGiB: 20,
-  volumeType: "gp3" as const,
-};
+const connectorCredentials = { secrets: { read: async () => JSON.stringify({ apiKey: "jira-api-token-value" }) }, githubApp: { ref: "github-app", secretName: "agentx/connectors/github-app" } };
 
-function register(handler: AdminHandler, connectors: unknown[] = [{ name: "github", type: "github", scopes: "all-repositories", tools: [{ name: "list_issues", access: "read" }] }]) {
-  return adminCall(handler, {
-    method: "POST",
-    path: "/v1/admin/projects",
-    body: {
-      definition: {
-        name: "payments", revision: 1,
-        repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
-        setup: [], readiness: [], orchestratorInstructions: "Delegate work (revision 1).",
-        integrations: { connectors },
-      },
-      runtimeBinding,
-    },
-  });
+/** #1650: an administrator's credential list, a route that reads the table (project registration with a plain admin sign-in now refuses before any read). */
+function listCredentials(handler: AdminHandler) {
+  return adminCall(handler, { method: "GET", path: "/v1/admin/credentials" });
 }
 
 describe("the OIDC route catch-all (#48)", () => {
 
-  it("answers 503 when the credential registry's read meets a temporary AWS error during registration", async () => {
-    const secrets = { read: vi.fn(async () => JSON.stringify({ apiKey: "jira-api-token-value" })) };
-    const { handler, db } = await createAdminBroker({ connectorCredentials: { secrets, githubApp: { ref: "github-app", secretName: "agentx/connectors/github-app" } } });
-    failing(db, awsError("ProvisionedThroughputExceededException"), (command) => command.input?.Key?.pk === "CREDENTIALS");
-    const answer = await register(handler, [
-      { name: "github", type: "github", scopes: "all-repositories", tools: [{ name: "list_issues", access: "read" }] },
-      { name: "jira", type: "jira", credentialRef: "jira-sa", scopes: [{ alias: "pay", cloudId: "1437bb04-4c88-4efd-9d38-658e8febfeba", projectKey: "PAY" }], tools: [{ name: "searchJiraIssuesUsingJql", access: "read" }] },
-    ]);
+  it("answers 503 when the credential registry's read meets a temporary AWS error", async () => {
+    const { handler, db } = await createAdminBroker({ connectorCredentials });
+    failing(db, awsError("ProvisionedThroughputExceededException"), (command) => command.input?.Key?.pk === "CREDENTIALS" || JSON.stringify(command.input ?? {}).includes("CREDENTIALS"));
+    const answer = await listCredentials(handler);
     expect(answer.status).toBe(503);
     expect(answer.body.error).toEqual({ code: "RUNTIME_UNAVAILABLE", message: AWS_TEMPORARY_MESSAGE });
-    expect(db.get("PROJECT#payments", "REV#000000000001")).toBeUndefined();
+    expect(JSON.stringify(answer.body)).not.toContain(AWS_TEXT);
   });
 
   it("logs where an unexpected error without a message was thrown", async () => {
-    const { handler, db } = await createAdminBroker({});
+    const { handler, db } = await createAdminBroker({ connectorCredentials });
     // Node's own stack header for an empty message is the bare name, with no colon.
     failing(db, Object.assign(new RangeError(), { stack: "RangeError\n    at thrower (/var/task/index.js:12:34)" }));
-    await register(handler);
+    await listCredentials(handler);
     const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.event === "request.unexpected_error");
     expect(logged).toEqual([expect.objectContaining({ name: "RangeError", at: "at thrower (/var/task/index.js:12:34)" })]);
   });
 
   it("keeps a CredentialUnavailable's own words, which AgentX wrote and which name no secret", async () => {
-    const { handler, db } = await createAdminBroker({});
+    const { handler, db } = await createAdminBroker({ connectorCredentials });
     failing(db, new CredentialUnavailable("credential linear-key is not registered"));
-    const answer = await register(handler);
+    const answer = await listCredentials(handler);
     expect(answer.status).toBe(400);
     expect(answer.body.error).toEqual({ code: "CONFIG_INVALID", message: "credential linear-key is not registered" });
   });
@@ -98,6 +77,18 @@ describe("the OIDC route catch-all (#48)", () => {
     const answer = await adminCall(handler, { method: "POST", path: "/v1/admin/projects", body: {}, admin: false });
     expect(answer.status).toBe(403);
     expect(answer.body).toMatchObject({ error: { code: "FORBIDDEN" } });
+  });
+
+  it("refuses a plain administrator's project registration, which names no company, before any table write (#1650)", async () => {
+    const { handler, db } = await createAdminBroker({});
+    const answer = await adminCall(handler, { method: "POST", path: "/v1/admin/projects", body: {
+      definition: { name: "payments", revision: 1, repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
+        setup: [], readiness: [], orchestratorInstructions: "Delegate work (revision 1)." },
+      runtimeBinding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" },
+    } });
+    expect(answer.status).toBe(401);
+    expect(answer.body).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(db.items.size).toBe(0);
   });
 });
 

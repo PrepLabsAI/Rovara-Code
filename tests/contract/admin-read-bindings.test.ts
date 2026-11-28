@@ -3,22 +3,35 @@
 import { describe, expect, it, vi } from "vitest";
 import { channelLabels } from "../../packages/broker/src/aws/admin-reads.js";
 import { createAdminReadBroker } from "../support/admin-read-broker.js";
-import { bindChannel } from "../support/developer-task-broker.js";
+import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { SLACK_CHANNEL, SLACK_TEAM, issuer } from "../support/slack-broker.js";
+
+/**
+ * The install team's channel binding (`SLACK_BINDING#<team>`, unscoped, which this list reads; #1650 leaves Slack bindings as they are), written straight to the table:
+ * the name-only admin binding route that used to write it refuses now.
+ */
+async function createBoundBroker(options: Parameters<typeof createAdminReadBroker>[0] = {}, channels = [SLACK_CHANNEL]) {
+  const harness = await createAdminReadBroker(options);
+  for (const channel of channels) bindUnscoped(harness.db, channel);
+  return harness;
+}
+function bindUnscoped(db: FakeDynamoDb, channelId: string): void {
+  db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${channelId}`, entityType: "SLACK_BINDING", channelId, teamId: SLACK_TEAM, projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
+}
 
 describe("GET /v1/admin/slack/bindings (FR-038, FR-030)", () => {
 
   it("lists channels by ID with a notice when the name lookup is not set up or fails", async () => {
-    const unset = await createAdminReadBroker({ channelInfo: null });
+    const unset = await createBoundBroker({ channelInfo: null });
     expect((await unset.admin("GET", "/v1/admin/slack/bindings")).body).toMatchObject({
       bindings: [{ channelId: SLACK_CHANNEL, projectName: "payments" }], notices: ["channel_names_unavailable"],
     });
-    const failing = await createAdminReadBroker({ channelInfo: async () => ({ ok: false, error: "slack_unavailable" }) });
+    const failing = await createBoundBroker({ channelInfo: async () => ({ ok: false, error: "slack_unavailable" }) });
     expect((await failing.admin("GET", "/v1/admin/slack/bindings")).body.notices).toEqual(["channel_names_unavailable"]);
   });
 
   it("asks for team= where the environment records no Slack team, and refuses a malformed one", async () => {
-    const { admin } = await createAdminReadBroker({ slackTeamId: null });
+    const { admin } = await createBoundBroker({ slackTeamId: null });
     expect((await admin("GET", "/v1/admin/slack/bindings")).body.error).toEqual({
       code: "CONFIG_INVALID", message: "this environment records no Slack team; send team=<team ID>, such as team=T0123456789",
     });
@@ -28,7 +41,7 @@ describe("GET /v1/admin/slack/bindings (FR-038, FR-030)", () => {
 
   // Ruling R24 (A11): an environment that records its Slack team lists that team only.
   it("refuses team= where the environment records its Slack team, and says to leave it out", async () => {
-    const { admin } = await createAdminReadBroker();
+    const { admin } = await createBoundBroker();
     for (const team of [SLACK_TEAM, "T0OTHER0001"]) {
       expect((await admin("GET", `/v1/admin/slack/bindings?team=${team}`)).body.error).toEqual({
         code: "CONFIG_INVALID", message: "this environment records its Slack team; leave out team",
@@ -51,7 +64,7 @@ describe("private channel names for a member admin (A11, Q7 as answered)", () =>
       channelMembers: async (request) => (options.membersThrow ? Promise.reject(Object.assign(new Error("members down"), { name: "TimeoutError" })) : options.membersFail ? { ok: false, error: "slack_unavailable" } : { ok: true, memberOf: options.member && request.slackUserId === "U0ADA00001" ? request.channelIds.filter((id) => id === "C0PRIVATE01") : [] }),
       brokerExtra: { adminReads: { me: { issuer, fetch: userinfo, slackUserByEmail: async () => (options.linked ? { ok: true, userId: "U0ADA00001" } : { ok: true }) } } },
     });
-    await bindChannel(harness.handler, "C0PRIVATE01");
+    bindUnscoped(harness.db, "C0PRIVATE01");
     return harness;
   }
   const privateRow = async (options: { linked: boolean; member: boolean; membersFail?: boolean; membersThrow?: boolean; name?: string }) =>

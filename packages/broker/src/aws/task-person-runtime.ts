@@ -24,7 +24,7 @@ import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import { META, developerRecordKeyedBy, type DeveloperRecord } from "../developer/store.js";
 import type { TaskAuthorityAdmission } from "./task-authority-admission.js";
-import { membershipKey, ownPartitionRow, recordInCompany, strictLiveMembership } from "./company-check.js";
+import { membershipKey, ownPartitionRow, strictLiveMembership } from "./company-check.js";
 import { namedCompany, revisionPkFor } from "./company-layout.js";
 import { readNamedCompanyRevisionRow } from "./company-revision-row.js";
 
@@ -71,23 +71,6 @@ function projectedDeveloperRecord(record: TaskPersonDeveloperRecordProjection | 
     ...(record.revoked === undefined ? {} : { revoked: record.revoked }),
     ...(record.displayName === undefined ? {} : { displayName: record.displayName }),
   } as unknown as DeveloperRecord;
-}
-
-/**
- * The dispatcher's latest-revision Query for the runtime proof: the revision's key, its company (`companyId`, row 3654 #3: the web proof's second company lock) and only the two definition fields
- * the policy needs. The dispatcher's role reads the State table without an attribute limit, so naming `companyId` needs no new grant.
- */
-export function taskPersonLatestRevisionQuery(stateTableName: string, project: string) {
-  return {
-    TableName: stateTableName,
-    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-    ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":prefix": "REV#" },
-    ProjectionExpression: "#pk, #sk, #companyId, #definition.#revision, #definition.#developerTasks",
-    ExpressionAttributeNames: { "#pk": "pk", "#sk": "sk", "#companyId": "companyId", "#definition": "definition", "#revision": "revision", "#developerTasks": "developerTasks" },
-    ConsistentRead: true as const,
-    Limit: 1,
-    ScanIndexForward: false,
-  };
 }
 
 /** The reader's answer for that Query's response: the newest revision with its company as stored (absent stays absent, anything else is carried as is for the company check to refuse), or none. */
@@ -250,14 +233,14 @@ function identityDependencies(input: {
       // `access: "granted"` (a developer or administrator grant). The company is bound by rule 3 (membership in the task's company) AND, as a second lock
       // (row 3654 #3), by the revision itself: the revision row must name the task's company (an unstamped row is the implicit company's, as everywhere else).
       admission.assertOpen();
-      // DEC 254zzz80: a named company's project is read from the task company's own partition (the reader checks that partition's rows); otherwise the legacy row.
+      // The project is read from the task company's own partition (the reader checks that partition's rows). #1650: a task with no company (or the built-in one) parks, unread.
       const named = typeof taskCompanyId === "string" ? namedCompany(taskCompanyId) : undefined;
+      if (named === undefined) throw unavailable();
       const latest = await ports.projectAuthorityReader.latestRevision(project, admission, admission.admitStateRead(), named);
       admission.assertOpen();
       if (!latest.complete || latest.revision === undefined) throw unavailable();
       // Fail closed and without a verdict: a revision of another company (or of an unreadable company) is never read as "no grant", which would demote a person; the step parks like any unavailable proof.
-      if (typeof taskCompanyId !== "string" || (named === undefined ? !recordInCompany({ companyId: latest.revision.companyId }, taskCompanyId)
-        : latest.revision.pk !== revisionPkFor(named, project) || !ownPartitionRow({ ...(latest.revision.companyId === undefined ? {} : { companyId: latest.revision.companyId }) }, named))) throw unavailable();
+      if (latest.revision.pk !== revisionPkFor(named, project) || !ownPartitionRow({ ...(latest.revision.companyId === undefined ? {} : { companyId: latest.revision.companyId }) }, named)) throw unavailable();
       // The person's grants in the same company's partition (lane 2): a legacy row, or another company's grant, never counts.
       const grants = await ports.projectAuthorityReader.memberships(targetDeveloperId, admission, admission.admitStateRead(), named);
       admission.assertOpen();

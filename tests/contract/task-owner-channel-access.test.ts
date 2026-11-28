@@ -2,13 +2,17 @@
 // channel members use it) is the task's own person, and must list and read it the same as one holding a grant. The own-task re-check uses the SAME live project-access test as the start
 // (`checkProjectAccess`): a grant, or fresh bound-channel membership while the project's `channelMembersMayUse` is on and the person is Slack-linked. Read on every request; nothing cached.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { developerTaskRouteDependencies, type DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
 import { resolveCoreTaskAccess } from "../../packages/broker/src/developer/task-access.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { companyRouteHarness, PERSON, TASK } from "../support/company-route-harness.js";
+import { companyProjectRow } from "../support/company-layout-projects.js";
+import { TEST_COMPANY } from "../support/slack-broker.js";
 
 type Harness = ReturnType<typeof companyRouteHarness>;
+/** #1650: the task, its project, the grant and the channel binding are a named company's (its own partition). */
+const COMPANY = TEST_COMPANY;
+const BINDING = { pk: `ORG#${COMPANY}#SLACK_BINDING#T0SHARED`, sk: "CHANNEL#C0SHARED", teamId: "T0SHARED", channelId: "C0SHARED", projectName: "shared-project", updatedAt: "2026-11-14T12:00:00.000Z" };
 const listed = async (h: Harness) => (JSON.parse((await h.read("/v1/dev/tasks")).body) as { tasks: Array<{ taskId: string }> }).tasks.map((t) => t.taskId);
 /** The task's own-person path as the page and the core's task routes meet it (the real route wiring): 200 as its owner, 404 when the own-task re-check refuses. */
 const events = async (h: Harness) => {
@@ -17,14 +21,21 @@ const events = async (h: Harness) => {
   try { return (await resolveCoreTaskAccess(developerTaskRouteDependencies(h.deps, caller), caller, task, "read")).role === "owner" ? 200 : 403; } catch { return 404; }
 };
 const leave = (h: Harness) => { h.deps.developer.channelMembers = async () => ({ ok: true, memberOf: [] }); };
-const channelsOff = (h: Harness) => h.db.set({ pk: "PROJECT#shared-project", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "shared-project", revision: 1, developerTasks: { channelMembersMayUse: false } } });
+const channelsOff = (h: Harness) => h.db.set(companyProjectRow(COMPANY, "shared-project", 1, { developerTasks: { channelMembersMayUse: false } }));
 // D1-2 (DEC 254zzz502): a task row with no core mark is the retired old workflow's and is never listed; only a marked (core) task lists. The own-person path (`events`) still holds an old row through the channel.
-const markCore = (h: Harness) => h.db.set({ ...coreTaskMarkKey(TASK), entityType: "TASK_ENGINE", orgId: IMPLICIT_COMPANY_ID, taskId: TASK, coreEngine: { engine: "core", areas: { merge: "core", build: "core", flow: "core" }, flags: "test", stampedAt: "2026-11-14T12:00:00.000Z" } });
-const withCompanyLayer = (h: Harness) => { h.deps.companies = { companyOf: async () => IMPLICIT_COMPANY_ID }; };
+const markCore = (h: Harness) => h.db.set({ ...coreTaskMarkKey(TASK), entityType: "TASK_ENGINE", orgId: COMPANY, taskId: TASK, coreEngine: { engine: "core", areas: { merge: "core", build: "core", flow: "core" }, flags: "test", stampedAt: "2026-11-14T12:00:00.000Z" } });
+/** The company layer: the person's live membership, and the company's Slack workspace (its team, T0SHARED, bound to it) for channels of its own Slack partition. */
+const withCompanyLayer = (h: Harness) => {
+  h.deps.companies = { companyOf: async () => COMPANY };
+  h.deps.workspaces = { requireCompany: async () => COMPANY };
+  h.db.set({ pk: `ORG#${COMPANY}#SLACK_WORKSPACES`, sk: "TEAM#T0SHARED", entityType: "COMPANY_SLACK_WORKSPACE_VIEW", companyId: COMPANY, teamId: "T0SHARED", boundAt: "2026-11-14T12:00:00.000Z", boundBy: "operator" });
+};
+/** The project in the company, with the person's access: a grant, or the bound channel (the binding in the company's own Slack partition). */
+const projectIn = (h: Harness, access: "grant" | "channel" | "none") => { h.project(COMPANY, access); if (access === "channel") h.db.set(BINDING); };
 
 describe("a channel-access starter's own task (company layer)", () => {
   // The harness marks every task as the core's (D1-2); these cases are about the OLD row's own-person hold, so the world starts without the mark (the control re-marks it).
-  const world = (access: "grant" | "channel" | "none") => { const h = companyRouteHarness(); withCompanyLayer(h); h.project(undefined, access); h.task(); h.db.delete(`TASK_ENGINE#${TASK}`, "STAMP"); return h; };
+  const world = (access: "grant" | "channel" | "none") => { const h = companyRouteHarness(); withCompanyLayer(h); projectIn(h, access); h.task(TASK, COMPANY); h.db.delete(`TASK_ENGINE#${TASK}`, "STAMP"); return h; };
 
   it("control: a grant holder lists and reads their own task", async () => {
     const h = world("grant"); markCore(h);
@@ -69,8 +80,8 @@ describe("a channel-access starter's own task (company layer)", () => {
   it("a grant removed but still in the channel KEEPS the task (the removal plan says they keep access through it)", async () => {
     const h = world("grant");
     expect(await events(h)).toBe(200);
-    h.db.delete(`MEMBER#${PERSON}`, "PROJECT#shared-project");
-    h.db.set({ pk: "SLACK_BINDING#T0SHARED", sk: "CHANNEL#C0SHARED", teamId: "T0SHARED", channelId: "C0SHARED", projectName: "shared-project", updatedAt: "2026-11-14T12:00:00.000Z" });
+    h.db.delete(`ORG#${COMPANY}#MEMBER#${PERSON}`, "PROJECT#shared-project");
+    h.db.set(BINDING);
     expect(await listed(h)).toEqual([]);
     expect(await events(h)).toBe(200);
     leave(h);
@@ -86,8 +97,8 @@ describe("a channel-access starter's own task (company layer)", () => {
 });
 
 it("a channel member who is NOT the task's starter sees nothing of it (company layer: the list names only the caller's own tasks)", async () => {
-  const h = companyRouteHarness(); withCompanyLayer(h); h.project(undefined, "channel");
-  h.db.set({ ...h.task(), developerId: "e".repeat(64), ownerKey: "e".repeat(64) });
+  const h = companyRouteHarness(); withCompanyLayer(h); projectIn(h, "channel");
+  h.db.set({ ...h.task(TASK, COMPANY), developerId: "e".repeat(64), ownerKey: "e".repeat(64) });
   expect(await listed(h)).toEqual([]);
   expect(await events(h)).toBe(404);
 });

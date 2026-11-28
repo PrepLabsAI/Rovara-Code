@@ -1,10 +1,12 @@
 // Spec 066: a sign-in client with full access. Rovara's developer API accepts its tokens as the signed-in person, with all
 // their rights, as it does the Rovara CLI's; a client without it is refused there as before. The setting is read at every
-// request, so turning it off ends that at once. Only a client with a secret can have it.
+// request, so turning it off ends that at once. Only a client with a secret can have it. #1650: the person is a member of one company (signed in through the
+// install's own OIDC, the shared method), whose own partition holds the project and the grant.
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignInClientRecordSchema, SignInClientRegistrationSchema } from "@agentx/contracts";
 import { signInClientRegistration, signInClientUpdate } from "../../packages/cli/src/admin/sign-in-clients.js";
+import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import type { DeveloperApiConfiguration } from "../../packages/broker/src/aws/developer-routes.js";
 import { developerTokenVerifier } from "../../packages/broker/src/developer/verify-token.js";
 import { createAdminBroker, type AdminHandler } from "../support/admin-broker.js";
@@ -14,17 +16,20 @@ import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
 const ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 const T0 = Date.parse("2026-11-13T12:00:00.000Z");
 const ADA = "a".repeat(64);
+const COMPANY = "org_fullaccessaaaaaaaaaa";
+const SID_CLOUD = "00000000-0000-4000-8000-0000000c1001";
+const SID_CLI = "00000000-0000-4000-8000-0000000c1002";
 const signer = localSigner();
 let db: FakeDynamoDb;
 let handler: AdminHandler;
 
 async function bearer(claims: Record<string, unknown> = {}): Promise<string> {
-  const body = { iss: ISSUER, aud: "web-app", azp: "web-app", sub: ADA, amr: "oidc", env: "production", sid: "s-cloud", iat: T0 / 1000, nbf: T0 / 1000, exp: T0 / 1000 + 3600, ...claims };
+  const body = { iss: ISSUER, aud: "web-app", azp: "web-app", sub: ADA, amr: "oidc", env: "production", sid: SID_CLOUD, iat: T0 / 1000, nbf: T0 / 1000, exp: T0 / 1000 + 3600, ...claims };
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: (await signer.publicJwk()).kid })).toString("base64url");
   const input = `${header}.${Buffer.from(JSON.stringify(body)).toString("base64url")}`;
   return `Bearer ${input}.${(await signer.sign(Buffer.from(input))).toString("base64url")}`;
 }
-const cli = () => bearer({ aud: "agentx-developer", azp: "agentx-cli", sid: "s-cli" });
+const cli = () => bearer({ aud: "agentx-developer", azp: "agentx-cli", sid: SID_CLI });
 
 async function call(path: string, authorization: string) {
   const response = await handler({ rawPath: path, routeKey: "ANY /v1/dev/{proxy+}", headers: { authorization }, requestContext: { requestId: "r", http: { method: "GET" } } });
@@ -33,22 +38,27 @@ async function call(path: string, authorization: string) {
 
 function client(fullAccess: boolean) {
   const at = new Date(T0 - 60_000).toISOString();
-  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, secretHash: "f".repeat(64), ...(fullAccess ? { fullAccess: true } : {}), createdAt: at, updatedAt: at, updatedBy: "admin" });
+  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, installLevel: true, secretHash: "f".repeat(64), ...(fullAccess ? { fullAccess: true } : {}), createdAt: at, updatedAt: at, updatedBy: "admin" });
 }
 
 async function setUp(mode: "linking" | "developer") {
   vi.useFakeTimers({ now: T0, toFake: ["Date"] });
   const config: DeveloperApiConfiguration = {
     issuer: ISSUER, env: "production", methods: { slack: false, oidc: true }, signInTableName: "signin", channelMembers: vi.fn(),
+    companies: companyMembershipFromDynamo({ send: (command) => db.send(command as never) }, "signin"),
     verifyAccessToken: developerTokenVerifier({ issuer: ISSUER, keys: async () => [await signer.publicJwk()], now: () => Date.now() }),
   };
   ({ db, handler } = await createAdminBroker(mode === "linking" ? { linking: config, channelAdapters: true } : { developer: config, channelAdapters: true }));
   db.set({ pk: `DEVELOPER#${ADA}`, sk: "META", developerId: ADA, provider: "oidc", issuer: "https://idp.example.test", subject: "ada", displayName: "Ada", email: "ada@example.com", firstSignInAt: "x", lastSignInAt: "x", revoked: false });
   const started = new Date(T0).toISOString();
-  db.set({ pk: "SESSION#s-cloud", sk: "META", sessionId: "s-cloud", developerId: ADA, amr: "oidc", clientId: "web-app", startedAt: started, endsAt: T0 / 1000 + 604_800 });
-  db.set({ pk: "SESSION#s-cli", sk: "META", sessionId: "s-cli", developerId: ADA, amr: "oidc", startedAt: started, endsAt: T0 / 1000 + 604_800 });
-  db.set({ pk: "PROJECT#payments", sk: "REV#000000000003", entityType: "PROJECT", definition: { name: "payments", revision: 3 } });
-  db.set({ pk: `MEMBER#${ADA}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: ADA, projectName: "payments", role: "developer" });
+  db.set({ pk: `COMPANY_MEMBER#${ADA}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: ADA, companyId: COMPANY, role: "member", joinedAt: started });
+  const company = { companyId: COMPANY, installMethod: true };
+  db.set({ pk: `SESSION#${SID_CLOUD}`, sk: "META", sessionId: SID_CLOUD, developerId: ADA, amr: "oidc", clientId: "web-app", startedAt: started, endsAt: T0 / 1000 + 604_800, ...company });
+  db.set({ pk: `SESSION#${SID_CLI}`, sk: "META", sessionId: SID_CLI, developerId: ADA, amr: "oidc", startedAt: started, endsAt: T0 / 1000 + 604_800, ...company });
+  db.set({ pk: `ORG#${COMPANY}#PROJECT#payments`, sk: "REV#000000000003", entityType: "PROJECT", companyId: COMPANY, definition: { name: "payments", revision: 3, setup: [], readiness: [],
+    orchestratorInstructions: "Delegate work.", repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }] } });
+  db.set({ pk: `ORG#${COMPANY}#PROJECT_CATALOG`, sk: "PROJECT#payments", entityType: "PROJECT_CATALOG", companyId: COMPANY, name: "payments", latestRevision: 3 });
+  db.set({ pk: `ORG#${COMPANY}#MEMBER#${ADA}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: ADA, projectName: "payments", role: "developer" });
 }
 afterEach(() => { vi.useRealTimers(); });
 
@@ -78,16 +88,16 @@ for (const mode of ["linking", "developer"] as const) {
     it("refuses an ended session, a removed person, another audience and another client's session", async () => {
       client(true);
       expect((await call("/v1/dev/projects", await bearer({ aud: "someone-else" }))).status).toBe(401);
-      expect((await call("/v1/dev/projects", await bearer({ sid: "s-cli" }))).status).toBe(401);
+      expect((await call("/v1/dev/projects", await bearer({ sid: SID_CLI }))).status).toBe(401);
       db.set({ pk: `DEVELOPER#${ADA}`, sk: "META", developerId: ADA, provider: "oidc", issuer: "https://idp.example.test", subject: "ada", displayName: "Ada", firstSignInAt: "x", lastSignInAt: "x", revoked: true });
       expect((await call("/v1/dev/projects", await bearer())).status).toBe(401);
-      db.set({ pk: "SESSION#s-cloud", sk: "META", sessionId: "s-cloud", developerId: ADA, amr: "oidc", clientId: "web-app", startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800, revokedAt: new Date(T0).toISOString() });
+      db.set({ ...db.get(`SESSION#${SID_CLOUD}`, "META")!, revokedAt: new Date(T0).toISOString() });
       expect((await call("/v1/dev/projects", await bearer())).status).toBe(401);
     });
 
     it("gives a full-access client every scope on its own routes", async () => {
       client(true);
-      db.set({ pk: `MEMBER#${ADA}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: ADA, projectName: "payments", role: "administrator" });
+      db.set({ pk: `ORG#${COMPANY}#MEMBER#${ADA}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: ADA, projectName: "payments", role: "administrator" });
       expect((await call("/v1/dev/client/projects/payments/members", await bearer())).status).toBe(200);
     });
   });

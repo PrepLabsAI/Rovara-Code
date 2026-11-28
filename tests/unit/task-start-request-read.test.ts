@@ -94,17 +94,11 @@ describe("fresh local authority boundaries", () => {
     });
     const result = await w.start(); expect(result.status).toBe(503); expect(result.body).not.toHaveProperty("task");
   });
-  it("keeps built-in-company proof on the counted local sender, without workspace adapter I/O", async () => {
-    const { IMPLICIT_COMPANY_ID } = await import("@agentx/contracts");
+  // #1650: the built-in placeholder company holds no project any more, so the proof is the company's own (its partition), still on the counted local sender.
+  it("keeps the company's proof on the counted local sender, without workspace adapter I/O", async () => {
     const { routeDeveloperRequest } = await import("../../packages/broker/src/aws/developer-routes.js");
     const { vi } = await import("vitest");
-    const w = await serverReadWorld(); const companyId = IMPLICIT_COMPANY_ID;
-    w.setMember(READ_PERSON, companyId);
-    const session = [...w.db.items.values()].find(row => typeof row.pk === "string" && row.pk.startsWith("SESSION#"))!;
-    const next: Record<string, unknown> = { ...session, companyId }; delete next.installMethod; w.db.set(next);
-    w.db.set({ ...w.task, companyId }); w.db.set({ ...w.db.get(`TASK_ENGINE#${w.taskId}`, "STAMP"), orgId: companyId });
-    w.db.set({ ...w.db.get(`ORG#${READ_COMPANY}#MEMBER#${READ_PERSON}`, "PROJECT#payments"), pk: `MEMBER#${READ_PERSON}` });
-    w.db.set({ ...w.db.get(`ORG#${READ_COMPANY}#PROJECT#payments`, "REV#000000000001"), pk: "PROJECT#payments", companyId });
+    const w = await serverReadWorld();
     const unbounded = vi.fn(async () => { throw new Error("unbounded workspace read"); });
     const path = `/v1/dev/tasks/start-requests/${w.requestId}`;
     const companies = w.config.companies;

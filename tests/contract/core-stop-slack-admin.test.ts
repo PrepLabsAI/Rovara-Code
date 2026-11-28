@@ -17,7 +17,7 @@ import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from
 import { coreTaskEntryFrom, stopCoreTaskAs, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 import { createDeveloperTaskBroker } from "../support/developer-task-broker.js";
-import { SLACK_CHANNEL, SLACK_TEAM, call, issuer, loadSlackBroker } from "../support/slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, call, issuer, loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 
@@ -82,13 +82,17 @@ async function coreWorld(options: { adminStop?: boolean; adminCompanies?: Map<st
   const byPerson = new Map([...people.values()].map((entry) => [`${entry.principal.personId}|${entry.principal.companyId}`, entry.membership]));
   const routes = createCoreDevRoutes({ app, companyOf: async (caller) => byPerson.get(`${caller.principal.personId}|${caller.principal.companyId}`), wiring: () => ({ origin: () => "https://api.example" }) });
   const entry = coreTaskEntryFrom(routes, async (caller) => { const found = people.get(caller.developerId); return found === undefined ? undefined : { principal: found.principal }; });
-  // As the AWS root composes it: the workspace's company runtime (here, the one company that holds it).
+  // As the AWS root composes it: the workspace's company runtime (here, the one company that holds it), whose company the project check reads the grant in (#1650).
   const coreTasks: CoreTaskEntry = options.adminStop === false ? entry : {
     route: (request, caller) => entry.route(request, caller),
     stopWorkspaceForAdmin: async (workspaceId, administrator, authorize) => stopWorkspaceAsAdministrator((await app.runtimeFor(FAKE_COMPANY)).flow.deps, workspaceId,
-      { id: administrator.id, companyOf: async () => { const found = adminCompanies.get(administrator.id); if (found instanceof Error) throw found; return found; } }, authorize),
+      { id: administrator.id, companyOf: async () => { const found = adminCompanies.get(administrator.id); if (found instanceof Error) throw found; return found; } }, (project) => authorize(project, FAKE_COMPANY)),
   };
-  const harness = await createDeveloperTaskBroker({ developerExtra: { coreTasks } });
+  // The project, the administrator's grant and the channel binding in the task's company (FAKE_COMPANY).
+  const harness = await createDeveloperTaskBroker({ register: false, developerExtra: { coreTasks } });
+  seedCompanyProject(harness.db, { companyId: FAKE_COMPANY });
+  // This install has no Slack workspace service, so Slack's thread stop reads the install team's own binding row (Slack bindings are not company-scoped here yet).
+  harness.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, projectName: "payments", updatedAt: "2026-11-15T00:00:00.000Z" });
   const rows = [
     ...await partition(world, `DEVTASK#${task.taskId}`), ...await partition(world, coreTaskMarkKey(task.taskId).pk),
     ...await partition(world, workspacePartition(FAKE_COMPANY, task.workspaceId)), ...await partition(world, `WORKSPACE#${task.workspaceId}`),

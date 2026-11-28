@@ -11,6 +11,7 @@ import { issueChannelLinkCode, redeemChannelLinkCode } from "../../packages/brok
 import type { CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { createDeveloperTaskBroker } from "../support/developer-task-broker.js";
 import { SLACK_CHANNEL, SLACK_TEAM, call, ensureWorkspace, loadSlackBroker, orchestratorPrincipal } from "../support/slack-broker.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 
 const A = "org_demoaaaaaaaaaaaaaaaa"; // the staging company
@@ -27,6 +28,12 @@ beforeAll(async () => { await loadSlackBroker(); }, 120_000);
 /** The staging binding row, as Cloud wrote it. */
 const companyBinding = (company: string, team = SLACK_TEAM, project = "demo-tasklog") => ({
   pk: `ORG#${company}#SLACK_BINDING#${team}`, sk: `CHANNEL#${SLACK_CHANNEL}`, channelId: SLACK_CHANNEL, projectName: project, teamId: team,
+  updatedBy: "e".repeat(64), updatedAt: "2026-10-27T15:07:04.991Z", entityType: "SLACK_BINDING",
+});
+
+/** The install team's own channel binding (`SLACK_BINDING#<team>`), the Slack legacy view's row: Slack bindings are not company-scoped there yet. */
+const installTeamBinding = (project = "payments") => ({
+  pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, channelId: SLACK_CHANNEL, projectName: project, teamId: SLACK_TEAM,
   updatedBy: "e".repeat(64), updatedAt: "2026-10-27T15:07:04.991Z", entityType: "SLACK_BINDING",
 });
 
@@ -88,8 +95,8 @@ describe("the Slack start reads the binding in the company's own layout", () => 
 
   it("a named company's leftover legacy row (SLACK_BINDING#<team>) binds nothing: refused, the core is never asked", async () => {
     const w = await world({ installCompany: A });
-    // createDeveloperTaskBroker registered the legacy binding of SLACK_TEAM/SLACK_CHANNEL ("payments"); A has no row of its own.
-    expect(w.db.get(`SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`)).toBeDefined();
+    // The install team's own binding row of SLACK_TEAM/SLACK_CHANNEL ("payments"); A has no row of its own.
+    w.db.set(installTeamBinding());
     const result = await w.start();
     expect(result.statusCode).not.toBe(200);
     expect(w.route).not.toHaveBeenCalled();
@@ -123,14 +130,14 @@ describe("the Slack start reads the binding in the company's own layout", () => 
     expect(w.route).not.toHaveBeenCalled();
   });
 
-  it("an administrator's unbind of a named company's channel never deletes a row the read did not find (today it is refused before any write)", async () => {
+  it("an administrator's unbind of a named company's channel is refused before any write: the route names no company (#1650)", async () => {
     const w = await world({ installCompany: A });
     w.db.set(companyBinding(A));
+    w.db.set(installTeamBinding());
     const before = { own: w.db.get(`ORG#${A}#SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`), legacy: w.db.get(`SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`) };
     const answer = await call(w.handler, { method: "DELETE", path: `/v1/admin/slack/bindings/${SLACK_TEAM}/${SLACK_CHANNEL}`, user: { subject: "admin-subject", admin: true } });
-    // The install administrator's project check still reads the legacy project (R2-F1 lane 1); until then the unbind is refused and nothing is deleted, never a
-    // "deleted" answer that left the company's row in place.
-    expect(answer.status).toBe(404);
+    // The install administrator's project check finds a project by name alone, so the unbind is refused and nothing is deleted.
+    expect(answer).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } } });
     expect({ own: w.db.get(`ORG#${A}#SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`), legacy: w.db.get(`SLACK_BINDING#${SLACK_TEAM}`, `CHANNEL#${SLACK_CHANNEL}`) }).toEqual(before);
   });
 
@@ -149,6 +156,7 @@ describe("the Slack start reads the binding in the company's own layout", () => 
   it("the built-in company's install team keeps the single-workspace start: the legacy binding and the legacy (Slack-native) caller, exactly as with company mode off", async () => {
     const run = async (companyMode: boolean) => {
       const w = await world({ installCompany: IMPLICIT_COMPANY_ID });
+      w.db.set(installTeamBinding());
       w.db.set(companyBinding(A)); // another company's row is never read for the built-in company
       const handler = companyMode ? w.handler : (await loadSlackBroker()).createAwsBrokerHandler({ ...w.brokerInput, developer: { ...w.brokerInput.developer!, slackTeamId: SLACK_TEAM, coreTasks: w.entry } } as never);
       const result = await handler({ source: "agentx.slack-ingress", action: "start-workflow", thread: { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1700000000.000001" },
@@ -166,10 +174,10 @@ describe("the Slack start reads the binding in the company's own layout", () => 
   });
 });
 
-describe("DEC 254zzz98 (delta review H1): a named company's Slack thread never reaches a legacy project of the same name that is not its own", () => {
+describe("DEC 254zzz98 (delta review H1): a named company's Slack thread never reaches a project of the same name that is not its own", () => {
   const THREAD = `${SLACK_TEAM}/${SLACK_CHANNEL}/1758240000.000300`;
-  /** The built-in company's own project of the same name (legacy, unstamped), with its own repository and GitHub MCP tools. */
-  const builtInNamesake = (companyId?: string) => ({ pk: "PROJECT#demo-tasklog", sk: "REV#000000000001", entityType: "PROJECT", ...(companyId === undefined ? {} : { companyId }),
+  /** A same-named project row under the old no-company key, with its own repository and GitHub MCP tools: no company's now, never served. */
+  const builtInNamesake = () => ({ pk: "PROJECT#demo-tasklog", sk: "REV#000000000001", entityType: "PROJECT",
     registeredBy: "c".repeat(64), registeredAt: "2026-11-18T00:00:00.000Z", runtimeBinding: { deploymentMode: "ec2-ebs" },
     definition: { name: "demo-tasklog", revision: 1, orchestratorInstructions: "built-in", setup: [], readiness: [],
       repositories: [{ name: "builtin", url: "https://github.com/builtin/secret.git", defaultBranch: "main", path: "repo/builtin", credentialRef: "github" }],
@@ -197,129 +205,24 @@ describe("DEC 254zzz98 (delta review H1): a named company's Slack thread never r
     }
   });
 
-  it("another named company's stamped legacy row of that name is refused the same way; only a legacy row of the thread's own company could serve it", async () => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A));
-    w.db.set(builtInNamesake(B));
-    expect((await ensureWorkspace(w.handler, THREAD, USER)).status).toBe(403);
-    // Control: the thread's own company's (pre-R2-F1, stamped A) legacy row is not refused by this check (whatever the workflow route then answers).
-    w.db.set(builtInNamesake(A));
-    const own = await ensureWorkspace(w.handler, THREAD, USER);
-    expect(JSON.stringify(own.body)).not.toContain("Slack channel is not bound to a project");
-    // Delta review M1: whatever the workflow wrote beside that legacy revision is the legacy grant, never one in A's own partition.
-    expect(w.db.find((item) => String(item.pk).startsWith(`ORG#${A}#MEMBER#`))).toEqual([]);
-    if (own.status === 200) expect(w.db.get(`MEMBER#${ownerKeyForSubject("slack-thread", THREAD)}`, "PROJECT#demo-tasklog")).toBeDefined();
-  });
-
-  it("delta review M1: a lazily prepared thread workspace beside the company's own stamped legacy revision writes the legacy grant, never one in A's partition", async () => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A));
-    w.db.set(builtInNamesake(A));
-    const answer = await call(w.handler, { method: "POST", path: "/v1/service/threads/workspace",
-      service: { principal: (await import("../support/slack-broker.js")).orchestratorPrincipal, thread: THREAD, slackUser: USER },
-      body: { requestId: randomUUID(), includeIntegrations: true, includeSettingsRevision: true, lazyPreparation: true } });
-    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
-    expect(w.db.find((item) => String(item.pk).startsWith(`ORG#${A}#MEMBER#`))).toEqual([]);
-    expect(w.db.get(`MEMBER#${ownerKeyForSubject("slack-thread", THREAD)}`, "PROJECT#demo-tasklog")).toMatchObject({ role: "developer" });
-  });
-
-  // Each fixture reaches one protected legacy read; its other revision is the company's own.
   const thread = { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1758240000.000300" };
   const service = { principal: orchestratorPrincipal, thread: THREAD, slackUser: USER };
-  const workspaceId = "550e8400-e29b-41d4-a716-446655440077";
-  const conversationId = "550e8400-e29b-41d4-a716-446655440078";
-  const model = { provider: "amazon-bedrock", modelId: "us.vendor.batch-v1" };
   type World = Awaited<ReturnType<typeof world>>;
 
-  function ownLegacy(w: World, revision = 1) {
-    const registered = w.db.get("PROJECT#payments", "REV#000000000001")!;
-    const definition = registered.definition as Record<string, unknown>;
-    return { ...registered, pk: "PROJECT#demo-tasklog", sk: `REV#${String(revision).padStart(12, "0")}`, companyId: A,
-      definition: { ...definition, name: "demo-tasklog", revision, models: { default: model, approved: [{ ...model, thinkingLevel: "low", label: "Batch" }] } } };
-  }
-
-  function foreignRevision(revision = 1) {
-    const row = builtInNamesake();
-    return { ...row, sk: `REV#${String(revision).padStart(12, "0")}`, definition: { ...row.definition, revision,
-      models: { default: model, approved: [{ ...model, thinkingLevel: "low", label: "Batch" }] } } };
-  }
-
-  function existingWorkspace(w: World, status = "READY") {
-    const ownerKey = ownerKeyForSubject("slack-thread", THREAD);
-    w.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", deploymentMode: "ec2-ebs", id: workspaceId, ownerKey,
-      projectName: "demo-tasklog", projectRevision: 1, environmentDigest: `example.test/agentx@sha256:${"a".repeat(64)}`,
-      rootPath: "/mnt/workspace", status, fence: 1, createdAt: "2026-11-18T00:00:00.000Z", updatedAt: "2026-11-18T00:00:00.000Z" });
-    w.db.set({ pk: `SLACK_THREAD#${ownerKey}`, sk: "META", entityType: "SLACK_THREAD", thread: THREAD, workspaceId, requesters: new Set([USER]) });
-    w.db.set({ pk: `MEMBER#${ownerKey}`, sk: "PROJECT#demo-tasklog", entityType: "MEMBERSHIP", ownerKey, projectName: "demo-tasklog", role: "developer" });
-    w.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: `CONVERSATION#${conversationId}`, conversationId });
-  }
-
-  async function refusedWithoutWrites(w: World, route: { method: string; path: string; body?: unknown }, message = "Slack channel is not bound to a project") {
+  // #1650: the old engine's Slack thread routes find the project by name alone, so they are refused for every company, with no write.
+  it.each([
+    ["the thread workspace", { method: "POST", path: "/v1/service/threads/workspace", body: { requestId: "33333333-3333-4333-8333-333333333334", lazyPreparation: true } }],
+    ["the project model read", { method: "GET", path: "/v1/service/project/models" }],
+  ] as const)("%s refuses: it names no company", async (_label, route) => {
+    const w: World = await world({ installCompany: A });
+    w.db.set(companyBinding(A));
     const before = structuredClone(w.db.find(() => true));
     let writes = 0;
     w.db.onWrite(() => { writes += 1; });
     const answer = await call(w.handler, { ...route, service });
-    expect(answer.status, JSON.stringify(answer.body)).toBe(403);
-    expect(answer.body).toMatchObject({ error: { code: "FORBIDDEN", message } });
-    expect(JSON.stringify(answer.body)).not.toMatch(/builtin|secret|built-in/);
+    expect(answer).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } } });
     expect(w.db.find(() => true)).toEqual(before);
     expect(writes).toBe(0);
-  }
-
-  // Removing startThreadPreparation's pinned/latest wrap must fail the corresponding case.
-  it.each([
-    ["pinned", "PREPARATION_FAILED"], ["latest", "UNPREPARED"],
-  ])("startThreadPreparation %s refuses the namesake on the prepare route", async (site, status) => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A));
-    existingWorkspace(w, status);
-    w.db.set(site === "pinned" ? foreignRevision() : ownLegacy(w));
-    w.db.set(site === "latest" ? foreignRevision(2) : ownLegacy(w, 2));
-    await refusedWithoutWrites(w, { method: "POST", path: "/v1/service/threads/workspace/prepare", body: { requestId: randomUUID() } });
-  });
-
-  it("startThreadPreparation latest refuses an UNPREPARED namesake with lazyPreparation false", async () => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); existingWorkspace(w, "UNPREPARED");
-    w.db.set(ownLegacy(w)); w.db.set(foreignRevision(2));
-    await refusedWithoutWrites(w, { method: "POST", path: "/v1/service/threads/workspace", body: { requestId: randomUUID(), lazyPreparation: false } });
-  });
-
-  // READY and PREPARATION_FAILED both reach the two existingThreadWorkspace reads.
-  it.each([
-    ["pinned", "READY"], ["latest", "READY"], ["pinned", "PREPARATION_FAILED"], ["latest", "PREPARATION_FAILED"],
-  ])("existingThreadWorkspace %s refuses the namesake in %s", async (site, status) => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); existingWorkspace(w, status);
-    w.db.set(site === "pinned" ? foreignRevision() : ownLegacy(w));
-    w.db.set(site === "latest" ? foreignRevision(2) : ownLegacy(w, 2));
-    await refusedWithoutWrites(w, { method: "POST", path: "/v1/service/threads/workspace", body: { requestId: randomUUID(), lazyPreparation: true } });
-  });
-
-  it("taskOperationParts via acceptTask refuses the latest namesake before queuing work", async () => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); existingWorkspace(w); w.db.set(ownLegacy(w)); w.db.set(foreignRevision(2));
-    await refusedWithoutWrites(w, { method: "POST", path: `/v1/service/workspaces/${workspaceId}/tasks`,
-      body: { requestId: randomUUID(), conversationId, prompt: "Fix the flaky test" } });
-  });
-
-  it.each([
-    ["pinned", "pull-requests"], ["latest", "pull-requests"], ["pinned", "pull-request-actions"], ["latest", "pull-request-actions"],
-  ])("publicationProject %s refuses the namesake through %s", async (site, route) => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); existingWorkspace(w);
-    w.db.set(site === "pinned" ? foreignRevision() : ownLegacy(w));
-    w.db.set(site === "latest" ? foreignRevision(2) : ownLegacy(w, 2));
-    await refusedWithoutWrites(w, { method: "POST", path: `/v1/service/workspaces/${workspaceId}/${route}`,
-      body: { requestId: randomUUID(), repository: "demo", title: "Fix flaky test", ...(route === "pull-request-actions" ? { pullRequestNumber: 1, action: "edit" } : {}) } });
-  });
-
-  it.each(["GET", "PUT"])("%s project model refuses the namesake before reading or writing selection", async (method) => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); w.db.set(foreignRevision());
-    // #1300: the install's team, bound to a named company, is served by the company path, which refuses a model write from Slack as needing the web (still before any read or write).
-    await refusedWithoutWrites(w, { method, path: method === "GET" ? "/v1/service/project/models" : "/v1/service/project/model", ...(method === "PUT" ? { body: model } : {}) },
-      method === "PUT" ? "That needs a web sign-in. Open it in Rovara." : undefined);
   });
 
   it("valid-body availability: a recorded quick-start reaches the core with and without a namesake", async () => {
@@ -356,14 +259,6 @@ describe("DEC 254zzz98 (delta review H1): a named company's Slack thread never r
   });
 
 
-  it("the built-in company's thread (legacy binding) is unchanged: no company, no check", async () => {
-    const w = await world({ installCompany: IMPLICIT_COMPANY_ID });
-    w.db.set(builtInNamesake());
-    // The broker's registered legacy binding names "payments" (createDeveloperTaskBroker); the namesake of another name is never read for it.
-    const answer = await ensureWorkspace(w.handler, THREAD, USER);
-    expect(JSON.stringify(answer.body)).not.toContain("Slack channel is not bound to a project");
-  });
-
   it("project workspace resolution refuses a namesake revision before revealing whether it exists", async () => {
     const w = await world({ installCompany: A });
     w.db.set(companyBinding(A));
@@ -378,7 +273,7 @@ describe("DEC 254zzz98 (delta review H1): a named company's Slack thread never r
 
   it.each(["outsider", "unlinked-live-member", "linked-former-member"])("companySlackCaller refuses %s in the legacy install-team service view without writes", async (kind) => {
     const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); w.db.set(ownLegacy(w));
+    w.db.set(companyBinding(A));
     const slackUser = kind === "linked-former-member" ? USER : "U0OUTSIDER";
     if (kind === "linked-former-member") w.members.delete(PERSON);
     if (kind === "unlinked-live-member") w.members.set("f".repeat(64), A);
@@ -388,37 +283,4 @@ describe("DEC 254zzz98 (delta review H1): a named company's Slack thread never r
     expect(answer, JSON.stringify(answer.body)).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } } });
     expect(w.db.find(() => true)).toEqual(before); expect(writes).toBe(0);
   });
-
-  it("companySlackCaller serves a linked live member, then refuses the same account after membership is removed", async () => {
-    const w = await world({ installCompany: A });
-    w.db.set(companyBinding(A)); w.db.set(ownLegacy(w));
-    const linked = await call(w.handler, { method: "GET", path: "/v1/service/project/models", service });
-    expect(linked).toMatchObject({ status: 200, body: { projectName: "demo-tasklog", current: model, source: "default" } });
-    w.members.delete(PERSON);
-    const before = structuredClone(w.db.find(() => true));
-    const removed = await call(w.handler, { method: "GET", path: "/v1/service/project/models", service });
-    expect(removed).toMatchObject({ status: 403, body: { error: { message: SLACK_WEB_SIGNIN_NOTICE } } });
-    expect(w.db.find(() => true)).toEqual(before);
-  });
-
-  it("companySlackCaller built-in golden: service model reads and selection match company mode off for an unlinked Slack user", async () => {
-    const run = async (companyMode: boolean) => {
-      const w = await world({ installCompany: IMPLICIT_COMPANY_ID });
-      const row = w.db.get("PROJECT#payments", "REV#000000000001")!;
-      w.db.set({ ...row, definition: { ...row.definition as object, models: { default: model, approved: [{ ...model, thinkingLevel: "low", label: "Batch" }] } } });
-      const handler = companyMode ? w.handler : (await loadSlackBroker()).createAwsBrokerHandler(w.brokerInput as never);
-      const answers = [];
-      for (const method of ["GET", "PUT"]) {
-        const answer = await call(handler, { method, path: method === "GET" ? "/v1/service/project/models" : "/v1/service/project/model",
-          service: { ...service, slackUser: "U0OUTSIDER" }, ...(method === "PUT" ? { body: model } : {}) });
-        expect(answer).toMatchObject({ status: 200, body: { projectName: "payments", current: model, source: method === "GET" ? "default" : "selection" } });
-        const { requestId: _requestId, ...body } = answer.body; void _requestId;
-        answers.push(body);
-      }
-      expect(w.db.get("PROJECT#payments", "SELECTION")).toMatchObject({ model, updatedBy: { teamId: SLACK_TEAM, userId: "U0OUTSIDER" } });
-      return answers;
-    };
-    expect(await run(true)).toEqual(await run(false));
-  });
 });
-

@@ -12,8 +12,8 @@ import { MAX_PER_ORGANIZATION, MAX_PER_PERSON, WORKSPACE_LIMITS_KEY, isWholeLimi
 import { emailIndexKey } from "../developer/store.js";
 import { profileAvatarUrl, profileDisplayName } from "../developer/github-profile.js";
 import { ownerKeyForSubject } from "./lambda.js";
-import { ownPartitionRow, recordInCompany, resolveCompany, type CompanyMembershipReader } from "./company-check.js";
-import { grantKeyFor, namedCompany, projectMemberRowKeyFor, projectMembersPkFor } from "./company-layout.js";
+import { ownPartitionRow, resolveCompany, type CompanyMembershipReader } from "./company-check.js";
+import { grantKeyFor, projectMemberRowKeyFor, projectMembersPkFor, requireNamedCompany } from "./company-layout.js";
 import { OrgIdSchema } from "@agentx/contracts";
 
 export interface AdminActionDependencies {
@@ -109,19 +109,17 @@ export async function resolveDeveloper(deps: AdminActionDependencies, reference:
 }
 
 /**
- * The membership row's role, and when it was granted (null for a row without that, such as an administrator's). DEC 254zzz80: a NAMED company's grant lives in its own
- * partition (`ORG#<company>#MEMBER#<person>` / `PROJECT#<name>`, company-layout.ts) and is the only grant read for it; a row there that names another company, or whose keys or
- * project name disagree, is none. The built-in company and no company read the legacy row exactly as before (with its stored-company rule).
+ * The membership row's role, and when it was granted (null for a row without that, such as an administrator's). The grant lives in the company's own partition
+ * (`ORG#<company>#MEMBER#<person>` / `PROJECT#<name>`, company-layout.ts); a row there that names another company, or whose keys or project name disagree, is none.
+ * #1650: a missing or built-in company is refused.
  */
-export async function projectGrant(deps: Pick<AdminActionDependencies, "documentClient" | "tableName">, project: string, developerId: string, companyId?: string): Promise<{ role: "developer" | "administrator"; grantedAt: string | null } | undefined> {
-  const key = grantKeyFor(companyId, developerId, project);
+export async function projectGrant(deps: Pick<AdminActionDependencies, "documentClient" | "tableName">, project: string, developerId: string, companyId: string): Promise<{ role: "developer" | "administrator"; grantedAt: string | null } | undefined> {
+  const company = requireNamedCompany(companyId);
+  const key = grantKeyFor(company, developerId, project);
   // A grant read that throws is "the read failed" (a retryable 503, membership-read.ts), never "no grant".
   const response = await readingMembership(() => deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: key, ConsistentRead: true }))) as { Item?: Record<string, unknown> & { role?: unknown; grantedAt?: unknown } };
-  const company = namedCompany(companyId);
-  if (company !== undefined) {
-    const row = response.Item;
-    if (row === undefined || row.pk !== key.pk || row.sk !== key.sk || !ownPartitionRow(row, company) || (Object.hasOwn(row, "projectName") && row.projectName !== project)) return undefined;
-  } else if (!recordInCompany(response.Item, companyId)) return undefined;
+  const row = response.Item;
+  if (row === undefined || row.pk !== key.pk || row.sk !== key.sk || !ownPartitionRow(row, company) || (Object.hasOwn(row, "projectName") && row.projectName !== project)) return undefined;
   const role = response.Item?.role;
   if (role !== "developer" && role !== "administrator") return undefined;
   return { role, grantedAt: typeof response.Item?.grantedAt === "string" ? response.Item.grantedAt : null };
@@ -129,10 +127,9 @@ export async function projectGrant(deps: Pick<AdminActionDependencies, "document
 
 /**
  * Spec 065: the project's side of a grant, so a project's members can be listed (memberships are keyed by person). Written
- * and removed in the same transaction as the membership row. Grants made before it are not listed until made again.
- * DEC 254zzz80: a named company's in its own partition (company-layout.ts); otherwise the legacy key.
+ * and removed in the same transaction as the membership row. It lives in the company's own partition (company-layout.ts).
  */
-export function projectMemberKey(project: string, developerId: string, companyId?: string): { pk: string; sk: string } {
+export function projectMemberKey(project: string, developerId: string, companyId: string): { pk: string; sk: string } {
   return projectMemberRowKeyFor(companyId, project, developerId);
 }
 
@@ -144,11 +141,11 @@ function conditionFailed(error: unknown): boolean {
 }
 
 /** Spec 065: a project's members as its side of each grant records them, oldest first. */
-/** DEC 254zzz80: a named company's members are read from its own partition only, and a row there that names another company is never listed. */
-export async function listProjectMembers(deps: AdminActionDependencies, project: string, companyId?: string): Promise<Array<{ developerId: string; role: "administrator" | "developer"; grantedAt: string | null }>> {
+/** The company's members are read from its own partition only, and a row there that names another company is never listed. */
+export async function listProjectMembers(deps: AdminActionDependencies, project: string, companyId: string): Promise<Array<{ developerId: string; role: "administrator" | "developer"; grantedAt: string | null }>> {
   const members: Array<{ developerId: string; role: "administrator" | "developer"; grantedAt: string | null }> = [];
-  const pk = projectMembersPkFor(companyId, project);
-  const company = namedCompany(companyId);
+  const company = requireNamedCompany(companyId);
+  const pk = projectMembersPkFor(company, project);
   let start: Record<string, unknown> | undefined;
   do {
     const page = await deps.documentClient.send(new QueryCommand({
@@ -159,7 +156,7 @@ export async function listProjectMembers(deps: AdminActionDependencies, project:
     for (const item of page.Items ?? []) {
       const developerId = typeof item.sk === "string" ? item.sk.slice("DEVELOPER#".length) : "";
       if (developerId === "" || (item.role !== "administrator" && item.role !== "developer")) continue;
-      if (company !== undefined && (item.pk !== pk || !ownPartitionRow(item, company))) continue;
+      if (item.pk !== pk || !ownPartitionRow(item, company)) continue;
       members.push({ developerId, role: item.role, grantedAt: typeof item.grantedAt === "string" ? item.grantedAt : null });
     }
     start = page.LastEvaluatedKey;
@@ -168,8 +165,8 @@ export async function listProjectMembers(deps: AdminActionDependencies, project:
 }
 
 /** FR-013.1: a `developer` ProjectMembership row. An administrator row for the same key is kept as it is. */
-/** DEC 254zzz80: `companyId` is the company the grant is made in (the caller's LIVE membership): a named company's grant and its reverse row go to its own partition. */
-export async function grantProjectAccess(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId?: string): Promise<{ granted: true; already: boolean }> {
+/** `companyId` is the company the grant is made in (the caller's LIVE membership): the grant and its reverse row go to its own partition. */
+export async function grantProjectAccess(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId: string): Promise<{ granted: true; already: boolean }> {
   const current = await projectGrant(deps, project, developerId, companyId);
   if (current?.role === "administrator") throw agentXError("CONFIG_INVALID", `that developer already administers ${project}, so there is nothing to grant`);
   if (current?.role === "developer") return { granted: true, already: true };
@@ -194,9 +191,9 @@ export async function grantProjectAccess(deps: AdminActionDependencies, admin: {
   return { granted: true, already: false };
 }
 
-/** DEC 254zzz80: revoked where the grant lives for `companyId` (the caller's LIVE membership): a named company's own partition, so nothing of the grant is left behind there. */
-export async function revokeProjectAccess(deps: Pick<AdminActionDependencies, "documentClient" | "tableName">, project: string, developerId: string, companyId?: string): Promise<{ revoked: boolean }> {
-  const revokeAt = async (company: string | undefined): Promise<boolean> => {
+/** Revoked where the grant lives for `companyId` (the caller's LIVE membership): the company's own partition. */
+export async function revokeProjectAccess(deps: Pick<AdminActionDependencies, "documentClient" | "tableName">, project: string, developerId: string, companyId: string): Promise<{ revoked: boolean }> {
+  const revokeAt = async (company: string): Promise<boolean> => {
     try {
       await deps.documentClient.send(new TransactWriteCommand({ TransactItems: [
         { Delete: {
@@ -215,12 +212,7 @@ export async function revokeProjectAccess(deps: Pick<AdminActionDependencies, "d
       throw error;
     }
   };
-  const revoked = await revokeAt(companyId);
-  // DEC 254zzz98 (review M1): a NAMED company's revoke leaves nothing in either layout. A legacy developer grant of that person on that name (pre-R2-F1 data, or a row the
-  // backfill copied from and kept) still opens the routes that read the legacy revision (broker.ts requireMembership), so it goes too, with its legacy reverse row. A legacy
-  // administrator row is never removed by a revoke, as before. The built-in company and none: the one legacy delete above, byte for byte.
-  const legacyRevoked = namedCompany(companyId) === undefined ? false : await revokeAt(undefined);
-  return { revoked: revoked || legacyRevoked };
+  return { revoked: await revokeAt(requireNamedCompany(companyId)) };
 }
 
 /** E19, FR-053: the setting the broker reads at each workspace creation. */

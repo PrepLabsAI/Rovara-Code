@@ -2,12 +2,15 @@
 // Spec 025 E8, E9, E19: the handlers 25e's change tools apply that had no admin command before.
 import { describe, expect, it, vi } from "vitest";
 import { PutCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { developerIdForSlackUser, endSessions, grantProjectAccess, projectGrant, resolveDeveloper, revokeProjectAccess, setWorkspaceLimits, type AdminActionDependencies } from "../../packages/broker/src/aws/admin-actions.js";
 import { readWorkspaceLimits } from "../../packages/broker/src/developer/limits.js";
 import { emailIndexKey } from "../../packages/broker/src/developer/store.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 
 const ADMIN = { issuer: "https://identity.example.test", subject: "admin-subject" };
+/** A grant lives in its company's partition (#1650: there is no layout without a company). */
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
 type AdminActionFixtureOverrides = Omit<Partial<AdminActionDependencies>, "signInTableName"> & { signInTableName?: string | undefined };
 function deps(extra: AdminActionFixtureOverrides = {}): AdminActionDependencies & { db: FakeDynamoDb } {
   const db = new FakeDynamoDb();
@@ -62,24 +65,35 @@ describe("grants (FR-013.1)", () => {
   it("grants developer access once, keeps an administrator row as it is, and revokes only a developer row", async () => {
     const d = deps();
     const id = developerIdForSlackUser("U0ADA00001");
-    expect(await grantProjectAccess(d, ADMIN, "payments", id)).toEqual({ granted: true, already: false });
-    const firstGrant = d.db.get(`MEMBER#${id}`, "PROJECT#payments") as { grantId: string };
+    expect(await grantProjectAccess(d, ADMIN, "payments", id, COMPANY)).toEqual({ granted: true, already: false });
+    const firstGrant = d.db.get(`ORG#${COMPANY}#MEMBER#${id}`, "PROJECT#payments") as { grantId: string };
     expect(firstGrant).toMatchObject({ entityType: "MEMBERSHIP", ownerKey: id, projectName: "payments", role: "developer",
       grantedBy: ADMIN, grantedAt: "2026-10-02T09:00:00.000Z" });
     expect(firstGrant.grantId).toMatch(/^[0-9a-f-]{36}$/u);
-    expect(await grantProjectAccess(d, ADMIN, "payments", id)).toEqual({ granted: true, already: true });
-    expect(await projectGrant(d, "payments", id)).toEqual({ role: "developer", grantedAt: "2026-10-02T09:00:00.000Z" });
-    expect(await revokeProjectAccess(d, "payments", id)).toEqual({ revoked: true });
-    expect(await revokeProjectAccess(d, "payments", id)).toEqual({ revoked: false });
-    expect(await projectGrant(d, "payments", id)).toBeUndefined();
-    expect(await grantProjectAccess(d, ADMIN, "payments", id)).toEqual({ granted: true, already: false });
-    const restoredGrant = d.db.get(`MEMBER#${id}`, "PROJECT#payments") as { grantId: string };
+    expect(await grantProjectAccess(d, ADMIN, "payments", id, COMPANY)).toEqual({ granted: true, already: true });
+    expect(await projectGrant(d, "payments", id, COMPANY)).toEqual({ role: "developer", grantedAt: "2026-10-02T09:00:00.000Z" });
+    expect(await revokeProjectAccess(d, "payments", id, COMPANY)).toEqual({ revoked: true });
+    expect(await revokeProjectAccess(d, "payments", id, COMPANY)).toEqual({ revoked: false });
+    expect(await projectGrant(d, "payments", id, COMPANY)).toBeUndefined();
+    expect(await grantProjectAccess(d, ADMIN, "payments", id, COMPANY)).toEqual({ granted: true, already: false });
+    const restoredGrant = d.db.get(`ORG#${COMPANY}#MEMBER#${id}`, "PROJECT#payments") as { grantId: string };
     expect(restoredGrant.grantId).not.toBe(firstGrant.grantId);
-    d.db.set({ pk: `MEMBER#${id}`, sk: "PROJECT#ledger", entityType: "MEMBERSHIP", ownerKey: id, projectName: "ledger", role: "administrator" });
-    expect(await projectGrant(d, "ledger", id)).toEqual({ role: "administrator", grantedAt: null });
-    await expect(grantProjectAccess(d, ADMIN, "ledger", id)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
-    expect(await revokeProjectAccess(d, "ledger", id)).toEqual({ revoked: false });
-    expect(d.db.get(`MEMBER#${id}`, "PROJECT#ledger")).toMatchObject({ role: "administrator" });
+    d.db.set({ pk: `ORG#${COMPANY}#MEMBER#${id}`, sk: "PROJECT#ledger", entityType: "MEMBERSHIP", ownerKey: id, projectName: "ledger", role: "administrator" });
+    expect(await projectGrant(d, "ledger", id, COMPANY)).toEqual({ role: "administrator", grantedAt: null });
+    await expect(grantProjectAccess(d, ADMIN, "ledger", id, COMPANY)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(await revokeProjectAccess(d, "ledger", id, COMPANY)).toEqual({ revoked: false });
+    expect(d.db.get(`ORG#${COMPANY}#MEMBER#${id}`, "PROJECT#ledger")).toMatchObject({ role: "administrator" });
+  });
+
+  it("#1650: a missing or built-in company is refused, never read or written under unscoped keys", async () => {
+    const d = deps();
+    const id = developerIdForSlackUser("U0ADA00001");
+    for (const company of [undefined, IMPLICIT_COMPANY_ID]) {
+      await expect(grantProjectAccess(d, ADMIN, "payments", id, company as unknown as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(projectGrant(d, "payments", id, company as unknown as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(revokeProjectAccess(d, "payments", id, company as unknown as string)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    expect(d.db.find((row) => row.entityType === "MEMBERSHIP")).toEqual([]);
   });
 });
 
@@ -91,7 +105,7 @@ describe("a grant that races another write (FR-013.1)", () => {
     // Another writer adds the row between the grant's read and its conditional put.
     d.documentClient = { send: vi.fn<AdminActionDependencies["documentClient"]["send"]>(async (command) => {
       // Spec 065: the grant writes its membership and the project's side of it in one transaction.
-      if (command instanceof PutCommand || command instanceof TransactWriteCommand) d.db.set({ pk: `MEMBER#${id}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: id, projectName: "payments", role });
+      if (command instanceof PutCommand || command instanceof TransactWriteCommand) d.db.set({ pk: `ORG#${COMPANY}#MEMBER#${id}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: id, projectName: "payments", role });
       return send(command);
     }) };
     return { d, id };
@@ -99,14 +113,14 @@ describe("a grant that races another write (FR-013.1)", () => {
 
   it("refuses when an administrator row won the race, and keeps it as it is", async () => {
     const { d, id } = racing("administrator");
-    await expect(grantProjectAccess(d, ADMIN, "payments", id)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
-    expect(d.db.get(`MEMBER#${id}`, "PROJECT#payments")).toMatchObject({ role: "administrator" });
-    expect(d.db.get(`MEMBER#${id}`, "PROJECT#payments")).not.toHaveProperty("grantedBy");
+    await expect(grantProjectAccess(d, ADMIN, "payments", id, COMPANY)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(d.db.get(`ORG#${COMPANY}#MEMBER#${id}`, "PROJECT#payments")).toMatchObject({ role: "administrator" });
+    expect(d.db.get(`ORG#${COMPANY}#MEMBER#${id}`, "PROJECT#payments")).not.toHaveProperty("grantedBy");
   });
 
   it("says already granted when a developer row won the race", async () => {
     const { d, id } = racing("developer");
-    expect(await grantProjectAccess(d, ADMIN, "payments", id)).toEqual({ granted: true, already: true });
+    expect(await grantProjectAccess(d, ADMIN, "payments", id, COMPANY)).toEqual({ granted: true, already: true });
   });
 });
 

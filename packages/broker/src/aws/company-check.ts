@@ -89,29 +89,31 @@ export async function resolveAdminCompany(reader: CompanyMembershipReader | unde
   throw refusal();
 }
 
-/** Old rows belong to the fixed company, never whichever company is asking today. */
+/**
+ * Whether a stored record is this company's: it names exactly this company. #1650: no company, or the built-in placeholder one, matches nothing (never "any record"), and a
+ * record that names no company is no company's.
+ */
 export function recordInCompany(record: unknown, companyId: string | undefined): boolean {
-  if (companyId === undefined) return true;
+  if (companyId === undefined || companyId === IMPLICIT_COMPANY_ID || !OrgIdSchema.safeParse(companyId).success) return false;
   if (record === null || typeof record !== "object") return false;
-  const value = (record as { companyId?: unknown }).companyId;
-  const company = OrgIdSchema.safeParse(value === undefined ? IMPLICIT_COMPANY_ID : value);
-  return company.success && company.data === companyId;
+  return (record as { companyId?: unknown }).companyId === companyId;
 }
 
 function taskProjectCompany(task: { companyId?: unknown }): string {
-  const company = OrgIdSchema.safeParse(task.companyId === undefined ? IMPLICIT_COMPANY_ID : task.companyId);
-  if (!company.success) throw agentXError("FORBIDDEN", "Slack channel is not bound to a project");
+  // #1650: a task stored without a company (or with the built-in one) is refused, never read as the built-in company's.
+  const company = OrgIdSchema.safeParse(task.companyId);
+  if (!company.success || company.data === IMPLICIT_COMPANY_ID) throw agentXError("FORBIDDEN", "Slack channel is not bound to a project");
   return company.data;
 }
 
-/** A task's legacy project read must match its stored company (absent means built-in), never a same-name row from another layout. */
+/** A task's project read must match its stored company, never a same-name row from another layout. */
 export function assertTaskProjectCompany(task: { companyId?: unknown }, projectRow: unknown): void {
   if (!recordInCompany(projectRow, taskProjectCompany(task))) {
     throw agentXError("FORBIDDEN", "Slack channel is not bound to a project");
   }
 }
 
-/** Read one legacy revision for a persisted task. Old unstamped tasks belong to the fixed built-in company on every install. */
+/** Read one revision for a persisted task, which must name its company (#1650). */
 export async function readTaskLegacyProject<T>(task: { companyId?: unknown }, read: () => Promise<T>): Promise<T> {
   taskProjectCompany(task); // Malformed stored scope refuses before model/integration reads.
   const project = await read();

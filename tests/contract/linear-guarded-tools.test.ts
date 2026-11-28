@@ -2,13 +2,14 @@
 // whose input names an item can reach another team, so registration's preflight warns about it.
 import { ProjectDefinitionSchema } from "@agentx/contracts";
 import { LINEAR_GUARDED_ITEM_TOOLS, issueInTeamGuard, linearConnector } from "@agentx/gateway";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConnectorType } from "../../packages/broker/src/aws/connector-types.js";
 import { CredentialRegistry } from "../../packages/broker/src/aws/credentials.js";
 import { linearConnectorType } from "../../packages/broker/src/aws/linear-connector-type.js";
+import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { preflightConnectors } from "../../packages/broker/src/aws/registration-preflight.js";
-import { createAdminChangeBroker } from "../support/admin-change-broker.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { createBroker, issuer, loadSlackBroker } from "../support/slack-broker.js";
 import { LINEAR_FIXTURE_TOOLS } from "../support/fake-linear-mcp.js";
 
 const TEAM = "c408e946-78aa-4db8-923e-f78053dd954f";
@@ -43,7 +44,7 @@ function linearOverFixture(options: { keepCredential: boolean; tools?: typeof LI
     resolve: (config, definition) => {
       const resolved = linearConnectorType.resolve(config, definition, { credentialRegistry, connect });
       if ("unusable" in resolved || options.keepCredential) return resolved;
-      // The change broker's own registry does not hold this key, so its registration check is left out.
+      // The broker's own registry does not hold this key, so its registration check is left out.
       const withoutCredential = { ...resolved };
       delete withoutCredential.credential;
       return withoutCredential;
@@ -90,27 +91,46 @@ describe("registration preflight for a Linear tool outside the guarded set (#49)
 
 });
 
-describe("registering and planning a revision that approves such a tool (#49)", () => {
+// #1650: a project is always registered in a company (the name-only `POST /v1/admin/projects` and the admin change plan of a revision refuse), so these drive the
+// company's own registration: its repositories checked against the company's GitHub App binding.
+const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
+const IDENTITY = { issuer, subject: "admin-subject", ownerKey: "a".repeat(64), isAdministrator: true, claims: {} };
+type Module = { registerProjectForTests: (input: unknown, identity: unknown, value: unknown, companyId: string) => Promise<Record<string, unknown>> };
+let module: Module;
+beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; });
+
+async function companyBroker(connectorTypes: Record<string, ConnectorType>) {
+  const db = new FakeDynamoDb();
+  const githubBindings = new GithubInstallationBindings(db, "state");
+  await githubBindings.backfill(async () => []);
+  await githubBindings.claim(COMPANY, 77, "example", "operator");
+  const { brokerInput } = createBroker({ slack: false, connectorTypes, extra: {
+    documentClient: db, githubBindings,
+    githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => 77) },
+  } });
+  return { db, register: (value: unknown) => module.registerProjectForTests(brokerInput, IDENTITY, value, COMPANY) };
+}
+
+describe("registering a revision that approves such a tool (#49)", () => {
   const runtimeBinding = {
     deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef0",
     subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" as const,
   };
 
   it("registers the revision and names the tool in the response's warnings, also as a duplicate, only with preflight", async () => {
-    const broker = await createAdminChangeBroker({ connectorTypes: { linear: linearOverFixture({ keepCredential: false }) } });
+    const broker = await companyBroker({ linear: linearOverFixture({ keepCredential: false }) });
     const body = { definition: project(1, [linear(["list_issues", "delete_comment"])]), runtimeBinding };
-    const registered = await broker.admin("POST", "/v1/admin/projects", { body: { ...body, preflight: true } });
-    expect(registered.status).toBe(201);
-    expect(registered.body.warnings).toEqual([DELETE_COMMENT_WARNING]);
-    const duplicate = await broker.admin("POST", "/v1/admin/projects", { body: { ...body, preflight: true } });
-    expect(duplicate.body).toMatchObject({ duplicate: true, warnings: [DELETE_COMMENT_WARNING] });
-    const withoutPreflight = await broker.admin("POST", "/v1/admin/projects", { body });
-    expect(withoutPreflight.body.warnings).toBeUndefined();
+    const registered = await broker.register({ ...body, preflight: true });
+    expect(registered).toMatchObject({ duplicate: false, warnings: [DELETE_COMMENT_WARNING] });
+    const duplicate = await broker.register({ ...body, preflight: true });
+    expect(duplicate).toMatchObject({ duplicate: true, warnings: [DELETE_COMMENT_WARNING] });
+    const withoutPreflight = await broker.register(body);
+    expect(withoutPreflight.warnings).toBeUndefined();
   });
 
   it("keeps the warning when the registration lost the write race and answers as a duplicate", async () => {
     const connected = { count: 0 };
-    const broker = await createAdminChangeBroker({ connectorTypes: { linear: linearOverFixture({ keepCredential: false, connected }) } });
+    const broker = await companyBroker({ linear: linearOverFixture({ keepCredential: false, connected }) });
     const body = { definition: project(1, [linear(["list_issues", "delete_comment"])]), runtimeBinding, preflight: true };
     const send = broker.db.send;
     let raced = false;
@@ -123,18 +143,10 @@ describe("registering and planning a revision that approves such a tool (#49)", 
       }
       return send(command);
     };
-    const registered = await broker.admin("POST", "/v1/admin/projects", { body });
+    const registered = await broker.register(body);
     expect(raced).toBe(true);
-    expect(registered.body).toMatchObject({ duplicate: true, warnings: [DELETE_COMMENT_WARNING] });
+    expect(registered).toMatchObject({ duplicate: true, warnings: [DELETE_COMMENT_WARNING] });
     // The duplicate answer reuses the first preflight: the vendor is contacted once.
     expect(connected.count).toBe(1);
-  });
-
-  it("lists the warning in a revision change's plan", async () => {
-    const broker = await createAdminChangeBroker({ connectorTypes: { linear: linearOverFixture({ keepCredential: false }) } });
-    expect((await broker.admin("POST", "/v1/admin/projects", { body: { definition: project(1, [linear(["list_issues"])]), runtimeBinding } })).status).toBe(201);
-    const proposed = await broker.propose({ kind: "register_project_revision", definition: project(2, [linear(["list_issues", "delete_comment"])]) });
-    expect(proposed.status).toBe(201);
-    expect((proposed.body.change as { effect: string }).effect).toContain(`The preflight found: ${DELETE_COMMENT_WARNING}.`);
   });
 });

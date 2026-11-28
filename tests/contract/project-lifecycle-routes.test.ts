@@ -2,13 +2,14 @@
 // Who: a live owner or admin of the project's company, or an administrator of that project. Never a plain member, never another company (their project looks missing).
 // Preview first: each change has a read that says what it does and the revisions the change must name; a change made against other revisions is refused as stale.
 import { describe, expect, it, vi } from "vitest";
-import { AgentXError, IMPLICIT_COMPANY_ID, ReviewedProjectArchiveOutcomeSchema, ReviewedProjectRestoreOutcomeSchema, SLACK_CHANNEL, channelBindingPartition, orgProjectCatalogKey, projectMetaKey, projectRevisionKey } from "@agentx/contracts";
+import { AgentXError, IMPLICIT_COMPANY_ID, ReviewedProjectArchiveOutcomeSchema, ReviewedProjectRestoreOutcomeSchema, SLACK_CHANNEL, channelBindingPartition, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, slackBindingPk } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import { namedCompany, revisionKeyFor } from "../../packages/broker/src/aws/company-layout.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
 import { ARCHIVE_NOT_ON_ENGINE, LIFECYCLE_BODY, LIFECYCLE_NOT_ALLOWED, LIFECYCLE_STALE, LIFECYCLE_UNREADABLE, lifecycleAccess, lifecycleAuditPrefix, lifecycleRequestKey, routeProjectLifecycle } from "../../packages/broker/src/aws/project-lifecycle-routes.js";
 import { createStoreProjectSource } from "../../packages/broker/src/core/task-flow/project-source.js";
+import { companyWorkspaceKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { definition } from "../support/task-flow-harness.js";
 
@@ -72,13 +73,19 @@ const MISSING = { status: 404, body: error("NOT_FOUND", "project not found") };
 describe("the archive preview", () => {
 
   it("counts the project's own linked Slack channels only, in the caller's company", async () => {
-    const h = harness(); h.join(ADA, IMPLICIT_COMPANY_ID, "owner"); h.join(BEN, A, "owner"); h.project("alpha", undefined); h.project("gamma", A);
-    h.deps.developer.slackTeamId = "T0LEGACY1";
-    // With no Slack company layer the install's own team is the implicit company's only.
-    for (const [channel, project] of [["C1", "alpha"], ["C2", "alpha"], ["C3", "beta"], ["C4", "gamma"]] as const) h.db.set({ pk: channelBindingPartition(SLACK_CHANNEL, "T0LEGACY1"), sk: `CHANNEL#${channel}`, projectName: project });
-    expect((await h.call("GET", P("archive-preview"))).body).toMatchObject({ orgId: IMPLICIT_COMPANY_ID, impact: { linkedSlackChannels: 2 } });
+    const h = harness(); h.join(ADA, A, "owner"); h.join(BEN, B, "owner"); h.project("alpha", A); h.project("gamma", B);
+    // #1650: a company's channel bindings live in its own Slack partition, for a workspace the company holds (the workspace service says whose a team is).
+    h.deps.workspaces = { requireCompany: async (team: string) => (team === "T0AAAAAA1" ? A : B) };
+    for (const [company, team] of [[A, "T0AAAAAA1"], [B, "T0BBBBBB1"]] as const) {
+      h.db.set({ ...companyWorkspaceKey(company, team), entityType: "COMPANY_SLACK_WORKSPACE_VIEW", teamId: team, companyId: company, boundAt: TIME, boundBy: "operator" });
+    }
+    for (const [channel, project] of [["C1", "alpha"], ["C2", "alpha"], ["C3", "beta"]] as const) h.db.set({ pk: slackBindingPk(A, "T0AAAAAA1"), sk: `CHANNEL#${channel}`, teamId: "T0AAAAAA1", channelId: channel, projectName: project });
+    // Company B's channel for a same-named "alpha", and an old unscoped row on A's team: neither is A's.
+    h.db.set({ pk: slackBindingPk(B, "T0BBBBBB1"), sk: "CHANNEL#C4", teamId: "T0BBBBBB1", channelId: "C4", projectName: "alpha" });
+    h.db.set({ pk: channelBindingPartition(SLACK_CHANNEL, "T0AAAAAA1"), sk: "CHANNEL#C5", teamId: "T0AAAAAA1", channelId: "C5", projectName: "alpha" });
+    expect((await h.call("GET", P("archive-preview"))).body).toMatchObject({ orgId: A, impact: { linkedSlackChannels: 2 } });
     h.as(BEN, "s-ben");
-    expect((await h.call("GET", P("archive-preview", "gamma"))).body).toMatchObject({ orgId: A, impact: { linkedSlackChannels: 0 } });
+    expect((await h.call("GET", P("archive-preview", "gamma"))).body).toMatchObject({ orgId: B, impact: { linkedSlackChannels: 0 } });
   });
 
 });

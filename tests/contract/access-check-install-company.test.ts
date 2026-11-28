@@ -1,6 +1,6 @@
 // DEC 254: with Code's company sign-in layer off (staging today), the access check (POST /v1/dev/access) reads the install's company-scoped records
 // (DEVELOPER_ORG pointer, ORG#<company> member and META, ORG#<company>#MEMBER#<person> grants, ORG#<company>#PROJECT_CATALOG, ORG#<company>#PROJECT#<name> revisions)
-// and follows a merged sign-in (`mergedInto`) to its survivor. Legacy-only installs read exactly as before. Another company's records are never visible.
+// and follows a merged sign-in (`mergedInto`) to its survivor. Old no-company rows are never read (#1650). Another company's records are never visible.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AccessCheckResponseSchema, AgentXError, type ChannelMembersRequest } from "@agentx/contracts";
@@ -135,22 +135,13 @@ describe("DEC 254: the install's company-scoped records", () => {
     expect(names((await w.asPerson(SURVIVOR)).body)).not.toContain("ghost:granted");
   });
 
-  it("legacy-only data still works, exactly as before, with no company fields", async () => {
-    const w = world({ legacy: true });
-    const answer = await w.asPerson(LEGACY);
-    expect(answer.status).toBe(200);
-    expect(names(answer.body)).toEqual(["legacy:granted"]);
-    expect(Object.keys(answer.body).sort()).toEqual(["administrator", "developerId", "displayName", "nameChosen", "notices", "projects"]);
-    const none = await w.asPerson(NOPOINTER);
-    expect(none.status).toBe(200);
-    expect(names(none.body)).toEqual([]);
-  });
-
-  it("a merged sign-in on a legacy install reads the survivor's legacy grants", async () => {
-    const w = world({ legacy: true });
-    const answer = await w.asService(LEGACY_DUP);
-    expect(answer.body.developerId).toBe(LEGACY_DUP);
-    expect(names(answer.body)).toEqual(["legacy:granted"]);
+  it("#1650: old no-company grants and revisions are never read: a person with no company sees no project", async () => {
+    for (const w of [world({ legacy: true }), (() => { const v = world(); delete (v.deps.developer as { slackTeamId?: string }).slackTeamId; return v; })()]) {
+      for (const answer of [await w.asPerson(LEGACY), await w.asService(LEGACY_DUP)]) {
+        expect(answer.status).toBe(200);
+        expect(names(answer.body)).toEqual([]);
+      }
+    }
   });
 
   it(`follows up to ${MERGE_HOPS_MAX} merges; one more, or a loop, refuses`, async () => {
@@ -219,14 +210,6 @@ describe("DEC 254: the install's company-scoped records", () => {
     const w = world();
     // NOPOINTER and LEGACY have legacy rows (LEGACY: a legacy grant) but no company.
     for (const id of [NOPOINTER, LEGACY, LEGACY_DUP]) expect(await w.asPerson(id)).toEqual(REFUSED);
-  });
-
-  it("with no install Slack team, or no team row, the install reads as legacy for a person with no pointer (pinned: the controller confirms staging has the row)", async () => {
-    const w = world();
-    delete (w.deps.developer as { slackTeamId?: string }).slackTeamId;
-    expect(names((await w.asPerson(LEGACY)).body)).toEqual(["legacy:granted"]);
-    const v = world({ legacy: true });
-    expect(names((await v.asPerson(LEGACY)).body)).toEqual(["legacy:granted"]);
   });
 
   it("a real removal (pointer and member record deleted together, REMOVED written) refuses, with legacy rows still in place", async () => {

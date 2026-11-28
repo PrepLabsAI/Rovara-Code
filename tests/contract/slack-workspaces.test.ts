@@ -8,7 +8,8 @@ import { chatPostEphemeral } from "../../packages/broker/src/aws/slack-web.js";
 import { createSlackInteractivityHandler, respondEphemeral } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { createSlackChannelEventsHandler, createSlackChannelCommandsHandler } from "../../packages/broker/src/aws/slack-adapter.js";
 import { processSlackRequest, type ProcessorDependencies } from "../../packages/slack-service/src/slack-processor.js";
-import { createBroker, loadSlackBroker, registerSlackProject, SLACK_TEAM, SLACK_CHANNEL, issuer } from "../support/slack-broker.js";
+import { createBroker, loadSlackBroker, SLACK_TEAM, SLACK_CHANNEL, TEST_COMPANY, issuer } from "../support/slack-broker.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 
 const NOW = Date.parse("2026-11-15T12:00:00.000Z");
 const TEAM = SLACK_TEAM;
@@ -78,6 +79,14 @@ describe.each([false, true])("Slack workspace byte goldens company=%s", (enabled
       event: { type: name === "thread-reply" ? "message" : "app_mention", channel: CHANNEL, user: USER, ts: TS, text: "hello", ...(name === "thread-reply" ? { thread_ts: TS } : {}) } });
     if (name === "duplicate") { await handler(request); web.calls.length = 0; queue.length = 0; }
     const response = await handler(request);
+    if (enabled && name === "unbound") {
+      // A named company's unbound channel answers a typed mention once, in its thread (DEC 254zzz80); the golden is the company-less silence.
+      expect(response).toMatchObject({ statusCode: 200 });
+      expect(web.calls).toEqual([{ method: "chat.postMessage", token: "legacy-bot", body: { channel: CHANNEL, thread_ts: TS, unfurl_links: false,
+        text: "This channel isn't connected to a Rovara project yet, so I can't work on requests here. A project admin can connect it in Rovara." }, query: {} }]);
+      expect(queue).toEqual([]);
+      return;
+    }
     golden(name, { response, calls: web.calls, queue });
   });
 
@@ -116,13 +125,12 @@ describe.each([false, true])("Slack workspace byte goldens company=%s", (enabled
     golden("use-model", { calls: web.calls, selected });
   });
 
-  it("admin binding PUT", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(NOW);
+  it("admin binding PUT refuses: the name-only route reaches no company's project (#1650)", async () => {
     const { handler } = createBroker({ extra: await companyDependencies(enabled) });
-    await registerSlackProject(handler, { bind: false });
     const response = await handler({ version: "2.0", rawPath: `/v1/admin/slack/bindings/${TEAM}/${CHANNEL}`, headers: {}, body: JSON.stringify({ projectName: "payments" }),
       requestContext: { requestId: "golden-binding", http: { method: "PUT" }, authorizer: { jwt: { claims: { iss: issuer, sub: "admin-subject", groups: ["admins"] } } } } });
-    golden("binding-put", { response, calls: [] });
+    expect(response.statusCode).toBe(403);
+    expect((JSON.parse(response.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
   });
 
   it.each([false, true])("adapter message ephemeral=%s", async (ephemeral) => {
@@ -226,11 +234,14 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { developerIdForSlackUser } from "../../packages/broker/src/aws/admin-actions.js";
 async function companyDependencies(enabled: boolean) {
   if (!enabled) return {};
-  const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", legacyTeamId: TEAM, now: () => NOW });
+  // #1650: the team is bound to a named company (with its own workspace token); the built-in placeholder company reaches no project.
+  const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", now: () => NOW });
   await bindings.backfill();
-  const tokens = createSlackWorkspaceTokens({ bindings, environment: "test", legacyTeamId: TEAM, legacyToken: async () => token, readSecret: async () => undefined, now: () => NOW });
-  return { workspaces: { ...bindings, ...tokens, store: new MemoryDocumentStore(), getProject: async () => ({}), linkUrl: (code: string) => `https://example.test/review/link/${code}` },
-    companies: { companyOf: async (id: string) => id === developerIdForSlackUser(USER) ? IMPLICIT_COMPANY_ID : undefined } };
+  await bindings.bind(TEST_COMPANY, TEAM, "operator");
+  const tokens = createSlackWorkspaceTokens({ bindings, environment: "test", now: () => NOW,
+    readSecret: async (name) => name === `agentx/test/slack-workspaces/${TEST_COMPANY}/${TEAM}` ? JSON.stringify({ botToken: token }) : undefined });
+  return { workspaces: { ...bindings, ...tokens, store: new MemoryDocumentStore(), getProject: async () => ({ companyId: TEST_COMPANY }), linkUrl: (code: string) => `https://example.test/review/link/${code}` },
+    companies: { companyOf: async (id: string) => id === developerIdForSlackUser(USER) ? TEST_COMPANY : undefined } };
 }
 
 it("company check refuses a token's mismatched Slack workspace with fixed words", async () => {

@@ -4,7 +4,7 @@
 // refused; the Rovara CLI's own token reaches every row, as before.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IMPLICIT_COMPANY_ID, SignInClientRegistrationSchema, type ClientScope } from "@agentx/contracts";
+import { SignInClientRegistrationSchema, type ClientScope } from "@agentx/contracts";
 import { signInClientRegistration, signInClientUpdate } from "../../packages/cli/src/admin/sign-in-clients.js";
 import { DEV_ROUTES, devRouteOf, type DevRoute } from "../../packages/broker/src/aws/dev-route-scopes.js";
 import type { DeveloperApiConfiguration, DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
@@ -15,6 +15,7 @@ import { developerTokenVerifier } from "../../packages/broker/src/developer/veri
 import { createAdminBroker, type AdminHandler } from "../support/admin-broker.js";
 import { localSigner } from "../support/developer-fakes.js";
 import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { TEST_COMPANY, seedCompanyProject } from "../support/slack-broker.js";
 
 const NAMED: readonly ClientScope[] = ["profile:name", "projects:members", "projects:create", "tasks:read", "tasks:start", "tasks:act", "tasks:share", "decisions:decide"];
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -148,18 +149,20 @@ describe("every /v1/dev route the broker registers", () => {
 const ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 const T0 = Date.parse("2026-11-13T12:00:00.000Z");
 const ADA = "a".repeat(64);
+// #1650: Ada is in a named company, so her sessions are that company's, through the install's own OIDC (installMethod), with uuid session ids as such a session record has.
+const CLOUD_SESSION = "550e8400-e29b-41d4-a716-446655440101", CLI_SESSION = "550e8400-e29b-41d4-a716-446655440102";
 const signer = localSigner();
 let db: FakeDynamoDb;
 let handler: AdminHandler;
 const previewCore = vi.fn(async () => ({ statusCode: 200, headers: {}, body: JSON.stringify({ quoteVersion: 2 }) }));
 
 async function bearer(claims: Record<string, unknown> = {}): Promise<string> {
-  const body = { iss: ISSUER, aud: "web-app", azp: "web-app", sub: ADA, amr: "oidc", env: "production", sid: "s-cloud", iat: T0 / 1000, nbf: T0 / 1000, exp: T0 / 1000 + 3600, ...claims };
+  const body = { iss: ISSUER, aud: "web-app", azp: "web-app", sub: ADA, amr: "oidc", env: "production", sid: CLOUD_SESSION, iat: T0 / 1000, nbf: T0 / 1000, exp: T0 / 1000 + 3600, ...claims };
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: (await signer.publicJwk()).kid })).toString("base64url");
   const input = `${header}.${Buffer.from(JSON.stringify(body)).toString("base64url")}`;
   return `Bearer ${input}.${(await signer.sign(Buffer.from(input))).toString("base64url")}`;
 }
-const cli = () => bearer({ aud: "agentx-developer", azp: "agentx-cli", sid: "s-cli" });
+const cli = () => bearer({ aud: "agentx-developer", azp: "agentx-cli", sid: CLI_SESSION });
 const scoped = (...scopes: ClientScope[]) => bearer(scopes.length === 0 ? {} : { scope: scopes.join(" ") });
 
 async function call(method: string, path: string, authorization?: string) {
@@ -167,10 +170,10 @@ async function call(method: string, path: string, authorization?: string) {
   return { status: response.statusCode, body: JSON.parse(response.body) as { error?: { code: string; message: string } } & Record<string, unknown> };
 }
 
-/** The Cloud client: confidential, with the given scopes, and full access only when asked for. */
+/** The Cloud client: confidential, Ada's company's (#1650), with the given scopes, and full access only when asked for. */
 function cloudClient(scopes: readonly ClientScope[], fullAccess = false) {
   const at = new Date(T0 - 60_000).toISOString();
-  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, secretHash: "f".repeat(64), ...(scopes.length === 0 ? {} : { scopes: [...scopes] }), ...(fullAccess ? { fullAccess: true } : {}), createdAt: at, updatedAt: at, updatedBy: "admin" });
+  db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", companyId: TEST_COMPANY, name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, secretHash: "f".repeat(64), ...(scopes.length === 0 ? {} : { scopes: [...scopes] }), ...(fullAccess ? { fullAccess: true } : {}), createdAt: at, updatedAt: at, updatedBy: "admin" });
 }
 
 const scopeRefusal = (route: DevRoute) => route.requires === "full"
@@ -181,7 +184,7 @@ const refusedForScope = (response: Awaited<ReturnType<typeof call>>) => response
 async function setUp(mode: "linking" | "developer") {
   vi.useFakeTimers({ now: T0, toFake: ["Date"] });
   const config: DeveloperApiConfiguration = {
-    companies: { companyOf: async () => IMPLICIT_COMPANY_ID },
+    companies: { companyOf: async () => TEST_COMPANY },
     // Lane W part 4: the company admin routes need the member helper to exist; this one finds nobody, so only the route table's answer is tested here.
     companyMembers: { list: async () => ({ ok: false, error: "not_found" }), revoke: async () => ({ ok: false, error: "not_found" }), setRole: async () => ({ ok: false, error: "not_found" }) },
     // Guided onboarding PR 1: the GitHub connect routes need their wiring to exist; this one connects nothing, so only the route table's answer is tested here.
@@ -209,11 +212,11 @@ async function setUp(mode: "linking" | "developer") {
   ({ db, handler } = await createAdminBroker(mode === "linking" ? { linking: config, channelAdapters: true } : { developer: config, channelAdapters: true }));
   db.set({ pk: `DEVELOPER#${ADA}`, sk: "META", developerId: ADA, provider: "oidc", issuer: "https://idp.example.test", subject: "ada", displayName: "Ada", email: "ada@example.com", firstSignInAt: "x", lastSignInAt: "x", revoked: false });
   const started = new Date(T0).toISOString();
-  db.set({ pk: `COMPANY_MEMBER#${ADA}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: ADA, companyId: IMPLICIT_COMPANY_ID, role: "admin", joinedAt: started });
-  db.set({ pk: "SESSION#s-cloud", sk: "META", sessionId: "s-cloud", developerId: ADA, amr: "oidc", clientId: "web-app", administrator: true, startedAt: started, endsAt: T0 / 1000 + 604_800 });
-  db.set({ pk: "SESSION#s-cli", sk: "META", sessionId: "s-cli", developerId: ADA, amr: "oidc", startedAt: started, endsAt: T0 / 1000 + 604_800 });
-  db.set({ pk: "PROJECT#payments", sk: "REV#000000000003", entityType: "PROJECT", definition: { name: "payments", revision: 3 } });
-  db.set({ pk: `MEMBER#${ADA}`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", ownerKey: ADA, projectName: "payments", role: "administrator" });
+  db.set({ pk: `COMPANY_MEMBER#${ADA}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: ADA, companyId: TEST_COMPANY, role: "admin", joinedAt: started });
+  db.set({ pk: `SESSION#${CLOUD_SESSION}`, sk: "META", sessionId: CLOUD_SESSION, developerId: ADA, amr: "oidc", companyId: TEST_COMPANY, installMethod: true, clientId: "web-app", administrator: true, startedAt: started, endsAt: T0 / 1000 + 604_800 });
+  db.set({ pk: `SESSION#${CLI_SESSION}`, sk: "META", sessionId: CLI_SESSION, developerId: ADA, amr: "oidc", companyId: TEST_COMPANY, installMethod: true, startedAt: started, endsAt: T0 / 1000 + 604_800 });
+  // #1650: Ada's project "payments" lives in her company's partition, with her administrator grant there.
+  seedCompanyProject(db, { revision: 3, administrator: ADA, bind: false });
 }
 afterEach(() => { vi.useRealTimers(); });
 

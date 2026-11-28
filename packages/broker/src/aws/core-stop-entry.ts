@@ -19,7 +19,7 @@ export type CoreStopOutcome = { outcome: "CANCEL_REQUESTED"; workspaceId?: strin
  * task's project. An install without the core's administrator stop answers as before (undefined: the route's own `requireWorkspace` reads a core workspace as a missing one).
  */
 export async function coreAdminStop(table: EngineStateTable, entry: CoreTaskEntry | undefined, identity: { isAdministrator: boolean; ownerKey: string }, workspaceId: string,
-  requireAdministrator: (project: string) => Promise<void>): Promise<CoreStopOutcome | { outcome: "NOTHING_RUNNING"; workspaceId: string } | undefined> {
+  requireAdministrator: (project: string, companyId: string) => Promise<void>): Promise<CoreStopOutcome | { outcome: "NOTHING_RUNNING"; workspaceId: string } | undefined> {
   if (entry?.stopWorkspaceForAdmin === undefined || !await isCoreOrSetupCheckWorkspace(table, workspaceId)) return undefined;
   if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
   const stopped = await entry.stopWorkspaceForAdmin(workspaceId, { id: identity.ownerKey }, requireAdministrator);

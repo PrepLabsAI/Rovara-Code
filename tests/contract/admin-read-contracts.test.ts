@@ -1,7 +1,7 @@
 // tests/contract/admin-read-contracts.test.ts
 // Spec 025 phase 25d, Task 1: the admin read shapes (FR-038) and the derived index records (A5).
 import { describe, expect, it } from "vitest";
-import { ADMIN_API_VERSION, ADMIN_INDEX_RETENTION_DAYS, ADMIN_LIST_MAX, ADMIN_USAGE_READ_MAX, AdminBindingsResponseSchema, AdminFailuresResponseSchema, AdminHealthResponseSchema, AdminMeResponseSchema, AdminProjectsResponseSchema, AdminRequesterSchema, AdminUsageGroupBySchema, AdminUsageResponseSchema, AdminWorkspacesResponseSchema, DEVELOPER_API_VERSION, FailureIndexRecordSchema, SlackAuthCheckRequestSchema, SlackUserByEmailRequestSchema, UsageIndexRecordSchema, failureIndexKey, indexDay, indexExpiresAt, projectCatalogKey, usageIndexKey } from "../../packages/contracts/src/index.js";
+import { ADMIN_API_VERSION, ADMIN_INDEX_RETENTION_DAYS, ADMIN_LIST_MAX, ADMIN_USAGE_READ_MAX, AdminBindingsResponseSchema, AdminFailuresResponseSchema, AdminHealthResponseSchema, AdminMeResponseSchema, AdminProjectsResponseSchema, AdminRequesterSchema, AdminUsageGroupBySchema, AdminUsageResponseSchema, AdminWorkspacesResponseSchema, DEVELOPER_API_VERSION, FailureIndexRecordSchema, SlackAuthCheckRequestSchema, SlackUserByEmailRequestSchema, UsageIndexRecordSchema, failureIndexKey, indexDay, indexExpiresAt, usageIndexKey } from "../../packages/contracts/src/index.js";
 
 const OPERATION = "11111111-1111-4111-8111-111111111111";
 const WORKSPACE = "22222222-2222-4222-8222-222222222222";
@@ -12,7 +12,6 @@ describe("the index keys (FR-038, A5)", () => {
     expect(failureIndexKey(ENDED, OPERATION)).toEqual({ pk: "FAILURE#2026-09-30", sk: `${ENDED}#${OPERATION}` });
     expect(usageIndexKey(ENDED, OPERATION)).toEqual({ pk: "USAGE#2026-09-30", sk: `${ENDED}#${OPERATION}` });
     expect(indexDay("2026-09-30T23:59:59.999Z")).toBe("2026-09-30");
-    expect(projectCatalogKey("payments")).toEqual({ pk: "PROJECT_CATALOG", sk: "PROJECT#payments" });
   });
 
   it("refuses an index key for a time that is not an ISO instant", () => {

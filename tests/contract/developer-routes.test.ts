@@ -13,6 +13,24 @@ import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
 const ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 const developerId = "d".repeat(64);
 const T0 = Date.parse("2026-09-27T12:00:00.000Z");
+/**
+ * #1650: every project is a company's. Maya is a member of COMPANY: its own partition holds the projects (revision + catalog pointer), her grant on solo, and the
+ * channel bindings of its Slack workspace T0TEAM1. A test that reads a project passes `inCompany` (the membership reader and the workspace binding).
+ */
+const COMPANY = "org_devroutesaaaaaaaaaaa";
+const inCompany = {
+  companies: { companyOf: async () => COMPANY },
+  workspaces: { requireCompany: async (team: string) => { if (team !== "T0TEAM1") throw new Error("not this company's workspace"); return COMPANY; } },
+};
+/** A readable revision of `name` in the company's partition, with the catalog pointing at it. */
+function revision(name: string, number: number, developerTasks?: unknown) {
+  db.set({ pk: `ORG#${COMPANY}#PROJECT#${name}`, sk: `REV#${String(number).padStart(12, "0")}`, entityType: "PROJECT", companyId: COMPANY, definition: { name, revision: number, setup: [], readiness: [],
+    orchestratorInstructions: "Delegate work.", repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
+    ...(developerTasks === undefined ? {} : { developerTasks }) } });
+  db.set({ pk: `ORG#${COMPANY}#PROJECT_CATALOG`, sk: `PROJECT#${name}`, entityType: "PROJECT_CATALOG", companyId: COMPANY, name, latestRevision: number });
+}
+const grant = (person: string, name: string) => db.set({ pk: `ORG#${COMPANY}#MEMBER#${person}`, sk: `PROJECT#${name}`, entityType: "MEMBERSHIP", ownerKey: person, projectName: name, role: "developer" });
+const binding = (channelId: string, projectName: string) => db.set({ pk: `ORG#${COMPANY}#SLACK_BINDING#T0TEAM1`, sk: `CHANNEL#${channelId}`, teamId: "T0TEAM1", channelId, projectName, updatedAt: "2026-09-27T00:00:00.000Z" });
 
 let db: FakeDynamoDb;
 let handler: AdminHandler;
@@ -57,28 +75,28 @@ beforeEach(async () => {
   ({ db, handler } = await createAdminBroker({ developer: config }));
   db.set({ pk: "SESSION#s-1", sk: "META", sessionId: "s-1", developerId, amr: "slack", slackUserId: "U0MAYA001", startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
   db.set({ pk: `DEVELOPER#${developerId}`, sk: "META", developerId, provider: "slack", issuer: "https://slack.com", subject: "U0MAYA001", displayName: "Maya Chen", slackUserId: "U0MAYA001", firstSignInAt: "x", lastSignInAt: "x", revoked: false });
-  db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAY0001", teamId: "T0TEAM1", channelId: "C0PAY0001", projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
-  db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0LEDGER1", teamId: "T0TEAM1", channelId: "C0LEDGER1", projectName: "ledger", updatedAt: "2026-09-27T00:00:00.000Z" });
-  db.set({ pk: "PROJECT#payments-api", sk: "REV#000000000007", entityType: "PROJECT", definition: { name: "payments-api", revision: 7 } });
-  db.set({ pk: "PROJECT#ledger", sk: "REV#000000000002", entityType: "PROJECT", definition: { name: "ledger", revision: 2 } });
-  db.set({ pk: "PROJECT#solo", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "solo", revision: 1 } });
-  db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#solo", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "solo", role: "developer" });
+  db.set({ pk: `ORG#${COMPANY}#SLACK_WORKSPACES`, sk: "TEAM#T0TEAM1", entityType: "COMPANY_SLACK_WORKSPACE_VIEW", companyId: COMPANY, teamId: "T0TEAM1", boundAt: "2026-09-27T00:00:00.000Z", boundBy: "operator" });
+  binding("C0PAY0001", "payments-api");
+  binding("C0LEDGER1", "ledger");
+  revision("payments-api", 7);
+  revision("ledger", 2);
+  revision("solo", 1);
+  grant(developerId, "solo");
 });
 
 describe("GET /v1/dev/projects (FR-016, FR-013)", () => {
 
-  it("reads every page of grants and bindings", async () => {
-    db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#ledger", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "ledger", role: "developer" });
-    db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0DOCS001", teamId: "T0TEAM1", channelId: "C0DOCS001", projectName: "docs", updatedAt: "2026-09-27T00:00:00.000Z" });
-    db.set({ pk: "PROJECT#docs", sk: "REV#000000000003", entityType: "PROJECT", definition: { name: "docs", revision: 3 } });
-    channelMembers.mockResolvedValueOnce({ ok: true, memberOf: ["C0DOCS001", "C0PAY0001"] });
+  // #1650: the /v1/dev routes have no Slack workspace binding, so a company's channel bindings are not read there; only its grants list projects.
+  it("reads every page of the company's grants", async () => {
+    config.companies = inCompany.companies;
+    grant(developerId, "ledger");
     const original = db.send;
     const pagedStarts: unknown[] = [];
-    // One item per page for the grant and binding queries, so every page but the last has a LastEvaluatedKey.
+    // One item per page for the grant query, so every page but the last has a LastEvaluatedKey.
     vi.spyOn(db, "send").mockImplementation(async (command) => {
       const { constructor, input } = command;
       const pk = (input.ExpressionAttributeValues as Record<string, unknown> | undefined)?.[":pk"];
-      if (constructor.name !== "QueryCommand" || typeof pk !== "string" || !(pk.startsWith("MEMBER#") || pk.startsWith("SLACK_BINDING#"))) return original(command);
+      if (constructor.name !== "QueryCommand" || pk !== `ORG#${COMPANY}#MEMBER#${developerId}`) return original(command);
       const all = ((await original(command)) as { Items: Array<Record<string, unknown>> }).Items;
       const start = input.ExclusiveStartKey as { sk: string } | undefined;
       if (start !== undefined) pagedStarts.push(start);
@@ -87,20 +105,17 @@ describe("GET /v1/dev/projects (FR-016, FR-013)", () => {
       return { Items: item === undefined ? [] : [item], ...(index + 1 < all.length && item ? { LastEvaluatedKey: { pk: item.pk, sk: item.sk } } : {}) };
     });
     const body = JSON.parse((await call("/v1/dev/projects", claims())).body) as { projects: Array<{ name: string; access: string }> };
-    expect(body.projects.map((project) => [project.name, project.access])).toEqual([["docs", "channel"], ["ledger", "granted"], ["payments-api", "channel"], ["solo", "granted"]]);
-    expect(channelMembers).toHaveBeenCalledWith({ kind: "channel-members", slackUserId: "U0MAYA001", channelIds: ["C0DOCS001", "C0PAY0001"] });
-    expect(pagedStarts).toHaveLength(3); // one more grant page, two more binding pages
+    expect(body.projects.map((project) => [project.name, project.access])).toEqual([["ledger", "granted"], ["solo", "granted"]]);
+    expect(pagedStarts.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("fails closed, keeping grants, when the channel check throws", async () => {
-    const logs = captureLogs();
-    channelMembers.mockRejectedValueOnce(new Error("socket hang up"));
+  it("#1650: with no company, the old no-company grants and bindings list nothing", async () => {
+    db.set({ pk: `MEMBER#${developerId}`, sk: "PROJECT#solo", entityType: "MEMBERSHIP", ownerKey: developerId, projectName: "solo", role: "developer" });
+    db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAY0001", teamId: "T0TEAM1", channelId: "C0PAY0001", projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
+    db.set({ pk: "PROJECT#solo", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "solo", revision: 1 } });
     const response = await call("/v1/dev/projects", claims());
     expect(response.statusCode).toBe(200);
-    const body = JSON.parse(response.body) as { projects: Array<{ name: string }>; notices: string[] };
-    expect(body.projects.map((project) => project.name)).toEqual(["solo"]);
-    expect(body.notices).toEqual(["slack_unavailable"]);
-    expect(logs()).toEqual([{ component: "broker", event: "developer.channel_members_failed", reason: "threw", error: "Error" }]);
+    expect((JSON.parse(response.body) as { projects: unknown[] }).projects).toEqual([]);
   });
 
 });
@@ -358,27 +373,9 @@ describe("the metered Task People display read through DeveloperIdentity", () =>
   });
 });
 
-describe("GET /v1/dev/projects with the task policy (FR-014, FR-016)", () => {
-
-  it("names public bound channels when DeveloperIdentity can read them, and only flags private ones", async () => {
-    db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAYSEC1", teamId: "T0TEAM1", channelId: "C0PAYSEC1", projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
-    config.channelInfo = vi.fn(async () => ({ ok: true as const, channels: [
-      { channelId: "C0PAY0001", name: "payments-dev", isPrivate: false },
-      { channelId: "C0PAYSEC1", name: "payments-sec", isPrivate: true },
-    ] }));
-    channelMembers.mockResolvedValueOnce({ ok: true, memberOf: ["C0PAY0001"] });
-    const body = JSON.parse((await call("/v1/dev/projects", claims())).body) as { projects: Array<{ name: string; channels: unknown }> };
-    expect(body.projects.find((project) => project.name === "payments-api")?.channels).toEqual([
-      { channelId: "C0PAY0001", name: "payments-dev", isPrivate: false },
-      { channelId: "C0PAYSEC1", isPrivate: true },
-    ]);
-  });
-
-});
-
 describe("checkProjectAccess, FR-018's first three checks (FR-013, FR-014, FR-049, R10)", () => {
   const maya: DeveloperCaller = { developerId, sessionId: "s-1", amr: "slack", name: "Maya Chen", slackUserId: "U0MAYA001" };
-  const deps = () => ({ documentClient: db, tableName: "state", developer: config, now: () => T0 });
+  const deps = () => ({ documentClient: db, tableName: "state", developer: config, now: () => T0, ...inCompany });
   const refusal = async (project: string, caller: DeveloperCaller = maya) => {
     try {
       await checkProjectAccess(deps(), caller, project);
@@ -407,12 +404,13 @@ describe("checkProjectAccess, FR-018's first three checks (FR-013, FR-014, FR-04
     expect(channelMembers).not.toHaveBeenCalled();
   });
 
-  it("fails closed when the policy is damaged: no channel access, and tasks off even with a grant", async () => {
-    db.set({ pk: "PROJECT#payments-api", sk: "REV#000000000008", entityType: "PROJECT", definition: { name: "payments-api", revision: 8, developerTasks: { share: "sometimes" } } });
-    expect((await refusal("payments-api")).code).toBe("PROJECT_ACCESS_DENIED");
+  it("fails closed when the policy is damaged: no channel access, and no task even with a grant", async () => {
+    // In the company layout a revision whose policy does not parse is an unreadable revision: the project is left out (arch rule 9), never served with a guessed policy.
+    revision("payments-api", 8, { share: "sometimes" });
+    expect((await refusal("payments-api")).code).toBe("PROJECT_NOT_FOUND");
     expect(channelMembers).not.toHaveBeenCalled();
-    db.set({ pk: "PROJECT#solo", sk: "REV#000000000002", entityType: "PROJECT", definition: { name: "solo", revision: 2, developerTasks: { unknownField: true } } });
-    expect((await refusal("solo")).code).toBe("PROJECT_TASKS_DISABLED");
+    revision("solo", 2, { unknownField: true });
+    expect((await refusal("solo")).code).toBe("PROJECT_NOT_FOUND");
   });
 
   it("answers SLACK_UNAVAILABLE only when a channel could have given access and Slack is down", async () => {
@@ -432,7 +430,7 @@ describe("D2 task-person route dependencies", () => {
   const task = {
     pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId,
     developerId: nativeDeveloperId, provider: "slack", developerName: "Maya Chen", slackUserId: "U0MAYA001",
-    project: "payments-api", share: { teamId: "T0TEAM1", channelId: "C0PAY0001" },
+    project: "payments-api", share: { teamId: "T0TEAM1", channelId: "C0PAY0001" }, companyId: COMPANY,
   } as DeveloperTaskRecord;
 
   it.each(["tasks-disabled", "missing-project"] as const)("does not persist an owner demotion on a capability read when project authority is %s", async (mode) => {
@@ -443,19 +441,16 @@ describe("D2 task-person route dependencies", () => {
       people: [{ developerId: ownerId, slackUserId: "U0MAYA001", name: "Maya Chen", role: "owner" }] };
     db.set(storedTask);
     db.set(originalPeople);
-    db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAY0001", teamId: "T0TEAM1", channelId: "C0PAY0001",
-      projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
     if (mode === "tasks-disabled") {
-      db.set({ pk: `MEMBER#${ownerId}`, sk: "PROJECT#payments-api", entityType: "MEMBERSHIP", ownerKey: ownerId,
-        projectName: "payments-api", role: "developer" });
-      db.set({ pk: "PROJECT#payments-api", sk: "REV#000000000008", entityType: "PROJECT",
-        definition: { name: "payments-api", revision: 8, developerTasks: { enabled: false } } });
+      grant(ownerId, "payments-api");
+      revision("payments-api", 8, { enabled: false });
     } else {
-      db.delete("PROJECT#payments-api", "REV#000000000007");
+      db.delete(`ORG#${COMPANY}#PROJECT#payments-api`, "REV#000000000007");
+      db.delete(`ORG#${COMPANY}#PROJECT_CATALOG`, "PROJECT#payments-api");
     }
     config.taskPeopleConfiguration = { peopleChangesEnabled: false };
     config.taskPersonProof = async () => ({ ok: true, user: { id: "U0MAYA001", teamId: "T0TEAM1", name: "Maya Chen" }, memberOf: ["C0PAY0001"] });
-    const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0 }, nativeCaller);
+    const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0, ...inCompany }, nativeCaller);
 
     await expect(getTaskPeopleCapabilities(route, nativeCaller, taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
 
@@ -470,19 +465,17 @@ describe("D2 task-person route dependencies", () => {
       people: [{ developerId: ownerId, slackUserId: "U0MAYA001", name: "Maya Chen", role: "owner" }] };
     db.set(storedTask);
     db.set(originalPeople);
-    db.set({ pk: "PROJECT#payments-api", sk: "REV#000000000008", entityType: "PROJECT",
-      definition: { name: "payments-api", revision: 8, developerTasks: { enabled: true, channelMembersMayUse: false } } });
-    db.delete(`MEMBER#${ownerId}`, "PROJECT#payments-api");
+    revision("payments-api", 8, { enabled: true, channelMembersMayUse: false });
     config.taskPeopleConfiguration = { peopleChangesEnabled: false };
     config.taskPersonProof = async () => ({ ok: true, user: { id: "U0MAYA001", teamId: "T0TEAM1", name: "Maya Chen" }, memberOf: ["C0PAY0001"] });
-    const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0 }, nativeCaller);
+    const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0, ...inCompany }, nativeCaller);
 
     await expect(getTaskPeopleCapabilities(route, nativeCaller, taskId)).rejects.toMatchObject({ code: "TASK_ACCESS_DENIED" });
     expect(db.get(`DEVTASK#${taskId}`, "PEOPLE")).toMatchObject({ revision: 2, orphaned: true, people: [{ role: "denied" }] });
   });
 
-  it.each([{ grant: false, kept: "commenter", orphaned: true }, { grant: true, kept: "owner", orphaned: false }] as const)(
-    "ARCH RULING (b): an owner who is admitted by the project's Slack channel alone is read as a commenter; with an individual grant (%j) the owner stays", async ({ grant, kept, orphaned }) => {
+  it.each([{ withGrant: false, kept: "commenter", orphaned: true }, { withGrant: true, kept: "owner", orphaned: false }] as const)(
+    "ARCH RULING (b): an owner who is admitted by the project's Slack channel alone is read as a commenter; with an individual grant (%j) the owner stays", async ({ withGrant, kept, orphaned }) => {
       const ownerId = developerIdForSlackUser("U0MAYA001");
       const nativeCaller: DeveloperCaller = { ...maya, developerId: ownerId };
       // A task of the hosted core (not a Slack-native one, which keeps its channel rule), whose People list holds the Slack-native person.
@@ -494,12 +487,10 @@ describe("D2 task-person route dependencies", () => {
       db.set({ pk: `DEVTASK#${taskId}`, sk: `PERSON_SUBJECT#${ownerId}`, schemaVersion: 1, personId, developerId: ownerId, createdAt: "2026-09-27T00:00:00.000Z" });
       db.set({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision: 1, orphaned: false,
         people: [{ developerId: ownerId, slackUserId: "U0MAYA001", name: "Maya Chen", role: "owner" }] });
-      db.set({ pk: "SLACK_BINDING#T0TEAM1", sk: "CHANNEL#C0PAY0001", teamId: "T0TEAM1", channelId: "C0PAY0001", projectName: "payments-api", updatedAt: "2026-09-27T00:00:00.000Z" });
-      db.delete(`MEMBER#${ownerId}`, "PROJECT#payments-api");
-      if (grant) db.set({ pk: `MEMBER#${ownerId}`, sk: "PROJECT#payments-api", entityType: "MEMBERSHIP", ownerKey: ownerId, projectName: "payments-api", role: "developer" });
+      if (withGrant) grant(ownerId, "payments-api");
       config.taskPeopleConfiguration = { peopleChangesEnabled: false };
       config.taskPersonProof = async () => ({ ok: true, user: { id: "U0MAYA001", teamId: "T0TEAM1", name: "Maya Chen" }, memberOf: ["C0PAY0001"] });
-      const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0 }, nativeCaller);
+      const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0, ...inCompany }, nativeCaller);
 
       await getTaskPeopleCapabilities(route, nativeCaller, taskId);
 
@@ -509,7 +500,7 @@ describe("D2 task-person route dependencies", () => {
   it("fails closed when the trusted fresh-proof port is absent", async () => {
     db.set(task as unknown as Record<string, unknown>);
     delete config.taskPersonProof;
-    const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0 }, maya);
+    const route = developerTaskRouteDependencies({ documentClient: db, tableName: "state", developer: config, now: () => T0, ...inCompany }, maya);
     const check = Reflect.get(route, "checkTaskPerson") as ((value: DeveloperTaskRecord, id: string) => Promise<Record<string, unknown>>) | undefined;
 
     await expect(check?.(task, nativeDeveloperId)).rejects.toMatchObject({ code: "SLACK_UNAVAILABLE" });
@@ -568,7 +559,7 @@ describe("D2 task-person route dependencies", () => {
     config.taskPeopleConfiguration = { peopleChangesEnabled: false };
     config.taskPeopleDisplayRead = (request) => directory.taskPeopleDisplayRead(request);
     const route = developerTaskRouteDependencies(
-      { documentClient: db, tableName: "state", developer: config, now: () => clock },
+      { documentClient: db, tableName: "state", developer: config, now: () => clock, ...inCompany },
       caller,
     );
 
@@ -598,28 +589,4 @@ describe("the channel names through the DeveloperIdentity function (R10)", () =>
     expect(await channelInfoThroughLambda(async () => reply({ ok: false, error: "invalid_request" }))(request)).toEqual({ ok: false, error: "invalid_request" });
     expect(logs()).toEqual([{ component: "broker", event: "developer.channel_info_invalid_request", reason: "the identity function refused the broker's request; this is a broker bug" }]);
   });
-
-
-  it("lists channels by ID, logging the reason, when the names call throws", async () => {
-    const logs = captureLogs();
-    config.channelInfo = vi.fn(async () => { throw new Error("planted socket error"); });
-    const body = JSON.parse((await call("/v1/dev/projects", claims())).body) as { projects: Array<{ name: string; channels: unknown }> };
-    expect(body.projects.find((project) => project.name === "payments-api")?.channels).toEqual([{ channelId: "C0PAY0001" }]);
-    expect(logs()).toEqual([{ component: "broker", event: "developer.channel_info_failed", reason: "threw", error: "Error" }]);
-  });
 });
-
-describe("the projects list's cost and consistency (Task 7 fix round 1)", () => {
-  it("gives up on channel names at the deadline and lists the channels by ID", async () => {
-    const logs = captureLogs();
-    config.channelInfoDeadlineMs = 20;
-    config.channelInfo = vi.fn(() => new Promise<never>(() => undefined));
-    const response = await call("/v1/dev/projects", claims());
-    expect(response.statusCode).toBe(200);
-    const body = JSON.parse(response.body) as { projects: Array<{ name: string; channels: unknown }> };
-    expect(body.projects.find((project) => project.name === "payments-api")?.channels).toEqual([{ channelId: "C0PAY0001" }]);
-    expect(logs()).toEqual([{ component: "broker", event: "developer.channel_info_failed", reason: "deadline" }]);
-  });
-
-});
-

@@ -78,6 +78,8 @@ async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): P
   } else if (name === "client-planners") {
     const registry = signInClientsThroughLambda(async (payload) => ({ Payload: new TextEncoder().encode(JSON.stringify(await h.handler(JSON.parse(new TextDecoder().decode(payload)) as Parameters<typeof h.handler>[0]))) }));
     const admin = await createAdminChangeBroker({ signInClients: registry });
+    // #1650: the harness now seeds its project in a company's partition, which draws two fewer ids than the old registration did; keep the recorded id stream.
+    entropy.n += 2;
     if (enabled) {
       const input = admin.brokerInput as { developer: { companies?: ReturnType<typeof companyMembershipFromDynamo> } };
       // Use the actual administrator fixture's owner key, not a token's company claim.
@@ -167,10 +169,20 @@ export async function capture(name: typeof GOLDEN_NAMES[number], enabled = false
   return normalizeGolden(await captureRaw(name, enabled));
 }
 
+/** #1650: the access check's project list reads only a named company's partition, so the no-company (and built-in company) answer lists none of the old rows' projects; every other byte is as recorded. */
+const NO_COMPANY_PROJECTS: Partial<Record<typeof GOLDEN_NAMES[number], [string, string]>> = {
+  "access-token": ['\\"projects\\":[{\\"name\\":\\"shared-project\\",\\"access\\":\\"granted\\"}]', '\\"projects\\":[]'],
+  "access-id": ['\\"projects\\":[{\\"name\\":\\"shared-project\\",\\"access\\":\\"granted\\"}]', '\\"projects\\":[]'],
+};
+
 it.each(GOLDEN_NAMES)("unchanged sign-in bytes and rows: %s", async (name) => {
+  const recorded = readFileSync(`tests/fixtures/signin-company-goldens/${name}.json`, "utf8").trimEnd();
+  const swap = NO_COMPANY_PROJECTS[name];
+  if (swap !== undefined) expect(recorded).toContain(swap[0]);
+  const expected = swap === undefined ? recorded : recorded.replace(swap[0], swap[1]);
   for (const enabled of [false, true]) {
     const actual = JSON.stringify(await capture(name, enabled));
-    expect(actual, `company mode ${enabled}`).toBe(readFileSync(`tests/fixtures/signin-company-goldens/${name}.json`, "utf8").trimEnd());
+    expect(actual, `company mode ${enabled}`).toBe(expected);
   }
 });
 

@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  AgentXError, IMPLICIT_COMPANY_ID, ProjectSetupChecklistSchema, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, ProjectSetupEvalNoneResponseSchema, ProjectSetupSkipResponseSchema, SETUP_STATUS_ROWS, evalCommandFingerprintOf, workspaceProjectIndexValue,
+  AgentXError, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, ProjectSetupChecklistSchema, slackBindingPk, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, ProjectSetupEvalNoneResponseSchema, ProjectSetupSkipResponseSchema, SETUP_STATUS_ROWS, evalCommandFingerprintOf, workspaceProjectIndexValue,
   type SetupEvalDiscoveryReport,
 } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
@@ -20,6 +20,8 @@ import { evalDiscoveryDigest, evalDiscoveryKey } from "../../packages/broker/src
 import { journalKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { OPERATION_SK_PREFIX, workspaceKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
+import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { companyWorkspaceKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { companyProjectRow } from "../support/company-layout-projects.js";
 import { CLIENT_MEMBERS_NOT_ALLOWED } from "../../packages/broker/src/aws/developer-routes.js";
@@ -209,16 +211,9 @@ describe("the checklist's rows, each from its own records", () => {
     expect(SETUP_STATUS_ROWS.every((row) => row in body)).toBe(true);
   });
 
-  it("repos: a project with no readable repository is not done; a long list is cut at 32", async () => {
-    // A legacy project of the built-in company (its row is read as stored). DEC 254zzz80: in a named company's own partition such a row does not parse as a project at
-    // all (as the core reads it), so it is not found (below).
-    const h = harness(); h.join(ADA, IMPLICIT_COMPANY_ID, "admin");
-    h.project("empty", IMPLICIT_COMPANY_ID, [{ nope: true }]);
-    expect((await h.ok(PATH("empty"))).repos).toEqual({ state: "needs_you", count: 0, items: [] });
-    h.project("wide", IMPLICIT_COMPANY_ID, Array.from({ length: 40 }, (_, i) => ({ name: `r${i}`, url: `https://example.com/r${i}`, defaultBranch: "main" })));
-    const wide = (await h.ok(PATH("wide"))).repos;
-    expect(wide.count).toBe(32);
-    expect(wide.items[0]).toEqual({ name: "r0", defaultBranch: "main" });
+  it("repos: a company's current revision with no readable repository is refused, never reported missing", async () => {
+    // #1650: the built-in company's legacy project (read as stored, so unreadable or over-long repository lists reached this row) is gone; a company's project is read
+    // from its own partition, where such a row does not parse as a project at all.
     const named = companyA();
     named.db.set({ pk: `ORG#${A}#PROJECT#empty`, sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "empty", revision: 1, repositories: [{ nope: true }] } });
     // A named company's CURRENT revision that does not read is refused with the stable sentence (arch rule 9), not reported as a project that does not exist.
@@ -454,15 +449,20 @@ describe("the checklist's rows, each from its own records", () => {
     expect(await h.call("GET", PATH())).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
   });
 
-  it("Slack channel: the project's existing binding makes it done; the install's own team belongs to the implicit company only", async () => {
-    const h = harness();
-    h.join(ADA, IMPLICIT_COMPANY_ID, "admin"); h.project("alpha");
-    bindChannel(h, "alpha"); bindChannel(h, "other", "C0999ZZZZ");
-    expect((await h.ok()).slackChannel).toEqual({ state: "done", channels: [{ channelId: CHANNEL }] });
-    // Company A has the same project name bound in the install's team: it never sees the implicit company's binding.
+  it("Slack channel: the project's binding in its company's own Slack partition makes it done; an old unscoped binding or another company's never counts", async () => {
+    // An old unscoped binding of "alpha" on the install's team: never A's (#1650).
     const other = companyA();
     bindChannel(other, "alpha");
     expect((await other.ok()).slackChannel).toEqual({ state: "optional", channels: [] });
+    // A's own binding, for a workspace A holds (the workspace service says whose a team is); B's binding of a same-named project is never A's.
+    const h = companyA();
+    h.deps.workspaces = { requireCompany: async (team: string) => (team === TEAM ? A : B) };
+    for (const [company, team] of [[A, TEAM], [B, "T0BBBBBB1"]] as const) {
+      h.db.set({ ...companyWorkspaceKey(company, team), entityType: "COMPANY_SLACK_WORKSPACE_VIEW", teamId: team, companyId: company, boundAt: TIME, boundBy: "operator" });
+    }
+    const bindIn = (company: string, team: string, project: string, channelId: string) => h.db.set({ pk: slackBindingPk(company, team), sk: `CHANNEL#${channelId}`, teamId: team, channelId, projectName: project, updatedAt: TIME });
+    bindIn(A, TEAM, "alpha", CHANNEL); bindIn(A, TEAM, "other", "C0999ZZZZ"); bindIn(B, "T0BBBBBB1", "alpha", "C0888YYYY"); bindChannel(h, "alpha", "C0777XXXX");
+    expect((await h.ok()).slackChannel).toEqual({ state: "done", channels: [{ channelId: CHANNEL }] });
   });
 
   it("linear and invites have no Code state yet: optional, or skipped", async () => {
@@ -485,7 +485,7 @@ describe("the checklist's rows, each from its own records", () => {
     expect(status.slackChannel.state).toBe("done");
   });
 
-  it("first task: a setup run's workspace is not a task; a task a person started is, and the legacy partition counts for the implicit company only", async () => {
+  it("first task: a setup run's workspace is not a task; a task a person started is, and an old unscoped row never counts", async () => {
     const h = companyA();
     realTask(h, A, "alpha", "1", "setup_agent");
     expect((await h.ok()).firstTask).toEqual({ state: "needs_you", hasTask: false, canStart: false });
@@ -494,14 +494,10 @@ describe("the checklist's rows, each from its own records", () => {
     realTask(h, A, "alpha", "2");
     expect((await h.ok()).firstTask).toEqual({ state: "done", hasTask: true, canStart: false });
 
-    const legacy = harness();
-    legacy.join(ADA, IMPLICIT_COMPANY_ID, "admin"); legacy.project("alpha");
-    realTask(legacy, IMPLICIT_COMPANY_ID, "alpha", "3", undefined, true);
-    expect((await legacy.ok()).firstTask.hasTask).toBe(true);
-    // The same plain-named index row, seen from company A, is never read (company A reads its own partition only).
+    // #1650: a plain-named (unscoped) index row, seen from company A, is never read (company A reads its own partition only).
     const foreign = companyA();
     realTask(foreign, IMPLICIT_COMPANY_ID, "alpha", "4", undefined, true);
-    // A legacy row that names no company at all is the implicit company's: company A must not read it either.
+    // A legacy row that names no company at all: company A must not read it either.
     const bare = "88888888-8888-4888-8888-888888888881";
     foreign.db.set({ pk: `WORKSPACE#${bare}`, sk: "META", entityType: "WORKSPACE", id: bare, projectName: "alpha", workspaceProject: "alpha", workspaceCreatedAt: TIME });
     foreign.db.set({ pk: `WORKSPACE#${bare}`, sk: "DEVELOPER_TASK", entityType: "DEVELOPER_TASK_POINTER", taskId: "44444444-4444-4444-8444-000000000009" });
@@ -890,14 +886,13 @@ describe("who may read, and which company's project it is", () => {
     expect(await h.call("PUT", SKIPS(), { row: "invites", skipped: true })).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
   });
 
-  it("without a company layer: the install's one company, and only a person who may use the project", async () => {
+  it("#1650: without a company layer there is no project: reads and skips are refused, and nothing is written", async () => {
     const h = harness({ companies: false });
-    h.project("alpha"); h.grant(ADA, "alpha", "administrator"); h.project("closed");
-    const body = await h.ok();
-    expect(body.viewer).toEqual({ companyRole: null, projectAdmin: true, canSkip: true });
-    expect(await h.call("GET", PATH("closed"))).toEqual(NOT_FOUND);
-    expect(await h.call("PUT", SKIPS(), { row: "linear", skipped: true })).toMatchObject({ status: 200 });
-    expect(h.db.get(setupSkipsKey(IMPLICIT_COMPANY_ID, "alpha").pk, "META")).toMatchObject({ companyId: IMPLICIT_COMPANY_ID, skipped: ["linear"] });
+    h.project("alpha"); h.grant(ADA, "alpha", "administrator");
+    const refused = { status: 403, body: error("FORBIDDEN", NOT_IN_A_COMPANY_MESSAGE) };
+    expect(await h.call("GET", PATH())).toEqual(refused);
+    expect(await h.call("PUT", SKIPS(), { row: "linear", skipped: true })).toEqual(refused);
+    expect(h.db.find((item) => item.entityType === "PROJECT_SETUP_SKIPS")).toEqual([]);
   });
 });
 
@@ -1537,13 +1532,13 @@ describe("a project's members, for a live company owner or admin without a proje
     expect(await h.call("GET", MEMBERS())).toEqual(NOT_FOUND);
   });
 
-  it("refuses a removed owner, and anyone where the install has no company layer", async () => {
+  it("refuses a removed owner, and anyone where the install has no company layer (#1650: the no-company refusal)", async () => {
     const h = companyA();
     h.db.set({ pk: `COMPANY_MEMBER#${ADA}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: ADA, companyId: A, role: "owner", joinedAt: TIME, revokedAt: TIME });
     // A removed person's sign-in no longer resolves a company: the sign-in refusal, before any project is read.
     expect((await h.call("GET", MEMBERS())).status).toBe(401);
     const plain = harness({ companies: false });
     plain.join(ADA, A, "owner"); plain.project("alpha", A);
-    expect(await plain.call("GET", MEMBERS())).toEqual(REFUSED);
+    expect(await plain.call("GET", MEMBERS())).toEqual({ status: 403, body: error("FORBIDDEN", NO_COMPANY_REFUSED) });
   });
 });

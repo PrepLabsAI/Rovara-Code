@@ -3,14 +3,13 @@ import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
-  AgentXError, AgentXNameSchema, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PolicyRowsSchema, POLICY_FIELDS, PROJECT_CATALOG_PK, agentXError, projectCatalogKey, companyScoped, policyFieldPageOnly, ON_THE_WEBSITE_MESSAGE,
-  canonicalJson, companyLog, orgProjectCatalogKey, orgProjectCatalogPk, orgSettingsKey, projectRevisionKey, createRowsPolicySource, withPolicyHookValues, type HostedPolicyHookSettings, type PolicySource, type PolicyRows, type ResolvedPolicy,
+  AgentXError, AgentXNameSchema, OrgIdSchema, OrgRoleSchema, PolicyRowsSchema, POLICY_FIELDS, agentXError, companyScoped, policyFieldPageOnly, ON_THE_WEBSITE_MESSAGE,
+  canonicalJson, companyLog, orgProjectCatalogKey, orgProjectCatalogPk, projectRevisionKey, createRowsPolicySource, withPolicyHookValues, type HostedPolicyHookSettings, type PolicySource, type PolicyRows, type ResolvedPolicy,
 } from "@agentx/contracts";
 import { createPolicyHookClient, policyHookValuesAsker, type PolicyHookClientOptions } from "../core/policy-hook/index.js";
 import { createHostedPolicyHookClient } from "../core/policy-hook/hosted.js";
-import { projectGrant } from "./admin-actions.js";
-import { Membership, boundedCompanyReads, membershipKey, ownPartitionRow, recordInCompany, resolveCompany } from "./company-check.js";
-import { grantKeyFor } from "./company-layout.js";
+import { Membership, boundedCompanyReads, membershipKey, ownPartitionRow, resolveCompany } from "./company-check.js";
+import { grantKeyFor, requireNamedCompany } from "./company-layout.js";
 import type { DeveloperCaller, DeveloperRouteDependencies } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 
@@ -135,7 +134,6 @@ async function settingsView(policy: ReturnType<typeof createProjectSettingsPolic
 
 // ---- Where a company's projects live (shared by the settings page and the S3 compliance list). ----
 type Sender = { send(command: unknown): Promise<unknown> };
-const catalogFlag = z.object({ verifiedAt: z.iso.datetime(), count: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), runId: z.string().min(1).max(100) });
 const positiveRevision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
 /** A catalog row or selected revision that does not read as this company's: fixed words, and the one drift event under only the caller's company. */
@@ -144,15 +142,6 @@ function catalogDrift(companyId: string): never {
   throw agentXError("RUNTIME_UNAVAILABLE", "settings unavailable");
 }
 
-/** A named company's projects live only in its own partition (ORG#<company>#PROJECT_CATALOG and ORG#<company>#PROJECT#<name> REV# rows): that partition is authoritative and is read
- * without any flag. Only the implicit company (Code's legacy single-company data, D1) may still have its projects in the install-wide shared catalog; it reads its partition once the
- * controller has verified and marked it (PROJECT_CATALOG_INDEX), and the shared rows before that. */
-async function readsOwnPartition(client: Sender, tableName: string, companyId: string): Promise<boolean> {
-  if (companyId !== IMPLICIT_COMPANY_ID) return true;
-  const flag = await client.send(new GetCommand({ TableName: tableName, Key: orgSettingsKey(companyId, "PROJECT_CATALOG_INDEX"), ConsistentRead: true })) as { Item?: unknown };
-  if (flag.Item !== undefined && !catalogFlag.safeParse(flag.Item).success) throw agentXError("RUNTIME_UNAVAILABLE", "settings unavailable");
-  return flag.Item !== undefined;
-}
 
 /** The company's own catalog row for one name, as stored (undefined: the company has no project of that name). */
 async function readCatalogRow(client: Sender, tableName: string, companyId: string, name: string): Promise<Record<string, unknown> | undefined> {
@@ -181,9 +170,8 @@ async function selectedRevisionHolds(client: Sender, tableName: string, companyI
     && typeof definition === "object" && definition !== null && definition.name === name && definition.revision === revision;
 }
 
-/** The person's grant on a project of a company that keeps its projects in its own partition. DEC 254zzz80: a NAMED company's grant lives in its own partition too
- * (`ORG#<company>#MEMBER#<person>` / `PROJECT#<id>`, company-layout.ts) and is the only one read for it; the implicit company's marked partition keeps the legacy grant row
- * (`MEMBER#<person>` / `PROJECT#<id>`). A row that names another company (or a malformed one), or another project, is refused. */
+/** The person's grant on a project of the company, in its own partition (`ORG#<company>#MEMBER#<person>` / `PROJECT#<id>`, company-layout.ts). A row that names another company
+ * (or a malformed one), or another project, is refused. */
 async function partitionProjectGrant(client: Sender, tableName: string, project: string, personId: string, companyId: string): Promise<{ role: "developer" | "administrator" } | undefined> {
   const key = grantKeyFor(companyId, personId, project);
   const response = await client.send(new GetCommand({ TableName: tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> };
@@ -224,30 +212,18 @@ async function checkedSettingsRoute(deps: DeveloperRouteDependencies, caller: De
   // Settings always require live membership, including installs that have not enabled other R4 routes.
   const companyId = await budget.read(() => resolveCompany(deps.companies ?? deps.developer.companies, caller.developerId));
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", "company membership required");
-  // The project must be this company's, read from where the company's projects live (the same rule as the S3 compliance list): a named company's own partition (its catalog
-  // pointer and the selected revision), the implicit company's partition once it is marked, else the implicit company's legacy shared rows. Another company's project, an
-  // unknown one and a shared-only row of a named company are one answer: "project not found".
-  const partition = await readsOwnPartition(client, deps.tableName, companyId);
-  if (partition) {
-    const pointer = await readCatalogRow(client, deps.tableName, companyId, projectName);
-    if (pointer === undefined) throw agentXError("NOT_FOUND", "project not found");
-    const selected = catalogPointer(pointer, companyId);
-    if (selected === undefined || selected.name !== projectName || !await selectedRevisionHolds(client, deps.tableName, companyId, selected.name, selected.revision)) catalogDrift(companyId);
-  } else {
-    const project = await client.send(new QueryCommand({ TableName: deps.tableName,
-      KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)", ExpressionAttributeValues: { ":pk": `PROJECT#${projectName}`, ":rev": "REV#" },
-      ConsistentRead: true, ScanIndexForward: false, Limit: 1,
-    })) as { Items?: unknown[] };
-    const projectRow = project.Items?.[0];
-    if (projectRow === undefined || !recordInCompany(projectRow, companyId)) throw agentXError("NOT_FOUND", "project not found");
-  }
+  requireNamedCompany(companyId);
+  // The project must be this company's, read from its own partition (its catalog pointer and the selected revision; the same rule as the S3 compliance list). Another company's
+  // project and an unknown one are one answer: "project not found".
+  const pointer = await readCatalogRow(client, deps.tableName, companyId, projectName);
+  if (pointer === undefined) throw agentXError("NOT_FOUND", "project not found");
+  const selected = catalogPointer(pointer, companyId);
+  if (selected === undefined || selected.name !== projectName || !await selectedRevisionHolds(client, deps.tableName, companyId, selected.name, selected.revision)) catalogDrift(companyId);
   // Who may change (L2-5 b, DEC 254n's rule as #839's lifecycleAccess): the project's administrator changes any setting; a live company owner or admin who is not one may change
   // only the per-task spending limit (checked below, once the body and the stored row are read); anyone else is refused before the body is read.
   let basis: "project-admin" | "company-owner" | "company-admin" | undefined;
   if (request.method === "PUT") {
-    const grant = partition
-      ? await partitionProjectGrant(client, deps.tableName, projectName, caller.developerId, companyId)
-      : await projectGrant({ documentClient: client, tableName: deps.tableName }, projectName, caller.developerId, companyId);
+    const grant = await partitionProjectGrant(client, deps.tableName, projectName, caller.developerId, companyId);
     if (grant?.role === "administrator") basis = "project-admin";
     else {
       const role = await liveCompanyRole(client, deps.developer.signInTableName, caller.developerId, companyId);
@@ -339,13 +315,8 @@ export async function projectSettingsRoute(deps: DeveloperRouteDependencies, cal
 // ---- M4a slice 3 (TE-D8): the company admin's view of every project against the company's bounds. Read-only. ----
 const COMPLIANCE_LIMIT_DEFAULT = 20;
 const COMPLIANCE_LIMIT_MAX = 50;
-/** One call looks at no more catalog names than this, whatever other companies hold, and ends with a cursor when it stops early. */
-const COMPLIANCE_EXAMINE_MAX = 200;
-const COMPLIANCE_CATALOG_PAGE = 50;
 const COMPLIANCE_READS_AT_ONCE = 8;
 const COMPLIANCE_HOOK_AT_ONCE = 4;
-/** The cursor's count of already-looked-at catalog entries after the last returned project (re-read, not re-checked, on the next call). */
-const COMPLIANCE_SKIP_MAX = 1000;
 /** No new row starts after this long (the company read budget is 10 s and one rules-service answer may take 5 s), so a slow rules service ends the page early instead of failing it. */
 const COMPLIANCE_ROW_DEADLINE_MS = 4000;
 const invalidCompliance = () => agentXError("CONFIG_INVALID", "invalid settings compliance request");
@@ -360,7 +331,7 @@ async function inBatches<T, R>(items: readonly T[], size: number, work: (item: T
   return out;
 }
 
-function complianceQuery(url: URL, partition: boolean, companyId: string): { limit: number; base: string | undefined; skip: number; filter: boolean } {
+function complianceQuery(url: URL, companyId: string): { limit: number; base: string | undefined; skip: number; filter: boolean } {
   const names = new Set<string>();
   for (const key of url.searchParams.keys()) {
     if ((key !== "limit" && key !== "cursor" && key !== "filter") || names.has(key)) throw invalidCompliance();
@@ -369,26 +340,19 @@ function complianceQuery(url: URL, partition: boolean, companyId: string): { lim
   const limitText = url.searchParams.get("limit");
   const limit = limitText === null ? COMPLIANCE_LIMIT_DEFAULT : /^[1-9][0-9]{0,2}$/.test(limitText) ? Number(limitText) : 0;
   if (limit < 1 || limit > COMPLIANCE_LIMIT_MAX) throw invalidCompliance();
-  // Company partition (v2): a canonical cursor bound to the caller's company and one of its own catalog names. Legacy shared catalog (v1, implicit company only): a position in the
-  // install-wide catalog that never holds another company's name: "<the last name this call returned>~<how many catalog entries after it were already looked at>". Either way the name
-  // must be one of THIS company's projects (checked below, with the same refusal for a foreign or unknown name), so a made-up cursor learns nothing beyond a count.
+  // A canonical cursor (v2) bound to the caller's company and one of its own catalog names. The name must be one of THIS company's projects (checked below, with the same refusal
+  // for a foreign or unknown name), so a made-up cursor learns nothing.
   const cursorText = url.searchParams.get("cursor");
-  let base: string | undefined; let skip = 0;
+  let base: string | undefined; const skip = 0;
   if (cursorText !== null) {
-    if (partition) {
-      try {
-        if (cursorText.length > 512 || !/^c2\.[A-Za-z0-9_-]+$/.test(cursorText)) throw invalidCompliance();
-        const encoded = cursorText.slice(3), bytes = Buffer.from(encoded, "base64url");
-        if (bytes.toString("base64url") !== encoded) throw invalidCompliance();
-        const cursor = z.object({ v: z.literal(2), companyId: OrgIdSchema, after: AgentXNameSchema }).strict().parse(JSON.parse(bytes.toString("utf8")));
-        if (cursor.companyId !== companyId || complianceCursor(cursor.companyId, cursor.after) !== cursorText) throw invalidCompliance();
-        base = cursor.after;
-      } catch { throw invalidCompliance(); }
-    } else {
-      const parts = /^([a-z][a-z0-9-]{0,62})?~([0-9]{1,4})$/.exec(cursorText);
-      if (parts === null || Number(parts[2]) > COMPLIANCE_SKIP_MAX) throw invalidCompliance();
-      base = parts[1]; skip = Number(parts[2]);
-    }
+    try {
+      if (cursorText.length > 512 || !/^c2\.[A-Za-z0-9_-]+$/.test(cursorText)) throw invalidCompliance();
+      const encoded = cursorText.slice(3), bytes = Buffer.from(encoded, "base64url");
+      if (bytes.toString("base64url") !== encoded) throw invalidCompliance();
+      const cursor = z.object({ v: z.literal(2), companyId: OrgIdSchema, after: AgentXNameSchema }).strict().parse(JSON.parse(bytes.toString("utf8")));
+      if (cursor.companyId !== companyId || complianceCursor(cursor.companyId, cursor.after) !== cursorText) throw invalidCompliance();
+      base = cursor.after;
+    } catch { throw invalidCompliance(); }
   }
   const filterText = url.searchParams.get("filter");
   if (filterText !== null && filterText !== "below_company_bound") throw invalidCompliance();
@@ -413,72 +377,29 @@ async function checkedComplianceRoute(deps: DeveloperRouteDependencies, caller: 
   } catch { throw agentXError("AUTH_REQUIRED", "company membership required"); }
   const checkedRole = OrgRoleSchema.safeParse(role);
   if (!checkedRole.success || (checkedRole.data !== "admin" && checkedRole.data !== "owner")) throw agentXError("FORBIDDEN", "company administrator required");
-  // Where the company's projects live: see readsOwnPartition.
-  const partition = await readsOwnPartition(client, deps.tableName, companyId);
-  const query = complianceQuery(url, partition, companyId);
-  if (query.base !== undefined && partition) {
+  // The company's projects live in its own partition. #1650: no company (or the built-in one) is refused.
+  requireNamedCompany(companyId);
+  const query = complianceQuery(url, companyId);
+  if (query.base !== undefined) {
     try {
       if (await readCatalogRow(client, deps.tableName, companyId, query.base) === undefined) throw invalidCompliance();
     } catch { throw invalidCompliance(); }
   }
-  if (query.base !== undefined && !partition) {
-    const own = await client.send(new QueryCommand({ TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-      ExpressionAttributeValues: { ":pk": `PROJECT#${query.base}`, ":rev": "REV#" }, ConsistentRead: true, ScanIndexForward: false, Limit: 1 })) as { Items?: unknown[] };
-    if (own.Items?.[0] === undefined || !recordInCompany(own.Items[0], companyId)) throw invalidCompliance();
-  }
 
-  // Company partition: every row is this company's by its key; a row naming another company, or a catalog pointer whose selected revision is missing or not a project of that name,
-  // is drift and fails closed. Legacy shared catalog (implicit company only): the install's catalog holds every company's names, so each name is kept only if its latest revision belongs
-  // to THIS company (the same check the project page makes). The scan position (`base`, `skip`) only ever names a project of this company, or counts entries.
+  // Every row is this company's by its key; a row naming another company, or a catalog pointer whose selected revision is missing or not a project of that name, is drift and
+  // fails closed.
   const names: string[] = [];
-  let base = query.base; let skip = query.skip; let toSkip = query.skip; let examined = 0; let exhausted = false;
   let nextCursor: string | null;
-  if (partition) {
-    const drift = () => catalogDrift(companyId);
-    const page = await client.send(new QueryCommand({ TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-      ExpressionAttributeValues: { ":pk": orgProjectCatalogPk(companyId), ":prefix": "PROJECT#" }, ConsistentRead: true, Limit: query.limit,
-      ...(query.base === undefined ? {} : { ExclusiveStartKey: orgProjectCatalogKey(companyId, query.base) }) })) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
-    const candidates = (page.Items ?? []).map((item) => catalogPointer(item, companyId) ?? drift());
-    const selected = await inBatches(candidates, COMPLIANCE_READS_AT_ONCE, async ({ name, revision }) => selectedRevisionHolds(client, deps.tableName, companyId, name, revision));
-    if (selected.some(own => !own)) drift();
-    names.push(...candidates.map(({ name }) => name));
-    if (page.LastEvaluatedKey !== undefined && names.length === 0) drift();
-    nextCursor = page.LastEvaluatedKey === undefined ? null : complianceCursor(companyId, names[names.length - 1]!);
-  } else {
-    let startKey: Record<string, unknown> | undefined = base === undefined ? undefined : projectCatalogKey(base);
-    while (names.length < query.limit && examined < COMPLIANCE_EXAMINE_MAX) {
-      const page = await client.send(new QueryCommand({ TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-        ExpressionAttributeValues: { ":pk": PROJECT_CATALOG_PK, ":prefix": "PROJECT#" }, ConsistentRead: true,
-        Limit: toSkip > 0 ? COMPLIANCE_CATALOG_PAGE : Math.min(COMPLIANCE_CATALOG_PAGE, COMPLIANCE_EXAMINE_MAX - examined),
-        ...(startKey === undefined ? {} : { ExclusiveStartKey: startKey }) })) as { Items?: Array<{ sk?: unknown }>; LastEvaluatedKey?: Record<string, unknown> };
-      startKey = page.LastEvaluatedKey;
-      const dropped = Math.min(toSkip, (page.Items ?? []).length);
-      toSkip -= dropped;
-      const items = (page.Items ?? []).slice(dropped);
-      // A catalog name that is not a valid project name is corrupt data: stop (fixed words) rather than skip it and cut the list silently.
-      const candidates = items.map((item) => {
-        const parsed = typeof item.sk === "string" && item.sk.startsWith("PROJECT#") ? AgentXNameSchema.safeParse(item.sk.slice("PROJECT#".length)) : undefined;
-        if (parsed?.success !== true) throw agentXError("RUNTIME_UNAVAILABLE", "settings unavailable");
-        return parsed.data;
-      });
-      const inCompany = await inBatches(candidates, COMPLIANCE_READS_AT_ONCE, async (name) => {
-        const latest = await client.send(new QueryCommand({ TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :rev)",
-          ExpressionAttributeValues: { ":pk": `PROJECT#${name}`, ":rev": "REV#" }, ConsistentRead: true, ScanIndexForward: false, Limit: 1 })) as { Items?: unknown[] };
-        return latest.Items?.[0] !== undefined && recordInCompany(latest.Items[0], companyId);
-      });
-      let stoppedAt: number | undefined;
-      for (let index = 0; index < candidates.length; index++) {
-        examined++;
-        if (inCompany[index]) { names.push(candidates[index]!); base = candidates[index]!; skip = 0; } else skip++;
-        if (names.length === query.limit) { stoppedAt = index; break; }
-      }
-      if (startKey === undefined && (stoppedAt === undefined || stoppedAt === candidates.length - 1)) { exhausted = true; break; }
-      budget.check();
-    }
-    if (!exhausted && skip > COMPLIANCE_SKIP_MAX) throw agentXError("CONFIG_INVALID", "company read limit exceeded");
-    nextCursor = exhausted ? null : `${base ?? ""}~${skip}`;
-
-  }
+  const drift = () => catalogDrift(companyId);
+  const page = await client.send(new QueryCommand({ TableName: deps.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: { ":pk": orgProjectCatalogPk(companyId), ":prefix": "PROJECT#" }, ConsistentRead: true, Limit: query.limit,
+    ...(query.base === undefined ? {} : { ExclusiveStartKey: orgProjectCatalogKey(companyId, query.base) }) })) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
+  const candidates = (page.Items ?? []).map((item) => catalogPointer(item, companyId) ?? drift());
+  const selected = await inBatches(candidates, COMPLIANCE_READS_AT_ONCE, async ({ name, revision }) => selectedRevisionHolds(client, deps.tableName, companyId, name, revision));
+  if (selected.some(own => !own)) drift();
+  names.push(...candidates.map(({ name }) => name));
+  if (page.LastEvaluatedKey !== undefined && names.length === 0) drift();
+  nextCursor = page.LastEvaluatedKey === undefined ? null : complianceCursor(companyId, names[names.length - 1]!);
 
   // Each row is the project page's own answer, read through the same source. A row that cannot be read or answered says so; it is never defaulted or dropped. Rows start four at a
   // time and stop starting once the time is nearly used up: the page then ends early with a cursor at the last row done.
@@ -497,7 +418,7 @@ async function checkedComplianceRoute(deps: DeveloperRouteDependencies, caller: 
   };
   const rows: Array<Awaited<ReturnType<typeof rowOf>>> = [];
   while (rows.length < names.length) {
-    if (rows.length > 0 && deps.now() - startedAt > COMPLIANCE_ROW_DEADLINE_MS) { nextCursor = partition ? complianceCursor(companyId, names[rows.length - 1]!) : `${names[rows.length - 1]!}~0`; break; }
+    if (rows.length > 0 && deps.now() - startedAt > COMPLIANCE_ROW_DEADLINE_MS) { nextCursor = complianceCursor(companyId, names[rows.length - 1]!); break; }
     rows.push(...await Promise.all(names.slice(rows.length, rows.length + COMPLIANCE_HOOK_AT_ONCE).map(rowOf)));
   }
   budget.check();

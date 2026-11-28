@@ -15,9 +15,7 @@ import {
   AgentXNameSchema,
   CHANNEL_MEMBERS_MAX_CHANNELS,
   FailureIndexRecordSchema,
-  INDEX_EXPIRY_ATTRIBUTE,
-  PROJECT_CATALOG_PK,
-  SlackTeamIdSchema,
+  INDEX_EXPIRY_ATTRIBUTE, SlackTeamIdSchema,
   SlackUserIdSchema,
   TaskUsageTelemetrySchema,
   UsageIndexRecordSchema,
@@ -102,11 +100,13 @@ export async function getStateItem(deps: AdminReadDependencies, key: { pk: strin
   return response.Item;
 }
 
-/** The latest revision's record, or undefined when the project has none. */
+/**
+ * The latest revision's record of a project found by name alone: none (#1650). Every project belongs to a company and lives in its partition, and these install-admin reads name
+ * no company, so no name is found here; #1662 removes the name-only admin routes.
+ */
 export async function latestProjectRecord(deps: AdminReadDependencies, name: string): Promise<LatestProjectRecord | undefined> {
-  const [item] = await queryAllItems(deps, `PROJECT#${name}`, "REV#", { limit: 1, newestFirst: true });
-  if (item === undefined) return undefined;
-  return item as unknown as LatestProjectRecord;
+  void deps; void name;
+  return undefined;
 }
 
 type LatestProjectRecord = { definition: ProjectDefinition; runtimeBinding: { deploymentMode: string }; registeredAt: string };
@@ -119,23 +119,10 @@ export async function adminProjectNames(deps: AdminReadDependencies, identity: A
   return (await adminProjects(deps, identity)).map((project) => project.name);
 }
 
-/** A3's names with each one's latest revision, read once: the read that proves a name also serves the list and the health route. */
+/** A3's names with each one's latest revision. #1650: none; projects found by name alone (no company) do not exist (latestProjectRecord). */
 export async function adminProjects(deps: AdminReadDependencies, identity: AuthenticatedIdentity): Promise<Array<{ name: string; latest: LatestProjectRecord }>> {
-  const [catalog, bindings, memberships] = await Promise.all([
-    queryAllItems(deps, PROJECT_CATALOG_PK, "PROJECT#"),
-    deps.slackTeamId === undefined ? Promise.resolve([]) : queryAllItems(deps, channelBindingPartition(SLACK_CHANNEL, deps.slackTeamId), channelBindingSortPrefix(SLACK_CHANNEL)),
-    queryAllItems(deps, `MEMBER#${identity.ownerKey}`, "PROJECT#"),
-  ]);
-  const names = new Set<string>();
-  for (const item of catalog) if (typeof item.name === "string") names.add(item.name);
-  for (const item of bindings) if (typeof item.projectName === "string") names.add(item.projectName);
-  for (const item of memberships) if (typeof item.projectName === "string") names.add(item.projectName);
-  const sorted = [...names].sort();
-  const latest = await Promise.all(sorted.map((name) => latestProjectRecord(deps, name)));
-  return sorted.flatMap((name, index) => {
-    const record = latest[index];
-    return record === undefined ? [] : [{ name, latest: record }];
-  });
+  void deps; void identity;
+  return [];
 }
 
 type Definition = Omit<ProjectDefinition, "integrations"> & { integrations?: { githubMcp?: unknown; connectors?: Array<{ name?: unknown; type?: unknown }> } };

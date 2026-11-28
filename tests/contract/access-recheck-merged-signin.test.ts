@@ -12,7 +12,7 @@ const FIRST = "a".repeat(64), MIDDLE = "b".repeat(64), PERSON = "c".repeat(64), 
 const layouts = ["code-company", "install-company", "legacy"] as const;
 type Layout = typeof layouts[number];
 
-function world(layout: Layout, method: "oidc" | "slack" = "oidc", tokenClient = "web-app") {
+function world(layout: Layout, method: "oidc" | "slack" = "oidc", tokenClient = "web-app", companyId: string = IMPLICIT_COMPANY_ID) {
   const db = new FakeDynamoDb({ seed: 21 });
   const reads: Array<{ pk: string; consistent: boolean }> = [];
   const writes: string[] = [];
@@ -27,7 +27,7 @@ function world(layout: Layout, method: "oidc" | "slack" = "oidc", tokenClient = 
   db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app",
     redirectUris: ["https://web.example.test/callback"], loopback: false, installLevel: true, fullAccess: true, createdAt: TIME, updatedAt: TIME, updatedBy: "admin" });
   if (layout === "code-company") {
-    db.set({ ...membershipKey(PERSON), entityType: "COMPANY_MEMBERSHIP", personId: PERSON, companyId: IMPLICIT_COMPANY_ID, role: "member", joinedAt: TIME });
+    db.set({ ...membershipKey(PERSON), entityType: "COMPANY_MEMBERSHIP", personId: PERSON, companyId, role: "member", joinedAt: TIME });
   } else if (layout === "install-company") {
     db.set({ pk: `DEVELOPER_ORG#${PERSON}`, sk: "ORG", orgId: IMPLICIT_COMPANY_ID });
     db.set({ pk: `ORG#${IMPLICIT_COMPANY_ID}`, sk: `MEMBER#${PERSON}`, role: "member" });
@@ -159,11 +159,21 @@ it("allows eight live merge hops, but refuses a ninth and a read fault in a midd
 const paths = ["client read", "client write", "direct code-settings write", "CLI", "review cookie"] as const;
 type AccessPath = typeof paths[number];
 
+// #1650: every project is a company's, so the project these paths reach lives in a named company's partition.
+const COMPANY = "org_mergedsigninaaaaaaaa";
+
 function pathWorld(path: AccessPath) {
-  const w = world("legacy", "oidc", path === "CLI" ? AGENTX_CLI_CLIENT_ID : "web-app");
+  // A Slack session: a named company's OIDC session is the company issuer's, which this file does not model; the merge walk is the same for both methods.
+  const w = world("code-company", "slack", path === "CLI" ? AGENTX_CLI_CLIENT_ID : "web-app", COMPANY);
   w.changeSession({ administrator: true });
-  w.db.set({ pk: "PROJECT#sample", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "sample", revision: 1 } });
-  w.db.set({ pk: `MEMBER#${PERSON}`, sk: "PROJECT#sample", entityType: "MEMBERSHIP", ownerKey: PERSON, projectName: "sample", role: "administrator" });
+  w.db.set({ pk: `ORG#${COMPANY}#PROJECT_CATALOG`, sk: "PROJECT#sample", entityType: "PROJECT_CATALOG", companyId: COMPANY, name: "sample", latestRevision: 1 });
+  w.db.set({ pk: `ORG#${COMPANY}#PROJECT#sample`, sk: "REV#000000000001", entityType: "PROJECT", companyId: COMPANY, definition: {
+    name: "sample", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
+    repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
+  } });
+  w.db.set({ pk: `ORG#${COMPANY}#MEMBER#${PERSON}`, sk: "PROJECT#sample", entityType: "MEMBERSHIP", ownerKey: PERSON, projectName: "sample", role: "administrator" });
+  // The member the client write grants is in the same company (a person of another company is never found).
+  w.db.set({ ...membershipKey(OTHER), entityType: "COMPANY_MEMBERSHIP", personId: OTHER, companyId: COMPANY, role: "member", joinedAt: TIME });
   const cookieId = "00000000-0000-4000-8000-000000000021";
   if (path === "CLI" || path === "review cookie") w.changeSession({ clientId: undefined });
   if (path === "CLI") Object.assign(w.claims, { iss: w.deps.developer.issuer, aud: DEVELOPER_TOKEN_AUDIENCE });
@@ -171,7 +181,7 @@ function pathWorld(path: AccessPath) {
     if (path === "client read") return w.request("GET", "/v1/dev/client/projects/sample");
     if (path === "client write") return w.request("PUT", `/v1/dev/client/projects/sample/members/${OTHER}`);
     if (path === "direct code-settings write") {
-      const row = w.db.get(`CODE_SETTINGS#${IMPLICIT_COMPANY_ID}#sample`, "CODE_SETTINGS");
+      const row = w.db.get(`CODE_SETTINGS#${COMPANY}#sample`, "CODE_SETTINGS");
       return w.request("PUT", "/v1/dev/client/projects/sample/code-settings", {
         requestId: "00000000-0000-4000-8000-000000000022", expectedRevision: (row?.settings as { revision: number } | undefined)?.revision ?? 0, codeReviewers: ["reviewer"],
       });

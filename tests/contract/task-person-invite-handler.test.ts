@@ -8,8 +8,10 @@ import { taskPersonInviteClaimDigest } from "../../packages/broker/src/developer
 import type { TaskPersonCheck } from "../../packages/broker/src/developer/task-people.js";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
-/** The built-in company: a task that names no company is its (taskCompanyId). */
+/** The built-in placeholder company: no task's company (#1650). */
 const IMPLICIT = "org_00000000000000000000";
+/** #1650: the task's company, whose own partition holds the project, the grant and the binding. */
+const COMPANY = `org_${"c".repeat(20)}`;
 const requestId = "22222222-2222-4222-8222-222222222222";
 const personId = "33333333-3333-4333-8333-333333333333";
 const actorId = "a".repeat(64);
@@ -31,7 +33,7 @@ function fixture(overrides: Partial<TaskPersonInviteHandlerPorts> = {}) {
   };
   const task = { pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId,
     developerId: actorId, provider: "slack", developerName: "Owner", client: "test", project: "project-alpha",
-    title: "Task", workspaceId: "w", ownerKey: actorId, conversationId: "c", startingRevision: 1, charge: { member: { pk: "m", sk: "m" }, organization: { pk: "o", sk: "o" } },
+    title: "Task", workspaceId: "w", ownerKey: actorId, companyId: COMPANY, conversationId: "c", startingRevision: 1, charge: { member: { pk: "m", sk: "m" }, organization: { pk: "o", sk: "o" } },
     shared: true, share: { teamId, channelId, threadTs: "1695500000.000081", mode: "continue", sharedReason: "requested", sharedAt: new Date(now - 10_000).toISOString() },
     workflow: { revision: 4, stage: "IMPLEMENT", state: "READY" }, createdAt: new Date(now - 30_000).toISOString(), updatedAt: new Date(now - 1_000).toISOString() };
   const people = { pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision: 1, orphaned: false,
@@ -57,20 +59,20 @@ function fixture(overrides: Partial<TaskPersonInviteHandlerPorts> = {}) {
   let clock = now;
   const receipts = new Map<string, TaskPersonInviteExecutionReceipt>();
   const send = vi.fn(async () => ({ kind: "accepted" as const }));
-  const projectRevision = { pk: "PROJECT#project-alpha", sk: "REV#000000000007", revision: 7, developerTasksPresent: false };
+  const projectRevision = { pk: `ORG#${COMPANY}#PROJECT#project-alpha`, sk: "REV#000000000007", revision: 7, developerTasksPresent: false };
   const actorAuthority: TaskPersonProjectAuthorityWitness = {
     taskId, developerId: actorId, project: "project-alpha", access: "granted", projectRevision,
-    membership: { pk: `MEMBER#${actorId}`, sk: "PROJECT#project-alpha", projectName: "project-alpha", role: "developer" },
+    membership: { pk: `ORG#${COMPANY}#MEMBER#${actorId}`, sk: "PROJECT#project-alpha", projectName: "project-alpha", role: "developer" },
   };
   const targetAuthority: TaskPersonProjectAuthorityWitness = {
     taskId, developerId: targetId, project: "project-alpha", access: "channel", projectRevision,
-    binding: { pk: `SLACK_BINDING#${teamId}`, sk: "CHANNEL#C0OTHER001", teamId, channelId: "C0OTHER001", projectName: "project-alpha", updatedAt: "2026-10-12T11:59:00.000Z" },
+    binding: { pk: `ORG#${COMPANY}#SLACK_BINDING#${teamId}`, sk: "CHANNEL#C0OTHER001", teamId, channelId: "C0OTHER001", projectName: "project-alpha", updatedAt: "2026-10-12T11:59:00.000Z" },
   };
-  const authorityConditions = taskPersonInviteStateConditions({ taskId, companyId: IMPLICIT, project: "project-alpha", teamId, actor: actorAuthority, target: targetAuthority })!;
+  const authorityConditions = taskPersonInviteStateConditions({ taskId, companyId: COMPANY, project: "project-alpha", teamId, actor: actorAuthority, target: targetAuthority })!;
   const authorityRows = new Map<string, Record<string, unknown>>([
-    ["PROJECT#project-alpha/REV#000000000007", { pk: "PROJECT#project-alpha", sk: "REV#000000000007", definition: { revision: 7 } }],
-    [`MEMBER#${actorId}/PROJECT#project-alpha`, { pk: `MEMBER#${actorId}`, sk: "PROJECT#project-alpha", projectName: "project-alpha", role: "developer" }],
-    [`SLACK_BINDING#${teamId}/CHANNEL#C0OTHER001`, targetAuthority.binding!],
+    [`ORG#${COMPANY}#PROJECT#project-alpha/REV#000000000007`, { pk: `ORG#${COMPANY}#PROJECT#project-alpha`, sk: "REV#000000000007", definition: { revision: 7 } }],
+    [`ORG#${COMPANY}#MEMBER#${actorId}/PROJECT#project-alpha`, { pk: `ORG#${COMPANY}#MEMBER#${actorId}`, sk: "PROJECT#project-alpha", projectName: "project-alpha", role: "developer" }],
+    [`ORG#${COMPANY}#SLACK_BINDING#${teamId}/CHANNEL#C0OTHER001`, targetAuthority.binding!],
   ]);
   const conditionMatches = (condition: typeof authorityConditions[number]): boolean => {
     const row = authorityRows.get(`${condition.pk}/${condition.sk}`);
@@ -182,15 +184,15 @@ describe("Task Person invite handler", () => {
   it("refuses a stale or conflicting project revision between actor and target witnesses", () => {
     const f = fixture();
     const staleTarget = { ...f.targetAuthority, projectRevision: { ...f.targetAuthority.projectRevision, revision: 8, sk: "REV#000000000008" } };
-    expect(taskPersonInviteStateConditions({ taskId, companyId: IMPLICIT, project: "project-alpha", teamId, actor: f.actorAuthority, target: staleTarget })).toBeUndefined();
+    expect(taskPersonInviteStateConditions({ taskId, companyId: COMPANY, project: "project-alpha", teamId, actor: f.actorAuthority, target: staleTarget })).toBeUndefined();
     const malformedTarget = { ...f.targetAuthority, binding: { ...f.targetAuthority.binding!, pk: "MEMBER#wrong" } };
-    expect(taskPersonInviteStateConditions({ taskId, companyId: IMPLICIT, project: "project-alpha", teamId, actor: f.actorAuthority, target: malformedTarget })).toBeUndefined();
+    expect(taskPersonInviteStateConditions({ taskId, companyId: COMPANY, project: "project-alpha", teamId, actor: f.actorAuthority, target: malformedTarget })).toBeUndefined();
   });
 
   it("refuses the effect when a captured target binding is deleted before receipt CAS", async () => {
     const f = fixture();
     f.ports.readChannelInfo = async () => {
-      f.authorityRows.delete(`SLACK_BINDING#${teamId}/CHANNEL#C0OTHER001`);
+      f.authorityRows.delete(`ORG#${COMPANY}#SLACK_BINDING#${teamId}/CHANNEL#C0OTHER001`);
       return { isPrivate: false, botIsMember: true, slackCallsUsed: 1 };
     };
     const result = await createTaskPersonInviteHandler(f.ports)(f.request);

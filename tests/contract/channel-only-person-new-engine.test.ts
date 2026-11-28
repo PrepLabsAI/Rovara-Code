@@ -3,7 +3,7 @@
 // The answers are pinned here so the release notes and the next lane read them from a test, not from the code.
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, type OrgId, type Principal } from "@agentx/contracts";
+import { type OrgId, type Principal } from "@agentx/contracts";
 import { createCoreTaskRuleRoutes } from "../../packages/broker/src/aws/core-task-rule-routes.js";
 import { hostedTaskAccess, NO_PROJECT_GRANT, projectGrantRoleFromDynamo } from "../../packages/broker/src/aws/core-engine-root.js";
 import { developerTaskRouteDependencies, type DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
@@ -65,11 +65,15 @@ describe("a channel-only person on the NEW engine: the old routes that still ask
   const caller: DeveloperCaller = { developerId: PERSON, sessionId: "session", amr: "slack", name: "Test Person", slackUserId: "U0SHARED" };
   /** A core task someone else started and shared into the channel (its Slack thread), the person in the channel with no grant. */
   function sharedCoreTask() {
-    // No company Slack layer in this harness: the page's `checkAccess` then answers the install's own team (a company install needs its workspace service for the same answer).
+    // #1650: the project, the task and the channel binding are the company's (its own partition), its Slack team is bound to it, and the person is a live member of it.
     const h = companyRouteHarness();
-    h.project(undefined, "channel"); h.task(TASK, IMPLICIT_COMPANY_ID);
+    h.deps.companies = { companyOf: async () => COMPANY };
+    h.project(COMPANY, "channel"); h.task(TASK, COMPANY);
+    h.db.set({ pk: `ORG#${COMPANY}#SLACK_BINDING#T0SHARED`, sk: "CHANNEL#C0SHARED", teamId: "T0SHARED", channelId: "C0SHARED", projectName: "shared-project", updatedAt: TIME });
+    h.deps.workspaces = { requireCompany: async () => COMPANY };
+    h.db.set({ pk: `ORG#${COMPANY}#SLACK_WORKSPACES`, sk: "TEAM#T0SHARED", entityType: "COMPANY_SLACK_WORKSPACE_VIEW", companyId: COMPANY, teamId: "T0SHARED", boundAt: TIME, boundBy: "operator" });
     h.db.set({ ...h.db.get(`DEVTASK#${TASK}`, "META")!, developerId: "e".repeat(64), ownerKey: "e".repeat(64), share: { teamId: "T0SHARED", channelId: "C0SHARED", threadTs: "1700000000.000100" } });
-    h.db.set({ ...coreTaskMarkKey(TASK), entityType: "TASK_ENGINE", orgId: IMPLICIT_COMPANY_ID, taskId: TASK, coreEngine: { engine: "core", areas: { merge: "core", build: "core", flow: "core" }, flags: "test", stampedAt: TIME } });
+    h.db.set({ ...coreTaskMarkKey(TASK), entityType: "TASK_ENGINE", orgId: COMPANY, taskId: TASK, coreEngine: { engine: "core", areas: { merge: "core", build: "core", flow: "core" }, flags: "test", stampedAt: TIME } });
     return h;
   }
   const row = (h: ReturnType<typeof companyRouteHarness>) => h.db.get(`DEVTASK#${TASK}`, "META") as never;
@@ -87,7 +91,7 @@ describe("a channel-only person on the NEW engine: the old routes that still ask
     const routes = createCoreTaskRuleRoutes((_person, companyId) => ({ ...developerTaskRouteDependencies(h.deps, caller), companyId }));
     for (const rest of ["events", "readers"]) {
       const path = `/v1/dev/tasks/${TASK}/${rest}`;
-      await expect(routes.route({ request: { method: "GET", path, headers: {} }, path, person: { developerId: PERSON, name: "Test Person" }, companyId: IMPLICIT_COMPANY_ID, task: row(h), store: { query: async () => ({ items: [] }) }, authorize: authorizeFor(routes, { companyId: IMPLICIT_COMPANY_ID, principal: { companyId: IMPLICIT_COMPANY_ID, personId: PERSON, displayName: "Test Person", roles: ["member"], provider: "rovara-sign-in" }, task: row(h) }) })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+      await expect(routes.route({ request: { method: "GET", path, headers: {} }, path, person: { developerId: PERSON, name: "Test Person" }, companyId: COMPANY, task: row(h), store: { query: async () => ({ items: [] }) }, authorize: authorizeFor(routes, { companyId: COMPANY, principal: { companyId: COMPANY, personId: PERSON, displayName: "Test Person", roles: ["member"], provider: "rovara-sign-in" }, task: row(h) }) })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     }
   });
 });

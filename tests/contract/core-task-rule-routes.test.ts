@@ -11,6 +11,7 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { appendTaskLog } from "../../packages/broker/src/core/task-log/store.js";
 import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { createCoreHostApp, coreTaskMarkKey, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { coreTaskEntryFrom, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
@@ -19,7 +20,7 @@ import { developerTaskRouteDependencies } from "../../packages/broker/src/aws/de
 import { MAYA, OMAR, bearerFor, createDeveloperTaskBroker, grantProject, type Developer } from "../support/developer-task-broker.js";
 import { readsAsRow } from "../support/code-api-row-read.js";
 import { pagePlan, pageTask } from "../support/page-tasks.js";
-import { loadSlackBroker } from "../support/slack-broker.js";
+import { loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 
 const OTHER = "org_corehost00000000000b";
@@ -78,8 +79,11 @@ async function ruleWorld(options: { rules?: boolean } = {}) {
   ]);
   const members = new Map<string, CompanyMembership>([...principals.values()].map((caller) => [caller.principal.personId + caller.principal.companyId, { companyId: caller.principal.companyId, role: "member" }]));
   const late: { harness?: Awaited<ReturnType<typeof createDeveloperTaskBroker>> } = {};
+  // #1650: the old rules read each person's company (their live membership) and the project and grants in that company's own partition.
+  const companyOf = async (personId: string) => [...principals.values()].find((caller) => caller.principal.personId === personId || developerIdOf(caller.principal) === personId)?.principal.companyId;
+  const companies = { companyOf, membershipOf: async (personId: string) => { const companyId = await companyOf(personId); return companyId === undefined ? undefined : { companyId, role: "member" as const }; } };
   const rules = createCoreTaskRuleRoutes((person, companyId) => ({
-    ...developerTaskRouteDependencies({ tasks: late.harness!.actions, documentClient: late.harness!.db, tableName: late.harness!.brokerInput.tableName, developer: (late.harness!.brokerInput as unknown as { developer: never }).developer, now: Date.now },
+    ...developerTaskRouteDependencies({ tasks: late.harness!.actions, documentClient: late.harness!.db, tableName: late.harness!.brokerInput.tableName, developer: (late.harness!.brokerInput as unknown as { developer: never }).developer, companies, now: Date.now },
       { developerId: person.developerId, sessionId: "core", name: person.name, amr: "oidc" }, undefined, null),
     companyId,
   }));
@@ -95,7 +99,8 @@ async function ruleWorld(options: { rules?: boolean } = {}) {
     db.set({ pk: `SESSION#${who.sessionId}`, sk: "META", sessionId: who.sessionId, developerId: who.developerId, amr: who.provider, startedAt: new Date(Date.now() - 60_000).toISOString(), endsAt: Math.floor(Date.now() / 1000) + 604_800 });
     db.set({ pk: `DEVELOPER#${who.developerId}`, sk: "META", developerId: who.developerId, provider: who.provider, displayName: who.name, firstSignInAt: "x", lastSignInAt: "x", revoked: false });
   }
-  for (const who of [MAYA, TESS, SAM]) grantProject(db, who);
+  seedCompanyProject(db, { companyId: FAKE_COMPANY, bind: false });
+  for (const who of [MAYA, TESS, SAM]) grantProject(db, who, "payments", FAKE_COMPANY);
   const handler = harness.handler;
   const dev = async (who: Developer, method: string, path: string, body?: unknown) => {
     const response = await handler({
@@ -185,7 +190,7 @@ describe("the events timeline of a core task (the core's log and decisions)", ()
     expect(read.status).toBe(200);
     expect(read.body).toEqual((await h.dev(MAYA, "GET", path)).body);
     // Off the project: no longer a reader.
-    h.db.delete(`MEMBER#${TESS.developerId}`, "PROJECT#payments");
+    h.db.delete(`ORG#${FAKE_COMPANY}#MEMBER#${TESS.developerId}`, "PROJECT#payments");
     expect(await h.dev(TESS, "GET", path)).toEqual(await h.missing(TESS, "GET", "/events"));
     expect(await h.dev(OMAR, "GET", path)).toEqual(await h.missing(OMAR, "GET", "/events"));
   });
@@ -274,9 +279,9 @@ describe("DEC 254zzz44 (a): a reader the owner shared a core task with opens it 
     expect(shared).toEqual({ ...own, body: { ...own.body, task: readableTask } });
     expect(await h.dev(SAM, "GET", path)).toEqual(await h.missing(SAM, "GET", ""));
     // Off the project: no longer a reader; back on it: a reader again; unshared (revoked): no longer.
-    h.db.delete(`MEMBER#${TESS.developerId}`, "PROJECT#payments");
+    h.db.delete(`ORG#${FAKE_COMPANY}#MEMBER#${TESS.developerId}`, "PROJECT#payments");
     expect(await h.dev(TESS, "GET", path)).toEqual(await h.missing(TESS, "GET", ""));
-    grantProject(h.db, TESS);
+    grantProject(h.db, TESS, "payments", FAKE_COMPANY);
     expect((await h.dev(TESS, "GET", path)).status).toBe(200);
     await h.dev(MAYA, "DELETE", `${path}/readers/${TESS.developerId}`);
     expect(await h.dev(TESS, "GET", path)).toEqual(await h.missing(TESS, "GET", ""));
@@ -286,7 +291,7 @@ describe("DEC 254zzz44 (a): a reader the owner shared a core task with opens it 
     const h = await ruleWorld();
     const path = `/v1/dev/tasks/${h.task.taskId}`;
     for (const who of [OMAR, TESS]) h.db.set({ pk: `DEVTASK#${h.task.taskId}`, sk: `READER#${who.developerId}`, schemaVersion: 1, developerId: who.developerId, role: "viewer", grantedBy: MAYA.developerId, grantedAt: "2026-11-15T00:00:00.000Z" });
-    grantProject(h.db, OMAR);
+    grantProject(h.db, OMAR, "payments", OTHER);
     expect(await h.dev(OMAR, "GET", path)).toEqual(await h.missing(OMAR, "GET", ""));
     expect((await h.dev(TESS, "GET", path)).status).toBe(200);
     const unwired = await ruleWorld({ rules: false });

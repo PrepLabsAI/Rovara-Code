@@ -1205,7 +1205,6 @@
     "tests/unit/core-outbox-stream.test.ts": 0.045,
     "tests/unit/core-plan-decision.test.ts": 0.029,
     "tests/unit/core-plan-imports.test.ts": 2.44,
-    "tests/unit/core-project-backfill.test.ts": 0.129,
     "tests/unit/core-project-forward.test.ts": 1.174,
     "tests/unit/core-proof-eval-round-reader.test.ts": 0.519,
     "tests/unit/core-proof-evidence-coverage.test.ts": 0.048,

@@ -12,7 +12,7 @@ import { PROJECT_SCAN_MAX, repositoryUsesInstallation } from "../../packages/bro
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { companyProjectRow } from "../support/company-layout-projects.js";
-import { namedCompany, revisionKeyFor } from "../../packages/broker/src/aws/company-layout.js";
+import { NO_COMPANY_REFUSED, namedCompany, revisionKeyFor } from "../../packages/broker/src/aws/company-layout.js";
 import { createBroker, loadSlackBroker } from "../support/slack-broker.js";
 
 beforeAll(loadSlackBroker);
@@ -280,31 +280,24 @@ describe("tasks stop cleanly", () => {
     const plain = client(h.bindings, { uninstalled: true }, false);
     expect(await mint(plain.app, A)).toEqual(other);
   });
-  it("the worker's repository credentials say the same (the broker's grant exchange), suspended or uninstalled; never for another company", async () => {
+  it("#1650: the old engine's worker grant exchange finds its project by name only, so it refuses (no company) and never mints", async () => {
     const { RepositoryGrantService } = await import("../../packages/broker/src/repository-access.js");
     const workspaceId = "550e8400-e29b-41d4-a716-446655440010";
     const operationId = "550e8400-e29b-41d4-a716-446655440011";
     const ISO = new Date(NOW).toISOString();
-    for (const [mark, lookup] of [["suspend", "found"], ["deleted", "gone"]] as const) {
-      const h = await world();
-      await h.bindings.markLifecycle(101, mark, D1);
-      let minted = 0;
-      const grants = new RepositoryGrantService(Buffer.alloc(32, 1), async () => { minted++; return { username: "fixture" }; });
-      const repository = { credentialRef: "github", repositoryUrl: "https://github.com/acme/web.git", access: "clone" as const };
-      const grant = grants.issue({ ownerKey: "owner".repeat(8), projectName: "web", workspaceId, operationId, repositories: [repository] });
-      const installationIdFor = async () => { if (lookup === "gone") throw new AgentXError("CONFIG_INVALID", "the GitHub App cannot access acme/web", 400); return 101; };
-      const { handler } = createBroker({ extra: { documentClient: h.db, githubBindings: h.bindings, repositoryGrants: grants, githubPullRequests: { installationIdFor } } });
-      h.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", deploymentMode: "ec2-ebs", id: workspaceId, ownerKey: "owner".repeat(8), projectName: "web", projectRevision: 1,
-        environmentDigest: `example.test/agentx@sha256:${"a".repeat(64)}`, rootPath: "/mnt/workspace", status: "READY", fence: 1, activeOperationId: operationId, createdAt: ISO, updatedAt: ISO });
-      h.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: `OPERATION#${operationId}`, id: operationId, workspaceId, kind: "prepare", status: "RUNNING", fence: 1 });
-      const seed = (companyId: string) => h.db.set({ pk: "PROJECT#web", sk: "REV#000000000001", companyId, definition: { name: "web", revision: 1, repositories: [{ name: "web", url: "https://github.com/acme/web.git", credentialRef: "github" }] } });
-      const invoke = () => handler({ rawPath: `/v1/internal/workspaces/${workspaceId}/operations/${operationId}/repository-credentials`, body: JSON.stringify(repository),
-        headers: { "x-agentx-repository-grant": grant }, requestContext: { requestId: "mint", http: { method: "POST" } } });
-      seed(A);
-      expect((JSON.parse((await invoke()).body) as { error: unknown }).error).toEqual({ code: "GITHUB_NOT_CONNECTED", message: GITHUB_DISCONNECTED_MESSAGE });
-      seed(B);
-      expect((JSON.parse((await invoke()).body) as { error: unknown }).error).toEqual({ code: "GITHUB_NOT_CONNECTED", message: "the GitHub installation is not connected" });
-      expect(minted).toBe(0);
-    }
+    const h = await world();
+    await h.bindings.markLifecycle(101, "suspend", D1);
+    let minted = 0;
+    const grants = new RepositoryGrantService(Buffer.alloc(32, 1), async () => { minted++; return { username: "fixture" }; });
+    const repository = { credentialRef: "github", repositoryUrl: "https://github.com/acme/web.git", access: "clone" as const };
+    const grant = grants.issue({ ownerKey: "owner".repeat(8), projectName: "web", workspaceId, operationId, repositories: [repository] });
+    const { handler } = createBroker({ extra: { documentClient: h.db, githubBindings: h.bindings, repositoryGrants: grants, githubPullRequests: { installationIdFor: async () => 101 } } });
+    h.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", deploymentMode: "ec2-ebs", id: workspaceId, ownerKey: "owner".repeat(8), projectName: "web", projectRevision: 1,
+      environmentDigest: `example.test/agentx@sha256:${"a".repeat(64)}`, rootPath: "/mnt/workspace", status: "READY", fence: 1, activeOperationId: operationId, createdAt: ISO, updatedAt: ISO });
+    h.db.set({ pk: `WORKSPACE#${workspaceId}`, sk: `OPERATION#${operationId}`, id: operationId, workspaceId, kind: "prepare", status: "RUNNING", fence: 1 });
+    const response = await handler({ rawPath: `/v1/internal/workspaces/${workspaceId}/operations/${operationId}/repository-credentials`, body: JSON.stringify(repository),
+      headers: { "x-agentx-repository-grant": grant }, requestContext: { requestId: "mint", http: { method: "POST" } } });
+    expect((JSON.parse(response.body) as { error: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+    expect(minted).toBe(0);
   });
 });

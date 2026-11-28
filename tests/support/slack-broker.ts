@@ -1,6 +1,6 @@
 // A hosted Slack broker harness: a fake DynamoDB, the Slack orchestrator's service identity, and
 // optional GitHub MCP, connector type and connector credential dependencies.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { vi, type Mock } from "vitest";
 import type { ConnectorType } from "../../packages/broker/src/aws/connector-types.js";
 import type { DeveloperApiConfiguration } from "../../packages/broker/src/aws/developer-routes.js";
@@ -228,6 +228,43 @@ export async function registerSlackProject(
     body: { projectName: "payments" },
   });
   if (bound.status !== 200) throw new Error(`channel binding failed: ${JSON.stringify(bound.body)}`);
+}
+
+/** #1650: the company a company install's test project lives in (the old no-company layout is gone, so a project is always some company's). */
+export const TEST_COMPANY = "org_testaaaaaaaaaaaaaaaa";
+
+/**
+ * #1650: project "payments" as a company install holds it, written straight to the table: its revision, catalog pointer and META in the company's own partition, the
+ * administrator's grant (and its reverse row) there too, and, unless told not to, the test channel's binding in the company's Slack partition. The name-only admin
+ * registration route (`registerSlackProject`) refuses now; a test of the current engine seeds its project this way instead.
+ */
+export function seedCompanyProject(
+  db: FakeDynamoDb,
+  options: { companyId?: string; name?: string; revision?: number; administrator?: string; bind?: boolean; developerTasks?: unknown; models?: unknown; readiness?: unknown[] } = {},
+): { companyId: string; name: string } {
+  const companyId = options.companyId ?? TEST_COMPANY;
+  const name = options.name ?? "payments";
+  const revision = options.revision ?? 1;
+  const administrator = options.administrator ?? createHash("sha256").update(issuer).update("\0").update(projectAdministrator.subject).digest("hex");
+  const at = "2026-11-28T12:00:00.000Z";
+  const definition = {
+    name, revision,
+    repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
+    setup: [], readiness: options.readiness ?? [], orchestratorInstructions: `Delegate work (revision ${revision}).`,
+    ...(options.models === undefined ? {} : { models: options.models }),
+    ...(options.developerTasks === undefined ? {} : { developerTasks: options.developerTasks }),
+  };
+  db.set({ pk: `ORG#${companyId}#PROJECT#${name}`, sk: `REV#${String(revision).padStart(12, "0")}`, entityType: "PROJECT", companyId, definition,
+    runtimeBinding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" },
+    registeredBy: administrator, registeredAt: at });
+  db.set({ pk: `ORG#${companyId}#PROJECT_CATALOG`, sk: `PROJECT#${name}`, entityType: "PROJECT_CATALOG", companyId, name, incarnationRevision: 1, latestRevision: revision, firstRegisteredAt: at });
+  db.set({ pk: `ORG#${companyId}#PROJECT#${name}`, sk: "META", entityType: "PROJECT_META", companyId, project: name, status: "active", incarnationRevision: 1 });
+  db.set({ pk: `ORG#${companyId}#MEMBER#${administrator}`, sk: `PROJECT#${name}`, entityType: "MEMBERSHIP", ownerKey: administrator, projectName: name, role: "administrator", grantId: randomUUID() });
+  db.set({ pk: `ORG#${companyId}#PROJECT_MEMBERS#${name}`, sk: `DEVELOPER#${administrator}`, entityType: "PROJECT_MEMBER", role: "administrator", grantedAt: at });
+  if (options.bind !== false) {
+    db.set({ pk: `ORG#${companyId}#SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM, projectName: name, updatedBy: administrator, updatedAt: at });
+  }
+  return { companyId, name };
 }
 
 /** A request from the hosted Slack orchestrator, acting for one thread and one member. */

@@ -22,7 +22,6 @@ export const ADMIN_ERROR_TEXT_MAX = 1_000;
 export const ADMIN_USAGE_READ_MAX = 5_000;
 /** A8: the most index pages one filtered turn read takes. */
 export const ADMIN_TURN_FILTER_PAGES = 10;
-export const PROJECT_CATALOG_PK = "PROJECT_CATALOG";
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const Uuid = z.string().uuid();
@@ -65,11 +64,6 @@ export function usageIndexKey(at: string, operationId: string): { pk: string; sk
 export const INDEX_EXPIRY_ATTRIBUTE = "indexExpiresAt";
 export function indexExpiresAt(at: string): number {
   return Math.floor(Date.parse(canonicalInstant(at)) / 1000) + ADMIN_INDEX_RETENTION_DAYS * 86_400;
-}
-
-/** A3: one row per registered project, written with each registration from 25d on. */
-export function projectCatalogKey(name: string): { pk: string; sk: string } {
-  return { pk: PROJECT_CATALOG_PK, sk: `PROJECT#${name}` };
 }
 
 export const AdminOriginSchema = z.enum(["slack", "ai_tool"]);

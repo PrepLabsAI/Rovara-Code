@@ -8,9 +8,9 @@ import { FakeHostModel } from "@agentx/broker/fakes";
 import type { CodeModuleDeps } from "../../packages/broker/src/core-host/code-modules.js";
 import * as codeModulesModule from "../../packages/broker/src/core-host/code-modules.js";
 import { createFakeWorld } from "../support/core-host-fakes.js";
-import { NOT_IN_A_COMPANY_MESSAGE, type OrgId, type Principal } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, type OrgId, type Principal } from "@agentx/contracts";
 import {
-  brokerCoreDispatchQueue, NOT_A_MEMBER_HERE, deployedCallerFromMembership, personStandingFromDynamo, withCoreRoutes, policyHookSettingsFromEnvironment, projectRoleOf, NO_PROJECT_GRANT, brokerCoreModuleDeps, createBrokerCoreRoot, hostedTaskAccess, setupRunStandingFrom, membershipWithRoleFromDynamo, projectGrantFromDynamo,
+  brokerCoreDispatchQueue, NOT_A_MEMBER_HERE, deployedCallerFromMembership, personStandingFromDynamo, withCoreRoutes, policyHookSettingsFromEnvironment, projectRoleOf, NO_PROJECT_GRANT, brokerCoreModuleDeps, createBrokerCoreRoot, hostedTaskAccess, setupRunStandingFrom, membershipWithRoleFromDynamo, projectGrantRoleFromDynamo,
   type BrokerCoreRootInputs,
 } from "../../packages/broker/src/aws/core-engine-root.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
@@ -42,7 +42,7 @@ function fakeTables(items: Array<{ table: string; item: Record<string, unknown> 
   };
 }
 const member = (personId: string, companyId: string, role = "member", extra: Record<string, unknown> = {}) => ({ table: SIGN_IN, item: { pk: `COMPANY_MEMBER#${personId}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId, companyId, role, joinedAt: "2026-11-01T00:00:00.000Z", ...extra } });
-const grant = (personId: string, project: string, role = "developer") => ({ table: STATE, item: { pk: `MEMBER#${personId}`, sk: `PROJECT#${project}`, projectName: project, role } });
+const grant = (personId: string, project: string, role = "developer", companyId: string = ORG) => ({ table: STATE, item: { pk: `ORG#${companyId}#MEMBER#${personId}`, sk: `PROJECT#${project}`, projectName: project, role } });
 
 function rootInputs(env: NodeJS.ProcessEnv, client: { send(command: unknown): Promise<unknown> }, overrides: Partial<BrokerCoreRootInputs> = {}): BrokerCoreRootInputs {
   return {
@@ -194,11 +194,21 @@ describe("membership and project grants", () => {
     for (const personId of ["dev-r", "dev-m", "dev-z", "nobody", "", "a#b", "a b"]) expect(await read(personId), personId).toBeUndefined();
   });
 
-  it("reads the broker's project grant: developer or administrator only, for that exact project", async () => {
-    const tables = fakeTables([grant("dev-a", "payments"), grant("dev-v", "payments", "viewer"), { table: STATE, item: { pk: "MEMBER#dev-w", sk: "PROJECT#payments", projectName: "web", role: "developer" } }]);
-    const has = projectGrantFromDynamo(tables.client, STATE);
-    expect(await has("dev-a", "payments")).toBe(true);
-    for (const [person, project] of [["dev-a", "web"], ["dev-v", "payments"], ["dev-w", "payments"], ["dev-a", "../x"], ["a#b", "payments"]] as const) expect(await has(person, project), `${person} ${project}`).toBe(false);
+  it("reads the broker's project grant in the company's own partition: developer or administrator only, for that exact project", async () => {
+    const tables = fakeTables([grant("dev-a", "payments"), grant("dev-d", "payments", "administrator"), grant("dev-v", "payments", "viewer"), grant("dev-o", "web", "developer", OTHER),
+      { table: STATE, item: { pk: `ORG#${ORG}#MEMBER#dev-w`, sk: "PROJECT#payments", projectName: "web", role: "developer" } },
+      // An old unscoped grant row: never read (#1650).
+      { table: STATE, item: { pk: "MEMBER#dev-l", sk: "PROJECT#payments", projectName: "payments", role: "developer" } }]);
+    const role = projectGrantRoleFromDynamo(tables.client, STATE);
+    expect(await role("dev-a", "payments", ORG)).toBe("developer");
+    expect(await role("dev-d", "payments", ORG)).toBe("administrator");
+    for (const [person, project] of [["dev-a", "web"], ["dev-v", "payments"], ["dev-w", "payments"], ["dev-a", "../x"], ["a#b", "payments"], ["dev-o", "web"], ["dev-l", "payments"]] as const) {
+      expect(await role(person, project, ORG), `${person} ${project}`).toBeUndefined();
+    }
+    // Another company's grant answers only for that company; no company, or the built-in one, has no grant at all.
+    expect(await role("dev-o", "web", OTHER)).toBe("developer");
+    for (const company of [undefined, IMPLICIT_COMPANY_ID]) expect(await role("dev-a", "payments", company), String(company)).toBeUndefined();
+    expect(await role("dev-l", "payments")).toBeUndefined();
   });
 });
 

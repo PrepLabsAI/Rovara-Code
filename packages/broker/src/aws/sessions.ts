@@ -720,14 +720,10 @@ export async function workspaceBinding(
 ): Promise<Ec2RuntimeBinding | undefined> {
   // Strongly consistent: a lazy Slack thread's first preparation moves the record to the latest
   // revision (#12) just before this runs, and a stale read would size and place compute from the old one.
-  const workspace = (await readWorkspaceMeta(documentClient, tableName, workspaceId))?.item;
-  if (workspace?.deploymentMode !== "ec2-ebs" || typeof workspace.projectName !== "string" || typeof workspace.projectRevision !== "number") return undefined;
-  const project = (await documentClient.send(new GetCommand({
-    TableName: tableName,
-    Key: { pk: `PROJECT#${workspace.projectName}`, sk: `REV#${String(workspace.projectRevision).padStart(12, "0")}` },
-  }))).Item as { runtimeBinding?: unknown } | undefined;
-  const parsed = Ec2RuntimeBindingSchema.safeParse(project?.runtimeBinding);
-  return parsed.success ? parsed.data : undefined;
+  // #1650: the binding was read from the project revision found by name alone (`PROJECT#<name>`), which no company holds, so there is none (the read is gone, the answer
+  // is the one it always gave on a company install). #1662 removes the old engine's callers.
+  void documentClient; void tableName; void workspaceId;
+  return undefined;
 }
 
 /** A stored SESSION item without its keys and index attribute, its waiting set as a sorted list. */

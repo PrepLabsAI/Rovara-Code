@@ -173,7 +173,7 @@ export interface CoreTaskEntry {
    * project by name only). Throws the missing workspace's words for a workspace that is no core task's of a company on the core.
    * Absent: the deployment does not serve it (the admin route keeps its answer for a core workspace).
    */
-  stopWorkspaceForAdmin?(workspaceId: string, administrator: { id: string }, authorize: (project: string) => Promise<void>): Promise<{ taskId?: string; nothingRunning: boolean }>;
+  stopWorkspaceForAdmin?(workspaceId: string, administrator: { id: string }, authorize: (project: string, companyId: string) => Promise<void>): Promise<{ taskId?: string; nothingRunning: boolean }>;
   /**
    * L4-U5b: remembers the chat conversation a core task was started from, so what the task later tells that conversation (`core/channel/thread-notices.ts`) has somewhere to go. The company is the CALLER'S live membership's,
    * the task must be one this caller may act on, and the conversation's tenant must belong to that company; anything else records nothing (`false`). Written once: a repeat changes nothing. Absent: the deployment keeps no thread.

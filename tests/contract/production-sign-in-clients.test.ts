@@ -48,15 +48,12 @@ describe("admin changes in the legacy deployment (spec 064)", () => {
     expect(rows()).toEqual([expect.objectContaining({ sk: "CLIENT#web-app", fullAccess: true })]);
   });
 
-  it("grants and revokes a signed-in person's access to a project, so the access check lists it", async () => {
+  // #1650: this admin route finds a project by name only, and every project is a company's now (the harness's "payments" is in its company's partition), so it finds none.
+  it("refuses a project grant here, which names no company, and stores nothing", async () => {
     const { harness } = await production();
     const grant = await harness.propose({ kind: "grant_project_access", project: "payments", developer: OMAR.developerId }, ["cli"]);
-    expect(grant.status).toBe(201);
-    expect((await harness.apply((grant.body.change as { changeId: string }).changeId, "cli")).status).toBe(200);
-    expect(harness.db.get(`MEMBER#${OMAR.developerId}`, "PROJECT#payments")).toMatchObject({ role: "developer" });
-    const revoke = await harness.propose({ kind: "revoke_project_access", project: "payments", developer: OMAR.developerId }, ["cli"]);
-    await harness.apply((revoke.body.change as { changeId: string }).changeId, "cli");
-    expect(harness.db.get(`MEMBER#${OMAR.developerId}`, "PROJECT#payments")).toBeUndefined();
+    expect(grant).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND" } } });
+    expect(harness.db.find((item) => item.entityType === "ADMIN_CHANGE" || String(item.pk).includes(`MEMBER#${OMAR.developerId}`))).toEqual([]);
   });
 
   it("refuses every other kind of change before planning it, and stores nothing", async () => {

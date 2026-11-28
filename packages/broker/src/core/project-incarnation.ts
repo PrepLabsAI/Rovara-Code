@@ -1,5 +1,5 @@
 // Permanent identity on the existing canonical project META. Never expire or erase it.
-import { agentXError, canonicalJson, IMPLICIT_COMPANY_ID, orgProjectCatalogKey, projectMetaKey, when, type Condition, type DocumentStore, type StoredDocument, type TransactItem } from "@agentx/contracts";
+import { agentXError, canonicalJson, orgProjectCatalogKey, projectMetaKey, when, type Condition, type DocumentStore, type StoredDocument, type TransactItem } from "@agentx/contracts";
 
 type Row = Record<string, unknown>;
 export const validIncarnation = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -61,9 +61,9 @@ export function projectIncarnationTombstone(companyId: string, project: string, 
 /** Erasure retires identity before content. Even a pre-rollout project gets a retained tombstone. */
 export async function retireProjectIncarnation(store: Pick<DocumentStore, "get" | "transact">, companyId: string, project: string): Promise<boolean> {
   const key = projectMetaKey(companyId, project);
-  const catalogKeys = [orgProjectCatalogKey(companyId, project), ...(companyId === IMPLICIT_COMPANY_ID ? [{ pk: "PROJECT_CATALOG", sk: `PROJECT#${project}` }] : [])];
+  const catalogKeys = [orgProjectCatalogKey(companyId, project)];
   const [previous, ...catalogs] = await Promise.all([store.get(key), ...catalogKeys.map(catalogKey => store.get(catalogKey))]);
-  // Either layout may be the last initialized witness after META loss. Fence even an absent/unstamped witness.
+  // The catalog may be the last initialized witness after META loss. Fence even an absent/unstamped witness.
   const item = projectIncarnationTombstone(companyId, project, previous, catalogs.find(catalog => catalog?.["incarnationRevision"] !== undefined));
   if (previous !== undefined && canonicalJson(previous) === canonicalJson(item)) return false;
   const written = await store.transact([

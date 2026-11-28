@@ -58,16 +58,17 @@ export function evaluateProjectAuthority(input: {
   bindings: readonly ProjectChannelBinding[];
   freshMemberOf?: readonly string[];
   slackUserId?: string;
-  /** DEC 254zzz80: the company whose partition the revision, the grants and the bindings were read from (a named company's own `ORG#<company>#...` keys); absent: the legacy rows. */
+  /** The company whose partition the revision, the grants and the bindings were read from (its own `ORG#<company>#...` keys). #1650: absent, or the built-in one, finds nothing. */
   companyId?: string;
 }): ProjectAuthorityResult {
-  if (!AgentXNameSchema.safeParse(input.project).success || input.revision === undefined) return { kind: "not-found" };
+  const company = namedCompany(input.companyId);
+  if (company === undefined || !AgentXNameSchema.safeParse(input.project).success || input.revision === undefined) return { kind: "not-found" };
   const revisionKey = `REV#${String(input.revision.revision).padStart(12, "0")}`;
   if (!Number.isSafeInteger(input.revision.revision) || input.revision.revision < 0) return { kind: "unavailable" };
-  if (input.developerId !== undefined && input.teamId !== undefined && (input.revision.pk !== revisionPkFor(input.companyId, input.project) || input.revision.sk !== revisionKey)) return { kind: "unavailable" };
+  if (input.developerId !== undefined && input.teamId !== undefined && (input.revision.pk !== revisionPkFor(company, input.project) || input.revision.sk !== revisionKey)) return { kind: "unavailable" };
   const developerId = input.developerId;
   if (developerId !== undefined && input.memberships.some((row) => row.projectName === input.project
-    && (row.pk !== grantsPkFor(input.companyId, developerId) || row.sk !== `PROJECT#${input.project}`))) return { kind: "unavailable" };
+    && (row.pk !== grantsPkFor(company, developerId) || row.sk !== `PROJECT#${input.project}`))) return { kind: "unavailable" };
   const teamId = input.teamId;
   if (teamId !== undefined && input.bindings.some((binding) => binding.projectName === input.project
     && (!slackChannelBindingKeyMatches(binding, input.companyId, teamId, binding.channelId) || binding.teamId !== teamId))) return { kind: "unavailable" };
@@ -120,12 +121,12 @@ export async function readProjectAuthority(
     slackUserId?: string;
     freshMemberOf?: readonly string[];
     admission: BoundedProjectReadAdmission;
-    /** R2-F1 review round 3: the task's NAMED company, whose own revision, grants and bindings are read (absent: the legacy rows). */
+    /** The task's company, whose own revision, grants and bindings are read. #1650: absent, or the built-in one, finds nothing. */
     companyId?: string;
   },
 ): Promise<ProjectAuthorityResult> {
   const company = namedCompany(input.companyId);
-  if (!AgentXNameSchema.safeParse(input.project).success) return { kind: "not-found" };
+  if (company === undefined || !AgentXNameSchema.safeParse(input.project).success) return { kind: "not-found" };
   try {
     input.admission.assertOpen();
     const latest = await reader.latestRevision(input.project, input.admission, input.admission.admitStateRead(), company);

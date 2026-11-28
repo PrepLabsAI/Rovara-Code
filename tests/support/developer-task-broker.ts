@@ -12,7 +12,7 @@ import { developerTokenVerifier } from "../../packages/broker/src/developer/veri
 import type { BrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { localSigner } from "./developer-fakes.js";
 import type { FakeDynamoDb, FakeDynamoDbOptions } from "./fake-dynamodb.js";
-import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, loadSlackBroker, orchestratorPrincipal, registerSlackProject, type Handler } from "./slack-broker.js";
+import { SLACK_CHANNEL, SLACK_TEAM, call, createBroker, loadSlackBroker, orchestratorPrincipal, seedCompanyProject, type Handler } from "./slack-broker.js";
 
 export const DEV_ISSUER = "https://abc123.execute-api.us-east-1.amazonaws.com/v1/auth";
 export interface Developer { developerId: string; name: string; provider: "slack" | "oidc"; sessionId: string; slackUserId?: string }
@@ -168,7 +168,8 @@ export async function createDeveloperTaskBroker(options: {
       ...(who.slackUserId === undefined ? {} : { slackUserId: who.slackUserId }), firstSignInAt: "x", lastSignInAt: "x", revoked: false,
     });
   }
-  if (options.register !== false) await registerSlackProject(handler);
+  // #1650: project "payments" as a company install holds it (its company's own partition, and the channel binding there): the name-only admin registration refuses now.
+  if (options.register !== false) seedCompanyProject(db);
 
   const dev = async (who: Developer, method: string, path: string, body?: unknown) => {
     const response = await handler({
