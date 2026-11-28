@@ -74,7 +74,8 @@ export const SLACK = ["installed", SLACK_VALUES, true, true];
 /** The Slack app step answered in the terminal, where the form's values are separate prompts. */
 export const TERMINAL_SLACK = ["installed", SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, TEST_SIGNING_SECRET, TEST_BOT_TOKEN, true, true];
 export const SIGNIN: Array<string | boolean> = [];
-export const FINISH = ["acme/payments-api", "", true, "payments", false, false, false, true];
+// #1649: init adds no project, so the finishing steps ask nothing about one (its repository, name, commands and channel) or its connectors: only whether the test alarm arrived.
+export const FINISH = [true];
 /** The three recommended models FIRST_RUN takes. */
 export const DEFAULTS = { orchestrator: DEFAULT_ORCHESTRATOR_MODEL, classifier: DEFAULT_CLASSIFIER_MODEL, worker: DEFAULT_WORKER_MODEL };
 // The budget FIRST_RUN's all-default models produce: the estimate plus 20%, one source with cost.ts.

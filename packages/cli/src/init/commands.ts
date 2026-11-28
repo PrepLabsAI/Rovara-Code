@@ -137,7 +137,7 @@ export interface InitOptions {
   preMadeGitHubApp?: PreMadeGitHubApp;
   /** --slack-install: answers the Slack step's "is it installed?" question (for --yes). */
   slackInstall?: "installed" | "approval";
-  /** The finishing steps' answers (--admin-email, --repository, --channel, --connectors, ...). */
+  /** The finishing steps' answers (--admin-email, --channel, --connectors, ...). */
   finishFlags: FinishFlags;
   /** The global --config-dir, where the first project's file is written. */
   configDir: string;
@@ -752,13 +752,12 @@ async function init(options: InitOptions, deps: InitCliDependencies, services: {
       : `${nothing}; run agentx init without --resume to start one`);
   }
   // A first run under --yes (no install under way, and no --resume): the finishing steps can ask
-  // nothing, so what they need is checked here, before anything is created. The Cognito admin's
-  // email (your own OIDC needs none), and the channel. A resume skips this: each finishing step
-  // refuses with its flag named only when it still needs the value.
+  // nothing, so what they need is checked here, before anything is created: the Cognito admin's
+  // email (your own OIDC needs none). #1649: init adds no project, so it needs no channel. A resume
+  // skips this: each finishing step refuses with its flag named only when it still needs the value.
   if (options.yes && !options.resume && stored === undefined) {
     const missing = [
       ...(options.flags.identity !== "oidc" && options.finishFlags.adminEmail === undefined ? [["--admin-email <email>", "the email of your AgentX admin user"]] : []),
-      ...(options.finishFlags.channel === undefined ? [["--channel <name>", "the Slack channel for the first project"]] : []),
     ];
     const [first] = missing;
     if (first !== undefined) throw agentXError("CONFIG_INVALID", `agentx init --yes needs ${first[0]} (${first[1]}); pass it, or run agentx init without --yes to be asked`);

@@ -28,7 +28,6 @@ import {
 import { stagingSettings } from "../support/environment-fixtures.js";
 import { SIGN_IN_PARAMETERS, fakeCloudFormation } from "../support/fake-cloudformation.js";
 import { MemoryParameterStore } from "../support/memory-parameter-store.js";
-import type { SetupServices } from "../../packages/cli/src/setup/services.js";
 import { ADMIN_EMAIL, FOUNDATION_OUTPUTS, fakeAlerts, fakeCognito, fakeControlPlane, fakeRepositories, fakeSlackChannels, setupServices, turn } from "../support/setup-fakes.js";
 
 installGatewayFixture();
@@ -161,9 +160,9 @@ const CDK_FIRST_RUN = [...settingsScript({ email: ADMIN_EMAIL, owner: "acme", fl
 const SLACK = ["installed", "1111111111.2222222222222", "fedcba9876543210fedcba9876543210", TEST_SIGNING_SECRET, TEST_BOT_TOKEN, true, true];
 // Developer sign-in is part of the approved plan, so its step asks nothing.
 const SIGNIN: Array<string | boolean> = [];
-// The finishing steps (F15): repository; project name; use the proposed commands; channel; the
-// three connector offers; "did the test alarm arrive?". Your email comes from the settings (spec 048 FR-020).
-const FINISH = ["acme/payments-api", "", true, "payments", false, false, false, true];
+// The finishing steps (F15): "did the test alarm arrive?". Your email comes from the settings (spec 048 FR-020).
+// #1649: init adds no project, so the finishing steps ask nothing about one (its repository, name, commands and channel) or its connectors: only whether the test alarm arrived.
+const FINISH = [true];
 // The budget FIRST_RUN's all-default models produce: the estimate plus 20%, one source with cost.ts.
 const FIRST_RUN_BUDGET_USD = suggestedBudgetUsd(estimateMonthlyCost({ orchestrator: DEFAULT_ORCHESTRATOR_MODEL, classifier: DEFAULT_CLASSIFIER_MODEL, worker: DEFAULT_WORKER_MODEL }));
 // A GitHub App made beforehand, and both Slack secrets, so --yes needs no prompt at all.
@@ -173,7 +172,7 @@ const UNATTENDED = [
   "--github-private-key-env", "GH_KEY", "--slack-bot-token-env", "BOT", "--slack-signing-secret-env", "SIGNING",
   "--slack-client-id", "1111111111.2222222222222", "--slack-client-secret-env", "SLACK_CLIENT_SECRET",
   // F15: the finishing steps' answers.
-  "--admin-email", ADMIN_EMAIL, "--repository", "acme/payments-api", "--channel", "payments", "--connectors", "none",
+  "--admin-email", ADMIN_EMAIL, "--channel", "payments", "--connectors", "none",
 ];
 /** `argv` without `flag` and its value. */
 const without = (argv: readonly string[], flag: string): string[] => argv.filter((_, index) => argv[index] !== flag && argv[index - 1] !== flag);
@@ -279,15 +278,16 @@ describe("agentx init", () => {
     expect(h.printed()).toContain("--stop-after");
   });
 
-  it("a first run asks, checks, shows the plan, deploys every stack, creates both apps, writes settings and the local cache, and ends on a threaded Slack reply", async () => {
+  it("a first run asks, checks, shows the plan, deploys every stack, creates both apps, writes settings and the local cache, and adds no project (#1649)", async () => {
     // The harness's finishing services (F15): one repository, the payments channel, a confirmed
     // alert subscription and the budget FIRST_RUN takes (F16, the estimate plus 20%), and a turn received a day later.
     const h = await harness();
     const prompter = scriptedPrompter([...FIRST_RUN, ...SLACK, ...SIGNIN, ...FINISH]);
     expect(await h.run([], { prompter })).toBe(0);
     expect(prompter.remaining()).toBe(0);
-    expect(h.plane.registered).toHaveLength(1);
-    expect(h.plane.bindings).toEqual(["T0TEAM/C0PAY00001"]);
+    // #1649: a project is added afterwards by a company owner or admin signed in as themselves, so init registers and binds none.
+    expect(h.plane.registered).toEqual([]);
+    expect(h.plane.bindings).toEqual([]);
     expect(h.deployer.requests.map((request) => request.part)).toEqual(["access", "foundation", "identity", "control-plane", "gateway", "control-plane", "runtime", "slack"]);
     const progress = await readInstallProgress(h.store, "staging");
     expect(INIT_STEP_IDS.every((id) => progress?.steps[id]?.status === "done")).toBe(true);
@@ -296,9 +296,10 @@ describe("agentx init", () => {
     expect(h.store.values.has(lockParameterName("staging"))).toBe(false);
     const printed = h.printed();
     expect(printed).toContain("Estimated monthly total");
-    // The manual next steps of earlier installs (create the admin user, agentx login, register
-    // and bind a project) are gone: init did them.
-    expect(printed).toContain("AgentX environment staging is ready.\n  Talk to it: mention @agentx in #payments (project payments-api).");
+    // The manual next step of earlier installs (create the admin user) is gone: init did it. #1649: with no project there is no channel to talk in yet.
+    expect(printed).toContain("AgentX environment staging is ready.\n");
+    expect(printed).not.toContain("Talk to it:");
+    expect(printed).toContain("More projects: node /opt/agentx/dist/main.js --env staging project add");
     expect(printed).not.toContain("aws cognito-idp admin-create-user");
     expect(printed).toContain("  Developers sign in with: node /opt/agentx/dist/main.js login https://abc123.execute-api.us-east-1.amazonaws.com\n");
     const everywhere = await everywhereButSecrets(h);
@@ -336,25 +337,6 @@ describe("agentx init", () => {
     expect(resumed).toContain("already done: Turn on developer sign-in");
     expect(resumed).toContain("AgentX environment staging is ready.");
     expect(resumed).toContain("  Developers sign in with: node /opt/agentx/dist/main.js login https://abc123.execute-api.us-east-1.amazonaws.com\n");
-  });
-
-  it("a rerun after the e2e check failed repeats only that check: no second admin and no second project", async () => {
-    const h = await harness();
-    const answered = h.plane.turns;
-    h.plane.turns = [turn({ subject: "T0TEAM/C0PAY00001/1790000000.000100", receivedAt: new Date(T0 + 86_400_000).toISOString(), disposition: "error" })];
-    expect(await h.run([], { prompter: scriptedPrompter([...FIRST_RUN, ...SLACK, ...SIGNIN, ...FINISH]) })).not.toBe(0);
-    expect(h.printed()).toContain("then run agentx --env staging init again");
-    h.plane.turns = answered;
-    const mark = h.mark();
-    const prompter = scriptedPrompter([]);
-    expect(await h.run([], { prompter })).toBe(0);
-    const rerun = h.printedSince(mark);
-    expect(rerun).toContain("already done: Sign in to Rovara");
-    expect(rerun).toContain("already done: Set up your first project");
-    expect(rerun).toContain("AgentX environment staging is ready.");
-    expect(h.cognito.created).toEqual([ADMIN_EMAIL]);
-    expect(h.plane.registered).toHaveLength(1);
-    expect(h.plane.bindings).toEqual(["T0TEAM/C0PAY00001"]);
   });
 
   it("resumes at the step that failed and never creates a second GitHub App", async () => {
@@ -496,11 +478,11 @@ describe("agentx init", () => {
     expect((await readInstallProgress(h.store, "staging"))?.github?.installationId).toBe("777");
     // The plan is printed even though --yes answers its question.
     expect(h.printed()).toContain("Estimated monthly total");
-    // The finishing steps took their answers from the flags, and --connectors none offered nothing.
-    expect(h.plane.bindings).toEqual(["T0TEAM/C0PAY00001"]);
+    // The finishing steps took their answers from the flags. #1649: init adds no project, so nothing is registered, bound or connected.
+    expect(h.plane.registered).toEqual([]);
+    expect(h.plane.bindings).toEqual([]);
     expect((await readInstallProgress(h.store, "staging"))?.connectors ?? []).toEqual([]);
     expect(h.printed()).toContain("AgentX environment staging is ready.");
-    expect(h.printed()).toContain("No connectors yet.");
   });
 
   it("prints the ready message in --json under --yes", async () => {
@@ -512,18 +494,18 @@ describe("agentx init", () => {
     expect(data.ready).toContain("Developers sign in with: node /opt/agentx/dist/main.js login https://abc123.execute-api.us-east-1.amazonaws.com");
   });
 
-  it("under --yes without --connectors, adds none and says how to add them later", async () => {
+  it("under --yes without --connectors, adds none", async () => {
     const h = await harness();
     const argv = UNATTENDED.filter((_, index) => UNATTENDED[index] !== "--connectors" && UNATTENDED[index - 1] !== "--connectors");
     expect(argv).not.toContain("--connectors");
     expect(await h.run([...argv, "--alert-email", "ops@example.com"], { processEnv: UNATTENDED_ENV })).toBe(0);
-    expect(h.printed()).toContain("No connectors added; add them later with agentx --env staging connector add linear|jira|asana");
     expect((await readInstallProgress(h.store, "staging"))?.connectors ?? []).toEqual([]);
     expect(h.printed()).toContain("AgentX environment staging is ready.");
   });
 
   it("under --yes, a first run refuses before anything is created when a finishing flag is missing, naming it", async () => {
-    for (const flag of ["--admin-email", "--channel"]) {
+    // #1649: init adds no project, so --channel is not needed up front (it binds only a project an earlier run added).
+    for (const flag of ["--admin-email"]) {
       const h = await harness();
       const argv = without(UNATTENDED, flag);
       expect(await h.run([...argv, "--alert-email", "ops@example.com"], { processEnv: UNATTENDED_ENV })).toBe(2);
@@ -534,35 +516,20 @@ describe("agentx init", () => {
     }
   });
 
-  it("under --yes, a resume whose admin and channel are recorded needs neither flag", async () => {
+  it("under --yes, a resume whose admin is recorded needs no --admin-email, and no first run needs --channel", async () => {
     const h = await harness();
-    const answered = h.plane.turns;
-    h.plane.turns = [turn({ subject: "T0TEAM/C0PAY00001/1790000000.000100", receivedAt: new Date(T0 + 86_400_000).toISOString(), disposition: "error" })];
-    expect(await h.run([...UNATTENDED, "--alert-email", "ops@example.com"], { processEnv: UNATTENDED_ENV })).not.toBe(0);
-    h.plane.turns = answered;
+    const alerts = fakeAlerts({ confirmAfterPolls: 1_000, budgetUsd: FIRST_RUN_BUDGET_USD });
+    const setup = { ...h.setup, alerts };
+    // The first run stops waiting on the alert confirmation, after the admin user is recorded.
+    expect(await h.run([...without(UNATTENDED, "--channel"), "--alert-email", "ops@example.com"], { processEnv: UNATTENDED_ENV, setup })).toBe(0);
+    expect((await readInstallProgress(h.store, "staging"))?.steps.alerts?.status).toBe("waiting");
+    alerts.confirmAll();
     const mark = h.mark();
-    expect(await h.run(without(without(UNATTENDED, "--admin-email"), "--channel"), { processEnv: UNATTENDED_ENV })).toBe(0);
+    expect(await h.run(without(without(UNATTENDED, "--admin-email"), "--channel"), { processEnv: UNATTENDED_ENV, setup })).toBe(0);
     const rerun = h.printedSince(mark);
     expect(rerun).not.toContain("needs --");
     expect(rerun).toContain("AgentX environment staging is ready.");
   });
-
-  it("under --yes, a resume that still needs the channel is refused at that step, naming --channel", async () => {
-    const h = await harness();
-    h.deployer.fail.set(environmentStackName("staging", "control-plane"), new Error("Resource limit exceeded"));
-    expect(await h.run([...UNATTENDED, "--alert-email", "ops@example.com"], { processEnv: UNATTENDED_ENV })).not.toBe(0);
-    h.deployer.fail.clear();
-    const mark = h.mark();
-    expect(await h.run(without(UNATTENDED, "--channel"), { processEnv: UNATTENDED_ENV })).not.toBe(0);
-    const rerun = h.printedSince(mark);
-    expect(rerun).not.toContain("agentx init --yes needs");
-    expect(rerun).toContain('init stopped at "Set up your first project"');
-    expect(rerun).toContain("with --yes, pass --channel");
-    const progress = await readInstallProgress(h.store, "staging");
-    expect(progress?.admin?.username).toBe(ADMIN_EMAIL);
-    expect(progress?.project?.channelId).toBeUndefined();
-  });
-
   it("under --yes with your own OIDC, needs no --admin-email", async () => {
     const h = await harness();
     const argv = UNATTENDED.filter((_, index) => UNATTENDED[index] !== "--admin-email" && UNATTENDED[index - 1] !== "--admin-email");
@@ -595,16 +562,6 @@ describe("agentx init", () => {
     expect(prompter.asked).toEqual([]);
     expect(h.store.calls).toEqual([]);
     expect(h.deployer.requests).toEqual([]);
-  });
-
-  it("writes the first project's file to the global --config-dir", async () => {
-    const h = await harness();
-    const configDir = await tmp("agentx-config-dir-");
-    // Every finishing service but configDir: init fills that one from --config-dir.
-    const setup: Partial<SetupServices> = { ...h.setup };
-    delete setup.configDir;
-    expect(await h.run(["--config-dir", configDir], { prompter: scriptedPrompter([...FIRST_RUN, ...SLACK, ...SIGNIN, ...FINISH]), setup })).toBe(0);
-    await expect(stat(join(configDir, "payments-api.yaml"))).resolves.toBeDefined();
   });
 
   it("refuses --github-app-id without the installation and key flags", async () => {
