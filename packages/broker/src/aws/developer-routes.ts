@@ -322,7 +322,7 @@ export function changesCompanyPeople(caller: Pick<DeveloperCaller, "clientId" | 
 }
 
 /** One structured log line. Only event names, reasons and error names: never payloads or secrets. */
-function logDeveloperEvent(entry: Record<string, string | number>): void {
+function logDeveloperEvent(entry: Record<string, unknown>): void {
   console.log(JSON.stringify({ component: "broker", ...entry }));
 }
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "UnknownError");
@@ -2734,7 +2734,7 @@ async function slackProjectBindingRoute(deps: DeveloperRouteDependencies, reques
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   return routeSlackProjectBinding({ documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now,
-    log: (entry) => { console.log(JSON.stringify({ component: "broker", ...entry })); } }, caller, companyId, request, url);
+    log: logDeveloperEvent }, caller, companyId, request, url);
 }
 
 /** Guided onboarding PR 7: the Linear connect routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
