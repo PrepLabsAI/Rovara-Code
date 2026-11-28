@@ -1,7 +1,7 @@
-// L4-SF: a hosted company world for the setup approval's follow-ups (the old registry mirror, website asks): two companies, two projects, people with live roles and grants, the real hosted approval over the
-// real approvers point. Shared by tests/unit/setup-registry-mirror.test.ts and tests/unit/core-host-setup-host-approval.test.ts.
+// L4-SF: a hosted company world for the setup approval's follow-ups (website asks): two companies, two projects, people with live roles and grants, the real hosted approval over the
+// real approvers point. Shared by tests/unit/core-host-setup-host-approval.test.ts and tests/unit/setup-park-limit-ask.test.ts.
 import { randomUUID } from "node:crypto";
-import { orgProjectCatalogKey, projectCatalogKey, projectMetaKey, projectRevisionKey, type AuditEvent, type JsonValue, type OrgId, type OrgRole, type ProjectDefinition } from "@agentx/contracts";
+import { orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type AuditEvent, type JsonValue, type OrgId, type OrgRole, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
@@ -11,8 +11,6 @@ import type { HostedSetupRunWiring, SetupRunStanding } from "../../packages/brok
 import { createHostedSetupApproval, setupDecisionRequestId } from "../../packages/broker/src/core-host/setup-approval.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { createSetupRegistryMirror } from "../../packages/broker/src/aws/setup-registry-mirror.js";
-import { projectKey } from "../../packages/broker/src/aws/project-records.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "./core-host-fakes.js";
 
 export { FAKE_COMPANY };
@@ -41,12 +39,6 @@ export async function register(world: FakeWorld, companyId: string, name: string
   await world.store.put({ item: { ...projectMetaKey(companyId, name), entityType: "PROJECT_META", status: "active" } });
 }
 
-/** The old broker's registry rows of a project at revision 1: the revision record and the catalog row. `companyId` undefined: the old rows name no company (the implicit company's). */
-export async function registerLegacy(world: FakeWorld, name: string, companyId: string | undefined, extra: Record<string, unknown> = {}): Promise<void> {
-  await world.store.put({ item: { ...projectKey(name, 1), entityType: "PROJECT", ...(companyId === undefined ? {} : { companyId }), definition: json(projectDefinition(name)), runtimeBinding: { deploymentMode: "ec2-ebs", image: "demo@sha256:abc" }, registeredBy: "owner-key-1", registeredAt: "2026-11-01T00:00:00.000Z", ...json(extra) as Record<string, JsonValue> } });
-  await world.store.put({ item: { ...projectCatalogKey(name), entityType: "PROJECT_CATALOG", name, latestRevision: 1, firstRegisteredAt: "2026-11-01T00:00:00.000Z" } });
-}
-
 /** A candidate revision 2 waiting for a decision, its check on a workspace in `status` (READY: passed). */
 export async function seedCandidate(world: FakeWorld, companyId: string, name: string, changes: Record<string, unknown>, status = "READY"): Promise<{ digest: string; workspaceId: string }> {
   const definition = { ...projectDefinition(name), revision: 2, ...changes };
@@ -69,13 +61,6 @@ export const LEDGER = "/v1/app/projects/ledger/setup-agent";
 
 interface Person { companyId: OrgId; role: OrgRole; grants: Record<string, "developer" | "administrator"> }
 
-export interface SetupWorldOptions {
-  /** Wire the old-registry mirror into each company's hosted approval (default true). */
-  mirror?: boolean;
-  /** Seed the old registry rows for these projects, as `[project, companyId | undefined]`. */
-  legacy?: ReadonlyArray<readonly [string, string | undefined]>;
-}
-
 export interface SetupWorld {
   world: FakeWorld;
   person: (personId: string, companyId: OrgId, role: OrgRole, grants?: Person["grants"]) => DeployedCaller;
@@ -85,10 +70,9 @@ export interface SetupWorld {
   wirings: Map<string, HostedSetupRunWiring>;
 }
 
-export async function setupWorld(options: SetupWorldOptions = {}): Promise<SetupWorld> {
+export async function setupWorld(): Promise<SetupWorld> {
   const world = createFakeWorld();
   for (const [company, name] of [[FAKE_COMPANY, "payments"], [FAKE_COMPANY, "ledger"], [OTHER, "payments"]] as const) await register(world, company, name);
-  for (const [name, company] of options.legacy ?? []) await registerLegacy(world, name, company);
   const app = appOver(world);
   const people = new Map<string, Person>();
   const membershipOf = async (personId: string) => { const found = people.get(personId); return found === undefined ? undefined : { companyId: found.companyId, role: found.role }; };
@@ -116,7 +100,6 @@ export async function setupWorld(options: SetupWorldOptions = {}): Promise<Setup
     approval: createHostedSetupApproval({
       flow: { store: world.store, companyId, now: () => new Date(world.clock.now) }, store: world.store, approvers, audit: sink, identity,
       people: { membershipOf, projectGrantRole }, proofKey: KEY, now: () => new Date(world.clock.now),
-      ...(options.mirror === false ? {} : { registryMirror: createSetupRegistryMirror({ store: world.store, companyId }) }),
     }),
   });
   const wirings = new Map<string, HostedSetupRunWiring>([[FAKE_COMPANY, wiringFor(FAKE_COMPANY)], [OTHER, wiringFor(OTHER)]]);

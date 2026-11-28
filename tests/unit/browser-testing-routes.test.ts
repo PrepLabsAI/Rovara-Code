@@ -3,11 +3,11 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, WEB_API_RUNTIME_PROFILE_ID, canonicalJson, createWorkflowSnapshot, change, orgProjectCatalogKey, projectRevisionKey, projectPk, type E2ESourceSnapshot, type JsonValue } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, WEB_API_RUNTIME_PROFILE_ID, canonicalJson, createWorkflowSnapshot, change, projectRevisionKey, projectPk, type E2ESourceSnapshot, type JsonValue } from "@agentx/contracts";
 import type { BrowserTestingView } from "../../packages/broker/src/core/setup-agent/browser-testing.js";
 import { createApplicationPlanningContext } from "../../packages/broker/src/core/e2e/application-planning.js";
 import { readAccountRegistryEntries } from "../../packages/broker/src/core/e2e/account-registry.js";
-import { SETUP_APPLY_KIND, setupApplyDigest, setupApplyKey, withCandidateOps } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { SETUP_APPLY_KIND, setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
 import { browserApprovalKey } from "../../packages/broker/src/core/setup-agent/browser-testing-approval.js";
 import { BROWSER_TESTING_WORDS, browserDraftKey } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
 import { setupDecisionRequestId, setupCardOf } from "../../packages/broker/src/core-host/setup-approval.js";
@@ -530,26 +530,6 @@ function planningPorts(w: BrowserWorld) {
     paused: async () => (await w.world.store.get({ pk: projectPk(FAKE_COMPANY, "payments"), sk: "E2E_BROWSER_STATE" }))?.["paused"] === true,
   };
 }
-
-describe("the candidate row's attributes join the registry mirror's update (a transaction names a key once)", () => {
-  const key = projectRevisionKey(FAKE_COMPANY, "payments", 2);
-  const mirror = { kind: "update" as const, key, ops: [change.set("runtimeBinding", { from: "mirror" }), change.set("registeredBy", "mirror-owner")], condition: { op: "eq" as const, path: ["entityType"] as never, value: "PROJECT" } };
-
-  it("merges into the mirror's own update and lets the mirror's values stand", () => {
-    const merged = withCandidateOps([mirror, { kind: "check", key: orgProjectCatalogKey(FAKE_COMPANY, "payments"), condition: { op: "exists", path: ["pk"] as never } }], key, [change.set("setupApproval", { decision: "approve" }), change.set("registeredBy", "base-owner"), change.set("registeredAt", "t")]);
-    const updates = merged.filter((item) => item.kind === "update" && item.key.sk === key.sk);
-    expect(updates).toHaveLength(1);
-    const ops = (updates[0] as unknown as { ops: Array<{ path: string[]; value?: unknown }> }).ops;
-    expect(ops.map((op) => op.path.join("."))).toEqual(["runtimeBinding", "registeredBy", "setupApproval", "registeredAt"]);
-    expect(ops.find((op) => op.path.join(".") === "registeredBy")?.value).toBe("mirror-owner");
-    expect(merged).toHaveLength(2);
-  });
-
-  it("makes its own update when the host mirrors nothing", () => {
-    const merged = withCandidateOps([], key, [change.set("setupApproval", { decision: "approve" })]);
-    expect(merged).toEqual([{ kind: "update", key, ops: [change.set("setupApproval", { decision: "approve" })], condition: { op: "eq", path: ["entityType"], value: "PROJECT" } }]);
-  });
-});
 
 describe("the same people on every route, and an approved setup that survives an ordinary approval", () => {
   const discard = (w: BrowserWorld, caller: Parameters<BrowserWorld["call"]>[1]) => w.call({ method: "POST", path: "/v1/app/projects/payments/setup-agent/discard", headers: {}, body: JSON.stringify({ requestId: uuid() }) }, caller);

@@ -86,8 +86,6 @@ export interface HostedSetupApprovalOptions {
   people: SetupApprovalPeople;
   /** The install's approval proof key (`approvalProofKeyOf`). */
   proofKey: Buffer;
-  /** L4-SF (c): the other copy of the project's revisions an approval keeps in step (the old broker's registry, aws/setup-registry-mirror.ts). Absent: none. */
-  registryMirror?: NonNullable<Parameters<typeof createSetupProposalSubject>[0]["approval"]>["registryMirror"];
   /**
    * Browser testing: the company's object storage, where a browser testing candidate's stored proposal is read again at its approval. Absent: a browser testing candidate cannot be approved here (it is
    * refused, never decided by the ordinary risk rule).
@@ -107,7 +105,6 @@ export function createHostedSetupApproval(options: HostedSetupApprovalOptions): 
       // Read live inside the decision: the approver the point vouched for, in this company, at the candidate's risk.
       mayDecide: async (approver, input) => approver.companyId === companyId && setupApproverAllows(await standing(approver.personId, input.project), input.risk, input.outcome),
       refusal: setupApproverRefusal,
-      ...(options.registryMirror === undefined ? {} : { registryMirror: options.registryMirror }),
       // Browser testing is decided by a live company owner or admin only (read now, here), and its approval writes the policy, the approval and the test accounts in the decision's own transaction.
       ...(options.objects === undefined ? {} : { browserTesting: createBrowserApprovalSteps({ store: options.store, companyId, objects: options.objects, standing }) }),
     },

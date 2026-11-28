@@ -7,8 +7,8 @@ import { IMPLICIT_COMPANY_ID, parseSlackThreadSubject } from "@agentx/contracts"
 import { previewLinkCode, redeemLinkCode, type ChannelLinkDependencies } from "./channel-links.js";
 
 /**
- * #1300: whether the install's own team is on the legacy path NOW. It is only while its workspace binding names the built-in company; bound to a named company (an operator
- * move, legacy-install-move.ts), the install's team is served like any other team, by the company path. A read binding is kept a minute per container. A
+ * #1300: whether the install's own team is on the legacy path NOW. It is only while its workspace binding names the built-in company; bound to a named company (by init or
+ * upgrade, install-company-connections.ts), the install's team is served like any other team, by the company path. A read binding is kept a minute per container. A
  * binding that cannot be read is not the legacy path, for that request only: the company path's own checks then refuse (fail closed).
  */
 export function installTeamOnLegacyPath(companyOf: (teamId: string) => Promise<string | undefined>, teamId: string, now: () => number = Date.now): () => Promise<boolean> {

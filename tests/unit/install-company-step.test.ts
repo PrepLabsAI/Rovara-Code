@@ -1,7 +1,7 @@
-// #1612: init and upgrade make (or find) the install's own company and move the built-in company's records into it; doctor previews what is left. No manual steps.
+// #1612, #1659: init and upgrade make (or find) the install's own company and link its GitHub App installations and Slack workspace to it; doctor previews what is not linked yet.
+// No manual steps.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, orgProjectCatalogKey } from "@agentx/contracts";
-import { installCompanyLines, installCompanyPending, runInstallCompanyStep } from "../../packages/cli/src/company/install-company-step.js";
+import { installCompanyLines, installCompanyUnlinked, runInstallCompanyStep } from "../../packages/cli/src/company/install-company-step.js";
 import { INSTALL_COMPANY_KEY } from "../../packages/broker/src/developer/install-company.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 
@@ -9,12 +9,9 @@ const at = "2026-11-27T12:00:00.000Z";
 const MOVED = "org_" + "m".repeat(20);
 const TEAM = "T0INSTALL1";
 const outputs = { StateTableName: "state", DeveloperSignInTableName: "signin" };
-const definition = { name: "web", revision: 1, repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }], setup: [], readiness: [], orchestratorInstructions: "Delegate work." };
 
 function world() {
   const db = new FakeDynamoDb();
-  db.set({ pk: "PROJECT#web", sk: "REV#000000000001", entityType: "PROJECT", definition, registeredAt: at });
-  db.set({ ...orgProjectCatalogKey(IMPLICIT_COMPANY_ID, "web"), entityType: "PROJECT_CATALOG", latestRevision: 1 });
   const lines: string[] = [];
   const deps = { documentClient: db, installations: async () => [{ installationId: 7, accountLogin: "acme" }], now: () => Date.parse(at), write: (line: string) => lines.push(line) };
   return { db, deps, lines };
@@ -36,21 +33,25 @@ describe("the install company step", () => {
     expect(JSON.stringify(db.find(() => true))).toBe(before);
   });
 
-  it("makes the company named after the environment, names the owner, moves the records, and finds the same company next time", async () => {
+  it("makes the company named after the environment, names the owner, links GitHub and Slack, and finds the same company next time", async () => {
     const { db, deps } = world();
     const first = await runInstallCompanyStep(deps, { env: "acme", outputs, parameters: { SlackTeamId: TEAM }, ownerEmail: "owner@example.test", apply: true });
-    expect(first).toMatchObject({ status: "done", outcome: "created", move: { failed: false, projects: { written: 1 } }, connections: { failed: false, githubInstallations: { written: 1 }, slackWorkspace: "moved" } });
+    expect(first).toMatchObject({ status: "done", outcome: "created", connections: { failed: false, githubInstallations: { claimed: 1 }, slackWorkspace: "bound" } });
     const companyId = (first as { companyId: string }).companyId;
     expect(db.get(INSTALL_COMPANY_KEY.pk, INSTALL_COMPANY_KEY.sk)).toMatchObject({ companyId, via: "created", ownerEmailHash: expect.any(String) as unknown });
     expect(db.get(`ORG#${companyId}#COMPANY`, "META")).toMatchObject({ name: "acme" });
     expect(installCompanyLines(first)[0]).toBe(`Company: ${companyId} (created)`);
-    expect(installCompanyLines(first)[1]).toBe("Company: moved 1 projects, 0 people, 0 grants, 1 GitHub installations, 0 Slack channels; Slack workspace moved");
+    expect(installCompanyLines(first)[1]).toBe("Company: linked 1 GitHub installations; Slack workspace bound");
+    expect(db.get("GITHUB_INSTALLATION#7", "BINDING")).toMatchObject({ companyId });
+    expect(db.get(`SLACK_TEAM#${TEAM}`, "BINDING")).toMatchObject({ companyId });
+    // Nothing is read from or written to the old no-company layout.
+    expect(db.find((row) => String(row["pk"]).startsWith("PROJECT") || String(row["pk"]).startsWith("MEMBER#") || String(row["pk"]).startsWith("SLACK_BINDING#"))).toEqual([]);
 
     const preview = await runInstallCompanyStep(deps, { env: "acme", outputs, parameters: { SlackTeamId: TEAM }, apply: false });
     expect(preview).toMatchObject({ status: "done", companyId, outcome: "existing" });
-    expect(installCompanyPending(preview)).toBe(0);
+    expect(installCompanyUnlinked(preview)).toBe(0);
     const again = await runInstallCompanyStep(deps, { env: "acme", outputs, parameters: { SlackTeamId: TEAM }, apply: true });
-    expect(again).toMatchObject({ status: "done", companyId, outcome: "existing", move: { projects: { written: 0, existing: 1 } } });
+    expect(again).toMatchObject({ status: "done", companyId, outcome: "existing", connections: { githubInstallations: { claimed: 0, existing: 1 }, slackWorkspace: "existing" } });
   });
 
   it("names the company after the Slack workspace when it is known", async () => {
@@ -68,10 +69,10 @@ describe("the install company step", () => {
     expect(result).toMatchObject({ status: "done", companyId: MOVED, outcome: "adopted", connections: { slackWorkspace: "existing" } });
   });
 
-  it("still moves the rest when the GitHub App's installations cannot be read", async () => {
+  it("still links Slack when the GitHub App's installations cannot be read", async () => {
     const { deps, lines } = world();
-    const result = await runInstallCompanyStep({ ...deps, installations: async () => { throw new Error("private-detail"); } }, { env: "acme", outputs, parameters: {}, apply: true });
-    expect(result).toMatchObject({ status: "done", move: { projects: { written: 1 } }, connections: { githubInstallations: { found: 0 } } });
-    expect(lines).toEqual(["Company: the GitHub App's installations could not be read; GitHub is moved on the next run"]);
+    const result = await runInstallCompanyStep({ ...deps, installations: async () => { throw new Error("private-detail"); } }, { env: "acme", outputs, parameters: { SlackTeamId: TEAM }, apply: true });
+    expect(result).toMatchObject({ status: "done", connections: { githubInstallations: { found: 0 }, slackWorkspace: "bound" } });
+    expect(lines).toEqual(["Company: the GitHub App's installations could not be read; GitHub is linked on the next run"]);
   });
 });
