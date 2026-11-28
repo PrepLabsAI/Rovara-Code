@@ -260,6 +260,10 @@ All take `--project <name>`, test a read, and register the project's next revisi
 | `company invite <email> [--expires-in-hours <n>]` | Invite a teammate as a member and print the one-time command they run to join. An invite lasts 168 hours (one week) unless you choose 1 to 720. Owners and administrators only. See [company-and-projects.md](company-and-projects.md#invite-a-teammate). |
 | `company invites [--email <email>]` | Your company's invites: pending, joined, withdrawn and expired. Owners and administrators only. |
 | `company invites withdraw <email>` | Withdraw an invite, so its command no longer works. Owners and administrators only. |
+| `company invites resend <email> [--expires-in-hours <n>]` | Give a pending invite a new link and a new expiry, and print the new one-time command. The old link stops working. Owners and administrators only. |
+| `company members [--all]` | Who is in your company: name, email, role, how they sign in and when they joined. `--all` adds people who were removed. Owners and administrators only. |
+| `company role <member> <member\|admin\|owner> [--yes]` | Change a member's role. Shows the change and asks first. Only an owner changes an owner's role or makes someone an owner; nobody changes their own. See [company-and-projects.md](company-and-projects.md#roles-and-membership). |
+| `company remove <member> [--to <member>] [--yes]` | Remove a member. Shows what they lose and who takes over what they own (you, or `--to`), then asks. |
 | `mcp install --client claude-code\|codex\|cursor` | Add Rovara's MCP server to your AI tool. See [mcp-install.md](mcp-install.md). |
 | `chatgpt connect` / `status` / `disconnect` | Use your own ChatGPT plan. See [chatgpt.md](chatgpt.md). |
 

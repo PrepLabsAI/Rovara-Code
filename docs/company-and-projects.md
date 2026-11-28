@@ -55,7 +55,11 @@ You don't need an invite for people who sign in with the install's own Slack wor
    rovara company invites withdraw dev@example.com
    ```
 
-   To send someone a new invite, withdraw the old one first, then invite them again.
+5. Send someone a new link for a pending invite (the old link stops working, and the invite gets a new expiry):
+
+   ```
+   rovara company invites resend dev@example.com [--expires-in-hours 48]
+   ```
 
 If the invite doesn't work, your teammate sees one of these:
 
@@ -89,6 +93,16 @@ A company owner or admin adds Rovara to a Slack workspace through the company Sl
 - **Project admin:** can administer the project they were granted access to, including archiving and restoring it.
 
 Only an owner can make or change an owner's role. Nobody can change their own role, and at least one company owner must remain. Changing a role or removing a member requires a fresh confirmation. A regular project user can preview archive or restore but cannot apply the change.
+
+An owner or admin can do all of this from the command line, on the Rovara website, or both:
+
+```
+rovara company members [--all]                       # name, email, role, how they sign in, when they joined (--all adds removed people)
+rovara company role maya@example.com admin           # member, admin or owner; shows the change and asks first
+rovara company remove max@example.com [--to maya@example.com]   # shows what they lose and who takes over, then asks
+```
+
+Name a member by email, by their exact name, or by the person id `company members --json` shows. `--yes` skips the question. When you remove someone, what they own (agents, chains, projects and open tasks) goes to you, or to the member you name with `--to`. These are company roles: the install administrator who signs in with `login --admin` is a separate role and does not need to be a company member.
 <!-- Source: packages/broker/src/company-member-routes.ts; PrepLabsAI/Rovara-Code#830; PrepLabsAI/Rovara-Code#832; PrepLabsAI/Rovara-Code#835; PrepLabsAI/Rovara-Code#839. -->
 
 ## Archive and restore

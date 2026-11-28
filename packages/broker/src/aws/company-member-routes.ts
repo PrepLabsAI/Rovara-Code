@@ -436,7 +436,8 @@ async function finishStuckHandOver(ctx: CompanyMemberRouteContext, me: z.infer<t
 
 // ---- the member list
 
-const MemberView = CompanyMember.extend({ name: z.string().optional(), email: z.string().optional() });
+/** #1648: `signsInWith`, how the person first signed in (their sign-in record's provider: Slack, the company sign-in, or GitHub), for the CLI's member list. */
+const MemberView = CompanyMember.extend({ name: z.string().optional(), email: z.string().optional(), signsInWith: z.enum(["slack", "oidc", "github"]).optional() });
 // A GitHub name is cut by github-profile.ts, so any stored length is read; every other person's name keeps the old 200-character limit (checked below).
 const PersonRecord = z.object({ displayName: z.string().max(100_000).optional(), email: z.string().max(320).optional(), provider: z.unknown().optional(), issuer: z.unknown().optional(), subject: z.unknown().optional() });
 
@@ -472,7 +473,8 @@ async function listMembers(ctx: CompanyMemberRouteContext, caller: DeveloperCall
       person = parsed.success && (parsed.data.provider === "github" || (parsed.data.displayName ?? "").length <= 200) ? parsed.data : undefined;
     } catch { throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
     const name = person === undefined ? undefined : profileDisplayName(person);
-    return MemberView.parse({ ...member, ...(name === undefined ? {} : { name }), ...(person?.email === undefined ? {} : { email: person.email }) });
+    const provider = person?.provider === "slack" || person?.provider === "oidc" || person?.provider === "github" ? person.provider : undefined;
+    return MemberView.parse({ ...member, ...(name === undefined ? {} : { name }), ...(person?.email === undefined ? {} : { email: person.email }), ...(provider === undefined ? {} : { signsInWith: provider }) });
   }));
   return { members, more: page.more, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) };
 }

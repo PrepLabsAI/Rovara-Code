@@ -3,6 +3,7 @@
 //   rovara company invite <email> [--expires-in-hours N]   POST   /v1/dev/company/preapprovals   -> the invite, shown once, and the command the teammate runs
 //   rovara company invites [--email <email>]                GET    /v1/dev/company/preapprovals   -> the company's invites, newest first
 //   rovara company invites withdraw <email>                 DELETE /v1/dev/company/preapprovals/{emailHash}
+//   rovara company invites resend <email> [--expires-in-hours N]  POST /v1/dev/company/preapprovals/{emailHash}/resend -> a new link, shown once (#1648)
 //
 // Rovara keeps only a hash of each invited email, so the list names invites by that hash; the email is hashed here the same way to find one.
 // The teammate redeems the invite with `rovara login <url> --company <id> --invite <secret>` (developer/login.ts), signing in with the invited email.
@@ -78,16 +79,22 @@ export async function companyInvite(deps: DeveloperSessionDeps, env: string | un
   // The server refuses a second live invite for one email without saying why; say it here, with the way out.
   const pending = (await inviteList(deps, env)).list.invites.find((invite) => invite.emailHash === hash && invite.status === "pending");
   if (pending !== undefined) {
-    throw agentXError("CONFIG_INVALID", `${address} already has an invite that ends ${when(pending.expiresAt)}. To send a new one, withdraw it first: ${CLI_COMMAND_NAME} company invites withdraw ${address}`);
+    throw agentXError("CONFIG_INVALID", `${address} already has an invite that ends ${when(pending.expiresAt)}. To send them a new link: ${CLI_COMMAND_NAME} company invites resend ${address}`);
   }
   const answer = await appRequest(deps, env, COMPANY_PREAPPROVALS_PATH, { method: "POST", body: { email: address, role: "member", expiresInHours: hours } });
   const created = CompanyPreapprovalCreatedSchema.safeParse(routeFields(answer.body));
   if (!created.success) throw agentXError("RUNTIME_UNAVAILABLE", UNEXPECTED);
-  const { secret, expiresAt } = created.data.invite;
+  return inviteMade(answer, company, address, hash, created.data.invite, `Invited ${address} to ${companyNameOf(company)} as a member.`);
+}
+
+const companyNameOf = (company: { name: string | null }) => (company.name === null ? "your company" : terminalSafe(company.name));
+
+/** What an invite (made, or given a new link) prints: the one-time command the teammate runs. */
+function inviteMade(answer: { env: string; url: string }, company: { companyId: string; name: string | null }, address: string, hash: string, invite: { secret: string; expiresAt: string }, first: string): AppResult {
+  const { secret, expiresAt } = invite;
   const command = `npx ${CLI_PACKAGE_NAME}@latest login ${answer.url} --company ${company.companyId} --invite ${secret}`;
-  const companyName = company.name === null ? "your company" : terminalSafe(company.name);
   const text = [
-    `Invited ${address} to ${companyName} as a member. The invite works once and ends ${when(expiresAt)}.`,
+    `${first} The invite works once and ends ${when(expiresAt)}.`,
     "Send them this command to run on their computer. It is shown only now, so copy it:",
     "",
     `  ${command}`,
@@ -96,6 +103,28 @@ export async function companyInvite(deps: DeveloperSessionDeps, env: string | un
     `To see your invites: ${CLI_COMMAND_NAME} company invites. To withdraw this one: ${CLI_COMMAND_NAME} company invites withdraw ${address}`,
   ].join("\n") + "\n";
   return result(answer, { companyId: company.companyId, email: address, emailHash: hash, role: "member", expiresAt, invite: secret, command }, text);
+}
+
+/**
+ * #1648: a pending invite gets a new link and a new expiry; the old link stops working. Rovara keeps only the email's hash, so the address is the one the
+ * person typed (the server matches it by hash). Only a pending invite can be resent; anything else is the server's one "not found", said here with the way out.
+ */
+export async function companyInviteResend(deps: DeveloperSessionDeps, env: string | undefined, email: string, hours: number): Promise<AppResult> {
+  const address = inviteEmail(email);
+  const company = await companyOf(deps, env);
+  const hash = companyInviteEmailHash(address);
+  let answer: Awaited<ReturnType<typeof appRequest>>;
+  try {
+    answer = await appRequest(deps, env, `${COMPANY_PREAPPROVALS_PATH}/${hash}/resend`, { method: "POST", body: { expiresInHours: hours } });
+  } catch (error) {
+    if (error instanceof ReportedFailure && error.failureCode === "NOT_FOUND") {
+      throw new ReportedFailure("NOT_FOUND", `${address} has no pending invite to resend (it may have been used, withdrawn or have ended). To invite them again: ${CLI_COMMAND_NAME} company invite ${address}`, error.exitCode);
+    }
+    throw error;
+  }
+  const created = CompanyPreapprovalCreatedSchema.safeParse(routeFields(answer.body));
+  if (!created.success) throw agentXError("RUNTIME_UNAVAILABLE", UNEXPECTED);
+  return inviteMade(answer, company, address, hash, created.data.invite, `Sent ${address} a new invite link to ${companyNameOf(company)}; the old one no longer works.`);
 }
 
 export async function companyInvites(deps: DeveloperSessionDeps, env: string | undefined, email: string | undefined): Promise<AppResult> {

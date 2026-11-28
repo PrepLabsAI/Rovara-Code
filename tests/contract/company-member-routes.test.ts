@@ -78,6 +78,17 @@ function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boole
 const refusal = (status: number, code: string, message: string) => ({ status, body: { error: { code, message } } });
 
 describe("the member list", () => {
+  // #1648: the list says how each person signs in (their sign-in record's provider), for the CLI's member list.
+  it("says how each member signs in", async () => {
+    const h = world();
+    h.db.set({ ...(h.db.get(`DEVELOPER#${MEMBER}`, "META") as Record<string, unknown>), provider: "github" });
+    const answer = await h.call("GET", MEMBERS);
+    expect(answer.status).toBe(200);
+    const rows = (answer.body as { members: Array<{ personId: string; signsInWith?: string }> }).members;
+    expect(rows.find((row) => row.personId === OWNER)?.signsInWith).toBe("slack");
+    expect(rows.find((row) => row.personId === MEMBER)?.signsInWith).toBe("github");
+  });
+
 
   it("pages with the opaque cursor it gave; another company's cursor and unknown query keys are refused without echo", async () => {
     const h = world();

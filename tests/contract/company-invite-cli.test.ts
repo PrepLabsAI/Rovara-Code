@@ -85,11 +85,11 @@ describe("rovara company invite", () => {
     expect(member.errors()).toContain("Only a company owner or admin can invite people");
   });
 
-  it("says an email already invited has a pending invite, and how to send a new one", async () => {
+  it("says an email already invited has a pending invite, and how to send a new link", async () => {
     const h = await cli(broker([pending]));
     expect(await h.run(["company", "invite", EMAIL])).not.toBe(0);
     expect(h.calls.filter((call) => call.method === "POST")).toEqual([]);
-    expect(h.errors()).toContain(`${EMAIL} already has an invite that ends 2026-12-05 10:00 UTC. To send a new one, withdraw it first: rovara company invites withdraw ${EMAIL}`);
+    expect(h.errors()).toContain(`${EMAIL} already has an invite that ends 2026-12-05 10:00 UTC. To send them a new link: rovara company invites resend ${EMAIL}`);
   });
 });
 
@@ -123,6 +123,40 @@ describe("rovara company invites", () => {
     const h = await cli(broker());
     expect(await h.run(["company", "invites", "withdraw", EMAIL])).not.toBe(0);
     expect(h.errors()).toContain("No invite to withdraw for that email in your company");
+  });
+});
+
+// #1648: resend, from the CLI's own sign-in since the server allows it (owner decision 2026-11-28).
+describe("rovara company invites resend", () => {
+  const NEW = `rvlink_${"n".repeat(32)}`;
+  const resending: Script = ({ method, path, body }) => {
+    if (path === "/v1/dev/company/details") return { body: details() };
+    if (method === "POST" && path === `/v1/dev/company/preapprovals/${HASH}/resend`) return { body: { requestId: "r", ok: true, invite: { secret: NEW, expiresAt: body?.["expiresInHours"] === 24 ? "2026-11-29T10:00:00.000Z" : "2026-12-05T10:00:00.000Z" } } };
+    return { status: 404, body: { error: { code: "NOT_FOUND", message: "not found" } } };
+  };
+
+  it("sends the email's hash and the new expiry, and prints the new one-time command", async () => {
+    const h = await cli(resending);
+    expect(await h.run(["company", "invites", "resend", " Dev@Example.com ", "--expires-in-hours", "24"]), h.errors()).toBe(0);
+    expect(h.calls.filter((call) => call.method === "POST")).toEqual([{ method: "POST", path: `/v1/dev/company/preapprovals/${HASH}/resend`, body: { expiresInHours: 24 } }]);
+    expect(h.text()).toContain("Sent Dev@Example.com a new invite link to Acme; the old one no longer works. The invite works once and ends 2026-11-29 10:00 UTC.");
+    expect(h.text()).toMatch(new RegExp(`login ${ORIGIN} --company ${COMPANY} --invite ${NEW}\n`));
+  });
+
+  it("defaults to a week, and --json carries the new invite", async () => {
+    const h = await cli(resending);
+    expect(await h.run(["--json", "company", "invites", "resend", EMAIL]), h.errors()).toBe(0);
+    expect(h.calls.at(-1)!.body).toEqual({ expiresInHours: 168 });
+    expect(JSON.parse(h.text())).toMatchObject({ ok: true, data: { email: EMAIL, emailHash: HASH, invite: NEW } });
+  });
+
+  it("explains the server's one 'not found', and a plain member is told before anything is sent", async () => {
+    const none = await cli(({ path }) => path === "/v1/dev/company/details" ? { body: details() } : { status: 404, body: { error: { code: "NOT_FOUND", message: "not found" } } });
+    expect(await none.run(["company", "invites", "resend", EMAIL])).not.toBe(0);
+    expect(none.errors()).toContain(`${EMAIL} has no pending invite to resend (it may have been used, withdrawn or have ended). To invite them again: rovara company invite ${EMAIL}`);
+    const member = await cli(broker([], "member"));
+    expect(await member.run(["company", "invites", "resend", EMAIL])).not.toBe(0);
+    expect(member.calls.map((call) => call.path)).toEqual(["/v1/dev/company/details"]);
   });
 });
 
