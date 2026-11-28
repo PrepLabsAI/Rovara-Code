@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
-import { e2eStep, readyText, subscribeAlertsAfterDeploy } from "../../packages/cli/src/init/finish-steps.js";
+import { NO_FIRST_PROJECT_NOTE, e2eStep, readyText, subscribeAlertsAfterDeploy } from "../../packages/cli/src/init/finish-steps.js";
 import { emptyProgress } from "../../packages/cli/src/init/install-state.js";
 import { subscribeAlertsEarly, type AlertsApi } from "../../packages/cli/src/setup/alerts.js";
 import { initContext, progressHandle, sampleAnswers, T0, TEST_CLI_INVOCATION, type TestInitContext } from "../support/init-fakes.js";
@@ -32,9 +32,15 @@ afterEach(async () => {
 
 describe("the e2e step (FR-018 step 11)", () => {
 
-  it("needs the channel from the first-project step", async () => {
+  it("#1649: with no project (init adds none) there is no channel to mention, and it says how a project is added", async () => {
     context = initContext();
-    await expect(e2eStep().run(context, progressHandle())).rejects.toThrow("install progress has no bound channel; the first-project step must finish first, so run agentx init again");
+    expect(await e2eStep().run(context, progressHandle())).toEqual({ status: "done", note: NO_FIRST_PROJECT_NOTE });
+  });
+
+  it("needs the channel from the first-project step for a project an earlier run recorded", async () => {
+    context = initContext();
+    await expect(e2eStep().run(context, progressHandle({ ...progressHandle().value(), project: { name: "docs", revision: 1 } })))
+      .rejects.toThrow("install progress has no bound channel; the first-project step must finish first, so run agentx init again");
   });
 });
 

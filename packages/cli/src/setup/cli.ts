@@ -44,7 +44,8 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
     .option("--test-command <command>", "the test command, or \"\" for none")
     .option("--no-browser", "when the GitHub App cannot see the repository yet, print the page where it is added instead of opening it")
     .action(async (options: ProjectAddFlags & { region?: string; browser?: boolean }, command: Command) => {
-      const run = await context.open(command);
+      // #1649: as the person signed in with `rovara login`, so the project is theirs and in their company; the install admin sign-in is not used.
+      const run = await context.openPerson(command);
       const access = await installationAccess({ env: run.env, secrets: run.secrets, github: run.services.github, nowSeconds: Math.floor(Date.now() / 1000) });
       const flags = definedEntries<ProjectAddFlags>({ repository: options.repository, projectName: options.projectName, setupCommand: options.setupCommand, testCommand: options.testCommand });
       // #1645: a person at a terminal is sent to the installation's page and the command waits for the repository; --json and no terminal get the link in the error.

@@ -91,8 +91,9 @@ one region Rovara runs in today), with everything filled in but three answers.
 4. **Connect GitHub and Slack on the page.** Create the GitHub app with one button and choose its
    repositories. For Slack, paste one Slack app configuration token (the page says where to get
    it), then press Add to Slack.
-5. **Finish on the page:** pick the first project's repository and Slack channel, confirm the
-   alert email, and mention the bot in the channel. The install ends at its first reply.
+5. **Finish on the page:** confirm the alert email. The install adds no project: sign in with
+   `rovara login <url>`, then add one with `rovara project add` and link its channel with
+   `rovara channel add`.
 
 The installer is one CloudFormation stack, `agentx-installer`: a CodeBuild job that runs
 `agentx init` in your account, as an administrator role that is deleted with the stack, and the
@@ -140,7 +141,8 @@ The page walks you through five parts, and tells you when it needs you:
    The installer’s own address is different; its `/slack/callback` is retained for Add to Slack.
    If you skip the web app address, or create or
    update the app by hand, add the web app URL on OAuth & Permissions before connecting from the web app.
-5. **Finish.** Your admin sign-in, the first project and channel, alerts, and a first reply.
+5. **Finish.** Your admin sign-in and alerts. Projects are added afterwards, as you: `login`, then
+   `project add` and `channel add`.
 
 Without a browser (`--no-ui`, SSH, CI) the terminal asks in the same order and runs the same checks;
 it asks the Advanced settings only if you answer yes to "Change the advanced settings?".

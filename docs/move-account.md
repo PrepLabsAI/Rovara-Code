@@ -39,7 +39,7 @@ For GitHub, `init` creates a new GitHub App. To keep the old one instead, pass i
 
 ## 3. Register your projects again
 
-`init` registers the first project. Register every other one from your copy. Sign in as an
+`init` registers no project. Register each one from your copy. Sign in as an
 admin of the new environment, then register each file with the new foundation's worker launch
 template and subnets:
 

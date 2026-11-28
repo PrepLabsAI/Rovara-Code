@@ -97,9 +97,9 @@ agentx --env prod doctor --region us-east-1
 to them too when your AWS configuration has another region.
 
 `connector add` builds on the project's file in `~/.agentx/projects`, which only the computer that
-ran `project add` (or `init`) has. On another computer, copy `<project>.yaml` into
-`~/.agentx/projects`, or pass `--config-dir <the directory that holds it>`. The first project of a
-Launch in AWS install was written by the installer job, so no computer has its file
+ran `project add` has. On another computer, copy `<project>.yaml` into
+`~/.agentx/projects`, or pass `--config-dir <the directory that holds it>`. A first project that an
+older Launch in AWS install added was written by the installer job, so no computer has its file
 ([#1601](https://github.com/PrepLabsAI/Rovara-Code/issues/1601) tracks fetching it from the install).
 
 ## Output, errors and exit codes
@@ -139,7 +139,7 @@ yourself with flags:
 
 | Command | Answered yes with no terminal | Pass instead |
 |---|---|---|
-| `project add` | The detected setup and test commands, and the setup plan | `--setup-command` and `--test-command`, and read the plan it prints |
+| `project add` | The detected setup and test commands | `--setup-command` and `--test-command` |
 | `connector add mcp` | Approving write tools that no ownership rule limits | `--tools` with read tools only, or an ownership rule in `--config-file`; `--acknowledge-unscoped-writes` only on purpose |
 | `connector add mcp --auth oauth` | Registering Rovara as the server's OAuth client | `--register-client`, or `--client-id` for your own app |
 | `project model-check test` | Running the paid driving test | Run it only when you mean to |
@@ -202,7 +202,7 @@ agentx --env <env> doctor --json
 
 | Command | What it does |
 |---|---|
-| `project add` | Register a project from a repository the GitHub App can see, and write its file to `~/.agentx/projects/<name>.yaml`. |
+| `project add` | Register a project from a repository the GitHub App can see, as you, in your company, and write its file to `~/.agentx/projects/<name>.yaml`. Sign in with `login <url>` first; only an owner or admin of your company can add a project. |
 | `project setup-approve --project-name <name>` | Show a project's setup plan again and approve or decline it. |
 | `project model-check discover` | List the models this account can use for AI navigation. |
 | `project model-check test [--model <id>] [--yes]` | Run a small, real navigation test of a model. Shows the worst-case cost and asks first. |

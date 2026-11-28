@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
-import { verifyE2ESetupProposal } from "@agentx/broker/e2e/discovery";
 import {
   AdminProjectsResponseSchema, AgentXError, AgentXErrorCodeSchema, ProjectDefinitionSchema, RegistrationPreflightSchema, E2EPolicySchema, E2ESetupProposalSchema, agentXError, canonicalJson, environmentStackName,
   type ConnectorPreflight, type Ec2RuntimeBinding, type ProjectDefinition, type E2EPolicy, type E2ESetupProposal,
@@ -21,7 +20,7 @@ import { recordRegisteredLoopEnrollment } from "../loop/enrollment-cli.js";
 import type { StackOutputs } from "../deploy/parameters.js";
 import type { Prompter } from "../init/prompts.js";
 import {
-  agentxRepositoryName, commandLine, parseCommandLine, proposeCommands, BUILD_FILES, SETUP_TIMEOUT, TEST_TIMEOUT, type RepositoryInfo, type RepositorySnapshot,
+  agentxRepositoryName, commandLine, parseCommandLine, proposeCommands, BUILD_FILES, SETUP_TIMEOUT, TEST_TIMEOUT, type RepositoryInfo,
 } from "./project-files.js";
 import { checkProjectModels } from "./project-model-check.js";
 import type { AdminSession, SetupServices } from "./services.js";
@@ -136,6 +135,8 @@ export async function registerRevision(request: {
   services: Pick<SetupServices, "fetch" | "stackOutputs" | "configDir" | "loopHome" | "modelCheck" | "now" | "acceptUncheckedModel">;
   setupApproval?: StoredSetupDecision;
   setupPolicy?: E2EPolicy;
+  /** #1649: `/v1/dev/projects` registers as the signed-in person (`session` is their sign-in) in their company. Default: the install admin's route. */
+  registerPath?: "/v1/dev/projects";
 }): Promise<{ revision: number; preflight: ConnectorPreflight[]; warnings: string[]; file: string }> {
   // MODEL1: the project's models are checked before anything is registered; a failing default refuses here.
   const modelChecked = await checkProjectModels({ definition: request.definition, check: request.services.modelCheck, now: request.services.now,
@@ -143,7 +144,10 @@ export async function registerRevision(request: {
   const input = { ...request, definition: modelChecked.definition };
   const foundation = environmentStackName(input.env, "foundation");
   const runtimeBinding = ec2Binding(await input.services.stackOutputs(foundation), foundation);
-  const result = (await registerProject({ controlPlaneUrl: input.session.controlPlaneUrl, accessToken: input.session.accessToken, definition: input.definition, runtimeBinding, ...(input.setupApproval === undefined ? {} : { setupApproval: input.setupApproval }) }, input.services.fetch)) as Record<string, unknown>;
+  const result = (await registerProject({ controlPlaneUrl: input.session.controlPlaneUrl, accessToken: input.session.accessToken, definition: input.definition, runtimeBinding,
+    ...(input.setupApproval === undefined ? {} : { setupApproval: input.setupApproval }), ...(input.registerPath === undefined ? {} : { path: input.registerPath }) }, input.services.fetch)) as Record<string, unknown>;
+  // #1649: the person route sets each repository's GitHub credential reference; the file keeps the one the control plane saved.
+  const registeredDefinition = input.registerPath === undefined ? input.definition : withSavedCredentialRefs(input.definition, result);
   const preflight = RegistrationPreflightSchema.safeParse(result.preflight);
   const warnings = [...modelChecked.warnings, ...(Array.isArray(result.warnings) ? result.warnings.filter((entry): entry is string => typeof entry === "string") : [])];
   if (input.setupApproval?.decision === "approve" && input.definition.e2e !== undefined) {
@@ -153,7 +157,7 @@ export async function registerRevision(request: {
   }
   if (input.services.loopHome !== undefined) {
     try {
-      const enrollment = await recordRegisteredLoopEnrollment({ home: input.services.loopHome, env: input.env, controlPlaneUrl: input.session.controlPlaneUrl, definition: input.definition, response: result });
+      const enrollment = await recordRegisteredLoopEnrollment({ home: input.services.loopHome, env: input.env, controlPlaneUrl: input.session.controlPlaneUrl, definition: registeredDefinition, response: result });
       if (!enrollment.recorded) warnings.push(`local Rovara enrollment is on hold (${enrollment.reasonCode}); publication stays held until registration is confirmed from its source checkout`);
     } catch (error) {
       warnings.push(`local Rovara enrollment could not be saved (${(error as Error).message}); publication stays held`);
@@ -164,7 +168,7 @@ export async function registerRevision(request: {
   // From here the revision IS registered, so a local write that fails must not read as a failed registration (I-B1).
   let file: string;
   try {
-    file = await writeProjectFile(input.services.configDir, input.definition, { env: input.env, binding: runtimeBinding });
+    file = await writeProjectFile(input.services.configDir, registeredDefinition, { env: input.env, binding: runtimeBinding });
     if (input.setupApproval !== undefined) {
       const policy = input.setupPolicy ?? input.definition.e2e;
       if (policy === undefined) throw agentXError("CONFIG_INVALID", "a stored setup decision cannot be saved without its source-backed E2E policy");
@@ -176,6 +180,19 @@ export async function registerRevision(request: {
     throw new LocalSaveAfterRegistrationError(input.definition.name, input.definition.revision, projectFilePath(input.services.configDir, input.definition.name), cause);
   }
   return { revision: input.definition.revision, preflight: preflight.success ? preflight.data.connectors : [], warnings, file };
+}
+
+/**
+ * #1649: `project add` sends this in place of the GitHub credential reference, which only the install admin could look up; the control plane replaces it with the
+ * install's own GitHub App credential before it saves the project.
+ */
+export const SERVER_GITHUB_CREDENTIAL_REF = "install-github-app";
+
+/** #1649: the definition with each repository's credential reference as the control plane saved it; a saved definition that does not read keeps the one sent. */
+function withSavedCredentialRefs(definition: ProjectDefinition, result: Record<string, unknown>): ProjectDefinition {
+  const saved = ProjectDefinitionSchema.safeParse((result.project as { definition?: unknown } | undefined)?.definition);
+  if (!saved.success) return definition;
+  return { ...definition, repositories: definition.repositories.map((repository, index) => ({ ...repository, credentialRef: saved.data.repositories[index]?.credentialRef ?? repository.credentialRef })) };
 }
 
 const REPOSITORY_EXAMPLES = 5;
@@ -424,17 +441,6 @@ async function confirmSetupPlan(input: { prompter: Prompter; write: (line: strin
   return input.prompter.confirm("Use this project setup plan? (" + commandSummary + "; targets: " + targetSummary + "; mock substitutions: " + mockSummary + "; unresolved inputs: " + blockerSummary + "; " + aiNavigationSummary + ")", { defaultValue: true });
 }
 
-/** What the administrator is told after declining the setup plan: the checks that are off, and the commands the project keeps (RUN-5). */
-function declinedPlanNotice(name: string, setup: ProjectDefinition["setup"], readiness: ProjectDefinition["readiness"]): string {
-  const setupText = setup.map(commandLine).join("; ");
-  const testText = readiness.map(commandLine).join("; ");
-  const kept = setup.length > 0 && readiness.length > 0 ? `its setup command (${setupText}) and test command (${testText}) are kept`
-    : setup.length > 0 ? `its setup command (${setupText}) is kept; it has no test command`
-    : readiness.length > 0 ? `its test command (${testText}) is kept; it has no setup command`
-    : "it has no setup or test command";
-  return `Browser and API checks are off for ${name}; ${kept}.`;
-}
-
 /** Records the administrator's decision on the proposal and holds the control plane's answer to exactly that decision. */
 async function recordSetupDecision(input: { session: AdminSession; fetch: typeof fetch; projectName: string; trusted: { proposalRef: string; proposalSha256: string }; decision: "approve" | "decline" }): Promise<StoredSetupDecision> {
   const { trusted, decision } = input;
@@ -524,11 +530,10 @@ export async function reapproveProjectSetup(input: {
 }
 
 export async function addProject(input: {
+  /** #1649: the signed-in person's own sign-in (`rovara login`), never the install admin's: the project is registered as them, in their company. */
   env: string; session: AdminSession; githubToken: string; prompter: Prompter; write: (line: string) => void;
   services: Pick<SetupServices, "fetch" | "repositories" | "stackOutputs" | "configDir">;
   flags: { projectName?: string; repository?: string; setupCommand?: string; testCommand?: string };
-  /** A source-verified proposal and policy for the single normal project-setup confirmation. */
-  e2eSetup?: { proposal: E2ESetupProposal; policy: E2EPolicy; snapshot: RepositorySnapshot };
   /** The install page's project card (spec 040 phase 3): told the repository once it is chosen. */
   onRepository?: (fullName: string) => void;
   /** #1645: where the repository is added to the app's installation, and (interactive runs) the wait for it. */
@@ -579,92 +584,30 @@ export async function addProject(input: {
   const repoName = agentxRepositoryName(repository.name);
   const cwd = `repo/${repoName}`;
   const source = repository;
-  let trustedSetup: ReturnType<typeof validateSetupProposalResponse> | undefined;
-  let setupProposalResponse: Record<string, unknown> | undefined;
-  let setupDiscoveryNotice: string | undefined;
-  try {
-    setupProposalResponse = await setupRequest(input.session, input.services.fetch, "/v1/admin/projects/setup-proposals", {
-      repositoryUrl: source.cloneUrl, ref: source.defaultBranch,
-    }, 65_000);
-  } catch (error) {
-    // This route is optional exploration, so unusable discovery can be quarantined while ordinary
-    // setup proceeds. Authentication and authorization remain hard failures. Never expose provider
-    // text or accept malformed discovery as E2E policy.
-    if (error instanceof AgentXError && (error.code === "AUTH_REQUIRED" || error.code === "FORBIDDEN")) throw error;
-    if (!(error instanceof AgentXError)
-      && !(error instanceof TypeError)
-      && !(error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"))) throw error;
-    setupDiscoveryNotice = error instanceof AgentXError && error.code === "CONFIG_INVALID"
-      ? "Testing exploration not done: source-backed proposal was malformed or unbound; E2E evidence remains unknown."
-      : "Testing exploration not done: source capture exceeded its time or size bound, or the discovery service was unavailable; E2E evidence remains unknown.";
-  }
-  if (setupProposalResponse !== undefined) {
-    try { trustedSetup = validateSetupProposalResponse(setupProposalResponse); }
-    catch {
-      setupDiscoveryNotice = "Testing exploration not done: source-backed proposal was malformed or unbound; E2E evidence remains unknown.";
-    }
-  }
-  let setupProposal = trustedSetup?.proposal;
-  const e2ePolicy = trustedSetup?.policy;
-  let setupApproval: StoredSetupDecision | undefined;
-  if (input.e2eSetup !== undefined) {
-    if (trustedSetup === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "locally supplied E2E setup evidence requires a fresh trusted server proposal");
-    const candidateProposal = E2ESetupProposalSchema.parse(input.e2eSetup.proposal);
-    const policy = E2EPolicySchema.parse(input.e2eSetup.policy);
-    const snapshot = input.e2eSetup.snapshot;
-    if (snapshot.candidate.digest !== candidateProposal.candidateDigest || snapshot.candidate.repositories.length !== 1 || snapshot.candidate.repositories[0]?.repositoryId !== source.fullName) {
-      throw agentXError("CONFIG_INVALID", "E2E setup proposal must match this repository's immutable candidate snapshot");
-    }
-    let verifiedProposal: E2ESetupProposal;
-    try { verifiedProposal = verifyE2ESetupProposal(candidateProposal, snapshot, snapshot.candidate); }
-    catch (error) { throw agentXError("CONFIG_INVALID", `E2E setup proposal failed source verification: ${error instanceof Error ? error.message : "invalid source evidence"}`); }
-    if (candidateProposal.targets.length !== policy.targets.length || candidateProposal.targets.some((target) => !policy.targets.some((configured) => JSON.stringify(configured) === JSON.stringify(target)))) {
-      throw agentXError("CONFIG_INVALID", "E2E setup policy targets must match the source-backed proposal");
-    }
-    setupProposal = verifiedProposal;
-    if (verifiedProposal.candidateDigest !== trustedSetup.proposal.candidateDigest || !isDeepStrictEqual(policy, trustedSetup.policy)) {
-      throw agentXError("CONFIG_INVALID", "locally supplied setup evidence differs from the trusted server proposal");
-    }
-  }
-  const files = input.e2eSetup === undefined
-    ? Object.fromEntries(await Promise.all(BUILD_FILES.map(async (file) => [file, await input.services.repositories.file(input.githubToken, source.fullName, file)] as const)))
-    : Object.fromEntries(BUILD_FILES.map((file) => [file, input.e2eSetup!.snapshot.sources.find((item) => item.path === file)?.bytes ? Buffer.from(input.e2eSetup!.snapshot.sources.find((item) => item.path === file)!.bytes).toString("utf8") : undefined] as const));
+  // #1649: the browser and API test plan (a setup proposal the install admin approved) is not offered here: a project in a company cannot carry one.
+  const files = Object.fromEntries(await Promise.all(BUILD_FILES.map(async (file) => [file, await input.services.repositories.file(input.githubToken, source.fullName, file)] as const)));
   const proposed = proposeCommands(files, cwd);
   let setup = proposed.setup;
   let readiness = proposed.readiness;
-  let e2eAccepted = false;
   const typed = (line: string, timeout: number) => (line.trim() === "" ? [] : [parseCommandLine(line, cwd, timeout)]);
-  // Explicit command flags remain the user's selected ordinary project commands. They do not
-  // replace or suppress the source-backed E2E proposal; the separate confirmation below still
-  // records the owner's approve/decline decision for that proposal, and a decline keeps them.
+  // Explicit command flags are the user's selected project commands.
   if (flags.setupCommand !== undefined) setup = typed(flags.setupCommand, SETUP_TIMEOUT);
   if (flags.testCommand !== undefined) readiness = typed(flags.testCommand, TEST_TIMEOUT);
-  if (setupProposal !== undefined && e2ePolicy !== undefined && trustedSetup !== undefined) {
-    e2eAccepted = await confirmSetupPlan({ prompter, write: input.write, proposal: setupProposal, aiNavigation: trustedSetup.aiNavigation, env: input.env, aiNavigationUntested: trustedSetup.aiNavigationUntested, setup, readiness });
-    setupApproval = await recordSetupDecision({ session: input.session, fetch: input.services.fetch, projectName: name, trusted: trustedSetup, decision: e2eAccepted ? "approve" : "decline" });
-    // RUN-5: declining the plan turns off only the browser and API checks (no `e2e` policy is registered). The project's own setup and test commands, the proposed ones and the ones given
-    // as flags, stay; they used to be erased, and every later task then ran with no setup and no test check.
-    if (!e2eAccepted) input.write(declinedPlanNotice(name, setup, readiness));
-  } else {
-    input.write(proposed.basis.length === 0
-      ? `No build file AgentX knows in ${repository.fullName}. AgentX will propose checks for each task; you can add project checks later.`
-      : proposed.basis.map((line) => `Proposed from ${line}`).join("\n"));
-    const summary = `setup: ${setup.map(commandLine).join("; ") || "none"}; test: ${readiness.map(commandLine).join("; ") || "none"}`;
-    if (proposed.basis.length === 0 || !(await prompter.confirm(`Use these commands? (${summary})`, { defaultValue: true }))) {
-      setup = typed(await prompter.ask("Setup command (empty for none)", { flag: "--setup-command", defaultValue: setup.map(commandLine)[0] ?? "" }), SETUP_TIMEOUT);
-      readiness = typed(await prompter.ask("Test command (empty to let AgentX propose checks per task)", { flag: "--test-command", defaultValue: readiness.map(commandLine)[0] ?? "" }), TEST_TIMEOUT);
-    }
+  input.write(proposed.basis.length === 0
+    ? `No build file AgentX knows in ${repository.fullName}. AgentX will propose checks for each task; you can add project checks later.`
+    : proposed.basis.map((line) => `Proposed from ${line}`).join("\n"));
+  const summary = `setup: ${setup.map(commandLine).join("; ") || "none"}; test: ${readiness.map(commandLine).join("; ") || "none"}`;
+  if (proposed.basis.length === 0 || !(await prompter.confirm(`Use these commands? (${summary})`, { defaultValue: true }))) {
+    setup = typed(await prompter.ask("Setup command (empty for none)", { flag: "--setup-command", defaultValue: setup.map(commandLine)[0] ?? "" }), SETUP_TIMEOUT);
+    readiness = typed(await prompter.ask("Test command (empty to let AgentX propose checks per task)", { flag: "--test-command", defaultValue: readiness.map(commandLine)[0] ?? "" }), TEST_TIMEOUT);
   }
   const definition = ProjectDefinitionSchema.parse({
     name, revision: 1,
-    repositories: [{ name: repoName, url: repository.cloneUrl, path: cwd, defaultBranch: repository.defaultBranch, credentialRef: await builtInGitHubRef(input.session, input.services.fetch) }],
+    repositories: [{ name: repoName, url: repository.cloneUrl, path: cwd, defaultBranch: repository.defaultBranch, credentialRef: SERVER_GITHUB_CREDENTIAL_REF }],
     setup, readiness, orchestratorInstructions: DEFAULT_INSTRUCTIONS,
-    ...(e2eAccepted && e2ePolicy !== undefined ? { e2e: e2ePolicy } : {}),
   });
-  const registered = await registerRevision({ env: input.env, session: input.session, definition, services: input.services,
-    ...(setupApproval === undefined || e2ePolicy === undefined ? {} : { setupApproval, setupPolicy: e2ePolicy }) });
+  const registered = await registerRevision({ env: input.env, session: input.session, definition, services: input.services, registerPath: "/v1/dev/projects" });
   input.write(`Registered project ${name}, revision 1, on EC2 workers. Its file is ${registered.file}.`);
-  if (setupDiscoveryNotice !== undefined) input.write(setupDiscoveryNotice);
   for (const warning of registered.warnings) input.write(`Warning: ${warning}`);
   return { name, revision: 1, file: registered.file };
 }

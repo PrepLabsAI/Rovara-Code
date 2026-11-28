@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { alertsStep, connectorsStep, parseConnectorsFlag } from "../../packages/cli/src/init/finish-steps.js";
+import { NO_FIRST_PROJECT_NOTE, alertsStep, connectorsStep, parseConnectorsFlag } from "../../packages/cli/src/init/finish-steps.js";
 import { executeCli } from "../../packages/cli/src/main.js";
 import { awsAlertsApi, ensureSubscribed, sendTestAlarm, testAlarmName } from "../../packages/cli/src/setup/alerts.js";
 import type { SetupCommandContext, SetupRun } from "../../packages/cli/src/setup/command-context.js";
@@ -133,7 +133,7 @@ describe("agentx alerts test on the command line", () => {
       print: (_result, text) => { lines.push(text); },
     });
     // alerts test needs no admin session: it only talks to AWS.
-    const context: SetupCommandContext = { openAws: async () => run(), open: async () => { throw new Error("test setup: an admin session is not expected"); } };
+    const context: SetupCommandContext = { openAws: async () => run(), open: async () => { throw new Error("test setup: an admin session is not expected"); }, openPerson: async () => { throw new Error("test setup: a person session is not expected"); } };
     return { context, lines, stacks };
   }
   async function cli(setup: SetupCommandContext) {
@@ -272,6 +272,11 @@ describe("the connectors step", () => {
       "Connect Jira to payments-api now? (You can add it later with agentx connector add jira)",
       "Connect Asana to payments-api now? (You can add it later with agentx connector add asana)",
     ]);
+  });
+
+  it("#1649: with no project (init adds none) asks nothing and connects nothing", async () => {
+    const made = initContext({ prompter: scriptedPrompter([]) });
+    expect(await connectorsStep().run(made, progressHandle())).toEqual({ status: "done", note: NO_FIRST_PROJECT_NOTE });
   });
 
   it("asks nothing with --connectors none, and says how to add them later", async () => {

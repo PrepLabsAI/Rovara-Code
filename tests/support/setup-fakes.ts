@@ -101,7 +101,7 @@ export interface FakeControlPlane {
   projectsListStatus?: number;
 }
 
-/** Serves the admin routes the setup modules call, in memory. */
+/** Serves the admin routes the setup modules call, and (#1649) the person's project registration, in memory. */
 export function fakeControlPlane(): FakeControlPlane {
   const plane: FakeControlPlane = {
     requests: [], forbidden: new Set(), registered: [], preflight: {}, bindings: [], turns: [], setupProposals: new Map(), setupDecisions: new Map(), registryHeads: new Map(),
@@ -167,6 +167,22 @@ export function fakeControlPlane(): FakeControlPlane {
         }
         for (const [name, head] of plane.registryHeads) consider(name, head.revision, head.repositories ?? heads.get(name)?.repositories ?? [], head.connectors ?? heads.get(name)?.connectors ?? []);
         return json(200, { projects: [...heads.values()].map((head) => ({ ...head, registeredAt: "2026-10-20T00:00:00.000Z", runtimeMode: "ec2-ebs", developerTasks: {} })) });
+      }
+      // #1649: `project add` registers as the signed-in person. As the real route, the server sets each repository's GitHub credential reference (the built-in one) and a
+      // project in a company carries no setup approval or E2E policy; the answer carries the saved project.
+      if (parsed.pathname === "/v1/dev/projects" && method === "POST") {
+        const registration = body as { definition: { name: string; revision: number; e2e?: unknown; repositories?: Array<Record<string, unknown>> }; setupApproval?: unknown; takeOwnership?: unknown };
+        if (registration.definition.e2e !== undefined) return json(403, { error: { code: "FORBIDDEN", message: "a company's project setup goes through the project setup flow" } });
+        const builtIn = plane.credentials.find((entry) => entry.builtIn === true && entry.type === "github-app")?.ref;
+        const definition = { ...registration.definition, repositories: (registration.definition.repositories ?? []).map((repository) => ({ ...repository, credentialRef: builtIn })) };
+        const sameRevision = (plane.registered as Array<{ definition: { name: string; revision: number } }>).find((entry) => entry.definition.name === definition.name && entry.definition.revision === definition.revision);
+        if (definition.revision <= (plane.registryHeads.get(definition.name)?.revision ?? 0) || sameRevision !== undefined) {
+          return json(409, { error: { code: "PROJECT_REVISION_MISMATCH", message: "registered project revisions and runtime bindings are immutable" } });
+        }
+        const { setupApproval: _approval, takeOwnership: _takeover, ...stored } = { ...registration, definition };
+        void _approval; void _takeover;
+        plane.registered.push(stored);
+        return json(200, { project: { definition }, name: definition.name, revision: definition.revision, preflight: { connectors: [] } });
       }
       if (parsed.pathname === "/v1/admin/projects" && method === "POST") {
         const registration = body as { definition: { name: string; revision: number; e2e?: unknown; repositories?: Array<{ name: string; url: string }>; integrations?: { connectors?: Array<{ name: string }> } }; setupApproval?: { proposalRef: string; proposalSha256: string; decision: "approve" | "decline" } };

@@ -91,6 +91,8 @@ export const ROUTES: readonly Route[] = [
   // DEC 254zzz73: GET /v1/dev/me/sign-in-factors (the step-up confirmation email and passkeys) is removed with the step-up.
   // Spec 065b: a project from a repository the GitHub App can reach.
   { method: "POST", path: "/v1/dev/client/projects", requires: "projects:create" },
+  // #1649: `rovara project add` registers the project it built, as the signed-in company owner or admin, in their company.
+  { method: "POST", path: "/v1/dev/projects", requires: "projects:create" },
   { method: "GET", path: "/v1/dev/client/repositories", requires: "projects:create" },
   // Guided onboarding PR 6: one project per repository, and the repository picker (the company's connected repositories, marked with its projects).
   { method: "POST", path: "/v1/dev/client/projects/bulk", requires: "projects:create" },

@@ -87,8 +87,8 @@ describe("agentx project setup-approve (re-approval of an already registered pro
 
   // I-2 SETUPAPPROVEREV: the next revision comes from the registry's head, never from the local file, and no approval is recorded unless a revision can carry it.
   const localRevision = async () => (YAML.parse(await readFile(projectFilePath(configDir, "payments-api"), "utf8")) as { revision: number }).revision;
-  // Only the approvals recorded after `registered()` (which records its own, at project add).
-  const approvals = (context: ReturnType<typeof setup>) => context.plane.requests.filter((request) => request.path === "/v1/admin/projects/setup-approvals").slice(1);
+  // #1649: `project add` (in `registered()`) records no setup approval of its own, so every approval here is setup-approve's.
+  const approvals = (context: ReturnType<typeof setup>) => context.plane.requests.filter((request) => request.path === "/v1/admin/projects/setup-approvals");
 
   const planeRequests = (context: ReturnType<typeof setup>) => context.plane.requests.map((request) => request.path);
 
