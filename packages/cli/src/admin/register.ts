@@ -11,7 +11,7 @@ import { readJsonResponse, serverError } from "./http.js";
 
 export type ProjectRuntimeBinding = Ec2RuntimeBinding;
 
-/** The runtime binding the `admin project register` flags describe; each mode takes only its own flags. */
+/** The EC2 runtime binding of the foundation's launch template and subnets (project add's project file names it); each mode takes only its own fields. */
 export function cliRuntimeBinding(
   deploymentMode: string,
   options: {
@@ -54,37 +54,32 @@ export function cliRuntimeBinding(
   }
 }
 
+/**
+ * #1673: a project revision, registered as the signed-in person (`accessToken` is their `rovara login` sign-in) in their company, through POST /v1/dev/projects.
+ * The control plane runs it on the install's own workers and sets each repository's GitHub credential; a `runtimeBinding` sent with it is not used.
+ */
 export async function registerProject(
   options: {
     controlPlaneUrl: string;
     accessToken: string;
     definition: ProjectDefinition;
-    runtimeBinding: ProjectRuntimeBinding;
-    setupApproval?: { proposalRef: string; proposalSha256: string; decision: "approve" | "decline" };
-    /** An instance administrator who does not administer an existing project takes it over only by asking, with a reason; the control plane records it. */
-    takeOwnership?: { reason: string };
-    /** #1649: the route; `/v1/dev/projects` registers as the signed-in person in their company. Default: the install admin's `/v1/admin/projects`. */
-    path?: "/v1/admin/projects" | "/v1/dev/projects";
+    runtimeBinding?: ProjectRuntimeBinding;
   },
   fetchImplementation: typeof fetch = fetch,
 ): Promise<unknown> {
-  if (options.takeOwnership !== undefined && options.takeOwnership.reason.trim() === "") {
-    throw agentXError("CONFIG_INVALID", "--take-ownership needs --ownership-reason <why>; the takeover is recorded with who took the project over, when, and why");
-  }
   const definition = ProjectDefinitionSchema.parse(options.definition);
-  WorkspaceDeploymentModeSchema.parse(options.runtimeBinding.deploymentMode);
-  Ec2RuntimeBindingSchema.parse(options.runtimeBinding);
-  const response = await fetchImplementation(`${options.controlPlaneUrl.replace(/\/$/, "")}${options.path ?? "/v1/admin/projects"}`, {
+  if (options.runtimeBinding !== undefined) {
+    WorkspaceDeploymentModeSchema.parse(options.runtimeBinding.deploymentMode);
+    Ec2RuntimeBindingSchema.parse(options.runtimeBinding);
+  }
+  const response = await fetchImplementation(`${options.controlPlaneUrl.replace(/\/$/, "")}/v1/dev/projects`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${options.accessToken}`,
       "content-type": "application/json",
     },
-    // Asks the control plane to check each connector with its vendor; older control planes ignore it.
-    body: JSON.stringify({
-      definition, runtimeBinding: options.runtimeBinding, preflight: true, ...(options.setupApproval === undefined ? {} : { setupApproval: options.setupApproval }),
-      ...(options.takeOwnership === undefined ? {} : { takeOwnership: true, takeOwnershipReason: options.takeOwnership.reason.trim() }),
-    }),
+    // Asks the control plane to check each connector with its vendor.
+    body: JSON.stringify({ definition, ...(options.runtimeBinding === undefined ? {} : { runtimeBinding: options.runtimeBinding }), preflight: true }),
   });
   const { ok, status, body } = await readJsonResponse(response);
   if (!ok) {

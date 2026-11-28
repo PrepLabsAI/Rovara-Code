@@ -45,7 +45,7 @@ export async function addLinear(input: ConnectorAddInput): Promise<{ ref: string
   await storeConnectorSecret(input.secrets, secretName, JSON.stringify({ apiKey }));
   await registerCredential({ ...input.session, ref: "linear", type: "static-secret", secretName }, input.services.fetch);
   const { revision } = await addConnectorRevision({
-    env: input.env, session: input.session, projectName: input.projectName, write: input.write, services: input.services, rerun,
+    env: input.env, session: input.person, projectName: input.projectName, write: input.write, services: input.services, rerun,
     connector: { name: "linear", type: "linear", credentialRef: "linear", scopes: [{ alias: scopeAlias(team.key), teamId: team.id }], tools: LINEAR_TOOLS },
   });
   return { ref: "linear", revision };

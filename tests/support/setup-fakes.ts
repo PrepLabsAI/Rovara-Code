@@ -1,7 +1,7 @@
 // Fakes for the setup modules (phase 15d2). Nothing here reaches AWS, a vendor or the control plane.
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { E2EPolicySchema, canonicalJson, createCandidateManifest, inspectE2ERepository, proposeE2ESetup } from "@agentx/contracts";
+import { createCandidateManifest } from "@agentx/contracts";
 import { join } from "node:path";
 import type { AuthorizeSecrets } from "../../packages/cli/src/admin/authorize.js";
 import { tokenStoreKey, type LoginOptions } from "../../packages/cli/src/auth.js";
@@ -91,20 +91,14 @@ export interface FakeControlPlane {
   preflight: Record<string, { status: "connected" | "not_connected" | "unavailable"; problem?: string }>;
   bindings: string[];
   turns: unknown[];
-  /** Host-test-only source capture. The setup route derives proposals from this repository snapshot. */
-  captureSetupSource?: (repositoryUrl: string, ref: string) => Promise<RepositorySnapshot>;
-  setupProposals: Map<string, { proposal: unknown; policy: unknown; ownerKey: string; repositoryUrl: string; candidateDigest: string; registeredRepositoryId: string }>;
-  setupDecisions: Map<string, { proposalRef: string; ownerKey: string; projectName: string; decision: "approve" | "decline" }>;
   /** Revisions already in the registry that this machine never registered (another machine or person did), by project name. A registration at or below one is refused as immutable. */
-  registryHeads: Map<string, { revision: number; repositories?: Array<{ name: string; url: string }>; connectors?: Array<{ name: string; type: string }> }>;
-  /** Answer GET /v1/admin/projects with this status instead of the listing (an older or failing control plane). */
-  projectsListStatus?: number;
+  registryHeads: Map<string, { revision: number }>;
 }
 
-/** Serves the admin routes the setup modules call, and (#1649) the person's project registration, in memory. */
+/** Serves the admin routes the setup modules call (credentials, turns), and (#1649, #1673) the person's project registration and channel bind, in memory. */
 export function fakeControlPlane(): FakeControlPlane {
   const plane: FakeControlPlane = {
-    requests: [], forbidden: new Set(), registered: [], preflight: {}, bindings: [], turns: [], setupProposals: new Map(), setupDecisions: new Map(), registryHeads: new Map(),
+    requests: [], forbidden: new Set(), registered: [], preflight: {}, bindings: [], turns: [], registryHeads: new Map(),
     credentials: [{ ref: "github-agentx-sdlc", type: "github-app", secretName: "agentx/staging/github-app", builtIn: true, tokenCached: false }],
     fetch: async (url, init) => {
       const parsed = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
@@ -114,60 +108,8 @@ export function fakeControlPlane(): FakeControlPlane {
       plane.requests.push({ method, path: parsed.pathname, ...(body === undefined ? {} : { body }), ...(token === undefined ? {} : { token }) });
       const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
       if (token !== undefined && plane.forbidden.has(token)) return json(403, { error: { code: "FORBIDDEN", message: "administrator role required" } });
-      if (parsed.pathname === "/v1/admin/projects/setup-proposals" && method === "POST") {
-        const request = body as { repositoryUrl?: unknown; ref?: unknown } | undefined;
-        if (typeof request?.repositoryUrl !== "string" || typeof request.ref !== "string" || !plane.captureSetupSource) {
-          return json(503, { error: { code: "RUNTIME_UNAVAILABLE", message: "trusted source snapshot is unavailable" } });
-        }
-        const sourceMatch = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(request.repositoryUrl);
-        if (!sourceMatch?.[1] || !sourceMatch[2]) return json(400, { error: { code: "CONFIG_INVALID", message: "setup repository must be a canonical GitHub repository URL" } });
-        const snapshot = await plane.captureSetupSource(request.repositoryUrl, request.ref);
-        const expectedRepositoryId = `${sourceMatch[1]}/${sourceMatch[2]}`;
-        if (snapshot.candidate.repositories.length !== 1 || snapshot.candidate.repositories[0]?.repositoryId.toLowerCase() !== expectedRepositoryId.toLowerCase()) {
-          return json(403, { error: { code: "FORBIDDEN", message: "captured source does not match selected repository" } });
-        }
-        const inspection = inspectE2ERepository(snapshot, snapshot.candidate).inspection;
-        const proposal = proposeE2ESetup({ inspection, snapshot, expectedCandidate: snapshot.candidate });
-        const policy = E2EPolicySchema.parse({
-          schemaVersion: 1, policyRevision: 1, executionMode: "trusted-scenarios", baselineScenarioIds: [], targets: proposal.targets,
-          defaultSandboxProfileId: "default-sandbox", fallback: "mock-unconnected", modelRouteRevision: null,
-          capture: { screenshots: false, traces: false, video: false, downloads: false },
-          limits: { runTimeoutMs: 60_000, startupTimeoutMs: 10_000, preparationTimeoutMs: 10_000, caseTimeoutMs: 10_000,
-            maxActionsPerCase: 10, maxModelRequests: 1, maxInputTokens: 1, maxOutputTokens: 1, maxSpendUsd: null },
-        });
-        const ownerKey = createHash("sha256").update(token ?? "synthetic-setup-owner").digest("hex");
-        const artifact = { schemaVersion: "project-setup-source-proposal/v1", issuerOwnerKey: ownerKey, repositoryUrl: request.repositoryUrl, selectedRef: request.ref,
-          candidate: snapshot.candidate, snapshot: { ...snapshot, sources: snapshot.sources.map((source) => ({ ...source, bytesBase64: Buffer.from(source.bytes).toString("base64"), bytes: undefined })) }, proposal, policy };
-        const artifactBytes = canonicalJson(artifact);
-        const proposalSha256 = createHash("sha256").update(artifactBytes, "utf8").digest("hex");
-        const proposalRef = `project-setup-proposals/${ownerKey}/${proposalSha256}.json`;
-        const registeredRepositoryId = sourceMatch[2].toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
-        plane.setupProposals.set(proposalSha256, { proposal, policy, ownerKey, repositoryUrl: request.repositoryUrl, candidateDigest: snapshot.candidate.digest, registeredRepositoryId: /^[a-z]/.test(registeredRepositoryId) ? registeredRepositoryId : `repo-${registeredRepositoryId}`.slice(0, 63) });
-        return json(200, { proposalRef, proposalSha256, candidateDigest: snapshot.candidate.digest, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, proposal, policy });
-      }
-      if (parsed.pathname === "/v1/admin/projects/setup-approvals" && method === "POST") {
-        const request = body as { projectName?: unknown; proposalRef?: unknown; proposalSha256?: unknown; decision?: unknown } | undefined;
-        if (typeof request?.projectName !== "string" || typeof request.proposalRef !== "string" || typeof request.proposalSha256 !== "string"
-          || (request.decision !== "approve" && request.decision !== "decline")) return json(400, { error: { code: "CONFIG_INVALID", message: "invalid setup decision" } });
-        const proposal = plane.setupProposals.get(request.proposalSha256);
-        if (!proposal || request.proposalRef !== `project-setup-proposals/${proposal.ownerKey}/${request.proposalSha256}.json`) return json(403, { error: { code: "FORBIDDEN", message: "setup proposal is not stored for this administrator" } });
-        plane.setupDecisions.set(request.proposalSha256, { proposalRef: request.proposalRef, ownerKey: proposal.ownerKey, projectName: request.projectName, decision: request.decision });
-        return json(200, { proposalRef: request.proposalRef, proposalSha256: request.proposalSha256, decision: request.decision });
-      }
       if (parsed.pathname === "/v1/admin/credentials" && method === "GET") return json(200, { credentials: plane.credentials });
       if (parsed.pathname === "/v1/admin/credentials" && method === "POST") { plane.credentials.push(body as Record<string, unknown>); return json(200, { registered: true }); }
-      if (parsed.pathname === "/v1/admin/projects" && method === "GET") {
-        if (plane.projectsListStatus !== undefined) return json(plane.projectsListStatus, { error: { code: "RUNTIME_UNAVAILABLE", message: "projects are unavailable" } });
-        const heads = new Map<string, { name: string; latestRevision: number; repositories: Array<{ name: string; url: string }>; connectors: Array<{ name: string; type: string }> }>();
-        const consider = (name: string, revision: number, repositories: Array<{ name: string; url: string }>, connectors: Array<{ name: string; type: string }>) => {
-          if (revision > (heads.get(name)?.latestRevision ?? 0)) heads.set(name, { name, latestRevision: revision, repositories, connectors });
-        };
-        for (const entry of plane.registered as Array<{ definition: { name: string; revision: number; repositories?: Array<{ name: string; url: string }>; integrations?: { connectors?: Array<{ name: string; type: string }> } } }>) {
-          consider(entry.definition.name, entry.definition.revision, (entry.definition.repositories ?? []).map(({ name, url }) => ({ name, url })), (entry.definition.integrations?.connectors ?? []).map(({ name, type }) => ({ name, type })));
-        }
-        for (const [name, head] of plane.registryHeads) consider(name, head.revision, head.repositories ?? heads.get(name)?.repositories ?? [], head.connectors ?? heads.get(name)?.connectors ?? []);
-        return json(200, { projects: [...heads.values()].map((head) => ({ ...head, registeredAt: "2026-10-20T00:00:00.000Z", runtimeMode: "ec2-ebs", developerTasks: {} })) });
-      }
       // #1649: `project add` registers as the signed-in person. As the real route, the server sets each repository's GitHub credential reference (the built-in one) and a
       // project in a company carries no setup approval or E2E policy; the answer carries the saved project.
       if (parsed.pathname === "/v1/dev/projects" && method === "POST") {
@@ -182,33 +124,11 @@ export function fakeControlPlane(): FakeControlPlane {
         const { setupApproval: _approval, takeOwnership: _takeover, ...stored } = { ...registration, definition };
         void _approval; void _takeover;
         plane.registered.push(stored);
-        return json(200, { project: { definition }, name: definition.name, revision: definition.revision, preflight: { connectors: [] } });
+        // As the real route, the registration preflight always runs: each connector is reported by name, connected unless `preflight` says otherwise.
+        const connectors = ((definition as { integrations?: { connectors?: Array<{ name: string }> } }).integrations?.connectors ?? [])
+          .map((connector) => ({ name: connector.name, offered: [], skipped: [], ...(plane.preflight[connector.name] ?? { status: "connected" }) }));
+        return json(200, { project: { definition }, name: definition.name, revision: definition.revision, preflight: { connectors } });
       }
-      if (parsed.pathname === "/v1/admin/projects" && method === "POST") {
-        const registration = body as { definition: { name: string; revision: number; e2e?: unknown; repositories?: Array<{ name: string; url: string }>; integrations?: { connectors?: Array<{ name: string }> } }; setupApproval?: { proposalRef: string; proposalSha256: string; decision: "approve" | "decline" } };
-        const definition = registration.definition;
-        if (definition.e2e !== undefined || registration.setupApproval !== undefined) {
-          const setupApproval = registration.setupApproval;
-          const proposal = setupApproval === undefined ? undefined : plane.setupProposals.get(setupApproval.proposalSha256);
-          const decision = setupApproval === undefined ? undefined : plane.setupDecisions.get(setupApproval.proposalSha256);
-          if (!setupApproval || !proposal || !decision || decision.proposalRef !== setupApproval.proposalRef || decision.decision !== setupApproval.decision
-            || decision.projectName !== definition.name || proposal.registeredRepositoryId !== definition.repositories?.[0]?.name
-            || proposal.repositoryUrl.toLowerCase() !== definition.repositories?.[0]?.url.toLowerCase()
-            || (setupApproval.decision === "approve" && canonicalJson(definition.e2e) !== canonicalJson(proposal.policy))
-            || (setupApproval.decision === "decline" && definition.e2e !== undefined)) {
-            return json(403, { error: { code: "FORBIDDEN", message: "registration does not match its stored source proposal decision" } });
-          }
-        }
-        // Registered revisions are immutable (broker PROJECT_REVISION_MISMATCH): a revision at or below one another machine registered, or a different body under a revision already registered here, is refused.
-        const sameRevision = (plane.registered as Array<{ definition: { name: string; revision: number } }>).find((entry) => entry.definition.name === definition.name && entry.definition.revision === definition.revision);
-        if (definition.revision <= (plane.registryHeads.get(definition.name)?.revision ?? 0) || (sameRevision !== undefined && canonicalJson(sameRevision) !== canonicalJson(body))) {
-          return json(409, { error: { code: "PROJECT_REVISION_MISMATCH", message: "registered project revisions and runtime bindings are immutable" } });
-        }
-        plane.registered.push(body);
-        const connectors = (definition.integrations?.connectors ?? []).map((connector) => ({ name: connector.name, offered: [], skipped: [], ...(plane.preflight[connector.name] ?? { status: "connected" }) }));
-        return json(200, { name: definition.name, revision: definition.revision, preflight: { connectors } });
-      }
-      if (parsed.pathname.startsWith("/v1/admin/slack/bindings/") && method === "PUT") { plane.bindings.push(parsed.pathname.split("/").slice(-2).join("/")); return json(200, { bound: true }); }
       // #1649: `channel add`'s bind, as the signed-in person.
       if (/^\/v1\/dev\/company\/slack\/projects\/[^/]+\/bindings\/[^/]+\/[^/]+$/.test(parsed.pathname) && method === "PUT") { plane.bindings.push(parsed.pathname.split("/").slice(-2).join("/")); return json(200, { status: "linked" }); }
       if (parsed.pathname === "/v1/admin/turns") return json(200, { turns: plane.turns });
@@ -250,15 +170,6 @@ export function fakeRepositories(repositories: Record<string, { defaultBranch?: 
   };
 }
 
-/** Binds only the host test's immutable fake GitHub repository bytes to the fake setup route. */
-export function bindSetupSourceProvider(plane: FakeControlPlane, repositories: GitHubRepositoryApi & { snapshotAll?: (token: string, fullName: string, ref: string) => Promise<RepositorySnapshot> }): void {
-  plane.captureSetupSource = async (repositoryUrl, ref) => {
-    const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(repositoryUrl);
-    if (!match?.[1] || !match[2]) throw new Error("repository URL is not canonical");
-    if (!repositories.snapshotAll) throw new Error("fake repository adapter does not provide a complete source snapshot");
-    return repositories.snapshotAll("synthetic-source-read", `${match[1]}/${match[2]}`, ref);
-  };
-}
 
 /** A turn record as the control plane exports it (TurnRecordSchema), with the given fields replaced. */
 export function turn(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -400,8 +311,6 @@ export function setupServices(overrides: Partial<SetupServices> = {}): SetupServ
   const plane = fakeControlPlane();
   const repositories = overrides.repositories ?? fakeRepositories({});
   const configuredFetch = overrides.fetch ?? plane.fetch;
-  const fetchPlane = (configuredFetch as typeof configuredFetch & { __fakeControlPlane?: FakeControlPlane }).__fakeControlPlane;
-  if (fetchPlane !== undefined) bindSetupSourceProvider(fetchPlane, repositories);
   return {
     tokenStore: memoryTokenStore(),
     cognito: fakeCognito(),

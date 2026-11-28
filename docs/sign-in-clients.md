@@ -135,12 +135,13 @@ With such a token, the `/v1/dev/client/*` routes act as the signed-in person, wi
 | --- | --- | --- |
 | (none) | `GET /v1/dev/client/projects/{project}` | A project the person may use: its latest revision, their access, and its repositories |
 | `projects:members` | `GET /v1/dev/client/projects/{project}/members` | Lists the people granted the project |
-| `projects:members` | `PUT /v1/dev/client/projects/{project}/members/{who}` | Grants the project, as `agentx admin project grant` does; `who` is an email address or a developer ID |
+| `projects:members` | `PUT /v1/dev/client/projects/{project}/members/{who}` | Grants the project; `who` is an email address, a Slack user ID or a developer ID. `agentx admin project grant` uses this route too |
 | `projects:members` | `DELETE /v1/dev/client/projects/{project}/members/{who}` | Revokes a grant |
 
-Only the project's administrators, or a Rovara administrator (company sign-in with the administrator claim), may use
-the member routes. A token without the scope gets 403, and any other token (the CLI's, another service's, an ended
-sign-in) gets 401. Each change records the person and the service that made it.
+Only the project's administrators, a company owner or admin, or a Rovara administrator (company sign-in with the
+administrator claim), may use the member routes. The Rovara CLI's own token reaches them too, as the signed-in person
+with the same rights (`agentx admin project grant` and `revoke`). A token without the scope gets 403, and any other
+token (another service's, an ended sign-in) gets 401. Each change records the person and the service that made it.
 
 The member list shows grants made once this release is in. A grant made before it is listed once it is made again.
 

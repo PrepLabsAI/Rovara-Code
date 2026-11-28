@@ -18,6 +18,8 @@ import { CONTROL_PLANE, fakeControlPlane, fakeVendors } from "../support/setup-f
 
 const FOUNDATION = { Ec2WorkerLaunchTemplateId: "lt-0123456789abcdef0", Ec2WorkerSubnets: "us-east-1a=subnet-0aaa1111bbbb2222c" };
 const session = { controlPlaneUrl: CONTROL_PLANE, accessToken: "admin-token" };
+/** #1673: the person signed in with `rovara login`, who registers the revision. */
+const person = { controlPlaneUrl: CONTROL_PLANE, accessToken: "person-token" };
 let configDir: string;
 
 beforeEach(async () => {
@@ -33,7 +35,7 @@ afterEach(async () => { await rm(configDir, { recursive: true, force: true }); }
 function input(overrides: { script?: Array<string | boolean>; plane?: ReturnType<typeof fakeControlPlane>; vendors?: ReturnType<typeof fakeVendors>; lines?: string[]; secrets?: ReturnType<typeof memoryInitSecrets> } = {}) {
   const plane = overrides.plane ?? fakeControlPlane();
   return {
-    env: "staging", session, projectName: "payments-api", secrets: overrides.secrets ?? memoryInitSecrets(),
+    env: "staging", session, person, projectName: "payments-api", secrets: overrides.secrets ?? memoryInitSecrets(),
     prompter: scriptedPrompter(overrides.script ?? []),
     processEnv: {}, write: (line: string) => { overrides.lines?.push(line); },
     services: { fetch: plane.fetch, configDir, stackOutputs: async () => FOUNDATION, vendors: overrides.vendors ?? fakeVendors() },

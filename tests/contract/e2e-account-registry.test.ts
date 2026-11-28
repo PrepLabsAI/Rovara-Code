@@ -410,7 +410,8 @@ describe("the retry offered when the test accounts changed", () => {
 // ---- through the broker ----
 
 // #1650: every project belongs to a company, and a company's registration refuses a setup approval sent with it (its setup goes through the project's setup flow,
-// tests/contract/company-project-names.test.ts), so the install administrator's registration that wrote these accounts is refused and writes none.
+// tests/contract/company-project-names.test.ts). #1673: the install administrator's registration route that wrote these accounts is gone (no admin route serves
+// it), and writes none.
 describe("the broker's project registration and the accounts (Task 3.1, owner decision D5)", () => {
   const admin = { subject: "admin-subject", admin: true };
   type Proposal = { ref: string; sha: string; policy: unknown };
@@ -454,14 +455,14 @@ describe("the broker's project registration and the accounts (Task 3.1, owner de
     expect(broker.rows()).toEqual([]);
   });
 
-  it("refuses the install administrator's registration of an approved setup, and writes no account and no project revision", async () => {
+  it("has no install administrator's registration of an approved setup, and writes no account and no project revision", async () => {
     const broker = await brokerWith(fourSnapshot());
     const proposal = await broker.propose();
     await broker.approve(proposal);
     const revisions = broker.projectRows().length;
     const refused = await broker.register(proposal);
-    expect(refused.status, JSON.stringify(refused.body)).toBe(401);
-    expect(refused.body.error).toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(403);
+    expect(refused.body.error).toMatchObject({ code: "FORBIDDEN", message: "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only" });
     expect(broker.rows()).toEqual([]);
     expect(broker.projectRows()).toHaveLength(revisions);
   });

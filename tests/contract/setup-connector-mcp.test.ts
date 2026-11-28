@@ -16,6 +16,8 @@ const ENDPOINT = "https://mcp.sentry.dev/mcp";
 const SECRET_NAME = "agentx/staging/connectors/mcp-sentry";
 const FOUNDATION = { Ec2WorkerLaunchTemplateId: "lt-0123456789abcdef0", Ec2WorkerSubnets: "us-east-1a=subnet-0aaa1111bbbb2222c" };
 const session = { controlPlaneUrl: CONTROL_PLANE, accessToken: "admin-token" };
+/** #1673: the person signed in with `rovara login`, who registers the revision. */
+const person = { controlPlaneUrl: CONTROL_PLANE, accessToken: "person-token" };
 let configDir: string;
 
 beforeEach(async () => {
@@ -35,7 +37,7 @@ function input(overrides: {
   const plane = overrides.plane ?? fakeControlPlane();
   const secrets = overrides.secrets ?? memoryInitSecrets();
   return {
-    env: "staging", session, projectName: "payments-api", secrets,
+    env: "staging", session, person, projectName: "payments-api", secrets,
     prompter: scriptedPrompter(overrides.script ?? []),
     processEnv: { SENTRY_KEY: KEY }, write: (line: string) => { overrides.lines?.push(line); },
     services: {

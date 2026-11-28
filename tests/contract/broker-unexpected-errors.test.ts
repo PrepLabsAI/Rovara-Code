@@ -66,7 +66,7 @@ describe("the OIDC route catch-all (#48)", () => {
   it("answers a body that is not JSON with fixed words, never the parser's quote of it", async () => {
     const { handler } = await createAdminBroker({});
     const response = await handler({
-      version: "2.0", rawPath: "/v1/admin/projects", rawQueryString: "", headers: {}, body: "{\"secret-looking-body",
+      version: "2.0", rawPath: "/v1/admin/credentials", rawQueryString: "", headers: {}, body: "{\"secret-looking-body",
       requestContext: { requestId: "request-1", http: { method: "POST" }, authorizer: { jwt: { claims: { iss: adminIssuer, sub: "admin-subject", groups: ["admins"] } } } },
     });
     expect(response.statusCode).toBe(400);
@@ -76,20 +76,20 @@ describe("the OIDC route catch-all (#48)", () => {
 
   it("keeps an AgentXError's own code and words", async () => {
     const { handler } = await createAdminBroker({});
-    const answer = await adminCall(handler, { method: "POST", path: "/v1/admin/projects", body: {}, admin: false });
+    const answer = await adminCall(handler, { method: "POST", path: "/v1/admin/credentials", body: {}, admin: false });
     expect(answer.status).toBe(403);
     expect(answer.body).toMatchObject({ error: { code: "FORBIDDEN" } });
   });
 
-  it("refuses a plain administrator's project registration, which names no company, before any table write (#1650)", async () => {
+  it("#1673: has no plain administrator's project registration, which named no company: no admin route serves it, and nothing is written", async () => {
     const { handler, db } = await createAdminBroker({});
     const answer = await adminCall(handler, { method: "POST", path: "/v1/admin/projects", body: {
       definition: { name: "payments", revision: 1, repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" }],
         setup: [], readiness: [], orchestratorInstructions: "Delegate work (revision 1)." },
       runtimeBinding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }], volumeSizeGiB: 20, volumeType: "gp3" },
     } });
-    expect(answer.status).toBe(401);
-    expect(answer.body).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(answer.status).toBe(403);
+    expect(answer.body).toMatchObject({ error: { code: "FORBIDDEN", message: "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only" } });
     expect(db.items.size).toBe(0);
   });
 });

@@ -203,11 +203,9 @@ agentx --env <env> doctor --json
 | Command | What it does |
 |---|---|
 | `project add` | Register a project from a repository the GitHub App can see, as you, in your company, and write its file to `~/.agentx/projects/<name>.yaml`. Sign in with `login <url>` first; only an owner or admin of your company can add a project. |
-| `project setup-approve --project-name <name>` | Show a project's setup plan again and approve or decline it. |
 | `project model-check discover` | List the models this account can use for AI navigation. |
 | `project model-check test [--model <id>] [--yes]` | Run a small, real navigation test of a model. Shows the worst-case cost and asks first. |
 | `channel add --channel <name> [--no-check]` | Link a Slack channel to `--project`, as you, in your company, invite the bot and check for a reply. Sign in with `login <url>` first; only an owner or admin of your company, or the project's admin, can link its channel. |
-| `admin slack unbind --team <id> --channel <id>` | Unlink a channel by Slack IDs. |
 
 `project add` options:
 
@@ -223,7 +221,7 @@ If the GitHub App can't see `--repository` yet, `project add` opens the app's in
 
 ### Connectors
 
-All take `--project <name>`, test a read, and register the project's next revision.
+All take `--project <name>`, test a read, and register the project's next revision as you, in your company: sign in with `login <url>` first. The connector's credential is registered with the admin sign-in.
 
 | Command | Options |
 |---|---|

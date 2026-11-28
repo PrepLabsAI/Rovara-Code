@@ -1,4 +1,4 @@
-487 record kinds: 157 company-scoped, 19 install-wide, 311 needs-company. 249 routes: 101 company-scoped, 8 install-wide, 140 needs-company.
+487 record kinds: 157 company-scoped, 19 install-wide, 311 needs-company. 247 routes: 101 company-scoped, 8 install-wide, 138 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -489,7 +489,6 @@ The membership-absent path and the seven original golden pairs keep their respon
 | route | /v1/admin/failures | needs-company | State table | no | GET | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/health | needs-company | State table | no | GET | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/me | needs-company | State table | no | GET | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
-| route | /v1/admin/projects | needs-company | State table | no | GET, POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/projects/setup-approvals | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/projects/setup-executions/{id}/retry | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/projects/setup-proposals | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
@@ -502,7 +501,6 @@ The membership-absent path and the seven original golden pairs keep their respon
 | route | /v1/admin/tasks/{id}/share-mode | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/turns | needs-company | State table | no | GET | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/usage | needs-company | State table | no | GET | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
-| route | /v1/admin/workspaces | needs-company | State table | no | GET | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/workspaces/prepare | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/admin/workspaces/{id}/cancel | needs-company | State table | no | POST | T2: not membership-checked in R4; remaining dispatch methods require a company check. |
 | route | /v1/auth/.well-known/jwks.json | install-wide | State table | no | GET | Install-wide sign-in endpoint; identity is shared and membership is resolved on protected reads. |
@@ -911,10 +909,10 @@ A hit means a query does not itself prove per-row company isolation. It is not a
 | forwarding | packages/broker/src/aws/credentials.ts:287:108:sk | token.sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | tokenPartition and credential registry constructors in credentials.ts |
 | forwarding | packages/broker/src/aws/developer-routes.ts:451:118:pk | pk | INVITE-RESEND: line pin moved two lines with the new route request schema; still generic runtime pk forwarding, preserving caller/loaded record identity. | SESSION / DEVELOPER sign-in constructors in developer/store.ts |
 | forwarding | packages/broker/src/aws/developer-routes.ts:530:47:pk | z.literal(key.pk) | INVITE-RESEND: line pin moved two lines with the new route request schema; company-scoped runtime validation of the live membership-selected issuer partition. | companyIssuerKey |
-| forwarding | packages/broker/src/aws/developer-routes.ts:2114:146:sk | sk | D1-2 review S1: the People confirmation page reads a person's task-local name; the sort component is forwarded within the task partition (`DEVTASK#<task>`), passed only the immutable PERSON# and PERSON_SUBJECT# sort keys by its two reads; not an independent record family. | task-person constructors in developer/task-people.ts and developer/task-person-identity.ts |
+| forwarding | packages/broker/src/aws/developer-routes.ts:2131:146:sk | sk | D1-2 review S1: the People confirmation page reads a person's task-local name; the sort component is forwarded within the task partition (`DEVTASK#<task>`), passed only the immutable PERSON# and PERSON_SUBJECT# sort keys by its two reads; not an independent record family. | task-person constructors in developer/task-people.ts and developer/task-person-identity.ts |
 | forwarding | packages/broker/src/aws/install-company.ts:30:132:sk | PersonId.parse(personId) | DEC 254: the install's ban list sort key is the person id itself, validated as 64 hex; the partition is ORG#<company>#BAN from the caller's resolved company. Read only. | pk:ORG |
-| forwarding | packages/broker/src/aws/developer-tasks.ts:501:67:sk | sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | taskIndexKey and taskKey in developer/task-records.ts |
-| forwarding | packages/broker/src/aws/developer-tasks.ts:711:92:sk | after | Runtime sort component forwarded within the feeding partition; not an independent record family. | taskIndexKey and taskKey in developer/task-records.ts |
+| forwarding | packages/broker/src/aws/developer-tasks.ts:502:67:sk | sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | taskIndexKey and taskKey in developer/task-records.ts |
+| forwarding | packages/broker/src/aws/developer-tasks.ts:712:92:sk | after | Runtime sort component forwarded within the feeding partition; not an independent record family. | taskIndexKey and taskKey in developer/task-records.ts |
 | forwarding | packages/broker/src/aws/developer-task-notifier.ts:305:39:pk | marker.pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | notificationMarker / DEVTASK notification constructors in developer-task-notifier.ts |
 | forwarding | packages/broker/src/aws/developer-task-notifier.ts:305:54:sk | marker.sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | notificationMarker / DEVTASK notification constructors in developer-task-notifier.ts |
 | forwarding | packages/broker/src/aws/developer-task-notifier.ts:368:43:pk | marker.pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | notificationMarker / DEVTASK notification constructors in developer-task-notifier.ts |

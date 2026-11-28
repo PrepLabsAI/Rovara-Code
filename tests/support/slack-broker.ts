@@ -185,58 +185,13 @@ export const SLACK_TEAM = "T0BSHLLUGBD";
 export const SLACK_CHANNEL = "C0123456789";
 const projectAdministrator = { subject: "admin-subject", admin: true };
 
-/** Registers project "payments" at a revision and, unless told not to, binds the test channel to it. */
-export async function registerSlackProject(
-  handler: Handler,
-  options: { revision?: number; connectors?: unknown[]; models?: unknown; bind?: boolean; extraRepositories?: unknown[]; readiness?: unknown[]; developerTasks?: unknown } = {},
-): Promise<void> {
-  const revision = options.revision ?? 1;
-  const registered = await call(handler, {
-    method: "POST",
-    path: "/v1/admin/projects",
-    user: projectAdministrator,
-    body: {
-      definition: {
-        name: "payments",
-        revision,
-        repositories: [
-          { name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "github-app" },
-          ...(options.extraRepositories ?? []),
-        ],
-        setup: [],
-        readiness: options.readiness ?? [],
-        orchestratorInstructions: `Delegate work (revision ${revision}).`,
-        ...(options.models ? { models: options.models } : {}),
-        ...(options.developerTasks === undefined ? {} : { developerTasks: options.developerTasks }),
-        ...(options.connectors ? { integrations: { connectors: options.connectors } } : {}),
-      },
-      runtimeBinding: {
-        deploymentMode: "ec2-ebs" as const,
-        launchTemplateId: "lt-0123456789abcdef0",
-        subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef0" }],
-        volumeSizeGiB: 20,
-        volumeType: "gp3" as const,
-      },
-    },
-  });
-  if (registered.status !== 201) throw new Error(`project registration failed: ${JSON.stringify(registered.body)}`);
-  if (options.bind === false) return;
-  const bound = await call(handler, {
-    method: "PUT",
-    path: `/v1/admin/slack/bindings/${SLACK_TEAM}/${SLACK_CHANNEL}`,
-    user: projectAdministrator,
-    body: { projectName: "payments" },
-  });
-  if (bound.status !== 200) throw new Error(`channel binding failed: ${JSON.stringify(bound.body)}`);
-}
-
 /** #1650: the company a company install's test project lives in (the old no-company layout is gone, so a project is always some company's). */
 export const TEST_COMPANY = "org_testaaaaaaaaaaaaaaaa";
 
 /**
  * #1650: project "payments" as a company install holds it, written straight to the table: its revision, catalog pointer and META in the company's own partition, the
  * administrator's grant (and its reverse row) there too, and, unless told not to, the test channel's binding in the company's Slack partition. The name-only admin
- * registration route (`registerSlackProject`) refuses now; a test of the current engine seeds its project this way instead.
+ * registration route is gone (#1673); a test of the current engine seeds its project this way instead.
  */
 export function seedCompanyProject(
   db: FakeDynamoDb,

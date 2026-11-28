@@ -172,6 +172,8 @@ export interface InitContext {
   /** The admin's control-plane session: the stored token when still good, else a new sign-in.
    * Not memoized: each call reads the token store and checks the admin route once. */
   adminSession: () => Promise<AdminSession>;
+  /** #1673: the person's own sign-in (`rovara login`) for this environment, which registers a project revision and binds its channel in their company. */
+  personSession: () => Promise<AdminSession>;
   /** Phase 15d2's answers for the finishing steps, from flags (every one also has a prompt). */
   flags: FinishFlags;
   /** Issue #222 and spec 048 FR-059 and FR-061: the command this CLI runs as, so every command the

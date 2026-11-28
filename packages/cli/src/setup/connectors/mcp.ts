@@ -185,7 +185,7 @@ export async function addMcp(input: McpAddInput): Promise<{ ref: string; name: s
   }
   await storeKey?.();
   const { revision } = await addConnectorRevision({
-    env: input.env, session: input.session, projectName: input.projectName, write: input.write, services: input.services, rerun, connector: parsed.data,
+    env: input.env, session: input.person, projectName: input.projectName, write: input.write, services: input.services, rerun, connector: parsed.data,
   });
   return { ref, name, revision, tools: tools.length };
 }

@@ -8,16 +8,17 @@ import { alertsTopicArn, sendTestAlarm } from "./alerts.js";
 import { registerAdapterCommands } from "./adapter-commands.js";
 import { bindCompanyChannel } from "../admin/slack.js";
 import { addChannel } from "./channel-add.js";
-import type { SetupCommandContext } from "./command-context.js";
+import type { SetupCommandContext, SetupRun } from "./command-context.js";
 import { addAsana } from "./connectors/asana.js";
 import { addJira } from "./connectors/jira.js";
 import { addLinear } from "./connectors/linear.js";
 import { addMcp, type McpAddFlags } from "./connectors/mcp.js";
 import type { ConnectorAddInput } from "./connectors/revision.js";
 import { discoverModelCheck, testModelCheck } from "./model-check.js";
-import { addProject, reapproveProjectSetup } from "./project-add.js";
+import { addProject } from "./project-add.js";
 import { installationAccess } from "./project-files.js";
 import { waitForThreadedReply } from "./reply-watch.js";
+import type { AdminSession } from "./services.js";
 
 interface ProjectAddFlags { repository?: string; projectName?: string; setupCommand?: string; testCommand?: string }
 
@@ -32,6 +33,15 @@ function projectOption(command: Command, what: string): string {
   if (project === undefined || project === "") throw agentXError("CONFIG_INVALID", `--project is required; pass --project <name>, ${what}`);
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("CONFIG_INVALID", `--project ${project} is not a project name; use lower-case letters, digits and hyphens`);
   return project;
+}
+
+/**
+ * #1673: connector add's two sign-ins. The person signed in with `rovara login` registers the project's new revision, in their company; the install admin's sign-in
+ * registers the connector's credential. The person's is read first, so a missing `rovara login` is said before any admin sign-in opens a browser.
+ */
+async function openConnectorRun(context: SetupCommandContext, command: Command): Promise<SetupRun & { person: AdminSession }> {
+  const person = (await context.openPerson(command)).session;
+  return { ...(await context.open(command)), person };
 }
 
 export function registerSetupCommands(program: Command, context: SetupCommandContext): void {
@@ -56,18 +66,6 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
       const result = await addProject({ env: run.env, session: run.session, githubToken: access.token, prompter: run.prompter, write: run.write, services: run.services, flags,
         repositoryAccess: { settingsUrl: access.settingsUrl, ...(wait === undefined ? {} : { wait }) } });
       run.print(result, `Registered project ${result.name} (revision ${result.revision}); file ${result.file}\n`);
-    });
-
-  withRegion(project
-    .command("setup-approve")
-    .description("propose the setup of a project registered from this machine again and approve or decline it (pins the installation's AI navigation route when approved)"))
-    .requiredOption("--project-name <name>", "the registered project's name")
-    .action(async (options: { projectName: string; region?: string }, command: Command) => {
-      const run = await context.open(command);
-      const result = await reapproveProjectSetup({ env: run.env, session: run.session, prompter: run.prompter, write: run.write, services: run.services, projectName: options.projectName });
-      run.print(result, result.decision === "approve"
-        ? `Approved the setup of ${result.name}; revision ${result.revision}${result.modelRouteRevision === null ? ", no AI navigation route" : `, AI navigation route ${result.modelRouteRevision}`}; file ${result.file}\n`
-        : `Declined the setup of ${result.name}; revision ${result.revision} unchanged\n`);
     });
 
   // M1.4 Task 4.10C: the on-account checks of the AI navigation model.
@@ -135,11 +133,11 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
     .option("--linear-team <id or key>", "the team the project may use")
     .action(async (options: { linearKeyFile?: string; linearKeyEnv?: string; linearTeam?: string }, command: Command) => {
       const projectName = projectOption(command, "the project to connect Linear to");
-      const run = await context.open(command);
+      const run = await openConnectorRun(context, command);
       const flags = definedEntries<Pick<ConnectorAddInput["flags"], "linearTeam" | "linearKey">>({
         linearTeam: options.linearTeam, linearKey: secretSource(options.linearKeyFile, options.linearKeyEnv),
       });
-      const result = await addLinear({ env: run.env, session: run.session, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
+      const result = await addLinear({ env: run.env, session: run.session, person: run.person, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
       run.print(result, `Linear connected to ${projectName} (revision ${result.revision})\n`);
     });
 
@@ -151,11 +149,11 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
     .option("--jira-token-env <NAME>", "environment variable holding the API token")
     .action(async (options: { jiraSite?: string; jiraProject?: string; jiraTokenFile?: string; jiraTokenEnv?: string }, command: Command) => {
       const projectName = projectOption(command, "the project to connect Jira to");
-      const run = await context.open(command);
+      const run = await openConnectorRun(context, command);
       const flags = definedEntries<Pick<ConnectorAddInput["flags"], "jiraSite" | "jiraProject" | "jiraToken">>({
         jiraSite: options.jiraSite, jiraProject: options.jiraProject, jiraToken: secretSource(options.jiraTokenFile, options.jiraTokenEnv),
       });
-      const result = await addJira({ env: run.env, session: run.session, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
+      const result = await addJira({ env: run.env, session: run.session, person: run.person, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
       // addJira already printed the warning, if any; the result (and --json) carry it too. Exit 0 either way.
       run.print(result, `Jira connected to ${projectName} (revision ${result.revision})${result.warning === undefined ? "" : ", with the warning above"}\n`);
     });
@@ -169,12 +167,12 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
     .option("--asana-project <gid>", "the Asana project's GID")
     .action(async (options: { asanaClientId?: string; asanaClientSecretFile?: string; asanaClientSecretEnv?: string; asanaBotEmail?: string; asanaProject?: string }, command: Command) => {
       const projectName = projectOption(command, "the project to connect Asana to");
-      const run = await context.open(command);
+      const run = await openConnectorRun(context, command);
       const flags = definedEntries<Pick<ConnectorAddInput["flags"], "asanaClientId" | "asanaClientSecret" | "asanaBotEmail" | "asanaProject">>({
         asanaClientId: options.asanaClientId, asanaClientSecret: secretSource(options.asanaClientSecretFile, options.asanaClientSecretEnv),
         asanaBotEmail: options.asanaBotEmail, asanaProject: options.asanaProject,
       });
-      const result = await addAsana({ env: run.env, session: run.session, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
+      const result = await addAsana({ env: run.env, session: run.session, person: run.person, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
       run.print(result, `Asana connected to ${projectName} (revision ${result.revision})\n`);
     });
 
@@ -206,14 +204,14 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
       const projectName = projectOption(command, "the project to connect the MCP server to");
       const authKind = options.auth === "key" || options.auth === "oauth" ? options.auth : undefined;
       if (options.auth !== undefined && authKind === undefined) throw agentXError("CONFIG_INVALID", `--auth ${options.auth} must be key or oauth`);
-      const run = await context.open(command);
+      const run = await openConnectorRun(context, command);
       const flags = definedEntries<McpAddFlags>({
         endpoint: options.endpoint, name: options.name, vendor: options.vendor, label: options.label, auth: authKind,
         key: secretSource(options.keyFile, options.keyEnv), authHeader: options.authHeader, authPrefix: options.authPrefix,
         registerClient: options.registerClient, clientId: options.clientId, clientSecret: secretSource(options.clientSecretFile, options.clientSecretEnv),
         scope: options.scope, botEmail: options.botEmail, tools: options.tools, acknowledgeUnscopedWrites: options.acknowledgeUnscopedWrites, configFile: options.configFile,
       });
-      const result = await addMcp({ env: run.env, session: run.session, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
+      const result = await addMcp({ env: run.env, session: run.session, person: run.person, projectName, secrets: run.secrets, prompter: run.prompter, processEnv: process.env, write: run.write, services: run.services, flags });
       run.print(result, `${result.name} connected to ${projectName} with ${result.tools} tools (revision ${result.revision})\n`);
     });
 

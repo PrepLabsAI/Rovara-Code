@@ -4,16 +4,16 @@ import { join } from "node:path";
 import YAML from "yaml";
 import type { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AgentXError, type E2EPolicy } from "@agentx/contracts";
+import { AgentXError } from "@agentx/contracts";
 import { NO_FIRST_PROJECT_NOTE, firstProjectStep } from "../../packages/cli/src/init/finish-steps.js";
 import { executeCli } from "../../packages/cli/src/main.js";
 import { realSetupContext, type SetupCommandContext, type SetupRun } from "../../packages/cli/src/setup/command-context.js";
 import { unattendedPrompter } from "../../packages/cli/src/init/prompts.js";
-import { SERVER_GITHUB_CREDENTIAL_REF, addProject, ec2Binding, reapproveProjectSetup } from "../../packages/cli/src/setup/project-add.js";
+import { SERVER_GITHUB_CREDENTIAL_REF, addProject, ec2Binding } from "../../packages/cli/src/setup/project-add.js";
 import { addConnectorRevision } from "../../packages/cli/src/setup/connectors/revision.js";
 import { initContext, memoryInitSecrets, progressHandle, scriptedPrompter, TEST_PRIVATE_KEY, type TestInitContext } from "../support/init-fakes.js";
 import { MemoryParameterStore } from "../support/memory-parameter-store.js";
-import { CONTROL_PLANE, STAGING_SETTINGS, accessToken, bindSetupSourceProvider, fakeControlPlane, fakeRepositories, fakeSlackChannels, memoryTokenStore, setupServices } from "../support/setup-fakes.js";
+import { CONTROL_PLANE, STAGING_SETTINGS, accessToken, fakeControlPlane, fakeRepositories, fakeSlackChannels, memoryTokenStore, setupServices } from "../support/setup-fakes.js";
 
 const FOUNDATION = { Ec2WorkerLaunchTemplateId: "lt-0123456789abcdef0", Ec2WorkerSubnets: "us-east-1a=subnet-0aaa1111bbbb2222c,us-east-1b=subnet-0ddd3333eeee4444f" };
 let configDir: string;
@@ -24,10 +24,8 @@ const repositoriesFake = () => fakeRepositories({
   "acme/payments-api": { files: { "package.json": JSON.stringify({ name: "payments-api", scripts: { test: "vitest run" } }), "package-lock.json": "{}" } },
   "acme/docs": { files: {} },
 });
-const services = (plane = fakeControlPlane(), repositories = repositoriesFake()) => {
-  bindSetupSourceProvider(plane, repositories);
-  return { fetch: plane.fetch, repositories, configDir, stackOutputs: async (name: string) => (name === "agentx-staging-foundation" ? FOUNDATION : undefined) };
-};
+const services = (plane = fakeControlPlane(), repositories = repositoriesFake()) =>
+  ({ fetch: plane.fetch, repositories, configDir, stackOutputs: async (name: string) => (name === "agentx-staging-foundation" ? FOUNDATION : undefined) });
 const session = { controlPlaneUrl: CONTROL_PLANE, accessToken: "admin-token" };
 
 describe("the ec2-ebs binding from the foundation's outputs", () => {
@@ -219,72 +217,6 @@ describe("agentx project add (FR-040)", () => {
     expect(plane.registered).toHaveLength(1);
   });
 
-  /** #1649: a project whose browser and API test plan was approved: `project add` (revision 1), then `project setup-approve` (revision 2, with the policy and its decision). */
-  async function approvedSetupProject(plane: ReturnType<typeof fakeControlPlane>) {
-    const base = services(plane);
-    await addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([true]), write: () => undefined, services: base,
-      flags: { repository: "acme/payments-api", projectName: "payments-api", setupCommand: "npm ci", testCommand: "npm test" } });
-    const approved = await reapproveProjectSetup({ env: "staging", session, prompter: scriptedPrompter([true]), write: () => undefined, services: base, projectName: "payments-api" });
-    expect(approved).toMatchObject({ revision: 2, decision: "approve" });
-    const policy = (plane.registered.at(-1) as { definition: { e2e: E2EPolicy } }).definition.e2e;
-    return { policy, file: approved.file };
-  }
-
-  it("carries the exact stored source decision through an unchanged E2E connector revision", async () => {
-    const plane = fakeControlPlane();
-    const { policy } = await approvedSetupProject(plane);
-    const approvalRequest = plane.requests.find((request) => request.path === "/v1/admin/projects/setup-approvals")?.body as { projectName: string; proposalRef: string; proposalSha256: string; decision: "approve" };
-    expect(approvalRequest).toMatchObject({ projectName: "payments-api", decision: "approve" });
-    expect(typeof approvalRequest.proposalSha256).toBe("string");
-    const originalDecision = { proposalRef: approvalRequest.proposalRef, proposalSha256: approvalRequest.proposalSha256, decision: approvalRequest.decision };
-    const sidecar = JSON.parse(await readFile(join(configDir, "payments-api.yaml.setup-approval.json"), "utf8")) as Record<string, unknown>;
-    expect(sidecar).toMatchObject({ schemaVersion: 1, env: "staging", controlPlaneUrl: CONTROL_PLANE, projectName: "payments-api", repositoryUrl: "https://github.com/acme/payments-api.git", setupApproval: originalDecision });
-    const before = plane.requests.length;
-    const result = await addConnectorRevision({
-      env: "staging", session, projectName: "payments-api", services: { fetch: plane.fetch, configDir, stackOutputs: async () => FOUNDATION },
-      write: () => undefined, rerun: "agentx --env staging connector add linear --project payments-api",
-      connector: { name: "linear", type: "linear", credentialRef: "linear", scopes: [{ alias: "pay", teamId: "c408e946-78aa-4db8-923e-f78053dd954f" }], tools: [{ name: "list_issues", access: "read" }] },
-    });
-    expect(result).toEqual({ revision: 3 });
-    const registration = plane.requests.slice(before).find((request) => request.path === "/v1/admin/projects")?.body as { setupApproval?: unknown; definition?: { e2e?: E2EPolicy } };
-    expect(registration.setupApproval).toEqual(originalDecision);
-    expect(registration.definition?.e2e).toEqual(policy);
-    expect(plane.requests.slice(before).some((request) => request.path === "/v1/admin/projects/setup-approvals")).toBe(false);
-    expect(plane.registered.at(-1)).toMatchObject({ definition: { revision: 3, e2e: policy } });
-  });
-
-  it("holds connector registration when the local decision no longer matches the E2E policy", async () => {
-    const plane = fakeControlPlane();
-    const { policy, file } = await approvedSetupProject(plane);
-    const fileText = await readFile(file, "utf8");
-    await writeFile(file, fileText.replace("policyRevision: 1", "policyRevision: 2"));
-    const requestCount = plane.requests.length;
-    await expect(addConnectorRevision({
-      env: "staging", session, projectName: "payments-api", services: { fetch: plane.fetch, configDir, stackOutputs: async () => FOUNDATION },
-      write: () => undefined, rerun: "agentx --env staging connector add linear --project payments-api",
-      connector: { name: "linear", type: "linear", credentialRef: "linear", scopes: [{ alias: "pay", teamId: "c408e946-78aa-4db8-923e-f78053dd954f" }], tools: [{ name: "list_issues", access: "read" }] },
-    })).rejects.toThrow("no longer matches its project, environment, control plane, repository, or E2E policy");
-    expect(plane.requests).toHaveLength(requestCount);
-    expect(plane.registered).toHaveLength(2);
-    expect(policy.policyRevision).toBe(1);
-  });
-
-  it("preserves the broker refusal when an otherwise matching sidecar carries a foreign proposal reference", async () => {
-    const plane = fakeControlPlane();
-    await approvedSetupProject(plane);
-    const sidecarPath = join(configDir, "payments-api.yaml.setup-approval.json");
-    const sidecar = JSON.parse(await readFile(sidecarPath, "utf8")) as { setupApproval: { proposalRef: string } };
-    sidecar.setupApproval.proposalRef = `project-setup-proposals/foreign/${"f".repeat(64)}.json`;
-    await writeFile(sidecarPath, `${JSON.stringify(sidecar, null, 2)}\n`);
-    await expect(addConnectorRevision({
-      env: "staging", session, projectName: "payments-api", services: { fetch: plane.fetch, configDir, stackOutputs: async () => FOUNDATION },
-      write: () => undefined, rerun: "agentx --env staging connector add linear --project payments-api",
-      connector: { name: "linear", type: "linear", credentialRef: "linear", scopes: [{ alias: "pay", teamId: "c408e946-78aa-4db8-923e-f78053dd954f" }], tools: [{ name: "list_issues", access: "read" }] },
-    })).rejects.toThrow("project registration failed with HTTP 403");
-    expect(plane.registered).toHaveLength(2);
-    expect(plane.requests.at(-1)?.path).toBe("/v1/admin/projects");
-  });
-
 });
 
 describe("the first-project init step", () => {
@@ -323,6 +255,8 @@ describe("the first-project init step", () => {
     expect(await firstProjectStep().run(context, progress)).toEqual({ status: "done", note: "project docs in #docs" });
     expect(progress.value().project).toEqual({ name: "docs", revision: 1, channelId: "C0DOCS0001", channelName: "docs", teamId: "T0123456789" });
     expect(plane.registered).toEqual([]);
+    // #1673: bound as the person signed in with `rovara login`, through the company route `channel add` uses, never the install admin's route.
+    expect(plane.requests).toEqual([{ method: "PUT", path: "/v1/dev/company/slack/projects/docs/bindings/T0123456789/C0DOCS0001", token: "person-token" }]);
   });
 
 });
@@ -359,21 +293,6 @@ describe("agentx project add on the command line", () => {
     expect(plane.registered).toEqual([]);
   });
 
-  it("project setup-approve proposes a registered project's setup again and registers the approved next revision (M1.4 Task 4.9)", async () => {
-    const plane = fakeControlPlane();
-    const setup = fakeSetupContext(plane);
-    const io = { setup, stdout: { write: () => undefined }, stderr: { write: () => undefined } };
-    expect(await executeCli(["project", "add", "--env", "staging", "--repository", "acme/payments-api", "--project-name", "payments-api"], io)).toBe(0);
-    const stderr: string[] = [];
-    const code = await executeCli(["project", "setup-approve", "--env", "staging", "--region", "us-east-1", "--project-name", "payments-api"], { ...io, stderr: { write: (text: string) => stderr.push(text) } });
-    expect(stderr.join("")).toBe("");
-    expect(code).toBe(0);
-    expect(plane.registered).toHaveLength(2);
-    expect((plane.registered[1] as { definition: { revision: number } }).definition.revision).toBe(2);
-    // #1649: project add records no setup approval; setup-approve's is the only one.
-    expect(plane.requests.filter((request) => request.path === "/v1/admin/projects/setup-approvals")).toHaveLength(1);
-    expect(plane.requests.find((request) => request.path === "/v1/dev/projects")?.token).toBe("person-token");
-  });
 });
 
 describe("the real setup command context", () => {

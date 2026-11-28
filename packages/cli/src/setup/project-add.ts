@@ -4,17 +4,15 @@
 // connector add can build the next revision from it. The file holds no secret: the repository's
 // credential is a reference (the built-in GitHub App's ref), never a token.
 import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
 import {
-  AdminProjectsResponseSchema, AgentXError, AgentXErrorCodeSchema, ProjectDefinitionSchema, RegistrationPreflightSchema, E2EPolicySchema, E2ESetupProposalSchema, agentXError, canonicalJson, environmentStackName,
-  type ConnectorPreflight, type Ec2RuntimeBinding, type ProjectDefinition, type E2EPolicy, type E2ESetupProposal,
+  AgentXError, ProjectDefinitionSchema, RegistrationPreflightSchema, agentXError, environmentStackName,
+  type ConnectorPreflight, type Ec2RuntimeBinding, type ProjectDefinition,
 } from "@agentx/contracts";
 import { listCredentials } from "../admin/credential.js";
 import { cliRuntimeBinding, registerProject } from "../admin/register.js";
-import { readJsonResponse, serverError } from "../admin/http.js";
 import { loadProjectConfig } from "../config.js";
 import { recordRegisteredLoopEnrollment } from "../loop/enrollment-cli.js";
 import type { StackOutputs } from "../deploy/parameters.js";
@@ -123,20 +121,20 @@ export async function writeProjectFile(configDir: string, definition: ProjectDef
   return path;
 }
 
-/** The control plane accepted the revision, but this machine could not save its file or stored decision. Never reported as a failed registration. */
+/** The control plane accepted the revision, but this machine could not save its file. Never reported as a failed registration. */
 export class LocalSaveAfterRegistrationError extends AgentXError {
   constructor(readonly projectName: string, readonly revision: number, file: string, cause: string) {
-    super("CONFIG_INVALID", `revision ${revision} of ${projectName} IS registered with the control plane; only the local file ${file} (or the stored setup decision beside it) could not be updated (${cause}); do not register again. Fix the problem (permissions or disk space), then bring that file up to date: copy the registered settings into it and set its revision to ${revision}, before the next project command`, 400);
+    super("CONFIG_INVALID", `revision ${revision} of ${projectName} IS registered with the control plane; only the local file ${file} could not be updated (${cause}); do not register again. Fix the problem (permissions or disk space), then bring that file up to date: copy the registered settings into it and set its revision to ${revision}, before the next project command`, 400);
   }
 }
 
+/**
+ * One project revision, registered as the signed-in person (#1673: `session` is their `rovara login` sign-in) in their company through POST /v1/dev/projects, then written
+ * to its project file. Every registration goes this way: project add, connector add and init's connectors step.
+ */
 export async function registerRevision(request: {
   env: string; session: AdminSession; definition: ProjectDefinition;
   services: Pick<SetupServices, "fetch" | "stackOutputs" | "configDir" | "loopHome" | "modelCheck" | "now" | "acceptUncheckedModel">;
-  setupApproval?: StoredSetupDecision;
-  setupPolicy?: E2EPolicy;
-  /** #1649: `/v1/dev/projects` registers as the signed-in person (`session` is their sign-in) in their company. Default: the install admin's route. */
-  registerPath?: "/v1/dev/projects";
 }): Promise<{ revision: number; preflight: ConnectorPreflight[]; warnings: string[]; file: string }> {
   // MODEL1: the project's models are checked before anything is registered; a failing default refuses here.
   const modelChecked = await checkProjectModels({ definition: request.definition, check: request.services.modelCheck, now: request.services.now,
@@ -144,17 +142,11 @@ export async function registerRevision(request: {
   const input = { ...request, definition: modelChecked.definition };
   const foundation = environmentStackName(input.env, "foundation");
   const runtimeBinding = ec2Binding(await input.services.stackOutputs(foundation), foundation);
-  const result = (await registerProject({ controlPlaneUrl: input.session.controlPlaneUrl, accessToken: input.session.accessToken, definition: input.definition, runtimeBinding,
-    ...(input.setupApproval === undefined ? {} : { setupApproval: input.setupApproval }), ...(input.registerPath === undefined ? {} : { path: input.registerPath }) }, input.services.fetch)) as Record<string, unknown>;
+  const result = (await registerProject({ controlPlaneUrl: input.session.controlPlaneUrl, accessToken: input.session.accessToken, definition: input.definition, runtimeBinding }, input.services.fetch)) as Record<string, unknown>;
   // #1649: the person route sets each repository's GitHub credential reference; the file keeps the one the control plane saved.
-  const registeredDefinition = input.registerPath === undefined ? input.definition : withSavedCredentialRefs(input.definition, result);
+  const registeredDefinition = withSavedCredentialRefs(input.definition, result);
   const preflight = RegistrationPreflightSchema.safeParse(result.preflight);
   const warnings = [...modelChecked.warnings, ...(Array.isArray(result.warnings) ? result.warnings.filter((entry): entry is string => typeof entry === "string") : [])];
-  if (input.setupApproval?.decision === "approve" && input.definition.e2e !== undefined) {
-    if (result.setupRuntime === "QUEUED") warnings.push("E2E testing setup was queued; project registration is complete, but testing is not ready.");
-    else if (result.setupRuntime === "UNAVAILABLE") warnings.push("E2E testing setup is unavailable; project registration is complete, but testing is not ready.");
-    else warnings.push("E2E testing setup status is unknown; project registration is complete, but testing is not ready.");
-  }
   if (input.services.loopHome !== undefined) {
     try {
       const enrollment = await recordRegisteredLoopEnrollment({ home: input.services.loopHome, env: input.env, controlPlaneUrl: input.session.controlPlaneUrl, definition: registeredDefinition, response: result });
@@ -169,11 +161,6 @@ export async function registerRevision(request: {
   let file: string;
   try {
     file = await writeProjectFile(input.services.configDir, registeredDefinition, { env: input.env, binding: runtimeBinding });
-    if (input.setupApproval !== undefined) {
-      const policy = input.setupPolicy ?? input.definition.e2e;
-      if (policy === undefined) throw agentXError("CONFIG_INVALID", "a stored setup decision cannot be saved without its source-backed E2E policy");
-      await writeStoredSetupDecision({ configDir: input.services.configDir, env: input.env, session: input.session, definition: input.definition, policy, decision: input.setupApproval });
-    }
   } catch (error) {
     const raw = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : error instanceof Error ? error.name : "";
     const cause = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(raw) ? raw : "unknown error";
@@ -281,138 +268,6 @@ async function existingProject(configDir: string, name: string): Promise<Project
 
 const cloneUrlOf = (fullName: string) => `https://github.com/${fullName}.git`.toLowerCase();
 
-interface StoredSetupDecision { proposalRef: string; proposalSha256: string; decision: "approve" | "decline" }
-
-interface LocalSetupDecisionRecord {
-  schemaVersion: 1;
-  env: string;
-  controlPlaneUrl: string;
-  projectName: string;
-  repositoryUrl: string;
-  policySha256: string;
-  setupApproval: StoredSetupDecision;
-}
-
-function setupDecisionPath(configDir: string, projectName: string): string {
-  return `${projectFilePath(configDir, projectName)}.setup-approval.json`;
-}
-
-function normalizedControlPlaneUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.search || url.hash) throw new Error("invalid control-plane URL");
-    return url.href.replace(/\/$/, "");
-  } catch {
-    throw agentXError("CONFIG_INVALID", "the setup decision cannot be bound to an invalid control-plane URL");
-  }
-}
-
-function policyDigest(value: E2EPolicy): string {
-  return createHash("sha256").update(canonicalJson(E2EPolicySchema.parse(value)), "utf8").digest("hex");
-}
-
-function setupDecisionRecord(input: { env: string; session: AdminSession; definition: ProjectDefinition; policy: E2EPolicy; decision: StoredSetupDecision }): LocalSetupDecisionRecord {
-  const repositoryUrl = input.definition.repositories[0]?.url;
-  if (repositoryUrl === undefined || !/^[a-f0-9]{64}$/.test(input.decision.proposalSha256)
-    || input.decision.proposalRef.length > 512 || !input.decision.proposalRef.startsWith("project-setup-proposals/")
-    || (input.decision.decision !== "approve" && input.decision.decision !== "decline")) {
-    throw agentXError("CONFIG_INVALID", "the stored setup decision is missing its project or source proposal binding");
-  }
-  return {
-    schemaVersion: 1, env: input.env, controlPlaneUrl: normalizedControlPlaneUrl(input.session.controlPlaneUrl),
-    projectName: input.definition.name, repositoryUrl: repositoryUrl.toLowerCase().replace(/\/$/, ""),
-    policySha256: policyDigest(input.policy), setupApproval: input.decision,
-  };
-}
-
-async function writeStoredSetupDecision(input: { configDir: string; env: string; session: AdminSession; definition: ProjectDefinition; policy: E2EPolicy; decision: StoredSetupDecision }): Promise<void> {
-  await mkdir(input.configDir, { recursive: true, mode: 0o700 });
-  await writeFile(setupDecisionPath(input.configDir, input.definition.name), `${JSON.stringify(setupDecisionRecord(input), null, 2)}\n`, { mode: 0o600 });
-}
-
-/** Reuses only the exact locally retained, non-secret decision context. The control plane still
- * authenticates the reference, owner, repository, and policy on every registration. */
-export async function setupDecisionForRevision(input: { configDir: string; env: string; session: AdminSession; definition: ProjectDefinition }): Promise<StoredSetupDecision | undefined> {
-  const path = setupDecisionPath(input.configDir, input.definition.name);
-  let raw: string;
-  try { raw = await readFile(path, "utf8"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      if (input.definition.e2e !== undefined) throw agentXError("CONFIG_INVALID", `project ${input.definition.name} has E2E policy but no local source-backed setup decision; obtain a fresh owner setup decision before registering a revision`);
-      return undefined;
-    }
-    throw agentXError("CONFIG_INVALID", `the local setup decision for ${input.definition.name} cannot be read; obtain a fresh owner setup decision before registering a revision`);
-  }
-  if (Buffer.byteLength(raw, "utf8") > 16 * 1024) throw agentXError("CONFIG_INVALID", `the local setup decision for ${input.definition.name} is too large; obtain a fresh owner setup decision`);
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw agentXError("CONFIG_INVALID", `the local setup decision for ${input.definition.name} is invalid; obtain a fresh owner setup decision`);
-  const record = parsed as Record<string, unknown>;
-  const decision = record.setupApproval;
-  if (Object.keys(record).sort().join(",") !== "controlPlaneUrl,env,policySha256,projectName,repositoryUrl,schemaVersion,setupApproval"
-    || record.schemaVersion !== 1 || typeof record.env !== "string" || typeof record.controlPlaneUrl !== "string"
-    || typeof record.projectName !== "string" || typeof record.repositoryUrl !== "string" || typeof record.policySha256 !== "string"
-    || !/^[a-f0-9]{64}$/.test(record.policySha256)
-    || decision === null || typeof decision !== "object" || Array.isArray(decision)) {
-    throw agentXError("CONFIG_INVALID", `the local setup decision for ${input.definition.name} is invalid; obtain a fresh owner setup decision`);
-  }
-  const storedDecision = decision as Record<string, unknown>;
-  if (Object.keys(storedDecision).sort().join(",") !== "decision,proposalRef,proposalSha256"
-    || typeof storedDecision.proposalRef !== "string" || storedDecision.proposalRef.length > 512
-    || typeof storedDecision.proposalSha256 !== "string" || !/^[a-f0-9]{64}$/.test(storedDecision.proposalSha256)
-    || (storedDecision.decision !== "approve" && storedDecision.decision !== "decline")) {
-    throw agentXError("CONFIG_INVALID", `the local setup decision for ${input.definition.name} is invalid; obtain a fresh owner setup decision`);
-  }
-  // A decline created a non-E2E project. Subsequent ordinary revisions need no setup authority;
-  // do not forward the old decline as if it were a continuing E2E policy decision.
-  if (input.definition.e2e === undefined && storedDecision.decision === "decline") return undefined;
-  const repositoryUrl = input.definition.repositories[0]?.url.toLowerCase().replace(/\/$/, "");
-  let matches = record.env === input.env && record.controlPlaneUrl === normalizedControlPlaneUrl(input.session.controlPlaneUrl)
-    && record.projectName === input.definition.name && record.repositoryUrl === repositoryUrl;
-  matches &&= input.definition.e2e !== undefined && storedDecision.decision === "approve" && record.policySha256 === policyDigest(input.definition.e2e);
-  if (!matches) throw agentXError("CONFIG_INVALID", `the saved setup decision for ${input.definition.name} no longer matches its project, environment, control plane, repository, or E2E policy; obtain a fresh owner setup decision before registering a revision`);
-  return { proposalRef: storedDecision.proposalRef, proposalSha256: storedDecision.proposalSha256, decision: storedDecision.decision };
-}
-
-async function setupRequest(session: AdminSession, fetchImplementation: typeof fetch, path: string, body: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
-  const response = await fetchImplementation(`${session.controlPlaneUrl.replace(/\/$/, "")}${path}`, {
-    method: "POST", headers: { authorization: `Bearer ${session.accessToken}`, "content-type": "application/json" }, body: JSON.stringify(body),
-    ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
-  });
-  const { ok, status, body: result } = await readJsonResponse(response);
-  if (!ok) {
-    const { code, message } = serverError(result);
-    const parsedCode = AgentXErrorCodeSchema.safeParse(code);
-    const fallback = status >= 500 ? "RUNTIME_UNAVAILABLE" : "CONFIG_INVALID";
-    const responseCode = status === 401 ? "AUTH_REQUIRED" : status === 403 ? "FORBIDDEN" : parsedCode.success ? parsedCode.data : fallback;
-    throw agentXError(responseCode, `${path} failed with HTTP ${status}${message ? `: ${message}` : ""}`);
-  }
-  if (result === undefined || result === null || typeof result !== "object" || Array.isArray(result)) throw agentXError("CONFIG_INVALID", `${path} returned a malformed successful response`);
-  return result as Record<string, unknown>;
-}
-
-function validateSetupProposalResponse(value: Record<string, unknown>): { proposal: E2ESetupProposal; policy: E2EPolicy; proposalRef: string; proposalSha256: string; aiNavigation: string | null; aiNavigationUntested: { sentence: string; modelId: string } | null } {
-  const proposal = E2ESetupProposalSchema.parse(value.proposal);
-  const policy = E2EPolicySchema.parse(value.policy);
-  if (typeof value.proposalRef !== "string" || !/^project-setup-proposals\/[a-f0-9]{64}\/[a-f0-9]{64}\.json$/.test(value.proposalRef)
-    || typeof value.proposalSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.proposalSha256)
-    || value.proposalRef !== `project-setup-proposals/${value.proposalRef.split("/")[1]}/${value.proposalSha256}.json`
-    || value.candidateDigest !== proposal.candidateDigest || policy.targets.length !== proposal.targets.length
-    || proposal.targets.some((target) => !policy.targets.some((configured) => JSON.stringify(configured) === JSON.stringify(target)))) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "control plane returned an unbound source-backed setup proposal");
-  }
-  // D5: approving a setup that pins an AI navigation route is the administrator's consent to that provider and model, so the response must say what the route is. A policy that
-  // pins one without the sentence is not shown for approval at all (it is treated as malformed), and a sentence is shown only for a policy that pins a route.
-  const sentence = typeof value.aiNavigation === "string" ? value.aiNavigation.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 400) : "";
-  if (policy.modelRouteRevision !== null && sentence === "") throw agentXError("RUNTIME_UNAVAILABLE", "control plane pinned an AI navigation route without saying which");
-  // Task 4.10C: a route that exists but has no passed driving test is not pinned; the control plane says which model must be tested. Only a well-formed note is shown, as plain text.
-  const untested = typeof value.aiNavigationUntested === "object" && value.aiNavigationUntested !== null ? value.aiNavigationUntested as { modelId?: unknown; sentence?: unknown } : undefined;
-  const untestedNote = untested !== undefined && typeof untested.modelId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(untested.modelId) && typeof untested.sentence === "string"
-    ? { modelId: untested.modelId, sentence: untested.sentence.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 600) } : null;
-  return { proposal, policy, proposalRef: value.proposalRef, proposalSha256: value.proposalSha256, aiNavigation: policy.modelRouteRevision === null || sentence === "" ? null : sentence,
-    aiNavigationUntested: policy.modelRouteRevision === null ? untestedNote : null };
-}
-
 /** What this rerun asks for that the existing project does not have. Only the answers given are
  * compared (the repository, and any command flags); nothing is asked again and nothing is fetched. */
 function differences(existing: ProjectDefinition, wanted: { repositoryUrl?: string; setupCommand?: string; testCommand?: string }): string[] {
@@ -423,110 +278,6 @@ function differences(existing: ProjectDefinition, wanted: { repositoryUrl?: stri
   if (wanted.setupCommand !== undefined && !isDeepStrictEqual(typed(wanted.setupCommand, SETUP_TIMEOUT), existing.setup)) found.push("setup command");
   if (wanted.testCommand !== undefined && !isDeepStrictEqual(typed(wanted.testCommand, TEST_TIMEOUT), existing.readiness)) found.push("test command");
   return found;
-}
-
-/** What the administrator is shown and asked about a source-backed setup plan: one confirmation that names the targets, the commands and the AI navigation route (D5). */
-async function confirmSetupPlan(input: { prompter: Prompter; write: (line: string) => void; proposal: E2ESetupProposal; aiNavigation: string | null; env?: string; aiNavigationUntested?: { sentence: string; modelId: string } | null; setup: ProjectDefinition["setup"]; readiness: ProjectDefinition["readiness"] }): Promise<boolean> {
-  const { proposal } = input;
-  const targetSummary = proposal.targets.map((target) => target.kind + ":" + target.targetId).join(", ") || "no targets detected (no usable package.json found; browser and API checks need a Node 22 app, see docs/e2e-onboarding.md, Supported stacks)";
-  const mockSummary = proposal.missingInputs.filter((item) => item.disposition === "mock-substitutable").map((item) => item.kind).join(", ") || "none detected";
-  const blockerSummary = proposal.missingInputs.filter((item) => item.disposition === "blocking").map((item) => item.reason).join("; ") || "none";
-  input.write(proposal.missingInputs.length === 0 ? "Detected source-backed E2E setup." : "Detected source-backed E2E setup with unresolved inputs: " + blockerSummary);
-  // An untested route says which model to test and the exact command (Task 4.10C); with no route at all the older sentence stands.
-  const untestedSummary = input.aiNavigationUntested === undefined || input.aiNavigationUntested === null ? undefined
-    : `${input.aiNavigationUntested.sentence}. Run \`agentx${input.env === undefined ? "" : ` --env ${input.env}`} project model-check test --model ${input.aiNavigationUntested.modelId}\``;
-  const aiNavigationSummary = input.aiNavigation ?? untestedSummary ?? "AI navigation steps will not run: this installation has no usable model route for them (it needs a configured model provider with its key), so only deterministic checks run";
-  input.write(aiNavigationSummary);
-  const commandSummary = "setup: " + input.setup.map(commandLine).join("; ") + "; readiness: " + input.readiness.map(commandLine).join("; ");
-  return input.prompter.confirm("Use this project setup plan? (" + commandSummary + "; targets: " + targetSummary + "; mock substitutions: " + mockSummary + "; unresolved inputs: " + blockerSummary + "; " + aiNavigationSummary + ")", { defaultValue: true });
-}
-
-/** Records the administrator's decision on the proposal and holds the control plane's answer to exactly that decision. */
-async function recordSetupDecision(input: { session: AdminSession; fetch: typeof fetch; projectName: string; trusted: { proposalRef: string; proposalSha256: string }; decision: "approve" | "decline" }): Promise<StoredSetupDecision> {
-  const { trusted, decision } = input;
-  const approval = await setupRequest(input.session, input.fetch, "/v1/admin/projects/setup-approvals", {
-    projectName: input.projectName, proposalRef: trusted.proposalRef, proposalSha256: trusted.proposalSha256, decision,
-  });
-  if (approval.proposalRef !== trusted.proposalRef || approval.proposalSha256 !== trusted.proposalSha256 || approval.decision !== decision) {
-    throw agentXError("RUNTIME_UNAVAILABLE", "control plane returned a mismatched immutable setup decision");
-  }
-  return { proposalRef: trusted.proposalRef, proposalSha256: trusted.proposalSha256, decision };
-}
-
-/** The head of the registry for one project: the revision the control plane holds. (The listing carries no settings to compare, so the revision number alone decides.) */
-interface RegisteredHead { revision: number }
-
-/**
- * I-2: the next revision is built on what the control plane has registered, not on the local file, which is only a copy that another machine or person can leave behind. Anything
- * unclear (the listing unreadable, the project not listed) refuses before any approval is recorded: an approval no registered revision carries pins nothing.
- */
-async function registeredHead(input: { session: AdminSession; fetch: typeof fetch; name: string }): Promise<RegisteredHead> {
-  const unreadable = (reason: string) => agentXError("RUNTIME_UNAVAILABLE", `could not read the registered revision of ${input.name}; nothing was approved or registered${reason}. Run the command again when the control plane answers`);
-  let listing: ReturnType<typeof AdminProjectsResponseSchema.safeParse>;
-  try {
-    const response = await input.fetch(`${input.session.controlPlaneUrl.replace(/\/$/, "")}/v1/admin/projects`, { headers: { authorization: `Bearer ${input.session.accessToken}` }, signal: AbortSignal.timeout(30_000) });
-    const { ok, status, body } = await readJsonResponse(response);
-    if (!ok) throw unreadable(` (HTTP ${status})`);
-    listing = AdminProjectsResponseSchema.safeParse(body);
-  } catch (error) {
-    if (error instanceof AgentXError) throw error;
-    throw unreadable("");
-  }
-  if (!listing.success) throw unreadable(" (the answer was not a project list)");
-  const found = listing.data.projects.find((project) => project.name === input.name);
-  if (found === undefined) throw agentXError("CONFIG_INVALID", `${input.name} is not registered with this control plane (check --env), so there is no revision to build on; nothing was approved or registered. Register it with agentx project add first`);
-  return { revision: found.latestRevision };
-}
-
-/**
- * `agentx project setup-approve` (M1.4 Task 4.9): proposes the setup of a project already registered from this machine again, from its registered repository and default
- * branch, and asks the administrator the same one question `project add` asks (with the AI navigation sentence, D5). An approval is recorded with the control plane, through the
- * same `/v1/admin/projects/setup-approvals` route, and registers the next revision with the approved policy, so the project pins the route the approval wrote. A decline is
- * recorded and registers nothing. `project add` never does this: for a registered project it changes nothing and asks nothing.
- */
-export async function reapproveProjectSetup(input: {
-  env: string; session: AdminSession; prompter: Prompter; write: (line: string) => void;
-  services: Pick<SetupServices, "fetch" | "stackOutputs" | "configDir" | "loopHome" | "modelCheck" | "now" | "acceptUncheckedModel">;
-  projectName: string;
-}): Promise<{ name: string; revision: number; file: string; decision: "approve" | "decline"; modelRouteRevision: string | null }> {
-  const name = input.projectName;
-  if (!/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw agentXError("CONFIG_INVALID", `--project-name ${JSON.stringify(name)} is not valid; a project name is 1 to 63 lowercase letters, digits and hyphens, starting with a letter`);
-  const configDir = input.services.configDir;
-  const existing = await existingProject(configDir, name);
-  const file = projectFilePath(configDir, name);
-  if (existing === undefined) throw agentXError("CONFIG_INVALID", `project ${name} is not registered from this machine (no ${file}); register it with agentx project add first`);
-  const repository = existing.repositories[0];
-  if (repository === undefined) throw agentXError("CONFIG_INVALID", `project ${name} has no repository to propose its setup from`);
-  // I-2: read the registry's head before anything is proposed or recorded.
-  const head = await registeredHead({ session: input.session, fetch: input.services.fetch, name });
-  // The new revision carries the local file's setup, readiness, connectors and policies, so a file that is not at the registered head would overwrite newer registered settings the CLI cannot see.
-  if (head.revision !== existing.revision) {
-    throw agentXError("CONFIG_INVALID", `revision ${head.revision} is registered for ${name}, but the local file ${file} says revision ${existing.revision}, so it may not hold the registered settings; nothing was approved or registered. There is no command that fetches a registered revision: copy the registered settings into that file and set its revision to ${head.revision} (the operator who registered revision ${head.revision} has them), then run this again`);
-  }
-  // No quarantine here, unlike project add: without a trusted proposal there is nothing to approve.
-  const trusted = validateSetupProposalResponse(await setupRequest(input.session, input.services.fetch, "/v1/admin/projects/setup-proposals", {
-    repositoryUrl: repository.url, ref: repository.defaultBranch,
-  }, 65_000));
-  const accepted = await confirmSetupPlan({ prompter: input.prompter, write: input.write, proposal: trusted.proposal, aiNavigation: trusted.aiNavigation, env: input.env, aiNavigationUntested: trusted.aiNavigationUntested, setup: existing.setup, readiness: existing.readiness });
-  const setupApproval = await recordSetupDecision({ session: input.session, fetch: input.services.fetch, projectName: name, trusted, decision: accepted ? "approve" : "decline" });
-  if (!accepted) {
-    input.write(`Declined the setup of ${name}; the decision is recorded and revision ${head.revision} stays as it is.`);
-    return { name, revision: head.revision, file, decision: "decline", modelRouteRevision: null };
-  }
-  const definition = ProjectDefinitionSchema.parse({ ...existing, revision: head.revision + 1, e2e: trusted.policy });
-  let registered: Awaited<ReturnType<typeof registerRevision>>;
-  try {
-    registered = await registerRevision({ env: input.env, session: input.session, definition, services: input.services, setupApproval, setupPolicy: trusted.policy });
-  } catch (error) {
-    if (error instanceof LocalSaveAfterRegistrationError) throw error;
-    // The control plane needs the recorded decision before it accepts the revision, so a failure here leaves an approval that no revision carries. Say so, and what to run.
-    const code = error instanceof AgentXError ? error.code : "RUNTIME_UNAVAILABLE";
-    const cause = error instanceof AgentXError ? error.message : "an unexpected error";
-    throw agentXError(code, `your approval of the setup proposal is recorded, but revision ${definition.revision} of ${name} was NOT registered, so no revision carries it and tasks keep running on revision ${head.revision} (${cause}). Run agentx --env ${input.env} project setup-approve --project-name ${name} again; it proposes and asks again, and registers the revision`);
-  }
-  input.write(`Approved the setup of ${name} and registered revision ${definition.revision}${trusted.policy.modelRouteRevision === null ? "" : `, pinning AI navigation route revision ${trusted.policy.modelRouteRevision}`}. Its file is ${registered.file}.`);
-  for (const warning of registered.warnings) input.write(`Warning: ${warning}`);
-  return { name, revision: definition.revision, file: registered.file, decision: "approve", modelRouteRevision: trusted.policy.modelRouteRevision };
 }
 
 export async function addProject(input: {
@@ -606,7 +357,7 @@ export async function addProject(input: {
     repositories: [{ name: repoName, url: repository.cloneUrl, path: cwd, defaultBranch: repository.defaultBranch, credentialRef: SERVER_GITHUB_CREDENTIAL_REF }],
     setup, readiness, orchestratorInstructions: DEFAULT_INSTRUCTIONS,
   });
-  const registered = await registerRevision({ env: input.env, session: input.session, definition, services: input.services, registerPath: "/v1/dev/projects" });
+  const registered = await registerRevision({ env: input.env, session: input.session, definition, services: input.services });
   input.write(`Registered project ${name}, revision 1, on EC2 workers. Its file is ${registered.file}.`);
   for (const warning of registered.warnings) input.write(`Warning: ${warning}`);
   return { name, revision: 1, file: registered.file };

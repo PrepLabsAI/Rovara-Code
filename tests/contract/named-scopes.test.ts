@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignInClientRegistrationSchema, type ClientScope } from "@agentx/contracts";
 import { signInClientRegistration, signInClientUpdate } from "../../packages/cli/src/admin/sign-in-clients.js";
 import { DEV_ROUTES, devRouteOf, type DevRoute } from "../../packages/broker/src/aws/dev-route-scopes.js";
-import type { DeveloperApiConfiguration, DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
+import { CLIENT_MEMBERS_NOT_ALLOWED, type DeveloperApiConfiguration, type DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
 import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
 import { taskScreenRoute } from "../../packages/broker/src/core-host/task-screen-routes.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -276,6 +276,24 @@ describe("the developer API with a scoped client's token (a named environment)",
     expect(await call("GET", "/v1/dev/projects", token)).toMatchObject({ status: 200, body: { projects: [{ name: "payments" }] } });
     expect((await call("GET", "/v1/dev/workspaces", token)).status).toBe(200);
     expect((await call("GET", "/v1/dev/tasks")).status).toBe(401);
+  });
+
+  // #1673: `rovara admin project grant|revoke` change a project's members through these routes as the signed-in person.
+  it("lets the Rovara CLI's token change a project's members as the signed-in person, with the same rights as on the website", async () => {
+    const BEN = "b".repeat(64), BEN_SESSION = "550e8400-e29b-41d4-a716-446655440103";
+    db.set({ pk: `DEVELOPER#${BEN}`, sk: "META", developerId: BEN, provider: "oidc", issuer: "https://idp.example.test", subject: "ben", displayName: "Ben", firstSignInAt: "x", lastSignInAt: "x", revoked: false });
+    db.set({ pk: `SESSION#${BEN_SESSION}`, sk: "META", sessionId: BEN_SESSION, developerId: BEN, amr: "oidc", companyId: TEST_COMPANY, installMethod: true, startedAt: new Date(T0).toISOString(), endsAt: T0 / 1000 + 604_800 });
+    const ada = await cli();
+    const member = `/v1/dev/client/projects/payments/members/${BEN}`;
+    expect(await call("PUT", member, ada)).toMatchObject({ status: 200, body: { project: "payments", developerId: BEN, outcome: "granted" } });
+    expect(await call("PUT", member, ada)).toMatchObject({ status: 200, body: { outcome: "already_member" } });
+    expect((await call("GET", "/v1/dev/client/projects/payments/members", ada)).body.members).toEqual(expect.arrayContaining([expect.objectContaining({ developerId: BEN, role: "developer" })]));
+    // Ben holds a developer grant only, so he may not change the members.
+    const ben = await bearer({ aud: "agentx-developer", azp: "agentx-cli", sub: BEN, sid: BEN_SESSION });
+    expect(await call("DELETE", member, ben)).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: CLIENT_MEMBERS_NOT_ALLOWED } } });
+    expect(await call("DELETE", member, ada)).toMatchObject({ status: 200, body: { outcome: "revoked" } });
+    expect(await call("DELETE", member, ada)).toMatchObject({ status: 200, body: { outcome: "not_member" } });
+    expect((await call("PUT", member)).status).toBe(401);
   });
 });
 

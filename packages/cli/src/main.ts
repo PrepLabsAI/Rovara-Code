@@ -13,7 +13,6 @@ import {
   DEFAULT_ENVIRONMENT,
   ENVIRONMENT_PLACEHOLDER,
   EnvironmentNameSchema,
-  WorkspaceDeploymentModeSchema,
   MODEL_PROVIDERS,
   agentXError,
   type ProjectDefinition,
@@ -33,8 +32,8 @@ import { Argument, Command, Option } from "commander";
 import { authorizeCredential, expectedAccountEmail, secretsManagerAuthorizeSecrets, type AuthorizeSecrets } from "./admin/authorize.js";
 import { listCredentials, registerCredential } from "./admin/credential.js";
 import { requestRuntimeInstallChallenge, submitRuntimeInstallProposal } from "./admin/runtime-installation.js";
-import { cliRuntimeBinding, registerProject } from "./admin/register.js";
-import { unbindSlackChannel } from "./admin/slack.js";
+import { registerProject } from "./admin/register.js";
+import { projectAccessChange } from "./admin/project-access.js";
 import { setTaskShareMode } from "./admin/task-share-mode.js";
 import { cancelWorkspaceTask } from "./admin/cancel.js";
 import { askToApply, exportChanges, runCliChange } from "./admin/changes.js";
@@ -47,6 +46,7 @@ import { developerLogout, fetchDeveloperProjects, logoutText, whoamiText } from 
 import { resolveDeveloperEnvironment } from "./developer/config.js";
 import { chatGptConnect, chatGptConnectionText, chatGptDisconnect, chatGptDisconnectText, chatGptStatus } from "./developer/chatgpt.js";
 import { developerLogin, loginInvite } from "./developer/login.js";
+import { developerAccessToken } from "./developer/session.js";
 import { LINKABLE, signInsLink, signInsList } from "./developer/sign-ins.js";
 import { registerLessonsReplayCommand } from "./developer/lessons-replay.js";
 import { fetchDeveloperWorkspaces, type DeveloperWorkspacesResult } from "./developer/workspaces.js";
@@ -54,7 +54,6 @@ import { runWorkspacesCommand } from "./workspaces-ui/index.js";
 import { registerRecordCommands, type RecordCommandContext } from "./record/register.js";
 import { registerSessionCommands } from "./session/register.js";
 import { registerCompanyCommands } from "./company/commands.js";
-import { listAdminWorkspaces } from "./admin/workspaces.js";
 import { loadDeploymentSettings, type DeploymentSettings } from "./deployment.js";
 import { installMcp, MCP_CLIENTS, runCommand, type McpClientKind, type McpInstallDeps } from "./mcp/install.js";
 import { runMcpServer, type McpServeDeps } from "./mcp/serve.js";
@@ -304,7 +303,7 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
     .option("--deployment-file <path>", "AgentX deployment settings; defaults to this environment's local cache, or, for production, ~/.agentx/deployment.yaml")
     .option("--env <name>", "AgentX environment", DEFAULT_ENVIRONMENT)
     .option("--allow-loopback", "allow loopback HTTP endpoints for local testing only", false)
-    .option("--accept-unchecked-model <reason>", "register a project whose default model failed its check anyway (project add, setup-approve, connector add, admin project register); the reason is recorded with the revision")
+    .option("--accept-unchecked-model <reason>", "register a project whose default model failed its check anyway (project add, connector add, admin project register); the reason is recorded with the revision")
     .option("--json", "emit stable machine-readable output", false)
     // Root help only: commander's "after" text is not shown in a subcommand's help.
     .addHelpText("after", `\n${ROOT_HELP_DOCS_LINES.join("\n")}`);
@@ -536,36 +535,17 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
   const adminProject = admin.command("project").description("administer registered projects");
   adminProject
     .command("register")
-    .description("register an immutable project revision and trusted runtime binding")
+    .description("register a project revision from its YAML file, as you (signed in with rovara login), in your company; it runs on this install's own EC2 workers")
     .requiredOption("--file <path>", "project YAML file")
-    .option("--deployment-mode <mode>", "ec2-ebs", "ec2-ebs")
-    .option("--launch-template-id <id>", "EC2 worker launch template (ec2-ebs), the foundation's Ec2WorkerLaunchTemplateId")
-    .option("--subnets <pairs>", "availabilityZone=subnetId pairs, comma-separated (ec2-ebs), the foundation's Ec2WorkerSubnets")
-    .option("--volume-size-gib <size>", "workspace volume size in GiB (ec2-ebs)", "20")
-    .option("--volume-type <type>", "workspace volume type (ec2-ebs)", "gp3")
-    .option("--take-ownership", "register a revision of an existing project you do not administer, becoming its administrator; needs --ownership-reason and is recorded")
-    .option("--ownership-reason <why>", "why you are taking the project over (with --take-ownership); recorded with your identity and the time")
+    // #1673: project files written by project add name these in their header; the control plane runs every project on the install's own workers, so they are accepted and not used.
+    .addOption(new Option("--deployment-mode <mode>").hideHelp())
+    .addOption(new Option("--launch-template-id <id>").hideHelp())
+    .addOption(new Option("--subnets <pairs>").hideHelp())
+    .addOption(new Option("--volume-size-gib <size>").hideHelp())
+    .addOption(new Option("--volume-type <type>").hideHelp())
     .option("--region <region>", "AWS region of the environment, to read its settings for the project models' check; defaults to your AWS configuration")
-    .action(async (options: {
-      region?: string;
-      file: string;
-      deploymentMode: string;
-      launchTemplateId?: string;
-      subnets?: string;
-      volumeSizeGib: string;
-      volumeType: string;
-      takeOwnership?: boolean;
-      ownershipReason?: string;
-    }, command: Command) => {
+    .action(async (options: { region?: string; file: string }, command: Command) => {
       const globals = globalOptions(command);
-      if (options.takeOwnership === true && (options.ownershipReason === undefined || options.ownershipReason.trim() === "")) {
-        throw agentXError("CONFIG_INVALID", "--take-ownership needs --ownership-reason <why>; the takeover is recorded with who took the project over, when, and why");
-      }
-      if (options.takeOwnership !== true && options.ownershipReason !== undefined) {
-        throw agentXError("CONFIG_INVALID", "--ownership-reason only goes with --take-ownership; add it only if you mean to take the project over");
-      }
-      const deploymentMode = WorkspaceDeploymentModeSchema.parse(options.deploymentMode);
-      const runtimeBinding = cliRuntimeBinding(deploymentMode, options);
       const parsedDefinition = await projectFromFile(options.file, globals.allowLoopback);
       // MODEL1: the project's models are checked here too; a failing default refuses, anything else warns.
       const modelChecked = await checkModelsForRegistration({
@@ -574,20 +554,13 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
         acceptUncheckedModel: globals.acceptUncheckedModel,
       });
       const definition = modelChecked.definition;
-      const { settings, accessToken } = await authenticate(globals, services.tokenStore);
-      const result = await registerProject({
-        controlPlaneUrl: settings.controlPlaneUrl,
-        accessToken,
-        definition,
-        runtimeBinding,
-        ...(options.takeOwnership === true ? { takeOwnership: { reason: options.ownershipReason! } } : {}),
-      }, services.fetchImplementation);
-      if ((result as { ownershipTakenOver?: unknown } | undefined)?.ownershipTakenOver === true) {
-        services.stderr.write(`Warning: you took over project ${definition.name}: you are now one of its administrators, and the takeover is recorded with your identity, the time and your reason.\n`);
-      }
+      // #1673: registered as the person signed in with `rovara login`, in their company (POST /v1/dev/projects), as project add registers. An install admin sign-in
+      // carries no person, so the company registration cannot take it.
+      const signedIn = await developerAccessToken(developerSession(), developerEnv(command));
+      const result = await registerProject({ controlPlaneUrl: signedIn.entry.url, accessToken: signedIn.accessToken, definition }, services.fetchImplementation);
       try {
         const enrollment = await recordRegisteredLoopEnrollment({
-          home, env: globals.env, controlPlaneUrl: settings.controlPlaneUrl, definition, response: result,
+          home, env: globals.env, controlPlaneUrl: signedIn.entry.url, definition, response: result,
           ...(dependencies.loop?.exec === undefined ? {} : { exec: dependencies.loop.exec }),
         });
         if (!enrollment.recorded) services.stderr.write(`Warning: native project registration succeeded, but local Rovara enrollment is on hold (${enrollment.reasonCode}); register it from its source checkout or reconnect there before publication.\n`);
@@ -649,10 +622,10 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
     adminProject
       .command(action)
       .description(action === "grant"
-        ? "let a developer hand tasks to a project from an AI tool: shows the change and asks first"
-        : "remove a developer's granted access to a project: shows the change and asks first")
+        ? "let a person hand tasks to a project from an AI tool, as you (signed in with rovara login): shows the change and asks first"
+        : "take a person's access to a project away, as you (signed in with rovara login): shows the change and asks first")
       .option("--project <name>", "the project's name (required)")
-      .option("--developer <who>", "a Slack user ID such as U0123456789, the email they signed in with, or a developer ID (required)")
+      .option("--developer <who>", "a Slack user ID such as U0123456789, a developer ID, or the email or name of someone in your company (required)")
       .option("--yes", "apply without asking; the change is still printed", false)
       .action(async (options: { project?: string; developer?: string; yes: boolean }, command: Command) => {
         // Checked here, not by commander, so the refusal is AgentX's own and names what to do.
@@ -663,26 +636,19 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
         if (projectName === undefined) throw agentXError("CONFIG_INVALID", `--project is required: name the project, such as agentx admin project ${action} --project payments --developer U0123456789`);
         const project = AgentXNameSchema.safeParse(projectName);
         if (!project.success) throw agentXError("CONFIG_INVALID", "--project must be a project name: a lowercase letter, then up to 62 lowercase letters, digits or hyphens");
-        // The developer reference is never echoed: it may be an email.
+        // The developer reference is never echoed in a refusal: it may be an email.
         const developer = options.developer?.trim();
         if (developer === undefined || developer === "") {
-          throw agentXError("CONFIG_INVALID", "--developer is required: a Slack user ID such as U0123456789, the email they signed in to AgentX with, or a developer ID");
+          throw agentXError("CONFIG_INVALID", "--developer is required: a Slack user ID such as U0123456789, a developer ID, or the email or name of someone in your company");
         }
         if (developer.length > 254) {
-          throw agentXError("CONFIG_INVALID", "--developer must be at most 254 characters; name them by Slack user ID, the email they signed in with, or developer ID");
+          throw agentXError("CONFIG_INVALID", "--developer must be at most 254 characters; name them by Slack user ID, developer ID, or the email they signed in with");
         }
         const confirm = changeConfirmer(options.yes);
-        const { settings, accessToken } = await authenticate(globals, services.tokenStore);
-        const result = await runCliChange({
-          controlPlaneUrl: settings.controlPlaneUrl,
-          accessToken,
-          cliVersion: CLI_VERSION,
-          change: { kind: action === "grant" ? "grant_project_access" : "revoke_project_access", project: project.data, developer },
-          // The effect is already printed above the prompt.
-          confirm: () => confirm("Apply this change?"),
-          write: (line) => { services.stderr.write(`${line}\n`); },
-        }, services.fetchImplementation);
-        services.stdout.write(formatSuccess({ outcome: result.outcome, changeId: result.change.changeId }, globals.json));
+        // #1673: the project's members change as the person signed in with `rovara login`, through the routes the website uses (admin/project-access.ts).
+        const answer = await projectAccessChange(developerSession(), developerEnv(command), { action, project: project.data, developer },
+          { tell: (line) => { services.stderr.write(`${line}\n`); }, confirm });
+        services.stdout.write(globals.json ? formatSuccess({ env: answer.env, url: answer.url, ...answer.data }, true) : answer.text);
       });
   }
 
@@ -851,16 +817,8 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
       services.stdout.write(formatSuccess({ outcome: result.outcome, changeId: result.change.changeId, selfServe: state === "on" ? "open" : "closed" }, globals.json));
     });
 
+  // #1673: tasks are listed by the `session` commands; the old engine's workspace list by project name is gone.
   const adminWorkspace = admin.command("workspace").description("administer AgentX workspaces");
-  adminWorkspace
-    .command("list")
-    .description("list workspaces with their Slack or developer owner identity and available name")
-    .action(async (_options: unknown, command: Command) => {
-      const globals = globalOptions(command);
-      const { settings, accessToken } = await authenticate(globals, services.tokenStore);
-      const result = await listAdminWorkspaces({ controlPlaneUrl: settings.controlPlaneUrl, accessToken }, services.fetchImplementation);
-      services.stdout.write(formatSuccess(result, globals.json));
-    });
   adminWorkspace
     .command("cancel")
     .description("cancel the workspace's running coding task (its conversation keeps what finished before), or stop a project's setup check that is stuck: its workspace is closed and its machine released")
@@ -879,25 +837,7 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
         : typeof finished === "string" ? `The task had already finished as ${finished}, so nothing was cancelled.` : result;
       services.stdout.write(formatSuccess(globals.json ? result : plain, globals.json));
     });
-  // #1649: a channel is bound with `channel add`, as the signed-in person in their company.
-  const adminSlack = admin.command("slack").description("unbind Slack channels from projects");
-  adminSlack
-    .command("unbind")
-    .description("remove a Slack channel binding; existing thread workspaces are kept")
-    .requiredOption("--team <team-id>", "Slack team ID")
-    .requiredOption("--channel <channel-id>", "Slack channel ID")
-    .action(async (options: { team: string; channel: string }, command: Command) => {
-      const globals = globalOptions(command);
-      const { settings, accessToken } = await authenticate(globals, services.tokenStore);
-      const result = await unbindSlackChannel({
-        controlPlaneUrl: settings.controlPlaneUrl,
-        accessToken,
-        teamId: options.team,
-        channelId: options.channel,
-      }, services.fetchImplementation);
-      services.stdout.write(formatSuccess(result, globals.json));
-    });
-
+  // #1649, #1673: a channel is bound with `channel add`, as the signed-in person in their company, and unlinked on the website; the CLI has no admin Slack commands.
   const adminCredential = admin.command("credential").description("register connector credentials stored in Secrets Manager under agentx/connectors/ or agentx/<env>/connectors/");
   adminCredential
     .command("register")

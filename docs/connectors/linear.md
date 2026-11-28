@@ -186,8 +186,7 @@ actionPolicy:
 Raise `revision`, then run:
 
 ```sh
-agentx admin project register --file payments.yaml \
-  --deployment-mode ec2-ebs --launch-template-id <Ec2WorkerLaunchTemplateId> --subnets <Ec2WorkerSubnets>
+agentx admin project register --file payments.yaml
 ```
 
 A working setup prints the revision with a `preflight` entry like this, and no warnings:

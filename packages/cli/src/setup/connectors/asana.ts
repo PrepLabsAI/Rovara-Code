@@ -118,7 +118,7 @@ export async function addAsana(input: ConnectorAddInput & { services: ConnectorA
   }
   input.write(`The bot user sees the Asana project ${project.name}.`);
   const { revision } = await addConnectorRevision({
-    env: input.env, session: input.session, projectName: input.projectName, write: input.write, services: input.services, rerun,
+    env: input.env, session: input.person, projectName: input.projectName, write: input.write, services: input.services, rerun,
     connector: { name: "asana", type: "asana", credentialRef: "asana", scopes: [{ alias: scopeAlias(project.name), projectGid }], tools: ASANA_TOOLS },
   });
   return { ref: "asana", revision };

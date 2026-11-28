@@ -89,7 +89,7 @@ describe("the broker's core root", () => {
       expect(answer?.body).not.toContain(privateValue);
       await expect(root.handleEvent({ source: "agentx.core-job", job: "dispatch-sweep" })).rejects.toThrow("The core engine settings are not readable.");
       const broker = await createAdminBroker({ core: root });
-      const nonCore = await adminCall(broker.handler, { method: "GET", path: "/v1/admin/projects" });
+      const nonCore = await adminCall(broker.handler, { method: "GET", path: "/v1/admin/me" });
       expect(nonCore.status).toBe(200);
       const job = await broker.handler({ source: "agentx.core-job", job: "dispatch-sweep" });
       expect(job.statusCode).toBe(503);

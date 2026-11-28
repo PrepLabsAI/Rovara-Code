@@ -4,7 +4,7 @@ import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, type ClientRepositoriesR
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
-import { createBroker, loadSlackBroker, registerSlackProject } from "../support/slack-broker.js";
+import { call, createBroker, loadSlackBroker } from "../support/slack-broker.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa";
 const B = "org_bbbbbbbbbbbbbbbbbbbb";
@@ -186,9 +186,10 @@ it("backfill uses one validated installation page per call and returns a usable 
 });
 
 
-it("legacy administrator registration has no checked developer identity and fails closed with bindings enabled", async () => {
+it("#1673: the legacy administrator registration route is gone: no admin route serves it with bindings enabled, and it asks for no company", async () => {
   const h = await world();
-  await expect(registerSlackProject(h.handler, { bind: false })).rejects.toThrow(/AUTH_REQUIRED/);
+  const answer = await call(h.handler, { method: "POST", path: "/v1/admin/projects", user: { subject: "admin-subject", admin: true }, body: { definition: { name: "payments", revision: 1 } } });
+  expect(answer).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN", message: "AgentX developer workflows run in the project's Slack channel; this endpoint serves administration only" } } });
   expect(h.companyOf).not.toHaveBeenCalled();
   expect(h.db.get("PROJECT#payments", "REV#000000000001")).toBeUndefined();
 });
