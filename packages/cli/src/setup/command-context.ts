@@ -26,6 +26,10 @@ export interface SetupRun {
   sleep: (ms: number) => Promise<void>; now: () => number;
   /** The command's result: JSON with the global --json, otherwise `text`. */
   print: (result: unknown, text: string) => void;
+  /** A person at a terminal (no --json), so a command may wait for them to do something on a web page (#1645). */
+  interactive?: boolean;
+  /** Opens a page in the system browser; a browser that will not open only says so, as the address is already printed. */
+  openBrowser?: (url: string) => Promise<void>;
 }
 
 export interface SetupCommandContext {
@@ -66,6 +70,10 @@ export function realSetupContext(input: {
   parameterStore: (region?: string) => ParameterStore; fetch: typeof fetch; tokenStore: TokenStore;
   stdout: TextWriter; stderr: TextWriter; home?: string;
 }): SetupCommandContext {
+  // A browser that will not open (CloudShell, SSH) never stops the command: the address is already printed.
+  const openBrowser = async (url: string): Promise<void> => {
+    try { await openSystemBrowser(url); } catch { input.stderr.write("could not open a browser; open the address above\n"); }
+  };
   const openAws = async (command: Command): Promise<Omit<SetupRun, "session">> => {
     const globals = command.optsWithGlobals<{ env: string; json: boolean; configDir: string; region?: string; acceptUncheckedModel?: string }>();
     const settings = await readEnvironmentSettings(input.parameterStore(globals.region), globals.env);
@@ -86,6 +94,8 @@ export function realSetupContext(input: {
       sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
       now: Date.now,
       print: (result, text) => { input.stdout.write(globals.json ? formatSuccess(result, true) : text); },
+      interactive: process.stdin.isTTY === true && !globals.json,
+      openBrowser,
     };
   };
   return {
@@ -94,11 +104,7 @@ export function realSetupContext(input: {
       const run = await openAws(command);
       const session = await openAdminSession({
         settings: run.settings, services: run.services, write: run.write, now: run.now,
-        // A browser that will not open (CloudShell, SSH) never stops the command: the address is
-        // already printed.
-        openBrowser: async (url) => {
-          try { await openSystemBrowser(url); } catch { run.write("could not open a browser; open the address above"); }
-        },
+        openBrowser,
       });
       return { ...run, session };
     },

@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { agentXError, createCandidateManifest, type CandidateManifest, type CandidateRepository, type ProjectCommand } from "@agentx/contracts";
 import type { InitSecrets } from "../init/context.js";
-import { githubAppJwt, githubAppSecretName, parseAppSecret, type GitHubApi } from "../init/github-app.js";
+import { githubAppJwt, githubAppSecretName, installationSettingsUrl, parseAppSecret, type GitHubApi } from "../init/github-app.js";
 
 export interface RepositoryInfo { fullName: string; name: string; defaultBranch: string; cloneUrl: string }
 export interface GitHubRepositoryApi {
@@ -260,26 +260,44 @@ export function proposeCommands(files: Readonly<Record<string, string | undefine
  * private key from the secret the GitHub App step stores (parsed the same way that step reads it
  * back, so a malformed secret is refused with the same message everywhere), then mints a JWT and
  * exchanges it. Never logs the private key or the returned token. */
-export async function installationToken(input: {
+type InstallationInput = {
   env: string; secrets: Pick<InitSecrets, "get">; github: Pick<GitHubApi, "listInstallations" | "installationToken">;
   installationId?: string; nowSeconds: number;
-}): Promise<string> {
-  const name = githubAppSecretName(input.env);
-  const raw = await input.secrets.get(name);
+};
+
+function appJwtFromSecret(raw: string | undefined, name: string, nowSeconds: number): string {
   if (raw === undefined) {
     throw agentXError("CONFIG_INVALID", `secret ${name} does not exist; run agentx init again so the GitHub App step stores it`);
   }
   const app = parseAppSecret(raw, name);
-  const jwt = githubAppJwt({ appId: app.appId, privateKey: app.privateKey, nowSeconds: input.nowSeconds });
-  let installationId = input.installationId;
-  if (installationId === undefined) {
-    const installations = await input.github.listInstallations(jwt);
-    if (installations.length !== 1) {
-      throw agentXError("CONFIG_INVALID", installations.length === 0
-        ? "the GitHub App is not installed anywhere; install it on your organization and choose repositories, then run this again"
-        : `the GitHub App is installed on ${installations.length} accounts (${installations.map((entry) => entry.account.login).join(", ")}); AgentX uses one, so uninstall the others`);
-    }
-    installationId = String(installations[0]!.id);
+  return githubAppJwt({ appId: app.appId, privateKey: app.privateKey, nowSeconds });
+}
+
+function onlyInstallation<T extends { account: { login: string } }>(installations: T[]): T {
+  if (installations.length !== 1) {
+    throw agentXError("CONFIG_INVALID", installations.length === 0
+      ? "the GitHub App is not installed anywhere; install it on your organization and choose repositories, then run this again"
+      : `the GitHub App is installed on ${installations.length} accounts (${installations.map((entry) => entry.account.login).join(", ")}); AgentX uses one, so uninstall the others`);
   }
+  return installations[0]!;
+}
+
+export async function installationToken(input: InstallationInput): Promise<string> {
+  const name = githubAppSecretName(input.env);
+  const jwt = appJwtFromSecret(await input.secrets.get(name), name, input.nowSeconds);
+  const installationId = input.installationId ?? String(onlyInstallation(await input.github.listInstallations(jwt)).id);
   return (await input.github.installationToken(jwt, installationId)).token;
+}
+
+/** #1645: the installation token, and the installation's page on GitHub where its owner adds repositories to it. */
+export interface InstallationAccess { token: string; installationId: string; settingsUrl: string }
+
+export async function installationAccess(input: Omit<InstallationInput, "installationId">): Promise<InstallationAccess> {
+  const name = githubAppSecretName(input.env);
+  const jwt = appJwtFromSecret(await input.secrets.get(name), name, input.nowSeconds);
+  const installation = onlyInstallation(await input.github.listInstallations(jwt));
+  const installationId = String(installation.id);
+  const token = (await input.github.installationToken(jwt, installationId)).token;
+  const accountType = installation.account.type === "Organization" ? "organization" : "user";
+  return { token, installationId, settingsUrl: installationSettingsUrl(accountType, installation.account.login, installationId) };
 }

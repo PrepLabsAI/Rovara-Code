@@ -15,7 +15,7 @@ import { addMcp, type McpAddFlags } from "./connectors/mcp.js";
 import type { ConnectorAddInput } from "./connectors/revision.js";
 import { discoverModelCheck, testModelCheck } from "./model-check.js";
 import { addProject, reapproveProjectSetup } from "./project-add.js";
-import { installationToken } from "./project-files.js";
+import { installationAccess } from "./project-files.js";
 import { waitForThreadedReply } from "./reply-watch.js";
 
 interface ProjectAddFlags { repository?: string; projectName?: string; setupCommand?: string; testCommand?: string }
@@ -42,11 +42,17 @@ export function registerSetupCommands(program: Command, context: SetupCommandCon
     .option("--project-name <name>", "the project's name (default: the repository's)")
     .option("--setup-command <command>", "the setup command, or \"\" for none")
     .option("--test-command <command>", "the test command, or \"\" for none")
-    .action(async (options: ProjectAddFlags & { region?: string }, command: Command) => {
+    .option("--no-browser", "when the GitHub App cannot see the repository yet, print the page where it is added instead of opening it")
+    .action(async (options: ProjectAddFlags & { region?: string; browser?: boolean }, command: Command) => {
       const run = await context.open(command);
-      const githubToken = await installationToken({ env: run.env, secrets: run.secrets, github: run.services.github, nowSeconds: Math.floor(Date.now() / 1000) });
+      const access = await installationAccess({ env: run.env, secrets: run.secrets, github: run.services.github, nowSeconds: Math.floor(Date.now() / 1000) });
       const flags = definedEntries<ProjectAddFlags>({ repository: options.repository, projectName: options.projectName, setupCommand: options.setupCommand, testCommand: options.testCommand });
-      const result = await addProject({ env: run.env, session: run.session, githubToken, prompter: run.prompter, write: run.write, services: run.services, flags });
+      // #1645: a person at a terminal is sent to the installation's page and the command waits for the repository; --json and no terminal get the link in the error.
+      const wait = run.interactive === true
+        ? { sleep: run.sleep, now: run.now, ...(options.browser === false || run.openBrowser === undefined ? {} : { openBrowser: run.openBrowser }) }
+        : undefined;
+      const result = await addProject({ env: run.env, session: run.session, githubToken: access.token, prompter: run.prompter, write: run.write, services: run.services, flags,
+        repositoryAccess: { settingsUrl: access.settingsUrl, ...(wait === undefined ? {} : { wait }) } });
       run.print(result, `Registered project ${result.name} (revision ${result.revision}); file ${result.file}\n`);
     });
 

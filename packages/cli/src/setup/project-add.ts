@@ -179,20 +179,70 @@ export async function registerRevision(request: {
 }
 
 const REPOSITORY_EXAMPLES = 5;
+/** #1645: how long project add waits for the repository to be added to the installation, and how often it looks. */
+export const REPOSITORY_ACCESS_WAIT_MS = 10 * 60 * 1000;
+export const REPOSITORY_ACCESS_POLL_MS = 5_000;
 
-async function chooseRepository(repositories: RepositoryInfo[], prompter: Prompter, flag: string | undefined): Promise<RepositoryInfo> {
-  if (repositories.length === 0) throw agentXError("CONFIG_INVALID", "the GitHub App sees no repositories; choose at least one in the app's installation settings, then run this again");
+/**
+ * #1645: the installation's page on GitHub, where its owner adds a repository the app cannot see yet (a GitHub App cannot add
+ * repositories to its own installation). With `wait` (a terminal, no --json) project add opens the page and waits for the
+ * repository; without it, the error carries the link.
+ */
+export interface RepositoryAccess {
+  settingsUrl: string;
+  wait?: { openBrowser?: (url: string) => Promise<void>; sleep: (ms: number) => Promise<void>; now: () => number; timeoutMs?: number; pollMs?: number };
+}
+
+const findRepository = (repositories: RepositoryInfo[], wanted: string) => repositories.find((repo) => repo.fullName.toLowerCase() === wanted.toLowerCase());
+const addAt = (access: RepositoryAccess | undefined) => (access === undefined ? "" : ` at ${access.settingsUrl}`);
+
+function notVisible(wanted: string, names: string[], access: RepositoryAccess | undefined, waited = ""): AgentXError {
+  const seen = names.length === 0 ? "it sees no repositories" : `it sees ${names.join(", ")}`;
+  return agentXError("CONFIG_INVALID", `the GitHub App cannot see ${wanted}${waited}; ${seen}. Add the repository to the app's installation${addAt(access)}, or choose one of those`);
+}
+
+/** Looks again until the repository shows up or the wait ends; a GitHub answer that fails is tried again until then. */
+async function waitForRepository(input: { wanted: string; list: () => Promise<RepositoryInfo[]>; access: RepositoryAccess; wait: NonNullable<RepositoryAccess["wait"]>; write: (line: string) => void }): Promise<RepositoryInfo> {
+  const { wanted, wait, access } = input;
+  input.write(`The GitHub App can't see ${wanted} yet.`);
+  input.write(wait.openBrowser === undefined ? `Add it to the app's installation on GitHub: ${access.settingsUrl}` : `Opening GitHub so you can add it: ${access.settingsUrl}`);
+  if (wait.openBrowser !== undefined) await wait.openBrowser(access.settingsUrl);
+  input.write("Waiting for access… (Ctrl-C to stop)");
+  const timeoutMs = wait.timeoutMs ?? REPOSITORY_ACCESS_WAIT_MS;
+  const deadline = wait.now() + timeoutMs;
+  let names: string[] = [];
+  for (;;) {
+    await wait.sleep(wait.pollMs ?? REPOSITORY_ACCESS_POLL_MS);
+    const repositories = await input.list().catch((error: unknown) => { if (error instanceof AgentXError) return undefined; throw error; });
+    const found = repositories === undefined ? undefined : findRepository(repositories, wanted);
+    if (found !== undefined) {
+      input.write(`The app can see ${found.fullName} now.`);
+      return found;
+    }
+    if (repositories !== undefined) names = repositories.map((repo) => repo.fullName);
+    if (wait.now() >= deadline) throw notVisible(wanted, names, access, ` after ${Math.round(timeoutMs / 60_000)} minutes of waiting`);
+  }
+}
+
+async function chooseRepository(input: { list: () => Promise<RepositoryInfo[]>; prompter: Prompter; flag: string | undefined; access?: RepositoryAccess; write: (line: string) => void }): Promise<RepositoryInfo> {
+  const { prompter, flag, access } = input;
+  const repositories = await input.list();
   const names = repositories.map((repo) => repo.fullName);
+  if (flag !== undefined) {
+    const found = findRepository(repositories, flag);
+    if (found !== undefined) return found;
+    if (access?.wait === undefined) throw notVisible(flag, names, access);
+    return waitForRepository({ wanted: flag, list: input.list, access, wait: access.wait, write: input.write });
+  }
+  if (repositories.length === 0) throw agentXError("CONFIG_INVALID", `the GitHub App sees no repositories; choose at least one in the app's installation settings${addAt(access)}, then run this again`);
   const examples = names.slice(0, REPOSITORY_EXAMPLES).join(", ") + (names.length > REPOSITORY_EXAMPLES ? `, and ${names.length - REPOSITORY_EXAMPLES} more` : "");
-  const wanted = flag ?? await prompter.choose<string>("Which repository is the first project's?", names.map((fullName) => ({ value: fullName, label: fullName })), {
+  const wanted = await prompter.choose<string>("Which repository is the first project's?", names.map((fullName) => ({ value: fullName, label: fullName })), {
     flag: "--repository", defaultValue: names[0]!,
     // With --yes (or no terminal) the first of several repositories is never guessed.
     unattendedRefusal: `the GitHub App sees ${names.length} repositories (for example ${examples}); pass --repository <owner/name> to choose the first project's`,
   });
-  const found = repositories.find((repo) => repo.fullName.toLowerCase() === wanted.toLowerCase());
-  if (found === undefined) {
-    throw agentXError("CONFIG_INVALID", `the GitHub App cannot see ${wanted}; it sees ${names.join(", ")}. Add the repository to the app's installation, or choose one of those`);
-  }
+  const found = findRepository(repositories, wanted);
+  if (found === undefined) throw notVisible(wanted, names, access);
   return found;
 }
 
@@ -481,6 +531,8 @@ export async function addProject(input: {
   e2eSetup?: { proposal: E2ESetupProposal; policy: E2EPolicy; snapshot: RepositorySnapshot };
   /** The install page's project card (spec 040 phase 3): told the repository once it is chosen. */
   onRepository?: (fullName: string) => void;
+  /** #1645: where the repository is added to the app's installation, and (interactive runs) the wait for it. */
+  repositoryAccess?: RepositoryAccess;
 }): Promise<{ name: string; revision: number; file: string }> {
   const { prompter, flags } = input;
   const configDir = input.services.configDir;
@@ -492,7 +544,10 @@ export async function addProject(input: {
   // nothing. Otherwise its default is the chosen repository's name.
   let repository: RepositoryInfo | undefined;
   const chosenRepository = async () => {
-    const picked = await chooseRepository(await input.services.repositories.list(input.githubToken), prompter, flags.repository);
+    const picked = await chooseRepository({
+      list: () => input.services.repositories.list(input.githubToken), prompter, flag: flags.repository, write: input.write,
+      ...(input.repositoryAccess === undefined ? {} : { access: input.repositoryAccess }),
+    });
     input.onRepository?.(picked.fullName);
     return picked;
   };

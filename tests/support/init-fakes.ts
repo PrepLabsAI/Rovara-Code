@@ -336,7 +336,7 @@ export function fakeGitHubApi(input: { owner?: string; ownerType?: string; insta
     // By default one delivery an hour before T0 that GitHub's endpoint accepted.
     async listHookDeliveries() { return input.deliveries ?? [{ deliveredAt: new Date(T0 - 60 * 60 * 1000).toISOString(), status: "OK", statusCode: 202 }]; },
     async setHookConfig(_jwt, config) { hookWrites.push(config); hook = { url: config.url, contentType: "json", insecureSsl: "0" }; },
-    async listInstallations() { polls += 1; return polls > (input.installAfterPolls ?? 0) ? [{ id: input.installationId ?? 777, account: { login: owner.login } }] : []; },
+    async listInstallations() { polls += 1; return polls > (input.installAfterPolls ?? 0) ? [{ id: input.installationId ?? 777, account: { login: owner.login, type: owner.type } }] : []; },
     async installationToken() { tokens += 1; return { token: "ghs_installation-token-value", expiresAt: input.tokenExpiresAt ?? T0 + 60 * 60 * 1000 }; },
     async repositoryCount() { return counts.length > 1 ? (counts.shift() as number) : (counts[0] as number); },
     async owner(login) { return login.toLowerCase() === owner.login.toLowerCase() ? { login: owner.login, type: owner.type === "User" ? "User" : "Organization" } : undefined; },

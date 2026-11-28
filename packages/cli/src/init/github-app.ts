@@ -156,7 +156,8 @@ export interface GitHubApi {
   listHookDeliveries(jwt: string): Promise<Array<{ deliveredAt: string; status: string; statusCode: number }>>;
   /** Points the App's webhook at url and, when `secret` is given, sets the secret GitHub signs deliveries with. With no `secret` the request carries none, so GitHub keeps the one it has. */
   setHookConfig(jwt: string, hook: { url: string; secret?: string }): Promise<void>;
-  listInstallations(jwt: string): Promise<Array<{ id: number; account: { login: string } }>>;
+  /** GitHub also says whether each account is a User or an Organization; a client that does not is read as a User. */
+  listInstallations(jwt: string): Promise<Array<{ id: number; account: { login: string; type?: string } }>>;
   /** expiresAt is epoch milliseconds. */
   installationToken(jwt: string, installationId: string): Promise<{ token: string; expiresAt: number }>;
   repositoryCount(token: string): Promise<number>;
@@ -267,7 +268,8 @@ export function parseAppSecret(raw: string, name: string): AppSecret {
 
 export const appSettingsUrl = (owner: { login: string; type: string }, slug: string) =>
   owner.type === "Organization" ? `https://github.com/organizations/${owner.login}/settings/apps/${slug}` : `https://github.com/settings/apps/${slug}`;
-const installationSettingsUrl = (accountType: "organization" | "user", account: string, id: string) =>
+/** The installation's page on GitHub, where its owner chooses which repositories the app may see. */
+export const installationSettingsUrl = (accountType: "organization" | "user", account: string, id: string) =>
   accountType === "organization" ? `https://github.com/organizations/${account}/settings/installations/${id}` : `https://github.com/settings/installations/${id}`;
 
 /** Where the control plane receives GitHub's deliveries: its GithubWebhookUrl output, or its API endpoint for an older release. */
