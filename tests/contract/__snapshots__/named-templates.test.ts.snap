@@ -4915,7 +4915,6 @@ exports[`named environment templates > agentx-staging-control-plane is unchanged
                     "CHANNEL_ADAPTERS",
                     "BINDING#*",
                     "CHANNEL_LINK#*",
-                    "SLACK_BINDING#*",
                     "SHARED_TASK#*",
                   ],
                 },
@@ -12408,23 +12407,6 @@ exports[`named environment templates > agentx-staging-control-plane is unchanged
               ],
               "Effect": "Allow",
               "Resource": "*",
-            },
-            {
-              "Action": "dynamodb:GetItem",
-              "Condition": {
-                "ForAllValues:StringLike": {
-                  "dynamodb:LeadingKeys": [
-                    "SLACK_BINDING#*",
-                  ],
-                },
-              },
-              "Effect": "Allow",
-              "Resource": {
-                "Fn::GetAtt": [
-                  "State1C20CC9A",
-                  "Arn",
-                ],
-              },
             },
             {
               "Action": [

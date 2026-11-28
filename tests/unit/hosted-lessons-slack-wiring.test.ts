@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
-import { IMPLICIT_COMPANY_ID, OrgIdSchema, generateWebhookSecret, type JsonValue, type OrgId } from "@agentx/contracts";
+import { OrgIdSchema, generateWebhookSecret, type JsonValue, type OrgId } from "@agentx/contracts";
 import { hostedLessonsSlack, hostedSlackCompanyOf } from "../../packages/broker/src/aws/hosted-slack-thread.js";
 import { createSlackChannelCommandsHandler } from "../../packages/broker/src/aws/slack-adapter.js";
 import { bindChannelSpace, issueChannelLinkCode, recordTaskThread, redeemChannelLinkCode } from "../../packages/broker/src/core/channel/index.js";
@@ -35,7 +35,7 @@ const urlOf = (url: string | URL | Request): string => (url instanceof Request ?
 const bound: Record<string, OrgId> = { [TEAM_A]: A, [TEAM_B]: B };
 const workspaces = { requireCompany: async (team: string) => { const company = bound[team]; if (company === undefined) throw new Error("This Slack workspace is not available."); return company; } };
 
-function wire(over: { env?: NodeJS.ProcessEnv; workspaces?: typeof workspaces | undefined; legacyTeamId?: string; secret?: string | undefined } = {}) {
+function wire(over: { env?: NodeJS.ProcessEnv; workspaces?: typeof workspaces | undefined; secret?: string | undefined } = {}) {
   const slackCalls: string[] = [];
   let tenantNow = TEAM_A;
   const posts: Array<{ url: string; kind: string; signed: boolean; tenant?: string }> = [];
@@ -59,7 +59,7 @@ function wire(over: { env?: NodeJS.ProcessEnv; workspaces?: typeof workspaces | 
     const response = await handler({ rawPath: new URL(urlOf(url)).pathname, body, headers: init?.headers as Record<string, string>, requestContext: { http: { method: "POST" } } });
     return new Response(response.body, { status: response.statusCode, headers: response.headers });
   });
-  const factory = hostedLessonsSlack({ env: over.env ?? ENV, secretsManager, workspaces: "workspaces" in over ? over.workspaces : workspaces, legacyTeamId: over.legacyTeamId ?? TEAM_A, fetch: network, checkAddresses: async () => undefined, now: () => NOW });
+  const factory = hostedLessonsSlack({ env: over.env ?? ENV, secretsManager, workspaces: "workspaces" in over ? over.workspaces : workspaces, fetch: network, checkAddresses: async () => undefined, now: () => NOW });
   return { factory, slackCalls, posts, network, secretsManager };
 }
 
@@ -151,12 +151,12 @@ describe("off by default, fail closed", () => {
 });
 
 describe("which company a Slack workspace is", () => {
-  it("without company mode, only the install's own team, and it is the implicit company's; never every tenant", async () => {
-    const companyOf = hostedSlackCompanyOf({ workspaces: undefined, legacyTeamId: TEAM_A });
-    expect(await companyOf({ channel: "slack", tenant: TEAM_A })).toBe(IMPLICIT_COMPANY_ID);
+  // #1650: the install's own team is no longer the built-in company's; with no Slack company wiring, no tenant has a company.
+  it("without company mode, no tenant is any company's, not even the install's own team", async () => {
+    const companyOf = hostedSlackCompanyOf({ workspaces: undefined });
+    expect(await companyOf({ channel: "slack", tenant: TEAM_A })).toBeUndefined();
     expect(await companyOf({ channel: "slack", tenant: TEAM_B })).toBeUndefined();
-    expect(await hostedSlackCompanyOf({ workspaces: undefined, legacyTeamId: undefined })({ channel: "slack", tenant: TEAM_A })).toBeUndefined();
-    expect(await hostedSlackCompanyOf({ workspaces: undefined, legacyTeamId: "bad" })({ channel: "slack", tenant: "bad" })).toBeUndefined();
+    expect(await companyOf({ channel: "slack", tenant: "bad" })).toBeUndefined();
   });
 });
 
@@ -165,8 +165,9 @@ describe("the broker and the core root hand the Slack source over", () => {
   const call = brokerSource.slice(brokerSource.indexOf("const coreRoot = createBrokerCoreRoot({"));
   const body = call.slice(0, call.indexOf("builtCoreRoot = coreRoot;"));
   const rootSource = readFileSync(new URL("../../packages/broker/src/aws/core-engine-root.ts", import.meta.url), "utf8");
-  it("the broker passes lessonsSlack from the deployment's adapter, its secrets client, the company-mode bindings and the install's team", () => {
-    expect(body).toMatch(/lessonsSlack: slack[\s\S]*hostedLessonsSlack\(\{ env: process\.env, secretsManager, workspaces: slackCompany\?\.workspaces, legacyTeamId: process\.env\.SLACK_TEAM_ID \|\| process\.env\.SLACK_ADAPTER_TEAM_ID \}\)/u);
+  // #1650: no install-team argument any more; the workspace bindings alone name a tenant's company.
+  it("the broker passes lessonsSlack from the deployment's adapter, its secrets client and the company-mode bindings", () => {
+    expect(body).toMatch(/lessonsSlack: slack[\s\S]*hostedLessonsSlack\(\{ env: process\.env, secretsManager, workspaces: slackCompany\?\.workspaces \}\)/u);
   });
   it("the core root gives each company's lessons its own company map and command", () => {
     expect(rootSource).toMatch(/channelCompanyOf: slack\.companyOf, slackThreadCommand: slack\.command \}\)\)\(inputs\.lessonsSlack\?\.\(companyId\)\)/u);

@@ -1,4 +1,4 @@
-// #1649: an install whose own Slack workspace `rovara init` set up (its bot token only in the install's Slack app secret, agentx/<env>/slack) and that init or upgrade
+// #1649, #1650: an install whose own Slack workspace `rovara init` set up (its bot token only in the install's Slack app secret, agentx/<env>/slack) and that init or upgrade
 // then bound to the install's company (the team's binding only: no Add to Slack record, no company token). Built from the records such an install has, with a channel bound by
 // `rovara channel add` (#1661). Through the real wiring factory, workspace bindings, token store, person resolver and Slack ingress handler, over in-process doubles.
 // Before #1649's last fix every mention there was dropped as "channel_not_bound": the company path found no company token for the install's workspace, and the install token
@@ -64,13 +64,10 @@ function mentionHandler(world: ReturnType<typeof install>) {
     now: () => NOW,
     log: (event, fields) => logs.push({ event, ...fields }),
     // The Slack Lambda's own binding read (slack-ingress.ts awsSlackRouterDependencies): the team's company's partition only.
-    getBinding: async (teamId, channelId) => {
-      const company = await slackBindingCompany(deps, teamId);
-      return company === undefined ? undefined : namedCompanySlackBinding(world.db, TABLE, company, teamId, channelId);
-    },
+    getBinding: async (teamId, channelId) => namedCompanySlackBinding(world.db, TABLE, await slackBindingCompany(deps, teamId), teamId, channelId),
     claimEvent: async () => true, releaseEvent: async () => undefined, changePending: async () => 1,
     enqueue: async (message) => { queued.push({ teamId: message.thread.teamId, channelId: message.thread.channelId }); },
-    postMessage: async () => { posted.push(await slackCompanyToken(deps, async () => INSTALL_TOKEN)); },
+    postMessage: async () => { posted.push(await slackCompanyToken(deps)); },
   });
   const mention = async (team: string) => {
     const body = JSON.stringify({ type: "event_callback", team_id: team, event_id: `Ev${team}`, authorizations: [{ user_id: "U0ROVARA001" }],
@@ -116,11 +113,22 @@ describe("the install's own Slack workspace, bound to the install's company with
     expect(world.secretReads).toEqual([`agentx/demo/slack-workspaces/${OTHER_COMPANY}/${OTHER_TEAM}`]);
   });
 
-  it("a workspace bound to no company is refused as not connected", async () => {
+  it("a workspace bound to no company is refused as not connected (#1650: there is no other layout to fall back to)", async () => {
     const world = install();
     const ingress = mentionHandler(world);
     await ingress.mention(UNBOUND_TEAM);
     expect(ingress.queued).toEqual([]);
     expect(ingress.logs).toContainEqual(expect.objectContaining({ event: "event.ignored", reason: "workspace_not_connected" }));
+  });
+
+  it("an old no-company binding row (SLACK_BINDING#<team>) binds nothing", async () => {
+    const world = install();
+    world.db.items.clear();
+    world.db.set({ pk: `SLACK_TEAM#${INSTALL_TEAM}`, sk: "BINDING", entityType: "SLACK_WORKSPACE_BINDING", teamId: INSTALL_TEAM, companyId: COMPANY, boundAt: "2026-11-27T20:00:00.000Z", boundBy: "operator.install_move" });
+    world.db.set({ pk: `ORG#${COMPANY}#PROJECT#ddia`, sk: "REV#000000000001", entityType: "PROJECT", companyId: COMPANY });
+    world.db.set({ pk: `SLACK_BINDING#${INSTALL_TEAM}`, sk: `CHANNEL#${CHANNEL}`, entityType: "SLACK_BINDING", teamId: INSTALL_TEAM, channelId: CHANNEL, projectName: "ddia", updatedAt: "2026-11-01T00:00:00.000Z" });
+    const ingress = mentionHandler(world);
+    await ingress.mention(INSTALL_TEAM);
+    expect(ingress.queued).toEqual([]);
   });
 });

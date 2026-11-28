@@ -30,7 +30,8 @@ function world() {
 function ingress(w = world()) {
   const claim = vi.fn(async () => true), queue = vi.fn(async () => undefined), pending = vi.fn(async () => 1), notice = vi.fn<(input: { user: string; text: string }) => Promise<void>>(async () => undefined), post = vi.fn(async () => undefined);
   const deps = { ...w, secrets: async () => ({ signingSecret: SECRET, botToken: slackTokens("legacy").bot }), now: () => NOW,
-    getBinding: async (teamId: string, channelId: string) => ({ teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString() }),
+    // #1650: a channel binding carries its team's company.
+    getBinding: async (teamId: string, channelId: string) => ({ teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: teamId === TEAM ? A : B }),
     claimEvent: claim, releaseEvent: vi.fn(), changePending: pending, enqueue: queue, postMessage: post, postEphemeral: notice,
     stopTask: vi.fn(), chatgpt: vi.fn(async () => ({ ok: true as const, value: {} })), threadContinuation: async () => ({ assistant: true }) };
   // Optional company dependencies are deliberately present even before implementation.
@@ -46,9 +47,13 @@ describe("company Slack entry points", () => {
     expect(result.body).toBe('{"ok":true}');
     expect(h.tokens).not.toHaveBeenCalled(); expect(h.claim).not.toHaveBeenCalled(); expect(h.queue).not.toHaveBeenCalled();
   });
-  it("foreign project refuses before event claim", async () => {
-    const w = world(); w.workspaces.getProject = async () => ({ companyId: B }); const h = ingress(w);
-    expect((await h.send()).body).toBe('{"ok":true}'); expect(h.claim).not.toHaveBeenCalled();
+  // #1650: a binding is its company's by its key and the company it names; one naming another company (or none) is refused before the event is claimed.
+  it("foreign binding refuses before event claim", async () => {
+    for (const companyId of [B, undefined]) {
+      const h = ingress();
+      h.deps.getBinding = async (teamId: string, channelId: string) => ({ teamId, channelId, projectName: "payments", updatedAt: new Date(NOW).toISOString(), ...(companyId === undefined ? {} : { companyId }) }) as never;
+      expect((await h.send()).body).toBe('{"ok":true}'); expect(h.claim).not.toHaveBeenCalled(); expect(h.queue).not.toHaveBeenCalled();
+    }
   });
   it.each(["hello"])("unlinked %s only gets one private link notice", async (text) => {
     const h = ingress(); h.members.clear();
@@ -130,7 +135,7 @@ describe("company link and front boundaries", () => {
   it("adapter front refuses unlinked input before handing off", async () => {
     const w = world(); w.members.clear(); const handOff = vi.fn(), notice = vi.fn();
     const handler = createSlackAdapterFront({ ...w, secrets: async () => ({ signingSecret: SECRET }), now: () => NOW,
-      getBinding: async () => ({ teamId: TEAM, channelId: CHANNEL, projectName: "payments", updatedAt: new Date(NOW).toISOString() }),
+      getBinding: async () => ({ teamId: TEAM, channelId: CHANNEL, projectName: "payments", updatedAt: new Date(NOW).toISOString(), companyId: A }),
       isRovaraThread: async () => true, handOff, postEphemeral: notice });
     await handler(signed({ type: "event_callback", event_id: "EvFRONT1234", team_id: TEAM, event: { type: "app_mention", channel: CHANNEL, user: USER, ts: TS, text: "hello" } }));
     expect(handOff).not.toHaveBeenCalled(); expect(notice).toHaveBeenCalledOnce();

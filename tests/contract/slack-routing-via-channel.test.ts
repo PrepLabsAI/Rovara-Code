@@ -16,6 +16,7 @@ import { createSlackAdapterFront, createSlackMentionRouter, inboundOfSlackMentio
 import type { SlackNoticeChannel } from "../../packages/broker/src/aws/slack-notice-channel.js";
 import { createSlackAdapterClient } from "../../packages/slack-service/src/slack-adapter-client.js";
 import { slackChannelRequests } from "../../packages/slack-service/src/slack-channel.js";
+import { slackCompanyFake, TEST_COMPANY } from "../support/slack-company-fake.js";
 
 const NOW = Date.parse("2026-11-12T10:00:00.000Z");
 const SIGNING = "slack-signing-secret";
@@ -26,6 +27,9 @@ const THREAD = "1695500000.000001";
 const thread = { teamId: TEAM, channelId: CHANNEL, threadTs: THREAD };
 const conversation = { channel: "slack", tenant: TEAM, space: CHANNEL, thread: THREAD };
 const actor = { channel: "slack", tenant: TEAM, userId: "U0123456789" };
+// #1650: every workspace reaches Rovara through its company (tests/support/slack-company-fake.ts), and a channel's binding names that company.
+const company = () => slackCompanyFake({ teams: [TEAM] });
+const binding = { teamId: TEAM, channelId: CHANNEL, projectName: "web", updatedAt: "2026-11-01T00:00:00.000Z", companyId: TEST_COMPANY };
 
 /** A Slack Events API request, signed as Slack signs it. */
 function slackEvent(event: Record<string, unknown>, options: { signWith?: string } = {}) {
@@ -38,7 +42,9 @@ function slackEvent(event: Record<string, unknown>, options: { signWith?: string
 function front(rovaraThreads: string[] = []) {
   const handedOff: InboundMessage[] = [];
   const handler = createSlackAdapterFront({
+    ...company(),
     secrets: async () => ({ signingSecret: SIGNING }),
+    getBinding: async () => binding,
     isRovaraThread: async (where) => rovaraThreads.includes(where.threadTs),
     handOff: async (message) => { handedOff.push(message); },
     now: () => NOW,
@@ -133,7 +139,8 @@ describe("the router through the channel transport", () => {
     const claims = new Set<string>();
     const pending = new Map<string, number>([[`${TEAM}/${CHANNEL}/${THREAD}`, 1]]);
     const route = createSlackMentionRouter({
-      getBinding: async () => ({ teamId: TEAM, channelId: CHANNEL, projectName: "web", updatedAt: "2026-11-01T00:00:00.000Z" }),
+      ...company(),
+      getBinding: async () => binding,
       claimEvent: async (id) => { if (claims.has(id)) return false; claims.add(id); return true; }, releaseEvent: async () => undefined,
       changePending: async (subject, delta) => { const next = (pending.get(subject) ?? 0) + delta; pending.set(subject, next); return next; },
       enqueue: (message, groupId, behind) => routerTransport.enqueue(message, groupId, behind),
@@ -151,11 +158,12 @@ describe("the router through the channel transport", () => {
   });
 
   it("is taken end to end: the adapter forwards a plain mention, the channel API's router queues it for the chat agent, and the forwarder accepts the router's answer", async () => {
-    // As the legacy deployment runs it: no Slack tasks, so a plain mention is the chat agent's.
+    // No Slack tasks wired, so a plain mention is the chat agent's.
     const { routerTransport, queued } = transport();
     const claims = new Set<string>();
     const route = createSlackMentionRouter({
-      getBinding: async () => ({ teamId: TEAM, channelId: CHANNEL, projectName: "web", updatedAt: "2026-11-01T00:00:00.000Z" }),
+      ...company(),
+      getBinding: async () => binding,
       claimEvent: async (id) => { if (claims.has(id)) return false; claims.add(id); return true; }, releaseEvent: async () => undefined,
       changePending: async () => 0,
       enqueue: (message, groupId, behind) => routerTransport.enqueue(message, groupId, behind),

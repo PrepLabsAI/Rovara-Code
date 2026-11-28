@@ -49,7 +49,8 @@ const BOUNDED_STACK_PINS: Record<string, string> = {
   // A synth of this tree against code/next 5c44e8fca differs in exactly those seven AgentXControlPlane resources (removed, nothing added or modified; every other stack identical), and the snapshot
   // lost exactly those seven blocks. The foundation and Slack orchestrator pins are unchanged.
   // #1614 (re-pin): moved for exactly the removal of the company mode switches; the old value was 455ec6d7...
-  AgentXControlPlane: "e9261b8ef69f41ac762bbfe9e22fc4baf75a702690ffabe7fb0ddd8ec8210f1b",
+  // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was e9261b8e...
+  AgentXControlPlane: "c10c2f381a100a7aa797027b0799ccb683229287259db174536c76b97c31aaea",
   AgentXProductionFoundation: "37cec1f7637591a8315345f8e5fe75bacf0f43e475e66837da41d805e743fd28",
   // #1614 (re-pin): the Slack stack lost exactly its two company mode parameters (CompanySignIn, SlackCompanyWorkspacesState) and their two container variables; the old value was 545e3b68...
   AgentXSlackOrchestrator: "ef222171757ade8347ec9bec469aac7d844c9e7173405953f992da738af8d2d6",
@@ -58,15 +59,18 @@ const BOUNDED_STACK_PINS: Record<string, string> = {
 // The control plane's pin recorded just before CODE-PUBLIC-URL (code/next f70b51001, the RETAIN pin above): holding after exactly the public API URL additions are taken out is the proof it changed nothing else.
 const BOUNDED_STACK_PINS_BEFORE_INVITATION_SWITCHES_DELETED: Record<string, string> = {
   // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 4a4191be...
-  AgentXControlPlane: "aecd7933fbd086ada6960af9c35d6a1f9a52032215fbd18747e402daf934e24c",
+  // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was aecd7933...
+  AgentXControlPlane: "5c9fde51cadccb8a4c231d1fd8e54d0c8dc9dcaee9c6f913ce6ed08f2e5ab612",
 };
 const BOUNDED_STACK_PINS_BEFORE_PUBLIC_API: Record<string, string> = {
   // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 087ce6ad...
-  AgentXControlPlane: "e9ad945267d96413bf05be837448e615e2bc3d4a659b0df6f1051f5ee42fe3ec",
+  // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was e9ad9452...
+  AgentXControlPlane: "cb78094329a4b243773549f93ca72a381eb290321c106c52df9b4cdcf71d34bc",
 };
 const BOUNDED_STACK_PINS_BEFORE_RETAIN: Record<string, string> = {
   // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 04fde51d...
-  AgentXControlPlane: "e17bf396060a4745254a5f475b9eaa6670a97f1385eca081ce461603b6e1b59e",
+  // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was e17bf396...
+  AgentXControlPlane: "d3355fe4b2385a2308ac43a67f5e6c55f1cab166abcbba192d3e64dcee038a9c",
   AgentXProductionFoundation: "e7c873b146a748408b545e42d2f17596c04ad229271ed7776312d312eca9ca63",
 };
 // Worker ECR scope lane (2026-11-23): the Foundation pin moved only by the worker role's ECR statements (narrowed read, new Deny). The pin recorded before the lane (Fix A's) is kept
@@ -83,7 +87,8 @@ describe("legacy production templates", () => {
         // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
         const beforeBatchF = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutBatchFAdditions(withoutLegacyRuntimeBoundary(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(withoutInstallCompanyOutput(stack.stackName, withoutInstallCompanyJoinGrant(normalizedTemplate(stack))))))))), { named: false, sites: PUBLIC_API_SITES })), LEGACY))))));
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 2e4f4f9d...
-        expect(createHash("sha256").update(JSON.stringify(beforeBatchF)).digest("hex")).toBe("2b28d9096bba9a4dce0173dcc995cd281f888352bce27d642d7b70311d64de0c");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 2b28d909...
+        expect(createHash("sha256").update(JSON.stringify(beforeBatchF)).digest("hex")).toBe("2f5f594931e2215fd53675b5fa25b42a14835bf9b1405796dc49618d712742de");
       }, 120_000);
     }
     it(`${stack.stackName} is unchanged`, () => {
@@ -93,7 +98,8 @@ describe("legacy production templates", () => {
       // CANARY-SESSION (Rule D): the control plane's full pin with the canary session function in (its four empty placement parameters, condition, template rule, function, role policy, invoke permission, metric filters,
       // alarms, output and the token key's conditional deny list) is below; with exactly those taken out (withoutCanarySession, asserted field by field in tests/support/canary-session-template.ts) the machine-gone pin after it holds, and so does everything after that.
       // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 2ff78636...
-      if (stack.stackName === "AgentXControlPlane") expect(createHash("sha256").update(JSON.stringify(withCanary)).digest("hex"), "AgentXControlPlane with the canary session function").toBe("b8a4e8f2e01840f5dac9fc61ad318bbde45fbed7799fb3505e9ed98c0e0902be");
+      // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was b8a4e8f2...
+      if (stack.stackName === "AgentXControlPlane") expect(createHash("sha256").update(JSON.stringify(withCanary)).digest("hex"), "AgentXControlPlane with the canary session function").toBe("fade8c87464cb663046a1a158c7e3b6ada4e2fef4db3a973270a023ac585af3d");
       const withMachineGone = stack.stackName === "AgentXControlPlane" ? withoutCanarySession(structuredClone(withCanary)) : withCanary;
       // WORKER-DELIVERY-IDENTITY (2026-11-25), Rule D: the control plane's pin (the line above) is taken with the instance state-change handler, its rule and the dispatcher's one Describe statement
       // in; with exactly those taken out (withoutMachineGone, tests/support/machine-gone-template.ts, which asserts they are exactly that) the relay pin recorded before it (2606a006..., the full control plane with the outbox stream relay setting) holds, and with the relay setting out the Linear pin 0340c5f1... holds.
@@ -101,9 +107,11 @@ describe("legacy production templates", () => {
       // before it, 0716b42b..., holds (the second line).
       if (stack.stackName === "AgentXControlPlane") {
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was f81c8d5a...
-        expect(createHash("sha256").update(JSON.stringify(withMachineGone)).digest("hex"), "AgentXControlPlane with the Linear webhook route, the guard and the machine-gone additions").toBe("5c0ba0f1149b6837f14cd1a3992ecf7e12e45b79044cc8e4f644540b7c9281cf");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 5c0ba0f1...
+        expect(createHash("sha256").update(JSON.stringify(withMachineGone)).digest("hex"), "AgentXControlPlane with the Linear webhook route, the guard and the machine-gone additions").toBe("524e489903ba2027cb2d34e21a0b1708efd9a920213088ef9f5fa98709a8ca6e");
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 0716b42b...
-        expect(createHash("sha256").update(JSON.stringify(withTaskPeopleInvitationSwitches(structuredClone(withMachineGone)))).digest("hex"), "with the machine-gone additions and the two deleted invitation switches put back").toBe("e7471710392d2b49e6e899938d42d615830ee2e568a59904557db0a2be52a64a");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was e7471710...
+        expect(createHash("sha256").update(JSON.stringify(withTaskPeopleInvitationSwitches(structuredClone(withMachineGone)))).digest("hex"), "with the machine-gone additions and the two deleted invitation switches put back").toBe("317cd1832a8a189ecbc1455b6e3629be1c32402b6e16ea4d6234e552b194d629");
       }
       const withRelay = stack.stackName === "AgentXControlPlane" ? withoutMachineGone(structuredClone(withMachineGone)) : withMachineGone;
       // CORE-RUN-STOP-RELAY (G1, 2026-11-25): the control plane's full pin with the packed `rl=on` (broker and dispatcher) in is below; Rule D: with exactly that taken out (withoutCoreOutboxStreamRelay,
@@ -112,9 +120,11 @@ describe("legacy production templates", () => {
       // before it, 2606a006..., holds (the second line).
       if (stack.stackName === "AgentXControlPlane") {
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 84265386...
-        expect(createHash("sha256").update(JSON.stringify(withRelay)).digest("hex"), "AgentXControlPlane with the outbox stream relay setting").toBe("82cf35b5827ee54003d1bccd2fd62bf4272fc728b5510d7b3b6d5360649a01cf");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 82cf35b5...
+        expect(createHash("sha256").update(JSON.stringify(withRelay)).digest("hex"), "AgentXControlPlane with the outbox stream relay setting").toBe("07671ab71a553b462c335b36a8baf3ad4f3dab80fb4dd0c1c3bf360677c753e3");
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 2606a006...
-        expect(createHash("sha256").update(JSON.stringify(withTaskPeopleInvitationSwitches(structuredClone(withRelay)))).digest("hex"), "with the outbox stream relay setting and the two deleted invitation switches put back").toBe("6d8c1ad9851d6058628e6c2b269119a84401e50ab265002d1146cc56e81cac94");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 6d8c1ad9...
+        expect(createHash("sha256").update(JSON.stringify(withTaskPeopleInvitationSwitches(structuredClone(withRelay)))).digest("hex"), "with the outbox stream relay setting and the two deleted invitation switches put back").toBe("70d9082c1134785e23e249e5ec6cae891d32f42d1e03c3b43f68cd095e0efa64");
       }
       const withLinearWebhook = stack.stackName === "AgentXControlPlane" ? withoutCoreOutboxStreamRelay(structuredClone(withRelay)) : withRelay;
       // LINEAR-WEBHOOKS (DEC 254zzz488) + guard, rebased onto the public-URL pin (Rule D): the control plane's full pin with the Linear route, its throttle and its alarm in is below; with exactly those taken out
@@ -123,9 +133,11 @@ describe("legacy production templates", () => {
       // (withTaskPeopleInvitationSwitches) the pin recorded before it, 0340c5f1..., holds.
       if (stack.stackName === "AgentXControlPlane") {
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was e874ce2f...
-        expect(createHash("sha256").update(JSON.stringify(withLinearWebhook)).digest("hex"), "AgentXControlPlane with the Linear webhook route and guard").toBe("156b86a604091d95683d07a96ce2d7b70d742639d85d936d2eaf48865ecd58cb");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 156b86a6...
+        expect(createHash("sha256").update(JSON.stringify(withLinearWebhook)).digest("hex"), "AgentXControlPlane with the Linear webhook route and guard").toBe("a11ad0dff3398c3596a105e53c7462818c6e1982d1338e4f76703431a79f1099");
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 0340c5f1...
-        expect(createHash("sha256").update(JSON.stringify(withTaskPeopleInvitationSwitches(withLinearWebhook))).digest("hex"), "with the two deleted invitation switches put back").toBe("a746db706e8b949eee5699f256e0a2077967c4455599cd6e2bbb6628cb784025");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was a746db70...
+        expect(createHash("sha256").update(JSON.stringify(withTaskPeopleInvitationSwitches(withLinearWebhook))).digest("hex"), "with the two deleted invitation switches put back").toBe("1fce0d4669b8c2a90c128d9331636e9dfda52c78833c501c070ba375e727aca8");
       }
       const template = stack.stackName === "AgentXControlPlane" ? withoutLinearWebhookRoute(structuredClone(withLinearWebhook)) : withLinearWebhook;
       const pin = BOUNDED_STACK_PINS[stack.stackName];
@@ -144,7 +156,8 @@ describe("legacy production templates", () => {
       const beforeRetain = BOUNDED_STACK_PINS_BEFORE_RETAIN[stack.stackName];
       if (beforeRetain !== undefined) expect(createHash("sha256").update(JSON.stringify(withoutRetainPolicies(structuredClone(beforePublicApi)))).digest("hex"), `${stack.stackName} minus only the RETAIN policies`).toBe(beforeRetain);
       // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was e77bda1a...
-      if (stack.stackName === "AgentXControlPlane") expect(createHash("sha256").update(JSON.stringify(withoutDispatcherLessonsPeople(withoutRetainPolicies(structuredClone(beforePublicApi))))).digest("hex"), "AgentXControlPlane minus only the dispatcher lessons people grant").toBe("a5204923e8dd1a0b47c3ae6a58d98184a92eededddfac8d017cd4e9e70c8c681");
+      // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was a5204923...
+      if (stack.stackName === "AgentXControlPlane") expect(createHash("sha256").update(JSON.stringify(withoutDispatcherLessonsPeople(withoutRetainPolicies(structuredClone(beforePublicApi))))).digest("hex"), "AgentXControlPlane minus only the dispatcher lessons people grant").toBe("d7357a07fd1422189f5214bea23c6cb644fc2e42c47d1b6d3579cc0b34f54cc3");
       if (stack.stackName === "AgentXProductionFoundation") {
         expect(createHash("sha256").update(JSON.stringify(withoutWorkerEcrScope(withoutRetainPolicies(structuredClone(beforePublicApi))))).digest("hex"), "Foundation minus only the worker ECR lane's statements").toBe(FOUNDATION_PIN_BEFORE_WORKER_ECR_SCOPE);
       }
@@ -156,10 +169,12 @@ describe("legacy production templates", () => {
         // RETAIN (Rule D): the recorded pins are taken after the nine policies are put back (withoutRetainPolicies, innermost); the snapshot below keeps them (it records Retain on the nine).
         const beforeAccessLog = withoutApiAccessLog(withoutDispatcherLessonsPeople(structuredClone(beforePublicApi)));
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 40082278...
-        expect(createHash("sha256").update(JSON.stringify(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutRetainPolicies(structuredClone(beforePublicApi)))))).digest("hex"), "AgentXControlPlane minus only the access log").toBe("2bc22c4df462f7d69e640efd1d2063d98a8a831547a5f8970c135418dce48446");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 2bc22c4d...
+        expect(createHash("sha256").update(JSON.stringify(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutRetainPolicies(structuredClone(beforePublicApi)))))).digest("hex"), "AgentXControlPlane minus only the access log").toBe("4125392dbf0f364e64a87660fe591270d51b7ae64bfdf7e8383abb89d781eb72");
         const withoutBoundary = withoutLegacyRuntimeBoundary(beforeAccessLog);
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 82513727...
-        expect(createHash("sha256").update(JSON.stringify(withoutLegacyRuntimeBoundary(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutRetainPolicies(structuredClone(beforePublicApi))))))).digest("hex")).toBe("dc46171703555b95791af270cb08c1c4aabe3aa3bbc9e5b692d2f1726379244f");
+        // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was dc461717...
+        expect(createHash("sha256").update(JSON.stringify(withoutLegacyRuntimeBoundary(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutRetainPolicies(structuredClone(beforePublicApi))))))).digest("hex")).toBe("ba49e4fd14b68e6bb28cdceb51b6aeead857904600847fb1ab31d888b80d06c2");
         // Webhook lane W3 adds the webhook secret slot, its throttle and one alarm (tests/support/webhook-secret-template.ts pins them); the historical snapshot is of the rest.
         expect(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutBoundary))).toMatchSnapshot();
       } else expect(withoutLegacyRuntimeBoundary(template)).toMatchSnapshot();

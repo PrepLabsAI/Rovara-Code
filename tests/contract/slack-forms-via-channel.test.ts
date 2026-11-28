@@ -13,6 +13,8 @@ import { createSlackChannelActionClient, createSlackChannelCommandsHandler } fro
 import { formAnswerOf, formCapture, slackPressOfChannelAction, slackSubmissionPayloadOf } from "../../packages/broker/src/aws/slack-channel-presses.js";
 import { createSlackInteractivityHandler, createSlackPressDispatcher, workflowSlackHandlers, type SlackBlockAction } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { channelActionOfAdminPress, channelActionOfPress, channelActionOfSubmission } from "../../packages/broker/src/aws/slack-press-routing.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const nowSeconds = 1_758_657_600;
 const NOW = nowSeconds * 1_000;
@@ -95,7 +97,8 @@ describe("Slack's interactivity with forms routed", () => {
     const timestamp = String(nowSeconds);
     return { rawPath: "/v1/slack/interactions", body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", "slack-signing").update(`v0:${timestamp}:${body}`).digest("hex")}` } };
   };
-  const base = { secrets: async () => ({ signingSecret: "slack-signing", botToken: "xoxb" }), now: () => NOW, handlers: [] };
+  // #1650: the workspace reaches Rovara through its company (tests/support/slack-company-fake.ts).
+  const base = { ...slackCompanyFake({ teams: [thread.teamId] }), secrets: async () => ({ signingSecret: "slack-signing", botToken: "xoxb" }), now: () => NOW, handlers: [] };
 
   it("answers a submission with the core's response, and falls back to its own when the core does not take it", async () => {
     const workflow = { handleAction: vi.fn(), handleSubmission: vi.fn(async () => undefined) };
@@ -108,14 +111,17 @@ describe("Slack's interactivity with forms routed", () => {
     expect(workflow.handleSubmission).toHaveBeenCalledTimes(1);
   });
 
-  it("hands an admin change's press to the core instead of the broker", async () => {
+  it("refuses an admin change's press in a company's workspace with the web sign-in, before the core or the broker gets it", async () => {
+    // #1650: every workspace is a company's, where an admin change is the website's (slack-action-classes.ts: "admin"); the core hand-over was the no-company mode's.
     const press = vi.fn(async () => undefined);
     const routeAdminChange = vi.fn(async () => true);
-    const handler = createSlackInteractivityHandler({ ...base, adminChange: { press }, routeAdminChange, respondEphemeral: async () => undefined });
+    const said: string[] = [];
+    const handler = createSlackInteractivityHandler({ ...base, adminChange: { press }, routeAdminChange, respondEphemeral: async (_url, text) => { said.push(text); } });
     await handler(signed({ type: "block_actions", user: { id: requester, team_id: thread.teamId }, team: { id: thread.teamId }, container: { channel_id: "D0123456789" },
       response_url: "https://hooks.slack.com/actions/T0BSHLLUGBD/1/abc", actions: [{ action_id: ADMIN_CHANGE_CONFIRM_ACTION, value: "11111111-2222-4333-8444-555555555555" }] }));
-    expect(routeAdminChange).toHaveBeenCalledWith(expect.objectContaining({ changeId: "11111111-2222-4333-8444-555555555555", click: "confirm", slackUserId: requester }));
+    expect(routeAdminChange).not.toHaveBeenCalled();
     expect(press).not.toHaveBeenCalled();
+    expect(said).toEqual([SLACK_WEB_SIGNIN_NOTICE]);
     expect(channelActionOfAdminPress({ changeId: "11111111-2222-4333-8444-555555555555", click: "confirm", slackUserId: requester, teamId: thread.teamId }, NOW))
       .toMatchObject({ actionId: ADMIN_CHANGE_CONFIRM_ACTION, value: "11111111-2222-4333-8444-555555555555", actor: { tenant: thread.teamId, userId: requester } });
   });

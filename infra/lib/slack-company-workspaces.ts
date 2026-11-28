@@ -4,8 +4,8 @@ import { ArnFormat, type CfnCondition, Stack, aws_iam as iam } from "aws-cdk-lib
 import { Construct } from "constructs";
 import type { AgentXNaming } from "./naming.js";
 
-/** The State-table rows a company-mode reader needs to find a team's company (slack-workspace-binding.ts requireCompany: the team's binding and the backfill marker). */
-export const SLACK_BINDING_READ_KEYS = ["SLACK_TEAM#*", "SLACK_WORKSPACE_BINDING"] as const;
+/** The State-table rows a reader needs to find a team's company (slack-workspace-binding.ts requireCompany: the team's binding; #1650: there is no backfill marker any more). */
+export const SLACK_BINDING_READ_KEYS = ["SLACK_TEAM#*"] as const;
 
 /**
  * DEC 254zzz80 (R2-F1, owner-approved IAM): a NAMED company's Slack channel bindings, `ORG#<company>#SLACK_BINDING#<team>` / `CHANNEL#<channel>` (company id: org_ + exactly 20

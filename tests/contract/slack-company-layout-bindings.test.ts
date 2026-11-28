@@ -1,12 +1,14 @@
 // DEC 254zzz80 (R2-F1): a NAMED company's Slack channel bindings live only in its own partition, `ORG#<company>#SLACK_BINDING#<team>` / `CHANNEL#<channel>` (the staging shape:
-// org_demo…'s binding of T0BSHLLUGBD/C0DEMOCHAN1 to demo-tasklog, and SLACK_TEAM#T0BSHLLUGBD/BINDING naming that company). The Slack Lambda reads the binding there, for the install
-// team (its legacy view knows the team's company: installTeamCompany) and for a company-mode team (the verified request's company). The built-in company, and company mode off,
-// read the legacy key exactly as before. A NAMED company's typed @mention in an unbound channel is answered once in its thread, never dropped in silence.
+// org_demo…'s binding of T0BSHLLUGBD/C0DEMOCHAN1 to demo-tasklog, and SLACK_TEAM#T0BSHLLUGBD/BINDING naming that company). The Slack Lambda reads the binding there, for the
+// team's company. A NAMED company's typed @mention in an unbound channel is answered once in its thread, never dropped in silence. #1650: there is no legacy key any more; the
+// built-in company and no company have no binding key, and an old unscoped `SLACK_BINDING#<team>` row is never read.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { IMPLICIT_COMPANY_ID, type OrgId } from "@agentx/contracts";
 import { namedCompanySlackBinding, slackChannelBindingKeyFor, slackChannelBindingPkFor } from "../../packages/broker/src/aws/slack-company-layout.js";
 import { slackBindingInCompany } from "../../packages/broker/src/aws/slack-person.js";
+import { SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 import {
   SLACK_CHANNEL_NOT_BOUND_NOTICE, awsSlackRouterDependencies, createSlackMentionRouter, type SlackMention, type SlackRouterTransport,
 } from "../../packages/broker/src/aws/slack-ingress.js";
@@ -71,7 +73,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-/** The Slack Lambda's real router dependencies over the fake table. `company` is the view: the install team's legacy view, or the company handler's. */
+/** The Slack Lambda's real router dependencies over the fake table. `company` is the handler's company dependencies (none: no Slack company wiring). */
 function lambda(rows: Array<Record<string, unknown>>, company: Parameters<typeof awsSlackRouterDependencies>[1] = {}) {
   const table = fakeTable(rows);
   vi.spyOn(DynamoDBDocumentClient.prototype, "send").mockImplementation(table.send as never);
@@ -79,9 +81,11 @@ function lambda(rows: Array<Record<string, unknown>>, company: Parameters<typeof
   const deps = awsSlackRouterDependencies(wire, company);
   return { table, wire, deps, route: createSlackMentionRouter(deps) };
 }
-const installView = (company: string | (() => Promise<string>)) => ({
-  slackInstallTeamOnly: TEAM, installTeamCompany: vi.fn(typeof company === "string" ? async () => company : company),
-});
+/** #1650: the team's company comes from its workspace binding (the handler's `workspaces`); there is no install-team view any more. */
+const companyView = (company: string | (() => Promise<string>)) => {
+  const { workspaces, companies } = slackCompanyFake({ teams: { [TEAM]: typeof company === "string" ? company : A } });
+  return { workspaces: typeof company === "string" ? workspaces : { ...workspaces, requireCompany: vi.fn(company) }, companies };
+};
 
 describe("namedCompanySlackBinding: one named company's own partition, by key", () => {
 
@@ -101,12 +105,13 @@ describe("namedCompanySlackBinding: one named company's own partition, by key", 
 });
 
 describe("slackChannelBindingKeyFor / slackChannelBindingPkFor: the one key choice for readers, writers and deleters", () => {
-  it("a named company's own partition; the built-in company, no company and a malformed id the legacy key; a bad ref throws", () => {
+  // #1650: no legacy key; the built-in company, no company and a malformed id are refused.
+  it("a named company's own partition; the built-in company, no company and a malformed id are refused; a bad ref throws", () => {
     expect(slackChannelBindingKeyFor(A, TEAM, CHANNEL)).toEqual({ pk: `ORG#${A}#SLACK_BINDING#${TEAM}`, sk: `CHANNEL#${CHANNEL}` });
     expect(slackChannelBindingPkFor(A, TEAM)).toBe(`ORG#${A}#SLACK_BINDING#${TEAM}`);
-    for (const legacy of [undefined, IMPLICIT_COMPANY_ID, "not-an-org"]) {
-      expect(slackChannelBindingKeyFor(legacy, TEAM, CHANNEL)).toEqual({ pk: `SLACK_BINDING#${TEAM}`, sk: `CHANNEL#${CHANNEL}` });
-      expect(slackChannelBindingPkFor(legacy, TEAM)).toBe(`SLACK_BINDING#${TEAM}`);
+    for (const none of [undefined, IMPLICIT_COMPANY_ID, "not-an-org"]) {
+      expect(() => slackChannelBindingKeyFor(none as string, TEAM, CHANNEL)).toThrow(SlackWorkspaceRefused);
+      expect(() => slackChannelBindingPkFor(none as string, TEAM)).toThrow(SlackWorkspaceRefused);
     }
     expect(() => slackChannelBindingKeyFor(A, TEAM, "C0#WEIRD")).toThrow();
   });
@@ -114,21 +119,22 @@ describe("slackChannelBindingKeyFor / slackChannelBindingPkFor: the one key choi
 
 describe("slackBindingCompany: which company's layout a team's bindings are read in", () => {
 
-  it("slackBindingInCompany: a company-partition binding must name the team's company now; a legacy binding keeps the project check", async () => {
-    expect(await slackBindingInCompany(installView(A), TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(true);
-    expect(await slackBindingInCompany(installView(B), TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(false);
-    expect(await slackBindingInCompany(installView(async () => { throw new Error("x"); }), TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(false);
-    expect(await slackBindingInCompany(installView(A), TEAM, { projectName: "demo-tasklog", companyId: IMPLICIT_COMPANY_ID })).toBe(false);
-    // A legacy binding (no companyId): today's rule, unchanged (the install team's view: its own team only).
-    expect(await slackBindingInCompany(installView(A), TEAM, { projectName: "demo-tasklog" })).toBe(true);
-    expect(await slackBindingInCompany(installView(A), OTHER_TEAM, { projectName: "demo-tasklog" })).toBe(false);
+  it("slackBindingInCompany: a binding must name the team's company now; a binding naming no company is no binding (#1650)", async () => {
+    expect(await slackBindingInCompany(companyView(A), TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(true);
+    expect(await slackBindingInCompany(companyView(B), TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(false);
+    expect(await slackBindingInCompany(companyView(async () => { throw new Error("x"); }), TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(false);
+    expect(await slackBindingInCompany(companyView(A), TEAM, { projectName: "demo-tasklog", companyId: IMPLICIT_COMPANY_ID })).toBe(false);
+    // #1650: an old binding with no companyId is no longer this team's, on any team.
+    expect(await slackBindingInCompany(companyView(A), TEAM, { projectName: "demo-tasklog" })).toBe(false);
+    expect(await slackBindingInCompany(companyView(A), OTHER_TEAM, { projectName: "demo-tasklog" })).toBe(false);
+    expect(await slackBindingInCompany({}, TEAM, { projectName: "demo-tasklog", companyId: A })).toBe(false);
   });
 });
 
 describe("the Slack Lambda's binding read and the not-bound answer", () => {
 
   it("an unbound channel of a named company gets one clear reply in its thread, once per event (Slack's retry is not answered again)", async () => {
-    const h = lambda([stagingRow(A)], installView(A));
+    const h = lambda([stagingRow(A)], companyView(A));
     expect((await h.route(mention(UNBOUND))).statusCode).toBe(200);
     expect((await h.route(mention(UNBOUND))).statusCode).toBe(200);
     expect(h.wire.postMessage.mock.calls).toEqual([[{ channel: UNBOUND, threadTs: "1700000000.000001", text: SLACK_CHANNEL_NOT_BOUND_NOTICE }]]);
@@ -139,24 +145,28 @@ describe("the Slack Lambda's binding read and the not-bound answer", () => {
   it.each([
     ["an app-posted mention", { appPosted: true }],
   ])("%s in an unbound channel of a named company stays silent (nothing claimed or posted)", async (_name, overrides) => {
-    const h = lambda([], installView(A));
+    const h = lambda([], companyView(A));
     await h.route(mention(UNBOUND, overrides));
     expect(h.wire.postMessage).not.toHaveBeenCalled();
     expect(h.wire.enqueue).not.toHaveBeenCalled();
   });
 
-  describe("the built-in company and company mode off: byte-identical to before", () => {
-    for (const [name, company] of [["company mode off (no team reader)", {}]] as const) {
-      it(`${name}: the legacy key is read, a bound mention is taken, and an unbound one is ignored in silence`, async () => {
-        const h = lambda([legacyRow()], company);
-        await h.route(mention());
-        expect(h.table.gets.filter((get) => get.table === STATE)).toEqual([{ table: STATE, pk: `SLACK_BINDING#${TEAM}`, sk: `CHANNEL#${CHANNEL}` }]);
-        expect(h.wire.enqueue).toHaveBeenCalledTimes(1);
-        const quiet = lambda([legacyRow()], company);
-        expect(await quiet.route(mention(UNBOUND))).toEqual({ statusCode: 200, headers: { "content-type": "application/json" }, body: '{"ok":true}' });
-        expect(quiet.wire.postMessage).not.toHaveBeenCalled();
-        expect(quiet.table.puts).toEqual([]);
-      });
-    }
+  // #1650: the old unscoped binding row is never read, with or without company wiring, so a mention in its channel is never taken.
+  describe("an old unscoped binding row is ignored", () => {
+    it("with no Slack company wiring: nothing is read, nothing is taken, and nothing is said", async () => {
+      const h = lambda([legacyRow()], {});
+      expect(await h.route(mention())).toEqual({ statusCode: 200, headers: { "content-type": "application/json" }, body: '{"ok":true}' });
+      expect(h.table.gets.filter((get) => get.pk === `SLACK_BINDING#${TEAM}`)).toEqual([]);
+      expect(h.wire.enqueue).not.toHaveBeenCalled();
+      expect(h.wire.postMessage).not.toHaveBeenCalled();
+    });
+    it("for a named company: only the company's own key is read, and the channel is unbound", async () => {
+      const h = lambda([legacyRow()], companyView(A));
+      await h.route(mention());
+      expect(h.table.gets.filter((get) => get.pk === `SLACK_BINDING#${TEAM}`)).toEqual([]);
+      expect(h.table.gets.filter((get) => get.table === STATE)).toContainEqual({ table: STATE, pk: `ORG#${A}#SLACK_BINDING#${TEAM}`, sk: `CHANNEL#${CHANNEL}` });
+      expect(h.wire.enqueue).not.toHaveBeenCalled();
+      expect(h.wire.postMessage.mock.calls).toEqual([[{ channel: CHANNEL, threadTs: "1700000000.000001", text: SLACK_CHANNEL_NOT_BOUND_NOTICE }]]);
+    });
   });
 });

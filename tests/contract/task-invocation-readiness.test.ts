@@ -8,6 +8,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { createBroker, loadSlackBroker, seedCompanyProject, serviceCall, SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const user = "U0123456789";
@@ -18,11 +19,11 @@ beforeAll(loadSlackBroker);
 
 describe("the task invocation's readiness (spec 051)", () => {
   it("is never queued by the old engine's task route, which refuses with no company (#1650)", async () => {
-    const { handler, db } = createBroker();
+    // #1650: the team is its company's, so the thread caller passes the Slack company check and the refusal is the route's own project lookup (a team with no company is
+    // refused earlier, with the web sign-in notice). The company's channel binding is seedCompanyProject's; an old-engine workspace of the thread names its project alone.
+    const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+    const { handler, db } = createBroker({ extra: { workspaces, companies } });
     seedCompanyProject(db, { readiness: [check(["test"])] });
-    // The install's unscoped channel binding the old thread routes read, and an old-engine workspace of the thread, named by project name alone.
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
-      projectName: "payments", updatedBy: "operator", updatedAt: at });
     const workspaceId = randomUUID();
     db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE", id: workspaceId, ownerKey: ownerKeyForSubject(SLACK_THREAD_OWNER_ISSUER, thread),
       projectName: "payments", projectRevision: 1, deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "READY", fence: 1, createdAt: at, updatedAt: at });

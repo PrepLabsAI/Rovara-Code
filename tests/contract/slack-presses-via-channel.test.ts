@@ -12,6 +12,7 @@ import { channelPressTransport, slackPressOfChannelAction } from "../../packages
 import { createSlackInteractivityHandler, createSlackPressDispatcher, workflowSlackHandlers, type SlackBlockAction } from "../../packages/broker/src/aws/slack-interactivity.js";
 import type { SlackNoticeChannel } from "../../packages/broker/src/aws/slack-notice-channel.js";
 import { ROUTED_SLACK_PRESSES, channelActionOfPress } from "../../packages/broker/src/aws/slack-press-routing.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const nowSeconds = 1_758_657_600;
 const NOW = nowSeconds * 1_000;
@@ -134,7 +135,9 @@ describe("Slack's interactivity with presses routed", () => {
   function interactivity(routePress: (action: SlackBlockAction) => Promise<boolean>) {
     const local = vi.fn(async () => undefined);
     const replies: string[] = [];
+    // #1650: the workspace reaches Rovara through its company (tests/support/slack-company-fake.ts).
     const handler = createSlackInteractivityHandler({
+      ...slackCompanyFake({ teams: [thread.teamId] }),
       secrets: async () => ({ signingSecret: "slack-signing", botToken: "xoxb" }), now: () => NOW,
       handlers: [{ matches: () => true, handle: local }], respondEphemeral: async (_url, text) => { replies.push(text); }, routePress,
     });
@@ -142,8 +145,10 @@ describe("Slack's interactivity with presses routed", () => {
   }
 
   it("hands a routed press on and runs nothing itself", async () => {
-    const { handler, local } = interactivity(async () => true);
+    const routePress = vi.fn(async () => true);
+    const { handler, local } = interactivity(routePress);
     expect((await handler(signedPress("agentx_workflow_retry_reviews"))).statusCode).toBe(200);
+    expect(routePress).toHaveBeenCalledTimes(1);
     expect(local).not.toHaveBeenCalled();
   });
 

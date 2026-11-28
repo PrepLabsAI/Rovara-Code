@@ -502,36 +502,37 @@ describe("reconciler: unwaited Slack tasks (#173)", () => {
 
 });
 
-it("posts concurrent identical thread addresses with their company tokens, never the install token", async () => {
-  const legacy = vi.fn(async () => ["xoxb", "legacy"].join("-"));
+it("posts concurrent identical thread addresses with their company tokens", async () => {
   const calls: boolean[] = [];
-  const post = createSlackThreadPoster({ legacyToken: legacy, workspaces: {
+  const post = createSlackThreadPoster({ workspaces: {
     requireCompany: async (team) => team === "T0AAAAAAA" ? "org_aaaaaaaaaaaaaaaaaaaa" : "org_bbbbbbbbbbbbbbbbbbbb",
     tokenForCompany: async (company) => ["xoxb", company === "org_aaaaaaaaaaaaaaaaaaaa" ? "a" : "b"].join("-"),
   }, fetch: async (_url, init) => { calls.push((init?.headers as Record<string, string>).authorization === `Bearer ${["xoxb", "a"].join("-")}`); return new Response(JSON.stringify({ ok: true, ts: "1695500000.000001" })); } });
   const place = { channelId: "C0SHARED", threadTs: "1695500000.000001" };
   await Promise.all([post({ ...place, workspace: { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0AAAAAAA" } }, "a"), post({ ...place, workspace: { companyId: "org_bbbbbbbbbbbbbbbbbbbb", teamId: "T0BBBBBBB" } }, "b")]);
-  expect(calls).toEqual([true, false]); expect(legacy).not.toHaveBeenCalled();
+  expect(calls).toEqual([true, false]);
   await expect(post(place, "private")).rejects.toThrow("This Slack workspace is not available.");
   await expect(post({ ...place, workspace: { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0BBBBBBB" } }, "private")).rejects.toThrow("This Slack workspace is not available.");
-  expect(calls).toHaveLength(2); expect(legacy).not.toHaveBeenCalled();
+  expect(calls).toHaveLength(2);
 });
 
-it("L2-2 18d: in company mode only the install's own scope (implicit company, install team) posts the way it does today; unscoped stays refused", async () => {
-  const legacyPost = vi.fn(async () => ({ ts: "1695500000.000001" }));
-  const company = vi.fn(async () => new Response(JSON.stringify({ ok: true, ts: "1695500000.000001" })));
-  const post = createSlackThreadPoster({ legacyToken: async () => ["xoxb", "legacy"].join("-"), legacyPost, legacyTeamId: "T0INSTALL0", workspaces: {
-    requireCompany: async (team) => (team === "T0INSTALL0" ? "org_00000000000000000000" : "org_bbbbbbbbbbbbbbbbbbbb"),
-    tokenForCompany: async () => ["xoxb", "b"].join("-"),
+it("#1650: every thread posts through its team's company (the install's own team too); unscoped, the placeholder company, or no Slack company wiring is refused", async () => {
+  const company = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true, ts: "1695500000.000001" })));
+  const post = createSlackThreadPoster({ workspaces: {
+    requireCompany: async (team) => (team === "T0INSTALL0" ? "org_aaaaaaaaaaaaaaaaaaaa" : "org_bbbbbbbbbbbbbbbbbbbb"),
+    tokenForCompany: async (companyId) => ["xoxb", companyId === "org_aaaaaaaaaaaaaaaaaaaa" ? "a" : "b"].join("-"),
   }, fetch: company });
   const place = { channelId: "C0SHARED", threadTs: "1695500000.000001" };
-  await post({ ...place, workspace: { companyId: "org_00000000000000000000", teamId: "T0INSTALL0" } }, "own");
-  expect(legacyPost).toHaveBeenCalledExactlyOnceWith({ channel: "C0SHARED", threadTs: "1695500000.000001", text: "own" });
-  expect(company).not.toHaveBeenCalled();
+  await post({ ...place, workspace: { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0INSTALL0" } }, "own");
   await post({ ...place, workspace: { companyId: "org_bbbbbbbbbbbbbbbbbbbb", teamId: "T0BBBBBBB" } }, "other");
-  expect(company).toHaveBeenCalledTimes(1);
+  expect(company.mock.calls.map(([, init]) => (init?.headers as Record<string, string>).authorization)).toEqual([`Bearer ${["xoxb", "a"].join("-")}`, `Bearer ${["xoxb", "b"].join("-")}`]);
   await expect(post(place, "unscoped")).rejects.toThrow("This Slack workspace is not available.");
-  // The install's team under another company is not the install's.
-  await expect(post({ ...place, workspace: { companyId: "org_bbbbbbbbbbbbbbbbbbbb", teamId: "T0INSTALL0" } }, "x")).rejects.toThrow();
-  expect(legacyPost).toHaveBeenCalledTimes(1);
+  // The install's team under the placeholder company, or under a company it is not bound to, is refused: there is no install path any more.
+  await expect(post({ ...place, workspace: { companyId: "org_00000000000000000000", teamId: "T0INSTALL0" } }, "x")).rejects.toThrow("This Slack workspace is not available.");
+  await expect(post({ ...place, workspace: { companyId: "org_bbbbbbbbbbbbbbbbbbbb", teamId: "T0INSTALL0" } }, "x")).rejects.toThrow("This Slack workspace is not available.");
+  // No Slack company wiring: nothing is posted.
+  const unwired = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true })));
+  await expect(createSlackThreadPoster({ fetch: unwired })({ ...place, workspace: { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0INSTALL0" } }, "x")).rejects.toThrow("This Slack workspace is not available.");
+  expect(unwired).not.toHaveBeenCalled();
+  expect(company).toHaveBeenCalledTimes(2);
 });

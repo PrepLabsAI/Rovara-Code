@@ -76,8 +76,6 @@ async function bindWorkspace(deps: InstallConnectionsDependencies, companyId: st
   if (stored !== undefined) return parseBinding(stored).companyId === companyId ? "existing" : "conflict";
   if (!apply) return "bound";
   const bindings = createSlackWorkspaceBindings({ client: deps.documentClient, tableName: deps.tableName, ...(deps.now === undefined ? {} : { now: deps.now }) });
-  // A workspace is bound only once the bindings are marked complete; with no install team named, marking them claims nothing.
-  await bindings.backfill();
   await bindings.bind(companyId, teamId, BY);
   return "bound";
 }

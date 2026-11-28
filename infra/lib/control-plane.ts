@@ -767,11 +767,7 @@ export class ControlPlaneStack extends Stack {
       },
       Duration.seconds(10),
     );
-    slackIngress.addToRolePolicy(new iam.PolicyStatement({
-      actions: ["dynamodb:GetItem"],
-      resources: [state.tableArn],
-      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["SLACK_BINDING#*"] } },
-    }));
+    // #1650: no State-table read of the old no-company channel bindings (SLACK_BINDING#<team>): a channel's binding is its company's own (SlackCompanyBindings below).
     slackThreads.grantReadWriteData(slackIngress);
     slackRequestQueue.grantSendMessages(slackIngress);
     // The stop command (#126): the broker cancels the thread's running task for the ingress, which
@@ -981,7 +977,10 @@ export class ControlPlaneStack extends Stack {
       // DEC 254zzz80 (R2-F1, owner-approved): the Slack Lambda reads a NAMED company's channel binding in the company's own partition (ORG#<company>#SLACK_BINDING#<team>), for the
       // install team (its operator binding names the company) and every company-mode team. GetItem only, exact company-id shape, the Null guard; its own policy under the switch's
       // condition (nothing while company mode is off), so no existing statement changes.
-      slackCompany.grant("SlackIngressCompanyBindings", slackIngress.role!, [slackCompany.stateReads(state, "ReadCompanySlackChannelBindings", COMPANY_SLACK_CHANNEL_BINDING_KEYS)]);
+      // #1650: the channel API's Slack router reads the same company-partition binding (slack-ingress.ts awsSlackRouterDependencies), so it gets the same read.
+      for (const [id, fn] of [["SlackIngressCompanyBindings", slackIngress], ["ChannelApiCompanyBindings", channelAdapters.ingress]] as const) {
+        slackCompany.grant(id, fn.role!, [slackCompany.stateReads(state, "ReadCompanySlackChannelBindings", COMPANY_SLACK_CHANNEL_BINDING_KEYS)]);
+      }
       // DEC 254zzz80 (R2-F1 lane 1 review M2; new IAM for the owner's OK): whether a NAMED company holds a project, from its own revisions (slack-company-wiring.ts getProject).
       // Query only, keys plus companyId and candidate, the exact company-id shape; its own policy per consumer under the switch's condition, so no existing statement changes.
       for (const [id, fn] of [["SlackIngressCompanyProjects", slackIngress], ["ChannelApiCompanyProjects", channelAdapters.ingress]] as const) {
@@ -989,13 +988,13 @@ export class ControlPlaneStack extends Stack {
           conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...COMPANY_PROJECT_REVISION_KEYS] }, "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "companyId", "candidate"] },
             StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" }, Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" } } })]);
       }
-      // L2-2 PR 18c: the Slack Lambda's company factory needs the environment's name (the token path) and the install's team (always the legacy path); "" while off.
+      // L2-2 PR 18c: the Slack Lambda's company factory needs the environment's name (the token path) and the install's team (whose token may be the install's, #1649); "" while off.
       slackIngress.addEnvironment("AGENTX_ENV", naming.env ?? "production");
       slackIngress.addEnvironment("SLACK_TEAM_ID", signInParameters.slackTeamId.valueAsString);
       // DEC 254zzz32: the broker reads a company's own bot token (slack-company-wiring.ts readSecret: the hosted core's Slack task threads, link notices), as the other
       // Slack consumers do. Read-only, the token family only, its own policy under the switch's condition (nothing while it is off; never the broker's DefaultPolicy).
-      // DEC 254zzz35: and the install's own Slack app secret (agentx/<env>/slack), read-only, for the install's own workspace (built-in company), which has no company token: its
-      // bot token is that secret's (the broker's Slack company wiring passes it as legacyToken). Same policy, same condition: nothing while company mode is off.
+      // DEC 254zzz35, #1649: and the install's own Slack app secret (agentx/<env>/slack), read-only, for the install's own workspace, which `rovara init` set up with no company
+      // token: its bot token is that secret's (slack-company-wiring.ts installToken), whatever company the workspace is bound to. Same policy, same condition.
       slackCompany.grant("Broker", broker.role!, [slackCompany.tokenRead(),
         new iam.PolicyStatement({ sid: "ReadInstallSlackToken", actions: ["secretsmanager:GetSecretValue"], resources: [slackSecret.secretArn] })]);
       // DEC 254zk: the channel API's company factory needs the environment's name too (it already has STATE_TABLE_NAME and SLACK_ADAPTER_TEAM_ID); "" while off.

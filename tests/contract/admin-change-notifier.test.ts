@@ -6,13 +6,16 @@ import { marshall } from "@aws-sdk/util-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import { ADMIN_CHANGE_EXPIRY_GRACE_MS, cachedSlackClient, createNotifierHandler, noticeDelaySeconds, type NotifierDependencies } from "../../packages/broker/src/aws/developer-task-notifier.js";
 import { chatPostMessage } from "../../packages/broker/src/aws/slack-web.js";
+import { SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { adminChangeMessage, adminChangeOutcomeMessage } from "../../packages/broker/src/developer/change-messages.js";
 import { noticesFromStream, type Notice, type StreamRecord } from "../../packages/broker/src/developer/notifications.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { TEST_COMPANY, slackCompanyFake } from "../support/slack-company-fake.js";
 
 const CHANGE = "55555555-5555-4555-8555-555555555555";
 const PLANTED = `xoxb-${"4".repeat(10)}-planted`;
 const BOT_TOKEN = "xoxb-9999-8888-plantedbottoken";
+const TEAM = "T0BSHLLUGBD";
 const pending = (extra: Record<string, unknown> = {}) => ({
   pk: `ADMIN_CHANGE#${CHANGE}`, sk: "META", entityType: "ADMIN_CHANGE", changeId: CHANGE, kind: "bind_channel", status: "pending",
   input: { kind: "bind_channel", channel: "C0LEDGER01", project: "ledger" }, details: {}, stateHash: "h".repeat(64),
@@ -280,7 +283,8 @@ describe("delivering the message safely (C9)", () => {
 // is, so a post that may have landed (and a lapsed claim) is logged the same way.
 describe("an uncertain Confirm message post is logged (25c note 3)", () => {
   const uncertain = (logs: Array<Record<string, unknown>>) => logs.filter((entry) => entry.event === "admin_change.dm_post_uncertain");
-  const poster = (fetchImplementation: () => Promise<Response>) => cachedSlackClient(async () => BOT_TOKEN, Date.now, fetchImplementation).post;
+  // #1650: the Slack client posts only with a company's token for the record's workspace (the install's cached bot token is gone), so the post here is Slack's own call.
+  const poster = (fetchImplementation: () => Promise<Response>) => (input: Parameters<NotifierDependencies["post"]>[0]) => chatPostMessage(BOT_TOKEN, input, fetchImplementation);
 
   it("logs a post whose request failed before Slack answered, with the IDs and the error's name only", async () => {
     const db = new FakeDynamoDb();
@@ -320,18 +324,21 @@ describe("Slack's two calls", () => {
     expect(JSON.parse((ok.mock.calls[0] as unknown as [string, RequestInit & { body: string }])[1].body) as unknown).toMatchObject({ channel: "U0ADA00001", blocks: [{ type: "divider" }] });
   });
 
-  it("posts and edits with one cached bot token, loaded again after Slack refuses it", async () => {
+  // #1650: the install's own bot token (cached, loaded again after Slack refused it) is gone. Every call needs the company's token for the workspace it names: with no
+  // company workspaces, or a call that names no workspace, nothing reaches Slack.
+  it("refuses every call without a company's workspace, and never loads the install's token", async () => {
     const loadToken = vi.fn(async () => BOT_TOKEN);
-    let answer: Record<string, unknown> = { ok: true, ts: "1696237200.000100" };
-    const fetcher = vi.fn(async () => Response.json(answer));
-    const slack = cachedSlackClient(loadToken, () => 0, fetcher);
-    await slack.post({ channel: "U0ADA00001", text: "hi" });
-    await slack.update({ channel: "D0ADMINDM1", ts: "1696237200.000100", text: "done", blocks: [] });
-    expect(loadToken).toHaveBeenCalledTimes(1);
-    answer = { ok: false, error: "invalid_auth" };
-    await expect(slack.update({ channel: "D0ADMINDM1", ts: "1", text: "done", blocks: [] })).rejects.toMatchObject({ slackError: "invalid_auth" });
-    answer = { ok: true, ts: "1696237200.000200" };
-    await slack.post({ channel: "U0ADA00001", text: "hi" });
-    expect(loadToken).toHaveBeenCalledTimes(2);
+    const fetcher = vi.fn(async () => Response.json({ ok: true, ts: "1696237200.000100" }));
+    const none = cachedSlackClient(loadToken, () => 0, fetcher);
+    await expect(none.post({ channel: "U0ADA00001", text: "hi" })).rejects.toBeInstanceOf(SlackWorkspaceRefused);
+    await expect(none.update({ channel: "D0ADMINDM1", ts: "1", text: "done", blocks: [] })).rejects.toBeInstanceOf(SlackWorkspaceRefused);
+    const { workspaces } = slackCompanyFake({ teams: [TEAM], token: () => BOT_TOKEN });
+    const scoped = cachedSlackClient(loadToken, () => 0, fetcher, workspaces);
+    await expect(scoped.post({ channel: "U0ADA00001", text: "hi" })).rejects.toBeInstanceOf(SlackWorkspaceRefused);
+    await expect(scoped.post({ channel: "U0ADA00001", text: "hi", workspace: { companyId: "org_otheraaaaaaaaaaaaaaa", teamId: TEAM } })).rejects.toBeInstanceOf(SlackWorkspaceRefused);
+    expect(fetcher).not.toHaveBeenCalled();
+    await scoped.post({ channel: "U0ADA00001", text: "hi", workspace: { companyId: TEST_COMPANY, teamId: TEAM } });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(loadToken).not.toHaveBeenCalled();
   });
 });

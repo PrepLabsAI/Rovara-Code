@@ -22,7 +22,7 @@ function world() {
 it("identity invokes use a workspace directory and recheck cached bindings", async () => {
   const h = identityHarness({}); const w = world();
   expect(typeof identity.createWorkspaceSlackDirectory).toBe("function");
-  h.deps.directoryForWorkspace = identity.createWorkspaceSlackDirectory({ legacy: h.deps.directory, ...w, now: Date.now });
+  h.deps.directoryForWorkspace = identity.createWorkspaceSlackDirectory({ ...w, now: Date.now });
   const request = { kind: "channel-members", slackUserId: USER, channelIds: [CHANNEL] };
   expect(await Promise.all([h.handler({ ...request, workspace: A } as never), h.handler({ ...request, workspace: B } as never)])).toEqual([{ ok: true, memberOf: [CHANNEL] }, { ok: true, memberOf: [] }]);
   expect(await h.handler({ ...request, workspace: { ...A, teamId: B.teamId } } as never)).toEqual({ ok: false, error: "slack_unavailable" });
@@ -32,8 +32,7 @@ it("identity invokes use a workspace directory and recheck cached bindings", asy
   expect(w.calls).toHaveLength(2); expect(h.fetch.calls).toHaveLength(0);
 });
 it("directory cache has one total bound across all companies and teams", async () => {
-  const h = identityHarness({});
-  const factory = identity.createWorkspaceSlackDirectory({ legacy: h.deps.directory,
+  const factory = identity.createWorkspaceSlackDirectory({
     workspaces: { requireCompany: async () => A.companyId, tokenForCompany: async () => slackTokens("a").bot }, fetch: vi.fn(), now: Date.now });
   const first = await factory(A);
   for (let index = 0; index < 50; index++) await factory({ companyId: A.companyId, teamId: `T${index.toString().padStart(8, "0")}` });

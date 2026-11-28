@@ -1,18 +1,19 @@
 // Spec 062 Phase 7c2: the channel API's Lambda: the neutral channel ingress, with the built-in Slack adapter's router
 // (Phase 7c2) and press handlers (Phase 7c3) when the deployment routes Slack through the channel API. Phase 7c3b: a
 // ChatGPT connection handed off by a submitted form finishes in an asynchronous invoke of this same Lambda.
-// DEC 254y(3), L2-2 PR 18e: Slack company mode (slack-company-wiring.ts). Off (either switch, no broker, or a half-configured Lambda), every Slack piece is today's, built
-// exactly as before. On, each piece is two: the install's team keeps today's; any other tenant, or one that cannot be read, goes to the company piece (fail closed).
+// DEC 254y(3), L2-2 PR 18e, #1650: every Slack piece goes through the team's company (slack-company-wiring.ts); with no company wiring each piece refuses (fail closed).
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { channelApiHandler, type ChannelActionSurface, type ChannelIngressEvent, type ChannelSurface } from "./channel-ingress.js";
+import { SLACK_CHANNEL, type OrgId } from "@agentx/contracts";
+import { channelApiHandler, type BuiltInSpaceBinding, type ChannelActionSurface, type ChannelIngressEvent, type ChannelSurface } from "./channel-ingress.js";
 import { isHandedOffChatGptFinish, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
-import { createAwsSlackChannelPresses, createAwsSlackChatGptFinish, splitChannelActionSurfaceByTenant } from "./slack-channel-presses.js";
-import { createAwsSlackChannelRouter, splitChannelSurfaceByTenant } from "./slack-channel-router.js";
+import { createAwsSlackChannelPresses, createAwsSlackChatGptFinish } from "./slack-channel-presses.js";
+import { createAwsSlackChannelRouter } from "./slack-channel-router.js";
+import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { slackCompanyDependenciesFromEnvironment, type SlackCompanyWiring } from "./slack-company-wiring.js";
-import type { SlackCompanyDependencies } from "./slack-person.js";
+import { slackBindingCompany, type SlackCompanyDependencies } from "./slack-person.js";
 import type { BrokerReply } from "./slack-workflow-choice.js";
 
 type Finish = (event: HandedOffChatGptFinish) => Promise<"connected" | "refused">;
@@ -21,8 +22,21 @@ export interface ChannelApiSlackMakers {
   router: (company?: SlackCompanyDependencies) => ChannelSurface;
   presses: (company?: SlackCompanyDependencies) => ChannelActionSurface;
   finish: (company?: SlackCompanyDependencies) => Finish;
+  /** The Slack channel's binding, read for the channel ingress; no company: none. */
+  binding: (company?: SlackCompanyDependencies) => BuiltInSpaceBinding | undefined;
 }
-const AWS_MAKERS: ChannelApiSlackMakers = { router: createAwsSlackChannelRouter, presses: createAwsSlackChannelPresses, finish: createAwsSlackChatGptFinish };
+
+/** #1650: a Slack channel's binding comes only from the team's company's own partition (ORG#<company>#SLACK_BINDING#<team>); a team with no company is bound nowhere. */
+export function companySlackSpaceBinding(company?: SlackCompanyDependencies): BuiltInSpaceBinding | undefined {
+  if (company === undefined) return undefined;
+  return async (ref, state) => {
+    let named: OrgId;
+    try { named = await slackBindingCompany(company, ref.tenant); } catch { return undefined; }
+    const binding = await namedCompanySlackBinding(state.documentClient, state.tableName, named, ref.tenant, ref.space);
+    return binding === undefined ? undefined : { channel: SLACK_CHANNEL, tenant: binding.teamId, space: binding.channelId, projectName: binding.projectName, updatedAt: binding.updatedAt };
+  };
+}
+const AWS_MAKERS: ChannelApiSlackMakers = { router: createAwsSlackChannelRouter, presses: createAwsSlackChannelPresses, finish: createAwsSlackChatGptFinish, binding: companySlackSpaceBinding };
 
 /** This Lambda's company wiring, or undefined (today's Lambda): link notices are issued by the broker through its existing invoke, as in the Slack Lambda. */
 export function channelApiSlackCompany(env: NodeJS.ProcessEnv): SlackCompanyWiring | undefined {
@@ -44,27 +58,11 @@ export function channelApiSlackCompany(env: NodeJS.ProcessEnv): SlackCompanyWiri
   });
 }
 
-/** The finish's own split: only a finish naming exactly the install's team is today's; any other (or unreadable) team gets the company finish, which refuses. */
-export function splitChatGptFinishByTeam(legacy: Finish, company: Finish | undefined, legacyTeamId: string, installOnLegacy?: () => Promise<boolean>): Finish {
-  if (company === undefined) return legacy;
-  // #1300: the install's team keeps today's finish only while it is on the legacy path.
-  return async (event) => {
-    if ((event as { teamId?: unknown }).teamId !== legacyTeamId) return await company(event);
-    return await (installOnLegacy === undefined || await installOnLegacy() ? legacy : company)(event);
-  };
-}
-
-/** Each Slack piece, made once. Off (no wiring), each maker is called with no argument and its piece is returned as it is. */
+/** Each Slack piece, made once, for every workspace through its company. #1650: no wiring, no company: each maker is called with no company and refuses. */
 export function channelApiSlackPieces(makers: ChannelApiSlackMakers, wiring: SlackCompanyWiring | undefined) {
-  if (wiring === undefined) return { router: () => makers.router(), presses: () => makers.presses(), finish: () => makers.finish() };
-  // Defence in depth, as in the broker's and the Slack Lambda's legacy views: another team's channel binding is "not bound" in today's pieces while company mode is on.
-  const legacy: SlackCompanyDependencies = { slackInstallTeamOnly: wiring.legacyTeamId };
+  if (wiring === undefined) return { router: () => makers.router(), presses: () => makers.presses(), finish: () => makers.finish(), binding: () => makers.binding() };
   const company: SlackCompanyDependencies = { workspaces: wiring.workspaces, ...(wiring.companies === undefined ? {} : { companies: wiring.companies }), onWorkspaceRemoved: (team) => wiring.forget(team) };
-  return {
-    router: () => splitChannelSurfaceByTenant(makers.router(legacy), makers.router(company), wiring.legacyTeamId, wiring.installOnLegacy),
-    presses: () => splitChannelActionSurfaceByTenant(makers.presses(legacy), makers.presses(company), wiring.legacyTeamId, wiring.installOnLegacy),
-    finish: () => splitChatGptFinishByTeam(makers.finish(legacy), makers.finish(company), wiring.legacyTeamId, wiring.installOnLegacy),
-  };
+  return { router: () => makers.router(company), presses: () => makers.presses(company), finish: () => makers.finish(company), binding: () => makers.binding(company) };
 }
 
 export function createChannelApiLambda(env: NodeJS.ProcessEnv = process.env, makers: ChannelApiSlackMakers = AWS_MAKERS, companyOf: (env: NodeJS.ProcessEnv) => SlackCompanyWiring | undefined = channelApiSlackCompany) {
@@ -74,6 +72,7 @@ export function createChannelApiLambda(env: NodeJS.ProcessEnv = process.env, mak
   const api = channelApiHandler(
     () => (slackOn() ? { slack: slack().router() } : {}),
     () => (slackOn() ? { slack: slack().presses() } : {}),
+    () => (slackOn() ? slack().binding() : undefined),
   );
   let finish: Finish | undefined;
   return async (event: ChannelIngressEvent | HandedOffChatGptFinish) => {

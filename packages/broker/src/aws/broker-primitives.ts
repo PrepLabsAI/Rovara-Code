@@ -1,6 +1,6 @@
 // Pure request parsing, DynamoDB key/record helpers, project model resolution, and workspace/membership readers (extracted from aws/broker.ts).
-import { agentXError, type ChannelBinding, channelBindingKey, type ChannelSpaceRef, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_FREE_LIMITS, E2EPolicySchema, type E2ESetupProposal, legacyWorkspaceProjectIndexAttributes, modelKey, type ModelRef, type ModelSelection, OrgIdSchema, type ProjectModelOptions, ProjectModelOptionsSchema, ProjectModelSelectionRequestSchema, readChannelBindingItem, sharedTaskKey, type SharedTaskRecord, SharedTaskRecordSchema, SLACK_CHANNEL, unhandledDeploymentMode, type WorkspaceInstance, WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contracts";
-import { slackBindingOf, type SlackChannelBinding, type SlackThread } from "./slack-broker-events.js";
+import { agentXError, type OrgId, type ChannelBinding, channelBindingKey, type ChannelSpaceRef, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_FREE_LIMITS, E2EPolicySchema, type E2ESetupProposal, legacyWorkspaceProjectIndexAttributes, modelKey, type ModelRef, type ModelSelection, OrgIdSchema, type ProjectModelOptions, ProjectModelOptionsSchema, ProjectModelSelectionRequestSchema, readChannelBindingItem, sharedTaskKey, type SharedTaskRecord, SharedTaskRecordSchema, SLACK_CHANNEL, unhandledDeploymentMode, type WorkspaceInstance, WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contracts";
+import { type SlackChannelBinding, type SlackThread } from "./slack-broker-events.js";
 import { type AwsBrokerDependencies, type AwsBrokerInput, type MembershipRecord, PROJECT_SETUP_CAPTURE_POLICY, type ProjectModelSelectionRecord, type PullRequestRecord, type RegisteredProjectRecord } from "./broker-types.js";
 import { e2eAgentRoutePolicyLimits, planE2EAgentRoute, type PlannedE2EAgentRoute } from "../e2e/model-route-registry.js";
 import { untestedRouteSentence } from "../e2e/model-checks.js";
@@ -10,12 +10,12 @@ import { CatalogCache } from "@agentx/gateway";
 import { type CallbackClaims, getItem, type OperationRecord, requireOperation } from "./cancellation.js";
 import { type DeveloperTaskPointerRecord, type DeveloperTaskRecord, taskKey, taskOwnerKey, taskPointerKey } from "../developer/task-records.js";
 import { type CompanyMembershipReader, ownPartitionRow, readTaskLegacyProject, recordInCompany } from "./company-check.js";
-import { createSlackLinkCodes, slackBindingCompany, slackCompanyProject } from "./slack-person.js";
+import { createSlackLinkCodes, slackBindingCompany } from "./slack-person.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { grantKeyFor, latestRevisionRowFor, namedCompany, noCompanyRefusal, requireNamedCompany } from "./company-layout.js";
 import { isCoreWorkspace } from "./engine-boundary.js";
 import { slackThreadKey } from "./failed-preparation.js";
-import { companyThenInstallLinkCodes, installAdapterLinkCodes } from "./slack-company-split.js";
+import { companyThenInstallLinkCodes, installAdapterLinkCodes } from "./link-page-codes.js";
 import { type ChannelAdapterDependencies, getChannelAdapter } from "./channel-adapters.js";
 import { linkedDeveloper } from "./channel-links.js";
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
@@ -167,28 +167,19 @@ export async function readWorkspaceTaskLegacyProject<T>(dependencies: AwsBrokerD
 }
 
 /**
- * DEC 254zzz80 (R2-F1): a Slack channel's binding for the team's company. A NAMED company's bindings live only in its own partition (`ORG#<company>#SLACK_BINDING#<team>`), read
- * by key under the team's company as resolved now; the built-in company and no company layer keep the legacy read above, unchanged.
+ * A Slack channel's binding for the team's company: only its own partition (`ORG#<company>#SLACK_BINDING#<team>`), read by key under the team's company as resolved now.
+ * #1650: a team with no company (or no Slack company wiring) has no bindings; there is no other layout.
  */
 export async function getSlackBinding(
   dependencies: AwsBrokerDependencies,
   teamId: string,
   channelId: string,
 ): Promise<SlackChannelBinding | undefined> {
-  const named = await slackBindingCompany(dependencies, teamId);
-  if (named === undefined) return getLegacySlackBinding(dependencies, teamId, channelId);
+  let named: OrgId;
+  try { named = await slackBindingCompany(dependencies, teamId); } catch { return undefined; }
   const binding = await namedCompanySlackBinding(dependencies.documentClient, dependencies.tableName, named, teamId, channelId);
   // The bound project must be a project of the company's own partition (the core's order; a row naming another company is absent).
   return binding !== undefined && await latestRevisionRowFor(dependencies.documentClient, dependencies.tableName, named, binding.projectName) !== undefined ? binding : undefined;
-}
-
-export async function getLegacySlackBinding(
-  dependencies: AwsBrokerDependencies,
-  teamId: string,
-  channelId: string,
-): Promise<SlackChannelBinding | undefined> {
-  const binding = await getChannelBinding(dependencies, { channel: SLACK_CHANNEL, tenant: teamId, space: channelId });
-  return binding === undefined || !await slackCompanyProject(dependencies, teamId, binding.projectName) ? undefined : slackBindingOf(binding);
 }
 
 /** Spec 062 FR-010: one space's binding on any channel. Rows written before channels followed the latest revision also carry projectRevision; it is ignored. */
@@ -339,9 +330,10 @@ export async function putProjectModel(
   identity: AuthenticatedIdentity,
   value: unknown,
 ): Promise<ProjectModelOptions> {
-  if (dependencies.workspaces !== undefined && (identity.slack !== undefined || identity.channel?.ref.channel === SLACK_CHANNEL)) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
+  // #1650: a company's project model is chosen on the website; Slack's own choice was the no-company install's.
+  if (identity.slack !== undefined || identity.channel?.ref.channel === SLACK_CHANNEL) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
   const projectName = conversationProjectName(identity);
-  const requester = identity.slack?.requester ?? (identity.channel === undefined ? undefined : channelRequester(identity.channel));
+  const requester = identity.channel === undefined ? undefined : channelRequester(identity.channel);
   if (!projectName || !requester) throw agentXError("FORBIDDEN", "a conversation's project binding and requester are required");
   const requested = ProjectModelSelectionRequestSchema.parse(value);
   const project = slackThreadOwnRow(identity, await requireLatestProject(dependencies, projectName));

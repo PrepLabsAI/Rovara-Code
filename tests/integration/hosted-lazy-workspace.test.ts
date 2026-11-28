@@ -10,6 +10,7 @@ import { createSignedServiceFetch } from "../../packages/slack-service/src/signi
 import { createThreadApi } from "../../packages/slack-service/src/thread-api.js";
 import { brokerFetch } from "../support/broker-fetch.js";
 import { SLACK_CHANNEL, SLACK_TEAM, createBroker, fakeGitHubMcp, loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const CONTROL_PLANE = "https://agentx.example.test";
 const pratik = "U0123456789";
@@ -32,11 +33,11 @@ function memoryThreads(): ThreadStore {
 describe("workspace only when needed, end to end (#1650)", () => {
   it("makes no workspace, runs no turn and calls no connector for a message whose channel's project is found by name alone", async () => {
     const { githubMcp, invoke } = fakeGitHubMcp();
-    const { db, handler } = createBroker({ githubMcp });
+    // #1650: the team is its company's and the channel's binding is in the company's partition (seedCompanyProject), so the thread caller passes the Slack company check
+    // and the refusal is the route's own project lookup (a team with no company is refused earlier, with the web sign-in notice).
+    const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+    const { db, handler } = createBroker({ githubMcp, extra: { workspaces, companies } });
     seedCompanyProject(db);
-    // The install's unscoped channel binding the old routes read, so the refusal is the project lookup's.
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
-      projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
     const message: SlackRequestMessage = {
       version: 1, eventId: "EvLAZY000001", receivedAt: new Date().toISOString(), userId: pratik,
       thread: { teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, threadTs: "1695500000.000001" }, text: "what's open in GitHub issues?",

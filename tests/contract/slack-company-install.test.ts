@@ -83,13 +83,12 @@ const BETA = { id: "T0BETA", name: "Beta" };
 function world(grants: Record<string, Grant> = {
   "acme-code": { team: ACME }, "acme-again": { team: ACME }, "acme-b": { team: ACME }, "beta-code": { team: BETA }, "beta-a": { team: BETA },
   "grid-code": { enterprise: true }, "denied-code": { ok: false },
-}, options: { marker?: boolean; appClient?: boolean } = {}) {
+}, options: { appClient?: boolean } = {}) {
   const h = companyRouteHarness();
   let now = Date.parse(TIME);
   h.deps.now = () => now;
   const slack = fakeSlack(grants);
   const sm = fakeSecretsManager({ "agentx/test/slack": JSON.stringify({ botToken: tokenOf("install"), clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, signingSecret: "s" }) });
-  if (options.marker !== false) h.db.set({ pk: "SLACK_WORKSPACE_BINDING", sk: "BACKFILL" });
   const logs: unknown[] = [];
   let seed = 0;
   // The sign-in Lambda's side, behind the same JSON invoke the broker uses.
@@ -388,11 +387,12 @@ describe("one workspace per company, one company per workspace (DEC 254l item 4)
     expect(w.slack.revoked).toEqual([tokenOf(lost)]);
     expect(workspaceSecrets(w)).toHaveLength(1);
   });
-  it("before the operator backfill nothing binds (the legacy workspace is the implicit company's)", async () => {
-    const w = world(undefined, { marker: false });
-    expect((await w.connect("acme-code")).status).toBe(503);
-    expect(w.db.get("SLACK_TEAM#T0ACME", "BINDING")).toBeUndefined();
-    expect(workspaceSecrets(w)).toEqual([]);
+  // #1650: there is no operator backfill to wait for: a connect binds with no marker row in the table, and writes none.
+  it("binds without any backfill marker, and writes none", async () => {
+    const w = world();
+    expect((await w.connect("acme-code")).status).toBe(200);
+    expect(w.db.get("SLACK_TEAM#T0ACME", "BINDING")).toMatchObject({ companyId: A });
+    expect(w.db.get("SLACK_WORKSPACE_BINDING", "BACKFILL")).toBeUndefined();
   });
   it("a token-store write that fails answers try again and leaves no token", async () => {
     const w = world();

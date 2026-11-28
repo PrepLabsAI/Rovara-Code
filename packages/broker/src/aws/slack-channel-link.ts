@@ -13,7 +13,7 @@
 //   - The workspace is the company's own connected one (#836's record, backed by the team's binding naming the same company); the body never names a workspace or company.
 //   - The channel is checked with Slack, with the company's own bot token for its own workspace: a channel Slack does not show that token (another workspace's, or a private
 //     one the bot is not in) is never linked; the answer is "invite_needed", which says nothing about any other workspace. Shared (Slack Connect) channels are refused.
-//   - The link row is the CLI's own row (SLACK_BINDING#<team> / CHANNEL#<channel>, channelBindingAttributes, updatedBy), written conditionally: absent, or already this project's
+//   - The link row is the company's own row (ORG#<company>#SLACK_BINDING#<team> / CHANNEL#<channel>, channelBindingAttributes, updatedBy), written conditionally: absent, or already this project's
 //     (first wins; another project's link is never overwritten), in one transaction with the team-binding check and an audit row naming the person.
 //   - Unlinking deletes only the link row (conditional on its project), exactly as the CLI's unbind: thread workspaces and records are untouched.
 import { randomBytes } from "node:crypto";
@@ -23,7 +23,7 @@ import {
   agentXError, AgentXNameSchema, channelBindingAttributes, companyLog, OrgIdSchema, SLACK_CHANNEL, SlackChannelIdSchema, SlackTeamIdSchema,
 } from "@agentx/contracts";
 import { projectGrant } from "./admin-actions.js";
-import { Membership, membershipKey, ownPartitionRow, recordInCompany } from "./company-check.js";
+import { Membership, membershipKey, ownPartitionRow } from "./company-check.js";
 import { latestRevisionRowFor, namedCompany } from "./company-layout.js";
 import { slackChannelBindingKeyFor, slackChannelBindingPkFor } from "./slack-company-layout.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -121,15 +121,10 @@ export async function companyTeam(ctx: SlackChannelContext, companyId: string): 
   return row.teamId === record.teamId && row.companyId === companyId ? record.teamId : undefined;
 }
 
-/** Whether `project` is a registered project of `companyId` (its latest revision's company; an unstamped one is the implicit company's). */
+/** Whether `project` is a registered project of `companyId`: its own partition's (the core's order; a row naming another company is absent). #1650: no NAMED company, no project. */
 export async function projectInCompany(ctx: SlackChannelStore, companyId: string, project: string): Promise<boolean> {
-  if (!AgentXNameSchema.safeParse(project).success) return false;
-  // DEC 254zzz80 (R2-F1): a NAMED company's project is its own partition's (the core's order; a row naming another company is absent). The built-in company: as before.
-  if (namedCompany(companyId) !== undefined) return await latestRevisionRowFor(ctx.documentClient, ctx.tableName, companyId, project) !== undefined;
-  const response = await ctx.documentClient.send(new QueryCommand({ TableName: ctx.tableName, KeyConditionExpression: "pk = :pk AND begins_with(sk, :revision)",
-    ExpressionAttributeValues: { ":pk": `PROJECT#${project}`, ":revision": "REV#" }, ScanIndexForward: false, Limit: 1, ConsistentRead: true })) as { Items?: unknown[] };
-  const row = response.Items?.[0];
-  return row !== undefined && recordInCompany(row, companyId);
+  if (!AgentXNameSchema.safeParse(project).success || namedCompany(companyId) === undefined) return false;
+  return await latestRevisionRowFor(ctx.documentClient, ctx.tableName, companyId, project) !== undefined;
 }
 
 /** DEC 254l item 8: a company owner or admin, or that project's administrator (its grant in this company). Live. */

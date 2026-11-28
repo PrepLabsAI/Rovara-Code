@@ -2666,7 +2666,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                     "CHANNEL_ADAPTERS",
                     "BINDING#*",
                     "CHANNEL_LINK#*",
-                    "SLACK_BINDING#*",
                   ],
                 },
               },
@@ -10865,7 +10864,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "SLACK_TEAM#*",
-                    "SLACK_WORKSPACE_BINDING",
                     "ORG#*#CHANNEL_LINK#slack/*",
                   ],
                 },
@@ -10918,6 +10916,43 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
           "Version": "2012-10-17",
         },
         "PolicyName": "slack-company-workspaces-channelapi",
+        "Roles": [
+          {
+            "Ref": "ChannelApiIngressServiceRole2BBC113A",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
+    "SlackCompanyModeChannelApiCompanyBindings78BE78A8": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "dynamodb:GetItem",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#SLACK_BINDING#*",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "ReadCompanySlackChannelBindings",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-channelapicompanybindings",
         "Roles": [
           {
             "Ref": "ChannelApiIngressServiceRole2BBC113A",
@@ -11022,7 +11057,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "SLACK_TEAM#*",
-                    "SLACK_WORKSPACE_BINDING",
                   ],
                 },
                 "Null": {
@@ -11085,7 +11119,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "SLACK_TEAM#*",
-                    "SLACK_WORKSPACE_BINDING",
                     "ORG#org_????????????????????#WORKSPACE#*",
                   ],
                 },
@@ -11190,7 +11223,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "SLACK_TEAM#*",
-                    "SLACK_WORKSPACE_BINDING",
                     "ORG#*#CHANNEL_LINK#slack/*",
                   ],
                 },
@@ -11409,7 +11441,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "SLACK_TEAM#*",
-                    "SLACK_WORKSPACE_BINDING",
                   ],
                 },
                 "Null": {
@@ -11956,23 +11987,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
               ],
               "Effect": "Allow",
               "Resource": "*",
-            },
-            {
-              "Action": "dynamodb:GetItem",
-              "Condition": {
-                "ForAllValues:StringLike": {
-                  "dynamodb:LeadingKeys": [
-                    "SLACK_BINDING#*",
-                  ],
-                },
-              },
-              "Effect": "Allow",
-              "Resource": {
-                "Fn::GetAtt": [
-                  "State1C20CC9A",
-                  "Arn",
-                ],
-              },
             },
             {
               "Action": [

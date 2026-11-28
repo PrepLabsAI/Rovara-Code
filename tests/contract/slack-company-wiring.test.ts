@@ -1,11 +1,11 @@
-// L2-2 PR 18c (DEC 254o b): Slack company mode's one factory, the Slack Lambda's split and team reading, the broker's link-notice invoke, DeveloperIdentity's split and the
-// token cache's removal. Off (either switch missing, or a half-configured Lambda), the factory builds nothing and every export is today's.
+// L2-2 PR 18c (DEC 254o b): Slack company mode's one factory, the Slack Lambda's export, the broker's link-notice invoke, DeveloperIdentity's directory and the token
+// cache's removal. A half-configured Lambda builds nothing. #1650: there is no legacy path any more, so the Slack Lambda's split by team (slack-company-split.ts, with its
+// team reader) is gone and so are its tests; without the factory's inputs a consumer serves Slack nothing.
 import { describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { answerSlackLinkNotice, isSlackLinkNoticeEvent, slackCompanyDependenciesFromEnvironment } from "../../packages/broker/src/aws/slack-company-wiring.js";
-import { slackIngressTeam } from "../../packages/broker/src/aws/slack-company-split.js";
 import { slackLinkNotice } from "../../packages/broker/src/aws/slack-person.js";
 import { createSlackWorkspaceTokens } from "../../packages/broker/src/aws/slack-workspace-tokens.js";
 import { createWorkspaceSlackDirectory } from "../../packages/broker/src/aws/developer-identity.js";
@@ -24,20 +24,17 @@ describe("the factory", () => {
       expect(send).not.toHaveBeenCalled();
     }
     const wiring = slackCompanyDependenciesFromEnvironment(ON, clients())!;
-    expect(wiring.legacyTeamId).toBe(INSTALL);
     expect(wiring.companies).toBeUndefined();
     expect(slackCompanyDependenciesFromEnvironment({ ...ON, DEVELOPER_SIGNIN_TABLE_NAME: "signin" }, clients())!.companies).toBeDefined();
   });
 
-  it("reads a project's company with exactly the projection 18a grants, and refuses odd names before any read", async () => {
+  // #1650: a project is only ever a company's; no company (or the built-in one) has none, and the old unscoped PROJECT# read is gone.
+  it("reads no project without a named company, and refuses odd names before any read", async () => {
     const send = vi.fn(async (): Promise<unknown> => ({ Items: [{ pk: "PROJECT#payments", sk: "REV#000000000002", companyId: B }] }));
     const wiring = slackCompanyDependenciesFromEnvironment(ON, clients(send))!;
-    expect(await wiring.workspaces.getProject("payments")).toEqual({ pk: "PROJECT#payments", sk: "REV#000000000002", companyId: B });
-    const input = (send.mock.calls[0] as unknown as [{ input: Record<string, unknown> }])[0].input;
-    expect(input).toMatchObject({ TableName: "agentx-staging-state", ProjectionExpression: "pk, sk, companyId", ScanIndexForward: false, Limit: 1, ConsistentRead: true,
-      ExpressionAttributeValues: { ":pk": "PROJECT#payments", ":revision": "REV#" } });
-    send.mockClear();
-    for (const bad of ["", "a#b", "x".repeat(201), 7 as unknown as string]) expect(await wiring.workspaces.getProject(bad)).toBeUndefined();
+    expect(await wiring.workspaces.getProject("payments", undefined as unknown as string)).toBeUndefined();
+    expect(await wiring.workspaces.getProject("payments", IMPLICIT_COMPANY_ID)).toBeUndefined();
+    for (const bad of ["", "a#b", "x".repeat(201), 7 as unknown as string]) expect(await wiring.workspaces.getProject(bad, A)).toBeUndefined();
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -56,10 +53,6 @@ describe("the factory", () => {
     expect(await wiring.workspaces.getProject("payments", B)).toBeUndefined();
     expect(await wiring.workspaces.getProject("drift", A)).toBeUndefined();
     expect(await wiring.workspaces.getProject("waiting", A)).toBeUndefined();
-    // The built-in company and no company: the legacy read exactly as before.
-    send.mockClear();
-    await wiring.workspaces.getProject("payments", IMPLICIT_COMPANY_ID);
-    expect((send.mock.calls[0] as unknown as [{ input: Record<string, unknown> }])[0].input).toMatchObject({ ProjectionExpression: "pk, sk, companyId", Limit: 1, ExpressionAttributeValues: { ":pk": "PROJECT#payments" } });
   });
 
   it("reads the token from this environment's per-company secret, through the team's binding; another team never gets the install token", async () => {
@@ -79,9 +72,9 @@ describe("the factory", () => {
     expect(await wiring.workspaces.tokenForCompany(B, OTHER)).toBe(slackTokens("b").bot);
     expect(await wiring.workspaces.tokenForCompany(A, OTHER)).toBeUndefined();
     expect(names).toEqual([`agentx/staging/slack-workspaces/${B}/${OTHER}`]);
-    // #1649: the install's team with no company secret reads the install's Slack app secret (missing here, so no token), and only after its company's own.
-    expect(await wiring.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBeUndefined();
-    expect(names.slice(-2)).toEqual([`agentx/staging/slack-workspaces/${IMPLICIT_COMPANY_ID}/${INSTALL}`, "agentx/staging/slack"]);
+    // #1650: the install's team bound to no company is no company's: no secret is read for it, not even the install's.
+    expect(await wiring.workspaces.tokenForCompany(A, INSTALL)).toBeUndefined();
+    expect(names).toEqual([`agentx/staging/slack-workspaces/${B}/${OTHER}`]);
   });
 
   it("#1649: the install's own team reads the install's Slack app secret when its company has no token, whatever company it is bound to; no other team or company ever does", async () => {
@@ -99,11 +92,11 @@ describe("the factory", () => {
       if (key?.pk === `SLACK_TEAM#${OTHER}`) return binding(OTHER, B);
       return {};
     });
-    // Bound to the built-in company (an install never moved), as before.
+    // #1650: still bound to the built-in company (an install never moved), it is no company's: no token and no secret read.
     let installCompany = IMPLICIT_COMPANY_ID;
     const wiring = slackCompanyDependenciesFromEnvironment(ON, clients(send))!;
-    expect(await wiring.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBe(slackTokens("install").bot);
-    expect(names).toEqual([`agentx/staging/slack-workspaces/${IMPLICIT_COMPANY_ID}/${INSTALL}`, "agentx/staging/slack"]);
+    expect(await wiring.workspaces.tokenForCompany(IMPLICIT_COMPANY_ID, INSTALL)).toBeUndefined();
+    expect(names).toEqual([]);
     // Bound to the install's own company by init or upgrade (#1612): the same token, through that company. A fresh wiring (the token cache is per process).
     installCompany = A;
     names.length = 0;
@@ -163,77 +156,31 @@ describe("the broker's link notice for the Slack Lambda", () => {
   });
 });
 
-describe("the Slack Lambda's team and split", () => {
-  const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
-  const http = (body: string, base64 = false) => ({ requestContext: { http: { method: "POST" } }, rawPath: "/v1/slack/events", body: base64 ? Buffer.from(body).toString("base64") : body, isBase64Encoded: base64 });
-  it("reads Slack's own team field for each kind of request, and nothing else", () => {
-    const named = (team: string | undefined) => ({ named: true, team });
-    expect(slackIngressTeam(http(JSON.stringify({ type: "event_callback", team_id: OTHER })))).toEqual(named(OTHER));
-    expect(slackIngressTeam(http(JSON.stringify({ type: "event_callback", team_id: OTHER }), true))).toEqual(named(OTHER));
-    expect(slackIngressTeam(http(form({ payload: JSON.stringify({ type: "block_actions", team: { id: OTHER } }) })))).toEqual(named(OTHER));
-    expect(slackIngressTeam(http(form({ payload: JSON.stringify({ type: "view_submission", user: { team_id: OTHER } }) })))).toEqual(named(OTHER));
-    expect(slackIngressTeam(http(form({ command: "/rovara", team_id: OTHER })))).toEqual(named(OTHER));
-    expect(slackIngressTeam({ source: "agentx.slack-interactivity", thread: { teamId: OTHER } })).toEqual(named(OTHER));
-    expect(slackIngressTeam({ source: "agentx.slack-interactivity", teamId: OTHER })).toEqual(named(OTHER));
-    expect(slackIngressTeam({ source: "agentx.slack-adapter", kind: "forward", message: { actor: { tenant: OTHER } } })).toEqual(named(OTHER));
-    // Named but unknown or unreadable: still named, so never today's handler.
-    expect(slackIngressTeam(http(JSON.stringify({ team_id: "E0GRID000" })))).toEqual(named("E0GRID000"));
-    for (const unreadable of [http("{not json"), http(form({ payload: "{bad" })), { ...http(""), body: 7 }, { requestContext: {}, body: "x".repeat(1_048_577) },
-      http(JSON.stringify({ team: null })), http(JSON.stringify([1])), { thread: null }, { teamId: 7 }, { message: { actor: null } }]) {
-      expect(slackIngressTeam(unreadable), JSON.stringify(unreadable).slice(0, 80)).toEqual(named(undefined));
-    }
-    expect(slackIngressTeam({ source: "agentx.slack-rovara-handoff", event: { teamId: OTHER } })).toEqual(named(OTHER));
-    // Every team field must agree (Slack Connect / shared channels): any mismatch is "named, unknown".
-    expect(slackIngressTeam(http(JSON.stringify({ team_id: INSTALL, authorizations: [{ team_id: OTHER }] })))).toEqual(named(undefined));
-    expect(slackIngressTeam(http(JSON.stringify({ team_id: INSTALL, context_team_id: OTHER })))).toEqual(named(undefined));
-    expect(slackIngressTeam(http(JSON.stringify({ team_id: INSTALL, authorizations: [{ team_id: INSTALL }], context_team_id: INSTALL })))).toEqual(named(INSTALL));
-    expect(slackIngressTeam(http(form({ payload: JSON.stringify({ team: { id: INSTALL }, user: { team_id: OTHER } }) })))).toEqual(named(undefined));
-    expect(slackIngressTeam(http(JSON.stringify({ team_id: INSTALL, authorizations: "x" })))).toEqual(named(undefined));
-    // The channel API's adapter paths name their tenant.
-    expect(slackIngressTeam({ ...http(JSON.stringify({ conversation: { tenant: OTHER } })), rawPath: "/v1/slack/channel/events" })).toEqual(named(OTHER));
-    expect(slackIngressTeam(http(JSON.stringify({ tenant: OTHER })))).toEqual(named(OTHER));
-    expect(slackIngressTeam(http(JSON.stringify({ to: { tenant: OTHER } })))).toEqual(named(OTHER));
-    expect(slackIngressTeam({ source: "agentx.slack-adapter", kind: "forward", message: { actor: { tenant: INSTALL }, conversation: { tenant: OTHER } } })).toEqual(named(undefined));
-    for (const none of [http(JSON.stringify({ type: "url_verification", challenge: "x" })), http(form({ command: "/x" })), http(""), null, [], { source: "agentx.slack-rovara-handoff" }, { message: { text: "x" } }]) {
-      expect(slackIngressTeam(none), JSON.stringify(none).slice(0, 80)).toEqual({ named: false });
-    }
-  });
-});
-
 describe("the broker side", () => {
-  it("answers the link-notice invoke only where the company path exists (off: today's answer), and keeps company membership out of the legacy view", async () => {
+  it("answers the link-notice invoke only where the company path exists", async () => {
     const { loadSlackBroker, createBroker } = await import("../support/slack-broker.js");
-    const { withoutSlackCompanyMode } = await import("../../packages/broker/src/aws/slack-company-split.js");
     await loadSlackBroker();
     const h = createBroker();
     const answer = await h.handler({ source: "agentx.slack-link-notice", teamId: OTHER, userId: USER });
     // The gated branch would answer 200 with the "slack-link-notice" request id; off, the event is not served by it at all.
     expect(answer.body).not.toContain("slack-link-notice");
-    expect(withoutSlackCompanyMode({ workspaces: {}, slackCompanies: {}, companies: { a: 1 }, tableName: "t" }, INSTALL)).toStrictEqual({ companies: { a: 1 }, tableName: "t", slackInstallTeamOnly: INSTALL });
   });
 });
 
 describe("the Slack Lambda's export", () => {
-  it("is today's handler alone without the company factory's inputs, and with them adds the company handler with the token cache's removal hook", async () => {
+  // #1650: one handler for every team; without the factory's inputs it has no company dependencies and serves Slack nothing.
+  it("is one handler, with the company dependencies and the token cache's removal hook when the factory's inputs are there and none without", async () => {
     const { createAwsSlackHandlerFromEnvironment } = await import("../../packages/broker/src/aws/slack-ingress.js");
     const made: Array<Record<string, unknown>> = [];
-    const make = (company: Record<string, unknown>) => { made.push(company); const body = "workspaces" in company ? "company" : "legacy"; const handler = async () => ({ statusCode: 200, headers: {}, body }); return handler as never; };
-    const off = createAwsSlackHandlerFromEnvironment({ ...ON, STATE_TABLE_NAME: "", BROKER_FUNCTION_NAME: "broker" }, make as never);
+    const make = (company: Record<string, unknown>) => { made.push(company); const handler = async () => ({ statusCode: 200, headers: {}, body: "" }); return handler as never; };
+    createAwsSlackHandlerFromEnvironment({ ...ON, STATE_TABLE_NAME: "", BROKER_FUNCTION_NAME: "broker" }, make as never);
     expect(made).toEqual([{}]);
-    expect(await (off as (event: unknown) => Promise<{ body: string }>)({})).toMatchObject({ body: "legacy" });
     made.length = 0;
-    const on = createAwsSlackHandlerFromEnvironment({ ...ON, BROKER_FUNCTION_NAME: "broker" }, make as never) as (event: unknown) => Promise<{ body: string }>;
-    expect(made).toHaveLength(2);
-    // DEC 254zzz80 (R2-F1): the install team's legacy view also knows the install team's company (its operator binding), to pick where its channel bindings are read.
-    expect(made[0]).toEqual({ slackInstallTeamOnly: INSTALL, installTeamCompany: expect.any(Function) as unknown });
-    expect(Object.keys(made[1]!).sort()).toEqual(["onWorkspaceRemoved", "workspaces"]);
-    expect((await on({ requestContext: {}, body: JSON.stringify({ team_id: OTHER }) })).body).toBe("company");
-    // #1300: the install's team takes today's handler only while its binding names the built-in company. This Lambda has no table to read here, so the binding is
-    // unreadable and the install's team fails closed to the company handler (slack-company-split.test.ts covers both bindings).
-    expect((await on({ requestContext: {}, body: JSON.stringify({ team_id: INSTALL }) })).body).toBe("company");
-    expect((await on({ requestContext: {}, body: "" })).body).toBe("legacy");
+    createAwsSlackHandlerFromEnvironment({ ...ON, BROKER_FUNCTION_NAME: "broker" }, make as never);
+    expect(made).toHaveLength(1);
+    expect(Object.keys(made[0]!).sort()).toEqual(["onWorkspaceRemoved", "workspaces"]);
     made.length = 0;
-    // No broker to issue notices: stays today's handler.
+    // No broker to issue notices: no company dependencies.
     createAwsSlackHandlerFromEnvironment({ ...ON, BROKER_FUNCTION_NAME: "" }, make as never);
     expect(made).toEqual([{}]);
   });
@@ -252,21 +199,21 @@ describe("the Slack Lambda's export", () => {
   });
 });
 
-describe("DeveloperIdentity's directory split", () => {
-  const legacyDirectory = {} as never;
-  const workspaces = { requireCompany: async (team: string) => (team === OTHER ? B : IMPLICIT_COMPANY_ID), tokenForCompany: async () => slackTokens("b").bot };
-  it("#1649: serves the install's team through its company like any other team, refuses an unscoped read, and gives another team its own directory", async () => {
-    const directory = createWorkspaceSlackDirectory({ legacy: legacyDirectory, workspaces, fetch: vi.fn() as never, now: Date.now });
+describe("DeveloperIdentity's workspace directory", () => {
+  const workspaces = { requireCompany: async (team: string) => (team === OTHER ? B : A), tokenForCompany: async () => slackTokens("b").bot };
+  it("#1649: serves the install's team through its company like any other team, refuses an unscoped read, and gives each team its own directory", async () => {
+    const directory = createWorkspaceSlackDirectory({ workspaces, fetch: vi.fn() as never, now: Date.now });
     await expect(directory(undefined)).rejects.toThrow("This Slack workspace is not available.");
-    const install = await directory({ companyId: IMPLICIT_COMPANY_ID, teamId: INSTALL });
-    expect(install).not.toBe(legacyDirectory);
+    const install = await directory({ companyId: A, teamId: INSTALL });
     const own = await directory({ companyId: B, teamId: OTHER });
-    expect(own).not.toBe(legacyDirectory);
+    expect(own).not.toBe(install);
     await expect(directory({ companyId: A, teamId: OTHER })).rejects.toThrow("This Slack workspace is not available.");
   });
-  it("is unchanged without a legacy team (the existing callers)", async () => {
-    const directory = createWorkspaceSlackDirectory({ legacy: legacyDirectory, fetch: vi.fn() as never, now: Date.now });
-    expect(await directory(undefined)).toBe(legacyDirectory);
+  // #1650: no legacy directory to fall back to; without company workspaces every read is refused.
+  it("refuses every read without company workspaces", async () => {
+    const directory = createWorkspaceSlackDirectory({ fetch: vi.fn() as never, now: Date.now });
+    await expect(directory(undefined)).rejects.toThrow("This Slack workspace is not available.");
+    await expect(directory({ companyId: A, teamId: INSTALL })).rejects.toThrow("This Slack workspace is not available.");
   });
 });
 

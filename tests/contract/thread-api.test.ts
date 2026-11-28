@@ -7,7 +7,9 @@ import { parseSlackThreadSubject } from "../../packages/contracts/src/slack.js";
 import { createSignedServiceFetch } from "../../packages/slack-service/src/signing-fetch.js";
 import { createThreadApi } from "../../packages/slack-service/src/thread-api.js";
 import { brokerFetch } from "../support/broker-fetch.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { SLACK_CHANNEL, SLACK_TEAM, createBroker, loadSlackBroker, seedCompanyProject, type Handler } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const pratik = "U0123456789";
@@ -29,12 +31,14 @@ function threadApi(handler: Handler, sent: unknown[] = []) {
   return createThreadApi({ controlPlaneUrl: "https://agentx.example.test", signedFetch });
 }
 
-/** A company's project, plus the install's unscoped channel binding the old thread routes read, so the refusal is the project lookup's. */
+/**
+ * A company's project and its channel binding (in the company's partition), with the team bound to that company: #1650 makes every Slack caller its team's company's
+ * member or nobody (a team with no company is refused before any thread route, with the web sign-in notice), so the refusal here is the route's own project lookup.
+ */
 function brokerWithBoundChannel() {
-  const broker = createBroker();
+  const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+  const broker = createBroker({ extra: { workspaces, companies } });
   seedCompanyProject(broker.db);
-  broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
-    projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
   return broker;
 }
 
@@ -57,6 +61,7 @@ describe("the Slack service's thread client", () => {
     await expect(api.prepareWorkspace!(randomUUID())).rejects.toThrow(/^thread workspace preparation failed: NOT_FOUND /);
     await expect(api.startClose(randomUUID())).resolves.toEqual({ outcome: "NOT_FOUND" });
     await expect(api.listProjectModels!()).rejects.toThrow(refused("project model list failed"));
-    await expect(api.selectProjectModel!({ provider: "amazon-bedrock", modelId: "fast" })).rejects.toThrow(refused("project model selection failed"));
+    // #1650: a company's project model is chosen on the website; a selection from Slack is refused outright.
+    await expect(api.selectProjectModel!({ provider: "amazon-bedrock", modelId: "fast" })).rejects.toThrow(`project model selection failed: FORBIDDEN ${SLACK_WEB_SIGNIN_NOTICE}`);
   });
 });

@@ -17,7 +17,6 @@ const THREAD = { teamId: TEAM, channelId: "C0BOUND000", threadTs: "1700000000.00
 
 async function world() {
   const bindings = createSlackWorkspaceBindings({ client: new FakeDynamoDb(), tableName: "state", now: () => NOW });
-  await bindings.backfill();
   await bindings.bind(COMPANY_A.orgId, TEAM, "operator");
   const { store } = dynamoWorld();
   const issued = await issueChannelLinkCode({ store, orgId: COMPANY_A.orgId, now: () => NOW }, { channel: "slack", tenant: TEAM, userId: USER });

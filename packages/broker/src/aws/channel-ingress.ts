@@ -8,6 +8,7 @@ import {
   channelBindingKey,
   channelEventGroupId,
   readChannelBindingItem,
+  SLACK_CHANNEL,
   ChannelActionSchema,
   ChannelDecisionSchema,
   InboundMessageSchema,
@@ -271,7 +272,10 @@ function requiredEnvironment(name: string): string {
   return value;
 }
 
-export function createAwsChannelIngressHandler(surfaces: Readonly<Record<string, ChannelSurface>> = {}, actionSurfaces: Readonly<Record<string, ChannelActionSurface>> = {}) {
+/** The built-in adapter's own binding reader (Slack: the team's company's partition, channel-api-lambda.ts). #1650: the built-in channel is never read from an unscoped key. */
+export type BuiltInSpaceBinding = (ref: ChannelSpaceRef, state: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string }) => Promise<ChannelBinding | undefined>;
+
+export function createAwsChannelIngressHandler(surfaces: Readonly<Record<string, ChannelSurface>> = {}, actionSurfaces: Readonly<Record<string, ChannelActionSurface>> = {}, builtInBinding?: BuiltInSpaceBinding) {
   const clientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
   const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(clientConfiguration), { marshallOptions: { removeUndefinedValues: true } });
   const sqs = new SQSClient(clientConfiguration);
@@ -300,6 +304,8 @@ export function createAwsChannelIngressHandler(surfaces: Readonly<Record<string,
       }
     },
     async getBinding(ref) {
+      // #1650: a Slack channel is bound only in its company's partition; with no company reader it is bound nowhere.
+      if (ref.channel === SLACK_CHANNEL) return builtInBinding === undefined ? undefined : await builtInBinding(ref, { documentClient, tableName: stateTableName });
       const response = await documentClient.send(new GetCommand({ TableName: stateTableName, Key: channelBindingKey(ref), ConsistentRead: true }));
       return readChannelBindingItem(ref, response.Item as Record<string, unknown> | undefined);
     },
@@ -383,12 +389,13 @@ export function queueItemIdentity(item: ChannelQueueItem): string {
 export function channelApiHandler(
   makeSurfaces: () => Readonly<Record<string, ChannelSurface>> = () => ({}),
   makeActionSurfaces: () => Readonly<Record<string, ChannelActionSurface>> = () => ({}),
+  makeBuiltInBinding: () => BuiltInSpaceBinding | undefined = () => undefined,
 ) {
   let built: ReturnType<typeof createChannelIngressHandler> | undefined;
   return async (event: ChannelIngressEvent): Promise<ChannelIngressResponse> => {
     // Spec 062: off unless the deployment turns channel adapters or its built-in adapter on; then nothing is reachable.
     if (process.env.CHANNEL_ADAPTERS !== "enabled" && process.env.BUILT_IN_ADAPTER !== "enabled") return refuse(404, "not_found");
-    built ??= createAwsChannelIngressHandler(makeSurfaces(), makeActionSurfaces());
+    built ??= createAwsChannelIngressHandler(makeSurfaces(), makeActionSurfaces(), makeBuiltInBinding());
     return built(event);
   };
 }

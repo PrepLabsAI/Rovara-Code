@@ -3,8 +3,10 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
+import { SLACK_WEB_SIGNIN_NOTICE } from "../../packages/broker/src/aws/slack-action-classes.js";
 import type { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { SLACK_CHANNEL, SLACK_TEAM, account, call, createBroker, ensureWorkspace, lazyEnsureWorkspace, loadSlackBroker, seedCompanyProject } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const pratik = "U0123456789";
@@ -13,12 +15,14 @@ beforeAll(async () => {
   await loadSlackBroker();
 });
 
-/** A company's project, plus the install's unscoped channel binding the old thread routes read, so the refusal is the project lookup's. */
-function brokerWithBoundChannel() {
-  const broker = createBroker();
+/**
+ * A company's project and its channel binding (in the company's partition), with the team bound to that company, so the Slack caller passes the company check and the
+ * refusal is the route's own project lookup. #1650: `teams: []` binds the team to no company, and its caller is refused before the route.
+ */
+function brokerWithBoundChannel(teams: readonly string[] = [SLACK_TEAM]) {
+  const { workspaces, companies } = slackCompanyFake({ teams });
+  const broker = createBroker({ extra: { workspaces, companies } });
   seedCompanyProject(broker.db);
-  broker.db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: SLACK_TEAM,
-    projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" });
   return broker;
 }
 
@@ -32,6 +36,15 @@ describe("old-engine Slack thread workspaces (#1650)", () => {
     const answer = await ensure(handler, thread, pratik);
     expect(answer.status).toBe(403);
     expect(answer.body.error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
+    wroteNothing(db);
+  });
+
+  // #1650: every Slack workspace reaches the product only through its company; a caller whose team has none gets the web sign-in notice, and nothing is written.
+  it.each([["eager", ensureWorkspace], ["lazy", lazyEnsureWorkspace]] as const)("refuses a %s request from a team with no company before the route", async (_kind, ensure) => {
+    const { db, handler } = brokerWithBoundChannel([]);
+    const answer = await ensure(handler, thread, pratik);
+    expect(answer.status).toBe(403);
+    expect(answer.body.error).toEqual({ code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE });
     wroteNothing(db);
   });
 

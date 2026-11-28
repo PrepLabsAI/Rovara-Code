@@ -74,12 +74,11 @@ import {
 } from "./slack-workflow-choice.js";
 import { detailsActionHandler, dynamoTurnDetailsReader } from "./slack-details.js";
 import {
-  CHATGPT_OPEN_ACTION, CHATGPT_PASTE_ACTION, CHATGPT_PASTE_SUBMISSION, chatGptPasteModal, chatGptSubmission, isHandedOffChatGptFinish, runHandedOffChatGptFinish,
-  type HandedOffChatGptFinish,
+  CHATGPT_OPEN_ACTION, CHATGPT_PASTE_ACTION, CHATGPT_PASTE_SUBMISSION, chatGptPasteModal, chatGptSubmission, isHandedOffChatGptFinish, type HandedOffChatGptFinish,
 } from "./slack-chatgpt.js";
 import { confirmationAction, slackChannelActionClientFromEnvironment, slackChannelForwarderFromEnvironment } from "./slack-adapter.js";
 import { FORM_SLACK_PRESSES, channelActionOfAdminPress, channelActionOfPress, channelActionOfSubmission } from "./slack-press-routing.js";
-import { chatPostEphemeral, slackWebFetch } from "./slack-web.js";
+import { slackWebFetch } from "./slack-web.js";
 import { awsTaskActionPress, firstSubmission, registryHandlerFor } from "./slack-task-actions.js";
 import { PROJECT_TASKS_DISABLED_TEXT, WORKFLOW_APPROVAL_OUT_OF_DATE, WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js";
 import { FEEDBACK_REVIEW_RETRY_ACTION, WORKFLOW_ACTION_IDS, answeredWorkflowCard, cleanLine, slackText, workflowModalCopy } from "../developer/workflow-messages.js";
@@ -420,7 +419,9 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
       log("interaction.rejected", { reason: "malformed_payload" });
       return respond(400, { error: "interaction payload is not JSON" });
     }
-    if (dependencies.workspaces !== undefined) {
+    // #1650: every press is in a company's workspace; with no Slack company wiring, none is handled.
+    if (dependencies.workspaces === undefined) { log("interaction.ignored", { reason: "workspace_not_connected" }); return respond(200, { ok: true }); }
+    {
       try {
         const team = asRecord(payload.team).id;
         const user = asRecord(payload.user).id;
@@ -442,7 +443,6 @@ export function createSlackInteractivityHandler(dependencies: SlackInteractivity
         });
       } catch { return respond(200, { ok: true }); }
     }
-    return handle(payload, requestStartedAt);
   };
   async function handle(payload: Record<string, unknown>, requestStartedAt: number): Promise<HttpResponse> {
     if (payload.type === "view_submission") {
@@ -1047,24 +1047,16 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
   // so its interactivity handling, and every variable and grant it reads, is unchanged.
   const adminChange = process.env.ADMIN_CHANGES === "enabled" ? awsAdminChangePress(clientConfiguration, documentClient) : undefined;
   const { workflow, chosenStart, invokeBroker } = awsWorkflowSlackHandlers({
-    openView: async (triggerId, view) => slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), "views.open", { trigger_id: triggerId, view }),
+    openView: async (triggerId, view) => slackApi(await slackCompanyToken(company), "views.open", { trigger_id: triggerId, view }),
     respondEphemeral: (responseUrl, text) => respondEphemeral(responseUrl, text),
     respondReplace: (responseUrl, message) => respondReplace(responseUrl, message),
-    update: async (input) => slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), "chat.update", input),
+    update: async (input) => slackApi(await slackCompanyToken(company), "chat.update", input),
     handOff: (event) => handOffToSelf(lambda, event),
     enqueueAnswer: createAnswerQueue({ sqs, queueUrl, changePending: threadPendingCounter(documentClient, threadsTableName) }),
   });
   const openView = async (triggerId: string, view: Record<string, unknown>, timeoutMs?: number) => {
-    await slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), "views.open", { trigger_id: triggerId, view }, fetch, timeoutMs);
+    await slackApi(await slackCompanyToken(company), "views.open", { trigger_id: triggerId, view }, fetch, timeoutMs);
   };
-  // #340: finishing a ChatGPT connection can outlast Slack's three seconds, so it runs in an asynchronous invoke of
-  // this same Lambda, which has the rest of its own timeout for the broker.
-  const chatgptFinish = (event: HandedOffChatGptFinish) => runHandedOffChatGptFinish({
-    finish: (input) => invokeBroker({ source: "agentx.slack-ingress", action: "chatgpt-finish", ...input }, HANDED_OFF_START_TIMEOUT_MS),
-    updateView: async (viewId, view) => slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), "views.update", { view_id: viewId, view }, fetch, 5_000),
-    postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company, async () => (await secrets()).botToken), input),
-    log,
-  }, event);
   // Spec 062 Phase 7c3: with SlackViaChannel on, the core takes Slack's presses and forms. A press that opens no form
   // is handed to an asynchronous invoke of this Lambda after Slack has its answer; a press that opens one, and a
   // submitted form, wait for the core's answer within Slack's three seconds.
@@ -1088,7 +1080,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
     // Slack lets a form open for three seconds after the press; the core gets most of them.
     const answered = await actionClient(channelAction, 2_400 - (Date.now() - action.requestStartedAt));
     if (answered?.open !== undefined) {
-      await slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), "views.open", { trigger_id: action.triggerId, view: slackModalOf(answered.open) }, fetch, Math.max(300, 2_900 - (Date.now() - action.requestStartedAt)));
+      await slackApi(await slackCompanyToken(company), "views.open", { trigger_id: action.triggerId, view: slackModalOf(answered.open) }, fetch, Math.max(300, 2_900 - (Date.now() - action.requestStartedAt)));
     }
     log("interaction.routed", { actionId: action.actionId.slice(0, 64), opened: answered?.open !== undefined });
     return true;
@@ -1108,10 +1100,10 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
     await handOffAction(channelAction);
     return true;
   };
-  const corePlan = company.workspaces === undefined || brokerFunctionName === undefined ? undefined : corePlanDepsFrom({ invokeBroker, api: async (method, body, timeoutMs) => slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), method, body, fetch, timeoutMs), respondEphemeral, log });
+  const corePlan = company.workspaces === undefined || brokerFunctionName === undefined ? undefined : corePlanDepsFrom({ invokeBroker, api: async (method, body, timeoutMs) => slackApi(await slackCompanyToken(company), method, body, fetch, timeoutMs), respondEphemeral, log });
   // S1: the task action registry's presses (company mode only, like the plan card's). A task is the core's by its engine stamp in the state table; an older card's Stop button is taken only then.
   const taskPress = awsTaskActionPress({
-    enabled: company.workspaces !== undefined && brokerFunctionName !== undefined, invokeBroker, token: async () => slackCompanyToken(company, async () => (await secrets()).botToken), log,
+    enabled: company.workspaces !== undefined && brokerFunctionName !== undefined, invokeBroker, token: async () => slackCompanyToken(company), log,
     stateTable: { documentClient, tableName: process.env.STATE_TABLE_NAME },
   });
   const interactivity = createSlackInteractivityHandler({
@@ -1165,7 +1157,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
         }));
       },
       async updateMessage(input) {
-        await slackApi(await slackCompanyToken(company, async () => (await secrets()).botToken), "chat.update", input);
+        await slackApi(await slackCompanyToken(company), "chat.update", input);
       },
       respondEphemeral: (responseUrl, text) => respondEphemeral(responseUrl, text),
       log,
@@ -1173,7 +1165,7 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
       // Spec 014 FR-024: the Details view reads one turn record's non-text fields and opens a modal.
       readDetails: turnRecordsTableName ? dynamoTurnDetailsReader(documentClient, turnRecordsTableName) : detailsNotConfigured,
       openView: async (triggerId, view, timeoutMs) => {
-        const token = await slackCompanyToken(company, async () => (await secrets()).botToken);
+        const token = await slackCompanyToken(company);
         await slackApi(token, "views.open", { trigger_id: triggerId, view }, fetch, timeoutMs);
       },
       respondEphemeral: (responseUrl, text) => respondEphemeral(responseUrl, text),
@@ -1182,20 +1174,17 @@ export function createAwsSlackInteractivityHandler(company: SlackCompanyDependen
   });
   return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptFinish): Promise<HttpResponse> => {
     if (isHandedOffWorkflowStart(event)) {
-      if (company.workspaces !== undefined) {
-        try {
-          const person = await slackCompanyPerson(company, event.thread.teamId, event.userId);
-          if (person.kind !== "linked") return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
-          const token = await slackWorkspaceToken(company.workspaces, event.thread.teamId);
-          return await slackRequestWorkspace.run({ teamId: event.thread.teamId, companyId: person.companyId, token }, async () => respond(200, { outcome: await chosenStart(event) }));
-        } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
-      }
-      const outcome = await chosenStart(event);
-      log("workflow.handed_off_start", { outcome });
-      return respond(200, { outcome });
+      // #1650: a start is a company person's, in their company's workspace; with no Slack company wiring, nobody's.
+      if (company.workspaces === undefined) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
+      try {
+        const person = await slackCompanyPerson(company, event.thread.teamId, event.userId);
+        if (person.kind !== "linked") return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
+        const token = await slackWorkspaceToken(company.workspaces, event.thread.teamId);
+        return await slackRequestWorkspace.run({ teamId: event.thread.teamId, companyId: person.companyId, token }, async () => respond(200, { outcome: await chosenStart(event) }));
+      } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
     }
-    if (isHandedOffChatGptFinish(event) && company.workspaces !== undefined) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
-    if (isHandedOffChatGptFinish(event)) return respond(200, { outcome: await chatgptFinish(event) });
+    // #1650: ChatGPT is connected on the website in a company.
+    if (isHandedOffChatGptFinish(event)) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
     return interactivity(event);
   };
 }

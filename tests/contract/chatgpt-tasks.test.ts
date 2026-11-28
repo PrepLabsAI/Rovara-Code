@@ -5,6 +5,7 @@ import { chatGptOwner, chatGptTaskModel } from "../../packages/broker/src/chatgp
 import { CHATGPT_TOKEN_MARGIN_MS, chatGptTokenSource } from "../../packages/worker/src/chatgpt-token.js";
 import { resolveTaskSessionModel } from "../../packages/worker/src/task-model.js";
 import { createBroker, ensureWorkspace, loadSlackBroker, seedCompanyProject, SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const thread = `${SLACK_TEAM}/${SLACK_CHANNEL}/1695500000.000001`;
 const maya = "U0123456789";
@@ -35,10 +36,11 @@ describe("the model a ChatGPT task runs on (#341)", () => {
 // #1650: a ChatGPT task of the old engine's Slack thread workspace ran on a project found by name alone. Every project belongs to a company now, so that route refuses.
 describe("the old engine's Slack thread task (#341, #342)", () => {
   it("refuses: its workspace route names no company", async () => {
-    const { handler, db } = createBroker();
+    // #1650: the team is its company's and the channel's binding is in the company's partition (seedCompanyProject), so the thread caller passes the Slack company check
+    // and the refusal is the route's own project lookup (a team with no company is refused earlier, with the web sign-in notice).
+    const { workspaces, companies } = slackCompanyFake({ teams: [SLACK_TEAM] });
+    const { handler, db } = createBroker({ extra: { workspaces, companies } });
     seedCompanyProject(db);
-    // The install team's own channel binding, as the Slack thread route reads it (Slack bindings are not company-scoped here yet).
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, projectName: "payments", updatedAt: "2026-11-15T00:00:00.000Z" });
     expect((await ensureWorkspace(handler, thread, maya)).body).toMatchObject({ error: { code: "FORBIDDEN", message: NO_COMPANY_REFUSED } });
     expect(db.find((item) => item.entityType === "OUTBOX")).toEqual([]);
   });

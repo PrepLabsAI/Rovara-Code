@@ -193,13 +193,15 @@ describe("hosted Slack control-plane infrastructure", () => {
     expect(statements.flatMap(actionsOf)).not.toContain("dynamodb:*");
   });
 
-  it("limits the ingress Lambda to reading items by key from the state table: channel bindings, shared threads and task buttons", () => {
-    // The base grants (Slack company mode's project-company Query, #1171, is its own policy, pinned elsewhere).
+  it("limits the ingress Lambda to reading items by key from the state table: shared threads and task buttons", () => {
+    // The base grants (Slack company mode's project-company Query, #1171, is its own policy, pinned elsewhere). #1650: no SLACK_BINDING#<team> read: a channel's binding is
+    // its company's own, granted with the Slack company reads (slack-company-workspaces-infrastructure.test.ts).
     const statements = statementsForRole(template, "SlackIngress", { switchedOff: true });
     const stateAccess = statements.filter((statement) => JSON.stringify(statement.Resource).match(/"State[0-9A-F]{8}"/));
     for (const statement of stateAccess) expect(actionsOf(statement)).toEqual(["dynamodb:GetItem"]);
     const keys = stateAccess.map((statement) => (statement.Condition as Record<string, Record<string, unknown>>)["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"]);
-    expect(keys).toEqual(expect.arrayContaining([["SLACK_BINDING#*"], ["SHARED_TASK#*"], ["DEVTASK#*"]]));
+    expect(keys).toEqual(expect.arrayContaining([["SHARED_TASK#*"], ["DEVTASK#*"]]));
+    expect(JSON.stringify(keys)).not.toContain('"SLACK_BINDING#');
     expect(keys.every((entry) => Array.isArray(entry))).toBe(true);
   });
 });

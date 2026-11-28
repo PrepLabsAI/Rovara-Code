@@ -11,6 +11,7 @@ import {
   SLACK_CHANNEL, SLACK_TEAM, TEST_COMPANY, account, call, createBroker, ensureWorkspace, loadSlackBroker, orchestratorPrincipal, orchestratorRoleArn, seedCompanyProject,
 } from "../support/slack-broker.js";
 import { ControlPlaneStack } from "../../infra/lib/control-plane.js";
+import { slackCompanyFake } from "../support/slack-company-fake.js";
 
 const team = SLACK_TEAM;
 const threadOne = `${team}/${SLACK_CHANNEL}/1695500000.000001`;
@@ -66,14 +67,13 @@ describe("Slack service identity", () => {
 
 describe("Slack channel bindings (#1650)", () => {
   it("refuses the name-only admin bind and unbind routes, still refuses a non-administrator, and leaves the company's binding alone", async () => {
-    const { db, handler } = createBroker();
+    // #1650: a channel binding is read only in the team's company's partition, through the company's Slack workspace (the unscoped `SLACK_BINDING#<team>` row is gone), so
+    // the team is bound to its company here and the unbind finds the company's binding, then meets its name-only administrator check.
+    const { workspaces, companies } = slackCompanyFake({ teams: [team] });
+    const { db, handler } = createBroker({ extra: { workspaces, companies } });
     seedCompanyProject(db);
     const companyBinding = structuredClone(db.get(`ORG#${TEST_COMPANY}#SLACK_BINDING#${team}`, `CHANNEL#${SLACK_CHANNEL}`));
     expect(companyBinding).toMatchObject({ projectName: "payments" });
-
-    // An install-level binding the old routes read, so the unbind reaches its administrator check.
-    const legacy = { pk: `SLACK_BINDING#${team}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", channelId: SLACK_CHANNEL, teamId: team, projectName: "payments", updatedBy: "operator", updatedAt: "2026-11-28T12:00:00.000Z" };
-    db.set(legacy);
 
     const denied = await call(handler, { method: "PUT", path: `/v1/admin/slack/bindings/${team}/C0222222222`, user: { subject: "developer" }, body: { projectName: "payments" } });
     expect(denied.status).toBe(403);
@@ -84,8 +84,7 @@ describe("Slack channel bindings (#1650)", () => {
       expect(answer.status).toBe(403);
       expect(answer.body.error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
     }
-    expect(db.get(`SLACK_BINDING#${team}`, "CHANNEL#C0222222222")).toBeUndefined();
-    expect(db.get(legacy.pk, legacy.sk)).toEqual(legacy);
+    expect(db.find((item) => item.channelId === "C0222222222")).toEqual([]);
     expect(db.get(`ORG#${TEST_COMPANY}#SLACK_BINDING#${team}`, `CHANNEL#${SLACK_CHANNEL}`)).toEqual(companyBinding);
   });
 });

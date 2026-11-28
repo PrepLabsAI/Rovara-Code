@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { companyInstallationKey } from "../../packages/broker/src/aws/github-credentials.js";
 import { linkInstallConnections } from "../../packages/broker/src/aws/install-company-connections.js";
-import { companyWorkspaceKey, markerKey, teamKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
+import { companyWorkspaceKey, teamKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
 import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -45,23 +45,16 @@ describe("linking the install's connections to its company", () => {
     expect(db.get(companyInstallationKey(INSTALL, 2).pk, companyInstallationKey(INSTALL, 2).sk)).toBeDefined();
     expect(db.get("GITHUB_INSTALLATION#1", "BINDING")).toMatchObject({ companyId: IMPLICIT_COMPANY_ID });
     expect(db.get("GITHUB_INSTALLATION#4", "BINDING")).toMatchObject({ companyId: OTHER });
-    expect(db.get(markerKey.pk, markerKey.sk)).toBeDefined();
+    // #1650: binding needs no backfill marker, and none is written.
+    expect(db.get("SLACK_WORKSPACE_BINDING", "BACKFILL")).toBeUndefined();
     expect(db.get(teamKey(TEAM).pk, teamKey(TEAM).sk)).toMatchObject({ companyId: INSTALL, boundBy: "operator.install_link" });
     expect(db.get(companyWorkspaceKey(INSTALL, TEAM).pk, companyWorkspaceKey(INSTALL, TEAM).sk)).toBeDefined();
 
     expect(await linkInstallConnections(deps, input(true))).toMatchObject({ failed: false, githubInstallations: { claimed: 0, existing: 2, conflicts: 2 }, slackWorkspace: "existing" });
   });
 
-  it("binds a workspace after the bindings are already marked complete", async () => {
-    const { db, deps } = await world();
-    db.set({ ...markerKey });
-    expect((await linkInstallConnections(deps, input(true))).slackWorkspace).toBe("bound");
-    expect(db.get(teamKey(TEAM).pk, teamKey(TEAM).sk)).toMatchObject({ companyId: INSTALL });
-  });
-
   it.each([OTHER, IMPLICIT_COMPANY_ID])("never moves a workspace bound to another company (%s)", async (owner) => {
     const { db, deps } = await world();
-    db.set({ ...markerKey });
     db.set({ ...teamKey(TEAM), entityType: "SLACK_WORKSPACE_BINDING", teamId: TEAM, companyId: owner, boundAt: at, boundBy: "operator" });
     expect((await linkInstallConnections(deps, input(true))).slackWorkspace).toBe("conflict");
     expect(db.get(teamKey(TEAM).pk, teamKey(TEAM).sk)).toMatchObject({ companyId: owner });

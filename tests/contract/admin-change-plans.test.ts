@@ -8,7 +8,7 @@ import { fieldDiff, looksLikeSecret, planChange, stateHash, type PlanDependencie
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";
 import { CredentialRegistry } from "../../packages/broker/src/aws/credentials.js";
 import { createAdminReadBroker } from "../support/admin-read-broker.js";
-import { SLACK_CHANNEL, SLACK_TEAM } from "../support/slack-broker.js";
+import { SLACK_CHANNEL } from "../support/slack-broker.js";
 
 const PLANTED = `ghp_${"D".repeat(36)}`;
 const admin = { issuer: "https://identity.example.test", subject: "admin-subject", ownerKey: "", isAdministrator: true, claims: {} };
@@ -42,17 +42,17 @@ describe("binding and unbinding (E7, E12)", () => {
 
   // #1650: a bind or unbind plan names its project by name alone, with no company, so the administrator check refuses it (NO_COMPANY_REFUSED) before anything is
   // planned or written; #1662 removes these planners. The channel is still read first, so a malformed or unknown channel answers as before.
+  // #1650 (Slack): a binding is read only in the team's company's partition, through the company's Slack workspace; this harness has no company workspace, so even the
+  // company's own binding of the test channel is not found to unbind (the unscoped `SLACK_BINDING#<team>` row is gone).
   it("refuses a bind or an unbind with NO_COMPANY_REFUSED, and never binds or unbinds", async () => {
     const { deps, identity, db } = await harness({ channelByName: async () => ({ ok: true }) });
     const bind = vi.spyOn(deps.handlers, "bindChannel");
     const unbind = vi.spyOn(deps.handlers, "unbindChannel");
-    // The install team's unscoped binding the plan reads (Slack bindings are unchanged by #1650).
-    db.set({ pk: `SLACK_BINDING#${SLACK_TEAM}`, sk: `CHANNEL#${SLACK_CHANNEL}`, entityType: "SLACK_BINDING", teamId: SLACK_TEAM, channelId: SLACK_CHANNEL, projectName: "payments", updatedAt: "2026-11-20T12:00:00.000Z" });
     const before = db.find((item) => String(item.pk).includes("SLACK_BINDING#"));
     const refused = { code: "FORBIDDEN", message: `FORBIDDEN: ${NO_COMPANY_REFUSED}` };
     await expect(planChange(deps, identity, { kind: "bind_channel", channel: "C0LEDGER01", project: "payments" })).rejects.toMatchObject(refused);
     await expect(planChange(deps, identity, { kind: "bind_channel", channel: "C0PRIVATE01", project: "payments" }, { slackUserId: MEMBER_ADMIN })).rejects.toMatchObject(refused);
-    await expect(planChange(deps, identity, { kind: "unbind_channel", channel: SLACK_CHANNEL })).rejects.toMatchObject(refused);
+    await expect(planChange(deps, identity, { kind: "unbind_channel", channel: SLACK_CHANNEL })).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(planChange(deps, identity, { kind: "unbind_channel", channel: "C0UNBOUND01" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(planChange(deps, identity, { kind: "bind_channel", channel: "#secret-launch", project: "payments" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: no public channel with that name in this Slack workspace; give a private channel by its ID" });
     expect(bind).not.toHaveBeenCalled();
