@@ -1,6 +1,7 @@
 // tests/contract/developer-signin-infrastructure.test.ts
 import { createHash } from "node:crypto";
 import { withoutDeveloperSignInTableOutput } from "../support/install-company-output-template.js";
+import { withoutInstallCompanyJoinGrant } from "../support/install-company-join-grant-template.js";
 import { STARTBUILD_OVERRIDE_KEYS, brokerCodeBuildStartStatements, withoutBrokerCodeBuildStart } from "../support/broker-codebuild-start-template.js";
 import { withoutWebhookSecretLane } from "../support/webhook-secret-template.js";
 import { withoutLinearWebhookGuard } from "../support/linear-webhook-route-template.js";
@@ -205,7 +206,8 @@ function withoutBrokerMemberConditionCheck(template: TemplateJson): TemplateJson
 describe("broker membership condition-check grant", () => {
   it("adds only the exact member-key statement to the broker; every other action, resource and principal stays pinned", () => {
     // Webhook lane W3 + DEC 254zzz432: the webhook secret slot and the stuck-stopping alarm are asserted and taken out too, so both pins below still hold. F1 L1a-1: and the relay is taken out and the two deleted invitation switches are put back (Rule D, tests/support/task-people-invitations-template.ts). Linear webhook guard: so are the Linear route's throttle and alarm (outermost).
-    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(structuredClone(namedRaw)))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))));
+    // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
+    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyJoinGrant(structuredClone(namedRaw))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))));
     // The providers branch also adds this exact capability output. Keep a measured
     // combined pin, then remove only the asserted output to retain the upstream pin.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 4859939e...

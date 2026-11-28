@@ -42,6 +42,28 @@ describe("signing in to the install's own company (#1612)", () => {
     expect(w.membership(person("owner"))).toMatchObject({ role: "owner" });
   });
 
+  it("tells a person whose join could not be written to try again, never that they are not invited (#1643)", async () => {
+    const w = world();
+    await w.install.ensure({ name: "Acme" });
+    const logs: Array<Record<string, unknown>> = [];
+    const log = w.deps.log;
+    w.deps.log = (entry) => { logs.push(entry); log(entry); };
+    const send = w.db.send.bind(w.db);
+    // As the sign-in role answered 0.5.12's member join: the transaction is denied.
+    (w.db as unknown as { send: unknown }).send = async (command: object) => {
+      if (command.constructor.name === "TransactWriteCommand") throw Object.assign(new Error("not authorized"), { name: "AccessDeniedException" });
+      return await send(command as never);
+    };
+    expect((await w.signIn("carol", { cli: true })).refused).toBe("Rovara could not finish signing you in; start signing in again");
+    expect(w.membership(person("carol"))).toBeUndefined();
+    expect(logs).toContainEqual(expect.objectContaining({ event: "signin.join_failed", developerId: person("carol") }));
+    expect(logs.filter((entry) => entry["event"] === "signin.refused")).toEqual([]);
+    // Once the write goes through, the same person joins.
+    (w.db as unknown as { send: unknown }).send = send;
+    expect((await w.signIn("carol", { cli: true })).refused).toBeUndefined();
+    expect(w.membership(person("carol"))).toMatchObject({ role: "member", joinedVia: "install" });
+  });
+
   it("joins a person from the install's own Slack workspace, and nobody from another workspace", async () => {
     const w = world();
     await w.install.ensure({ name: "Acme" });

@@ -343,10 +343,11 @@ export class DeveloperSignIn extends Construct {
     const companyStatements = {
       signIn: [
         // (1) TransactWriteItems' condition checks: a member change's live-member and owner checks (company-membership.ts liveMemberCheck), self-serve create's switch
-        // (company-invites.ts SELF_SERVE_KEY), a sign-in link's finish (sign-in-links.ts: DEVELOPER#, COMPANY_MEMBER#, SESSION#) and an admin's unlink (COMPANY_MEMBER#).
+        // (company-invites.ts SELF_SERVE_KEY), a sign-in link's finish (sign-in-links.ts: DEVELOPER#, COMPANY_MEMBER#, SESSION#), an admin's unlink (COMPANY_MEMBER#) and (#1643) a
+        // member's join into the install's own company, which checks the install company record is unchanged (install-company.ts seat: INSTALL_COMPANY).
         new iam.PolicyStatement({
           actions: ["dynamodb:ConditionCheckItem"], resources: [table.tableArn],
-          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*", "COMPANY_SELF_SERVE", "DEVELOPER#*", "SESSION#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["COMPANY_MEMBER#*", "COMPANY_SELF_SERVE", "DEVELOPER#*", "SESSION#*", "INSTALL_COMPANY"] }, Null: { "dynamodb:LeadingKeys": "false" } },
         }),
         // (2) Lists: a company's members (and the last-owner check), its pending pre-approvals, the invite codes, and a person's connected sign-ins.
         new iam.PolicyStatement({

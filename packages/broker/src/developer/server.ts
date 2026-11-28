@@ -897,8 +897,14 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
 
   /** The join for the sign-in's company: the install's own company joins by the install rule (#1612), any other by pre-approval or the legacy rule. */
   async function joinCandidate(company: CompanySignInStore, installJoin: boolean, input: { personId: string; companyId: string; email?: string }): Promise<CompanyJoin> {
-    if (installJoin && deps.installCompany !== undefined) return await deps.installCompany.join({ personId: input.personId, ...(input.email === undefined ? {} : { email: input.email }) });
-    return await company.join(input);
+    const joined = installJoin && deps.installCompany !== undefined ? await deps.installCompany.join({ personId: input.personId, ...(input.email === undefined ? {} : { email: input.email }) }) : await company.join(input);
+    // #1643: a join whose read or write FAILED says nothing about the person, so it is never "not invited": the sign-in fails (its "could not finish" answer, which the person may retry)
+    // and the log says the join failed.
+    if (!joined.ok && joined.readFailed === true) {
+      deps.log({ event: "signin.join_failed", developerId: input.personId });
+      throw new Error("company join failed");
+    }
+    return joined;
   }
 
   /** FR-005 / DEC 254b (a): the companies an install-wide administrator may sign in to: none, the built-in one, or (#1612) the install's own company. A read that fails grants nothing. */
