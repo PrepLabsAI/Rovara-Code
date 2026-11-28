@@ -79,7 +79,6 @@ import { createHostedTestEnvironmentApproval } from "../core-host/test-environme
 import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
 import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run-charges-http.js";
-import { createSetupRegistryMirror } from "./setup-registry-mirror.js";
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
@@ -1227,8 +1226,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const setupApproval = createHostedSetupApproval({
           flow: runtime.flow.deps, store: runtime.flow.deps.store, approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
           people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
-          // L4-SF (c): an approval keeps the old broker's project registry in step with the core's, in the same decision.
-          registryMirror: createSetupRegistryMirror({ store: runtime.flow.deps.store, companyId: runtime.companyId }),
           // Browser testing: a browser testing candidate is approved only here, by a live company owner or admin, with its stored proposal read again from the company's own object storage.
           objects: registry.require("object-storage"),
         });

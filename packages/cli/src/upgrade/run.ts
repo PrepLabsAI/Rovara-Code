@@ -180,7 +180,7 @@ async function setUpGithubWebhook(env: string, deps: UpgradeDependencies): Promi
 }
 
 /**
- * #1612: makes (or finds) the install's own company and moves the built-in company's records into it, once the stacks are upgraded. Like the webhook, a failure is told and doctor
+ * #1612: makes (or finds) the install's own company and links its GitHub App installations and Slack workspace to it, once the stacks are upgraded. Like the webhook, a failure is told and doctor
  * still runs; a second upgrade finishes it.
  */
 async function setUpInstallCompany(env: string, deps: UpgradeDependencies): Promise<void> {

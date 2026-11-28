@@ -449,11 +449,6 @@ export interface SetupProposalApproval {
   /** The fixed words of a refusal, by the risk the candidate is at and the answer. */
   refusal: (risk: SetupRisk, outcome: "approve" | "reject") => string;
   /**
-   * L4-SF (c): more steps for the APPROVAL's transaction, for a host that keeps another copy of the project's revisions (the old broker's registry, aws/setup-registry-mirror.ts). Called only when approving;
-   * it throws a `SubjectRefusal` when that copy no longer matches what the setup was made from. Absent: nothing more is written.
-   */
-  registryMirror?: { itemsFor: (row: { project: string; baseRevision: number; candidateRevision: number }, at: string) => Promise<readonly TransactItem[]> };
-  /**
    * Browser testing: who may decide a browser testing candidate (a live company owner or admin, never a project maintainer) and what its approval writes. Absent: a browser testing candidate is refused
    * here, whoever asks (a host that cannot write the accounts and the approval must not move the project onto one).
    */
@@ -466,18 +461,9 @@ export async function setupCandidateRisk(store: Pick<DocumentStore, "get">, orgI
   return classifySetupChange((base as { definition?: unknown } | undefined)?.definition, (candidate as { definition?: unknown } | undefined)?.definition);
 }
 
-/**
- * A transaction names a key once, and a host's registry mirror may already update the candidate's row: the extra attributes join that update (an attribute the mirror sets itself keeps the mirror's value);
- * otherwise they are an update of their own.
- */
-export function withCandidateOps(items: readonly TransactItem[], key: DocumentKey, ops: readonly UpdateOp[]): TransactItem[] {
-  if (ops.length === 0) return [...items];
-  const index = items.findIndex((item) => item.kind === "update" && item.key.pk === key.pk && item.key.sk === key.sk);
-  if (index < 0) return [...items, { kind: "update", key, ops, condition: when.eq("entityType", "PROJECT") }];
-  const found = items[index] as Extract<TransactItem, { kind: "update" }>;
-  const have = new Set(found.ops.map((op) => op.path.join(".")));
-  const merged: TransactItem = { ...found, ops: [...found.ops, ...ops.filter((op) => !have.has(op.path.join(".")))] };
-  return items.map((item, at) => (at === index ? merged : item));
+/** The candidate row's extra attributes, as one update of that row (none when there are none). */
+function candidateUpdate(key: DocumentKey, ops: readonly UpdateOp[]): TransactItem[] {
+  return ops.length === 0 ? [] : [{ kind: "update", key, ops, condition: when.eq("entityType", "PROJECT") }];
 }
 
 /**
@@ -496,21 +482,20 @@ async function requireBrowserApprovers(approval: SetupProposalApproval | undefin
 }
 
 /**
- * The extra steps of an approval's own transaction: a host's other copy of the project's revisions (L4-SF c; it throws a `SubjectRefusal` when that copy has moved), and, for a browser testing candidate, the
- * approval's own writes read from its stored proposal. The candidate's row is one update however many want it (a transaction names a key once).
+ * The extra steps of an approval's own transaction: for a browser testing candidate, the approval's own writes read from its stored proposal; for any other, the approved browser testing setup the
+ * candidate carries forward. The candidate's row is one update however many want it (a transaction names a key once).
  */
 async function approvalExtraItems(approval: SetupProposalApproval | undefined, row: SetupApplyRow, approver: Principal, at: string, store: Pick<DocumentStore, "get">): Promise<readonly TransactItem[]> {
-  const mirrored = approval?.registryMirror === undefined ? [] : await approval.registryMirror.itemsFor({ project: row.project, baseRevision: row.baseRevision, candidateRevision: row.candidateRevision }, at);
   const candidateKey = projectRevisionKey(row.orgId, row.project, row.candidateRevision);
   const steps = approval?.browserTesting;
-  if (row.browserTesting === undefined || steps === undefined) return withCandidateOps(mirrored, candidateKey, await approvedBrowserTestingCarried(store, row));
+  if (row.browserTesting === undefined || steps === undefined) return candidateUpdate(candidateKey, await approvedBrowserTestingCarried(store, row));
   const browser = await steps.itemsFor(row, approver, at);
-  return [...withCandidateOps(mirrored, candidateKey, browser.candidateOps), ...browser.items];
+  return [...candidateUpdate(candidateKey, browser.candidateOps), ...browser.items];
 }
 
 /**
  * An ordinary setup candidate on top of an approved browser testing setup keeps the policy in its definition; the approval, the registrant and the runtime binding live on the revision's ROW, so they are carried
- * to the new revision (the host's registry mirror, when it has one, sets the registrant and binding itself and keeps its values). Carried only while the candidate's policy is exactly the base's: a changed
+ * to the new revision. Carried only while the candidate's policy is exactly the base's: a changed
  * policy is not what was approved, and gets nothing. Without this the page would read "not set up", the 90-day renewal would stop, and the planning seam would lose the approved source.
  */
 async function approvedBrowserTestingCarried(store: Pick<DocumentStore, "get">, row: Pick<SetupApplyRow, "project" | "orgId" | "baseRevision" | "candidateRevision">): Promise<UpdateOp[]> {

@@ -179,11 +179,9 @@ describe("merge-up 3 proof record classifications", () => {
   });
 });
 
-it("pins L4 legacy pagination as a known gap and preserves company-scoped target constructors", () => {
+it("#1659: the L4 planner has no operator pagination left and preserves company-scoped target constructors", () => {
   const markdown = readFileSync("docs/architecture/company-inventory.md", "utf8");
-  const rows = forwardingCoverage(markdown).filter(row => row.site.startsWith("packages/broker/src/aws/core-project-backfill.ts:"));
-  expect(rows.map(row => row.expression)).toEqual(["projectKey(name, 1).pk", "cursor.after"]);
-  expect(rows.every(row => row.reason.startsWith("Known gap:") && row.constructors === "projectKey (legacy PROJECT)")).toBe(true);
+  expect(forwardingCoverage(markdown).filter(row => row.site.startsWith("packages/broker/src/aws/core-project-backfill.ts:"))).toEqual([]);
   const text = readFileSync("packages/broker/src/aws/core-project-backfill.ts", "utf8");
   expect(text).toContain("projectRevisionKey(company, definition.name, definition.revision)");
   expect(text).toContain("orgProjectCatalogKey(company, definition.name)");
@@ -219,16 +217,14 @@ it("pins S3 migration text and every catalog constructor caller, including all w
   // Counts pin every constructor call, not just files. Adding a writer (including to a current reader) requires review here.
   const expected: Record<string, number[]> = {
     "packages/broker/src/aws/broker.ts": [3, 3], // D1-2: two calls of the deleted old-workflow paths are gone (5 to 3). // registration + repair dual-write corePlan in the legacy transaction; other calls read/check. DEC 254zzz80 (R2-F1 lane 1): a named company's registration reads and moves its OWN catalog pointer (snapshot read, the registration transaction's fenced Update, the duplicate path's fenced forward-only repair)
-    "packages/broker/src/aws/core-project-backfill.ts": [0, 2], // fenced L4 planner, appended atomically by registration/repair
+    "packages/broker/src/aws/core-project-backfill.ts": [0, 1], // fenced L4 planner, appended atomically by registration/repair (#1659: the operator migration and its second call are gone)
     "packages/broker/src/aws/admin-name-collision.ts": [1, 1], // DEC 254zzz6 D2: read-only: the legacy catalog row's company and the caller's own named company's catalog row (a name-only admin route's collision refusal); no write
     "packages/broker/src/aws/company-revision-row.ts": [0, 1], // DEC 254zzz80: the named company's catalog pointer read (latest revision in the core's order); no write
     "packages/broker/src/aws/company-project-names.ts": [0, 3], // L2-1: own-company name check reads + one ConditionCheck in the registration transaction; no catalog write
     // D1-2: developer-tasks.ts had one catalog-constructor caller (the legacy task ConditionCheck of the old workflow start); it is deleted with that start.
-    "packages/broker/src/aws/project-catalog-backfill.ts": [0, 3], // operator reads + fenced mark/undo
     "packages/broker/src/aws/project-lifecycle-routes.ts": [0, 2], // DEC 254zzz80 (R2-F1 lane 1): a named company's archive/restore fences on its own catalog pointer (ConditionCheck) and reads it (review L2: a pointer naming another revision is not found); no write
     "packages/broker/src/aws/project-settings.ts": [1, 2], // v1 read and v2 existence/start-key reads
     "packages/broker/src/core-host/dev-routes.ts": [0, 1], // L4-B3c: owner/admin existence read of the project's catalog row in the membership's own company (the test environment state read)
-    "packages/broker/src/aws/setup-registry-mirror.ts": [4, 0], // L4-SF: the hosted setup approval's old-registry mirror: legacy catalog read, check and conditional move in the approval's own transaction, only for the company that owns the old rows
     "packages/broker/src/core-host/lessons.ts": [0, 1],
     "packages/broker/src/core/e2e/hosted-authority.ts": [0, 1], // hosted round authority reads the company-scoped catalog and returns an atomic condition; no catalog write.
     "packages/broker/src/core/setup-agent/apply.ts": [0, 2], // core-only approval: condition + fenced latestRevision update

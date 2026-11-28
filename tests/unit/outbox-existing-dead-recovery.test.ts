@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { canonicalJson, change, companyScoped, orgProjectCatalogKey, projectMetaKey, projectRevisionKey } from "@agentx/contracts";
+import { change, companyScoped, orgProjectCatalogKey, projectMetaKey } from "@agentx/contracts";
 import { recoverDeadPreparation, prepareWatchKey } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMPANY, createHarness, newRequestId } from "../support/task-flow-harness.js";
@@ -25,9 +25,6 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
 import { createTaskFlow, TASK_FLOW_INDEXES } from "../../packages/broker/src/core/task-flow/flow.js";
 import { definition } from "../support/task-flow-harness.js";
-import { createHash } from "node:crypto";
-import { FakeDynamoDb } from "../support/fake-dynamodb.js";
-import { backfillCorePage } from "../../packages/broker/src/aws/core-project-backfill.js";
 import { retireProjectIncarnation } from "../../packages/broker/src/core/project-incarnation.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { runWatchKey } from "../../packages/broker/src/core/task-flow/run-watch-rows.js";
@@ -282,19 +279,6 @@ it.each(["catalog", "index", "checkpoint"])("a whole historical %s failure canno
   expect(await h.store.get(lost.op)).toMatchObject({ status: "INTERRUPTED" });
   expect(lines).toContainEqual({ companyId: COMPANY, component: "task-flow", event: "task_flow.prepare_recovery_failed" });
   expect(JSON.stringify(lines)).not.toContain("private payload");
-});
-it("scheduled recovery leaves the inventoried catalog byte-identical so real incarnation migration succeeds", async () => {
-  const h = createHarness(); await h.registerProject();
-  const catalogKey = orgProjectCatalogKey(COMPANY, "payments"), revisionKey = projectRevisionKey(COMPANY, "payments", 1);
-  const catalog = (await h.store.get(catalogKey))!, revision = (await h.store.get(revisionKey))!;
-  const digest = (row: unknown) => createHash("sha256").update(canonicalJson(row)).digest("hex");
-  const inventory = [{ project: "payments", revision: 1, catalogDigest: digest(catalog), revisionDigest: digest(revision), metaDigest: digest(null) }];
-  await scheduled(h);
-  expect(canonicalJson(await h.store.get(catalogKey))).toBe(canonicalJson(catalog));
-  const db = new FakeDynamoDb(); db.set((await h.store.get(catalogKey))!); db.set(revision);
-  expect(await backfillCorePage({ documentClient: db, tableName: "state", signInTableName: "signin" },
-    { mode: "migrate-incarnations", companyId: COMPANY, projectNames: ["payments"], runId: "before-recovery", inventory, dryRun: false }))
-    .toMatchObject({ written: 1, skippedConflict: 0, failed: 0 });
 });
 it("a scheduled recovery pass between project erase snapshot and CAS does not invalidate identity", async () => {
   const h = createHarness(); await h.registerProject(); await scheduled(h); const transact = h.store.transact.bind(h.store);

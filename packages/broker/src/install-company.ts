@@ -4,8 +4,7 @@ import { DynamoDBDocumentClient, GetCommand } from "@aws-sdk/lib-dynamodb";
 import { IMPLICIT_COMPANY_ID, OrgIdSchema } from "@agentx/contracts";
 export { CompanySignInStore } from "./developer/company-membership.js";
 export { InstallCompanyStore } from "./developer/install-company.js";
-export { moveIntoInstallCompany, type InstallMoveReport } from "./aws/install-company-move.js";
-export { moveInstallConnections, type InstallConnectionsReport } from "./aws/install-company-connections.js";
+export { linkInstallConnections, type InstallConnectionsReport } from "./aws/install-company-connections.js";
 
 /** The operator's DynamoDB client for the install company step, in the environment's region. */
 export function installCompanyClient(region: string): { send(command: unknown): Promise<unknown> } {

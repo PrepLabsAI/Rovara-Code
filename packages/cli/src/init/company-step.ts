@@ -1,5 +1,5 @@
-// #1612: init's company step. After the first project and the connectors, the install gets its own company (named after the Slack workspace, its first owner the admin init made)
-// and the records init just made move into it, so a fresh install ends with one real company the core accepts. Re-run, it finds the same company and writes nothing new.
+// #1612: init's company step. After the connectors, the install gets its own company (named after the Slack workspace, its first owner the admin init made) and its GitHub App
+// installations and Slack workspace are linked to it, so a fresh install ends with one real company the core accepts. Re-run, it finds the same company and writes nothing new.
 import { environmentStackName } from "@agentx/contracts";
 import { installCompanyLines, runInstallCompanyStep } from "../company/install-company-step.js";
 import type { InitContext } from "./context.js";
@@ -26,7 +26,7 @@ export function companyStep(): InitStep<InitContext> {
         apply: true,
       });
       for (const line of installCompanyLines(result)) context.write(line);
-      if (result.status === "done" && (result.move.failed || result.connections.failed)) throw new Error("the company step did not finish; run agentx init again");
+      if (result.status === "done" && result.connections.failed) throw new Error("the company step did not finish; run agentx init again");
       return { status: "done", note: result.status === "done" ? `company ${result.companyId}` : result.reason };
     },
   };
