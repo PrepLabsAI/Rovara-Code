@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { agentxRepositoryName, commandLine, githubRepositoryApi, installationToken, parseCommandLine, proposeCommands } from "../../packages/cli/src/setup/project-files.js";
+import { agentxRepositoryName, commandLine, githubRepositoryApi, installationAccess, installationToken, parseCommandLine, proposeCommands } from "../../packages/cli/src/setup/project-files.js";
 import { fakeGitHubApi, memoryInitSecrets, TEST_PRIVATE_KEY } from "../support/init-fakes.js";
 
 const MAX_FILE_BYTES = 64 * 1024;
@@ -90,6 +90,16 @@ describe("the installation token", () => {
     const secrets = memoryInitSecrets({ "agentx/staging/github-app": JSON.stringify({ appId: "42", slug: "s", account: "acme", privateKey: TEST_PRIVATE_KEY }) });
     await expect(installationToken({ env: "staging", secrets, github: { ...fakeGitHubApi(), listInstallations: async () => [{ id: 1, account: { login: "a" } }, { id: 2, account: { login: "b" } }] }, nowSeconds: 1 }))
       .rejects.toThrow("the GitHub App is installed on 2 accounts (a, b); AgentX uses one");
+  });
+
+  it("#1645: names the installation's page where repositories are added, an organization's or a user's", async () => {
+    const secrets = memoryInitSecrets({ "agentx/staging/github-app": JSON.stringify({ appId: "42", slug: "agentx-acme", account: "acme", privateKey: TEST_PRIVATE_KEY }) });
+    expect(await installationAccess({ env: "staging", secrets, github: fakeGitHubApi({ installationId: 7 }), nowSeconds: 1_790_000_000 }))
+      .toEqual({ token: "ghs_installation-token-value", installationId: "7", settingsUrl: "https://github.com/organizations/acme/settings/installations/7" });
+    expect((await installationAccess({ env: "staging", secrets, github: fakeGitHubApi({ owner: "octo", ownerType: "User", installationId: 8 }), nowSeconds: 1_790_000_000 })).settingsUrl)
+      .toBe("https://github.com/settings/installations/8");
+    await expect(installationAccess({ env: "staging", secrets, github: { ...fakeGitHubApi(), listInstallations: async () => [] }, nowSeconds: 1 }))
+      .rejects.toThrow("the GitHub App is not installed anywhere");
   });
 
   it("refuses when the GitHub App's secret does not exist", async () => {

@@ -217,6 +217,9 @@ agentx --env <env> doctor --json
 | `--project-name <name>` | The project's name. Default: the repository's name. |
 | `--setup-command <command>` | The setup command, or `""` for none. Default: the detected one. |
 | `--test-command <command>` | The test command, or `""` for none. Default: the detected one. |
+| `--no-browser` | Print the GitHub page where a repository is added to the app, instead of opening it. |
+
+If the GitHub App can't see `--repository` yet, `project add` opens the app's installation page on GitHub, where you add the repository, and waits up to 10 minutes for it to show up. Then it carries on. With `--json` or no terminal it doesn't wait: it stops with the error and the page's link.
 
 ### Connectors
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { E2EPolicySchema, type E2EPolicy } from "@agentx/contracts";
+import { AgentXError, E2EPolicySchema, type E2EPolicy } from "@agentx/contracts";
 import { inspectE2ERepository, proposeE2ESetup } from "../../packages/broker/src/e2e/discovery.js";
 import { firstProjectStep } from "../../packages/cli/src/init/finish-steps.js";
 import { executeCli } from "../../packages/cli/src/main.js";
@@ -244,6 +244,77 @@ describe("agentx project add (FR-040)", () => {
       .rejects.toThrow("the GitHub App cannot see acme/secret; it sees acme/payments-api, acme/docs. Add the repository to the app's installation, or choose one of those");
   });
 
+  describe("#1645: a repository the app cannot see yet", () => {
+    const SETTINGS = "https://github.com/organizations/acme/settings/installations/777";
+    /** The fake GitHub: acme/secret shows up in the installation after `after` looks, and a look in `failing` fails. */
+    function growing(after: number, failing: number[] = []) {
+      const base = fakeRepositories({
+        "acme/payments-api": { files: {} }, "acme/docs": { files: {} },
+        "acme/secret": { files: { "package.json": JSON.stringify({ name: "secret", scripts: { test: "vitest run" } }), "package-lock.json": "{}" } },
+      });
+      let looks = 0;
+      const repositories = { ...base, list: async (token: string) => {
+        looks += 1;
+        if (failing.includes(looks)) throw new AgentXError("RUNTIME_UNAVAILABLE", "GitHub repository list failed with HTTP 502", 503);
+        const all = await base.list(token);
+        return looks > after ? all : all.filter((repo) => repo.fullName !== "acme/secret");
+      } };
+      return { repositories, looks: () => looks };
+    }
+    const clock = () => {
+      let now = Date.parse("2026-11-28T12:00:00.000Z");
+      const slept: number[] = [];
+      return { slept, now: () => now, sleep: async (ms: number) => { slept.push(ms); now += ms; } };
+    };
+
+    it("opens the installation's page, waits until the app sees the repository, then registers it", async () => {
+      const plane = fakeControlPlane();
+      const github = growing(3);
+      const time = clock();
+      const opened: string[] = [];
+      const lines: string[] = [];
+      const result = await addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([true]), write: (line) => lines.push(line), services: services(plane, github.repositories),
+        flags: { repository: "acme/secret", projectName: "secret", setupCommand: "npm ci", testCommand: "npm test" },
+        repositoryAccess: { settingsUrl: SETTINGS, wait: { ...time, openBrowser: async (url) => { opened.push(url); } } } });
+      expect(opened).toEqual([SETTINGS]);
+      expect(lines.slice(0, 3)).toEqual(["The GitHub App can't see acme/secret yet.", `Opening GitHub so you can add it: ${SETTINGS}`, "Waiting for access… (Ctrl-C to stop)"]);
+      expect(lines).toContain("The app can see acme/secret now.");
+      expect(github.looks()).toBe(4);
+      expect(time.slept).toEqual([5_000, 5_000, 5_000]);
+      expect(result.name).toBe("secret");
+      expect(plane.registered).toHaveLength(1);
+    });
+
+    it("keeps waiting through a GitHub answer that fails, and prints the page instead of opening it with --no-browser", async () => {
+      const github = growing(3, [2]);
+      const lines: string[] = [];
+      await addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([true]), write: (line) => lines.push(line), services: services(fakeControlPlane(), github.repositories),
+        flags: { repository: "acme/secret", projectName: "secret", setupCommand: "", testCommand: "" }, repositoryAccess: { settingsUrl: SETTINGS, wait: clock() } });
+      expect(lines[1]).toBe(`Add it to the app's installation on GitHub: ${SETTINGS}`);
+      expect(lines).toContain("The app can see acme/secret now.");
+    });
+
+    it("gives up after ten minutes with the error and the page", async () => {
+      const plane = fakeControlPlane();
+      const time = clock();
+      await expect(addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([]), write: () => undefined, services: services(plane, growing(Number.MAX_SAFE_INTEGER).repositories),
+        flags: { repository: "acme/secret" }, repositoryAccess: { settingsUrl: SETTINGS, wait: time } }))
+        .rejects.toThrow(`the GitHub App cannot see acme/secret after 10 minutes of waiting; it sees acme/payments-api, acme/docs. Add the repository to the app's installation at ${SETTINGS}, or choose one of those`);
+      expect(time.slept).toHaveLength(120);
+      expect(plane.registered).toEqual([]);
+    });
+
+    it("without a person to wait for (--json, no terminal), refuses at once with the page", async () => {
+      const github = growing(0);
+      await expect(addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([]), write: () => undefined, services: services(fakeControlPlane(), github.repositories),
+        flags: { repository: "acme/missing" }, repositoryAccess: { settingsUrl: SETTINGS } }))
+        .rejects.toThrow(`the GitHub App cannot see acme/missing; it sees acme/payments-api, acme/docs, acme/secret. Add the repository to the app's installation at ${SETTINGS}, or choose one of those`);
+      expect(github.looks()).toBe(1);
+      await expect(addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([]), write: () => undefined, services: services(fakeControlPlane(), fakeRepositories({})), flags: {}, repositoryAccess: { settingsUrl: SETTINGS } }))
+        .rejects.toThrow(`the GitHub App sees no repositories; choose at least one in the app's installation settings at ${SETTINGS}, then run this again`);
+    });
+  });
+
   it("refuses a --project-name that is not a project name, before anything is registered or written", async () => {
     const plane = fakeControlPlane();
     await expect(addProject({ env: "staging", session, githubToken: "ghs_x", prompter: scriptedPrompter([]), write: () => undefined, services: services(plane), flags: { repository: "acme/docs", projectName: "../escape", setupCommand: "", testCommand: "" } }))
@@ -449,6 +520,15 @@ describe("agentx project add on the command line", () => {
       open: async (command) => ({ ...run(command), session: { controlPlaneUrl: CONTROL_PLANE, accessToken: accessToken({ "cognito:groups": ["agentx-admin"] }) } }),
     };
   }
+
+  it("#1645: with no person at a terminal, refuses a repository the app cannot see at once, naming the installation's page", async () => {
+    const plane = fakeControlPlane();
+    const stderr: string[] = [];
+    const code = await executeCli(["project", "add", "--env", "staging", "--repository", "acme/secret", "--project-name", "secret"], { setup: fakeSetupContext(plane), stdout: { write: () => undefined }, stderr: { write: (text: string) => stderr.push(text) } });
+    expect(code).not.toBe(0);
+    expect(stderr.join("")).toContain("Add the repository to the app's installation at https://github.com/organizations/acme/settings/installations/777, or choose one of those");
+    expect(plane.registered).toEqual([]);
+  });
 
   it("project setup-approve proposes a registered project's setup again and registers the approved next revision (M1.4 Task 4.9)", async () => {
     const plane = fakeControlPlane();
