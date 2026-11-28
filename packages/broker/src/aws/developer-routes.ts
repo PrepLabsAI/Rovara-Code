@@ -44,7 +44,7 @@ import {
   AgentXNameSchema, AgentXError,
   IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole,
   scopesOf,
-  AGENTX_CLI_CLIENT_ID,
+  AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE,
   CLIENT_SCOPES,
   CreateClientProjectRequestSchema,
   CreateClientProjectsRequestSchema,
@@ -305,6 +305,15 @@ export interface DeveloperCaller {
   developerId: string; sessionId: string; amr: DeveloperSignInMethod; name: string; slackUserId?: string; email?: string; clientId?: string;
   /** DEC 236h: set only for the Rovara web app's own sign-in client (registered with full access AND marked `webApp` by the operator), from its registration; never for the Rovara CLI's token, a scoped client's, or another full-access client's. */
   webApp?: true;
+}
+
+/**
+ * #1648 (owner decision 2026-11-28): who may change a company's people (a role, a removal, a hand-over, an invite's resend): the Rovara web app's own client, and the
+ * Rovara CLI's own token, so an owner or admin who never opens the website can run their company. `authenticateCaller` names the client of every other token
+ * (`clientId`), so no `clientId` is the CLI's; any other sign-in client, even with full access, is still refused.
+ */
+export function changesCompanyPeople(caller: Pick<DeveloperCaller, "clientId" | "webApp">): boolean {
+  return caller.webApp === true || caller.clientId === undefined;
 }
 
 /** One structured log line. Only event names, reasons and error names: never payloads or secrets. */
@@ -2568,7 +2577,7 @@ async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request
   const member = await requireCompanyAdminMember(deps, caller, companyId, notFound);
   // #1647: the list, for the company of the live membership just read.
   if (action.kind === "list") return await listCompanyPreapprovals(deps.developer.companyPreapprovalList, member.companyId, deps.now());
-  if (action.kind === "resend" && caller.webApp !== true) throw agentXError("FORBIDDEN", "resending an invite is done in the Rovara web app");
+  if (action.kind === "resend" && !changesCompanyPeople(caller)) throw agentXError("FORBIDDEN", PEOPLE_CHANGE_CLIENTS_MESSAGE);
   const { forwarded, link } = buildCompanyPreapprovalForward(action, request, member.companyId, caller.developerId);
   let answer: false | { expiresAt?: number } | undefined;
   try { answer = await deps.developer.companyPreapprovals?.(forwarded); }
@@ -2630,7 +2639,10 @@ async function companyAdminRoute(deps: DeveloperRouteDependencies, request: Adap
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
   // The member helper's caller is the signed-in person only (its schema is strict and pinned): the web-app mark (DEC 236h) is not the helper's.
+  // #1648: whether this caller may change the company's people (the web app's client or the Rovara CLI's token) is decided here, from the caller.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to drop the mark
   const { webApp: _webApp, ...person } = caller;
+  const mayChange = changesCompanyPeople(caller);
   return routeCompanyMembers({
     documentClient: deps.documentClient, tableName: deps.tableName, signInTableName: deps.developer.signInTableName, now: deps.now, members,
     projectsInCompany: async (names, company) => new Set((await projectsWithPolicy(deps, names, company)).keys()),
@@ -2638,7 +2650,7 @@ async function companyAdminRoute(deps: DeveloperRouteDependencies, request: Adap
     ...(deps.developer.linearLink === undefined ? {} : { accountLinks: { store: deps.developer.linearLink.links, log: deps.developer.linearLink.log } }),
     ...(deps.developer.endDeveloperSessions === undefined ? {} : { sessions: { end: deps.developer.endDeveloperSessions, log: (entry) => logDeveloperEvent(Object.fromEntries(Object.entries(entry).filter((field): field is [string, string | number] => typeof field[1] === "string" || typeof field[1] === "number"))) } }),
     ...(taskHandOverOf(deps, person) ?? {}),
-  }, { caller: person, companyId, webApp: _webApp === true }, request, url);
+  }, { caller: person, companyId, mayChange }, request, url);
 }
 
 /**

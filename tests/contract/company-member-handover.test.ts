@@ -5,7 +5,7 @@
 // it idempotent; the role seen and the successor are fenced at the commit; the last owner is never removed; a hand-over too big for one transaction is refused first.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { AgentXError, ON_THE_WEBSITE_MESSAGE, agentDirectoryKey, agentKey, chainDirectoryKey, chainKey } from "@agentx/contracts";
+import { AgentXError, PEOPLE_CHANGE_CLIENTS_MESSAGE, agentDirectoryKey, agentKey, chainDirectoryKey, chainKey } from "@agentx/contracts";
 import { auditEventOfRow } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
@@ -67,15 +67,15 @@ function world(options: { tasks?: boolean } = {}) {
       },
     } }),
   };
-  let caller = ADMIN, webApp = true;
+  let caller = ADMIN, mayChange = true;
   const as = (id: string) => { caller = id; };
-  /** DEC 254zzz91: a change from a client other than the Rovara website's own (the CLI's token, an AI tool's). */
-  const fromTool = () => { webApp = false; };
+  /** #1648: a change from a sign-in client that is neither the Rovara website's own nor the Rovara CLI's token. */
+  const fromTool = () => { mayChange = false; };
   const call = async (method: string, path: string, body?: unknown) => {
     const request = { method, path, headers: {}, requestId: "r", ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) };
     const companyId = (db.get(membershipKey(caller).pk, "COMPANY") as { companyId?: string } | undefined)?.companyId ?? A;
     try {
-      return { status: 200, body: await routeCompanyMembers(ctx, { caller: { developerId: caller, sessionId: `s-${caller.slice(0, 4)}`, amr: "slack", name: NAMES[caller]! }, companyId, webApp }, request, new URL(path, "https://broker.example.test")) as Record<string, unknown> };
+      return { status: 200, body: await routeCompanyMembers(ctx, { caller: { developerId: caller, sessionId: `s-${caller.slice(0, 4)}`, amr: "slack", name: NAMES[caller]! }, companyId, mayChange }, request, new URL(path, "https://broker.example.test")) as Record<string, unknown> };
     } catch (error) {
       if (!(error instanceof AgentXError)) throw error;
       return { status: error.statusCode, body: { error: { code: error.code, message: error.message.slice(error.code.length + 2) } } as Record<string, unknown> };
@@ -362,11 +362,11 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
     expect(await h.finish(LEAVER, { requestId, successorId: ADMIN })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER));
   });
 
-  it("only from the website, only an owner or admin, only in the person's own company, only for a removed person with a hand-over waiting", async () => {
+  it("only from the website or the CLI, only an owner or admin, only in the person's own company, only for a removed person with a hand-over waiting", async () => {
     const h = world(); await stuck(h);
     const body = () => ({ requestId: randomUUID(), successorId: ADMIN });
     h.fromTool();
-    expect(await h.finish(LEAVER, body())).toEqual(refusal(403, "FORBIDDEN", ON_THE_WEBSITE_MESSAGE));
+    expect(await h.finish(LEAVER, body())).toEqual(refusal(403, "FORBIDDEN", PEOPLE_CHANGE_CLIENTS_MESSAGE));
     const web = world(); await stuck(web);
     web.as(OTHER);
     expect(await web.finish(LEAVER, body())).toEqual(refusal(404, "NOT_FOUND", MEMBER_NOT_FOUND));

@@ -65,7 +65,7 @@ If the invite doesn't work, your teammate sees one of these:
 | `This sign-in has no verified email` | The account they signed in with gives Rovara no verified email, for example Slack from another workspace. Sign in with GitHub or the company login. |
 | `this invite did not work: it may have expired, been used already or been withdrawn` | Rovara gives one answer for all three. Ask for a new invite. |
 
-Through the API, `POST /v1/dev/company/preapprovals` makes an invite, `GET /v1/dev/company/preapprovals` lists them, and `DELETE /v1/dev/company/preapprovals/{emailHash}` withdraws one. The `emailHash` is the SHA-256 of the email, trimmed and lower-cased. The Rovara web app can also resend an invite with a new link (`POST …/{emailHash}/resend`). An invite can't make someone an admin.
+Through the API, `POST /v1/dev/company/preapprovals` makes an invite, `GET /v1/dev/company/preapprovals` lists them, and `DELETE /v1/dev/company/preapprovals/{emailHash}` withdraws one. The `emailHash` is the SHA-256 of the email, trimmed and lower-cased. `POST …/{emailHash}/resend` gives a pending invite a new link and a new expiry; the old link stops working. The Rovara web app and the Rovara CLI's own sign-in can resend; another sign-in client can't. An invite can't make someone an admin.
 <!-- Source: packages/cli/src/company/invites.ts; packages/cli/src/developer/login.ts; packages/broker/src/aws/developer-routes.ts; packages/broker/src/aws/company-preapproval-list.ts; packages/broker/src/developer/company-membership.ts; packages/broker/src/developer/providers.ts; PrepLabsAI/Rovara-Code#829; PrepLabsAI/Rovara-Code#1647. -->
 
 ## Connect GitHub and create projects

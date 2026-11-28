@@ -1,4 +1,4 @@
-import { CLIENT_SCOPES } from "@agentx/contracts";
+import { CLIENT_SCOPES, PEOPLE_CHANGE_CLIENTS_MESSAGE } from "@agentx/contracts";
 import { expect, it, vi } from "vitest";
 import { stubCallbackSigningKeySecret } from "../support/callback-key.js";
 import { PERSON, TIME } from "../support/company-route-harness.js";
@@ -96,10 +96,12 @@ it("refuses resend for members, another company's admins, and non-pending invite
   expect(stale.identity.db.find((row) => row.entityType === "COMPANY_LOG" && row.event === "company-preapproval-resend")).toHaveLength(0);
 });
 
-it("requires the website client for resend and rejects malformed expiry input", async () => {
+it("refuses resend from a full-access client that is neither the website's nor the CLI's, and rejects malformed expiry input", async () => {
   const h = await registeredInviteWorld(true, false);
   h.member(A, "admin");
-  expect((await h.send("POST", `${path}/${hash}/resend`, { expiresInHours: 24 })).statusCode).toBe(403);
+  const refused = await h.send("POST", `${path}/${hash}/resend`, { expiresInHours: 24 });
+  expect(refused.statusCode).toBe(403);
+  expect(JSON.parse(refused.body)).toMatchObject({ error: { code: "FORBIDDEN", message: PEOPLE_CHANGE_CLIENTS_MESSAGE } });
   expect(h.forwarded).toEqual([]);
   const normal = await registeredInviteWorld(true, true);
   expect((await normal.send("POST", path, { email, role: "member", expiresInHours: 24 })).statusCode).toBe(200);
@@ -228,4 +230,14 @@ it.each(["admin", "owner", "member"] as const)("full-access client still needs l
   for (const method of ["POST", "DELETE"] as const) expect((await h.call(method)).statusCode).toBe(role === "member" ? 404 : 200);
   expect(h.forwarded).toHaveLength(role === "member" ? 0 : 2);
   for (const event of h.forwarded) expect(event).toMatchObject({ companyId: A, createdBy: PERSON });
+});
+
+// #1648 (owner decision 2026-11-28): the Rovara CLI's own token resends, as the website does.
+it("the CLI's own token resends a pending invite and gets the new link once", async () => {
+  const h = await inviteWorld();
+  expect((await h.post()).statusCode).toBe(200);
+  const resent = await h.resend(hash, { expiresInHours: 48 });
+  expect(resent.statusCode).toBe(200);
+  expect((JSON.parse(resent.body) as { invite: { secret: string } }).invite.secret).toMatch(/^rvlink_/);
+  expect(h.forwarded[1]).toMatchObject({ kind: "company-preapproval-resend", companyId: A, emailHash: hash, expiresInHours: 48, createdBy: PERSON });
 });

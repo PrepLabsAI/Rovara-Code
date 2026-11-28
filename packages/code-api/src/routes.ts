@@ -178,7 +178,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/company/preapprovals", requires: "full" },
   // #1647: the company's invites (a live owner or admin), for `rovara company invites`.
   { method: "GET", path: "/v1/dev/company/preapprovals", requires: "full" },
-  // INVITE-RESEND (DEC 254zzz184): the website-only resend remains behind full access and the route's live company role check.
+  // INVITE-RESEND (DEC 254zzz184): the resend stays behind full access and the route's live company role check; since #1648 the Rovara CLI's token may make it too.
   { method: "POST", path: "/v1/dev/company/preapprovals/{inviteId}/resend", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/preapprovals/{emailHash}", requires: "full" },
   // Lane LM8: the lessons API of one project of the caller's company (core-host/lessons-api.ts). Full access only, like the other company-admin routes; live membership and the project's roster still apply.
