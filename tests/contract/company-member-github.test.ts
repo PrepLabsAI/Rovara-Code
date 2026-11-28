@@ -86,7 +86,9 @@ describe("GitHub-signed-in company admins (DEC 254n)", () => {
     const run = async (amr: "github" | "slack") => {
       const h = world(amr); h.as(id);
       const answers = [];
-      for (const entry of script) { const [method, path, body] = entry as readonly [string, string, unknown?]; answers.push(await h.call(method, path, body)); }
+      // #1648: the member list says how each person signs in (`signsInWith`), which is the one thing that differs by design: it is left out of the comparison.
+      const unlabelled = (answer: unknown): unknown => JSON.parse(JSON.stringify(answer), (key, value: unknown) => (key === "signsInWith" ? undefined : value));
+      for (const entry of script) { const [method, path, body] = entry as readonly [string, string, unknown?]; answers.push(unlabelled(await h.call(method, path, body))); }
       return { answers, forwarded: h.forwarded, state: [OWNER, ADMIN, MEMBER, TARGET, OTHER, OTHER_TARGET].map((p) => [h.role(p), h.revoked(p)]) };
     };
     const slack = await run("slack");

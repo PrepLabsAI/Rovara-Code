@@ -2,10 +2,11 @@
 // A person in no company is told so by the server in its own words; a member who is not an owner or admin is refused with the reason.
 import { COMPANY_DETAILS_PATH, CompanyRenameBodySchema, agentXError } from "@agentx/contracts";
 import type { Command } from "commander";
+import { companyMembers, companyRemove, companyRole, type ChangeIo } from "./people.js";
 import type { DeveloperSessionDeps } from "../developer/session.js";
 import { formatSuccess } from "../output.js";
 import { appRequest, result, str, type AppResult, type Body } from "../session/app-request.js";
-import { companyInvite, companyInviteWithdraw, companyInvites, inviteHours } from "./invites.js";
+import { companyInvite, companyInviteResend, companyInviteWithdraw, companyInvites, inviteHours } from "./invites.js";
 
 const ROLE_WORDS: Record<string, string> = { owner: "owner", admin: "administrator", member: "member" };
 
@@ -39,6 +40,9 @@ export interface CompanyCommandContext {
   developerEnv: (command: Command) => string | undefined;
   globalOptions: (command: Command) => { json: boolean };
   write: (text: string) => void;
+  /** #1648: where a change says what it will do (stderr), and how it asks first: with --yes it answers yes. */
+  tell: (line: string) => void;
+  confirmer: (yes: boolean) => (question: string) => Promise<boolean>;
 }
 
 export function registerCompanyCommands(program: Command, context: CompanyCommandContext): void {
@@ -70,4 +74,36 @@ export function registerCompanyCommands(program: Command, context: CompanyComman
     .description("withdraw an invite, so its command no longer works (a company owner or administrator only)")
     .argument("<email>", "the invited email (or the invite's full hash)")
     .action(async (email: string, _options: unknown, command: Command) => print(command, await companyInviteWithdraw(context.developerSession(), context.developerEnv(command), email)));
+  invites
+    .command("resend")
+    .description("give a pending invite a new link and a new expiry; the old link stops working; prints the new one-time command (a company owner or administrator only)")
+    .argument("<email>", "the invited email")
+    .option("--expires-in-hours <hours>", "how long the new link works, 1 to 720 hours (default 168, one week)")
+    .action(async (email: string, options: { expiresInHours?: string }, command: Command) => print(command, await companyInviteResend(context.developerSession(), context.developerEnv(command), email, inviteHours(options.expiresInHours))));
+  registerPeopleCommands(company, context, print);
+}
+
+/** #1648: members, roles and removal (a company owner or administrator; the server checks the rules again). */
+function registerPeopleCommands(company: Command, context: CompanyCommandContext, print: (command: Command, answer: AppResult) => void): void {
+  const io = (yes: boolean): ChangeIo => ({ tell: context.tell, confirm: context.confirmer(yes) });
+  const session = () => context.developerSession();
+  company
+    .command("members")
+    .description("who is in your company: name, email, role, how they sign in and when they joined (a company owner or administrator only)")
+    .option("--all", "also show people who were removed", false)
+    .action(async (options: { all: boolean }, command: Command) => print(command, await companyMembers(session(), context.developerEnv(command), options)));
+  company
+    .command("role")
+    .description("change a member's role to member, admin or owner (an owner or administrator; only an owner changes an owner or makes one); shows the change and asks first")
+    .argument("<member>", "the member's email, name or person id")
+    .argument("<role>", "member, admin or owner")
+    .option("--yes", "make the change without asking", false)
+    .action(async (member: string, role: string, options: { yes: boolean }, command: Command) => print(command, await companyRole(session(), context.developerEnv(command), member, role, io(options.yes))));
+  company
+    .command("remove")
+    .description("remove a member from your company and hand what they own to you (or --to someone else); shows what moves and asks first")
+    .argument("<member>", "the member's email, name or person id")
+    .option("--to <member>", "the member who takes over their agents, chains, projects and open tasks (default: you)")
+    .option("--yes", "make the change without asking", false)
+    .action(async (member: string, options: { to?: string; yes: boolean }, command: Command) => print(command, await companyRemove(session(), context.developerEnv(command), member, options.to === undefined ? {} : { to: options.to }, io(options.yes))));
 }
