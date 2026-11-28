@@ -61,6 +61,10 @@ export function slackAnswerThreadId(thread: { teamId: string; channelId: string;
 /** The words the Slack door says itself (the answer's own words are the answer service's). */
 export const SLACK_ANSWER_WORDS = {
   looking: "Looking...",
+  // #1668: what the thread hears when the answer service declines a request nothing else in Slack answers ("Just answer", a `chat:` request, a plain reply in a thread, a routed question).
+  notAvailable: "I can't answer questions here yet.",
+  noRole: "You need a role on this project before I can answer here.",
+  badQuestion: "Ask me a question of up to 1,000 characters.",
 } as const;
 
 /** The most one Slack section holds is 3,000 characters; an answer is cut into sections below that. */

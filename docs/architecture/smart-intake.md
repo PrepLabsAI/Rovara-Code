@@ -19,7 +19,7 @@ causes, both in the routing step:
 | --- | --- | --- |
 | 1. Prefix | `chat:`, `quick:`, `full:` (and `workflow ...:`) choose for the person, as before. | none |
 | 2. Small talk | The whole message is a greeting, thanks or "what can you do?" (fixed vocabulary, at most 80 characters). A fixed friendly reply says what the assistant can do. No card, nothing queued, nothing started. | none |
-| 3. Classifier | `question` (now also greetings, thanks, small talk, reviews, summaries) goes to the chat agent. | one small call |
+| 3. Classifier | `question` (now also greetings, thanks, small talk, reviews, summaries) goes to the answer service. | one small call |
 | 4. Small change | Clear and low risk: Quick starts on its own (owner decision 134) and the thread hears "I started it as a quick change: plan → code → checks → draft PR", with a Stop button. Otherwise the card with Start as the primary button; `full` and `answer` are one reply away. | (same call) |
 | 5. Large change | Card: suggests Full with a fixed reason (a feature, several parts, or decisions first). | (same call) |
 | 6. Unclear or failed | The three-choice card, now with a recommendation: *Just answer*, because it changes no code. This is also the fallback whenever the classifier fails. | (same call) |
@@ -111,7 +111,7 @@ step 6 above for those messages (the three-button card is now shown only when th
 | Question, or unclear and read cleanly | The answer service answers in the thread; one message, edited in place. |
 | Small change, large change | As before (Quick starts on its own for a clear small change, or a card). |
 | Classifier down, invalid or timed out | The three-button card, as before. |
-| The answer was declined (no company workspace or core answers, no role, a thread that holds a task, a message the service does not take) | Nothing is said; the request goes the way it always did (the chat agent for a question, the card for an unclear message). |
+| The answer was declined (no core answers, no role, a thread that holds a task, a message the service does not take) | An unclear message gets the card. A question, and every request below that only the answer service answers, hears the decline in fixed words (#1668). |
 
 How it is wired:
 
@@ -131,7 +131,23 @@ How it is wired:
   (`cardText`), so a press ("Starting this on Quick..."), a failed start and a finished start never replace the answer with a card question. A second answer in the same thread replaces an earlier answer's
   unpressed choice; it never replaces a card question that waits or a choice that is starting.
 - **Follow-ups.** After an answer, the same person's plain replies in the thread for 24 hours are routed again (decision 147) and reach the answer service with the same thread, so "and partial refunds?" needs
-  no new context. An @mention reply inside the thread still reaches the chat agent, as before.
+  no new context. An @mention reply inside the thread, a `chat:` request and the card's *Just answer* go to the answer service too (#1668).
 - **Nothing is spent without an answers model.** Until the gateway's answers purpose is wired (L4-E) the hosted answer is `not_set_up`: the thread hears the fixed words "Answers are not set up here yet." in the one
-  message, with no button, and nothing is spent or recorded (lead 4's instruction; the chat agent does not answer that question). A core that does not serve answers at all (no company workspace, the engine
-  switch off, no answers wiring) still declines, and the request goes the old way.
+  message, with no button, and nothing is spent or recorded (lead 4's instruction). A core that does not serve answers at all (no company workspace, the engine
+  switch off, no answers wiring) still declines: an unclear message gets the card, and a question hears the decline (#1668).
+
+## No chat agent on the Slack queue (#1668)
+
+The Slack queue never runs the old chat agent. Every control-plane route it used (its thread workspace, conversations, connector tools, task and pull-request submits, operations, the project model)
+finds a project by name alone, in the old no-company layout, so on a company install each one is refused. What each queued request does now (`packages/slack-service/src/slack-queue.ts`):
+
+| Request | Goes to |
+|---|---|
+| A plain top-level mention (routed) | Small talk, the classifier, then the answer service, the automatic Quick start or the card, as above. |
+| *Just answer* (the button or a typed `answer`), a `chat:` request, a plain reply in a thread | The answer service only. A decline is said in fixed words; an answer service that fails says "Couldn't answer that just now." |
+| A task-thread question | Only an old-engine task's thread sends one (the ingress answers a core task's mention itself). Its note is saved, and its sender is told so privately. |
+
+Whatever happens, the thread hears something and the request is done, so SQS never redelivers it into the same failure. A request that still fails is logged with the control plane's HTTP status and
+error code (`message.retry_scheduled`, `answer.failed`), never its message.
+
+Channel adapters and Slack through the channel API keep the chat agent's path until they are rebuilt on the company's services.

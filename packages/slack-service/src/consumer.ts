@@ -1,4 +1,5 @@
 import type { TaskQuestionRoute } from "@agentx/contracts";
+import { errorFields } from "./error-fields.js";
 import { HANDOFF_MILLISECONDS, TurnHandedOffError } from "./interrupted-turn.js";
 import type { ServiceLog } from "./processor.js";
 
@@ -172,11 +173,8 @@ export async function processGroup<M>(
         await release(queue, group.slice(index), "handed_off", log);
         return;
       }
-      // Leave this and later messages of the thread in flight; SQS redelivers them in order after the visibility timeout.
-      log("message.retry_scheduled", {
-        receiveCount: entry.receiveCount,
-        errorName: error instanceof Error ? error.name : "unknown",
-      });
+      // Leave this and later messages of the thread in flight; SQS redelivers them in order after the visibility timeout. #1668: a control-plane refusal is named (status and code).
+      log("message.retry_scheduled", { receiveCount: entry.receiveCount, ...errorFields(error) });
       return;
     } finally {
       clearInterval(heartbeat);
