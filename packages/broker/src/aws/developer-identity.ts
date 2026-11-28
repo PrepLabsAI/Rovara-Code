@@ -235,7 +235,7 @@ export function extraPublicKeysFromEnvironment(env: NodeJS.ProcessEnv, kms: Para
 let built: ReturnType<typeof createDeveloperIdentityHandler> | undefined;
 
 
-export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, workspaces?: SlackCallerWorkspaces, legacyTeamId?: string): ReturnType<typeof createDeveloperIdentityHandler> {
+export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, workspaces?: SlackCallerWorkspaces): ReturnType<typeof createDeveloperIdentityHandler> {
   const region = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
   const config = developerIdentityConfigFromEnvironment(env);
   const secrets = new SecretsManagerClient(region);
@@ -290,7 +290,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
       ...(github === undefined ? {} : { github }),
     },
     directory,
-    ...(workspaces === undefined ? {} : { directoryForWorkspace: createWorkspaceSlackDirectory({ legacy: directory, workspaces, fetch, now, ...(legacyTeamId === undefined ? {} : { legacyTeamId }) }) }),
+    ...(workspaces === undefined ? {} : { directoryForWorkspace: createWorkspaceSlackDirectory({ workspaces, fetch, now }) }),
     now,
     log,
     // Guided onboarding PR 4: Add to Slack's Slack side, beside the Slack app's client secret.
@@ -311,20 +311,14 @@ export const handler = async (event: HttpApiV2Event | ChannelMembersRequest | Ta
 
 /** One directory per company/team, with a TOTAL bound across all workspaces in this process. */
 export function createWorkspaceSlackDirectory(options: {
-  legacy: ReturnType<typeof slackDirectory>;
   workspaces?: SlackCallerWorkspaces;
-  /**
-   * L2-2 PR 18c: the install's team, and a request naming no workspace, keep today's answer exactly. Company mode needs company sign-in, and with company sign-in on and no
-   * company directory today's DeveloperIdentity answers every directory read "slack_unavailable" (server.ts); refusing here gives that same answer.
-   */
-  legacyTeamId?: string;
   fetch: typeof fetch;
   now(): number;
 }) {
   const cache = new Map<string, ReturnType<typeof slackDirectory>>();
   return async (value: unknown): Promise<ReturnType<typeof slackDirectory>> => {
-    if (options.workspaces === undefined) return options.legacy;
-    if (options.legacyTeamId !== undefined && (value === undefined || (value !== null && typeof value === "object" && (value as { teamId?: unknown }).teamId === options.legacyTeamId))) throw new SlackWorkspaceRefused();
+    // #1650: every workspace's directory is its company's, the install's own included (its token may be the install's, slack-workspace-tokens.ts). No company, no directory.
+    if (options.workspaces === undefined) throw new SlackWorkspaceRefused();
     const workspaces = options.workspaces;
     try {
       const parsed = SlackWorkspaceScopeSchema.safeParse(value);
@@ -341,10 +335,10 @@ export function createWorkspaceSlackDirectory(options: {
   };
 }
 
-/** L2-2 PR 18c: with Slack company mode on (slack-company-wiring.ts), the company directory for other teams; off, today's handler. */
+/** L2-2 PR 18c: the company directory for every Slack workspace (slack-company-wiring.ts); with no wiring, none. */
 function identityFromEnvironment(env: NodeJS.ProcessEnv): ReturnType<typeof createDeveloperIdentityHandler> {
   const region = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
   const dynamo = new DynamoDBClient(region);
   const wiring = slackCompanyDependenciesFromEnvironment(env, { documentClient: DynamoDBDocumentClient.from(dynamo), dynamo, secrets: new SecretsManagerClient(region) });
-  return wiring === undefined ? createAwsDeveloperIdentityHandler(env) : createAwsDeveloperIdentityHandler(env, wiring.workspaces, wiring.legacyTeamId);
+  return wiring === undefined ? createAwsDeveloperIdentityHandler(env) : createAwsDeveloperIdentityHandler(env, wiring.workspaces);
 }

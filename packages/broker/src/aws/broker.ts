@@ -5,10 +5,9 @@ import { isServerReadRequest } from "./developer-routes.js";
 import { createHostedBrokerCoreServices } from "./core-job-services.js"; import { codeSettingsReader, companyCodeSettingsReader } from "./project-code-settings.js"; import { hostedPolicySource } from "./core-policy-source.js";
 import { guardCoreProjectSource, planCoreProjectWrites, planCanonicalProjectIdentity, coreProjectSnapshotFence } from "./core-project-backfill.js"; import { coreCopyRefusalWords } from "./core-copy-refusal.js";
 import { listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
-import { createSlackPersonResolver, slackBindingCompany, slackCompanyPerson, slackCompanyProject, type SlackCompanyDependencies } from "./slack-person.js";
+import { createSlackPersonResolver, slackBindingCompany, slackCompanyPerson, slackCompanyProject } from "./slack-person.js";
 import { latestRevisionRowFor } from "./company-layout.js";
 import { slackChannelBindingKeyFor } from "./slack-company-layout.js";
-import { installTeamOnLegacyPath, splitBySlackTeam, withoutSlackCompanyMode } from "./slack-company-split.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { askSlackAnswerForIdentity } from "./slack-answers.js";
 import { askSlackModelAccessForIdentity } from "./slack-model-access.js";
@@ -35,10 +34,6 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, projectCatalogKey, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, type PlanApprovalRef, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
 import { selectE2EExecutionPlan } from "@agentx/contracts/e2e-execution-plan";
 import { compileE2EScenarios, collectE2EActualCliRun, e2eSnapshotSourceDigest, parseE2EFirstPartyCapture, e2ePrivateTransferMaxBytes } from "@agentx/verifier";
-
-
-
-
 import type { AuthenticatedIdentity } from "../auth.js";
 import { adminReader, queryAllItems, type AdminReadDependencies } from "./admin-reads.js";
 import { outcomeMetric } from "./admin-change-audit.js";
@@ -75,28 +70,17 @@ import { companyRenameThroughLambda } from "./company-details-routes.js"; import
 import { createHostedLessonsPeople } from "./hosted-lessons-people.js"; import { hostedLessonsSlack } from "./hosted-slack-thread.js";
 import { hostedLessonsLearning } from "../core-host/hosted-learning.js";
 import { CORE_MODEL_ACCESS_PATH, brokerCoreModuleDeps, createBrokerCoreRoot, taskTokensFromEnvironment, withCoreRoutes } from "./core-engine-root.js";
-
-
 import { isPageRefusal, writeCommentAnswer, type SlackRequestQueue } from "../developer/page-comments.js";
 import { loadWorkflowDocument, readObjectText as readStoredText } from "../developer/plan-artifacts.js";
-
-
-
-
-
 import { requireProject } from "./project-records.js";
 import { admitProjectSetupRuntime, projectSetupBindingDigest, projectSetupRuntimeKey, ProjectSetupRuntimeRecordSchema, setupSessionInstance } from "./project-setup-runtime-catalog.js";
 import { projectSetupTerminalAuthorityChecks } from "./project-setup-terminal-conditions.js";
 import { verifyProjectSetupCapability } from "./project-setup-capability.js";
 import { issueProjectSetupCapability } from "./project-setup-capability.js";
 import { deriveProjectSetupSourceSmoke } from "../e2e/project-setup-source-smoke.js";
-
-
 import { e2eRegisteredRuntimeKey, readReadyE2ERuntimeProfiles } from "./e2e-runtime-readiness.js";
 import { planSetupAccountWrites } from "./e2e-account-registry.js";
 import { E2EAccountRegistryError } from "../e2e/application-account-registry.js";
-
-
 import { isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop } from "./slack-core-stop.js";
 import {
   TERMINAL, getItem, issueCapability, operationKey, operationRecord, outboxRecord, publicOperation, requestCancellation, requireOperation,
@@ -106,14 +90,7 @@ import { developerFooter, inertName, taskKey, taskOwnerKey, taskOwnerSubject, ta
 import { limitReached, readWorkspaceLimits } from "../developer/limits.js";
 import { AWS_TEMPORARY_MESSAGE, GATED_TASK_PULL_REQUEST_ACTION_REFUSAL, GATED_TASK_PULL_REQUEST_REFUSAL, GATED_TASK_TURN_REFUSAL, UNEXPECTED_REQUEST_MESSAGE, hashJson, isConditional, isTemporaryAwsError, workerPrompt } from "./broker-shared.js";
 import { isExactFeatureE2ESourceSnapshot } from "../e2e/feature-plan-planning-context.js";
-
-
-
-
 import { assertNoRequalifyHold, rethrowAsDeferredIfHeld, requalifyHoldFence, requalifySetupWorkRow } from "../e2e/requalify-hold.js";
-
-
-
 import { EGRESS_ADDRESSES_VARIABLE, SLACK_ANSWER_SERVICE_PATH, SLACK_MODEL_ACCESS_SERVICE_PATH, OrgIdSchema, QuickAutoStartRequestSchema, REQUEST_ROUTE_MESSAGE_MAX, SLACK_INTAKE_RECORD_SECONDS, type QuickAutoStartResult } from "@agentx/contracts"; import { EVIDENCE_RETENTION_TAGS } from "../core-host/hosted-evidence.js";
 import { quickAutoStartRefusal } from "../core/intake/quick-auto-start.js";
 
@@ -130,15 +107,8 @@ import { companyInvitesThroughLambda, companyPreapprovalsThroughLambda, companyS
 import { companyMemberActionsThroughLambda } from "./company-member-forwarding.js"; import { githubLinkWiringFromEnvironment } from "./github-link-wiring.js"; import { signInLinksThroughLambda } from "./sign-in-link-routes.js";
 import { companyImportThroughLambda } from "./company-import-forwarding.js";
 import type { DeveloperTaskActions, ExtraItems, TransactItems } from "./developer-task-actions.js";
-import { adminShareMode, confirmTaskPeopleProposal, releaseFinishedTasksOf, getTaskPeople, markWorkflowThreadNoteAnswered, routeDeveloperTaskRequest, submitSlackTaskOwnership, submitSlackTaskPeopleRole, workflowTaskAnswerContext } from "./developer-tasks.js";
+import { adminShareMode, releaseFinishedTasksOf, markWorkflowThreadNoteAnswered, routeDeveloperTaskRequest, workflowTaskAnswerContext } from "./developer-tasks.js";
 import { createDeveloperApiConfiguration } from "./workflow-dependencies-configuration.js";
-
-
-
-
-
-
-
 import { credentialRefusals, preflightConnectors, registrationWarnings, type PreflightOutcome } from "./registration-preflight.js";
 import { dynamoTurnRecordSource } from "./turns.js";
 import { createCodeBuildGateway } from "../codebuild.js";
@@ -146,9 +116,6 @@ import { RepositoryGrantService } from "../repository-access.js"; import { excha
 import { publicWorkspace } from "../workspaces.js";
 import { SessionManager } from "./sessions.js"; import { loadCallbackSigningKey } from "./callback-signing-key.js"; // one line: no line of broker.ts moves (the company inventory pins its sites by line)
 import { STUCK_SETUP_MESSAGE } from "./stuck-setup.js";
-
-
-
 import { adaptHttpApiEvent, identityFromJwtClaims, isAssumedRoleOf, ownerKeyForSubject, parseRuntimeBinding, requiredEnvironment, type AdaptedHttpRequest, type HttpApiV2Event } from "./lambda.js";
 import { slackWorkflowCaller } from "./slack-workflow-caller.js";
 import { can, resolveTaskAccess, type TaskAccess, type TaskAction } from "../developer/task-access.js";
@@ -410,26 +377,8 @@ export function createAwsBrokerHandler(input: AwsBrokerInput) {
   if (Buffer.byteLength(dependencies.callbackSigningKey, "utf8") < 32) {
     throw new Error("CALLBACK_SIGNING_KEY must contain at least 32 bytes");
   }
-  // L2-2 PR 18b (slack-company-split.ts): without `workspaces` (Slack company mode off) this is today's handler, unchanged. With it, SLACK_TEAM_ID's team and every request
-  // naming no team get a handler built without `workspaces` (today's legacy path); every other team gets the company path.
-  const company = dependencies.workspaces === undefined ? undefined
-    : brokerEventHandler(core, { ...dependencies, ...(dependencies.companies === undefined && dependencies.slackCompanies !== undefined ? { companies: dependencies.slackCompanies } : {}) });
-  // #1300: the install's team takes today's handler only while its workspace binding names the built-in company; moved to a named company, it is served like any other team.
-  const legacyTeam = dependencies.slackWorkspaceLegacyTeamId;
-  const workspaces = dependencies.workspaces;
-  const installOnLegacy = legacyTeam === undefined || workspaces === undefined ? undefined : installTeamOnLegacyPath((team) => workspaces.requireCompany(team), legacyTeam);
-  return splitBySlackTeam(brokerEventHandler(core, company === undefined ? dependencies : installTeamView(dependencies)), company, legacyTeam, installOnLegacy);
-}
-
-/**
- * The install team's legacy view (withoutSlackCompanyMode), which also knows the install team's company (DEC 254zzz80, R2-F1): its channel bindings are read in a NAMED company's
- * own partition, and its Slack start becomes that company's start (installTeamCompanyMode). The built-in company keeps today's legacy view exactly.
- */
-function installTeamView(dependencies: AwsBrokerDependencies): AwsBrokerDependencies {
-  const workspaces = dependencies.workspaces!;
-  const companies = dependencies.companies ?? dependencies.slackCompanies;
-  return { ...withoutSlackCompanyMode(dependencies, dependencies.slackWorkspaceLegacyTeamId ?? ""), installTeamCompany: (team: string) => workspaces.requireCompany(team),
-    installTeamCompanyMode: { workspaces, ...(companies === undefined ? {} : { companies }) } };
+  // #1650: one handler for every Slack workspace, through its company. Without `workspaces` (no Slack company wiring) every Slack path refuses.
+  return brokerEventHandler(core, { ...dependencies, ...(dependencies.companies === undefined && dependencies.slackCompanies !== undefined ? { companies: dependencies.slackCompanies } : {}) });
 }
 
 /**
@@ -671,15 +620,15 @@ async function routeSetupApproval(dependencies: AwsBrokerDependencies, request: 
 }
 
 async function handleSlackModelAccessService(dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, requestId: string): Promise<ReturnType<typeof json>> {
-  const bindings = createSlackWorkspaceBindings({ client: dependencies.documentClient, tableName: dependencies.tableName, legacyTeamId: dependencies.slackWorkspaceLegacyTeamId });
+  const bindings = createSlackWorkspaceBindings({ client: dependencies.documentClient, tableName: dependencies.tableName });
   return json(await askSlackModelAccessForIdentity({
-    companyMode: dependencies.workspaces !== undefined || (dependencies as SlackCompanyDependencies).slackInstallTeamOnly !== undefined, companyOf: (team) => bindings.companyOf(team),
+    companyMode: dependencies.workspaces !== undefined, companyOf: (team) => bindings.companyOf(team),
     env: dependencies.slackModelAccess?.env ?? {}, taskTokens: dependencies.slackModelAccess?.taskTokens,
   }, identity), requestId);
 }
 
 async function handleSlackAnswerService(dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, request: BrokerHttpRequest): Promise<ReturnType<typeof json>> {
-  const view = identity.slack === undefined ? dependencies : await namedInstallTeamView(dependencies, identity.slack.thread.teamId);
+  const view = dependencies;
   return json(await askSlackAnswerForIdentity({ company: view, core: view.developer?.coreApp }, identity, parseBody(request.body)), request.requestId);
 }
 
@@ -827,8 +776,8 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
   };
   const slackHooks = {
     brokerLogLine,
-    namedInstallTeamView, developerTaskActions, unexpectedErrorAnswer, replyNotSavedAnswer,
-    stopSlackThreadTask, authorizeSlackTaskAction, confirmSlackTaskPeople, handleSlackTaskPeople,
+    developerTaskActions, unexpectedErrorAnswer, replyNotSavedAnswer,
+    stopSlackThreadTask, authorizeSlackTaskAction,
     startSlackWorkflow, recordSlackIntake, companySlackCaller, recordSlackThreadNote,
     answerCoreTaskLegacyPress, answerRetiredSlackPress,
     dispatchSlackCorePress: async (slackView: AwsBrokerDependencies, event: unknown) => (isSlackCorePressEvent(event) ? answerSlackCorePress(slackView.developer?.coreTasks, event, (thread, userId) => companySlackCaller(slackView, thread, userId)) : undefined),
@@ -933,7 +882,6 @@ async function verifyCompanySlackPressAccess(
   dependencies: AwsBrokerDependencies,
   event: { thread: SlackThread; userId: string },
 ): Promise<{ statusCode: number; headers: Record<string, string>; body: string } | undefined> {
-  if (dependencies.workspaces === undefined) return undefined;
   try { await companySlackCaller(dependencies, event.thread, event.userId); return undefined; }
   catch { return json({ refused: true, message: SLACK_WEB_SIGNIN_NOTICE }, "slack-ingress"); }
 }
@@ -979,10 +927,8 @@ async function answerRetiredSlackPress(
   event: { taskId: string; userId: string; thread: SlackThread; requestId: string },
   awsRequestId: string | undefined,
 ): Promise<{ statusCode: number; headers: Record<string, string>; body: string }> {
-  if (dependencies.workspaces !== undefined) {
-    try { await companySlackCaller(dependencies, event.thread, event.userId); }
-    catch { return json({ refused: true, message: SLACK_WEB_SIGNIN_NOTICE }, "slack-ingress"); }
-  }
+  try { await companySlackCaller(dependencies, event.thread, event.userId); }
+  catch { return json({ refused: true, message: SLACK_WEB_SIGNIN_NOTICE }, "slack-ingress"); }
   // Without an invoke's own request ID (a direct call), each answer is its own attempt.
   const attemptId = awsRequestId !== undefined && SLACK_REFUSAL_ID.test(awsRequestId) ? awsRequestId : randomUUID();
   console.log(JSON.stringify({ component: "broker", event: "slack.retired_button_pressed", taskId: event.taskId, requestId: event.requestId }));
@@ -2530,9 +2476,7 @@ async function slackServiceIdentity(
     return channelConversationIdentity(channelConversationDependencies(dependencies), conversation.ref, conversation.actor);
   }
   const context = parseSlackHeaders(request.headers);
-  let view: AwsBrokerDependencies;
-  try { view = await namedInstallTeamView(dependencies, context.thread.teamId); }
-  catch { throw agentXError("RUNTIME_UNAVAILABLE", "This Slack workspace is not available."); }
+  const view = dependencies;
   await companySlackCaller(view, context.thread, context.requester.userId);
   const binding = await getSlackBinding(view, context.thread.teamId, context.thread.channelId);
   if (!binding) throw agentXError("FORBIDDEN", "Slack channel is not bound to a project");
@@ -2558,7 +2502,7 @@ async function slackServiceIdentity(
   }
   if (dependencies.developer === undefined) throw agentXError("FORBIDDEN", "developer task workflows are not configured");
   let access: TaskAccess;
-  try { ({ access } = await slackTaskAccess(view, developerTaskActions(view), shared.taskId, context.requester.userId, "comment", false, context.thread)); }
+  try { ({ access } = await slackTaskAccess(view, developerTaskActions(view), shared.taskId, context.requester.userId, "comment", context.thread)); }
   catch { throw agentXError("FORBIDDEN", "this Slack member cannot continue the task"); }
   if (access.task.share?.teamId !== context.thread.teamId || access.task.share.channelId !== context.thread.channelId
     || access.task.share.threadTs !== context.thread.threadTs) throw agentXError("FORBIDDEN", "this task belongs to another Slack thread");
@@ -2696,11 +2640,10 @@ async function putSlackBinding(
     updatedAt: new Date().toISOString(),
   });
   await requireAdministrator(dependencies, identity, binding.projectName);
-  // DEC 254zzz80 (R2-F1): a NAMED company's binding is written in its own partition, for a project of its own partition; the built-in company as before.
-  const named = await slackBindingCompany(dependencies, binding.teamId);
-  if (!(named === undefined ? await slackCompanyProject(dependencies, binding.teamId, binding.projectName) : await latestRevisionRowFor(dependencies.documentClient, dependencies.tableName, named, binding.projectName) !== undefined)) {
-    throw agentXError("NOT_FOUND", "Slack channel binding not found");
-  }
+  // #1650: a binding is written only in the team's company's own partition, for a project of that company.
+  let named: OrgId;
+  try { named = await slackBindingCompany(dependencies, binding.teamId); } catch { throw agentXError("NOT_FOUND", "Slack channel binding not found"); }
+  if (await latestRevisionRowFor(dependencies.documentClient, dependencies.tableName, named, binding.projectName) === undefined) throw agentXError("NOT_FOUND", "Slack channel binding not found");
   const existing = await getSlackBinding(dependencies, binding.teamId, binding.channelId);
   if (existing && existing.projectName !== binding.projectName) {
     await requireAdministrator(dependencies, identity, existing.projectName);
@@ -2733,11 +2676,13 @@ async function deleteSlackBinding(
   const condition = reviewedBindingCondition(reviewed, binding);
   if (!binding) throw agentXError("NOT_FOUND", "Slack channel binding not found");
   await requireAdministrator(dependencies, identity, binding.projectName);
-  // DEC 254zzz80 (R2-F1): the row the read found: a NAMED company's own (its binding carries companyId), else the legacy one.
+  // The row the read found: the company's own (its binding carries companyId).
+  const company = (binding as { companyId?: string }).companyId;
+  if (company === undefined) throw agentXError("NOT_FOUND", "Slack channel binding not found");
   try {
     await dependencies.documentClient.send(new DeleteCommand({
       TableName: dependencies.tableName,
-      Key: slackChannelBindingKeyFor((binding as { companyId?: string }).companyId, teamId, channelId),
+      Key: slackChannelBindingKeyFor(company, teamId, channelId),
       ...condition,
     }));
   } catch (error) {
@@ -5105,7 +5050,6 @@ async function cancelWorkspaceTask(
 /** Resolve on each backend execution, including requests that waited in a queue. */
 async function companySlackCaller(dependencies: AwsBrokerDependencies, thread: SlackThread, userId: string): Promise<DeveloperCaller> {
   const legacy = slackWorkflowCaller(userId);
-  if (dependencies.workspaces === undefined) return legacy;
   try {
     const person = await slackCompanyPerson(dependencies, thread.teamId, userId);
     if (person.kind === "linked") return { developerId: person.personId, sessionId: legacy.sessionId, amr: legacy.amr, name: "Rovara member" };
@@ -5114,51 +5058,17 @@ async function companySlackCaller(dependencies: AwsBrokerDependencies, thread: S
 }
 
 async function slackWorkspaceEnabled(dependencies: AwsBrokerDependencies, thread: SlackThread): Promise<boolean> {
-  if (dependencies.workspaces === undefined) return dependencies.developer?.slackTeamId === thread.teamId;
   return await getSlackBinding(dependencies, thread.teamId, thread.channelId) !== undefined;
 }
 
 async function requireSlackTaskCompany(dependencies: AwsBrokerDependencies, thread: SlackThread, taskId: string): Promise<void> {
-  if (dependencies.workspaces === undefined) return;
   try {
+    if (dependencies.workspaces === undefined) throw new Error("no company");
     const company = await dependencies.workspaces.requireCompany(thread.teamId);
     const task = await getItem<DeveloperTaskRecord>(dependencies, taskKey(taskId));
     if (recordInCompany(task, company) && task !== undefined && await slackCompanyProject(dependencies, thread.teamId, task.project)) return;
   } catch { /* A foreign, missing or unreadable task has the same answer. */ }
   throw agentXError("TASK_NOT_FOUND", "no task here that you can see");
-}
-
-async function handleSlackTaskPeople(dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions,
-  event: SlackTaskPeopleReadEvent | SlackTaskPeopleChangeEvent | SlackTaskPeopleTakeOwnershipEvent) {
-  if (dependencies.workspaces !== undefined) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
-  if (dependencies.developer === undefined) throw agentXError("NOT_FOUND", "developer task workflows are not configured");
-  const thread = SlackThreadSchema.parse(event.thread);
-  const caller = await companySlackCaller(dependencies, thread, SlackRequesterSchema.shape.userId.parse(event.userId));
-  const taskId = randomUUIDSchema.parse(event.taskId);
-  const routeDeps = developerTaskRouteDependencies({ ...slackCallerRouteDependencies(dependencies), documentClient: dependencies.documentClient, tableName: dependencies.tableName, developer: dependencies.developer, now: Date.now, tasks }, caller);
-  const access = await resolveTaskAccess(routeDeps, caller, taskId, event.action === "task-people-read" ? "read" : event.action === "task-people-change" ? "peopleManage" : "takeOwnership");
-  if (access.task.share?.teamId !== thread.teamId || access.task.share.channelId !== thread.channelId || access.task.share.threadTs !== thread.threadTs) {
-    throw agentXError("FORBIDDEN", "this task belongs to another Slack thread");
-  }
-  if (event.action === "task-people-read") return getTaskPeople(routeDeps, caller, taskId);
-  const requestId = randomUUIDSchema.parse(event.requestId);
-  if (!Number.isSafeInteger(event.expectedPeopleRevision) || event.expectedPeopleRevision < 1) throw agentXError("CONFIG_INVALID", "People revision is invalid");
-  if (event.action === "task-people-take-ownership") return submitSlackTaskOwnership(routeDeps, caller, taskId, { requestId, expectedPeopleRevision: event.expectedPeopleRevision });
-  return submitSlackTaskPeopleRole(routeDeps, caller, taskId, { requestId, expectedPeopleRevision: event.expectedPeopleRevision,
-    slackUserId: SlackRequesterSchema.shape.userId.parse(event.slackUserId), role: event.role, teamId: thread.teamId, channelId: thread.channelId });
-}
-
-async function confirmSlackTaskPeople(dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskPeopleConfirmEvent) {
-  if (dependencies.workspaces !== undefined) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
-  if (dependencies.developer === undefined) throw agentXError("NOT_FOUND", "developer task workflows are not configured");
-  const thread = SlackThreadSchema.parse(event.thread);
-  const caller = await companySlackCaller(dependencies, thread, SlackRequesterSchema.shape.userId.parse(event.userId));
-  const taskId = randomUUIDSchema.parse(event.taskId);
-  const requestId = randomUUIDSchema.parse(event.requestId);
-  const routeDeps = developerTaskRouteDependencies({ ...slackCallerRouteDependencies(dependencies), documentClient: dependencies.documentClient, tableName: dependencies.tableName, developer: dependencies.developer, now: Date.now, tasks }, caller);
-  const access = await resolveTaskAccess(routeDeps, caller, taskId, "read");
-  if (access.task.share?.teamId !== thread.teamId || access.task.share.channelId !== thread.channelId || access.task.share.threadTs !== thread.threadTs) throw agentXError("FORBIDDEN", "this task belongs to another Slack thread");
-  return confirmTaskPeopleProposal(routeDeps, caller, taskId, requestId);
 }
 
 async function authorizeSlackTaskAction(dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskAuthorizationEvent) {
@@ -5178,12 +5088,9 @@ async function authorizeSlackTaskAction(dependencies: AwsBrokerDependencies, tas
   return { authorized: true };
 }
 
-async function startSlackWorkflow(view: AwsBrokerDependencies, event: SlackWorkflowStartEvent) {
-  if (view.developer === undefined) throw agentXError("NOT_FOUND", "developer task workflows are not configured");
-  const thread = SlackThreadSchema.parse(event.thread);
-  // DEC 254zzz80 (R2-F1): the install team of a NAMED company starts as that company (its linked person, its own binding, the core); the built-in company as before.
-  const dependencies = await namedInstallTeamView(view, thread.teamId);
+async function startSlackWorkflow(dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) {
   if (dependencies.developer === undefined) throw agentXError("NOT_FOUND", "developer task workflows are not configured");
+  const thread = SlackThreadSchema.parse(event.thread);
   const userId = SlackRequesterSchema.shape.userId.parse(event.userId);
   const caller = await companySlackCaller(dependencies, thread, userId);
   const requestId = randomUUIDSchema.parse(event.requestId);
@@ -5196,35 +5103,22 @@ async function startSlackWorkflow(view: AwsBrokerDependencies, event: SlackWorkf
   const threadOwnerKey = ownerKeyForSubject(SLACK_THREAD_OWNER_ISSUER, slackThreadSubject(thread));
   const existingThreadTask = await getItem<{ workspaceId?: string; closedAt?: string }>(dependencies, slackThreadKey(threadOwnerKey));
   // L4-U5c: in company mode, this company's own guard row for THIS request id is Slack's retry of the same event (it goes on to the core, whose idempotency answers the first task); any other row is a thread that already has a task.
-  const company = dependencies.workspaces === undefined ? undefined : await dependencies.workspaces.requireCompany(thread.teamId);
+  if (dependencies.workspaces === undefined) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
+  const company = await dependencies.workspaces.requireCompany(thread.teamId);
   if ((existingWorkflowThread !== undefined && !isOwnSlackStart(existingWorkflowThread, { companyId: company, requestId })) || (typeof existingThreadTask?.workspaceId === "string" && existingThreadTask.closedAt === undefined)) throw agentXError("WORKSPACE_BUSY", "this Slack thread already has a task; start the workflow in a new thread");
   // L4-U5b: a company the core serves starts the task on the core (no channel share: the core has none) and remembers this Slack thread, so the task's pause at Build, its pull request and its end are told here too.
   // Only where Slack runs in company mode (the thread can then be remembered and told); the single-workspace install keeps the start it always had.
-  const onCore = dependencies.workspaces === undefined || company === undefined ? undefined : await startSlackWorkflowOnCore(dependencies.developer.coreTasks, { caller, companyId: company, thread, userId, requestId, project: binding.projectName, instructions, workflowPath: event.workflowPath },
+  const onCore = await startSlackWorkflowOnCore(dependencies.developer.coreTasks, { caller, companyId: company, thread, userId, requestId, project: binding.projectName, instructions, workflowPath: event.workflowPath },
     brokerLogLine);
   if (onCore !== undefined) return { task: { taskId: onCore.taskId } };
   // The single-workspace install (no company mode) keeps the start it always had: the developer start route, which starts on the core where this install has one and otherwise refuses with the route's fixed words (the spec 056 workflow no longer starts tasks, #1275).
-  const developer = dependencies.workspaces === undefined ? dependencies.developer : { ...dependencies.developer, slackTeamId: thread.teamId };
+  const developer = { ...dependencies.developer, slackTeamId: thread.teamId };
   const routeDeps = developerTaskRouteDependencies({ ...slackCallerRouteDependencies(dependencies), documentClient: dependencies.documentClient, tableName: dependencies.tableName, developer, now: Date.now }, caller, thread);
   const request = {
     method: "POST", path: "/v1/dev/tasks", headers: {}, requestId,
     body: JSON.stringify({ requestId, project: binding.projectName, instructions, client: "slack", workflow: true, workflowPath: event.workflowPath, shareToChannel: true, channel: thread.channelId }),
   };
   return await routeDeveloperTaskRequest(routeDeps, caller, request, new URL(request.path, "https://agentx.invalid")) as { task: { taskId: string } };
-}
-
-/**
- * DEC 254zzz80 (R2-F1), DEC 254zzz95: the dependencies a Slack start, and every install-team Slack action, runs with. In the install team's legacy view, when the team's operator binding names a NAMED company, the start is that
- * company's: the company path's own `workspaces` and membership reader (installTeamCompanyMode), so the caller is the linked Rovara person, the binding is the company's own row
- * and the task starts on the core for that company. Every other case (the company handler, another team, the built-in company, company mode off) is returned unchanged.
- */
-async function namedInstallTeamView(dependencies: AwsBrokerDependencies, teamId: string): Promise<AwsBrokerDependencies> {
-  const mode = dependencies.installTeamCompanyMode;
-  if (dependencies.workspaces !== undefined || mode === undefined || dependencies.slackInstallTeamOnly === undefined || teamId !== dependencies.slackInstallTeamOnly) return dependencies;
-  if (await slackBindingCompany(dependencies, teamId) === undefined) return dependencies;
-  const { slackInstallTeamOnly: _only, installTeamCompany: _company, installTeamCompanyMode: _mode, ...rest } = dependencies;
-  void _only; void _company; void _mode;
-  return { ...rest, workspaces: mode.workspaces, ...(mode.companies === undefined ? {} : { companies: mode.companies }) };
 }
 
 const slackIntakeKey = (choiceId: string) => ({ pk: `SLACK_INTAKE#${choiceId}`, sk: "META" as const });
@@ -5235,7 +5129,7 @@ async function recordSlackIntake(dependencies: AwsBrokerDependencies, event: Sla
   const thread = SlackThreadSchema.parse(event.thread);
   const userId = SlackRequesterSchema.shape.userId.parse(event.userId);
   await companySlackCaller(dependencies, thread, userId);
-  if (dependencies.workspaces !== undefined && !await slackWorkspaceEnabled(dependencies, thread)) throw agentXError("NOT_FOUND", "Slack channel binding not found");
+  if (!await slackWorkspaceEnabled(dependencies, thread)) throw agentXError("NOT_FOUND", "Slack channel binding not found");
   const text = event.text.trim();
   if (!text || text.length > REQUEST_ROUTE_MESSAGE_MAX) throw agentXError("CONFIG_INVALID", "the request is empty or too long");
   const nowSeconds = Math.floor(Date.now() / 1_000);
@@ -5309,32 +5203,21 @@ async function slackTaskAccess(
   taskId: string,
   userId: string,
   action: TaskAction,
-  legacySlackOwner = false,
   thread?: SlackThread,
 ): Promise<{ caller: DeveloperCaller; routeDeps: ReturnType<typeof developerTaskRouteDependencies>; access: TaskAccess }> {
   if (dependencies.developer === undefined) throw agentXError("NOT_FOUND", "developer task workflows are not configured");
-  if (dependencies.workspaces !== undefined && thread !== undefined) await requireSlackTaskCompany(dependencies, thread, taskId);
+  if (thread !== undefined) await requireSlackTaskCompany(dependencies, thread, taskId);
   const task = await getItem<DeveloperTaskRecord>(dependencies, taskKey(taskId));
   if (task === undefined) throw agentXError("FORBIDDEN", "task access could not be verified");
   // Lane E2: a task the core owns is never acted on from the workflow's Slack paths (engine-boundary.ts), not even as the legacy commenter below.
   if (await isCoreTaskThatExists(dependencies, taskId)) throw agentXError("FORBIDDEN", "task access could not be verified");
-  const sidecar = await getItem<Record<string, unknown>>(dependencies, { pk: `DEVTASK#${taskId}`, sk: "PEOPLE" });
-  if (dependencies.workspaces !== undefined && thread === undefined) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
+  if (thread === undefined) throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE);
   const canonical = await companySlackCaller(dependencies, thread ?? { teamId: "", channelId: "", threadTs: "" }, userId);
   if (thread !== undefined) await requireSlackTaskCompany(dependencies, thread, taskId);
-  const caller = dependencies.workspaces === undefined && sidecar === undefined && legacySlackOwner && task.provider === "slack" && task.slackUserId === userId
-    ? { ...canonical, developerId: task.developerId, name: task.developerName }
-    : canonical;
+  const caller = canonical;
   const routeDeps = developerTaskRouteDependencies({ ...slackCallerRouteDependencies(dependencies), documentClient: dependencies.documentClient, tableName: dependencies.tableName,
     developer: dependencies.developer, now: Date.now, tasks }, caller);
-  try {
-    return { caller, routeDeps, access: await resolveTaskAccess(routeDeps, caller, taskId, action) };
-  } catch (error) {
-    // A verified Slack message/service call in the task's exact linked thread is the legacy
-    // commenter proof. The caller validates that exact thread before using this result.
-    if (dependencies.workspaces !== undefined || sidecar !== undefined || action !== "comment" || task.share === undefined) throw error;
-    return { caller, routeDeps, access: { task, role: "commenter", ownerActorIds: [taskOwnerKey(task.developerId, task.taskId)] } };
-  }
+  return { caller, routeDeps, access: await resolveTaskAccess(routeDeps, caller, taskId, action) };
 }
 
 /**
@@ -5381,7 +5264,7 @@ async function stopSlackThreadTask(dependencies: AwsBrokerDependencies, event: S
     }
     if (dependencies.developer === undefined) return { outcome: "NOT_OWNER" };
     let access: TaskAccess;
-    try { ({ access } = await slackTaskAccess(dependencies, developerTaskActions(dependencies), task.taskId, requester.userId, "control", true, thread)); }
+    try { ({ access } = await slackTaskAccess(dependencies, developerTaskActions(dependencies), task.taskId, requester.userId, "control", thread)); }
     catch { return { outcome: "NOT_OWNER" }; }
     if (access.peopleRevision === undefined || access.task.share?.teamId !== thread.teamId
       || access.task.share.channelId !== thread.channelId || access.task.share.threadTs !== thread.threadTs) return { outcome: "NOT_OWNER" };
@@ -7594,16 +7477,15 @@ const chatgpt = chatGptKeyArn === undefined || chatGptKeyArn === "" ? undefined 
 const cloudWatch = new CloudWatchClient(awsClientConfiguration);
 const sqs = new SQSClient(awsClientConfiguration);
 
-// L2-2 PR 18c: Slack company mode (both switches on, slack-company-wiring.ts); off, nothing is added and the broker is today's.
-// DEC 254zzz35: installToken, so the hosted core's Slack task threads post in the install's own workspace too (its bot token is the install's Slack app secret).
-const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager, installToken: true,
+// L2-2 PR 18c: Slack through each workspace's company (slack-company-wiring.ts); without it, every Slack path refuses (#1650).
+const slackCompany = slackCompanyDependenciesFromEnvironment(process.env, { documentClient, dynamo: dynamoClient, secrets: secretsManager,
   ...(process.env.DEVELOPER_TOKEN_ISSUER ? { linkOrigin: process.env.DEVELOPER_TOKEN_ISSUER } : {}) });
 
 function brokerSlackAndCoreHeaderWiring() {
   return {
     ...(coreOfferedModels === undefined ? {} : { coreOfferedModels }),
     ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, ...(slackCompany.companies === undefined ? {} : { slackCompanies: slackCompany.companies }) }),
-    ...(process.env.SLACK_TEAM_ID === undefined ? {} : { slackWorkspaceLegacyTeamId: process.env.SLACK_TEAM_ID }),
+    ...(process.env.SLACK_TEAM_ID === undefined ? {} : { slackInstallTeamId: process.env.SLACK_TEAM_ID }),
     slackModelAccess: { env: process.env, taskTokens: () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)) },
     ...(slackInstallWiring === undefined ? {} : { slackInstall: slackInstallWiring }),
     ...(slackChannelWiring === undefined ? {} : { slackChannels: slackChannelWiring }),
@@ -7753,7 +7635,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     // DEC 254zzz58: on its OWN model (ROVARA_CORE_LEARNING_MODEL, else claude-haiku-5-5; a company's own choice wins, read per call from its store by the root), never the agent model.
     lessonsLearning: hostedLessonsLearning(process.env, () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration))),
     // L4-HW8: the lessons' Slack source reads a task's own thread through the signed `thread_messages` command of the deployment's Slack adapter (aws/hosted-slack-thread.ts); no adapter env, no source.
-    ...((slack) => (slack === undefined ? {} : { lessonsSlack: slack }))(hostedLessonsSlack({ env: process.env, secretsManager, workspaces: slackCompany?.workspaces, legacyTeamId: process.env.SLACK_TEAM_ID || process.env.SLACK_ADAPTER_TEAM_ID })),
+    ...((slack) => (slack === undefined ? {} : { lessonsSlack: slack }))(hostedLessonsSlack({ env: process.env, secretsManager, workspaces: slackCompany?.workspaces })),
     // L4-HW3d: the project's stored CI mode (real_check) and the company's rules lock decide merge tracking's CI mode, as on the settings page; cached per company and project, unreadable refuses.
     // Same table and same rules service as the per-task limit reader (no new IAM, store or outside call). The dispatcher roots wire none (they track no merges).
     hostedPolicySource: (hook) => hostedPolicySource({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: Date.now }, hook),

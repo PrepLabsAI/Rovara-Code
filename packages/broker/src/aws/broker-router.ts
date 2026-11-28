@@ -1,22 +1,12 @@
 // Top-level Lambda event & HTTP route dispatchers for the AWS broker (extracted and decomposed from aws/broker.ts).
 import {
-  ActorRefSchema,
-  AgentXError,
-  CORE_OFFERED_MODELS_ADMIN_PATH,
-  OrgIdSchema,
-  SLACK_CHANNEL,
-  WEB_API_RUNTIME_PROFILE_ID,
-  agentXError,
-  companyLog,
-  isAdminChangePressEvent,
-  type AdminChangePressEvent,
-  type OfferedAgentModels,
+  ActorRefSchema, AgentXError, CORE_OFFERED_MODELS_ADMIN_PATH, OrgIdSchema, SLACK_CHANNEL, WEB_API_RUNTIME_PROFILE_ID, agentXError, companyLog, isAdminChangePressEvent, type OfferedAgentModels,
 } from "@agentx/contracts";
 import { z } from "zod";
 import type { AuthenticatedIdentity } from "../auth.js";
 import { CORE_OFFERED_MODELS_NOT_SET_UP, OFFERED_MODELS_READ_FAILED } from "../core-host/offered-models-http.js";
 import { isCoreJobEvent } from "../core-host/jobs.js";
-import { pressAdminChange, routeAdminChange, type AdminChangeDependencies } from "./admin-changes.js";
+import { routeAdminChange, type AdminChangeDependencies } from "./admin-changes.js";
 import { OFFERED_MODELS_COMPANY_PARAMETER, offeredModelsCompany } from "./admin-offered-models.js";
 import { routeAdminRead, type AdminReadDependencies } from "./admin-reads.js";
 import { getItem } from "./cancellation.js";
@@ -40,7 +30,7 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 import { handleLinearAppWebhook, LINEAR_WEBHOOK_PATH, linearWebhookResponse } from "./linear-app-webhook.js";
 import { issueRuntimeInstallChallenge, registerRuntimeInstallation, type RuntimeInstallationDependencies } from "./runtime-installation.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
-import { answerSlackChatGpt, isSlackChatGptCommandEvent, isSlackChatGptFinishEvent } from "./slack-chatgpt.js";
+import { isSlackChatGptCommandEvent, isSlackChatGptFinishEvent } from "./slack-chatgpt.js";
 import { handleSlackWorkspaceRemoved } from "./slack-company-install.js";
 import { answerSlackLinkNotice, isSlackLinkNoticeEvent } from "./slack-company-wiring.js";
 import { answerSlackTaskAction, isSlackTaskActionEvent } from "./slack-core-task-action.js";
@@ -49,7 +39,7 @@ import { createSlackWorkspaceBindings, isSlackWorkspaceOperatorEvent, SlackWorks
 import { isSlackWorkspaceRemovedEvent, SlackWorkspaceRemovedEventSchema } from "./slack-workspace-removal.js";
 
 import { channelAdapterDependencies, channelLinkRouteDependencies, json, parseBody } from "./broker-primitives.js";
-import { isSlackIntakeRecordEvent, isSlackStopTaskEvent, isSlackTaskAuthorizationEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackThreadNoteEvent, isSlackWorkflowCloseEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, isSlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowPublishRetryEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowRetryEvent, isSlackWorkflowReviewRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowStartEvent, slackIngressThreadTeam, type SlackIntakeRecordEvent, type SlackStopTaskEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleTakeOwnershipEvent, type SlackThreadNoteEvent, type SlackWorkflowStartEvent, type SlackThread } from "./slack-broker-events.js";
+import { isSlackIntakeRecordEvent, isSlackStopTaskEvent, isSlackTaskAuthorizationEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackThreadNoteEvent, isSlackWorkflowCloseEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, isSlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowPublishRetryEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowRetryEvent, isSlackWorkflowReviewRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowStartEvent, type SlackIntakeRecordEvent, type SlackStopTaskEvent, type SlackTaskAuthorizationEvent, type SlackThreadNoteEvent, type SlackWorkflowStartEvent, type SlackThread } from "./slack-broker-events.js";
 import { RETIRED_SCHEDULE_ANSWER, isRetiredScheduleEvent } from "./retired-schedules.js";
 import { SLACK_RETIRED_BUTTON_CODE, SLACK_RETIRED_BUTTON_WORDS } from "./slack-retired-buttons.js";
 import type { AwsBrokerDependencies, AwsBrokerInput } from "./broker-types.js";
@@ -68,14 +58,11 @@ export type SlackLegacyPressEvent = { taskId: string; userId: string; thread: Sl
 
 export interface SlackIngressHooks {
   brokerLogLine: (entry: Record<string, unknown>) => void;
-  namedInstallTeamView: (dependencies: AwsBrokerDependencies, teamId: string) => Promise<AwsBrokerDependencies>;
   developerTaskActions: (dependencies: AwsBrokerDependencies) => DeveloperTaskActions;
   unexpectedErrorAnswer: (error: unknown, requestId: string) => BrokerHttpResponse;
   replyNotSavedAnswer: (error: unknown, event: { taskId: string; eventId: string }) => BrokerHttpResponse;
   stopSlackThreadTask: (dependencies: AwsBrokerDependencies, event: SlackStopTaskEvent) => Promise<unknown>;
   authorizeSlackTaskAction: (dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskAuthorizationEvent) => Promise<unknown>;
-  confirmSlackTaskPeople: (dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskPeopleConfirmEvent) => Promise<unknown>;
-  handleSlackTaskPeople: (dependencies: AwsBrokerDependencies, tasks: DeveloperTaskActions, event: SlackTaskPeopleReadEvent | SlackTaskPeopleChangeEvent | SlackTaskPeopleTakeOwnershipEvent) => Promise<unknown>;
   startSlackWorkflow: (dependencies: AwsBrokerDependencies, event: SlackWorkflowStartEvent) => Promise<{ task: { taskId: string } }>;
   recordSlackIntake: (dependencies: AwsBrokerDependencies, event: SlackIntakeRecordEvent) => Promise<unknown>;
   dispatchSlackCorePress: (slackView: AwsBrokerDependencies, event: unknown) => Promise<BrokerHttpResponse | undefined>;
@@ -133,28 +120,16 @@ async function handleCoreEngineEvent(
   }
 }
 
-async function handleAdminChangePress(
-  dependencies: AwsBrokerDependencies,
-  adminChanges: AdminChangeDependencies | undefined,
-  event: AdminChangePressEvent,
-  brokerLogLine: (entry: Record<string, unknown>) => void,
-): Promise<BrokerHttpResponse> {
-  if (dependencies.workspaces !== undefined) return json({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } }, "slack-ingress", 403);
-  if (adminChanges === undefined) return json({ error: { code: "NOT_FOUND", message: "admin changes are not set up in this deployment" } }, "slack-ingress", 404);
-  try {
-    return json(await pressAdminChange(adminChanges, event), "slack-ingress");
-  } catch (error) {
-    brokerLogLine({ component: "broker", event: "admin_change.press_failed", changeId: event.changeId, error: error instanceof AgentXError ? error.code : error instanceof Error ? error.name : "unknown" });
-    return json({ outcome: "failed", changeId: event.changeId }, "slack-ingress", 500);
-  }
+/** #1650: an admin change's Slack buttons were the no-company install's; a company's admin changes are made on the website or with the CLI. */
+function handleAdminChangePress(): BrokerHttpResponse {
+  return json({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } }, "slack-ingress", 403);
 }
 
 async function handleSlackWorkspaceOperator(dependencies: AwsBrokerDependencies, event: unknown): Promise<BrokerHttpResponse> {
   const parsed = SlackWorkspaceOperatorEventSchema.safeParse(event);
   if (!parsed.success) return json({ outcome: "refused" }, "slack-workspace", 404);
-  const workspaces = createSlackWorkspaceBindings({ client: dependencies.documentClient, tableName: dependencies.tableName, legacyTeamId: dependencies.slackWorkspaceLegacyTeamId });
+  const workspaces = createSlackWorkspaceBindings({ client: dependencies.documentClient, tableName: dependencies.tableName });
   try {
-    if (parsed.data.source === "agentx.slack-workspace-backfill") return json({ outcome: "backfilled", ...await workspaces.backfill() }, "slack-workspace");
     await workspaces.bind(parsed.data.companyId, parsed.data.teamId, parsed.data.by);
     return json({ outcome: "bound" }, "slack-workspace");
   } catch { return json({ outcome: "refused" }, "slack-workspace", 404); }
@@ -177,7 +152,7 @@ async function handleSlackRovaraEvent(dependencies: AwsBrokerDependencies, event
   const signInUrl = slackSignInUrlOf(dependencies.slackSignInUrl);
   const context = dependencies.slackChannels === undefined || signInTableName === undefined ? undefined : {
     documentClient: dependencies.documentClient, tableName: dependencies.tableName, signInTableName, now: Date.now, wiring: dependencies.slackChannels,
-    ...(dependencies.slackWorkspaceLegacyTeamId === undefined ? {} : { installTeamId: dependencies.slackWorkspaceLegacyTeamId }),
+    ...(dependencies.slackInstallTeamId === undefined ? {} : { installTeamId: dependencies.slackInstallTeamId }),
     ...(signInUrl === undefined ? {} : { signInUrl }),
   };
   return json(await handleSlackRovara(context, parsed.data), "slack-rovara");
@@ -239,7 +214,7 @@ export async function dispatchCoreAndOperatorEvent(
 ): Promise<BrokerHttpResponse | undefined> {
   if (core !== undefined && (isCoreJobEvent(event) || outboxCompaniesOf(event) !== undefined)) return handleCoreEngineEvent(core, event, context, hooks.logStderr);
   if (dependencies.workspaces !== undefined && isSlackLinkNoticeEvent(event)) return json(await answerSlackLinkNotice(dependencies, event), "slack-link-notice");
-  if (isAdminChangePressEvent(event)) return handleAdminChangePress(dependencies, adminChanges, event, hooks.brokerLogLine);
+  if (isAdminChangePressEvent(event)) return handleAdminChangePress();
   if (isSlackWorkspaceOperatorEvent(event)) return handleSlackWorkspaceOperator(dependencies, event);
   if (isSlackWorkspaceRemovedEvent(event)) return handleSlackWorkspaceRemovedEvent(dependencies, event);
   if (isSlackRovaraEvent(event)) return handleSlackRovaraEvent(dependencies, event);
@@ -274,9 +249,9 @@ async function dispatchSlackDirectActions(
 ): Promise<BrokerHttpResponse | undefined> {
   if (isSlackStopTaskEvent(event)) return runSlackIngressAction(() => hooks.stopSlackThreadTask(slackView, event), hooks.unexpectedErrorAnswer);
   if (isSlackTaskAuthorizationEvent(event)) return runSlackIngressAction(() => hooks.authorizeSlackTaskAction(slackView, slackTasks, event), hooks.unexpectedErrorAnswer);
-  if (isSlackTaskPeopleConfirmEvent(event)) return runSlackIngressAction(() => hooks.confirmSlackTaskPeople(slackView, slackTasks, event), hooks.unexpectedErrorAnswer);
-  if (isSlackTaskPeopleReadEvent(event) || isSlackTaskPeopleChangeEvent(event) || isSlackTaskPeopleTakeOwnershipEvent(event)) {
-    return runSlackIngressAction(() => hooks.handleSlackTaskPeople(slackView, slackTasks, event), hooks.unexpectedErrorAnswer);
+  // #1650: Slack's task-people buttons were the no-company install's; a company's people are changed on the website.
+  if (isSlackTaskPeopleConfirmEvent(event) || isSlackTaskPeopleReadEvent(event) || isSlackTaskPeopleChangeEvent(event) || isSlackTaskPeopleTakeOwnershipEvent(event)) {
+    return runSlackIngressAction(async () => { throw agentXError("FORBIDDEN", SLACK_WEB_SIGNIN_NOTICE); }, hooks.unexpectedErrorAnswer);
   }
   if (isSlackWorkflowStartEvent(event)) {
     return runSlackIngressAction(async () => ({ taskId: (await hooks.startSlackWorkflow(slackView, event)).task.taskId }), hooks.unexpectedErrorAnswer);
@@ -330,19 +305,11 @@ export async function dispatchSlackIngressEvent(
   hooks: SlackIngressHooks,
 ): Promise<BrokerHttpResponse | undefined> {
   if (isSlackChatGptCommandEvent(event) || isSlackChatGptFinishEvent(event)) {
-    if (dependencies.workspaces !== undefined) return json({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } }, "slack-ingress", 403);
-    return runSlackIngressAction(() => answerSlackChatGpt({
-      ...(dependencies.chatgpt === undefined ? {} : { chatgpt: dependencies.chatgpt }),
-      ...(dependencies.developer?.slackTeamId === undefined ? {} : { slackTeamId: dependencies.developer.slackTeamId }),
-    }, event), hooks.unexpectedErrorAnswer);
+    // #1650: ChatGPT is connected on the website in a company; Slack's own ChatGPT commands were the no-company install's.
+    return json({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } }, "slack-ingress", 403);
   }
-  let slackView = dependencies;
-  const slackTeam = slackIngressThreadTeam(event);
-  if (slackTeam !== undefined) {
-    try { slackView = await hooks.namedInstallTeamView(dependencies, slackTeam); }
-    catch { return json({ error: { code: "RUNTIME_UNAVAILABLE", message: "This Slack workspace is not available." } }, "slack-ingress", 503); }
-  }
-  const slackTasks = slackView === dependencies ? tasks : hooks.developerTaskActions(slackView);
+  const slackView = dependencies;
+  const slackTasks = tasks;
   const direct = await dispatchSlackDirectActions(slackView, slackTasks, event, hooks);
   if (direct !== undefined) return direct;
   const press = dispatchSlackWorkflowPress(slackView, event, awsRequestId, hooks);

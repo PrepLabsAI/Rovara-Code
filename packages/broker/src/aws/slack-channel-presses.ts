@@ -23,22 +23,18 @@ import {
   type SlackThread,
 } from "@agentx/contracts";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
-import { checkEndpointAddresses } from "@agentx/gateway";
-import { builtInAdapterFromEnvironment } from "./channel-adapters.js";
-import { sendChannelCommand } from "./channel-commands.js";
-import { slackAdapterSecretReader } from "./slack-adapter.js";
-import { chatGptSubmission, runHandedOffChatGptFinish, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
+import { chatGptSubmission, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
 import { detailsActionHandler, dynamoTurnDetailsReader } from "./slack-details.js";
 import type { SlackIngressLog } from "./slack-ingress.js";
 import { queueItemIdentity, type ChannelActionSurface } from "./channel-ingress.js";
 import { requiredEnvironment } from "./lambda.js";
-import { channelItemOnInstallTeam, slackChannelTransport } from "./slack-channel-router.js";
+import { slackChannelTransport } from "./slack-channel-router.js";
 import { threadPendingCounter } from "./slack-ingress.js";
 import {
   ADMIN_CHANGE_CANCEL_RECEIVED_TEXT, ADMIN_CHANGE_PRESS_FAILED_TEXT, ADMIN_CHANGE_RECEIVED_TEXT, awsAdminChangePress, awsWorkflowSlackHandlers, chatGptActionHandler, createSlackPressDispatcher,
   createSlackSubmissionHandler, type SlackBlockAction, type SlackPressTransport,
 } from "./slack-interactivity.js";
-import { slackNoticeChannelForCurrentTeam, slackNoticeChannelFromEnvironment, type SlackNoticeChannel } from "./slack-notice-channel.js";
+import { slackNoticeChannelForCurrentTeam, type SlackNoticeChannel } from "./slack-notice-channel.js";
 import { ADMIN_CHANGE_PRESSES, FORM_SLACK_PRESSES, ROUTED_SLACK_PRESSES, SLACK_FORM_SUBMISSIONS } from "./slack-press-routing.js";
 import type { HandedOffWorkflowStart } from "./slack-workflow-choice.js";
 
@@ -150,8 +146,9 @@ const answer = (body: ChannelActionAnswer) => ({ statusCode: 200, body: JSON.str
 /** This runs after the channel queue as well as on synchronous form requests. */
 export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: ChannelActionSurface): ChannelActionSurface {
   return async (action, context) => {
-    if (deps.workspaces === undefined) return next(action, context);
     const refuse = (text: string) => ({ statusCode: 200, body: JSON.stringify({ error: text }) });
+    // #1650: every press is a company person's; with no Slack company wiring, none is.
+    if (deps.workspaces === undefined) return refuse(new SlackWorkspaceRefused().message);
     try {
       const team = action.actor.tenant;
       if (action.conversation !== undefined && action.conversation.tenant !== team) throw new SlackWorkspaceRefused();
@@ -161,16 +158,6 @@ export function slackCompanyActionSurface(deps: SlackCompanyDependencies, next: 
       if (context.projectName === undefined || !await slackCompanyProject(deps, team, context.projectName)) throw new SlackWorkspaceRefused();
       return await next(action, context);
     } catch { return refuse(new SlackWorkspaceRefused().message); }
-  };
-}
-
-/** DEC 254y(3), L2-2 PR 18e: two press surfaces: the install's team (the presser's, and the conversation's where there is one) keeps today's; anything else goes to the company surface. */
-export function splitChannelActionSurfaceByTenant(legacy: ChannelActionSurface, company: ChannelActionSurface | undefined, legacyTeamId: string, installOnLegacy?: () => Promise<boolean>): ChannelActionSurface {
-  if (company === undefined) return legacy;
-  // #1300: the install's team keeps today's surface only while it is on the legacy path.
-  return async (action, context) => {
-    if (!channelItemOnInstallTeam(action, legacyTeamId, false)) return await company(action, context);
-    return await (installOnLegacy === undefined || await installOnLegacy() ? legacy : company)(action, context);
   };
 }
 
@@ -261,34 +248,8 @@ export function createAwsSlackChannelPresses(company: SlackCompanyDependencies =
   }
 }
 
-/** Phase 7c3b: a ChatGPT connection finished in an asynchronous invoke of the channel API, its form updated through the adapter. */
+/** Phase 7c3b: a ChatGPT connection finished through the channel API. #1650: ChatGPT is connected on the website in a company; this was the no-company install's, so it refuses. */
 export function createAwsSlackChatGptFinish(company: SlackCompanyDependencies = {}): (event: HandedOffChatGptFinish) => Promise<"connected" | "refused"> {
-  const clientConfiguration = process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION };
-  const secretsManager = new SecretsManagerClient(clientConfiguration);
-  const adapter = builtInAdapterFromEnvironment(process.env);
-  if (adapter === undefined) throw new Error("the Slack adapter is not configured");
-  const secret = slackAdapterSecretReader(secretsManager, adapter.secretName);
-  const commandDeps = { getSecret: () => secret(), fetch, checkAddresses: (url: URL) => checkEndpointAddresses(url), now: Date.now };
-  const lambda = new LambdaClient(clientConfiguration);
-  const brokerFunctionName = requiredEnvironment("BROKER_FUNCTION_NAME");
-  return (event) => company.workspaces !== undefined ? Promise.resolve("refused") : runHandedOffChatGptFinish({
-    async finish(input) {
-      const response = await lambda.send(new InvokeCommand({ FunctionName: brokerFunctionName, InvocationType: "RequestResponse",
-        Payload: Buffer.from(JSON.stringify({ source: "agentx.slack-ingress", action: "chatgpt-finish", ...input })) }), { abortSignal: AbortSignal.timeout(20_000) });
-      if (response.FunctionError !== undefined || response.Payload === undefined) throw new Error("broker chatgpt-finish failed");
-      return JSON.parse(Buffer.from(response.Payload).toString("utf8")) as Awaited<ReturnType<Parameters<typeof runHandedOffChatGptFinish>[0]["finish"]>>;
-    },
-    async updateView(viewId, view) {
-      const form = formOfSlackModal(view);
-      if (form === undefined) throw new Error("the form cannot be shown through the channel API");
-      await sendChannelCommand(commandDeps, adapter, "update_form", { tenant: event.teamId, handle: viewId, form });
-    },
-    // As the connecting person's own team (Phase 7d: the legacy deployment names none).
-    async postEphemeral(input) {
-      const notices = slackNoticeChannelFromEnvironment(secretsManager, event.teamId);
-      if (notices === undefined) throw new Error("the Slack adapter is not configured");
-      await notices.postEphemeral(input);
-    },
-    log: (name, fields) => console.log(JSON.stringify({ component: "slack-channel-presses", event: name, ...fields })),
-  }, event);
+  void company;
+  return () => Promise.resolve("refused");
 }

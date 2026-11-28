@@ -27,7 +27,7 @@ import { slackChannelBindingPkFor } from "./slack-company-layout.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
-import { companyWorkspaceKey, companyWorkspaceView, markerKey, parseBinding, slackWorkspaceTeam, teamKey, type BindingRow } from "./slack-workspace-binding.js";
+import { companyWorkspaceKey, companyWorkspaceView, parseBinding, slackWorkspaceTeam, teamKey, type BindingRow } from "./slack-workspace-binding.js";
 import type { SlackExchange, SlackInstallGrant } from "./slack-install-identity.js";
 import type { SlackWorkspaceRemovedEvent } from "./slack-workspace-removal.js";
 
@@ -227,7 +227,7 @@ type BindOutcome = "bound" | "already_bound" | "team_taken" | "company_has_other
 
 /**
  * First binder wins, for both directions of DEC 254l item 4: the team's binding (absent, or already this company's) and the company's one-workspace record (absent, or
- * naming this team) in one conditional transaction with the backfill marker (present) and an audit row naming the person. Nothing is overwritten on a refusal.
+ * naming this team) in one conditional transaction with an audit row naming the person. Nothing is overwritten on a refusal.
  */
 async function bindTeam(ctx: SlackInstallContext, companyId: string, personId: string, grant: SlackInstallGrant): Promise<BindOutcome> {
   const send: Send = (command) => ctx.documentClient.send(command);
@@ -248,7 +248,6 @@ async function bindTeam(ctx: SlackInstallContext, companyId: string, personId: s
     botUserId: grant.botUserId, installerSlackUserId: grant.installerSlackUserId, status: "connected", connectedAt: at, connectedBy: personId };
   try {
     await send(new TransactWriteCommand({ TransactItems: [
-      { ConditionCheck: { TableName: ctx.tableName, Key: markerKey, ConditionExpression: "attribute_exists(pk)" } },
       existing === undefined
         ? { Put: { TableName: ctx.tableName, Item: binding, ConditionExpression: "attribute_not_exists(pk)" } }
         : { ConditionCheck: { TableName: ctx.tableName, Key: teamKey(grant.teamId), ConditionExpression: "companyId = :company", ExpressionAttributeValues: { ":company": companyId } } },
@@ -259,7 +258,7 @@ async function bindTeam(ctx: SlackInstallContext, companyId: string, personId: s
     ] }));
     return existing === undefined ? "bound" : "already_bound";
   } catch (error) {
-    // Lost a race (or the marker is absent): the stored rows decide; nothing was written.
+    // Lost a race: the stored rows decide; nothing was written.
     const after = await decide();
     if (after !== undefined) return after;
     throw error;
@@ -320,9 +319,9 @@ async function complete(ctx: SlackInstallContext, member: z.infer<typeof Members
   return { status: "connected" as const, alreadyConnected: outcome === "already_bound", ...workspaceAnswer(grant, await signedInWorkspace(ctx, caller.developerId)) };
 }
 
-/** The company's channel links in its workspace (SLACK_BINDING#<team> / CHANNEL#<channel>), bounded; more than the bound refuses. */
+/** The company's channel links in its workspace (ORG#<company>#SLACK_BINDING#<team> / CHANNEL#<channel>), bounded; more than the bound refuses. */
 async function channelLinks(ctx: SlackInstallContext, companyId: string, teamId: string): Promise<Array<{ key: { pk: string; sk: string }; projectName?: string }>> {
-  // DEC 254zzz80 (R2-F1): a NAMED company's links live only in its own partition (ORG#<company>#SLACK_BINDING#<team>); the built-in company's are the legacy rows.
+  // A company's links live only in its own partition (ORG#<company>#SLACK_BINDING#<team>).
   const pk = slackChannelBindingPkFor(companyId, teamId);
   const links: Array<{ key: { pk: string; sk: string }; projectName?: string }> = [];
   let cursor: Record<string, unknown> | undefined;

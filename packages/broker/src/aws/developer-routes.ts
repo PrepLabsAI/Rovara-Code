@@ -41,71 +41,7 @@ import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "
 import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
 import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
 import {
-  AgentXNameSchema, AgentXError,
-  IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole,
-  scopesOf,
-  AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE,
-  CLIENT_SCOPES,
-  CreateClientProjectRequestSchema,
-  CreateClientProjectsRequestSchema,
-  BulkCreateClientProjectsRequestSchema,
-  RepositoryChoicesQuerySchema,
-  type CreateClientProjectsRequest,
-  type BulkCreateClientProjectsRequest,
-  type BulkCreateClientProjectsResponse,
-  type ClientRepositoryChoicesResponse,
-  type CreateClientProjectRequest,
-  type ClientRepositoriesResponse,
-  type ClientProjectMemberChangeResponse,
-  type ClientProjectMembersResponse,
-  type ClientProjectResponse,
-  type ClientScope,
-  CHANNEL_MEMBERS_MAX_CHANNELS,
-  DEVELOPER_TOKEN_AUDIENCE,
-  DEVELOPER_WORKSPACES_PER_PROJECT,
-  WORKSPACE_PROJECT_INDEX,
-  WorkspaceInstanceSchema,
-  agentXError,
-  developerTaskPolicy,
-  workspaceProjectIndexValue,
-  workspaceRecordFields,
-  type OrgId,
-  type ChannelByNameRequest,
-  type ChannelByNameResponse,
-  type ChannelInfoRequest,
-  type ChannelInfoResponse,
-  type ChannelMembersRequest,
-  type ChannelMembersResponse,
-  type DeveloperProjectsResponse,
-  type DeveloperSignInMethod,
-  type DeveloperTaskPolicy,
-  type DeveloperWorkspace,
-  type DeveloperWorkspacesResponse,
-  type EndDeveloperSessionsRequest,
-  type EndDeveloperSessionsResponse,
-  SetMyNameBodySchema,
-  type SetDisplayNameRequest,
-  type SetDisplayNameResponse,
-  type SetMyNameResponse,
-  type SlackAuthCheckResponse,
-  type SlackChannelBinding,
-  type SlackUserByEmailRequest,
-  type SlackUserByEmailResponse,
-  type TaskPersonProofRequest,
-  type TaskPersonProofResponse,
-  type TaskChannelPeopleRequest,
-  type TaskChannelPeopleResponse,
-  type TaskPeopleDisplayReadRequest,
-  type TaskPeopleDisplayReadResponse,
-  SLACK_CHANNEL, channelBindingPartition, channelBindingSortPrefix,
-  ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH,
-  AccessCheckRequestSchema,
-  AccessCheckResponseSchema,
-  SignInClientIdSchema,
-  SignInClientRecordSchema,
-  signInClientKey,
-  type AccessCheckResponse,
-  type SignInClientRecord,
+  AgentXNameSchema, AgentXError, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CLIENT_SCOPES, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord,
 } from "@agentx/contracts";
 import { createChannelLinkWeb } from "./channel-link-web.js";
 import { listDeveloperLinks, previewLinkCode, redeemLinkCode, removeLink, type ChannelLinkDependencies } from "./channel-links.js";
@@ -133,10 +69,6 @@ import { testEnvironmentView } from "../core/test-env/local-view.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
-
-
-
-
 import { coreAnswerValue, isCoreTaskThatExists, type CoreTaskEntry } from "./engine-boundary.js";
 import type { CoreAppEntry } from "./core-app-routes.js";
 import type { BrokerResponse } from "../handler.js"; import { profileDisplayName } from "../developer/github-profile.js";
@@ -926,12 +858,6 @@ async function liveNamedCompany(deps: DeveloperRouteDependencies, personId: stri
   return reader === undefined ? undefined : namedCompany(await resolveCompany(reader, personId));
 }
 
-async function legacyBindingsOf(deps: DeveloperRouteDependencies, workspace?: SlackWorkspaceScope, companyId?: string): Promise<SlackChannelBinding[]> {
-  const legacyTeam = deps.developer.slackTeamId;
-  const legacyApplies = legacyTeam !== undefined && (!companySlackMode(deps) || (workspace === undefined && companyId === IMPLICIT_COMPANY_ID));
-  return legacyApplies ? queryAll<SlackChannelBinding>(deps, channelBindingPartition(SLACK_CHANNEL, legacyTeam), channelBindingSortPrefix(SLACK_CHANNEL)) : [];
-}
-
 async function resolveBindingScopes(
   deps: DeveloperRouteDependencies,
   budget: ReturnType<typeof boundedCompanyReads>,
@@ -939,13 +865,7 @@ async function resolveBindingScopes(
   companyId: string | undefined,
 ): Promise<SlackWorkspaceScope[]> {
   if (workspace !== undefined) return [workspace];
-  const scopes = await listSlackWorkspaceScopes({ client: budget.client, tableName: deps.tableName }, companyId!);
-  const legacyTeam = deps.developer.slackTeamId;
-  if (companyId === IMPLICIT_COMPANY_ID && legacyTeam !== undefined && !scopes.some((scope) => scope.teamId === legacyTeam)) {
-    const legacyCompany = await deps.workspaces!.requireCompany(legacyTeam).catch(() => undefined);
-    if (legacyCompany === IMPLICIT_COMPANY_ID) scopes.push({ companyId: IMPLICIT_COMPANY_ID, teamId: legacyTeam });
-  }
-  return scopes;
+  return listSlackWorkspaceScopes({ client: budget.client, tableName: deps.tableName }, companyId!);
 }
 
 async function readScopedChannelBindings(
@@ -956,19 +876,18 @@ async function readScopedChannelBindings(
   if (!SlackWorkspaceScopeSchema.safeParse(scope).success || await deps.workspaces!.requireCompany(scope.teamId) !== scope.companyId) {
     throw new SlackWorkspaceRefused();
   }
-  // DEC 254zzz98 (review M1): a NAMED company's channel bindings live only in its own partition (`ORG#<company>#SLACK_BINDING#<team>`, slackChannelBindingPkFor), as the Slack
-  // ingress, the dispatcher and the channel-link writer read and write them; a legacy row on its team is never this company's. A row there naming another company is dropped.
-  // The built-in company keeps the legacy partition, byte for byte.
+  // DEC 254zzz98 (review M1): a company's channel bindings live only in its own partition (`ORG#<company>#SLACK_BINDING#<team>`, slackChannelBindingPkFor), as the Slack
+  // ingress, the dispatcher and the channel-link writer read and write them. A row there naming another company is dropped. #1650: no NAMED company, no bindings.
   const named = namedCompany(scope.companyId);
-  const rows = await queryAll<SlackChannelBinding>({ ...deps, documentClient: budget.client }, slackChannelBindingPkFor(scope.companyId, scope.teamId), channelBindingSortPrefix(SLACK_CHANNEL));
+  if (named === undefined) throw new SlackWorkspaceRefused();
+  const rows = await queryAll<SlackChannelBinding>({ ...deps, documentClient: budget.client }, slackChannelBindingPkFor(named, scope.teamId), channelBindingSortPrefix(SLACK_CHANNEL));
   if (rows.some((row) => row.teamId !== scope.teamId)) throw new SlackWorkspaceRefused();
-  return named === undefined ? rows : rows.filter((row) => ownPartitionRow(row as unknown as Record<string, unknown>, named));
+  return rows.filter((row) => ownPartitionRow(row as unknown as Record<string, unknown>, named));
 }
 
 async function bindingsOf(deps: DeveloperRouteDependencies, workspace?: SlackWorkspaceScope, companyId?: string): Promise<SlackChannelBinding[]> {
-  // The install's own Slack team (the deployment's SlackTeamId) belongs to the implicit company until the workspace backfill binds it: the implicit company keeps
-  // seeing its channel projects exactly as before company mode (the company-check goldens), and no other company ever does.
-  if (deps.workspaces === undefined) return legacyBindingsOf(deps, workspace, companyId);
+  // #1650: every channel binding is a company's; with no Slack company wiring there are none.
+  if (deps.workspaces === undefined) return [];
   if (workspace === undefined && companyId === undefined) throw new SlackWorkspaceRefused();
   const budget = boundedCompanyReads(deps.documentClient, deps.now);
   const scopes = await resolveBindingScopes(deps, budget, workspace, companyId);
@@ -980,11 +899,8 @@ async function bindingsOf(deps: DeveloperRouteDependencies, workspace?: SlackWor
 async function callerWorkspace(deps: DeveloperRouteDependencies, caller: ProjectAccessSubject, record: unknown, teamId: unknown): Promise<SlackWorkspaceScope | undefined> {
   if (!companySlackMode(deps)) return undefined;
   try {
-    // Without the workspace service only the install's own team exists, and it is the implicit company's: the legacy path answers (no scope), any other team or company is refused.
-    if (deps.workspaces === undefined) {
-      if (teamId === deps.developer.slackTeamId && await resolveCompany(deps.companies ?? deps.developer.companies, caller.developerId) === IMPLICIT_COMPANY_ID) return undefined;
-      throw new SlackWorkspaceRefused();
-    }
+    // #1650: without the workspace service there is no company's workspace to post in.
+    if (deps.workspaces === undefined) throw new SlackWorkspaceRefused();
     const scope = slackRecordScope(record, teamId);
     const company = await resolveCompany(deps.companies ?? deps.developer.companies, caller.developerId);
     if (company !== scope.companyId || await deps.workspaces.requireCompany(scope.teamId) !== company) throw new SlackWorkspaceRefused();

@@ -1,5 +1,6 @@
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
-import { resolveCompany, boundedCompanyReads, type CompanyMembershipReader } from "./company-check.js";
+import { resolveCompany, boundedCompanyReads, ownPartitionRow, type CompanyMembershipReader } from "./company-check.js";
+import { slackChannelBindingPkFor } from "./slack-company-layout.js";
 import { SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
 // Spec 025 phase 25d, FR-038: the admin read routes. Each checks the admin claim only, as today's
 // list routes do (A2), and reads by key or by index: no route scans the table, and no route writes.
@@ -290,14 +291,14 @@ function memberReveal(deps: AdminReadDependencies, identity: AuthenticatedIdenti
 
 async function listBindings(deps: AdminReadDependencies, identity: AuthenticatedIdentity, url: URL, authorization: string | undefined): Promise<AdminBindingsResponse> {
   const asked = url.searchParams.get("team");
+  if (asked !== null && !SlackTeamIdSchema.safeParse(asked).success) throw agentXError("CONFIG_INVALID", "team must be a Slack team ID, such as T0123456789");
+  // #1650: the bindings are the caller's company's, in its own partition, for one of its workspaces; with no company there are none to list.
   const workspace = await adminSlackScope(deps, identity, asked ?? undefined);
-  if (workspace !== undefined) deps = { ...deps, documentClient: boundedCompanyReads(deps.documentClient).client, workspace, slackTeamId: workspace.teamId };
-  // R24 (A11): an environment that records its Slack team lists that team's bindings only.
-  if (workspace === undefined && asked !== null && deps.slackTeamId !== undefined) throw agentXError("CONFIG_INVALID", "this environment records its Slack team; leave out team");
-  const team = asked === null ? deps.slackTeamId : SlackTeamIdSchema.safeParse(asked).success ? asked : null;
-  if (team === null) throw agentXError("CONFIG_INVALID", "team must be a Slack team ID, such as T0123456789");
-  if (team === undefined) throw agentXError("CONFIG_INVALID", "this environment records no Slack team; send team=<team ID>, such as team=T0123456789");
-  const items = await queryAllItems(deps, channelBindingPartition(SLACK_CHANNEL, team), channelBindingSortPrefix(SLACK_CHANNEL));
+  if (workspace === undefined) throw agentXError("SLACK_UNAVAILABLE", "This Slack workspace is not available.");
+  deps = { ...deps, documentClient: boundedCompanyReads(deps.documentClient).client, workspace, slackTeamId: workspace.teamId };
+  const team = workspace.teamId;
+  const pk = slackChannelBindingPkFor(workspace.companyId, team);
+  const items = (await queryAllItems(deps, pk, channelBindingSortPrefix(SLACK_CHANNEL))).filter((item) => item.pk === pk && ownPartitionRow(item, workspace.companyId));
   const rows = items.filter((item) => typeof item.channelId === "string" && typeof item.projectName === "string");
   const reveal = memberReveal(deps, identity, authorization);
   const { labels, available } = await channelLabels(deps, rows.map((item) => String(item.channelId)), reveal === undefined ? {} : { reveal });

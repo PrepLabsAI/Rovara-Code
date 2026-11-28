@@ -1,8 +1,7 @@
 import { slackBindingCompany, slackBindingInCompany, slackCompanyPerson, slackCompanyToken, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
-import { splitBySlackIngressTeam } from "./slack-company-split.js";
-import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
+import { slackWorkspaceToken, type SlackWorkspaceDelivery } from "./slack-workspace-tokens.js";
 import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slack-workspace-removal.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
@@ -20,42 +19,7 @@ import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-sec
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
-  CLOSED_SHARED_NOTICE,
-  routeAttributes,
-  routedChoiceId,
-  threadContinuationOf,
-  SharedTaskRecordSchema,
-  SlackChannelIdSchema,
-  SlackMessageTimestampSchema,
-  SlackRequestMessageSchema,
-  SlackTeamIdSchema,
-  SlackUserIdSchema,
-  TASK_NOTE_SAVED_TEXT,
-  smallTalkOf,
-  smallTalkReply,
-  VIEW_ONLY_NOTICE,
-  isStopCommand,
-  parseConfirmationReply,
-  queuedBehindAttributes,
-  sharedNoticeClaim,
-  sharedTaskKey,
-  slackRequestText,
-  slackThreadSubject,
-  taskQuestionAttributes,
-  type SlackChannelBinding,
-  type SlackRequestMessage,
-  type SlackThread,
-  type TaskQuestionRoute,
-  SLACK_CHANNEL,
-  channelBindingKey,
-  readChannelBindingItem,
-  slackBindingOf,
-  ChannelActionSchema,
-  InboundMessageSchema,
-  conversationFromSlackThread,
-  slackThreadOf,
-  type ChannelAction,
-  type InboundMessage,
+  CLOSED_SHARED_NOTICE, routeAttributes, routedChoiceId, threadContinuationOf, SharedTaskRecordSchema, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequestMessageSchema, SlackTeamIdSchema, SlackUserIdSchema, TASK_NOTE_SAVED_TEXT, smallTalkOf, smallTalkReply, VIEW_ONLY_NOTICE, isStopCommand, parseConfirmationReply, queuedBehindAttributes, sharedNoticeClaim, sharedTaskKey, slackRequestText, slackThreadSubject, taskQuestionAttributes, type SlackChannelBinding, type SlackRequestMessage, type SlackThread, type TaskQuestionRoute, SLACK_CHANNEL, ChannelActionSchema, InboundMessageSchema, conversationFromSlackThread, slackThreadOf, type ChannelAction, type InboundMessage,
 } from "@agentx/contracts";
 import { requiredEnvironment, type HttpApiV2Event } from "./lambda.js";
 import { createSlackMemberCheck, type SlackMemberCheck } from "./slack-members.js";
@@ -404,20 +368,20 @@ export function createSlackAdapterFront(deps: {
       }
       if (!ours) return ignore(log, "not_rovara_thread");
     }
-    if (deps.workspaces !== undefined) {
-      try {
-        const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
-        if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
-        await deps.workspaces.requireCompany(mention.thread.teamId);
-        const token = await slackWorkspaceToken(deps.workspaces, mention.thread.teamId);
-        const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId);
-        if (person.kind !== "linked") {
-          const text = await slackLinkNotice(deps, mention.thread.teamId, mention.userId);
-          if (text !== undefined) await slackRequestWorkspace.run({ teamId: mention.thread.teamId, companyId: person.companyId, token }, () => deps.postEphemeral?.({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, user: mention.userId, text }));
-          return respond(200, { ok: true });
-        }
-      } catch { return ignore(log, "channel_not_bound"); }
-    }
+    // #1650: every workspace goes through its company; with no Slack company wiring nothing is handed on.
+    if (deps.workspaces === undefined) return ignore(log, "workspace_not_connected");
+    const checked = await companyChecks(deps.workspaces, mention.thread.teamId, log);
+    if ("ignored" in checked) return checked.ignored;
+    try {
+      const binding = await deps.getBinding?.(mention.thread.teamId, mention.thread.channelId);
+      if (binding === undefined || !await slackBindingInCompany(deps, mention.thread.teamId, binding)) return ignore(log, "channel_not_bound");
+      const person = await slackCompanyPerson(deps, mention.thread.teamId, mention.userId);
+      if (person.kind !== "linked") {
+        const text = await slackLinkNotice(deps, mention.thread.teamId, mention.userId);
+        if (text !== undefined) await slackRequestWorkspace.run(checked.workspace, () => deps.postEphemeral?.({ channel: mention.thread.channelId, threadTs: mention.thread.threadTs, user: mention.userId, text }));
+        return respond(200, { ok: true });
+      }
+    } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
     try {
       await deps.handOff(inboundOfSlackMention(mention, now()));
     } catch (error) {
@@ -478,14 +442,13 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     if (mention.appPosted && !dependencies.appPosted) return ignore(log, "bot_or_edited_message");
     if (mention.appPosted && !dependencies.appPosted?.accept) return ignore(log, "app_posted_disabled");
     const { thread } = mention;
-    if (dependencies.workspaces !== undefined) {
-      try {
-        const companyId = await dependencies.workspaces.requireCompany(thread.teamId);
-        const token = await slackWorkspaceToken(dependencies.workspaces, thread.teamId);
-        return await slackRequestWorkspace.run({ teamId: thread.teamId, companyId, token }, () => companyRoute(mention));
-      } catch { return ignore(log, "channel_not_bound"); }
-    }
-    return route(mention);
+    // #1650: every workspace goes through its company; with no Slack company wiring nothing is read.
+    if (dependencies.workspaces === undefined) return ignore(log, "workspace_not_connected");
+    const checked = await companyChecks(dependencies.workspaces, thread.teamId, log);
+    if ("ignored" in checked) return checked.ignored;
+    try {
+      return await slackRequestWorkspace.run(checked.workspace, () => companyRoute(mention));
+    } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }
   };
   async function companyRoute(mention: SlackMention): Promise<HttpResponse> {
     const { thread } = mention;
@@ -495,9 +458,9 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     return route(mention, binding);
   }
   /**
-   * DEC 254zzz80 (R2-F1): a channel with no binding. For a NAMED company's workspace, a person's typed @mention is answered once in its thread (the event is claimed first, so
-   * Slack's retry is not answered twice), through the verified request's own workspace token: it is never silent there. Every other case (a plain message, an app-posted
-   * mention, the built-in company, no company layer, or a company that cannot be read) is ignored exactly as before.
+   * DEC 254zzz80 (R2-F1): a channel with no binding. A person's typed @mention is answered once in its thread (the event is claimed first, so Slack's retry is not answered
+   * twice), through the verified request's own workspace token: it is never silent there. Every other case (a plain message, an app-posted mention, or a company that cannot
+   * be read) is ignored.
    */
   async function notBound(mention: SlackMention, fields: Record<string, string> = {}): Promise<HttpResponse> {
     let company: string | undefined;
@@ -565,18 +528,16 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
         log("thread.continued", { eventId: mention.eventId });
       }
     }
-    if (dependencies.workspaces !== undefined) {
-      const person = await slackCompanyPerson(dependencies, thread.teamId, mention.userId);
-      if (person.kind !== "linked") {
-        const text = await slackLinkNotice(dependencies, thread.teamId, mention.userId);
-        if (text !== undefined) await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text });
-        return respond(200, { ok: true });
-      }
-      const text = slackRequestText(mention.text, mention.botUserId);
-      if (/^use(?:\s|$)/i.test(text) || chatGptSlackCommand(text) !== undefined) {
-        await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text: SLACK_WEB_SIGNIN_NOTICE });
-        return respond(200, { ok: true });
-      }
+    const person = await slackCompanyPerson(dependencies, thread.teamId, mention.userId);
+    if (person.kind !== "linked") {
+      const text = await slackLinkNotice(dependencies, thread.teamId, mention.userId);
+      if (text !== undefined) await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text });
+      return respond(200, { ok: true });
+    }
+    const typed = slackRequestText(mention.text, mention.botUserId);
+    if (/^use(?:\s|$)/i.test(typed) || chatGptSlackCommand(typed) !== undefined) {
+      await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text: SLACK_WEB_SIGNIN_NOTICE });
+      return respond(200, { ok: true });
     }
     let memberCheckError: string | undefined;
     if (mention.appPosted && dependencies.appPosted) {
@@ -1190,6 +1151,16 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
 }
 
+/**
+ * #1649: the checks every Slack event gets before anything else is read: the team is bound to a company, and that company has a bot token for it. Each refusal is logged
+ * with its own reason, so a missing token is never reported as an unbound channel.
+ */
+async function companyChecks(workspaces: SlackWorkspaceDelivery, teamId: string, log: SlackIngressLog): Promise<{ workspace: { teamId: string; companyId: string; token: string } } | { ignored: HttpResponse }> {
+  let companyId: string;
+  try { companyId = await workspaces.requireCompany(teamId); } catch { return { ignored: ignore(log, "workspace_not_connected") }; }
+  try { return { workspace: { teamId, companyId, token: await slackWorkspaceToken(workspaces, teamId) } }; } catch { return { ignored: ignore(log, "workspace_token_missing") }; }
+}
+
 function ignore(log: SlackIngressLog, reason: string, fields: Record<string, string> = {}): HttpResponse {
   log("event.ignored", { reason, ...fields });
   return respond(200, { ok: true });
@@ -1364,15 +1335,9 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
       },
     },
     async getBinding(teamId, channelId) {
-      // DEC 254zzz80 (R2-F1): a NAMED company's channel bindings live only in its own partition (ORG#<company>#SLACK_BINDING#<team>); the company is the verified request's
-      // or the team's operator binding (slackBindingCompany), never a request field. The built-in company and no company layer read the legacy key below, as before.
-      const named = await slackBindingCompany(company, teamId);
-      if (named !== undefined) return namedCompanySlackBinding(documentClient, stateTableName, named, teamId, channelId);
-      // Spec 062 FR-010: the neutral binding key and reader; a Slack binding's key and row are unchanged.
-      const ref = { channel: SLACK_CHANNEL, tenant: teamId, space: channelId };
-      const response = await documentClient.send(new GetCommand({ TableName: stateTableName, Key: channelBindingKey(ref) }));
-      const binding = readChannelBindingItem(ref, response.Item as Record<string, unknown> | undefined);
-      return binding === undefined ? undefined : slackBindingOf(binding);
+      // #1650: a company's channel bindings live only in its own partition (ORG#<company>#SLACK_BINDING#<team>); the company is the verified request's or the team's binding
+      // (slackBindingCompany), never a request field. No company is a refusal, never another layout.
+      return namedCompanySlackBinding(documentClient, stateTableName, await slackBindingCompany(company, teamId), teamId, channelId);
     },
     async claimEvent(eventId, expiresAtSeconds) {
       try {
@@ -1485,13 +1450,12 @@ export function slackDirectTransport(secrets: () => Promise<SlackSecrets>, compa
   const sqs = new SQSClient(clientConfiguration);
   const queueUrl = requiredEnvironment("SLACK_REQUEST_QUEUE_URL");
   const enqueueAnswer = createAnswerQueue({ sqs, queueUrl, changePending: threadPendingCounter(documentClient, requiredEnvironment("SLACK_THREADS_TABLE_NAME")) });
-  const checkMember = createSlackMemberCheck({ token: async () => await slackCompanyToken(company, async () => (await secrets()).botToken) });
   return {
-    postMessage: async (input) => postSlackMessage(await slackCompanyToken(company, async () => (await secrets()).botToken), input),
-    update: async (input) => chatUpdate(await slackCompanyToken(company, async () => (await secrets()).botToken), input),
-    postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company, async () => (await secrets()).botToken), input),
-    // The legacy checker caches raw user IDs; company requests must never share that cache.
-    checkMember: company.workspaces === undefined ? checkMember : (userId) => createSlackMemberCheck({ token: () => slackCompanyToken(company, async () => (await secrets()).botToken) })(userId),
+    postMessage: async (input) => postSlackMessage(await slackCompanyToken(company), input),
+    update: async (input) => chatUpdate(await slackCompanyToken(company), input),
+    postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company), input),
+    // A fresh checker per request: its cache of user IDs is never shared between workspaces.
+    checkMember: (userId) => createSlackMemberCheck({ token: () => slackCompanyToken(company) })(userId),
     async enqueue(message, messageGroupId, queuedBehind) {
       await sqs.send(new SendMessageCommand({
         QueueUrl: queueUrl,
@@ -1572,7 +1536,7 @@ export function createAwsSlackAdapterFront(company: SlackCompanyDependencies = {
   return createSlackAdapterFront({
     ...company,
     ...brokerWorkspaceRemoved(company.onWorkspaceRemoved),
-    postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company, async () => (await secrets()).botToken), input),
+    postEphemeral: async (input) => chatPostEphemeral(await slackCompanyToken(company), input),
     secrets,
     ...(company.workspaces === undefined ? {} : { getBinding: awsSlackRouterDependencies(slackDirectTransport(secrets, company), company).getBinding }),
     isRovaraThread: (thread) => threads.has(thread.channelId, thread.threadTs),
@@ -1634,13 +1598,12 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
     // Phase 7c3: a press is an action.
     const handed = event.message as { actionId?: unknown };
     const message = typeof handed.actionId === "string" ? ChannelActionSchema.parse(event.message) : InboundMessageSchema.parse(event.message);
-    if (company.workspaces !== undefined) {
-      try {
-        const person = await slackCompanyPerson(company, message.actor.tenant, message.actor.userId);
-        if (person.kind !== "linked") return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
-        if (message.conversation !== undefined && message.conversation.tenant !== message.actor.tenant) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
-      } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
-    }
+    // #1650: only a person linked in the workspace's company is forwarded; with no Slack company wiring, no one is.
+    try {
+      const person = await slackCompanyPerson(company, message.actor.tenant, message.actor.userId);
+      if (person.kind !== "linked") return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
+      if (message.conversation !== undefined && message.conversation.tenant !== message.actor.tenant) return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE });
+    } catch { return respond(200, { error: SLACK_WEB_SIGNIN_NOTICE }); }
     await awsForward(message);
     return respond(200, { ok: true });
   }
@@ -1672,9 +1635,9 @@ return async (event: HttpApiV2Event | HandedOffWorkflowStart | HandedOffChatGptF
 }
 
 /**
- * L2-2 PR 18c: Slack company mode (slack-company-wiring.ts). Off (either switch, or a half-configured Lambda), this is today's handler itself. On, two handlers: the install's
- * team, and anything naming no team, keeps today's handler; another team's request goes to the company handler (its binding, token and link checks). The team is read from the
- * request only to choose; each handler verifies Slack's signature itself. Link notices are written by the broker through the existing invoke (this Lambda has no State write).
+ * The Slack Lambda, for every Slack workspace through its company (slack-company-wiring.ts): the team's binding, its company's token (the install's own workspace may use the
+ * install's token, slack-workspace-tokens.ts), and link checks. #1650: there is no handler without a company; a half-configured Lambda serves Slack nothing. Link notices are
+ * written by the broker through the existing invoke (this Lambda has no State write).
  */
 export function createAwsSlackHandlerFromEnvironment(env: NodeJS.ProcessEnv = process.env, make: (company: SlackCompanyDependencies) => ReturnType<typeof createAwsSlackHandler> = createAwsSlackHandler) {
   const clientConfiguration = env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION };
@@ -1693,11 +1656,7 @@ export function createAwsSlackHandlerFromEnvironment(env: NodeJS.ProcessEnv = pr
     },
   });
   if (wiring === undefined) return make({});
-  // Defence in depth, as in the broker's legacy view: another team's channel binding is "not bound" in today's handler while company mode is on.
-  // DEC 254zzz80 (R2-F1): the install team's company (its operator binding) picks where its channel bindings are read: a NAMED company's own partition, else the legacy keys.
-  const legacy = make({ slackInstallTeamOnly: wiring.legacyTeamId, installTeamCompany: (team) => wiring.workspaces.requireCompany(team) });
-  const company = make({ workspaces: wiring.workspaces, ...(wiring.companies === undefined ? {} : { companies: wiring.companies }), onWorkspaceRemoved: (team) => wiring.forget(team) });
-  return splitBySlackIngressTeam(legacy, company, wiring.legacyTeamId, wiring.installOnLegacy);
+  return make({ workspaces: wiring.workspaces, ...(wiring.companies === undefined ? {} : { companies: wiring.companies }), onWorkspaceRemoved: (team) => wiring.forget(team) });
 }
 
 export const handler = createAwsSlackHandlerFromEnvironment();

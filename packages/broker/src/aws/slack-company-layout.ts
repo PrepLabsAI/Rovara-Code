@@ -1,27 +1,32 @@
-// DEC 254zzz80 (R2-F1): the Slack channel-binding half of the company layout (moved out of company-layout.ts unchanged, batch b21, so the Slack boundary guard's
-// count of non-Slack modules importing Slack names stays at its cap). A NAMED company's bindings live in its own partition (`ORG#<c>#SLACK_BINDING#<team>`);
-// the built-in company and a Code with no company keep the legacy `SLACK_BINDING#<team>` keys.
+// The Slack channel-binding half of the company layout (kept apart from company-layout.ts so the Slack boundary guard's count of non-Slack modules importing Slack names
+// stays at its cap). #1650: a company's channel bindings live only in its own partition (`ORG#<c>#SLACK_BINDING#<team>`); there is no binding without a NAMED company.
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  ChannelSpaceRefSchema, channelBindingKey, channelBindingPartition, slackBindingPk, SLACK_CHANNEL, SlackChannelBindingSchema, readChannelBindingItem, slackBindingKey, slackBindingOf, type OrgId, type SlackChannelBinding,
+  ChannelSpaceRefSchema, slackBindingPk, SLACK_CHANNEL, SlackChannelBindingSchema, readChannelBindingItem, slackBindingKey, slackBindingOf, type OrgId, type SlackChannelBinding,
 } from "@agentx/contracts";
 import { ownPartitionRow } from "./company-check.js";
 import { namedCompany } from "./company-layout.js";
+import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
 
 type Client = { send(command: unknown): Promise<unknown> };
 type Key = { pk: string; sk: string };
 
-/** The partition of a Slack team's channel bindings for this company: a NAMED company's own (`ORG#<c>#SLACK_BINDING#<team>`), else the legacy `SLACK_BINDING#<team>`. */
-export function slackChannelBindingPkFor(companyId: string | undefined, teamId: string): string {
+/** The company, which must be a NAMED one: anything else is refused, never a key outside a company. */
+function bindingCompany(companyId: string | undefined): OrgId {
   const company = namedCompany(companyId);
-  return company === undefined ? channelBindingPartition(SLACK_CHANNEL, teamId) : slackBindingPk(company, teamId);
+  if (company === undefined) throw new SlackWorkspaceRefused();
+  return company;
 }
 
-/** One Slack channel's binding key for this company (the ref is checked as the legacy key checks it). */
-export function slackChannelBindingKeyFor(companyId: string | undefined, teamId: string, channelId: string): Key {
-  const legacy = channelBindingKey({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId });
-  const company = namedCompany(companyId);
-  return company === undefined ? legacy : slackBindingKey(company, teamId, channelId);
+/** The partition of a Slack team's channel bindings for this company (`ORG#<c>#SLACK_BINDING#<team>`). */
+export function slackChannelBindingPkFor(companyId: string, teamId: string): string {
+  return slackBindingPk(bindingCompany(companyId), teamId);
+}
+
+/** One Slack channel's binding key for this company (the ref is checked as a channel space). */
+export function slackChannelBindingKeyFor(companyId: string, teamId: string, channelId: string): Key {
+  if (!ChannelSpaceRefSchema.safeParse({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId }).success) throw new SlackWorkspaceRefused();
+  return slackBindingKey(bindingCompany(companyId), teamId, channelId);
 }
 
 /**
@@ -43,12 +48,9 @@ export async function namedCompanySlackBinding(client: Client, tableName: string
   } catch { return undefined; }
 }
 
-/**
- * Whether a Slack channel binding row sits at its key for this company (R2-F1 review round 3): a NAMED company's own `ORG#<company>#SLACK_BINDING#<team>` /
- * `CHANNEL#<channel>`, else the legacy key exactly as `isChannelBindingKeyOf` checks it. A team or channel that is not a valid ref never matches.
- */
+/** Whether a Slack channel binding row sits at its key for this company (`ORG#<company>#SLACK_BINDING#<team>` / `CHANNEL#<channel>`). No company, or an invalid ref, never matches. */
 export function slackChannelBindingKeyMatches(item: { pk?: unknown; sk?: unknown }, companyId: string | undefined, teamId: string, channelId: string): boolean {
-  if (!ChannelSpaceRefSchema.safeParse({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId }).success) return false;
-  const key = slackChannelBindingKeyFor(companyId, teamId, channelId);
+  if (namedCompany(companyId) === undefined || !ChannelSpaceRefSchema.safeParse({ channel: SLACK_CHANNEL, tenant: teamId, space: channelId }).success) return false;
+  const key = slackChannelBindingKeyFor(companyId!, teamId, channelId);
   return item.pk === key.pk && item.sk === key.sk;
 }

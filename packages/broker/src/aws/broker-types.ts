@@ -145,22 +145,10 @@ export interface AwsBrokerDependencies {
   slackModelAccess?: { env: NodeJS.ProcessEnv; taskTokens: () => { signer: TokenSigner; issuer: string } | undefined };
   workspaces?: SlackWorkspaceAccess;
   companies?: CompanyMembershipReader;
-  /** L2-2 PR 18c: the membership reader Slack company mode brings (slack-company-wiring.ts); given only to the company handler, never to the install team's legacy handler. */
+  /** L2-2 PR 18c: the membership reader Slack company mode brings (slack-company-wiring.ts). */
   slackCompanies?: CompanyMembershipReader;
-  /** Install workspace for the additive operator backfill; independent of sign-in being enabled. */
-  slackWorkspaceLegacyTeamId?: string;
-  /** L2-2 PR 18b: set only on the install team's legacy view (withoutSlackCompanyMode): another team's binding is "not bound" there. */
-  slackInstallTeamOnly?: string;
-  /**
-   * DEC 254zzz80 (R2-F1): set only on the install team's legacy view while Slack company mode is on. The install team's company (its operator binding) picks where its channel
-   * bindings are read (slack-person.ts slackBindingCompany): a NAMED company's own partition, else the legacy keys.
-   */
-  installTeamCompany?: (teamId: string) => Promise<string>;
-  /**
-   * DEC 254zzz80 (R2-F1): with `installTeamCompany`, the company path's own dependencies. A Slack start in the install team whose company is NAMED is that company's start
-   * (startSlackWorkflow: the linked person, the company's binding and the core), never the single-workspace start, whose unscoped keys that company has none of.
-   */
-  installTeamCompanyMode?: { workspaces: SlackWorkspaceAccess; companies?: CompanyMembershipReader };
+  /** The install's own Slack workspace (SLACK_TEAM_ID): its token may be the install's (slack-workspace-tokens.ts), and /rovara knows it. */
+  slackInstallTeamId?: string;
   /** Guided onboarding PR 4: Add to Slack's wiring (named environments with the company layer); absent, a Slack removal event is refused. */
   slackInstall?: SlackInstallWiring;
   /** Guided onboarding PR 5: channel links and /rovara (named environments with the company layer); absent, /rovara answers "not set up". */
