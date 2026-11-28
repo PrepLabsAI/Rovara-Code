@@ -8,6 +8,15 @@ Every install has its own company. People who sign in with the install's own Sla
 ## Sign in with GitHub
 
 If your Rovara administrator enables GitHub sign-in with `agentx signin enable github`, choose GitHub on the company sign-in page. To join a company with GitHub, use an invite sent to your GitHub account's primary verified email. Signing in with GitHub does not connect a GitHub organization or select repositories; see the GitHub connection steps below.
+
+You can connect a second way to sign in to the same account, so that either one signs you in as the same person, in the same company, with the same role. From the command line:
+
+```
+rovara signins                 # the ways you sign in now
+rovara signins link github     # or slack: your browser opens the provider's page, then comes back to this computer
+```
+
+The first way you signed in can't be removed. A sign-in that is already someone else's, or that your company's own sign-in doesn't allow, can't be connected; Rovara gives one answer for every such case. Your company sign-in can't be added as a second way; only Slack and GitHub can.
 <!-- Source: packages/cli/src/signin/commands.ts; packages/broker/src/developer/providers.ts; packages/broker/src/aws/developer-routes.ts; PrepLabsAI/Rovara-Code#831; PrepLabsAI/Rovara-Code#834; PrepLabsAI/Rovara-Code#846. -->
 
 ## Create or join a company

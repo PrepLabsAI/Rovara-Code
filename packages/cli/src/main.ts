@@ -29,7 +29,7 @@ import { CloudFormationClient } from "@aws-sdk/client-cloudformation";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SSMClient } from "@aws-sdk/client-ssm";
 import { STSClient } from "@aws-sdk/client-sts";
-import { Command, Option } from "commander";
+import { Argument, Command, Option } from "commander";
 import { authorizeCredential, expectedAccountEmail, secretsManagerAuthorizeSecrets, type AuthorizeSecrets } from "./admin/authorize.js";
 import { listCredentials, registerCredential } from "./admin/credential.js";
 import { requestRuntimeInstallChallenge, submitRuntimeInstallProposal } from "./admin/runtime-installation.js";
@@ -47,6 +47,7 @@ import { developerLogout, fetchDeveloperProjects, logoutText, whoamiText } from 
 import { resolveDeveloperEnvironment } from "./developer/config.js";
 import { chatGptConnect, chatGptConnectionText, chatGptDisconnect, chatGptDisconnectText, chatGptStatus } from "./developer/chatgpt.js";
 import { developerLogin, loginInvite } from "./developer/login.js";
+import { LINKABLE, signInsLink, signInsList } from "./developer/sign-ins.js";
 import { registerLessonsReplayCommand } from "./developer/lessons-replay.js";
 import { fetchDeveloperWorkspaces, type DeveloperWorkspacesResult } from "./developer/workspaces.js";
 import { runWorkspacesCommand } from "./workspaces-ui/index.js";
@@ -399,6 +400,24 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
       const globals = globalOptions(command);
       const result = await fetchDeveloperProjects(developerSession(), developerEnv(command));
       services.stdout.write(globals.json ? formatSuccess({ env: result.env, url: result.url, ...result.projects }, true) : whoamiText(result));
+    });
+
+  // #1648: your connected sign-ins, and connecting another (Slack or GitHub) from the terminal.
+  const signins = program
+    .command("signins")
+    .description("the ways you sign in to Rovara: the first one and each connected one")
+    .action(async (_options: unknown, command: Command) => {
+      const result = await signInsList(developerSession(), developerEnv(command));
+      services.stdout.write(globalOptions(command).json ? formatSuccess({ env: result.env, url: result.url, ...result.data }, true) : result.text);
+    });
+  signins
+    .command("link")
+    .description("connect another way to sign in (slack or github) to your account; opens the provider's page in your browser")
+    .addArgument(new Argument("<method>", "slack or github").choices([...LINKABLE]))
+    .option("--no-browser", "print the link instead of opening a browser")
+    .action(async (method: string, options: { browser: boolean }, command: Command) => {
+      const result = await signInsLink(developerSession(), developerEnv(command), method, { browser: options.browser, write: (line) => { services.stderr.write(`${line}\n`); } });
+      services.stdout.write(globalOptions(command).json ? formatSuccess({ env: result.env, url: result.url, ...result.data }, true) : result.text);
     });
 
   program

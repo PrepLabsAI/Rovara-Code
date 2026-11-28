@@ -1,8 +1,8 @@
 // DEC 254w: account linking between sign-in methods, inside DeveloperIdentity (the only writer of the sign-in table).
 //
-//   start   the caller's LIVE web-app session asks to connect a second method (Slack or GitHub). A link row is written
-//           (`SIGNIN_LINK#<id>`): bound to that session, the person, their company, the method, the web app's PKCE challenge and its return URL
-//           (exactly one of the web app's registered redirect URLs); single use, five minutes. The answer is the provider's authorize URL.
+//   start   the caller's LIVE web-app session (or, since #1648, the Rovara CLI's own session) asks to connect a second method (Slack or GitHub). A link row is
+//           written (`SIGNIN_LINK#<id>`): bound to that session, the person, their company, the method, the caller's PKCE challenge and its return URL
+//           (exactly one of the web app's registered redirect URLs, or the CLI's loopback callback); single use, five minutes. The answer is the provider's authorize URL.
 //   callback the provider sends the browser back to /v1/auth/callback/<method> with state = the link id. The row is consumed (once), the provider's
 //           code is exchanged, and the proved identity is stored on the row with the SHA-256 of a fresh one-time code. Only the browser that
 //           completed the provider's sign-in gets that code, in its redirect back to the web app.
@@ -26,7 +26,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
-  IMPLICIT_COMPANY_ID, OrgIdSchema, SIGN_IN_LINK_SECONDS, SIGN_IN_LINK_TEXT,
+  IMPLICIT_COMPANY_ID, OrgIdSchema, SIGN_IN_LINK_SECONDS, SIGN_IN_LINK_TEXT, isLoopbackRedirectUri,
   SignInLinkFinishRequestSchema, SignInLinkStartRequestSchema, SignInLinksListRequestSchema, SignInUnlinkRequestSchema, companyScoped,
   type ConnectedSignIn, type DeveloperSignInMethod, type LinkableSignInMethod, type SignInClientRecord, type SignInLinkFinishResponse,
   type SignInLinkRefusal, type SignInLinkStartResponse, type SignInLinksListResponse, type SignInUnlinkResponse,
@@ -296,9 +296,12 @@ export function createSignInLinks(options: SignInLinkOptions) {
       const { developerId, sessionId, method, challenge, returnTo, state } = parsed.data;
       const live = await liveSession(developerId, sessionId);
       if ("ok" in live) return live;
-      // Only the web app's own sign-in client starts a link, and it comes back only to one of that client's exact registered URLs.
+      // Only the web app's own sign-in client starts a link, and it comes back only to one of that client's exact registered URLs. #1648 (owner decision
+      // 2026-11-28): the Rovara CLI's own session (no sign-in client) may start one too, coming back only to this computer's loopback callback, as its own
+      // sign-in does (`isLoopbackRedirectUri`); the finish still needs that very session and the CLI's PKCE verifier.
+      const cli = live.session.clientId === undefined && isLoopbackRedirectUri(returnTo);
       const client = live.session.clientId === undefined ? undefined : await options.registeredClient(live.session.clientId);
-      if (client === undefined || client.webApp !== true || client.fullAccess !== true || !client.redirectUris.includes(returnTo)) return refuse("signin.link_refused", developerId, "not_web_app");
+      if (!cli && (client === undefined || client.webApp !== true || client.fullAccess !== true || !client.redirectUris.includes(returnTo))) return refuse("signin.link_refused", developerId, "not_web_app");
       if (live.developer.mergedInto !== undefined || live.developer.provider === method) return refuse("signin.link_refused", developerId, "same_method");
       const member = await liveMember(company, developerId);
       if (member === undefined || member.companyId !== (live.session.companyId ?? IMPLICIT_COMPANY_ID)) return refuse("signin.link_refused", developerId, "not_member");

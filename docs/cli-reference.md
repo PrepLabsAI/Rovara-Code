@@ -251,6 +251,8 @@ All take `--project <name>`, test a read, and register the project's next revisi
 |---|---|
 | `login <url>` / `logout` / `whoami` | Sign in to an environment, sign out, and see your projects. |
 | `login <url> --company <id> --invite <invite>` | Join a company with an invite. The person who invited you sends the whole command. |
+| `signins` | The ways you sign in: the first one, and each one you connected. |
+| `signins link <slack\|github> [--no-browser]` | Connect another way to sign in to your account. Your browser opens the provider's page and comes back to this computer; after that you can sign in with either. |
 | `workspaces [--no-ui]` | Your projects and the workspaces in them. |
 | `sessions [--mine\|--shared\|--project <name>]` | List sessions. |
 | `session start <instructions> --project <name>` | Start work on a project and print the link to its page. |
