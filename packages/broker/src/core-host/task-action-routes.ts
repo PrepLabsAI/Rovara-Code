@@ -19,7 +19,7 @@ import { describeAction, performRegistryAction, type ActionCaller, type ActionEn
 import { refusal } from "../core/task-actions/judge.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { taskStandingFor, type TaskStanding } from "../core/task-view/index.js";
+import { taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { ChatThreads } from "./chat-threads.js";
 import { chatApprovalMethod, chatPressToken } from "./hosted-chat-approval.js";
@@ -180,9 +180,9 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     return { deps, options: { roundCap }, ...(plan === undefined ? {} : { plan }), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }) };
   }
 
-  async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord): Promise<TaskStanding | undefined> {
+  async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions): Promise<TaskStanding | undefined> {
     const env = envOf(target, membership, target.runtime.flow.deps, undefined);
-    return env === undefined ? undefined : taskStandingFor(env, callerOf(deployed, membership.role), task);
+    return env === undefined ? undefined : taskStandingFor(env, callerOf(deployed, membership.role), task, {}, standingOptions);
   }
 
   async function membershipOf(deployed: DeployedCaller): Promise<CompanyMembership | undefined> {
@@ -214,12 +214,12 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     },
 
     /** F2-B: where one task stands for this person now (the one rule `taskStandingFor`: pill, step, the person-free status line, the offers), or undefined when the deployment does not serve the registry for this person's company or the person has no standing. */
-    async taskStanding(deployed: DeployedCaller, taskId: string): Promise<TaskStanding | undefined> {
+    async taskStanding(deployed: DeployedCaller, taskId: string, standingOptions?: StandingOptions): Promise<TaskStanding | undefined> {
       const membership = await membershipOf(deployed);
       if (membership === undefined) return undefined;
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
-      return task === undefined || task.companyId !== membership.companyId ? undefined : standingOf(target, membership, deployed, task);
+      return task === undefined || task.companyId !== membership.companyId ? undefined : standingOf(target, membership, deployed, task, standingOptions);
     },
 
     /** F2-B: the same, for a task a route has already read, with the membership it already resolved (the web task read serves it with every answer). */

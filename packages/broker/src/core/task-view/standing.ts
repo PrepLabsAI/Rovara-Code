@@ -10,7 +10,7 @@ import { standingOf } from "../task-actions/standing.js";
 import type { ActionCaller, ActionEnv, Standing } from "../task-actions/types.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { standingFactsOf, type ExtraFacts } from "./facts.js";
-import { stateOf } from "./state.js";
+import { stateOf, type StandingFacts } from "./state.js";
 
 /** What `taskStandingFor` answers: the standing for this reader (served as `standing`), and the person-free status line (served as `statusView`, never person-specific). */
 export interface TaskStanding { standing: TaskStandingMembers; statusView: TaskStatus }
@@ -21,10 +21,26 @@ function isAsked(role: RoleKey, standing: Standing): boolean {
   return standing.kind === "owner";
 }
 
-export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, extra: ExtraFacts = {}): Promise<TaskStanding | undefined> {
+/**
+ * What the standing computes. `all` (the default, the task read): every offer. `decision-only` (a work-list ROW, which carries no offers): the offers are asked only when the state says someone is needed (`decision`), because the pill then depends on
+ * them (a reader offered a decision move is "needed"); for every other state the pill does not read them, so none is asked and `actions` is empty. The pill, phase, step, waiting and status line are the same lines of the same rule either way.
+ */
+export interface StandingOptions { offers?: "all" | "decision-only" }
+
+/** The facts and the offers: both at once (the task read), or the offers only once the state says they matter (a row). */
+async function factsAndOffers(env: ActionEnv, caller: ActionCaller, task: TaskRecord, standing: Standing, extra: ExtraFacts, options: StandingOptions): Promise<{ facts: StandingFacts; actions: ActionOffer[] }> {
+  if (options.offers !== "decision-only") {
+    const [facts, actions] = await Promise.all([standingFactsOf(env.deps, task, extra), actionsFor(env, caller, task, standing)]);
+    return { facts, actions };
+  }
+  const facts = await standingFactsOf(env.deps, task, extra);
+  return { facts, actions: stateOf(facts).pill === "decision" ? await actionsFor(env, caller, task, standing) : [] };
+}
+
+export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, extra: ExtraFacts = {}, options: StandingOptions = {}): Promise<TaskStanding | undefined> {
   const standing = await standingOf(env.deps, caller, task);
   if (standing === undefined) return undefined;
-  const [facts, actions] = await Promise.all([standingFactsOf(env.deps, task, extra), actionsFor(env, caller, task)]);
+  const { facts, actions } = await factsAndOffers(env, caller, task, standing, extra, options);
   const state = stateOf(facts);
   let pill = state.pill === "decision" ? undefined : pillOf(state.pill);
   let waitingOn: TaskStandingMembers["waitingOn"];

@@ -6,7 +6,7 @@ import { membershipReadFailed } from "../../packages/broker/src/core/membership-
 import { taskKey as coreTaskKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { DeveloperTaskDetailedListResponseSchema, endStuckUnderstand, orgProjectCatalogKey, projectRevisionKey, recordIntentAssessment, sharedTaskKey, startWorkflowUnderstand, type JsonValue, type ProjectDefinition, type StoredDocument } from "@agentx/contracts";
+import { DeveloperTaskDetailedListResponseSchema, endStuckUnderstand, rowStandingOf, orgProjectCatalogKey, projectRevisionKey, recordIntentAssessment, sharedTaskKey, startWorkflowUnderstand, type JsonValue, type ProjectDefinition, type StoredDocument } from "@agentx/contracts";
 import { readTask as readCoreTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -17,6 +17,7 @@ import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/invol
 import { createCoreHostApp, coreTaskMarkKey, coreTaskMarkOf, type CoreHostApp, type CoreTaskMark } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, isCoreTask, isCoreWorkspace, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
+import { ROUTES, TaskListRowStatusSchema, routeIdOf } from "@preplabsai/rovara-code-api";
 import { workspaceOwner } from "../../packages/broker/src/aws/admin-reads.js";
 import { MAYA, OMAR, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -523,9 +524,12 @@ describe("the AWS readers see only workflow rows", () => {
     const listed = await dev(MAYA, "GET", "/v1/dev/tasks?detail=1");
     expect(listed.status).toBe(200);
     const projected = await coreTasks.taskMoney!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, task.taskId);
+    // M1 STATUS: the row also carries where the task stands for its reader (the one rule's pill, phase and step) and the person-free status line; the exact values are pinned in the test below.
+    const served = (await coreTasks.taskStanding!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, task.taskId))!;
     expect(DeveloperTaskDetailedListResponseSchema.parse(listed.body)).toEqual({ tasks: [{
       taskId: task.taskId, title: "Core work", project: "payments", status: "RUNNING", shared: false, createdAt: row.createdAt, updatedAt: row.updatedAt,
       workflow: { stage: task.workflow!.stage, state: task.workflow!.state, revision: task.workflow!.revision, path: "QUICK" }, costUsd: 1.25, runLimitUsd: 7.5, money: projected?.money,
+      standing: rowStandingOf(served.standing), statusView: served.statusView,
     }] });
     expect(writes).toEqual([]);
     expect(workspaceReads()).toEqual([]);
@@ -553,6 +557,81 @@ describe("the AWS readers see only workflow rows", () => {
     const [listedRow] = DeveloperTaskDetailedListResponseSchema.parse(listed.body).tasks;
     expect(listedRow?.workflow?.blockReason).toMatch(/^Rovara stopped while planning: clone failed https:\/\/\[REDACTED\]@github\.com/u);
     expect(JSON.stringify(listed.body)).not.toContain(secret);
+  });
+
+  // ---- M1 STATUS (Code part): the Work list reads the status words from Code's rows, never works them out again
+  it("?detail=1 gives each core task row its standing (pill, phase, step) and the person-free status line: the same ones the task read serves the same reader, with neither the offers nor the strip; nothing is written", async () => {
+    const { db, task, dev, coreRead, workspaceReads } = await coreWorld({ actions: true, roundCap: async () => ({ limitUsd: 7.5, spentUsd: 1.25 }) });
+    db.set({ ...(db.get(`DEVTASK#${task.taskId}`, "META") as Record<string, unknown> & { pk: string; sk: string }), developerId: MAYA.developerId });
+    db.set(indexRowOf(task.taskId, MAYA));
+    const writes: unknown[] = [];
+    db.onWrite((change) => writes.push(change));
+    const read = (JSON.parse((await coreRead())!.body) as { task: { standing: { pill: unknown; actions: unknown; steps: unknown }; statusView: unknown } }).task;
+    const text = expect.any(String) as unknown;
+    expect(read.standing.pill).toMatchObject({ key: text, words: text, tone: text });
+    const row = await detailRow(dev, MAYA, task.taskId);
+    // Equal to the task read's own, member by member: the pill (words, tone and icon), the phase and step, and the status line.
+    const { actions, steps, ...readStanding } = read.standing as Record<string, unknown>;
+    void actions; void steps;
+    expect(row?.standing).toEqual(readStanding);
+    expect(row?.statusView).toEqual(read.statusView);
+    expect(row?.standing).not.toHaveProperty("actions");
+    expect(row?.standing).not.toHaveProperty("steps");
+    // The round trip a client makes: the served row read with the package's row reader comes out whole, and so does the whole served list with the `tasks.list` row's schema.
+    expect(TaskListRowStatusSchema.parse(row)).toEqual(row);
+    const answer = await dev(MAYA, "GET", "/v1/dev/tasks?detail=1");
+    const listRow = ROUTES.find((route) => routeIdOf(route) === "tasks.list")!;
+    expect(listRow.response!.parse(answer.body)).toEqual(answer.body);
+    expect(writes).toEqual([]);
+    expect(workspaceReads()).toEqual([]);
+  });
+
+  it("?detail=1 says the status of a task that moved on: a person's Stop reads Stopped on the row as it does on the task read", async () => {
+    const { world, db, task, dev, coreRead } = await coreWorld({ actions: true, roundCap: async () => ({ limitUsd: 7.5, spentUsd: 1.25 }) });
+    const stored = (await world.store.get(coreTaskKey(task.taskId))) as unknown as Record<string, unknown> & { workflow: Record<string, unknown> };
+    const revision = stored.workflow["revision"] as number;
+    // A step blocked by the person's own Stop: the mark the stop writes, and the step's fixed block sentence one revision on.
+    await world.store.put({ item: { ...stored, personStop: { at: "2026-11-15T00:00:00.000Z", revision }, workflow: { ...stored.workflow, revision: revision + 1, state: "BLOCKED", blockReason: "You stopped this step. Retry to run it again." } } as never });
+    await publish(world, db, task.taskId);
+    const read = (JSON.parse((await coreRead())!.body) as { task: { standing: { pill: { key: string } }; statusView: unknown } }).task;
+    const row = await detailRow(dev, MAYA, task.taskId);
+    expect(read.standing.pill.key).toBe("stopped");
+    expect(row?.standing?.pill).toEqual(read.standing.pill);
+    expect(row?.statusView).toEqual(read.statusView);
+  });
+
+  it("?detail=1 gives no standing where the deployment serves no owner moves (no registry): the row is as it was, with no made-up status", async () => {
+    const { db, task, dev } = await coreWorld();
+    db.set({ ...(db.get(`DEVTASK#${task.taskId}`, "META") as Record<string, unknown> & { pk: string; sk: string }), developerId: MAYA.developerId });
+    db.set(indexRowOf(task.taskId, MAYA));
+    const row = await detailRow(dev, MAYA, task.taskId);
+    expect(row).toBeDefined();
+    expect(row).not.toHaveProperty("standing");
+    expect(row).not.toHaveProperty("statusView");
+  });
+
+  it("?detail=1 when the standing read FAILS: a membership read that failed is the retryable 503 (never a row with no status as if there were none); any other failure leaves the status out of the row and keeps the rest", async () => {
+    const { db, task, dev, coreTasks } = await coreWorld({ actions: true, roundCap: async () => ({ limitUsd: 7.5, spentUsd: 1.25 }) });
+    db.set({ ...(db.get(`DEVTASK#${task.taskId}`, "META") as Record<string, unknown> & { pk: string; sk: string }), developerId: MAYA.developerId });
+    db.set(indexRowOf(task.taskId, MAYA));
+    const standing = coreTasks.taskStanding!.bind(coreTasks);
+    expect((await detailRow(dev, MAYA, task.taskId))?.standing, "control").toBeDefined();
+    coreTasks.taskStanding = async () => { throw membershipReadFailed(); };
+    expect(await dev(MAYA, "GET", "/v1/dev/tasks?detail=1")).toMatchObject({ status: 503, body: { error: { code: "RUNTIME_UNAVAILABLE" } } });
+    coreTasks.taskStanding = async () => { throw new Error("some other failure"); };
+    const kept = await detailRow(dev, MAYA, task.taskId);
+    expect(kept).toMatchObject({ taskId: task.taskId, costUsd: 1.25 });
+    expect(kept).not.toHaveProperty("standing");
+    coreTasks.taskStanding = standing;
+  });
+
+  it("the core's standing for a list row answers only a person the core's task read shows the task to, in their own company; anyone else gets nothing", async () => {
+    const { task, coreTasks } = await coreWorld({ actions: true, roundCap: async () => ({ limitUsd: 9, spentUsd: 2 }) });
+    expect(await coreTasks.taskStanding!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, task.taskId)).toMatchObject({ standing: { pill: { key: expect.any(String) as unknown } }, statusView: { state: expect.any(String) as unknown } });
+    expect(await coreTasks.taskStanding!({ developerId: OMAR.developerId, sessionId: "s", name: "Omar" }, task.taskId)).toBeUndefined();
+    expect(await coreTasks.taskStanding!({ developerId: "nobody", sessionId: "s", name: "x" }, task.taskId)).toBeUndefined();
+    expect(await coreTasks.taskStanding!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, "not-a-task")).toBeUndefined();
+    expect(await coreTasks.taskStanding!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, randomUUID())).toBeUndefined();
   });
 
   it("the core's money read for a list row answers only the task's owner in their own company; anyone else gets nothing", async () => {

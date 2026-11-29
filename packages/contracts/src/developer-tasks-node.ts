@@ -11,6 +11,8 @@ import { INTENT_QUESTIONS_MAX, UNDERSTAND_ROUNDS_MAX, type WorkflowIntent } from
 import { RunInputSchema } from "./agent-run.js";
 import { OperationStatusSchema } from "./operation.js";
 import { cleanDisplayName } from "./display-name.js";
+import { TaskRowStandingSchema } from "@preplabsai/rovara-code-api";
+import { TaskStatusSchema } from "./task-status.js";
 
 export const DEVELOPER_TASK_OWNER_ISSUER = "agentx-developer-task";
 
@@ -372,6 +374,10 @@ export const DeveloperTaskListDetailSchema = z.object({
   round: DeveloperTaskListRoundSchema.optional(),
   /** How the workflow ended, as the task read's `workflow.outcome` says it (the same words; a core task and a workflow task alike). Absent while the task has no outcome. */
   outcome: WorkflowSnapshotShapeSchema.shape.outcome,
+  /** M1 STATUS: where the task stands for the person reading the list (the one rule's pill, phase, step and who it waits on; never the offers or the strip, which are the task read's). Left out where the deployment does not serve it or the person has no standing. */
+  standing: TaskRowStandingSchema.optional(),
+  /** M1 STATUS: the person-free status line of the same rule (`taskStatusText` says it), as the task read's `statusView`. */
+  statusView: TaskStatusSchema.optional(),
 }).strict();
 export type DeveloperTaskListDetail = z.infer<typeof DeveloperTaskListDetailSchema>;
 

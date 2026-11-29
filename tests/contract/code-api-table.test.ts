@@ -27,7 +27,7 @@ describe("the one route table", () => {
     expect(digest(APP_ROUTES.map(keyOf))).toBe("f40c2f404a4db5174de53b97ac33d9888dbaae998201a32d83ac7139fe75c68e");
   });
 
-  it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads)", () => {
+  it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`)", () => {
     expect(ROUTES).toEqual([...DEV_ROUTES, ...APP_ROUTES]);
     expect(DEV_ROUTES.every((route) => route.path.startsWith("/v1/dev/"))).toBe(true);
     expect(APP_ROUTES.every((route) => route.path.startsWith("/v1/app/"))).toBe(true);
@@ -39,7 +39,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
     ]);
   });
 

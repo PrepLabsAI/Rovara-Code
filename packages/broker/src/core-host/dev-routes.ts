@@ -4,7 +4,7 @@ import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-rou
 import { committedResponse } from "../core/task-flow/committed-response.js";
 import type { WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
-import { PullRequestResultSchema } from "@agentx/contracts";
+import { PullRequestResultSchema, rowStandingOf } from "@agentx/contracts";
 import type { OperationRecord } from "../core/task-flow/records.js";
 import { startManualPublication } from "../core/task-flow/manual-publication.js";
 import { shareTask } from "../core/task-flow/share.js";
@@ -57,10 +57,10 @@ import { decideTaskRead, maySeeTaskMoney as roleMaySeeTaskMoney, type TaskRead, 
 import { coreTaskRuleOf } from "./task-rule-paths.js";
 import { readTaskEvidenceFile, taskEvidenceFileRoute } from "./task-evidence-file-routes.js";
 import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
-import { involvedListOptions, listInvolvedTasks, wantsInvolved } from "../core/task-flow/involved.js";
+import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
 import type { TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
-import type { TaskStanding } from "../core/task-view/index.js";
+import type { StandingOptions, TaskStanding } from "../core/task-view/index.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
@@ -486,7 +486,7 @@ interface Mounted {
   playbook?: ReturnType<typeof createLocalPlaybook>;
   actions?: TaskActions;
   /** F2-B: where a task stands for this person (`taskStandingFor`), for a deployment that serves the owner's moves; `undefined` where it does not or the person has no standing. */
-  standing?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord) => Promise<TaskStanding | undefined>;
+  standing?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord, options?: StandingOptions) => Promise<TaskStanding | undefined>;
 }
 
 /** The audit sink of one request: the deployment's own (it names the caller), else the runtime's. */
@@ -736,10 +736,27 @@ async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<Br
   return json(200, proofIndexOf(record.taskId, record.workflow, pack));
 }
 
+/**
+ * M1 STATUS: the `standing` (pill, phase, step, who it waits on; never the offers or the strip) and `statusView` members of a list row, from the ONE standing of the task read for this reader, asked for a ROW (`decision-only`: the offers a row never
+ * carries are asked only when the pill depends on them). `task` is the one the list already read. Nothing where the deployment does not serve the owner's moves, the person has no standing, or the standing cannot be read: the row then stays as it
+ * was (a client says "Status unavailable"), as the task read leaves them out. A store failure here is swallowed on purpose; the 503 for an unreadable membership is the route's own, before the list is read.
+ */
+function rowStatusExtras(ctx: RouteContext): InvolvedRowExtras {
+  return async (task) => {
+    try {
+      const served = await ctx.target.standing?.(ctx.membership, ctx.caller, task, { offers: "decision-only" });
+      return served === undefined ? {} : { standing: rowStandingOf(served.standing), statusView: served.statusView };
+    } catch {
+      return {};
+    }
+  };
+}
+
 async function handleTaskReadAndStartRoute(ctx: RouteContext): Promise<RouteOutcome> {
   if (ctx.path === TASK_START && ctx.request.method === "GET") {
     // The involved list: the caller's own rows in this company, each re-checked against the live task access (the core's task read rule). Another company's task is never listed.
-    return json(200, await listInvolvedTasks(ctx.target.runtime.flow.deps, ctx.taskCaller, involvedListOptions(new URLSearchParams(ctx.request.path.split("?")[1] ?? ""))));
+    // M1 STATUS: each row says where the task stands for THIS reader (the one rule, the task read's own pill and status line), so the Work list draws Code's words for the tasks a person was added to as well.
+    return json(200, await listInvolvedTasks(ctx.target.runtime.flow.deps, ctx.taskCaller, involvedListOptions(new URLSearchParams(ctx.request.path.split("?")[1] ?? "")), rowStatusExtras(ctx)));
   }
   if (ctx.path === TASK_START && ctx.request.method === "POST") {
     // The core's own start (it parses the request, checks the person may start on the project, holds the admission and writes the core mark in one transaction). A retry with the
@@ -1132,7 +1149,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
           ...(wiring.playbook === undefined ? {} : { playbook: createLocalPlaybook({ playbook: wiring.playbook, store: runtime.flow.deps.store, companyId: runtime.companyId }) }),
           // The owner's moves need both the money cap and the company's owner rule; with either missing they are not served (never Code's laptop owner rule on a hosted company).
           ...(wiring.taskActions === undefined || runtime.flow.deps.access.ownerActing === undefined ? {} : { actions: createTaskActions(runtime.flow.deps, { roundCap: wiring.taskActions.roundCap }) }),
-          standing: (membership, deployed, task) => taskActionRoutes.standingFor({ runtime, wiring }, membership, deployed, task),
+          standing: (membership, deployed, task, standingOptions) => taskActionRoutes.standingFor({ runtime, wiring }, membership, deployed, task, standingOptions),
         };
       });
       found.catch(() => mounted.delete(companyId));
@@ -1148,7 +1165,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
   return {
     taskActions: (caller, taskId) => taskActionRoutes.taskActions(caller, taskId),
     taskAction: (caller, input) => taskActionRoutes.taskAction(caller, input),
-    taskStanding: (caller, taskId) => taskActionRoutes.taskStanding(caller, taskId),
+    taskStanding: (caller, taskId, standingOptions) => taskActionRoutes.taskStanding(caller, taskId, standingOptions),
     async answerForSlackThread(input) {
       if (!ORG_ID.test(input.companyId)) return undefined;
       const target = await mount(input.companyId);

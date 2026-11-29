@@ -7,7 +7,7 @@ import { confirmDigestOf } from "./digest.js";
 import { isRefusal, judge, refusalOfError } from "./judge.js";
 import { TASK_ACTION_ENTRIES } from "./entries.js";
 import { satisfies, standingOf } from "./standing.js";
-import type { ActionCaller, ActionEnv, TaskActionEntry } from "./types.js";
+import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
 const needsDialogFor = (entry: TaskActionEntry, task: TaskRecord, risk: TaskActionRisk): boolean => risk === "high" || risk === "irreversible" || (entry.dialog === undefined ? entry.describe !== undefined : entry.dialog(task));
 
@@ -39,8 +39,9 @@ export async function stateOffers(env: ActionEnv | OfferCapabilities, task: Task
 }
 
 /** What this person may do with the task now: the entries offered by the state whose rule the person satisfies. */
-export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord): Promise<ActionOffer[]> {
-  const standing = await standingOf(env.deps, caller, task);
+export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, known?: Standing): Promise<ActionOffer[]> {
+  // `known`: the standing the caller already read for this person and task (the standing's own call), so it is not read twice.
+  const standing = known ?? await standingOf(env.deps, caller, task);
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map(async (entry) => {
     const may = entry.who === "merge" ? (env.merge === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : satisfies(entry.who, standing);
     return may ? offerOf(env, task, entry, caller) : undefined;

@@ -1533,6 +1533,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       ...(entry.taskMoney === undefined ? {} : { taskMoney: entry.taskMoney.bind(entry) }),
       // The same list's Understand round: whether the core's task read would show the caller the task.
       ...(entry.taskReadable === undefined ? {} : { taskReadable: entry.taskReadable.bind(entry) }),
+      // M1 STATUS: where the task stands for the caller, on the same list's rows.
+      ...(entry.taskStanding === undefined ? {} : { taskStanding: entry.taskStanding.bind(entry) }),
       ...(entry.chatDecision === undefined ? {} : { chatDecision: (caller: CoreEntryCaller, press: Parameters<NonNullable<CoreTaskEntry["chatDecision"]>>[1]) => entry.chatDecision!(caller, press) }),
       // S1: the task action registry's two methods (a method left out here is dropped silently: tests/unit/task-actions-surfaces.test.ts fails when the three places disagree).
       ...taskActionMethodsOf(entry),

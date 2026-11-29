@@ -2,4 +2,4 @@
 export { statusOfTask, BUDGET_PAUSE_NEXT, BUDGET_PAUSE_REASON, type StatusFacts, type StatusInput } from "./status.js";
 export { blockedOnSpend, stateOf, type StandingFacts, type StandingWorkflow, type StripStep, type SystemWait, type TaskState } from "./state.js";
 export { failedChecksOf, needsPersonOf, pullRequestReadyOf, reviewBlockOf, reviewRoundOf, standingFactsOf, type ExtraFacts } from "./facts.js";
-export { taskStandingFor, type TaskStanding } from "./standing.js";
+export { taskStandingFor, type StandingOptions, type TaskStanding } from "./standing.js";

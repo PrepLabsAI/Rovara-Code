@@ -1,8 +1,8 @@
 // F2-B: the task standing's reader lives in the Code API package (`TaskStandingSchema`), which imports nothing of Code's, so the pill keys, tones, words, role words and action ids it inlines are proved equal to the ones Code computes
 // with (`@agentx/contracts`). A word or an id changed on one side fails here. Contracts' own reader is the package's.
 import { describe, expect, it } from "vitest";
-import { NEEDS_ROLE_WORDS, PILLS, PILL_KEYS, PILL_TONES, ROLE_WORDS, TASK_ACTION_IDS, TaskStandingReaderSchema } from "@agentx/contracts";
-import { ROUTES, STANDING_ACTION_IDS, STANDING_NEEDS_ROLE_WORDS, STANDING_PILLS, STANDING_PILL_KEYS, STANDING_PILL_TONES, STANDING_ROLE_WORDS, TaskStandingSchema, TaskStandingWireSchema, readLooseOffers } from "@preplabsai/rovara-code-api";
+import { NEEDS_ROLE_WORDS, PILLS, PILL_KEYS, PILL_TONES, ROLE_WORDS, TASK_ACTION_IDS, TASK_STATUS_STATES, TASK_STATUS_WORDS, TaskStandingReaderSchema, TaskStatusReaderSchema as ContractsStatusReader, taskStatusNext as contractsStatusNext, taskStatusText as contractsStatusText } from "@agentx/contracts";
+import { ROUTES, STANDING_ACTION_IDS, routeIdOf, STANDING_NEEDS_ROLE_WORDS, STANDING_PILLS, STANDING_PILL_KEYS, STANDING_PILL_TONES, STANDING_ROLE_WORDS, TASK_STATUS_STATES as PACKAGE_STATUS_STATES, TASK_STATUS_WORDS as PACKAGE_STATUS_WORDS, TaskListRowStatusSchema, TaskRowStandingSchema, TaskStandingSchema, TaskStandingWireSchema, TaskStatusReaderSchema, readLooseOffers, taskStatusNext, taskStatusText } from "@preplabsai/rovara-code-api";
 
 describe("the Code API package's inlined standing words equal Code's own", () => {
   it("pill keys, tones, words and icons", () => {
@@ -30,5 +30,53 @@ describe("the Code API package's inlined standing words equal Code's own", () =>
     expect(row.response!.parse({ task: { standing, taskId: "x", anything: 1 }, more: true })).toMatchObject({ task: { standing, taskId: "x", anything: 1 }, more: true });
     expect(row.response!.parse({ task: { standing: "garbage" } })).toEqual({ task: {} });
     expect(TaskStandingWireSchema.safeParse(standing).success).toBe(true);
+  });
+});
+
+// M1 STATUS (Code part): Cloud draws Code's words. The status states, their words and the one line that says them are the package's (a client builds against them); Code's contracts re-export them, so there is one implementation.
+describe("the Code API package's status words equal Code's own, and are the one implementation", () => {
+  it("states and words, in order", () => {
+    expect([...PACKAGE_STATUS_STATES]).toEqual([...TASK_STATUS_STATES]);
+    expect(PACKAGE_STATUS_WORDS).toEqual(TASK_STATUS_WORDS);
+  });
+  it("the status line and next step are the package's, whole: contracts re-exports them and an unknown state reads Status unavailable", () => {
+    expect(contractsStatusText).toBe(taskStatusText);
+    expect(contractsStatusNext).toBe(taskStatusNext);
+    expect(ContractsStatusReader).toBe(TaskStatusReaderSchema);
+    for (const state of TASK_STATUS_STATES) expect(taskStatusText({ state }), state).toBe(state === "needs_you" ? "Needs you: a person needs to decide what happens next" : state === "failed" ? "Failed: it stopped with an error" : TASK_STATUS_WORDS[state]);
+    expect(taskStatusText({ state: "needs_you", reason: "The plan is waiting." })).toBe("Needs you: the plan is waiting");
+    expect(taskStatusText({ state: "from_a_newer_server" })).toBe("Status unavailable");
+    expect(taskStatusNext({ next: "mine", nextOthers: "theirs" }, true)).toBe("mine");
+    expect(taskStatusNext({ next: "mine", nextOthers: "theirs" }, false)).toBe("theirs");
+  });
+  it("the status reader keeps a state a newer Code adds, and passes unknown members", () => {
+    expect(TaskStatusReaderSchema.parse({ state: "a_new_state", reason: "x", extra: 1 })).toEqual({ state: "a_new_state", reason: "x", extra: 1 });
+    expect(TaskStatusReaderSchema.safeParse({ reason: "no state" }).success).toBe(false);
+  });
+});
+
+describe("a work-list row's standing and status, as a client reads them (M1 STATUS, Code part)", () => {
+  const pill = { key: "needs_you", words: "Needs you", tone: "attention", icon: "alert" };
+  const row = { taskId: "t", title: "x", project: "p", status: "RUNNING", standing: { pill, phase: { key: "build", words: "Building" }, step: { key: "build", title: "Build", phase: "build", state: "active" } }, statusView: { state: "needs_you", reason: "the plan is waiting" }, more: 1 };
+  it("reads the row's standing and statusView whole, and the row's other members pass through", () => {
+    expect(TaskListRowStatusSchema.parse(row)).toEqual(row);
+    expect(TaskRowStandingSchema.parse(row.standing)).toEqual(row.standing);
+  });
+  it("a row from a Code without the members reads, with neither member (the client says Status unavailable or falls back); a member that does not read is dropped, never a failure", () => {
+    expect(TaskListRowStatusSchema.parse({ taskId: "t" })).toEqual({ taskId: "t" });
+    expect(TaskListRowStatusSchema.parse({ taskId: "t", standing: "garbage", statusView: 7 })).toEqual({ taskId: "t" });
+    expect(TaskListRowStatusSchema.parse({ taskId: "t", standing: { pill: { key: "from_newer", words: "New words", tone: "new_tone" } } })).toEqual({ taskId: "t", standing: { pill: { key: "from_newer", words: "New words", tone: "new_tone" } } });
+  });
+  it("the `tasks.list` row (GET /v1/dev/tasks) names the members: a served list reads whole, rows of a Code without them read too, and the list's own members pass through", () => {
+    const list = ROUTES.find((route) => routeIdOf(route) === "tasks.list")!;
+    expect([list.method, list.path, list.requires]).toEqual(["GET", "/v1/dev/tasks", "tasks:read"]);
+    const served = { tasks: [row, { taskId: "u", title: "older Code", project: "p", status: "RUNNING" }], nextCursor: "abc", involved: true };
+    expect(list.response!.parse(served)).toEqual(served);
+    expect(list.response!.safeParse({}).success).toBe(true);
+    expect(list.response!.safeParse({ tasks: ["not a row"] }).success).toBe(false);
+    expect(TaskListRowStatusSchema.parse((list.response!.parse(served) as { tasks: unknown[] }).tasks[1])).toEqual({ taskId: "u", title: "older Code", project: "p", status: "RUNNING" });
+  });
+  it("a row's standing never carries the offers or the strip: those are the task read's", () => {
+    expect(Object.keys(TaskRowStandingSchema.shape).sort()).toEqual(["phase", "pill", "step", "waitingOn"]);
   });
 });
