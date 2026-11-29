@@ -179,9 +179,12 @@ describe("the knowledge routes at the developer router", () => {
     // #1649 (rule D): `rovara channel add`'s bind row is additive, full access only; removing exactly that row gives back the pins below.
     const channelAddBind = ["PUT /v1/dev/company/slack/projects/{project}/bindings/{team}/{channel} full"];
     expect(all.filter((row) => channelAddBind.includes(row))).toEqual(channelAddBind);
-    const withPreview = all.filter((row) => !added.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row));
+    // #1673 (rule D): `rovara admin task share-mode`'s own row, as the signed-in person, is additive, full access only; removing exactly that row gives back the pins below.
+    const taskShareMode = "POST /v1/dev/tasks/{taskId}/share-mode full";
+    expect(all.filter((row) => row === taskShareMode)).toEqual([taskShareMode]);
+    const withPreview = all.filter((row) => !added.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 23);
+    expect(others).toHaveLength(DEV_ROUTES.length - 24);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);

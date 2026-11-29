@@ -990,9 +990,9 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
         throw agentXError("CONFIG_INVALID", "--task must be a task ID, such as 44444444-4444-4444-8444-444444444444; agentx admin turns export shows task IDs");
       }
       const globals = globalOptions(command);
-      const { settings, accessToken } = await authenticate(globals, services.tokenStore);
-      const result = await setTaskShareMode({ controlPlaneUrl: settings.controlPlaneUrl, accessToken, taskId: options.task, mode: options.mode }, services.fetchImplementation);
-      services.stdout.write(formatSuccess(result, globals.json));
+      // #1673: as the person signed in with `rovara login`, as admin project grant|revoke (admin/task-share-mode.ts).
+      const answer = await setTaskShareMode(developerSession(), developerEnv(command), { taskId: options.task, mode: options.mode });
+      services.stdout.write(globals.json ? formatSuccess({ env: answer.env, url: answer.url, ...answer.data }, true) : answer.text);
     });
 
   // Spec 025 FR-052: registered after the existing admin commands, so their order is unchanged.

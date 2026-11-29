@@ -173,6 +173,9 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/dev/tasks/{taskId}/readers", requires: "tasks:share" },
   { method: "PUT", path: "/v1/dev/tasks/{taskId}/readers/{developerId}", requires: "tasks:share" },
   { method: "DELETE", path: "/v1/dev/tasks/{taskId}/readers/{developerId}", requires: "tasks:share" },
+  // #1673: switch a shared task between view only and continue (`rovara admin task share-mode`): a live owner or admin of the task's company, or the project's administrator there.
+  // Full access only, like the other company admin rows; anyone else gets a missing task's answer.
+  { method: "POST", path: "/v1/dev/tasks/{taskId}/share-mode", requires: "full" },
   // Decisions: approve a plan or request changes; decide on the pull-request feedback proposal.
   { method: "POST", path: "/v1/dev/tasks/{taskId}/workflow/decision", requires: "decisions:decide" },
   { method: "POST", path: "/v1/dev/tasks/{taskId}/workflow/feedback-decision", requires: "decisions:decide" },

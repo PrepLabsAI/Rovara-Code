@@ -163,8 +163,8 @@ Your admin sets what a project allows, in its `developerTasks` settings:
   continue.
 
 `agentx_list_projects` shows each project's settings. To share into a private channel, you must be
-a member of it. An admin can also switch a shared task between the two modes, within the same
-settings:
+a member of it. A company owner or admin, or the project's administrator, can also switch a
+shared task between the two modes, within the same settings:
 
 ```
 agentx --env <env> admin task share-mode --task <task-id> --mode view|continue

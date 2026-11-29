@@ -427,8 +427,8 @@ The project's `developerTasks` settings decide what is allowed: `share: required
 task, `shareMode.default` picks the mode when none is asked for (`view` unless set), and
 `shareMode.allowContinue: false` keeps every shared task view only. Sharing into a private channel
 needs the developer to be a member of it. A shared task's channel cannot change, and a shared task
-cannot be made private again. An administrator can switch a shared task's mode, within those
-settings, with `agentx --env <name> admin task share-mode --task <task-id> --mode view|continue`.
+cannot be made private again. A company owner or admin, or the project's administrator, can switch
+a shared task's mode, within those settings, with `agentx --env <name> admin task share-mode --task <task-id> --mode view|continue`.
 Sharing is available only in environments installed with `agentx init`. The developer's side is in
 [Use Rovara from Claude Code, Codex or Cursor](mcp-install.md#sharing-a-task-to-slack).
 

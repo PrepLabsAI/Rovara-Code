@@ -171,14 +171,20 @@ const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }
   },
 };
 
+/**
+ * #1673: what a person does about browser or API checks the project's setup does not offer. The CLI's `project setup-approve` is gone: a company project's browser testing
+ * is decided on its Browser testing page by a company owner or admin (`rovara project add` cannot carry it, and "Re-check setup" only runs the setup and test commands again).
+ */
+const UPDATE_SETUP = "A company owner or admin can fix this on the project's Browser testing page. Then close and restart the task.";
+
 const TARGET_REASON_SENTENCES: Record<PlanQualityTargetReason, string> = {
-  "runtime-unavailable": "its runtime is not set up for this project revision. Run project setup-approve, then close and restart the task.",
-  "no-launch-recipe": "the project has no recipe that starts it. Run project setup-approve, then close and restart the task.",
-  "needs-project-contract": "its test accounts are not described by a project contract. Run project setup-approve, then close and restart the task.",
+  "runtime-unavailable": `its runtime is not set up for this project revision. ${UPDATE_SETUP}`,
+  "no-launch-recipe": `the project has no recipe that starts it. ${UPDATE_SETUP}`,
+  "needs-project-contract": `its test accounts are not described by a project contract. ${UPDATE_SETUP}`,
   "runtime-not-ready": "its runtime is not ready now. Wait for the runtime to be qualified, then close and restart the task.",
   "no-source-identity": "its application has no package or project file that names it. Add one, then close and restart the task.",
-  "no-account-definition": "no usable test account is registered for it. Run project setup-approve, then close and restart the task.",
-  "not-offered": "this project revision does not offer it. Run project setup-approve, then close and restart the task.",
+  "no-account-definition": `no usable test account is registered for it. ${UPDATE_SETUP}`,
+  "not-offered": `this project revision does not offer it. ${UPDATE_SETUP}`,
   // BROWSER-SKIP-HONESTY: the whole sentence is the fixed words (one table: browser-runner-words.ts), so it is said the same way on every surface.
   "no-browser-runner": BROWSER_RUNNER_WORDS.planWillNotRun,
 };
@@ -234,8 +240,8 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       const agent = (input.kinds ?? []).includes("agent");
       return {
         owner: agent
-          ? "AI navigation steps are off for this project revision: its AI route is not approved. Run project setup-approve, then close and restart the task."
-          : `This project revision cannot run ${idList(input.kinds)} checks. Run project setup-approve, then close and restart the task.`,
+          ? "AI navigation steps are off for this project revision: its AI route is not approved. Close and restart the task without asking for them."
+          : `This project revision cannot run ${idList(input.kinds)} checks. ${UPDATE_SETUP}`,
         planner: `e2e-kind-unavailable: ${idList(input.kinds)} is not offered by this project revision; write the scenario without it.`,
       };
     }

@@ -265,7 +265,7 @@ describe("e2e-kind-unavailable and e2e-target-unavailable", () => {
   it("says the AI steps are off when the request needs them and the pinned revision has no AI route", () => {
     const findings = quality(codingPlan(), { context: demo, needs: { stepKinds: ["agent"] } });
     expect(findings[0]).toMatchObject({ code: "e2e-kind-unavailable", kinds: ["agent"], revisable: false });
-    expect(findings[0]!.ownerSentence).toBe("AI navigation steps are off for this project revision: its AI route is not approved. Run project setup-approve, then close and restart the task.");
+    expect(findings[0]!.ownerSentence).toBe("AI navigation steps are off for this project revision: its AI route is not approved. Close and restart the task without asking for them.");
   });
 
   it("flags an agent step the plan wrote anyway, and a kind the runtime does not offer for the scenario's target kind", () => {

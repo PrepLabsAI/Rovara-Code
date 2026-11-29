@@ -21,8 +21,9 @@ describe("the one route table", () => {
     // #1647: one developer row for the company's invites, GET /v1/dev/company/preapprovals, after the invite POST row (181 became 182).
     // #1649: one developer row for `rovara project add`'s own registration, POST /v1/dev/projects, after the client create's row (182 became 183). Only its scope, projects:create.
     // #1649: one developer row for `rovara channel add`'s bind, PUT /v1/dev/company/slack/projects/{project}/bindings/{team}/{channel}, after the channel check's row (183 became 184).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([184, 113]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("4c273a2a22290cb827a0a5ab6bb2a6e7f9ce58f14e85bac8a561326ceb63acd8");
+    // #1673: one developer row for `rovara admin task share-mode` as the signed-in person, POST /v1/dev/tasks/{taskId}/share-mode, after the task readers' rows (184 became 185).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([185, 113]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("c57f2e89d303d4f6e753fae41e90048feb65043301e4a80d924c9aef3c7296eb");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("f40c2f404a4db5174de53b97ac33d9888dbaae998201a32d83ac7139fe75c68e");
   });
 
