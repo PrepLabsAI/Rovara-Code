@@ -98,6 +98,6 @@ describe("approval authority is one rule, in two places", () => {
     expect(apply).toMatch(/async function requireBrowserApprovers[\s\S]{0,700}steps\.mayDecide\(/u);
     // ...and the decision calls it before anything else is decided or written.
     expect(apply).toMatch(/await requireBrowserApprovers\(approval, row, approvers\);\n\s+if \(approval === undefined\)/u);
-    expect(read("core/setup-agent/browser-testing-approval.ts")).toMatch(/companyRole === "owner" \|\| standing\?\.companyRole === "admin"/u);
+    expect(read("core/setup-agent/browser-testing-approval.ts")).toMatch(/roleMay\(standing\?\.companyRole, "project\.browser_testing"\)/u);
   });
 });

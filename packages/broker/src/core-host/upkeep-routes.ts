@@ -20,6 +20,7 @@ import { UPKEEP_WORDS, upkeepSwitchControl, upkeepView, type UpkeepSettingsDeps 
 import type { UpkeepScope } from "../core/upkeep/keys.js";
 import { readSystemRunSpend } from "../core/system-runs/spend.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedUpkeepWiring {
   /** The person's standing on the project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the route then refuses in fixed words. */
@@ -63,9 +64,9 @@ function bodyOf(request: BrokerRequest): unknown {
   try { return JSON.parse(request.body) as unknown; } catch { throw agentXError("CONFIG_INVALID", "the request is not valid"); }
 }
 
-const isCompanyAdmin = (standing: SetupRunStanding): boolean => standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin");
+const isCompanyAdmin = (standing: SetupRunStanding): boolean => standingMay(standing, "company.system_runs");
 const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStanding, { access: "manage" }> =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
+  standingMay(standing, "project.manage");
 
 /** One request on the hosted upkeep path (`isUpkeepPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedUpkeep(input: HostedUpkeepInput): Promise<BrokerResponse> {

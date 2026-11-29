@@ -35,7 +35,7 @@ export const LIFECYCLE_UNREADABLE = "the project's state could not be read just 
 export const ARCHIVE_NOT_ON_ENGINE = "Archiving isn't available for this company yet: its tasks don't run on the engine that stops work on an archived project.";
 
 export type LifecycleAction = "archive-preview" | "archive" | "restore-preview" | "restore";
-type Basis = "company-owner" | "company-admin" | "project-admin";
+export type Basis = "company-owner" | "company-admin" | "project-admin";
 
 /** What the routes read through the deployment (each read is the deployment's own, bounded). */
 export interface ProjectLifecycleContext {
@@ -55,11 +55,13 @@ export interface ProjectLifecycleContext {
 
 /** The rule (DEC 254n item 3): owners, admins and the project's administrators manage; a person who uses the project sees; anyone else gets nothing. */
 export function lifecycleAccess(role: OrgRole, grant: "developer" | "administrator" | undefined): "manage" | "view" | "none" {
-  if (role === "owner" || role === "admin") return "manage";
-  if (grant === "administrator") return "manage";
-  if (grant === "developer") return "view";
-  return "none";
+  if (roleMay(role, "project.manage", { role: grant })) return "manage";
+  return roleMay(role, "project.read", { role: grant }) ? "view" : "none";
 }
+
+/** Why a person who manages passes, as the audit record names it: the company role they hold (a plain audit word, never asked for permission), else their project administrator grant. */
+const COMPANY_BASIS: Readonly<Partial<Record<OrgRole, Basis>>> = { owner: "company-owner", admin: "company-admin" };
+export const manageBasisOf = (role: OrgRole): Basis => (Object.hasOwn(COMPANY_BASIS, role) ? COMPANY_BASIS[role] : undefined) ?? "project-admin";
 
 /** The partition of one project's lifecycle receipts and audit rows, under the company's own key. */
 export const lifecyclePartition = (companyId: string, project: string): string => companyScoped(companyId, `PROJECT_LIFECYCLE#${project}`);
@@ -67,6 +69,7 @@ export const lifecycleRequestKey = (companyId: string, project: string, requestI
 export const lifecycleAuditPrefix = "AUDIT#";
 
 import { requireProjectIncarnation } from "../core/project-incarnation.js";
+import { roleMay } from "../developer/role-may.js";
 
 const MetaRow = z.object({
   status: z.enum(["active", "archived"]).optional(),
@@ -121,7 +124,7 @@ async function readCurrent(ctx: ProjectLifecycleContext, personId: string, rawPr
   const grant = await ctx.grantRole(personId, project);
   const access = lifecycleAccess(membership.role, grant);
   if (access === "none") throw agentXError("NOT_FOUND", LIFECYCLE_NOT_FOUND);
-  const basis: Basis | undefined = access !== "manage" ? undefined : membership.role === "owner" ? "company-owner" : membership.role === "admin" ? "company-admin" : "project-admin";
+  const basis: Basis | undefined = access !== "manage" ? undefined : manageBasisOf(membership.role);
   const meta = await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: projectMetaKey(company.data, project), ConsistentRead: true })) as { Item?: unknown };
   const parsed = meta.Item === undefined ? { success: true as const, data: {} as z.infer<typeof MetaRow> } : MetaRow.safeParse(meta.Item);
   if (!parsed.success) throw agentXError("RUNTIME_UNAVAILABLE", LIFECYCLE_UNREADABLE);

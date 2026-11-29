@@ -33,6 +33,7 @@ import { SCOPE_HELD, mergeViewOf, pressMergeAsPerson, requiredPullRequests, type
 import { readMergeTracking } from "../core/merge/store.js";
 import { scopeHoldOf } from "../core/build-step/scope-question.js";
 import { mergeTaskOf } from "../services/merge-tracking.js";
+import { grantMay, roleMay } from "../developer/role-may.js";
 
 /** `/v1/app/tasks/<uuid>/merge`. */
 const HOSTED_MERGE_PATH = /^\/v1\/app\/tasks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/merge$/u;
@@ -117,9 +118,9 @@ async function standingOf(input: HostedMergeInput, wiring: HostedMergeWiring, ta
   const task = await readTask(flow, taskId);
   if (task === undefined || task.companyId !== companyId) throw taskNotFound();
   if (await flow.access.canAct(principal, task).catch(() => false)) return { task, may: "task-owner" };
-  if (input.role === "owner" || input.role === "admin") return { task, may: "company-admin" };
+  if (roleMay(input.role, "task.merge")) return { task, may: "company-admin" };
   const grant = await wiring.projectGrantRole(principal.personId, task.project, companyId).catch(orIfNotMembershipFailure(undefined));
-  if (grant === "administrator") return { task, may: "project-admin" };
+  if (grantMay(undefined, "task.merge", { name: task.project, role: grant })) return { task, may: "project-admin" };
   // Not one of them: a reader of the task is told so; anyone else reads exactly as for a missing task.
   await decideTaskRead(flow, { caller: { principal }, task, read: "merge" });
   return { task, may: undefined };

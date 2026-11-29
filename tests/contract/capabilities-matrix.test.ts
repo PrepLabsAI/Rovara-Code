@@ -78,6 +78,23 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "project.knowledge":                   "YY. Y... .... ...",
   "project.upkeep":                      "YY. Y... .... ...",
   "project.start_estimates.full":        "YY. .... .... ...",
+  // PR 2b, projects, setup and approvals. Written from the inventory of the sites it replaces (ROLES-DESIGN Appendix A group D), before the rows existed.
+  // A company owner or admin, or the project's own administrator, manages the project, its members, its machine size, its saved environment and its known-failing marks, may skip a setup row and change a task's feature or share mode.
+  "project.manage":                      "YY. Y... .... ...",
+  "project.members":                     "YY. Y... .... ...",
+  "project.machine_size":                "YY. Y... .... ...",
+  "project.environment.save":            "YY. Y... .... ...",
+  "project.known_failing":               "YY. Y... .... ...",
+  "project.setup.skip":                  "YY. Y... .... ...",
+  "task.feature.move":                   "YY. Y... .... ...",
+  "task.share":                          "YY. Y... .... ...",
+  "task.merge":                          "YY. Y... .... ...",
+  // Only the project's own administrator changes a project's settings; a company owner or admin who is not one changes only the per-task spending limit (the budget row).
+  "project.settings.change":             "... Y... .... ...",
+  "project.settings.budget":             "YY. Y... .... ...",
+  // Browser testing runs candidate code with the company's money: a company owner or admin only, NOT the project's administrator. Listing every project's compliance is a company owner or admin's too.
+  "project.browser_testing":             "YY. .... .... ...",
+  "project.compliance":                  "YY. .... .... ...",
   // Whoever holds any role in the project reads it, and a company owner or admin reads every project of the company.
   "project.read":                        "YY. YYYY YYY. ...",
 };
@@ -162,6 +179,25 @@ describe("who can do what: words the table does not know hold nothing", () => {
       for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(true);
       for (const word of ["developer", "contributor", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(false);
     }
+  });
+
+  it("reads maintainer and project_admin as the project admin on every PR 2b project row, and developer, contributor and viewer as nothing there", () => {
+    const rows = ["project.manage", "project.members", "project.machine_size", "project.environment.save", "project.known_failing", "project.setup.skip", "project.settings.change", "project.settings.budget", "task.feature.move", "task.share", "task.merge"] as const;
+    for (const id of rows) {
+      for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(true);
+      for (const word of ["developer", "contributor", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(false);
+    }
+  });
+
+  it("lets a company admin who is not the project's admin change only the per-task budget, and the project's admin change both; browser testing is the company's owner or admin, never the project's admin alone", () => {
+    const admin = standingOf(person({ companyRole: "admin" }));
+    const projectAdmin = standingOf(person({ project: { name: "web", role: "administrator" } }));
+    expect(can(admin, "project.settings.budget", { project: "web" }).allowed).toBe(true);
+    expect(can(admin, "project.settings.change", { project: "web" }).allowed).toBe(false);
+    expect(can(projectAdmin, "project.settings.budget", { project: "web" }).allowed).toBe(true);
+    expect(can(projectAdmin, "project.settings.change", { project: "web" }).allowed).toBe(true);
+    expect(can(projectAdmin, "project.browser_testing", { project: "web" }).allowed).toBe(false);
+    expect(can(standingOf(person({ companyRole: "owner", project: { name: "web", role: "administrator" } })), "project.browser_testing", { project: "web" }).allowed).toBe(true);
   });
 
   it("refuses an unknown row, a hostile standing and hostile facts without throwing", () => {

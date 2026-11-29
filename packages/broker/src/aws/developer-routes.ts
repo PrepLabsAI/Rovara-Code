@@ -97,7 +97,7 @@ import {
 import { PEOPLE_CONFIRM_PAGE } from "./people-confirm-web.js";
 import { PEOPLE_CONFIRM_API } from "./people-confirm-web.js";
 import { createPeopleConfirmWeb } from "./people-confirm-web.js";
-import { roleMay } from "../developer/role-may.js";
+import { grantMay, roleMay } from "../developer/role-may.js";
 export type { ChannelMembersInvokeResult, SignInClientRegistry };
 
 export interface DeveloperApiConfiguration {
@@ -1458,14 +1458,17 @@ function decodeClientProjectName(rawProject: string): string {
   return project;
 }
 
-async function isClientCompanyAdmin(
+/** Whether the person manages the project: its administrator (the grant alone), or a live owner or admin of the company (with no company layer, a Rovara administrator). */
+async function mayManageClientProject(
   deps: DeveloperRouteDependencies,
   person: { developerId: string; administrator: boolean },
   companyId: string | undefined,
+  project: string,
+  grant: unknown,
 ): Promise<boolean> {
-  if (companyId === undefined) return person.administrator;
+  if (companyId === undefined) return person.administrator || grantMay(undefined, "project.manage", { name: project, role: grant });
   const membership = await deps.companies?.membershipOf?.(person.developerId);
-  return membership?.companyId === companyId && (membership.role === "admin" || membership.role === "owner");
+  return grantMay(membership?.companyId === companyId ? membership.role : undefined, "project.manage", { name: project, role: grant });
 }
 
 /**
@@ -1488,10 +1491,10 @@ async function routeClientCodeSettings(deps: DeveloperRouteDependencies, request
   const company = requireNamedCompany(companyId);
   if (request.method === "GET") return { settings: await readCodeSettings(store, company, project) };
   const own = await projectGrant(memberActions(deps), project, person.developerId, company);
-  const companyAdmin = await isClientCompanyAdmin(deps, person, companyId);
+  const mayChange = await mayManageClientProject(deps, person, companyId, project, own?.role);
   return putCodeSettings({ ...store, now: deps.now, // The file's one company-less logger (already in the log-site inventory), with the company added when there is one.
     log: (entry) => logDeveloperEvent({ ...entry, ...(companyId === undefined ? {} : { companyId }) }) }, {
-    companyId, project, personId: person.developerId, clientId: person.client.clientId, mayChange: own?.role === "administrator" || companyAdmin, webApp: person.client.fullAccess === true && person.client.webApp === true, body: jsonBody(request),
+    companyId, project, personId: person.developerId, clientId: person.client.clientId, mayChange, webApp: person.client.fullAccess === true && person.client.webApp === true, body: jsonBody(request),
   });
 }
 const CLIENT_SETUP_STATUS = /^\/v1\/dev\/client\/projects\/([^/]+)\/setup-status(\/skips|\/eval-none)?$/;
@@ -1541,7 +1544,7 @@ async function resolveSetupStatusPermissions(
   const role = membership !== undefined && membership.companyId === companyId ? membership.role : undefined;
   const own = await projectGrant({ ...memberActions(deps), documentClient: scopeClient }, project, person.developerId, requireNamedCompany(companyId));
   const projectAdmin = own?.role === "administrator";
-  const mayChange = projectAdmin || (companyId === undefined ? person.administrator : role === "admin" || role === "owner");
+  const mayChange = (companyId === undefined && person.administrator) || grantMay(role, "project.setup.skip", { name: project, role: own?.role });
   return { role, projectAdmin, mayChange };
 }
 
@@ -1668,7 +1671,7 @@ async function companyManagesProject(deps: DeveloperRouteDependencies, caller: {
   const reader = deps.companies ?? deps.developer.companies;
   if (reader?.membershipOf === undefined) return false;
   const membership = await reader.membershipOf(caller.developerId);
-  if (membership === undefined || (membership.role !== "owner" && membership.role !== "admin")) return false;
+  if (membership === undefined || !roleMay(membership.role, "project.members")) return false;
   if (caller.companyId !== undefined && caller.companyId !== membership.companyId) return false;
   // The company's project is one with a revision in its own partition. #1650: no company (or the built-in one) manages none.
   const named = namedCompany(membership.companyId);
@@ -1813,7 +1816,7 @@ async function routeClientProjectMembers(
   const latest = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, requireNamedCompany(caller.companyId), project);
   if (latest === undefined) throw agentXError("NOT_FOUND", "project not found");
   const own = await projectGrant(actions, project, caller.developerId, grantCompany);
-  if (!caller.administrator && own?.role !== "administrator" && !await companyManagesProject(deps, caller, project)) throw agentXError("FORBIDDEN", CLIENT_MEMBERS_NOT_ALLOWED);
+  if (!caller.administrator && !grantMay(undefined, "project.members", { name: project, role: own?.role }) && !await companyManagesProject(deps, caller, project)) throw agentXError("FORBIDDEN", CLIENT_MEMBERS_NOT_ALLOWED);
   if (latest === undefined) throw agentXError("NOT_FOUND", `project ${project} is not registered`);
   return executeClientProjectMembersChange(deps, actions, caller, project, grantCompany, request.method, rawTarget);
 }
@@ -2698,9 +2701,9 @@ async function applyMachineSizeChoice(
   request: AdaptedHttpRequest,
 ): Promise<void> {
   const membership = await deps.companies?.membershipOf?.(caller.developerId);
-  const companyAdmin = membership !== undefined && membership.companyId === companyId && (membership.role === "owner" || membership.role === "admin");
+  const companyAdmin = membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.machine_size");
   const own = await projectGrant(memberActions(deps), project, caller.developerId, requireNamedCompany(companyId));
-  requireMachineSizeRole(companyAdmin, own?.role === "administrator");
+  requireMachineSizeRole(companyAdmin, grantMay(undefined, "project.machine_size", { name: project, role: own?.role }));
   const body = jsonBody(request);
   const rowId = body !== null && typeof body === "object" ? (body as Record<string, unknown>)["rowId"] : undefined;
   if (typeof rowId !== "string" || !MACHINE_SIZE_ROWS.some((row) => row.id === rowId)) throw agentXError("CONFIG_INVALID", "Choose one of the listed machine sizes");
@@ -2754,8 +2757,8 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
       personId: caller.developerId, ...(request.method === "PUT" ? { body: jsonBody(request) } : {}),
       maySave: async () => {
         const membership = await deps.companies?.membershipOf?.(caller.developerId);
-        if (membership !== undefined && membership.companyId === companyId && (membership.role === "owner" || membership.role === "admin")) return true;
-        return (await projectGrant(memberActions(deps), project, caller.developerId, orgId))?.role === "administrator";
+        if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.environment.save")) return true;
+        return grantMay(undefined, "project.environment.save", { name: project, role: (await projectGrant(memberActions(deps), project, caller.developerId, orgId))?.role });
       },
     });
   } catch (error) {

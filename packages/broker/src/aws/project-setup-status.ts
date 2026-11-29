@@ -42,6 +42,7 @@ import { taskKey, taskPointerKey } from "../core/task-flow/keys.js";
 import { recordInCompany } from "./company-check.js";
 import { readRepositoryMoves, repositoryFullName } from "./github-credentials.js";
 import { projectSettingsKey } from "./project-settings.js";
+import { grantMay } from "../developer/role-may.js";
 
 type Client = { send(command: unknown): Promise<unknown> };
 type Item = Record<string, unknown>;
@@ -538,7 +539,7 @@ export async function readProjectSetupStatus(input: SetupStatusInput): Promise<P
     const nextRequired = REQUIRED.find((row) => rows[row].state !== "done") ?? null;
     return {
       project: input.project,
-      viewer: { companyRole: input.viewer.companyRole, projectAdmin: input.viewer.projectAdmin, canSkip: input.viewer.companyRole === "owner" || input.viewer.companyRole === "admin" || input.viewer.projectAdmin },
+      viewer: { companyRole: input.viewer.companyRole, projectAdmin: input.viewer.projectAdmin, canSkip: grantMay(input.viewer.companyRole, "project.setup.skip", { role: input.viewer.projectAdmin ? "administrator" : undefined }) },
       progress: { done, total, percent: Math.round((100 * done) / total), nextRequired },
       repos, setupRun, evalConfirm, aiAndSpend,
       slackChannel: { state: rows.slackChannel.state, channels: channels.slice(0, 32) },

@@ -455,7 +455,7 @@ async function projectExistsIn(target: Mounted, companyId: string, project: stri
  * a person the company lets read that project (the grant). A grant read that fails is "no". Reads only: nothing that writes, decides or makes a credential uses this.
  */
 async function mayReadProject(target: Mounted, caller: DeployedCaller, membership: CompanyMembership, project: string): Promise<boolean> {
-  if ((membership.role === "owner" || membership.role === "admin") && await projectExistsIn(target, membership.companyId, project)) return true;
+  if (roleMay(membership.role, "project.read") && await projectExistsIn(target, membership.companyId, project)) return true;
   try {
     return await target.wiring.canReadProject!(caller.principal.personId, project);
   } catch {
@@ -1064,7 +1064,7 @@ async function handleTestEnvironmentApprove(ctx: RouteContext, project: string):
   const canRead = requireWired(ctx.target.wiring.canReadProject);
   // A live company owner or admin (the risk rule's top approvers, who need no grant on the project), or a person the company lets read the project; anyone else gets the words of a missing project
   // and nothing is decided for them. A project that does not exist is the decision's own "not found" for an owner or admin.
-  if (ctx.membership.role !== "owner" && ctx.membership.role !== "admin" && !(await canRead(ctx.caller.principal.personId, project).catch(orIfNotMembershipFailure(false)))) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
+  if (!roleMay(ctx.membership.role, "project.read") && !(await canRead(ctx.caller.principal.personId, project).catch(orIfNotMembershipFailure(false)))) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
   const parsedBody = ApproveTestEnvironmentBodySchema.safeParse(jsonBodyOf(ctx.request));
   if (!parsedBody.success) throw agentXError("CONFIG_INVALID", `${parsedBody.error.issues[0]?.path.join(".") || "body"}: invalid`);
   const result = await approval.approve({ personId: ctx.caller.principal.personId, project, approval: parsedBody.data });

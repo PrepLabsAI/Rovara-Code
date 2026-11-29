@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
-  AgentXError, AgentXNameSchema, OrgIdSchema, OrgRoleSchema, PolicyRowsSchema, POLICY_FIELDS, agentXError, companyScoped, policyFieldPageOnly, ON_THE_WEBSITE_MESSAGE,
+  AgentXError, AgentXNameSchema, OrgIdSchema, OrgRoleSchema, PolicyRowsSchema, POLICY_FIELDS, agentXError, companyScoped, policyFieldPageOnly, ON_THE_WEBSITE_MESSAGE, type OrgRole,
   canonicalJson, companyLog, orgProjectCatalogKey, orgProjectCatalogPk, projectRevisionKey, createRowsPolicySource, withPolicyHookValues, type HostedPolicyHookSettings, type PolicySource, type PolicyRows, type ResolvedPolicy,
 } from "@agentx/contracts";
 import { createPolicyHookClient, policyHookValuesAsker, type PolicyHookClientOptions } from "../core/policy-hook/index.js";
@@ -12,6 +12,8 @@ import { Membership, boundedCompanyReads, membershipKey, ownPartitionRow, resolv
 import { grantKeyFor, requireNamedCompany } from "./company-layout.js";
 import type { DeveloperCaller, DeveloperRouteDependencies } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
+import { grantMay, roleMay } from "../developer/role-may.js";
+import { manageBasisOf, type Basis } from "./project-lifecycle-routes.js";
 
 export type ProjectSettingsHook = Omit<PolicyHookClientOptions, "now" | "randomId" | "log" | "settings"> & { settings: PolicyHookClientOptions["settings"] | HostedPolicyHookSettings };
 const revisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1);
@@ -182,7 +184,7 @@ async function partitionProjectGrant(client: Sender, tableName: string, project:
 }
 
 /** The caller's LIVE role in `companyId` (their membership row in the sign-in table, read now); undefined when it does not read, names another company or person, or was revoked. */
-async function liveCompanyRole(client: Sender, signInTableName: string, personId: string, companyId: string): Promise<string | undefined> {
+async function liveCompanyRole(client: Sender, signInTableName: string, personId: string, companyId: string): Promise<OrgRole | undefined> {
   const response = await client.send(new GetCommand({ TableName: signInTableName, Key: membershipKey(personId), ConsistentRead: true })) as { Item?: unknown };
   const member = MembershipRole.safeParse(response.Item);
   if (!member.success || member.data.personId !== personId || member.data.companyId !== companyId || member.data.revokedAt !== undefined) return undefined;
@@ -221,15 +223,16 @@ async function checkedSettingsRoute(deps: DeveloperRouteDependencies, caller: De
   if (selected === undefined || selected.name !== projectName || !await selectedRevisionHolds(client, deps.tableName, companyId, selected.name, selected.revision)) catalogDrift(companyId);
   // Who may change (L2-5 b, DEC 254n's rule as #839's lifecycleAccess): the project's administrator changes any setting; a live company owner or admin who is not one may change
   // only the per-task spending limit (checked below, once the body and the stored row are read); anyone else is refused before the body is read.
-  let basis: "project-admin" | "company-owner" | "company-admin" | undefined;
+  let basis: Basis | undefined;
+  let changesAnything = false;
   if (request.method === "PUT") {
     const grant = await partitionProjectGrant(client, deps.tableName, projectName, caller.developerId, companyId);
-    if (grant?.role === "administrator") basis = "project-admin";
+    // The project's administrator is decided by the grant alone (their company role is not read); anyone else needs a live company role the budget row names.
+    if (grantMay(undefined, "project.settings.change", { name: projectName, role: grant?.role })) { changesAnything = true; basis = "project-admin"; }
     else {
       const role = await liveCompanyRole(client, deps.developer.signInTableName, caller.developerId, companyId);
-      if (role === "owner") basis = "company-owner";
-      else if (role === "admin") basis = "company-admin";
-      else throw agentXError("FORBIDDEN", "project administrator required");
+      if (role === undefined || !roleMay(role, "project.settings.budget", { name: projectName, role: grant?.role })) throw agentXError("FORBIDDEN", "project administrator required");
+      basis = manageBasisOf(role);
     }
   }
   let input: z.infer<typeof requestSchema> | undefined;
@@ -244,7 +247,7 @@ async function checkedSettingsRoute(deps: DeveloperRouteDependencies, caller: De
   const { row: current, resolved: before, stored: storedBefore } = view;
   if (input === undefined) { budget.check(); return responseOf(current, before, storedBefore); }
   if (input.expectedRevision !== (current?.revision ?? 0)) throw agentXError("PROJECT_REVISION_MISMATCH", "settings revision conflict");
-  if (basis !== "project-admin" && !onlyBudgetChanges(current, input)) throw agentXError("FORBIDDEN", COMPANY_ADMIN_BUDGET_ONLY);
+  if (!changesAnything && !onlyBudgetChanges(current, input)) throw agentXError("FORBIDDEN", COMPANY_ADMIN_BUDGET_ONLY);
   const preset = input.preset ?? current?.preset;
   const row: SettingsRow = { companyId, projectName, ...(preset === undefined ? {} : { preset }),
     overrides: (input.overrides ?? current?.overrides ?? {}) as SettingsRow["overrides"], revision: input.expectedRevision + 1,
@@ -376,7 +379,7 @@ async function checkedComplianceRoute(deps: DeveloperRouteDependencies, caller: 
     role = member.role;
   } catch { throw agentXError("AUTH_REQUIRED", "company membership required"); }
   const checkedRole = OrgRoleSchema.safeParse(role);
-  if (!checkedRole.success || (checkedRole.data !== "admin" && checkedRole.data !== "owner")) throw agentXError("FORBIDDEN", "company administrator required");
+  if (!checkedRole.success || !roleMay(checkedRole.data, "project.compliance")) throw agentXError("FORBIDDEN", "company administrator required");
   // The company's projects live in its own partition. #1650: no company (or the built-in one) is refused.
   requireNamedCompany(companyId);
   const query = complianceQuery(url, companyId);

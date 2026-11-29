@@ -81,7 +81,7 @@ import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
 import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run-charges-http.js";
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
-import { lifecycleAccess } from "./project-lifecycle-routes.js";
+import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
 import { sessionRepositories, sessionScan } from "./environment-session-wiring.js";
 import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
@@ -207,6 +207,7 @@ import { createHostedIntake, hostedTicketUpdates, hostedTrackerFor, intakeFenceK
 import { linearCommentAuthorResolver } from "./linear-account-links.js";
 import type { LinearConnections } from "./linear-connections.js";
 import { createWikiOnEvents, readWikiTaskUse } from "../core/wiki/agent-context.js";
+import { grantMay, roleMay } from "../developer/role-may.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -491,7 +492,7 @@ export function setupRunStandingFrom(people: { membershipOf: (personId: string) 
     if (membership === undefined || membership.companyId !== companyId) return { access: "none" };
     const access = lifecycleAccess(membership.role, await people.projectGrantRole(personId, project, membership.companyId));
     if (access !== "manage") return { access };
-    return { access, basis: membership.role === "owner" ? "company-owner" : membership.role === "admin" ? "company-admin" : "project-admin" };
+    return { access, basis: manageBasisOf(membership.role) };
   };
 }
 
@@ -902,14 +903,14 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         let cursor: string | undefined;
         for (let page = 0; page < 20; page += 1) {
           const answer = await memberStore.listMembers(company, cursor, 100);
-          for (const member of answer.members) if (member.revokedAt === undefined && (member.role === "owner" || member.role === "admin")) found.push(member.personId);
+          for (const member of answer.members) if (member.revokedAt === undefined && roleMay(member.role, "project.upkeep")) found.push(member.personId);
           if (!answer.more) return found;
           cursor = answer.cursor;
         }
         return found;
       },
       projectAdmins: async (project: string): Promise<string[]> =>
-        (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)).filter((member) => member.role === "administrator").map((member) => member.developerId),
+        (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)).filter((member) => grantMay(undefined, "project.upkeep", { role: member.role })).map((member) => member.developerId),
     };
     const recipients = createUpkeepRecipients(companyId, sources);
     const administers = createUpkeepAdministers(companyId, sources);

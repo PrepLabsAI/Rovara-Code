@@ -72,6 +72,7 @@ import { log as logTaskFlow } from "../core/task-flow/support.js";
 import { setupRepairViewOf } from "../core/setup-agent/repair-view.js";
 import { SETUP_NEEDS_REPAIR_WARNING, readSetupRepairCard } from "../core/setup-agent/recheck.js";
 import { putSetupLimits, readSetupLimits, setupLimitSettingReader } from "../core/setup-agent/limits.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export const SETUP_RUN_PROJECT_NOT_FOUND = "project not found";
 export const SETUP_RUN_NOT_ALLOWED = "Only company owners and admins, or this project's admins, can run the project's setup.";
@@ -218,7 +219,7 @@ export async function standingOf(input: HostedSetupRunInput, project: string): P
   let standing: SetupRunStanding;
   try { standing = await input.wiring.standing(input.principal.personId, input.companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
   // Anything but the three answers is no answer: read as none (never as manage).
-  if (standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin")) return standing;
+  if (standingMay(standing, "project.manage")) return standing;
   if (standing?.access === "view") return { access: "view" };
   return { access: "none" };
 }

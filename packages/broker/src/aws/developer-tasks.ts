@@ -63,6 +63,7 @@ import { isRuntimeRenewedBlock } from "../e2e/requalify-hold.js";
 import { WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX } from "@agentx/contracts";
 import { WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX } from "@agentx/contracts";
 import { isFeedbackReviewFailure } from "../developer/workflow-messages.js";
+import { grantMay, roleMay } from "../developer/role-may.js";
 
 export interface DeveloperTaskRouteDependencies extends Pick<TaskPeopleEffectsDependencies, "registerTaskWebPerson" | "listTaskWebCandidates"> {
   documentClient: { send(command: unknown): Promise<unknown> };
@@ -1453,7 +1454,7 @@ async function personMayChangeShareMode(deps: DeveloperTaskRouteDependencies, ta
   if (company === undefined || rights === undefined) return false;
   const membership = await rights.membership();
   if (membership?.companyId !== company) return false;
-  return membership.role === "owner" || membership.role === "admin" || await rights.projectRole(task.project, company) === "administrator";
+  return roleMay(membership.role, "task.share") || grantMay(undefined, "task.share", { name: task.project, role: await rights.projectRole(task.project, company) });
 }
 
 /** The person the share's audit record names: the sign-in they used (the Rovara CLI's, or a full-access client's) and their developer ID and name. */

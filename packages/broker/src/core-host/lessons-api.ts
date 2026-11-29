@@ -67,6 +67,7 @@ import { LESSONS_GRADUATION_API, answerGraduation } from "./lessons-graduation.j
 import type { SkillGraduation } from "../lessons/graduate.js";
 import { digestPilotOf, switchCovers, type CoreSwitch } from "./flags.js";
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 /** The paths this API serves (one regex, so the route-table tests read every path from it). */
 const LESSONS_API = /^\/v1\/dev\/projects\/([^/]+)\/(?:lessons(?:\/(mode|mode\/trial-offer|weekly|weekly-summary|retire-requests|decisions|measure|tuning|replay|areas|learning-sources)|\/([^/]+)\/(approve|reject|retire|retire-request|skill|keep))?|tasks\/([^/]+)\/lessons(?:\/([^/]+)\/(not-helpful))?|lessons\/learning-sources\/([a-z0-9_]{1,40})|skills(?:\/([a-z0-9][a-z0-9-]{0,63})(?:\/(approve|retire))?)?)$/u;
@@ -402,8 +403,8 @@ async function resolveRequestContext(
   const runtime = lessons.runtime;
   /** Who may inspect replay or change the project's lessons settings: company owner/admin or project maintainer. */
   const mayChange = async (): Promise<boolean> => {
-    if (role === "owner" || role === "admin") return true;
-    try { return (await options.projectRole(companyId, project, personId)) === "maintainer"; } catch (error) { rethrowMembershipReadFailure(error); return false; }
+    if (roleMay(role, "project.knowledge")) return true;
+    try { return roleMay(role, "project.knowledge", { name: project, role: await options.projectRole(companyId, project, personId) }); } catch (error) { rethrowMembershipReadFailure(error); return false; }
   };
   return {
     options, log, caller, companyId, role, personId, project, onRoster, lessons, runtime,

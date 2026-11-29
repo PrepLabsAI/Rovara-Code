@@ -5,6 +5,7 @@ import type { SessionMembers } from "../core/sessions/access.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
+import { roleMay } from "../developer/role-may.js";
 const PATH = /^\/v1\/app\/projects\/([^/]+)\/known-failing$/u;
 export const isKnownFailingPath = (path: string, method: string): boolean => PATH.test(path) && (method === "GET" || method === "POST");
 const Undo = z.object({ action: z.literal("undo"), requestId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u), name: z.string().min(1).max(500), checkId: z.string().min(1).max(64), markedBy: z.string().min(1).max(200), markedAt: z.string().datetime(), epoch: z.number().int().positive() }).strict();
@@ -14,13 +15,14 @@ export async function routeKnownFailing(input: { flow: TaskFlowDeps; principal: 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(project) || input.principal.companyId !== input.companyId || input.members === undefined) throw agentXError("NOT_FOUND", "Project not found.");
   const who = { companyId: input.companyId, developerId: developerIdOf(input.principal), principal: input.principal };
   const role = await input.members.companyRole(who), grant = await input.members.projectGrant(who, project);
-  if (role === undefined || (role !== "owner" && role !== "admin" && grant === undefined) || await input.flow.projects.latest(project) === undefined) throw agentXError("NOT_FOUND", "Project not found.");
+  if (role === undefined || !roleMay(role, "project.read", { name: project, role: grant }) || await input.flow.projects.latest(project) === undefined) throw agentXError("NOT_FOUND", "Project not found.");
   const service = createKnownFailing({ store: input.flow.store, audit: input.flow.audit, now: () => (input.flow.now?.() ?? new Date()).getTime(), env: input.env ?? process.env, evidenceOf: async () => undefined,
     mayMaintain: async (p, name) => {
       if (p.companyId !== input.companyId || input.members === undefined) return false;
       const live = { companyId: input.companyId, developerId: developerIdOf(p), principal: p };
       const companyRole = await input.members.companyRole(live);
-      return companyRole === "owner" || companyRole === "admin" || (companyRole === "member" && await input.members.projectGrant(live, name) === "maintainer");
+      if (companyRole === undefined) return false;
+      return roleMay(companyRole, "project.known_failing") || roleMay(companyRole, "project.known_failing", { name, role: await input.members.projectGrant(live, name) });
     },
   });
   if (input.request.method === "POST") {

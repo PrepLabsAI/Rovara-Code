@@ -18,6 +18,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { readTicketUpdates, readWriteAccess, saveTicketUpdates } from "../core/ticket-updates/settings.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedTicketUpdatesWiring {
   /** The person's standing on the project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the route then refuses in fixed words. */
@@ -59,7 +60,7 @@ const notFound = (): AgentXError => agentXError("NOT_FOUND", TICKET_UPDATES_WORD
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", TICKET_UPDATES_WORDS.unreadable);
 
 const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStanding, { access: "manage" }> =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
+  standingMay(standing, "project.manage");
 
 function putBodyOf(request: BrokerRequest) {
   let value: unknown;

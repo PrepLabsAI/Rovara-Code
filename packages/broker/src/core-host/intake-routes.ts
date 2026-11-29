@@ -14,6 +14,7 @@ import { routeNotServed, errorBody, AgentXError, INTAKE_WAIT_REASON_WORDS, Intak
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import type { SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 /** What the routes need of the company's hosted intake (aws/hosted-intake.ts `HostedIntake` is this). */
 export interface HostedIntakeApp {
@@ -51,7 +52,7 @@ export function isIntakePath(path: string, method: string): boolean {
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
 const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
-const manages = (standing: SetupRunStanding): boolean => standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
+const manages = (standing: SetupRunStanding): boolean => standingMay(standing, "project.manage");
 
 export interface HostedIntakeAppInput {
   request: BrokerRequest;

@@ -99,6 +99,23 @@ const ROWS = {
   "project.knowledge": { company: OWNER_ADMIN, project: ["project_admin"], words: "Open or close a project's knowledge to tools" },
   "project.upkeep": { company: OWNER_ADMIN, project: ["project_admin"], words: "Manage a project's upkeep and be told when it pauses" },
   "project.start_estimates.full": { company: OWNER_ADMIN, words: "See a start estimate in full" },
+  // Projects, setup and approvals (PR 2b). Each row's holders are copied from the site it replaced; the grid in tests/contract/capabilities-matrix.test.ts was written from those sites first.
+  "project.manage": { company: OWNER_ADMIN, project: ["project_admin"], words: "Manage a project: its lifecycle, code settings and setup run" },
+  "project.members": { company: OWNER_ADMIN, project: ["project_admin"], words: "See and change a project's members" },
+  "project.machine_size": { company: OWNER_ADMIN, project: ["project_admin"], words: "Choose a project's machine size" },
+  "project.environment.save": { company: OWNER_ADMIN, project: ["project_admin"], words: "Save a project's environment" },
+  "project.known_failing": { company: OWNER_ADMIN, project: ["project_admin"], words: "Mark a check as already failing, or undo the mark" },
+  "project.setup.skip": { company: OWNER_ADMIN, project: ["project_admin"], words: "Set a setup row aside, or say the project runs no evals" },
+  // A company owner or admin who is not the project's administrator may change only the per-task budget (aws/project-settings.ts keeps that field check).
+  "project.settings.change": { project: ["project_admin"], words: "Change any of a project's settings" },
+  "project.settings.budget": { company: OWNER_ADMIN, project: ["project_admin"], words: "Change a project's per-task spending limit" },
+  // Browser testing runs candidate code with the company's money: the project's own administrator is NOT enough.
+  "project.browser_testing": { company: OWNER_ADMIN, words: "Set up and approve browser testing for a project" },
+  "project.compliance": { company: OWNER_ADMIN, words: "List the company's projects with their compliance answers" },
+  // Tasks, as far as the company and the project decide them: the task's own owner is the site's (the task action list and the read rule), not asked here.
+  "task.feature.move": { company: OWNER_ADMIN, project: ["project_admin"], words: "Move a task to another feature" },
+  "task.share": { company: OWNER_ADMIN, project: ["project_admin"], words: "Change a task's share mode" },
+  "task.merge": { company: OWNER_ADMIN, project: ["project_admin"], words: "Merge a task's pull requests" },
   "project.read": { company: OWNER_ADMIN, project: ["project_admin", "contributor", "collaborator", "viewer"], words: "Read a project" },
 } as const satisfies Record<string, Capability>;
 export type CapabilityId = keyof typeof ROWS;

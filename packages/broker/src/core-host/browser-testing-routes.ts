@@ -28,6 +28,7 @@ import { setupHostApproverAllows } from "../core/setup-agent/setup-risk.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { setupCardOf, setupDecisionRequestId, type HostedSetupApproval } from "./setup-approval.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedBrowserTestingWiring {
   /** The person's standing on the project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the route then refuses in fixed words. */
@@ -83,7 +84,7 @@ const DecisionBodySchema = z.object({
  * testing (it lets the sandbox run candidate code with the company's budget), so it is never read as manage here.
  */
 export const isCompanyAdminStanding = (standing: SetupRunStanding): standing is { access: "manage"; basis: "company-owner" | "company-admin" } =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin");
+  standingMay(standing, "project.browser_testing");
 
 function gateRefusal(result: Extract<GateResult, { status: "refused" }>): AgentXError {
   switch (result.reason) {
