@@ -4,7 +4,7 @@
 // id is one stop.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { orgProjectCatalogKey, projectRevisionKey, when, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
+import { OUTBOX_PENDING_INDEX, orgProjectCatalogKey, projectRevisionKey, when, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -25,6 +25,8 @@ const PROJECT: ProjectDefinition = {
 };
 const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session-sweep": { pass: async () => ({}) }, "notify-deliver": { pass: async () => ({}) }, "admission-hold-sweep": { pass: async () => ({}) } });
 const WIRED: CoreDevWiring = { origin: () => "https://api.example" };
+/** The event-log rows a stop staged (EVENTS-2: the stop is also an audit event, staged beside its claim). */
+const eventRows = async (world: FakeWorld) => (await world.store.queryIndex({ index: OUTBOX_PENDING_INDEX.name, partition: `EVENTS#${FAKE_COMPANY}` })).items;
 const post = (path: string, body: unknown = {}) => ({ method: "POST", path, headers: {}, body: JSON.stringify(body) });
 
 /**
@@ -109,6 +111,20 @@ describe("POST /v1/dev/tasks/{id}/cancel on a core task", () => {
     expect((await cancel(admin))?.statusCode).toBe(200);
     expect(await operationStatus()).toBe("CANCELLED");
     expect(world.audit.filter((event) => event.action === "task.stop_requested").map((event) => event.details)).toEqual([{ project: "payments", by: "company-admin" }]);
+    const events = await eventRows(world);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ queue: "events-audit", body: { v: 2, company: FAKE_COMPANY, action: "task.stop_requested", outcome: { result: "success" }, actor: { type: "person", id: "person-admin-0000000001" }, scope: { project: "payments" } } });
+  });
+
+  it("still stops the task when the event log refuses the stop's event (the old audit row records it)", async () => {
+    const { cancel, owner, operationStatus, world, task } = await running();
+    // A project name the event format cannot hold (over 256 characters) makes the event invalid; the stop must not depend on it.
+    const record = (await world.store.get(taskKey(task.taskId)))!;
+    await world.store.put({ item: { ...record, project: "p".repeat(300) } });
+    expect((await cancel(owner))?.statusCode).toBe(200);
+    expect(await operationStatus()).toBe("CANCELLED");
+    expect(await eventRows(world)).toHaveLength(0);
+    expect(world.audit.filter((event) => event.action === "task.stop_requested")).toHaveLength(1);
   });
 
   it("a People commenter or viewer (may read the task, is no owner) gets the fixed refusal and nothing is stopped", async () => {
@@ -154,6 +170,7 @@ describe("POST /v1/dev/tasks/{id}/cancel on a core task", () => {
     expect((await world.store.get(location.operationKey(next)))?.["status"]).toBe("RUNNING");
     expect(stopped).not.toHaveBeenCalled();
     expect(world.audit.filter((event) => event.action === "task.stop_requested")).toHaveLength(1);
+    expect(await eventRows(world)).toHaveLength(1);
   });
 
   it("is served only with the company's owner rule: on Code's laptop rule it is not the core's here (the engine boundary then says so), and only POST is the core's", async () => {

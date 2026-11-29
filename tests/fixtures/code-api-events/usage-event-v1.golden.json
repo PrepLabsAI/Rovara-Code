@@ -44,7 +44,7 @@
     "purpose": "getting_ready",
     "scope": { "project": "web-app", "run": "run_0002" },
     "machineSize": "size-large",
-    "minutes": 12.5,
+    "seconds": 750,
     "amountUsdMicros": 21000,
     "priceVersion": "2026-11-01",
     "costTags": {}

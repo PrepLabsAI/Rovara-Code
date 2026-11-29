@@ -49,6 +49,7 @@ import { declarePublicApiUrl, publicApiBase, publicApiUrl, rawApiEndpoint } from
 import { addBrokerDeadLetterQueues, addBrokerName, addBrokerSetting, addDerivedBrokerVariable, brokerEnvironmentName, brokerNamesParameterArn } from "./broker-names.js";
 import { CompanySignInGrants } from "./company-signin.js";
 import { DeveloperTaskNotifier } from "./developer-task-notifier.js";
+import { EventLog } from "./event-log.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
 import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify } from "./runtime-requalify.js";
 import { COMPANY_PROJECT_REVISION_KEYS, COMPANY_SLACK_CHANNEL_BINDING_KEYS, SLACK_BINDING_READ_KEYS, SlackCompanyWorkspaces } from "./slack-company-workspaces.js";
@@ -1061,6 +1062,8 @@ export class ControlPlaneStack extends Stack {
       const notifier = new DeveloperTaskNotifier(this, "DeveloperTaskNotifier", { naming, coreBroker: broker, controlPlaneUrl: publicApiBase(api), state, artifactBucket: artifacts, slackSecret, taskPeopleChangesEnabled: taskParameters.taskPeopleChangesEnabled, notifyOperator });
       // Migration plan v3.2 lane E2: the core engine's dispatch queue and its scheduled jobs (core-engine.ts), for every install (#1148: the legacy install too, under "production").
       new CoreEngine(this, "CoreEngineJobs", { naming, env: naming.env ?? "production", broker, dispatcher, notifyOperator });
+      // EVENTS-2: the event log (events table, audit and usage queues, the one collector, alarms), for every install as the core engine is.
+      new EventLog(this, "EventLog", { naming, env: naming.env ?? "production", broker, notifyOperator });
       // Lane T6 (DEFERRED T6-SECRETS-IAM-20261114-v2): the role the broker will assume for one company's secrets; nothing assumes it yet. #1129: the legacy deployment
       // (production) too, its secrets under agentx/production/.
       {

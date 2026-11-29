@@ -37,7 +37,7 @@
     "approvedBy": [{ "type": "person", "id": "person_a1", "display": "A. Example" }],
     "targets": [{ "type": "project", "id": "web-app" }],
     "scope": { "project": "web-app" },
-    "change": { "key": "setup.limits.minutes", "before": 30, "after": 45 },
+    "changes": [{ "key": "setup.limits.minutes", "before": 30, "after": 45 }],
     "client": { "kind": "cli" }
   },
   {
@@ -49,7 +49,7 @@
     "outcome": { "result": "success" },
     "actor": { "type": "person", "id": "person_a1" },
     "targets": [{ "type": "script_token", "id": "tok_0001" }],
-    "change": { "key": "script_token.value", "sensitive": true, "fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" },
+    "changes": [{ "key": "script_token.value", "sensitive": true, "fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" }],
     "client": { "kind": "web", "requestId": "req_0004" }
   },
   {

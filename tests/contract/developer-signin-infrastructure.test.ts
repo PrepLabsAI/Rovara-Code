@@ -10,6 +10,7 @@ import { withoutApiAccessLog } from "../support/api-access-log-template.js";
 import { withoutPublicApiUrl } from "../support/public-api-url-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
 import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-template.js";
+import { withoutEventLog } from "../support/event-log-template.js";
 import { withoutDispatcherLessonsPeople } from "../support/dispatcher-lessons-people-template.js";
 import { withoutMachineGone } from "../support/machine-gone-template.js";
 import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitations-template.js";
@@ -208,7 +209,7 @@ describe("broker membership condition-check grant", () => {
   it("adds only the exact member-key statement to the broker; every other action, resource and principal stays pinned", () => {
     // Webhook lane W3 + DEC 254zzz432: the webhook secret slot and the stuck-stopping alarm are asserted and taken out too, so both pins below still hold. F1 L1a-1: and the relay is taken out and the two deleted invitation switches are put back (Rule D, tests/support/task-people-invitations-template.ts). Linear webhook guard: so are the Linear route's throttle and alarm (outermost).
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyJoinGrant(withoutGatewayWorkerEntryRead(structuredClone(namedRaw), "staging"))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))));
+    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyJoinGrant(withoutGatewayWorkerEntryRead(structuredClone(namedRaw), "staging"))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging")))))));
     // The providers branch also adds this exact capability output. Keep a measured
     // combined pin, then remove only the asserted output to retain the upstream pin.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 4859939e...
@@ -758,7 +759,7 @@ describe("task-token key and membership IAM", () => {
   it("changes only the named task key, alias, two env vars, public read and membership list item", () => {
     // ENV-ROOM 2 is checked in full by broker-names-parameter-infrastructure.test.ts; its shape is asserted and it is taken out first, so the digest still pins everything else.
     // Webhook lane W3 + DEC 254zzz432: as above, so the digest below still holds. Linear webhook guard: its throttle and alarm are taken out too (the route itself is asserted and taken out just below).
-    const remainder = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerNamesParameter(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutGatewayWorkerEntryRead(structuredClone(named), "staging")), { named: true }), { env: "staging" }), stuckStoppingInstall("staging")))))));
+    const remainder = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerNamesParameter(withoutBrokerMemberConditionCheck(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutGatewayWorkerEntryRead(structuredClone(named), "staging")), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))))));
     withoutCoreModelAccessRoute(remainder);
     // Guided onboarding PR 7: the Linear app's webhook route (no authorizer; the broker verifies the HMAC). Its shape is asserted here, then it is taken out so the digest still pins everything else.
     expect(remainder.Resources["LinearWebhookRoute"]).toMatchObject({ Type: "AWS::ApiGatewayV2::Route", Properties: { RouteKey: "POST /v1/linear/webhooks", AuthorizationType: "NONE" } });
@@ -1969,11 +1970,12 @@ const pinnedTuples: AccessTuple[] = [
 describe("broker IAM headroom", () => {
   it("preserves every role's effective tuples exactly", () => {
     // L4-SE6: the three saved environment image roles' tuples are asserted in saved-env-images-infrastructure.test.ts; taken out here so every other role's tuples are still pinned exactly.
-    expect([...accessTuples(withoutSavedEnvImages(structuredClone(named), "staging"))].sort(byText)).toEqual(pinnedTuples);
+    // EVENTS-2: and the event log (its role, queues and policies are pinned in event-log-infrastructure.test.ts).
+    expect([...accessTuples(withoutEventLog(withoutSavedEnvImages(structuredClone(named), "staging")))].sort(byText)).toEqual(pinnedTuples);
   });
 
   it("has the same semantic results for every role, resource, condition and sibling", () => {
-    const after = accessTuples(named);
+    const after = accessTuples(withoutEventLog(structuredClone(named)));
     const roles = [...new Set([...pinnedTuples, ...after].map(([p]) => p).filter((p) => p !== "*")), "role:agentx-other-env"];
     const extras = { s3: ["GetObject", "PutObject", "DeleteObject", "GetBucketPolicy", "PutBucketPolicy", "ListBucket", "GetObjectVersion"], sqs: ["SendMessage", "ReceiveMessage", "DeleteMessage", "PurgeQueue", "SetQueueAttributes", "GetQueueAttributes"], kms: ["Encrypt", "Decrypt", "GenerateDataKey", "Sign", "ScheduleKeyDeletion"], dynamodb: ["GetItem", "PutItem", "DeleteItem", "Scan", "Query"] };
     const actions = [...new Set([...pinnedTuples, ...after].filter(([p]) => p === "role:BrokerServiceRole").map(([, , a]) => a).concat(Object.entries(extras).flatMap(([service, names]) => names.map((name) => `${service}:${name}`))))];

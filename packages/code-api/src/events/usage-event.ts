@@ -9,7 +9,7 @@
 //
 // A usage event is a COUNTER, not a chained record: it has no sequence number and no hash, and a writer may not add them. (Audit events are chained; money totals are summed.)
 //
-// UNFROZEN: nothing writes or collects this format yet (a collector and the gateway's writer are later steps). Keep it minimal until they exist.
+// UNFROZEN: the collector (EVENTS-2) stores the latest revision of each charge; the gateway's writer is a later step (EVENTS-5). Keep it minimal until it exists.
 //
 // As with the audit event there are two schemas: `UsageEventV1Schema` (strict, a writer's) and `UsageEventReaderSchema` (tolerant: a kind, purpose or basis a newer Code adds stays a string, an unknown member is dropped).
 import { z } from "zod";
@@ -58,7 +58,8 @@ const MachineTimeSchema = z.strictObject({
   ...common,
   kind: z.literal("machine_time"),
   machineSize: NameSchema,
-  minutes: z.number().min(0),
+  /** Whole seconds, so a total built from differences never drifts. */
+  seconds: whole,
 });
 
 /** The usage event a writer sends: an AI call or machine time. No `seq`, no hash. */
@@ -86,7 +87,7 @@ export const UsageEventReaderSchema = z.object({
   model: text(128).optional(),
   tokens: z.object({ input: whole, output: whole, cacheRead: whole.optional(), cacheWrite: whole.optional() }).optional(),
   machineSize: text(64).optional(),
-  minutes: z.number().min(0).optional(),
+  seconds: whole.optional(),
 });
 export type UsageEventRead = z.infer<typeof UsageEventReaderSchema>;
 

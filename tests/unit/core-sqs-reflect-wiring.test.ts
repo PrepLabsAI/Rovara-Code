@@ -58,7 +58,7 @@ describe("the lessons reflection queue on a hosted broker (B3c)", () => {
     expect(queue.name).toBe(LESSONS_REFLECT_QUEUE);
     // The positive control: with no declaration (the state before this lane) the same call throws the audit's error.
     const settings = brokerCoreDispatchQueue({ ...brokerEnvironment(), CORE_LESSONS_REFLECT_QUEUE_URL: undefined, CORE_LESSONS_REFLECT_DEAD_LETTER_URL: undefined }).settings;
-    expect(Object.keys((settings as { queues: object }).queues)).toEqual(["task-dispatch"]);
+    expect(Object.keys((settings as { queues: object }).queues)).toEqual(["task-dispatch", "events-audit", "events-usage"]);
     await expect(reflectQueueOf(brokerQueues(new SqsIamFence(BROKER_GRANTS, provision()), settings))).rejects.toThrow(/no SQS queue is declared as "lessons-reflect"/u);
   });
 

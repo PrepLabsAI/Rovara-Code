@@ -93,8 +93,11 @@ describe("the health route's grants (A13)", () => {
     const reflect = attributeReads.filter((s) => (s as { Sid?: string }).Sid === "BrokerReadsLessonsReflectDeadLetterAttributes");
     expect(reflect).toHaveLength(1);
     expect(reflect[0]!.Principal).toEqual({ AWS: { "Fn::GetAtt": [brokerRole, "Arn"] } });
-    const queues = attributeReads.filter((s) => !reflect.includes(s));
-    expect(attributeReads).toHaveLength(6);
+    // EVENTS-2: two more are the same kind of read: the event queues' dead letters, read by the queue adapter when it opens the queue (tests/contract/event-log-infrastructure.test.ts pins them).
+    const events = attributeReads.filter((s) => (s as { Sid?: string }).Sid === "BrokerReadsEventsDeadLetterAttributes");
+    expect(events).toHaveLength(2);
+    const queues = attributeReads.filter((s) => !reflect.includes(s) && !events.includes(s));
+    expect(attributeReads).toHaveLength(8);
     expect(queues).toHaveLength(5);
     for (const statement of queues) {
       expect(statement.Effect).toBe("Allow");

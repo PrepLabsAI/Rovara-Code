@@ -13,6 +13,7 @@
 // repeat (or a race of two) stops nothing more and answers the task as it is now; the same id used for another action on the task is refused.
 import { DeveloperTaskActionRequestSchema, INDEX_EXPIRY_ATTRIBUTE, agentXError, change, when, type OrgRole, type TransactItem } from "@agentx/contracts";
 import { recordAudit, stageAudit } from "./admission.js";
+import { stageAuditEvent } from "../../events/stage.js";
 import { taskNotFound } from "./access.js";
 import { cancelTask } from "./cancel.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
@@ -21,7 +22,7 @@ import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { readWorkspace } from "./stage-machine.js";
 import { readSetupCheck, stopSetupCheck } from "../setup-agent/check-stop.js";
-import { hashJson, iso, newId } from "./support.js";
+import { hashJson, iso, log, newId } from "./support.js";
 import { STOPPED_BY_ADMIN, pendingRowKey } from "../notify/pending-keys.js";
 import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "./keys.js";
@@ -129,6 +130,7 @@ export async function stopTaskOnRequest(deps: TaskFlowDeps, caller: StopCaller, 
     // The owner's live access fence (a People revision) joins the claim, so a change of who owns the task between the check and the claim refuses it.
     ...standing.fence,
     ...stageAudit(deps, { eventId: `task.stop_requested:${task.taskId}:${request.requestId}`, actor: { type: "person", id: caller.principal.personId }, action: "task.stop_requested", subject: { type: "task", id: task.taskId }, details: { project: task.project, by: authority } }),
+    ...stopRequestedEvent(deps, task, caller.principal.personId, request.requestId),
   ]);
   if (!claim.applied) {
     // The same stop committed first (a race of two): answer it. Otherwise the owner's access changed under the claim: a missing task's answer, as a fresh check would give.
@@ -139,6 +141,22 @@ export async function stopTaskOnRequest(deps: TaskFlowDeps, caller: StopCaller, 
   // A stop that throws after its claim keeps its id (the claim and its audit line are one record): the same request then finishes it (`answerRepeat`), and so does a new request id.
   const answer = await cancelTask(deps, task.taskId);
   return { task: await now(), repeated: false, nothingRunning: answer.nothingRunning, authority };
+}
+
+/**
+ * EVENTS-2's one write site on the event log (the others move in EVENTS-3): the same stop, as an audit event staged in the same transaction as the claim, so a repeat (which finds the claim) never stages a second. The old audit row
+ * above stays until EVENTS-3. The ids come from validated sources, but a stop must never fail because the event log refused an id, so a refused event is left out here (the stop's own row above still records it).
+ */
+function stopRequestedEvent(deps: TaskFlowDeps, task: TaskRecord, personId: string, requestId: string): readonly TransactItem[] {
+  try {
+    return [stageAuditEvent({
+      v: 2, id: `task.stop_requested:${task.taskId}:${requestId}`, company: deps.companyId, time: iso(deps), action: "task.stop_requested", outcome: { result: "success" },
+      actor: { type: "person", id: personId }, targets: [{ type: "task", id: task.taskId }], scope: { project: task.project, task: task.taskId },
+    }, () => deps.now?.() ?? new Date())];
+  } catch {
+    log(deps, { event: "task_flow.stop_event_refused", taskId: task.taskId });
+    return [];
+  }
 }
 
 /** The admin route's own words for an administrator without a grant on the project (`requireAdministrator`'s missing membership), so another company's administrator reads exactly the same. */
