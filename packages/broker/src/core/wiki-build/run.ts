@@ -21,7 +21,6 @@ import {
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CitationFileReader } from "../citations/citation-check.js";
-import { giveWikiToAgentsAfterBuild } from "../wiki/agent-context.js";
 import { checkWikiPage, storeCheckCache } from "./check.js";
 import { wikiBuildNotesKey, wikiBuildPartition, wikiBuildRunKey, wikiExpiryOf, wikiPageDoneKey, type WikiRunScope } from "./keys.js";
 import { planWikiPages } from "./plan.js";
@@ -657,10 +656,6 @@ async function ended(deps: WikiPageLoopDeps, scope: WikiRunScope, word: WikiBuil
   await endWikiBuild(deps.store, scope, word, deps.now);
   await recordBuild(deps, scope);
   const after = await readWikiBuildPointer(deps.store, deps.companyId, scope.project);
-  // The first good build gives the wiki to agents (never over a person's own choice). A page that cannot be given is only a missed default: the build's own end stands.
-  if (after?.end?.word === "built" && after.taskId === scope.taskId && (after.pagesWritten > 0 || after.keptFromEarlier.some((id) => !(after.notWritten ?? []).some((gap) => gap.pageId === id)))) {
-    await giveWikiToAgentsAfterBuild({ store: deps.store, companyId: deps.companyId, now: deps.now }, scope.project).catch(() => undefined);
-  }
   return { kind: "end", word: after?.end?.word ?? word };
 }
 

@@ -3,7 +3,7 @@
 // not redo them, and isolation (another company's or project's callback, sink or pointer is refused or invisible).
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WIKI_BUILD_WORDS, budgetExhaustedWords, type WikiBuildRecord } from "@agentx/contracts";
+import { WIKI_BUILD_WORDS, budgetExhaustedWords, wikiAgentSwitchKey, type WikiBuildRecord } from "@agentx/contracts";
 import { setWikiAgentSwitch, wikiAgentSwitchIsOn } from "../../packages/broker/src/core/wiki/agent-context.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
@@ -272,7 +272,7 @@ describe("W0: a stopped build is never a dead end, and a page that was lost is s
   });
 });
 
-describe("W0: agents get the wiki once a first good build is done (no default-off switch), unless a person decided otherwise", () => {
+describe("WIKI-AGENTS-OFF: a build never gives the wiki to agents; only a person's switch does", () => {
   const oneRepo = () => world({ fileMap: async () => fileMap([repoEntry("api", [])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }] });
   const agents = (w: World) => ({ store: w.store, companyId: COMPANY_A, now: () => w.clock.now });
   async function finish(w: World, answers: Array<unknown>): Promise<void> {
@@ -286,28 +286,37 @@ describe("W0: agents get the wiki once a first good build is done (no default-of
     await nextWikiPage(w.loop, scope, { spentCents: 0 });
   }
 
-  it("a build that ends built with pages written turns the wiki on for agents; a person's own choice, made before, is never overridden", async () => {
+  it("a good build with pages written leaves the switch off and writes no switch row", async () => {
     const w = oneRepo();
-    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(false);
     await finish(w, [goodDraft, goodDraft]);
     expect((await wikiBuildState(w.deps, "beacon")).status).toBe("built");
-    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(true);
-    const decided = oneRepo();
-    await setWikiAgentSwitch(agents(decided), "beacon", false);
-    await finish(decided, [goodDraft, goodDraft]);
-    expect((await wikiBuildState(decided.deps, "beacon")).status).toBe("built");
-    expect(await wikiAgentSwitchIsOn(agents(decided), "beacon")).toBe(false);
+    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(false);
+    expect(await w.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toBeUndefined();
   });
 
-  it("more pages lost than written is still a build that wrote pages: 5 written and 6 not written turns it on", async () => {
-    const areas = Array.from({ length: 9 }, (_, index) => area(`mod${String(index)}`, { rank: index + 1 }));
-    const w = world({ fileMap: async () => fileMap([repoEntry("api", areas)]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }], limitSetting: async () => ({ budgetCents: 10_000, pageReserveCents: 100 }) });
-    await finish(w, [...Array.from({ length: 6 }, () => "unreadable"), ...Array.from({ length: 5 }, () => goodDraft)]);
-    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", notWritten: 6, summary: { pagesWritten: 5 } });
-    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(true);
+  it("a person's own choice, on or off, made before the build is kept as it was by the build", async () => {
+    const off = oneRepo();
+    await setWikiAgentSwitch(agents(off), "beacon", false);
+    await finish(off, [goodDraft, goodDraft]);
+    expect((await wikiBuildState(off.deps, "beacon")).status).toBe("built");
+    expect(await wikiAgentSwitchIsOn(agents(off), "beacon")).toBe(false);
+    const on = oneRepo();
+    await setWikiAgentSwitch(agents(on), "beacon", true);
+    await finish(on, [goodDraft, goodDraft]);
+    expect((await wikiBuildState(on.deps, "beacon")).status).toBe("built");
+    expect(await wikiAgentSwitchIsOn(agents(on), "beacon")).toBe(true);
   });
 
-  it("a stopped build, and a build that wrote no page, leave it off", async () => {
+  it("a project whose switch row was already written by the old first-build default keeps that row through a later build", async () => {
+    const w = oneRepo();
+    const row = { ...wikiAgentSwitchKey(COMPANY_A, "beacon"), entityType: "WIKI_AGENT_SWITCH", companyId: COMPANY_A, project: "beacon", on: true, changedAt: "2026-11-20T00:00:00.000Z", by: "first_build" };
+    await w.store.put({ item: row });
+    await finish(w, [goodDraft, goodDraft]);
+    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(true);
+    expect(await w.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toMatchObject({ on: true, by: "first_build", changedAt: "2026-11-20T00:00:00.000Z" });
+  });
+
+  it("a stopped build and a build that wrote no page leave it off", async () => {
     const stopped = world();
     const run = await started(stopped);
     await nextWikiPage(stopped.loop, scopeOf(stopped, run.taskId), { spentCents: 0 });
