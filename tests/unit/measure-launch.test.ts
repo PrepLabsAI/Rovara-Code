@@ -8,7 +8,7 @@ import {
 import type { AwsRunner } from "../../scripts/measure/beta-baseline.js";
 
 const BETA = "111122223333";
-const OTHER = "999988887777";
+const OTHER = "222222222222";
 const IMAGE = `${BETA}.dkr.ecr.us-east-1.amazonaws.com/agentx-worker@sha256:${"a".repeat(64)}`;
 const OUT = "/private/tmp/rovara-measure-launch-test-out/report";
 const BASE = ["--legacy", "--region", "us-east-1", "--profile", "beta", "--account", BETA, "--beta-account", BETA, "--image", IMAGE, "--out", OUT];
