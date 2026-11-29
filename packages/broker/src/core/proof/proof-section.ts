@@ -46,6 +46,12 @@ export const PROOF_LEVEL_LAST = 4;
 const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: "✅ passed", failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 
+/** The plan's proposed checks the task's owner removed (a retry that kept only some of them): the proposed checks the task no longer selects. */
+const droppedCheckIdsOf = (workflow: WorkflowSnapshot): string[] => {
+  const policy = workflow.checkPolicy;
+  return policy?.selectedProposedIds === undefined ? [] : policy.proposed.filter((check) => !policy.selectedProposedIds!.includes(check.id)).map((check) => check.id);
+};
+
 /** The check ids recorded with the workflow's check results for its current code, in the order the worker numbers its checks `readiness:<index>` (see `checkIdOfProofItem`); none when the results are for other code or there are none. */
 export const recordedCheckIdsOf = (workflow: WorkflowSnapshot): string[] => proofCheckResults(workflow).map((result) => result.checkId);
 
@@ -122,7 +128,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, docsOnly: isDocsOnlyTier(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, docsOnly: isDocsOnlyTier(workflow), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -189,7 +195,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, docsOnly: isDocsOnlyTier(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, docsOnly: isDocsOnlyTier(workflow), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });

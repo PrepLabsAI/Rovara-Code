@@ -76,6 +76,8 @@ export interface ProofTableInput {
   plan: PlanDocument;
   /** The task's change is documentation only: no claim is "static-only" then (the plan self-check's rule, asked the same way). */
   docsOnly?: boolean | undefined;
+  /** The plan's proposed checks the task's owner removed from the task (the checks it no longer runs): listed as removed, not as checks that could not run. */
+  droppedCheckIds?: readonly string[] | undefined;
   checkResults: readonly ProofCheckResult[];
   /** Dependencies actually used by these recorded check results, keyed by check id (not readiness index). Absent: legacy behaviour exactly. Dependency ids are never displayed. */
   checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance }[]> | undefined;
@@ -123,7 +125,11 @@ export const NOT_TESTED_REASONS = {
   claimDidNotRun: "its checks or scenarios did not run",
   scenarioNotExercised: "it was not exercised",
   checkCouldNotRun: "it could not run",
+  checkDropped: "it was removed by the task owner after it failed",
 } as const;
+
+/** Why a plan check has no result: the owner removed it, or it could not run. */
+const notRunReason = (dropped: ReadonlySet<string>, checkId: string): string => (dropped.has(checkId) ? NOT_TESTED_REASONS.checkDropped : NOT_TESTED_REASONS.checkCouldNotRun);
 
 function flatClaims(claims: readonly PlanClaim[]): PlanClaim[] {
   return claims.flatMap((claim) => [claim, ...flatClaims(claim.children ?? [])]);
@@ -271,6 +277,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const titleOfScenario = (scenarioId: string) => rowOfScenario.get(scenarioId)?.title ?? scenarioId.replace(/[-_]+/gu, " ");
 
   const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
+  const dropped = new Set(input.droppedCheckIds);
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
 
@@ -339,7 +346,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   }
   // Checks that could not run: the plan's proposed checks and every other result, none recorded or one that says it could not run.
   for (const checkId of [...new Set([...checkOrder, ...input.checkResults.map((result) => result.checkId)])]) {
-    if (stateOfCheck(checkId) === "not_checked") notTested.push({ kind: "check", id: oneLine(checkId, 60), text: oneLine(labelOfCheck.get(checkId) ?? checkId, LABEL_MAX), reason: NOT_TESTED_REASONS.checkCouldNotRun });
+    if (stateOfCheck(checkId) === "not_checked") notTested.push({ kind: "check", id: oneLine(checkId, 60), text: oneLine(labelOfCheck.get(checkId) ?? checkId, LABEL_MAX), reason: notRunReason(dropped, checkId) });
   }
 
   return { rows, notTested };
