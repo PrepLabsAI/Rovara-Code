@@ -143,6 +143,12 @@ describe("buildProofTable", () => {
     expect(rowOf(table, "1.1").result).toBe("passed");
   });
 
+  it("a documentation-only task's claim proved by a text check is proven, not 'static only' (the plan self-check's docs rule, asked the same way)", () => {
+    const reader = { id: "grep", label: "Grep for the flag", command: { cwd: "repo/payments", executable: "grep", args: ["-q", "retry", "src/charge.ts"], timeoutSeconds: 30 } };
+    const input = { plan: plan({ checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["2"], unit: ["1.1"] } } }), checkResults: passing("grep", "unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
+    expect(rowOf(buildProofTable({ ...input, docsOnly: true }), "2").result).toBe("passed");
+  });
+
   it("scenarios count through scenarioProves: a passed row proves the claim, a failed one fails it, a missing or unknown one is listed as not exercised", () => {
     const withScenarios = plan({
       checks: { proposed: [], proves: {}, noneReason: "no unit tests apply" },

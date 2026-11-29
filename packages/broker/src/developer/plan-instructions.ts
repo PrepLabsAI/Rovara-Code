@@ -97,7 +97,7 @@ const PLAN_QUALITY_GUIDANCE = [
   PLAN_QUALITY_OPEN,
   "AgentX checks every coding plan before the owner sees it, and sends it back once if a check finds a problem. A quick plan is held to the same standard as a full one. Before you answer, go through this list.",
   "- Mocks: when the pinned E2E context lists a mock fixture usable on a target (`requestedTargetIds`), give `mockFixtureRefs` one entry for every requested target whose scenarios run the app, and never list that component in `requiredRealComponentIds` on a target where you mock it.",
-  "- Every claim is proved: each level 1 claim and each Not changing item needs a check that runs the app or its code, not only one that reads files (`grep`, `cat`, `test`). Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
+  "- Every claim is proved: each level 1 claim of code behaviour needs a check that runs the app or its code, not only one that reads files (`grep`, `cat`, `test`); a Not changing item, and any claim of a documentation-only change, is proved by a `file-contains` check of the text. Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
   "- Expected values (a CSV row, a label, a status text, a count) come from the current code, which you read, not from memory.",
   "- A claim that says something is hidden needs a scenario that asserts it is not visible, as the account that must not see it.",
   "- An AI navigation step (`agent`) takes no more actions than the request allows, and never more than 8.",
