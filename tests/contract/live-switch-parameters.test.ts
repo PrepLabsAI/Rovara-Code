@@ -1,16 +1,12 @@
-// Live switches check 2026-11-18 (briefs/watch-logs/live-switches-20261118.md): ROVARA_CORE_AGENT_MODEL_CHOICE (DEC 254n(1), 243c), the per-company agent model choice, was read by the broker
-// but set by NOTHING in infra, so no hosted install could turn it on. It is now the stack parameter CoreAgentModelChoice (off/on, default off), packed `mx` for the BROKER only: named
-// environments only (the legacy template is unchanged), kept across upgrades (OPERATOR_PARAMETERS), set by `agentx config set coreEngine.agentModelChoice`, no IAM, no other resource. The
-// reader is reached from the packed value in tests/unit/offered-models-http.test.ts.
+// CoreAgentModelChoice was retired once every install's model gateway served offered-models in both company-key and standalone modes.
+// Per-company agent model choice is always active whenever the model gateway and task tokens are configured; packed code `mx` is reserved.
 import { App, Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
-import { BROKER_SETTINGS, CORE_AGENT_MODEL_CHOICE_VARIABLE } from "@agentx/contracts";
+import { BROKER_SETTINGS, RESERVED_PACKED_CODES } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { ControlPlaneStack } from "../../infra/lib/control-plane.js";
-import { hydrateBrokerSettings } from "../../packages/broker/src/aws/broker-environment.js";
-import { CORE_AGENT_MODEL_CHOICE_VARIABLE as BROKER_CHOICE_VARIABLE } from "../../packages/broker/src/core-host/offered-models-http.js";
-import { configKey } from "../../packages/cli/src/config/keys.js";
+import { CONFIG_KEYS } from "../../packages/cli/src/config/keys.js";
 import { OPERATOR_PARAMETERS } from "../../packages/cli/src/deploy/parameters.js";
 import { packedPiecesOf } from "../support/broker-environment-template.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
@@ -29,37 +25,23 @@ const functionVariables = (template: Json, pattern: RegExp): Record<string, unkn
   expect(found, String(pattern)).toHaveLength(1);
   return (found[0]![1].Properties.Environment as { Variables: Record<string, unknown> }).Variables;
 };
-/** A packed AGENTX_SETTINGS (Fn::Join of `code=` and value pieces) as code -> piece (an intrinsic, or a literal such as `rl=on`, which CDK merges into the string beside it). */
 function packed(variables: Record<string, unknown>): Map<string, unknown> {
   return packedPiecesOf(variables.AGENTX_SETTINGS);
 }
-const users = (template: Json, needle: string) => Object.entries(template.Resources).filter(([, resource]) => JSON.stringify(resource).includes(needle)).map(([id, resource]) => `${id.replace(/[0-9A-F]{8}$/u, "")}:${resource.Type}`);
 
-describe("the per-company agent model choice (CoreAgentModelChoice, DEC 254n(1))", () => {
-  it("is declared on by default, off or on only", () => {
-    expect(named.Parameters.CoreAgentModelChoice).toMatchObject({ Type: "String", Default: "on", AllowedValues: ["off", "on"] });
-  });
-  it("is packed for the BROKER only (mx), never a variable of its own; the dispatcher has no piece of it", () => {
-    expect(BROKER_SETTINGS.coreAgentModelChoice).toEqual({ code: "mx", variable: CORE_AGENT_MODEL_CHOICE_VARIABLE });
-    expect(BROKER_CHOICE_VARIABLE).toBe(CORE_AGENT_MODEL_CHOICE_VARIABLE);
+describe("the per-company agent model choice switch (CoreAgentModelChoice) is retired", () => {
+  it("is absent from both named and legacy templates, packed broker settings, CLI config keys, and OPERATOR_PARAMETERS, and reserves packed code mx", () => {
+    expect(named.Parameters).not.toHaveProperty("CoreAgentModelChoice");
+    expect(legacy.Parameters).not.toHaveProperty("CoreAgentModelChoice");
+    expect(BROKER_SETTINGS).not.toHaveProperty("coreAgentModelChoice");
+    expect(RESERVED_PACKED_CODES).toHaveProperty("mx");
+    expect(OPERATOR_PARAMETERS["control-plane"]).not.toContain("CoreAgentModelChoice");
+    expect(CONFIG_KEYS.map((entry) => entry.key)).not.toContain("coreEngine.agentModelChoice");
     const broker = functionVariables(named, /^Broker[0-9A-F]{8}$/u);
-    expect(packed(broker).get("mx")).toStrictEqual({ Ref: "CoreAgentModelChoice" });
-    expect(broker).not.toHaveProperty(CORE_AGENT_MODEL_CHOICE_VARIABLE);
+    expect(packed(broker).has("mx")).toBe(false);
+    expect(broker).not.toHaveProperty("ROVARA_CORE_AGENT_MODEL_CHOICE");
     const dispatcher = functionVariables(named, /^Dispatcher[0-9A-F]{8}$/u);
     expect(packed(dispatcher).has("mx")).toBe(false);
-    expect(dispatcher).not.toHaveProperty(CORE_AGENT_MODEL_CHOICE_VARIABLE);
-    expect(users(named, '"Ref":"CoreAgentModelChoice"')).toEqual(["Broker:AWS::Lambda::Function"]);
-  });
-  it("unpacks to exactly the value the broker reads (`on` opens it, `off` does not)", () => {
-    for (const value of ["on", "off"]) {
-      const env: Record<string, string | undefined> = { AGENTX_SETTINGS: `mx=${value}` };
-      hydrateBrokerSettings(env);
-      expect(env[CORE_AGENT_MODEL_CHOICE_VARIABLE]).toBe(value);
-    }
-  });
-  it("is in the legacy template too since #1148 (on by default), kept across an upgrade and set by coreEngine.agentModelChoice", () => {
-    expect(legacy.Parameters.CoreAgentModelChoice).toMatchObject({ Default: "on" });
-    expect(OPERATOR_PARAMETERS["control-plane"]).toContain("CoreAgentModelChoice");
-    expect(configKey("coreEngine.agentModelChoice")).toMatchObject({ target: { kind: "stack-parameter", part: "control-plane", parameter: "CoreAgentModelChoice" }, defaultValue: "on" });
+    expect(dispatcher).not.toHaveProperty("ROVARA_CORE_AGENT_MODEL_CHOICE");
   });
 });

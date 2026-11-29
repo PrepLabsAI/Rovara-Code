@@ -30,8 +30,6 @@ describe("config keys (FR-048)", () => {
       "limits.workspacesPerMember", "limits.workspacesPerOrg", "limits.threadTurnsPerMinute",
       "slack.appPostedMessages", "alerts.address", "alerts.slowTurnMinutes",
       "budget.monthlyUsd", "budget.scope", "channels.adapters", "slack.viaChannel", "coreEngine.modelGatewayUrl", "coreEngine.agentModel", "testServices.images", "savedEnvironments.switch", "workerSandboxEgress", "coreEngine.answersModel", "coreEngine.learningModel", "mcp.confirmElicitation",
-      // Live switches check 2026-11-18: the per-company model choice (DEC 254n(1)), which nothing set before.
-      "coreEngine.agentModelChoice",
     ]);
   });
 
@@ -42,14 +40,6 @@ describe("config keys (FR-048)", () => {
     expect(key.shown?.("0")).toBe("off");
     expect(key.shown?.("1")).toBe("on");
     expect(() => key.parse("1")).toThrow("savedEnvironments.switch must be on or off; nothing changed");
-  });
-
-  it("routes the per-company model choice to its control-plane parameter, on by default, off or on only", () => {
-    const key = "coreEngine.agentModelChoice";
-    expect(configKey(key)).toMatchObject({ target: { kind: "stack-parameter", part: "control-plane", parameter: "CoreAgentModelChoice" }, defaultValue: "on" });
-    expect(configKey(key).parse(" on ")).toBe("on");
-    expect(configKey(key).parse("off")).toBe("off");
-    for (const bad of ["", "true", "1", "ON", "enabled", "on:org_aaaaaaaaaaaaaaaaaaaa"]) expect(() => configKey(key).parse(bad), bad).toThrow(`${key} must be one of`);
   });
 
   it("maps each key to exactly one place, and no two keys to the same place", () => {

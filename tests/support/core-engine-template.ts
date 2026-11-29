@@ -16,9 +16,9 @@ export function withoutCoreEngine(template: unknown): unknown {
   expect(synthesized.Parameters).not.toHaveProperty("CoreEngine");
   // Web task channel C8 (option b): the attention email's three parameters (default off), its condition and its template rule (checked in core-engine-infrastructure).
   expect(synthesized.Parameters.CoreAttentionEmail).toMatchObject({ Type: "String", Default: "off", AllowedValues: ["off", "on"] });
-  // DEC 254n(1): the per-company agent model choice, on by default, the broker's packed `mx` only (asserted below).
-  expect(synthesized.Parameters.CoreAgentModelChoice).toMatchObject({ Type: "String", Default: "on", AllowedValues: ["off", "on"] });
-  for (const name of ["CoreTaskCapUsd", "CoreCompanyDayCapUsd", "CorePolicyHook", "CoreLessons", "CoreSystemRuns", "CoreModelGatewayHost", "CoreAgentModel", "CoreAnswersModel", "CoreLearningModel", "CoreAttentionEmail", "CoreAttentionEmailHost", "CoreAttentionEmailSender", "CoreAgentModelChoice"]) delete synthesized.Parameters[name];
+  // CoreAgentModelChoice is retired (per-company agent model choice is always on when the gateway is configured).
+  expect(synthesized.Parameters).not.toHaveProperty("CoreAgentModelChoice");
+  for (const name of ["CoreTaskCapUsd", "CoreCompanyDayCapUsd", "CorePolicyHook", "CoreLessons", "CoreSystemRuns", "CoreModelGatewayHost", "CoreAgentModel", "CoreAnswersModel", "CoreLearningModel", "CoreAttentionEmail", "CoreAttentionEmailHost", "CoreAttentionEmailSender"]) delete synthesized.Parameters[name];
   const conditions = Object.keys(synthesized.Conditions).filter((id) => id.startsWith("CoreEngineJobs"));
   expect(conditions.map((id) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["CoreEngineJobsAttentionEmailAttentionEmailIsOn", "CoreEngineJobsCoreSystemRunsIsOn"]);
   // (L4-P1: the upkeep night's own condition is the system-runs flag.)
@@ -104,11 +104,11 @@ export function withoutCoreEngine(template: unknown): unknown {
   const variables = (brokers[0]![1].Properties.Environment as { Variables: Record<string, unknown> }).Variables;
   // Core switch-on blocker (2026-11-17): the gateway settings are packed in the broker's settings.
   const settingsJoin = JSON.stringify(variables.AGENTX_SETTINGS);
-  for (const [code, parameter] of [["gw", "CoreModelGatewayHost"], ["am", "CoreAgentModel"], ["aa", "CoreAnswersModel"], ["lm", "CoreLearningModel"], ["mx", "CoreAgentModelChoice"]] as const) expect(settingsJoin, code).toMatch(new RegExp(`${code}=",\\{"Ref":"${parameter}"\\}`, "u"));
+  for (const [code, parameter] of [["gw", "CoreModelGatewayHost"], ["am", "CoreAgentModel"], ["aa", "CoreAnswersModel"], ["lm", "CoreLearningModel"]] as const) expect(settingsJoin, code).toMatch(new RegExp(`${code}=",\\{"Ref":"${parameter}"\\}`, "u"));
   // Web task channel C8 (option b): the attention email switch, packed (the web app's host is the sender function's alone).
   expect(settingsJoin).toMatch(/ae=",\{"Ref":"CoreAttentionEmail"\}/u);
   expect(settingsJoin).not.toContain("CoreAttentionEmailHost");
-  removePackedPieces(variables, "AGENTX_SETTINGS", ["aa", "ae", "am", "cd", "cl", "ct", "gw", "lm", "mx", "rl", "sy"]);
+  removePackedPieces(variables, "AGENTX_SETTINGS", ["aa", "ae", "am", "cd", "cl", "ct", "gw", "lm", "rl", "sy"]);
   delete variables.ROVARA_POLICY_HOOK;
 
   return template;

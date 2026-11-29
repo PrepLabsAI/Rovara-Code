@@ -520,10 +520,10 @@ describe("the core on the dispatcher", () => {
     const reader = createFakeOfferedModels();
     reader.set(COMPANY_A, ["claude-sonnet-5-5", "qwen.qwen3-coder-480b-a35b-v1:0"]);
     reader.set(COMPANY_B, ["claude-haiku-5-5"]);
-    const noRoute = await createDispatcherCoreHost({ ...made.inputs, extraModules, flow: { ...flow, modelAccess: null }, env: { ...made.inputs.env, ROVARA_CORE_AGENT_MODEL_CHOICE: "on" } }).app.runtimeFor(COMPANY_A);
+    const noRoute = await createDispatcherCoreHost({ ...made.inputs, extraModules, flow: { ...flow, modelAccess: null }, env: { ...made.inputs.env } }).app.runtimeFor(COMPANY_A);
     expect(await noRoute.flow.deps.stepModels!.choose({ stage: "build" })).toMatchObject({ ok: false });
     // Fresh rows are company scoped. A's missing row uses the default, even when B has a fresh choice.
-    const host = createDispatcherCoreHost({ ...made.inputs, extraModules, flow, env: { ...made.inputs.env, ROVARA_CORE_AGENT_MODEL_CHOICE: "on" } });
+    const host = createDispatcherCoreHost({ ...made.inputs, extraModules, flow, env: { ...made.inputs.env } });
     const a = await host.app.runtimeFor(COMPANY_A);
     const b = await host.app.runtimeFor(COMPANY_B);
     expect(await a.flow.deps.modelAccess!.route()).toStrictEqual(await route.route());

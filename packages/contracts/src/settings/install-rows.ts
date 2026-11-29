@@ -15,7 +15,7 @@
  * parameter-update.ts (NAMED_ENVIRONMENT_ONLY_PARAMETERS) is DERIVED from it (L1a-1: it was a hand-kept list of 18 names the legacy templates also declare, I1-01).
  * `carriedBy` is carried.ts's column.
  */
-import { CORE_AGENT_MODEL_CHOICE_VARIABLE, CORE_AGENT_MODEL_VARIABLE, CORE_ANSWERS_MODEL_VARIABLE, CORE_LEARNING_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_OUTBOX_STREAM_RELAY_VARIABLE } from "../core-engine-infra.js";
+import { CORE_AGENT_MODEL_VARIABLE, CORE_ANSWERS_MODEL_VARIABLE, CORE_LEARNING_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_OUTBOX_STREAM_RELAY_VARIABLE } from "../core-engine-infra.js";
 import { CANARY_SESSION_PLACEMENT_ROWS } from "../canary-session-placement.js";
 import { PUBLIC_API_URL_MAX_LENGTH, PUBLIC_API_URL_PATTERN, PUBLIC_API_URL_VARIABLE } from "../public-api-url.js";
 import { configRow, installRow } from "./define.js";
@@ -527,15 +527,6 @@ export const INSTALL_ROWS = [
     packed: { key: "coreLearningModel", code: "lm", variable: CORE_LEARNING_MODEL_VARIABLE, order: 26 },
     carriedBy: ["operator-kept"],
     configKey: { key: "coreEngine.learningModel", order: 24, description: "the model the hosted lessons learn with (the reflector and the judges) through the model gateway, on the company's own Anthropic account (not coding tasks, which keep coreEngine.agentModel): an Anthropic model id, such as claude-haiku-5-5; empty (the default, or none) uses claude-haiku-5-5; a company may choose its own in its AI settings, which wins for that company", target: { kind: "stack-parameter" }, validator: { kind: "coreLearningModel" }, defaultValue: "", docs: { order: 24, where: "stack parameter CoreLearningModel on agentx-<env>-control-plane", default: "empty", notes: "empty (or none: the hosted lessons learn with claude-haiku-5-5, Claude Haiku 5.5), or an Anthropic model id this Rovara knows, such as claude-sonnet-5-5 (not a Bedrock `us.anthropic.` id, and not a model other than Claude: lessons learn on the company's own Anthropic account, inside its caps). It is the install default: a company's owners or admins may choose their own learning model in the company's AI settings, which wins for that company. Only the lessons' learning calls use it, never `coreEngine.agentModel`, so lessons learn even while the agent model is a non-Claude model such as zai.glm-5. Needs the gateway set (`coreEngine.modelGatewayUrl` and `coreEngine.agentModel`). Kept across upgrades (named environments only)" } },
-  }),
-  installRow({
-    part: "control-plane", parameter: "CoreAgentModelChoice",
-    type: { kind: "choice", values: ["off", "on"] }, default: "on",
-    words: "on (the default): each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off: every company runs coreEngine.agentModel (named environments only)",
-    class: "operator", declaredIn: "both", kept: 34,
-    packed: { key: "coreAgentModelChoice", code: "mx", variable: CORE_AGENT_MODEL_CHOICE_VARIABLE, order: 30 },
-    carriedBy: ["operator-kept"],
-    configKey: { key: "coreEngine.agentModelChoice", order: 29, description: "on (the default): each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off: every company runs coreEngine.agentModel (named environments only)", target: { kind: "stack-parameter" }, validator: { kind: "oneOf", values: ["off", "on"] }, defaultValue: "on", docs: { order: 25, where: "stack parameter CoreAgentModelChoice on agentx-<env>-control-plane", default: "on", notes: "`on` (the default; each company picks its engine model in setup's AI and spending step from the models the gateway offers it; `coreEngine.agentModel` is the default) or `off` (every company runs `coreEngine.agentModel`). The broker only (packed `mx`, read as ROVARA_CORE_AGENT_MODEL_CHOICE); needs the gateway set. Kept across upgrades (named environments only)" } },
   }),
   // Web task channel C8 (option b): the attention email's web host (CoreAttentionEmailHost) is NOT the broker's: only the sender function has it (the broker writes links on a reserved
   // placeholder origin, which the sender replaces), so only the switch is packed for the broker.

@@ -179,7 +179,7 @@ describe("root 2: the hosted broker (createBrokerCoreRoot): the input variants t
   it("model gateway configured", async () => { await built("model-gateway", rootWith(gateway, tokens)); });
   it("model gateway and the company's model choice: the outbox is wrapped, and its relay asks the choice first", async () => {
     const offered = createFakeOfferedModels();
-    const root = rootWith({ ...gateway, ROVARA_CORE_AGENT_MODEL_CHOICE: "on" }, { ...tokens, offeredModels: offered });
+    const root = rootWith({ ...gateway }, { ...tokens, offeredModels: offered });
     const runtime = await built("model-gateway-model-choice", root);
     expect(offered.asked).toEqual([]);
     await runtime.flow.deps.outbox.relay({ companyId: A });
@@ -199,7 +199,7 @@ describe("root 2: the hosted broker (createBrokerCoreRoot): the input variants t
     const runtime = await root.app.runtimeFor(A);
     expect(runtime.flow.deps.secondReview).toBeDefined();
   });
-  it("everything on at once", async () => { await built("everything", rootWith({ ROVARA_CORE_LESSONS: "on", [SYSTEM_RUNS_VARIABLE]: "on", ...gateway, ROVARA_CORE_AGENT_MODEL_CHOICE: "on" }, { ...tokens, ...lessonsPeople(), linearIntake, chatThreads, offeredModels: createFakeOfferedModels() })); });
+  it("everything on at once", async () => { await built("everything", rootWith({ ROVARA_CORE_LESSONS: "on", [SYSTEM_RUNS_VARIABLE]: "on", ...gateway }, { ...tokens, ...lessonsPeople(), linearIntake, chatThreads, offeredModels: createFakeOfferedModels() })); });
 });
 
 // ---- root 3: the dispatcher
