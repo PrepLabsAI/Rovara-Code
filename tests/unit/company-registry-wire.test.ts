@@ -34,6 +34,8 @@ vi.mock("../../packages/broker/src/aws/company-secrets-sessions.js", async (orig
 
 const HOST = "npm.pkg.github.com";
 const TOKEN = ["ghp", "_", "WireCanary".padEnd(36, "x")].join("");
+const OTHER = "org_bbbbbbbbbbbbbbbbbbbb";
+const OTHER_TOKEN = ["ghp", "_", "OtherCanary".padEnd(36, "y")].join("");
 const FEATURES = [PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE];
 const PROJECT = { name: "payments", repositories: [] } as never;
 
@@ -79,10 +81,18 @@ describe("the dispatcher root (it builds the prepare payload)", () => {
     expect(await prepareOf(runtime, COMPANY_A)).toStrictEqual({});
   });
 
-  it("another company's row is never read for this company", async () => {
+  it("another company's row is never read for this company, even while this company has its own row; and the dispatcher has no way to hand out a token", async () => {
     const { runtime } = await build();
-    await runtime.flow.deps.store.put({ item: settingsRow("org_bbbbbbbbbbbbbbbbbbbb") });
+    const B = "org_bbbbbbbbbbbbbbbbbbbb";
+    await runtime.flow.deps.store.put({ item: { ...settingsRow(B), scopes: ["@other-company"] } });
     expect(await prepareOf(runtime, COMPANY_A)).toStrictEqual({});
+    await runtime.flow.deps.store.put({ item: settingsRow(COMPANY_A) });
+    expect(JSON.stringify(await prepareOf(runtime, COMPANY_A))).not.toContain("other-company");
+    // A call that names the other company reads as nothing (the store is held to this runtime's company).
+    expect(await runtime.flow.deps.projectRegistries!.company!.entries(B)).toEqual([]);
+    // Nothing behind this store can give a token, whatever row exists.
+    expect(await runtime.flow.deps.projectRegistries!.company!.token(COMPANY_A, HOST)).toBeUndefined();
+    expect(await runtime.flow.deps.projectRegistries!.company!.token(B, HOST)).toBeUndefined();
   });
 
   it("a settings read that fails ends the prepare in the fixed sentence, whatever the store said", async () => {
@@ -101,7 +111,9 @@ describe("the hosted broker root (it serves the token to the worker)", () => {
     held.modules = world.modules;
     const reads: string[] = [];
     const name = companyRegistrySecretName("staging", A, HOST)!;
-    held.secrets = withRole ? { read: async (company: string, secretName: string) => { reads.push(`${company}:${secretName}`); return company === A && secretName === name ? TOKEN : undefined; } } as never : undefined;
+    const otherName = companyRegistrySecretName("staging", OTHER, HOST)!;
+    // Company B HAS a secret too: only the fence (the store held to this runtime's company) keeps A's runtime from reading it.
+    held.secrets = withRole ? { read: async (company: string, secretName: string) => { reads.push(`${company}:${secretName}`); return company === A && secretName === name ? TOKEN : company === OTHER && secretName === otherName ? OTHER_TOKEN : undefined; } } as never : undefined;
     const logs: Array<Record<string, unknown>> = [];
     const client = { async send(command: unknown) { if (!(command instanceof GetCommand)) throw new Error("unexpected write"); return { Item: undefined }; } };
     const root = createBrokerCoreRoot({
@@ -121,7 +133,13 @@ describe("the hosted broker root (it serves the token to the worker)", () => {
     expect(reads).toEqual([]);
     const company = runtime.flow.deps.projectRegistries!.company!;
     expect(await company.token(A, HOST)).toStrictEqual({ token: TOKEN });
-    expect(await company.token("org_bbbbbbbbbbbbbbbbbbbb", HOST)).toBeUndefined();
+    // Company B has a row, a scope and a secret of its own: A's runtime lists none of it and never reads its secret.
+    await runtime.flow.deps.store.put({ item: { ...settingsRow(OTHER), scopes: ["@other-company"] } });
+    expect(JSON.stringify(await prepareOf(runtime, A))).not.toContain("other-company");
+    expect(await company.entries(OTHER)).toEqual([]);
+    expect(await company.token(OTHER, HOST)).toBeUndefined();
+    expect(reads.every((read) => read.startsWith(`${A}:`))).toBe(true);
+    expect(JSON.stringify([answer, logs, reads])).not.toContain(OTHER_TOKEN);
     expect(JSON.stringify([answer, logs])).not.toContain(TOKEN);
   });
 

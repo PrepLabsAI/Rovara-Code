@@ -10,7 +10,7 @@ import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
 import { createRegistryCredentialProvider } from "./registry-credentials.js";
 import { removeLeftoverRegistryConfigs } from "./registry-config.js";
-import { privateInstallOptionsFor, rememberRegistryTokens, removeLeftoverPrivateInstall } from "./private-install.js";
+import { privateInstallOptionsFor, registryOptionsOf, rememberRegistryTokens, removeLeftoverPrivateInstall } from "./private-install.js";
 import { runTaskInvocation } from "./run-task.js";
 import { publishWorkspace } from "./publish.js";
 import { maintainPullRequest } from "./maintain-pull-request.js";
@@ -163,7 +163,7 @@ const state = createWorkerServerState(
           // N9 (INTG2): the project's private package registries, for the setup and readiness commands.
           // Saved environments (SH25): start from the project's saved image; any problem sets up fresh.
           ...(invocation.payload.savedEnv === undefined ? {} : { savedEnv: savedEnvOptionsOf(invocation.payload.savedEnv, createSavedEnvLoginProvider({ controlPlaneUrl, invocation }), undefined, createSavedEnvFallbackReporter({ controlPlaneUrl, invocation })) }),
-          ...(invocation.payload.registries === undefined ? {} : { registries: invocation.payload.registries, registryCredentialProvider: registryTokens.provider }),
+          ...registryOptionsOf(invocation.payload, registryTokens.provider),
           // Private packages P2a: the install container for the company's package registry, before any setup command or sandbox (private-install.ts). A read-only preparation installs only for a saved-environment rebuild.
           privateInstall: privateInstallOptionsFor({ operationId: invocation.operationId, provider: registryTokens.provider, savedEnvBuild: invocation.payload.savedEnvBuild !== undefined }),
           ...(invocation.payload.testServices === undefined ? {} : { testServices: { dependencies: invocation.payload.testServices.dependencies, operationId: invocation.operationId, cancellation: cancellationController, onUsageRecord: testServicesUsage.collect, fixtureSet: createWorkerCallbackSinks({ controlPlaneUrl, invocation }).fixtureSet } }),

@@ -4,7 +4,7 @@
 //   - a preparation that only reads (`readOnly`: a wiki build, a saved-image build) runs none of the project's code, so it carries none;
 //   - the registries are the project's CodeArtifact entries, and EVERY entry the project's COMPANY set (owner decision 254zzz434): each host's token covers the company's projects alike, so there is no
 //     per-project choice to miss. The company's entries come from the company store, for the company of the run's own records.
-import { AgentXError, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, isPrivateRegistryHost, REGISTRY_PROBLEM_MESSAGES, agentXError, prepareRegistriesOf, prepareRegistriesOfCompany, registryProblems, REGISTRIES_MAX, type BoundRegistryDomain, type Edition, type PrepareRegistries, type ProjectRegistry } from "@agentx/contracts";
+import { AgentXError, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, isPrivateRegistryHost, REGISTRY_PROBLEM_MESSAGES, agentXError, prepareRegistriesOf, prepareRegistriesOfCompany, registryProblems, REGISTRIES_MAX, type BoundRegistryDomain, type Edition, type PrepareRegistries, type ProjectRegistry } from "@agentx/contracts";
 import type { CodeArtifactMinter, CompanyRegistryStore } from "./mint.js";
 
 /** The feature message: a worker that does not list `prepare.registries.v1` is refused at delivery with this, the same sentence as an old worker meeting any new field. */
@@ -27,12 +27,29 @@ export interface ProjectRegistriesInstall {
   boundDomains?: readonly BoundRegistryDomain[] | undefined;
 }
 
+export interface RegistriesAnswer { registries?: PrepareRegistries; registriesWithheld?: true }
+
+/** The company's registries for a prepare. Settings that cannot be read end a strict preparation; a task's own start leaves them out and says so (`withheld`). */
+async function companyEntriesFor(input: Pick<Parameters<typeof registriesPrepareFor>[0], "companyId" | "install" | "bestEffort" | "onCompanyDropped">): Promise<{ company: ReturnType<typeof prepareRegistriesOfCompany>; withheld: boolean }> {
+  if (input.install?.company === undefined) return { company: [], withheld: false };
+  try {
+    return { company: prepareRegistriesOfCompany(await input.install.company.entries(input.companyId)), withheld: false };
+  } catch {
+    if (input.bestEffort !== true) throw agentXError("RUNTIME_UNAVAILABLE", COMPANY_REGISTRIES_UNREADABLE);
+    input.onCompanyDropped?.("unreadable");
+    return { company: [], withheld: true };
+  }
+}
+
 export async function registriesPrepareFor(input: {
   project: { registries?: readonly ProjectRegistry[] | undefined; network?: { allowedDomains: readonly string[] } | undefined };
   companyId: string;
   install: ProjectRegistriesInstall | undefined;
   readOnly?: boolean | undefined;
-}): Promise<{ registries?: PrepareRegistries }> {
+  /** A task's own start (best-effort setup): a company's package settings that cannot be read are left out and the start goes on. A strict preparation (the setup check, a saved-image build) still refuses. */
+  bestEffort?: boolean | undefined;
+  onCompanyDropped?: ((reason: "unreadable" | "worker_feature_missing") => void) | undefined;
+}): Promise<RegistriesAnswer> {
   if (input.readOnly === true) return {};
   const own = input.project.registries ?? [];
   if (own.length > 0) {
@@ -40,35 +57,44 @@ export async function registriesPrepareFor(input: {
     const problem = registryProblems({ edition: input.install.edition, registries: own, allowedDomains: input.project.network?.allowedDomains ?? [], orgId: input.companyId, boundDomains: input.install.boundDomains ?? [] })[0];
     if (problem !== undefined) throw agentXError("RUNTIME_UNAVAILABLE", `${REGISTRY_PROBLEM_MESSAGES[problem.code]} (registry: ${problem.registry})`);
   }
-  let company: ReturnType<typeof prepareRegistriesOfCompany> = [];
-  if (input.install?.company !== undefined) {
-    try {
-      company = prepareRegistriesOfCompany(await input.install.company.entries(input.companyId));
-    } catch {
-      throw agentXError("RUNTIME_UNAVAILABLE", COMPANY_REGISTRIES_UNREADABLE);
-    }
-  }
+  const { company, withheld } = await companyEntriesFor(input);
   const registries = [...prepareRegistriesOf(own), ...company];
-  if (registries.length === 0) return {};
+  if (registries.length === 0) return withheld ? { registriesWithheld: true } : {};
   if (registries.length > REGISTRIES_MAX || new Set(registries.map((entry) => entry.name)).size !== registries.length) throw agentXError("RUNTIME_UNAVAILABLE", REGISTRIES_TOO_MANY);
-  return { registries };
+  return { registries, ...(withheld ? { registriesWithheld: true as const } : {}) };
+}
+
+const isCompany = (entry: { url: string }): boolean => isPrivateRegistryHost(new URL(entry.url).host);
+
+/**
+ * What this worker can be told. The "settings could not be read" field goes only to a worker that lists it. A task's own start goes on without the company's entries when the worker cannot install them itself: withholding
+ * keeps the rule (a token never reaches a worker that would hand it to project commands); refusing is for the strict setup check.
+ */
+function forWorkerOf(answer: RegistriesAnswer, input: { bestEffort?: boolean | undefined; features: readonly string[]; onCompanyDropped?: ((reason: "unreadable" | "worker_feature_missing") => void) | undefined }): RegistriesAnswer {
+  const { registriesWithheld, registries } = answer;
+  const told = registriesWithheld === true && input.features.includes(PREPARE_REGISTRIES_WITHHELD_FEATURE) ? { registriesWithheld } : {};
+  if (input.bestEffort !== true || registries?.some(isCompany) !== true || input.features.includes(PREPARE_COMPANY_REGISTRIES_FEATURE)) return { ...(registries === undefined ? {} : { registries }), ...told };
+  input.onCompanyDropped?.("worker_feature_missing");
+  const own = registries.filter((entry) => !isCompany(entry));
+  return own.length === 0 ? told : { registries: own, ...told };
 }
 
 /**
  * What the dispatcher puts in a PREPARE payload: the registries, or the sentence that ends the preparation (the install cannot serve them, the company's settings cannot be read, or the worker cannot take the
  * field and setup would run without the registry and fail on a 401). The AgentXError's own words only; never what a store said.
  */
-export async function registriesForPrepare(input: Parameters<typeof registriesPrepareFor>[0] & { features: readonly string[] }): Promise<{ registries?: PrepareRegistries } | string> {
-  let answer: { registries?: PrepareRegistries };
+export async function registriesForPrepare(input: Parameters<typeof registriesPrepareFor>[0] & { features: readonly string[] }): Promise<RegistriesAnswer | string> {
+  let answer: RegistriesAnswer;
   try {
     answer = await registriesPrepareFor(input);
   } catch (error) {
     if (error instanceof AgentXError) return error.message.replace(/^[A-Z_]+: /u, "");
     throw error;
   }
+  answer = forWorkerOf(answer, input);
   if (answer.registries === undefined) return answer;
   if (!input.features.includes(PREPARE_REGISTRIES_FEATURE)) return REGISTRY_FEATURE_MISSING;
   // A company's package token goes only to a worker that installs it in its own step (P2), never to one that would hand it to the project's setup commands.
-  if (answer.registries.some((entry) => isPrivateRegistryHost(new URL(entry.url).host)) && !input.features.includes(PREPARE_COMPANY_REGISTRIES_FEATURE)) return REGISTRY_FEATURE_MISSING;
+  if (answer.registries.some(isCompany) && !input.features.includes(PREPARE_COMPANY_REGISTRIES_FEATURE)) return REGISTRY_FEATURE_MISSING;
   return answer;
 }

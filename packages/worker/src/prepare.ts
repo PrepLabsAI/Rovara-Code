@@ -221,6 +221,8 @@ export interface PrepareWorkspaceOptions {
    * `prepare.registries.v1`; a project with a devcontainer is refused (the config folder is not mounted there).
    */
   registries?: readonly PrepareRegistry[];
+  /** The broker sent no company registries because it could not read the company's package token settings (payload `registriesWithheld`). */
+  registriesWithheld?: true;
   registryCredentialProvider?: RegistryCredentialProvider;
   /**
    * Private packages P2a: the install step (private-install.ts). The company's registries (GitHub Packages) in `registries` are installed by it, in a Rovara container with scripts off, BEFORE any devcontainer, test service, setup
@@ -481,7 +483,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // Private packages P2a: the install container, after the clone and the meta repository and before anything of the repository runs (a devcontainer, test services, a setup or readiness command, any sandbox).
     manifest = await writeManifest(canonicalRoot, withoutFailure({
       ...manifest,
-      ...await runPrivateInstallStep({ options: options.privateInstall, readOnly, rootPath: canonicalRoot, repositories: project.repositories, registries: companyRegistries, hasDevcontainer: target !== undefined, previous: manifest.privateInstall, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic }),
+      ...await runPrivateInstallStep({ options: options.privateInstall, readOnly, rootPath: canonicalRoot, repositories: project.repositories, registries: companyRegistries, ...(options.registriesWithheld === true ? { registriesWithheld: true as const } : {}), hasDevcontainer: target !== undefined, previous: manifest.privateInstall, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic }),
     }));
 
     if (readOnly) {

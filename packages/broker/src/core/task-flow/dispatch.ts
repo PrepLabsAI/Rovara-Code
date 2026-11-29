@@ -26,6 +26,7 @@ import {
   workerProjectDefinition,
   projectUseRefusal,
   type ProjectDefinition,
+  PREPARE_BEST_EFFORT_FEATURE,
   PREPARE_EGRESS_S3_FEATURE,
   browserRunnerMissingWords,
   projectAllowedS3Hosts,
@@ -473,7 +474,10 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   if (unusable !== undefined) return unusable;
   const forWorker = toWorker(withEnvironmentCommands(definition, environment));
   if (typeof forWorker === "string") return forWorker;
-  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features });
+  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features,
+    // A task's own start (best-effort setup, sent only to a worker that takes it) goes on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
+    bestEffort: spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE),
+    onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });
   if (typeof registries === "string") return registries;
   // Saved project images: a rebuild's preparation is sent with its job's lease token, taken now and put in THIS invocation only (never in what is stored; nothing here logs the payload). A refusal is a sentence and the
   // operation ends (fail closed); the registry's settle then ends the job. Any other preparation: nothing added.

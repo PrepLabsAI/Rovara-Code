@@ -17,7 +17,7 @@ import { VERTEX_LOCATIONS } from "./vertex-locations.js";
  * a known exit (a push to a repository of the attacker's with the attacker's own token) which only a per-task proxy closes. `ghcr.io`, `*.ghcr.io` and
  * `pkg-containers.githubusercontent.com` (the one host the blobs of a ghcr.io image come from) stay for image pulls. Four read-only download hosts stay as exact
  * names, for what build tools fetch (dev container features, version managers, LFS, `github:` npm dependencies, benchmark files): raw.githubusercontent.com,
- * objects.githubusercontent.com, release-assets.githubusercontent.com and codeload.github.com. Uploads go through the api and uploads hosts, which stay blocked. Two more exact names serve private npm packages: npm.pkg.github.com (GitHub Packages) and pkg-npm.githubusercontent.com (where its tarballs redirect to).
+ * objects.githubusercontent.com, release-assets.githubusercontent.com and codeload.github.com. Uploads go through the api and uploads hosts, which stay blocked.
  */
 const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   // The VPC's own names: a machine's hostname (ip-10-42-....<region>.compute.internal, or ec2.internal in
@@ -36,11 +36,6 @@ const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   "proxy.golang.org", "sum.golang.org",
   "repo.maven.apache.org", "repo1.maven.org",
   "rubygems.org", "*.rubygems.org",
-  // Private npm packages (owner decision 2026-11-29, tasks reach package sites): GitHub Packages' npm registry, and the one host its tarball downloads redirect to. Read access only, exact names; a task's
-  // sandbox holds no token for it (the install step is the one holder, in its own walled container).
-  "npm.pkg.github.com", "pkg-npm.githubusercontent.com",
-  // uv's Python toolchain downloads (`uv sync` fetches the interpreter builds from here when the image has none that fits); download only.
-  "releases.astral.sh",
   // OS package mirrors: Debian, Ubuntu, Alpine
   "deb.debian.org", "security.debian.org",
   "archive.ubuntu.com", "ports.ubuntu.com", "security.ubuntu.com",

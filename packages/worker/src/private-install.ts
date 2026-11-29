@@ -75,6 +75,8 @@ export interface PrivateInstallInput {
   repositories: ReadonlyArray<{ name: string; path: string }>;
   /** The company's registries for the supported host (see `splitRegistries`); empty when the company holds no token. */
   registries: readonly PrepareRegistry[];
+  /** The broker could not read the company's package token settings for this start (`registriesWithheld`): the repository is recorded as not installed for that reason, not as "no token". */
+  registriesWithheld?: true;
   hasDevcontainer: boolean;
   /** The manifest's record from an earlier attempt of this preparation (the resume rule). */
   previous: readonly PrivateInstallEntry[] | undefined;
@@ -141,7 +143,7 @@ async function alreadyInstalled(ctx: Context, repo: string, directory: string, i
 
 /** The refusal that does not need a token, in the plan's order; undefined when the repository can join the install set. */
 function refusalFor(ctx: Context, inspected: RepositoryInspection): { outcome: PrivateInstallOutcome; detail?: string } | undefined {
-  if (ctx.input.registries.length === 0) return { outcome: "untested_missing" };
+  if (ctx.input.registries.length === 0) return { outcome: ctx.input.registriesWithheld === true ? "untested_withheld" : "untested_missing" };
   if (ctx.input.hasDevcontainer) return { outcome: "refused_devcontainer" };
   if (ctx.environment["AGENTX_RUNTIME"] !== "ec2" || ctx.options.image === undefined || ctx.options.image === "") return { outcome: "refused_not_ec2" };
   if (inspected.npmrc.kind === "other") return { outcome: "refused_npmrc_key", detail: "(not a regular file)" };
@@ -389,4 +391,9 @@ export function rememberRegistryTokens(provider: RegistryCredentialProvider): { 
     },
     values: () => [...seen],
   };
+}
+
+/** What a prepare payload's registry fields mean to the preparation: the registries (with the way to ask for their tokens), and whether the broker could not read the company's package settings. */
+export function registryOptionsOf(payload: { registries?: readonly PrepareRegistry[] | undefined; registriesWithheld?: true | undefined }, provider: RegistryCredentialProvider): { registries?: readonly PrepareRegistry[]; registryCredentialProvider?: RegistryCredentialProvider; registriesWithheld?: true } {
+  return { ...(payload.registries === undefined ? {} : { registries: payload.registries, registryCredentialProvider: provider }), ...(payload.registriesWithheld === true ? { registriesWithheld: true as const } : {}) };
 }
