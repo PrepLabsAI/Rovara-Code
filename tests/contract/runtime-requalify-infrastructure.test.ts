@@ -92,17 +92,15 @@ describe("the renewal's infrastructure", () => {
   });
 
   it("can resolve the launch template's AMI from the public SSM parameter (GetParameters and GetParameter, that one ARN), as the session provisioner can", () => {
-    const resolve = statements().filter((statement) => [statement.Action].flat().includes("ssm:GetParameters") && JSON.stringify(statement.Resource).includes("al2023-ami-kernel-default-arm64"));
+    const resolve = statements().filter((statement) => [statement.Action].flat().includes("ssm:GetParameters") && JSON.stringify(statement.Resource).includes("al2023-ami-kernel-default-x86_64"));
     expect(resolve).toHaveLength(1);
     expect([resolve[0]!.Action].flat().sort()).toEqual(["ssm:GetParameter", "ssm:GetParameters"]);
     expect([resolve[0]!.Resource].flat()).toHaveLength(1);
     expect(resolve[0]!.Condition).toBeUndefined();
     const provisioner = provisionerStatements().find((statement) => statement.Sid === "ResolveWorkerAmi")!;
-    // Machine size (#877): the provisioner also resolves the public x86_64 parameter (x86 sizes); the arm64 one is exactly ours, and nothing else is added.
+    // The provisioner resolves exactly the same public x86_64 parameter as the requalifier, and nothing else.
     const provisionerParameters = [provisioner.Resource].flat().map((resource) => JSON.stringify(resource));
-    expect(provisionerParameters).toHaveLength(2);
-    expect(provisionerParameters[0]).toBe(JSON.stringify(resolve[0]!.Resource));
-    expect(provisionerParameters[1]).toContain("::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64");
+    expect(provisionerParameters).toEqual([JSON.stringify(resolve[0]!.Resource)]);
   });
 
   it("holds every launch permission the session provisioner needs to start a worker from the same template (parity, so a missing one fails here and not live)", () => {

@@ -37,7 +37,7 @@ const FORM_QUESTIONS = [
   "External signed-price model gateway URL", "Core agent model",
   "Deploy engine", "Sign-in", "How will developers sign in to AgentX from their AI tools?", "Model provider", "Orchestrator model",
   "Action-gate classifier model", "Worker model", "Permission boundary policy ARN (Enter for AgentX's default boundary)",
-  "IAM principal allowed to assume the AgentX operator role (Enter for this account)", "Monthly AWS budget for this environment, in US dollars (0 for none; empty for the estimate plus 20%, $260)",
+  "IAM principal allowed to assume the AgentX operator role (Enter for this account)", "Monthly AWS budget for this environment, in US dollars (0 for none; empty for the estimate plus 20%, $270)",
   "Which costs should the budget count?", "Answer mentions people post through other apps with their own Slack token?", "Where should AgentX send alerts?", "Alert email address",
 ];
 // Every default taken but alerts to the ops address, then "" for the owner's type (no GitHub lookup here).
@@ -74,13 +74,13 @@ describe("init questions", () => {
     const prompter = scriptedPrompter(FIRST_RUN);
     const recording = { ...prompter, ask: (question: string, options: Parameters<typeof prompter.ask>[1]) => { asked.push({ question, ...(options.defaultValue === undefined ? {} : { defaultValue: options.defaultValue }), ...(options.help?.why === undefined ? {} : { why: options.help.why }), ...(options.help?.hint === undefined ? {} : { hint: options.help.hint }) }); return prompter.ask(question, options); } };
     const collected = await collectInitAnswers({ env: "staging", region: "us-east-1", account: "123456789012", releaseVersion: "1.2.3", flags: {}, prompter: recording, processEnv: {}, now: () => 0 });
-    expect(collected.answers.budget).toEqual({ monthlyUsd: 260, scope: "account" });
+    expect(collected.answers.budget).toEqual({ monthlyUsd: 270, scope: "account" });
     expect(asked.find((entry) => entry.question.startsWith("Monthly AWS budget"))).toEqual({
       // Spec 048 FR-023: empty is the estimate of the models chosen, plus 20%, so the field's own default is
       // empty; the suggested amount is in the terminal's question and the page's hint.
-      question: "Monthly AWS budget for this environment, in US dollars (0 for none; empty for the estimate plus 20%, $260)", defaultValue: "",
-      why: "AgentX's estimate is about $213.44 a month. The suggested budget is the estimate plus 20%. AWS emails you when this month's costs pass 80% of it. 0 turns it off.",
-      hint: "Optional. Leave empty to use the estimate plus 20% ($260).",
+      question: "Monthly AWS budget for this environment, in US dollars (0 for none; empty for the estimate plus 20%, $270)", defaultValue: "",
+      why: "AgentX's estimate is about $223.94 a month. The suggested budget is the estimate plus 20%. AWS emails you when this month's costs pass 80% of it. 0 turns it off.",
+      hint: "Optional. Leave empty to use the estimate plus 20% ($270).",
     });
     expect(collected.notes).not.toContain(BUDGET_TAG_NOTE);
   });

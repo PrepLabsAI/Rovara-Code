@@ -2,8 +2,6 @@
 // #76). The provisioner starts from a ProvisioningInput and the deleter from a DeletionInput
 // (packages/broker/src/aws/sessions.ts). Each step that records progress calls the session steps
 // Lambda, which applies the SESSION transition conditionally on the generation.
-import { MACHINE_LAUNCH_AMI_PARAMETERS } from "@agentx/contracts";
-
 type State = Record<string, unknown>;
 
 export interface SessionStateMachineProps {
@@ -69,10 +67,10 @@ function step(props: SessionStateMachineProps, payload: Record<string, unknown>,
 const toCleanup = { ErrorEquals: ["States.ALL"], Next: "Cleanup", Assign: { failure: "{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}" } };
 
 /**
- * DEC 254zb: what a sized launch (the input's `machine`) sets on top of the template. arm64 keeps the template's AMI (or the AR-4 pin, qualified on arm64);
- * x86_64 boots the public x86 Amazon Linux 2023 AMI, resolved by EC2 at launch, never the arm64 pin. The type is bounded by the provisioner's IAM allow-list.
+ * DEC 254zb: what a sized launch (the input's `machine`) sets on top of the template: the chosen instance type. The AMI is the AR-4 pin (qualified on x86) or the
+ * template's own x86 Amazon Linux 2023 AMI, as for the default launch. The type is bounded by the provisioner's IAM allow-list.
  */
-type Sizing = "none" | "arm64" | "x86_64";
+type Sizing = "none" | "sized";
 
 /**
  * The EC2 error codes that mean "this size cannot launch here now" and that create no instance: no capacity, the type is not offered in the zone, or a
@@ -82,7 +80,7 @@ export const SIZE_UNAVAILABLE_CODES = ["InsufficientInstanceCapacity", "Unsuppor
 /** The fixed reason a session records when its sized launch fell back to the template's default size. */
 export const MACHINE_FALLBACK_REASON = "size-unavailable";
 
-/** Launches the worker from the launch template; `pinned` also overrides its AMI with the qualified one; `sizing` adds the chosen type (and the x86 AMI). */
+/** Launches the worker from the launch template; `pinned` also overrides its AMI with the qualified one; `sizing` adds the chosen type. */
 function runInstance(props: SessionStateMachineProps, workspaceTags: Array<{ Key: string; Value: string }>, pinned: boolean, sizing: Sizing = "none"): State {
   return {
     Type: "Task",
@@ -91,7 +89,6 @@ function runInstance(props: SessionStateMachineProps, workspaceTags: Array<{ Key
       // #1191: $Latest, the version CloudFormation last wrote. An update adds a version but never moves $Default, so $Default stayed on a size the IAM allow-list no longer admits.
       LaunchTemplate: { LaunchTemplateId: "{% $launchTemplateId %}", Version: "$Latest" },
       ...(pinned ? { ImageId: "{% $qualifiedAmi %}" } : {}),
-      ...(sizing === "x86_64" ? { ImageId: `resolve:ssm:${MACHINE_LAUNCH_AMI_PARAMETERS.x86_64}` } : {}),
       ...(sizing === "none" ? {} : { InstanceType: "{% $machine.instanceType %}" }),
       MinCount: 1,
       MaxCount: 1,
@@ -116,7 +113,7 @@ function runInstance(props: SessionStateMachineProps, workspaceTags: Array<{ Key
   };
 }
 
-/** AUTOREQUALIFY AR-4's pin read, for the default (`suffix` "") and the sized arm64 (`suffix` "Sized") launches: the same states and the same fallbacks. */
+/** AUTOREQUALIFY AR-4's pin read, for the default (`suffix` "") and the sized (`suffix` "Sized") launches: the same states and the same fallbacks. */
 function pinStates(props: SessionStateMachineProps, suffix: "" | "Sized"): Record<string, State> {
   return {
     [`ReadQualifiedAmi${suffix}`]: {
@@ -158,7 +155,7 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
           volumeType: "{% $states.input.volumeType %}",
           qualifiedAmi: null,
           pinFallback: null,
-          // DEC 254zb: the chosen size ({ instanceType, chip }), absent or null for the template's default size (today's launch, unchanged).
+          // DEC 254zb: the chosen size ({ instanceType }), absent or null for the template's default size (today's launch, unchanged).
           machine: "{% $exists($states.input.machine) ? $states.input.machine : null %}",
           machineFallback: null,
           instanceType: null,
@@ -227,13 +224,10 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
         Catch: [toCleanup],
         Next: "SizeChosen",
       }),
-      // DEC 254zb: no chosen size takes today's path (the pin read, then the template's type). arm64 sizes keep the pin; x86 sizes never use it.
+      // DEC 254zb: no chosen size (a capacity fallback, or an older input) takes the default launch (the pin read, then the template's type); a chosen size reads the same pin and adds its type.
       SizeChosen: {
         Type: "Choice",
-        Choices: [
-          { Condition: "{% $exists($machine.chip) and $machine.chip = 'x86_64' %}", Next: "RunInstanceX86" },
-          { Condition: "{% $exists($machine.chip) and $machine.chip = 'arm64' %}", Next: "ReadQualifiedAmiSized" },
-        ],
+        Choices: [{ Condition: "{% $exists($machine.instanceType) %}", Next: "ReadQualifiedAmiSized" }],
         Default: "ReadQualifiedAmi",
       },
       // AUTOREQUALIFY AR-4: workers boot from the AMI the test machine was qualified on, so a renewal
@@ -245,9 +239,8 @@ export function provisionerDefinition(props: SessionStateMachineProps): State {
       RunInstance: runInstance(props, workspaceTags, false),
       RunInstancePinned: runInstance(props, workspaceTags, true),
       ...pinStates(props, "Sized"),
-      RunInstanceSized: runInstance(props, workspaceTags, false, "arm64"),
-      RunInstancePinnedSized: runInstance(props, workspaceTags, true, "arm64"),
-      RunInstanceX86: runInstance(props, workspaceTags, false, "x86_64"),
+      RunInstanceSized: runInstance(props, workspaceTags, false, "sized"),
+      RunInstancePinnedSized: runInstance(props, workspaceTags, true, "sized"),
       // A size that cannot launch here now falls back ONCE to the default launch, under its own idempotency token (the sized call's token never
       // names a different request), and the session records the fixed reason so the task can say so. Any other error fails as before.
       SizedLaunchFailed: {

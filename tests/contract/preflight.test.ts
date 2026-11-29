@@ -7,8 +7,8 @@ const incompleteWorkerSettingsFacts = (facts: IncompleteWorkerSettingsFacts): Ec
 
 describe("EC2 worker preflight (#87)", () => {
   const healthy = incompleteWorkerSettingsFacts({
-    launchTemplate: { instanceType: "m6g.medium", imageId: "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64", httpTokens: "required", hopLimit: 1 },
-    image: { imageId: "ami-0123456789abcdef0", architecture: "arm64", state: "available" },
+    launchTemplate: { instanceType: "m6i.large", imageId: "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64", httpTokens: "required", hopLimit: 1 },
+    image: { imageId: "ami-0123456789abcdef0", architecture: "x86_64", state: "available" },
     subnets: [
       { subnetId: "subnet-0aaaaaaaaaaaaaaaa", availabilityZone: "us-east-1a", state: "available", freeAddresses: 4000 },
       { subnetId: "subnet-0bbbbbbbbbbbbbbbb", availabilityZone: "us-east-1b", state: "available", freeAddresses: 4000 },
@@ -42,7 +42,7 @@ describe("EC2 worker preflight (#87)", () => {
     ["launch template", { launchTemplate: undefined }],
     ["IMDSv2 at hop limit 1", { launchTemplate: { ...healthy.launchTemplate, hopLimit: 2 } }],
     ["IMDSv2 at hop limit 1", { launchTemplate: { ...healthy.launchTemplate, httpTokens: "optional" } }],
-    ["worker AMI", { image: { imageId: "ami-0123456789abcdef0", architecture: "x86_64", state: "available" } }],
+    ["worker AMI", { image: { imageId: "ami-0123456789abcdef0", architecture: "arm64", state: "available" } }],
     ["worker AMI", { image: undefined }],
     ["subnets", { subnets: [] }],
     ["subnets", { subnets: [{ subnetId: "subnet-0aaaaaaaaaaaaaaaa", availabilityZone: "us-east-1a" }] }],

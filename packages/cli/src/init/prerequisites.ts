@@ -9,7 +9,8 @@ import { ProviderCheckHttpError, bedrockThrottleSentence, checkModel, type Model
 import type { QuotaClient } from "@agentx/model-runtime/model-discovery";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
-import { agentXError, AgentXError, KEYED_MODEL_PROVIDERS, type ModelProvider } from "@agentx/contracts";
+import { agentXError, AgentXError, KEYED_MODEL_PROVIDERS, MACHINE_DEFAULT_ROW, MACHINE_SIZE_ROWS, type ModelProvider } from "@agentx/contracts";
+import { EC2_WORKER_TYPE } from "./cost.js";
 import { assertCdkBootstrapped, type CommandRunner } from "../deploy/cdk-engine.js";
 import { releaseRegionProblem, type ReleaseCoverage } from "../deploy/release.js";
 import type { ParameterStore } from "../environments/parameter-store.js";
@@ -45,8 +46,9 @@ export interface PrerequisiteChecks {
 
 /** The foundation stack gives each of its two NAT gateways its own Elastic IP. */
 export const NAT_ELASTIC_IPS = 2;
-/** A worker runs the Linux Docker sandbox with two vCPUs (EC2 m6g.large). */
-export const EC2_WORKER_VCPU_REQUIREMENT = 2;
+/** The vCPUs of the size a worker launches as (EC2_WORKER_TYPE, 4 vCPU x86) that the account's Standard on-demand quota must allow. */
+export { EC2_WORKER_TYPE };
+export const EC2_WORKER_VCPU_REQUIREMENT = MACHINE_SIZE_ROWS.find((row) => row.id === MACHINE_DEFAULT_ROW)!.vcpu;
 
 export type ModelRole = "orchestrator" | "classifier" | "worker";
 export type OpenRouterCheckConfig = Partial<NonNullable<ModelsAnswers["openRouter"]>>;
@@ -221,7 +223,7 @@ async function accountChecks(input: { region: string; checks: PrerequisiteChecks
   try {
     const quota = await checks.ec2Quota();
     if (!Number.isFinite(quota) || quota < EC2_WORKER_VCPU_REQUIREMENT) {
-      failed("EC2 vCPU quota", `EC2 Standard on-demand vCPU quota in ${region} must be at least ${EC2_WORKER_VCPU_REQUIREMENT} for an m6g.large worker; request an increase in Service Quotas`);
+      failed("EC2 vCPU quota", `EC2 Standard on-demand vCPU quota in ${region} must be at least ${EC2_WORKER_VCPU_REQUIREMENT} for an ${EC2_WORKER_TYPE} worker; request an increase in Service Quotas`);
     } else passed("EC2 vCPU quota", `ok EC2 Standard on-demand vCPU quota is ${quota} in ${region}`);
   } catch (error) {
     failed("EC2 vCPU quota", `could not check EC2 vCPU quota in ${region}: ${errorMessage(error)}; check Service Quotas read permission and your network`);

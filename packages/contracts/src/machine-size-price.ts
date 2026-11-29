@@ -17,11 +17,6 @@ export const MACHINE_PRICE_MARGIN_PERCENT = 10;
 
 /** US dollars per hour, on-demand Linux, per instance type. */
 export const MACHINE_HOURLY_USD: Readonly<Record<string, number>> = Object.freeze({
-  "m6g.large": 0.077,
-  "m6g.xlarge": 0.154,
-  "m6g.2xlarge": 0.308,
-  "m6g.4xlarge": 0.616,
-  "m6g.8xlarge": 1.232,
   "m6i.large": 0.096,
   "m6i.xlarge": 0.192,
   "m6i.2xlarge": 0.384,

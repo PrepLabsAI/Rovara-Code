@@ -11,7 +11,7 @@ import { wireDocumentClient } from "../support/wire-document-client.js";
 const COMPANY_A = "org_aaaaaaaaaaaaaaaaaaaa";
 const COMPANY_B = "org_bbbbbbbbbbbbbbbbbbbb";
 const NOW = Date.parse("2026-11-29T12:00:00.000Z");
-const DEFAULT_PICK = { rowId: "x86_64-4-16", machine: { instanceType: "m6i.xlarge", chip: "x86_64" }, reason: { code: "unmeasured_default", runs: 0 } };
+const DEFAULT_PICK = { rowId: "x86_64-4-16", machine: { instanceType: "m6i.xlarge" }, reason: { code: "unmeasured_default", runs: 0 } };
 
 function world() {
   const db = new FakeDynamoDb();
@@ -42,10 +42,10 @@ describe("the size a worker launches as", () => {
     const w = world();
     const id = w.workspace(COMPANY_A, "api");
     w.choose(COMPANY_A, "api", "x86_64-16-64");
-    expect(await w.pick(id)).toEqual({ rowId: "x86_64-16-64", machine: { instanceType: "m6i.4xlarge", chip: "x86_64" }, reason: { code: "admin_override" } });
+    expect(await w.pick(id)).toEqual({ rowId: "x86_64-16-64", machine: { instanceType: "m6i.4xlarge" }, reason: { code: "admin_override" } });
     // A choice stored before ARM was retired reads as the x86 size with the same shape.
     w.choose(COMPANY_A, "api", "arm64-8-32");
-    expect((await w.pick(id)).machine).toEqual({ instanceType: "m6i.2xlarge", chip: "x86_64" });
+    expect((await w.pick(id)).machine).toEqual({ instanceType: "m6i.2xlarge" });
   });
 
   it("measured runs of the project move the size, and only that project's runs count", async () => {

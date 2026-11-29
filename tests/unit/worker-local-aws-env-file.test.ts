@@ -1,10 +1,11 @@
 // Rovara local AWS's env file for a wide plan: the planned services as one list (`ROVARA_AWS_PLANNED_SERVICES`, canonical keys), and, for one more release, the old fork's per-service switches exactly as before so the
 // image that is shipped today keeps working. Also the worker's advertised features and the engine pin on the catalog entry.
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AWS_EMULATOR_ENGINE_VERSION, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, WORKER_INVOCATION_FEATURES, catalogPrepullList } from "@agentx/contracts";
+import { AWS_EMULATOR_ENGINE_VERSION, PrepullListSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, WORKER_INVOCATION_FEATURES, catalogPrepullList } from "@agentx/contracts";
 import { LOCAL_AWS_FORK_KEYS_OF, LOCAL_AWS_SERVICE_KEYS, localAwsEnvLines, newLocalAwsCredentials } from "../../packages/worker/src/service-helpers.js";
 import { pinnedCatalog, verifiedCatalog } from "../support/catalog-pinning.js";
 import { forgetEmulatorImageCache, testServicesAdvertisedFeatures } from "../../packages/worker/src/test-services-run.js";
@@ -97,3 +98,12 @@ describe("the features a worker advertises", () => {
   });
 });
 
+
+describe("the pre-pull list a worker image ships", () => {
+  it("holds only images that run on an x86 machine: Rovara local AWS (its fork image is arm64 only) is not pre-pulled until an amd64 digest exists", () => {
+    const list = PrepullListSchema.parse(JSON.parse(readFileSync(new URL("../../packages/worker/service-catalog/prepull.json", import.meta.url), "utf8")));
+    expect(list.images.length).toBeGreaterThan(0);
+    for (const image of list.images) expect(image.platforms, image.id).toContain("linux/amd64");
+    expect(list.images.map((image) => image.repository)).not.toContain("svc/local-aws");
+  });
+});

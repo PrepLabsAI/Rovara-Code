@@ -12,6 +12,7 @@
 //   5. otherwise the default holds ("measured_default"), or, with too few runs, the default is used ("unmeasured_default").
 // Auto-pick only ever chooses between the default and the auto limit; the other rows are an override's.
 import { z } from "zod";
+import { MACHINE_LAUNCH_TYPES } from "./machine-size-launch.js";
 import { MACHINE_MEMORY_HEADROOM, MACHINE_SIZE_ROWS, MAX_SUITE_MS, validPeakMemory, type MachineSizeRow } from "./machine-size.js";
 
 /** The size a project starts on and falls back to: x86, 4 vCPU, 16 GB. */
@@ -68,15 +69,17 @@ export function readMachineReason(value: unknown): MachineReason | undefined {
 export interface MachineRun { rowId?: string | undefined; use: MachineUse }
 export interface MachinePickResult { rowId: string; reason: MachineReason }
 
-const X86_ROWS: readonly MachineSizeRow[] = MACHINE_SIZE_ROWS.filter((row) => row.chip === "x86_64");
+const X86_ROWS: readonly MachineSizeRow[] = MACHINE_SIZE_ROWS;
 const rowById = (id: string | undefined): MachineSizeRow | undefined => MACHINE_SIZE_ROWS.find((row) => row.id === id);
 const rankOf = (id: string): number => X86_ROWS.findIndex((row) => row.id === id);
 
-/** The x86 row an override or a run's size stands for: an x86 row as it is, an old ARM row as the x86 row with the same vCPUs and memory. Anything else: none. */
+/**
+ * The x86 row an override or a run's size stands for: an x86 row as it is, and an `arm64-N-M` id that an earlier release stored as the x86 row of the same vCPUs and memory
+ * (the one place an arm string is still read: a stored choice must not turn into the default size). Anything else: none.
+ */
 export function x86RowOf(rowId: unknown): MachineSizeRow | undefined {
   if (typeof rowId !== "string") return undefined;
-  const row = rowById(rowId);
-  return row === undefined ? undefined : X86_ROWS.find((candidate) => candidate.vcpu === row.vcpu && candidate.memoryGiB === row.memoryGiB);
+  return rowById(rowId.replace(/^arm64-/, "x86_64-"));
 }
 
 /** Nearest-rank percentile of `values` (p from 0 to 100); undefined for no values. */
@@ -123,11 +126,16 @@ export function pickMachine(input: { override?: unknown; runs?: readonly Machine
   return { rowId: MACHINE_DEFAULT_ROW, reason: { ...base, code: "measured_default" } };
 }
 
-const CHIP_WORDS = { arm64: "ARM", x86_64: "x86" } as const;
 /** A size in fixed words, from its id. An id that is not one of the rows has no label. */
 export function machineRowLabel(rowId: string): string | undefined {
   const row = rowById(rowId);
-  return row === undefined ? undefined : `${CHIP_WORDS[row.chip]}, ${String(row.vcpu)} vCPU, ${String(row.memoryGiB)} GB`;
+  return row === undefined ? undefined : `x86, ${String(row.vcpu)} vCPU, ${String(row.memoryGiB)} GB`;
+}
+
+/** The size an EC2 instance type launched as, in the same fixed words (`x86, 2 vCPU, 8 GB`); none for a type that is not one of the rows, never a guess. */
+export function machineLabelOfInstanceType(instanceType: unknown): string | undefined {
+  const row = MACHINE_SIZE_ROWS.find((candidate) => MACHINE_LAUNCH_TYPES[candidate.id]?.instanceType === instanceType);
+  return row === undefined ? undefined : machineRowLabel(row.id);
 }
 
 const gb = (mib: number): string => `${(Math.round((mib / 1024) * 10) / 10).toFixed(1)} GB`;

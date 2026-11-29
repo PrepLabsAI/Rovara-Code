@@ -16,7 +16,7 @@ const props = { stepsFunctionArn: "arn:aws:lambda:us-east-1:111122223333:functio
 const provisioner = provisionerDefinition(props) as unknown as Definition;
 const deleter = deleterDefinition(props) as unknown as Definition;
 
-const SIZED_LAUNCHES = ["RunInstanceSized", "RunInstancePinnedSized", "RunInstanceX86"];
+const SIZED_LAUNCHES = ["RunInstanceSized", "RunInstancePinnedSized"];
 
 const targets = (state: State) => [state.Next, state.Default, ...(state.Choices ?? []).map((c) => c.Next), ...(state.Catch ?? []).map((c) => c.Next)].filter((t): t is string => t !== undefined);
 
@@ -125,7 +125,7 @@ describe("provisioner: pinned worker AMI (AUTOREQUALIFY AR-4)", () => {
   const NOT_FOUND = "Ssm.ParameterNotFoundException";
 
   it("reads the pin after the launch configuration and before launching, by the environment's parameter name only", () => {
-    // DEC 254zb: with no chosen size (the SizeChosen default) the launch configuration goes straight to the pin read, as before.
+    // With no chosen size (the SizeChosen default) the launch configuration goes straight to the pin read.
     expect(states.LaunchConfiguration!.Next).toBe("SizeChosen");
     expect(states.SizeChosen!.Default).toBe("ReadQualifiedAmi");
     const read = states.ReadQualifiedAmi!;
@@ -243,16 +243,16 @@ describe("provisioner: chosen machine size (DEC 254zb)", () => {
     expect(states.Start!.Assign).toMatchObject({ machineFallback: null, instanceType: null });
     const machine = (states.Start!.Assign as Record<string, string>).machine!;
     expect(await run(machine, {}, { states: { input: { workspaceId: "w" } } })).toBe(null);
-    expect(await run(machine, { states: { input: { machine: { instanceType: "m6g.xlarge", chip: "arm64" } } } })).toEqual({ instanceType: "m6g.xlarge", chip: "arm64" });
+    expect(await run(machine, { states: { input: { machine: { instanceType: "m6i.xlarge" } } } })).toEqual({ instanceType: "m6i.xlarge" });
   });
 
-  it("takes today's path with no size, keeps the pin for arm64 sizes and never uses it for x86 sizes", async () => {
+  it("takes the default launch with no size and the sized launch (pin read, then the chosen type) with one, whatever a stored or old input says about a chip", async () => {
     expect(await routeOf(null)).toBe("ReadQualifiedAmi");
     expect(await routeOf(undefined)).toBe("ReadQualifiedAmi");
     expect(await routeOf({})).toBe("ReadQualifiedAmi");
-    expect(await routeOf({ instanceType: "m6g.xlarge", chip: "arm64" })).toBe("ReadQualifiedAmiSized");
-    expect(await routeOf({ instanceType: "m6i.xlarge", chip: "x86_64" })).toBe("RunInstanceX86");
-    expect(await routeOf({ instanceType: "m6i.xlarge", chip: "mips" })).toBe("ReadQualifiedAmi");
+    expect(await routeOf({ instanceType: "m6i.xlarge" })).toBe("ReadQualifiedAmiSized");
+    expect(await routeOf({ instanceType: "m6i.xlarge", chip: "x86_64" })).toBe("ReadQualifiedAmiSized");
+    expect(Object.keys(states).filter((name) => name.includes("X86"))).toEqual([]);
   });
 
   it("leaves today's launches unchanged apart from recording the launched type", () => {
@@ -264,13 +264,13 @@ describe("provisioner: chosen machine size (DEC 254zb)", () => {
     expect(states.RunInstance!.Arguments).not.toHaveProperty("ImageId");
   });
 
-  it("reads the pin for sized arm64 launches exactly as for the default one", () => {
+  it("reads the pin for sized launches exactly as for the default one", () => {
     const rename = (value: unknown): unknown => JSON.parse(JSON.stringify(value).replace(/(RunInstancePinned|RunInstance|QualifiedAmiReadFailed|QualifiedAmiWellFormed|QualifiedAmiMalformed)Sized/g, "$1"));
     for (const name of ["ReadQualifiedAmi", "QualifiedAmiWellFormed", "QualifiedAmiReadFailed", "QualifiedAmiMalformed"]) expect(rename(states[`${name}Sized`]), name).toEqual(states[name]);
     expect(states.QualifiedAmiWellFormedSized!.Choices![0]!.Next).toBe("RunInstancePinnedSized");
   });
 
-  it("differs from today's launch by the chosen type alone (arm64) or the type and the x86 AMI (x86)", () => {
+  it("differs from the default launch by the chosen type alone, and never names an AMI of its own (the pin or the template's x86 AMI)", () => {
     const without = (name: string, ...keys: string[]) => {
       const state = JSON.parse(JSON.stringify(states[name])) as State & { Catch?: unknown };
       for (const key of keys) delete (state.Arguments as Record<string, unknown>)[key];
@@ -282,8 +282,7 @@ describe("provisioner: chosen machine size (DEC 254zb)", () => {
     expect(without("RunInstanceSized", "InstanceType")).toEqual(without("RunInstance"));
     expect(states.RunInstancePinnedSized!.Arguments).toMatchObject({ InstanceType: "{% $machine.instanceType %}", ImageId: "{% $qualifiedAmi %}" });
     expect(without("RunInstancePinnedSized", "InstanceType")).toEqual(without("RunInstancePinned"));
-    expect(states.RunInstanceX86!.Arguments).toMatchObject({ InstanceType: "{% $machine.instanceType %}", ImageId: "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64" });
-    expect(without("RunInstanceX86", "InstanceType", "ImageId")).toEqual(without("RunInstance"));
+    expect(JSON.stringify(provisioner)).not.toMatch(/arm64|aarch64|resolve:ssm/);
   });
 
   it("sends a sized launch's failure to the size check, keeping the failure text for cleanup", () => {
@@ -299,7 +298,7 @@ describe("provisioner: chosen machine size (DEC 254zb)", () => {
 
   it.each([
     ["InsufficientInstanceCapacity", "We currently do not have sufficient m6i.2xlarge capacity in the Availability Zone you requested (InsufficientInstanceCapacity)"],
-    ["Unsupported", "Your requested instance type (m6g.2xlarge) is not supported in your requested Availability Zone (Service: Ec2, Status Code: 400, Error Code: Unsupported)"],
+    ["Unsupported", "Your requested instance type (m6i.2xlarge) is not supported in your requested Availability Zone (Service: Ec2, Status Code: 400, Error Code: Unsupported)"],
     ["VcpuLimitExceeded", "You have requested more vCPU capacity than your current vCPU limit (Error Code: VcpuLimitExceeded)"],
     ["InstanceLimitExceeded", "Your quota allows for 0 more running instance(s) (Error Code: InstanceLimitExceeded)"],
   ])("falls back to the default size on %s", async (_code, cause) => {
@@ -345,7 +344,7 @@ describe("provisioner: chosen machine size (DEC 254zb)", () => {
 
   it.each(INSTANCE_LAUNCH_STATES)("%s binds each execution's own workspace, generation and RunInstances result to RecordInstance", async (launch) => {
     const executions = [
-      { workspaceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", generation: 2, InstanceId: "i-0aaaaaaaaaaaaaaaa", PrivateIpAddress: "10.42.0.21", InstanceType: "m6g.large" },
+      { workspaceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", generation: 2, InstanceId: "i-0aaaaaaaaaaaaaaaa", PrivateIpAddress: "10.42.0.21", InstanceType: "m6i.large" },
       { workspaceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", generation: 7, InstanceId: "i-0bbbbbbbbbbbbbbbb", PrivateIpAddress: "10.42.0.37", InstanceType: "m6i.2xlarge" },
     ];
     expect(states[launch]!.Resource).toBe("arn:aws:states:::aws-sdk:ec2:runInstances");

@@ -57,7 +57,7 @@ export function evaluateEc2Preflight(facts: Ec2PreflightFacts): PreflightCheck[]
     check("launch template", template !== undefined, template === undefined ? "the worker launch template was not found" : `instance type ${template.instanceType}`),
     check("IMDSv2 at hop limit 1", template?.httpTokens === "required" && template.hopLimit === 1,
       `httpTokens ${template?.httpTokens ?? "unset"}, hop limit ${template?.hopLimit ?? "unset"}`),
-    check("worker AMI", facts.image?.state === "available" && facts.image.architecture === "arm64",
+    check("worker AMI", facts.image?.state === "available" && facts.image.architecture === "x86_64",
       facts.image === undefined ? "the image parameter did not resolve" : `${facts.image.imageId} (${facts.image.architecture}, ${facts.image.state})`),
     check("subnets", facts.subnets.length > 0 && facts.subnets.every((subnet) => subnet.state === "available"),
       facts.subnets.map((subnet) => `${subnet.availabilityZone}=${subnet.subnetId} ${subnet.state ?? "missing"}`).join(", ") || "no worker subnets"),

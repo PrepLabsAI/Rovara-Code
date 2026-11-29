@@ -138,13 +138,13 @@ describe("session steps", () => {
   it("records the launched type and the size fallback reason, and only the one fixed reason", async () => {
     const { handler, sessions } = setup();
     const base = { action: "recordInstance", workspaceId, generation: 2, instanceId: "i-0123456789abcdef0", privateIp: "10.42.128.10" };
-    await handler({ ...base, instanceType: "m6g.xlarge", machineFallback: null });
-    expect(sessions.markInstance).toHaveBeenLastCalledWith(workspaceId, 2, "i-0123456789abcdef0", "10.42.128.10", { instanceType: "m6g.xlarge" });
-    await handler({ ...base, instanceType: "m6g.large", machineFallback: "size-unavailable" });
-    expect(sessions.markInstance).toHaveBeenLastCalledWith(workspaceId, 2, "i-0123456789abcdef0", "10.42.128.10", { instanceType: "m6g.large", machineFallback: "size-unavailable" });
+    await handler({ ...base, instanceType: "m6i.xlarge", machineFallback: null });
+    expect(sessions.markInstance).toHaveBeenLastCalledWith(workspaceId, 2, "i-0123456789abcdef0", "10.42.128.10", { instanceType: "m6i.xlarge" });
+    await handler({ ...base, instanceType: "m6i.large", machineFallback: "size-unavailable" });
+    expect(sessions.markInstance).toHaveBeenLastCalledWith(workspaceId, 2, "i-0123456789abcdef0", "10.42.128.10", { instanceType: "m6i.large", machineFallback: "size-unavailable" });
     const calls = sessions.markInstance.mock.calls.length;
     for (const bad of [{ machineFallback: "anything" }, { machineFallback: "x86-unavailable" }, { instanceType: "M6G LARGE" }, { instanceType: "" }, { instanceType: 7 }, { extra: 1 }]) {
-      await expect(handler({ ...base, instanceType: "m6g.large", ...bad })).rejects.toThrow();
+      await expect(handler({ ...base, instanceType: "m6i.large", ...bad })).rejects.toThrow();
     }
     expect(sessions.markInstance.mock.calls.length).toBe(calls);
   });

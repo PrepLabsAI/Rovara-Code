@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { EnvironmentNameSchema, STACK_PARTS, environmentStackName } from "../../packages/contracts/src/environments.js";
 import { SAVED_ENVIRONMENTS_PARAMETER } from "../../packages/contracts/src/broker-environment.js";
 import { MACHINE_LAUNCH_TYPES } from "../../packages/contracts/src/machine-size-launch.js";
+import { MACHINE_DEFAULT_ROW } from "../../packages/contracts/src/machine-pick.js";
 import { MACHINE_HOURLY_USD } from "../../packages/contracts/src/machine-size-price.js";
 import { WORKER_SANDBOX_EGRESS_PARAMETER, WORKER_SANDBOX_EGRESS_SETTING_VARIABLE } from "../../packages/contracts/src/worker-sandbox-egress.js";
 
@@ -260,7 +261,8 @@ export function parsePriceList(priceList: readonly string[]): { usdPerHour: numb
 
 export interface PriceRow { instanceType: string; liveUsdPerHour: number | null; pinnedUsdPerHour: number | null; timesStandard: number | null; drifted: boolean | null }
 
-export const STANDARD_INSTANCE_TYPE = "m6g.large";
+/** The standard size every other is compared with: the picker's default row. */
+export const STANDARD_INSTANCE_TYPE = MACHINE_LAUNCH_TYPES[MACHINE_DEFAULT_ROW]!.instanceType;
 const DRIFT_FRACTION = 0.01;
 
 /** Each size's live price next to the pinned table's, and how many times the standard size's live price it is. `drifted`: the pinned price is more than 1 percent off the live one. */
@@ -404,7 +406,7 @@ function imagesMarkdown(section: ImageSummary[]): string[] {
 
 function pricesMarkdown(section: PriceRow[]): string[] {
   const out: string[] = [];
-    out.push("## Machine section (USD per hour, on demand, Linux)", "", ...table(["instance type", "live", "pinned table", "times m6g.large", "pinned drifted"], section.map((p) => [`${p.instanceType}`, cell(p.liveUsdPerHour, 4), cell(p.pinnedUsdPerHour, 4), cell(p.timesStandard, 2), p.drifted === null ? "-" : p.drifted ? "YES" : "no"])), "");
+    out.push("## Machine section (USD per hour, on demand, Linux)", "", ...table(["instance type", "live", "pinned table", `times ${STANDARD_INSTANCE_TYPE}`, "pinned drifted"], section.map((p) => [`${p.instanceType}`, cell(p.liveUsdPerHour, 4), cell(p.pinnedUsdPerHour, 4), cell(p.timesStandard, 2), p.drifted === null ? "-" : p.drifted ? "YES" : "no"])), "");
   
   return out;
 }
@@ -574,8 +576,8 @@ export function parseArgs(argv: readonly string[], repoRoot: string, environment
 
 export const LEGACY_STACKS: readonly string[] = ["AgentXControlPlane", "AgentXProductionFoundation", "AgentXProductionRuntime"];
 const PRICE_LOCATIONS: Readonly<Record<string, string>> = { "us-east-1": "US East (N. Virginia)", "us-west-2": "US West (Oregon)" };
-/** The sizes compared: the standard, its 4/16 sibling, and the x86 4/16 and 8/32 candidates. */
-const PRICED_ROWS: readonly string[] = ["arm64-2-8", "arm64-4-16", "x86_64-4-16", "x86_64-8-32"];
+/** The sizes compared: the 2/8 launch-template size, the standard 4/16 and the 8/32 the picker may grow to. */
+const PRICED_ROWS: readonly string[] = ["x86_64-2-8", "x86_64-4-16", "x86_64-8-32"];
 
 export interface Context {
   reader: AwsRunner;
