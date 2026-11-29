@@ -15,8 +15,8 @@ import { z } from "zod";
 import { MACHINE_LAUNCH_TYPES } from "./machine-size-launch.js";
 import { MACHINE_MEMORY_HEADROOM, MACHINE_SIZE_ROWS, MAX_SUITE_MS, validPeakMemory, type MachineSizeRow } from "./machine-size.js";
 
-/** The size a project starts on and falls back to: x86, 4 vCPU, 16 GB. */
-export const MACHINE_DEFAULT_ROW = "x86_64-4-16";
+/** The size a project starts on and falls back to: x86, 2 vCPU, 8 GB (m6i.large). Measured runs move a project up from here; an admin can choose any size. */
+export const MACHINE_DEFAULT_ROW = "x86_64-2-8";
 /** The largest size auto-pick may choose: x86, 8 vCPU, 32 GB. Larger sizes only by an override. */
 export const MACHINE_AUTO_MAX_ROW = "x86_64-8-32";
 /** Measured runs needed before memory or time moves the pick off the default. An out-of-memory kill needs one. */

@@ -93,12 +93,12 @@ describe("a run on beta", () => {
     expect(report.machines.every((m) => m.cleanedUp)).toBe(true);
     expect(aws.terminated.size).toBe(2);
     const started = aws.calls.find((c) => c[1] === "run-instances")!;
-    expect(started[started.indexOf("--instance-type") + 1]).toBe("m6i.xlarge");
+    expect(started[started.indexOf("--instance-type") + 1]).toBe("m6i.large");
     expect(started[started.indexOf("--count") + 1]).toBe("2");
     expect(started).toContain("terminate");
     expect(started[started.indexOf("--tag-specifications") + 1]).toContain("Key=rovara-measure,Value=mtest-abc123");
     expect(report.machines[0]!.measurement).toMatchObject({ pullSec: 32, pullOk: true, imageDiskMiB: 1500, imageArchitecture: "amd64", probeMiB: 2048, baseUsedMiB: 700, peakUsedMiB: 2800, probeDeltaMiB: 2100, probeErrorPercent: 2.5, reported: true });
-    expect(report.plan).toMatchObject({ instanceType: "m6i.xlarge", imageStoredMiB: 600, subnet: "subnet-0123456789abcdef0" });
+    expect(report.plan).toMatchObject({ instanceType: "m6i.large", imageStoredMiB: 600, subnet: "subnet-0123456789abcdef0" });
   });
 
   it("terminates the machines when a call fails mid-run, and says so", async () => {
@@ -133,7 +133,7 @@ describe("a run on beta", () => {
     const { report } = await runLaunch(context(aws, baseArgs(["--plan"])));
     expect(report.planOnly).toBe(true);
     expect(aws.calls.some((c) => c[1] === "run-instances")).toBe(false);
-    expect(report.plan).toMatchObject({ count: 2, hourlyUsd: MACHINE_HOURLY_USD["m6i.xlarge"] });
+    expect(report.plan).toMatchObject({ count: 2, hourlyUsd: MACHINE_HOURLY_USD["m6i.large"] });
   });
 
   it("a machine not confirmed gone is named so it can be stopped by hand", async () => {
@@ -158,13 +158,13 @@ describe("the guard", () => {
     }
     expect([...LAUNCH_VERBS].filter((v) => /secret|delete|^\w+ put-|invoke|scan|stop-|modify|create/u.test(v))).toEqual([]);
   });
-  it("starts at most three machines for the whole run, of the two x86 sizes, tagged for this run", async () => {
+  it("starts at most three machines for the whole run, of the three x86 sizes, tagged for this run", async () => {
     const g = guarded();
     await g.aws(runInstances(2));
     await expect(g.aws(runInstances(2))).rejects.toBeInstanceOf(RefusedCall);
     await g.aws(runInstances(1));
     await expect(g.aws(runInstances(1))).rejects.toBeInstanceOf(RefusedCall);
-    for (const type of ["m6g.xlarge", "m6i.32xlarge", "p5.48xlarge", "m6i.large"]) await expect(guarded().aws(runInstances(1, type))).rejects.toBeInstanceOf(RefusedCall);
+    for (const type of ["m6g.xlarge", "m6i.32xlarge", "p5.48xlarge", "m6i.4xlarge"]) await expect(guarded().aws(runInstances(1, type))).rejects.toBeInstanceOf(RefusedCall);
     await expect(guarded().aws(runInstances(1, "m6i.xlarge", "ResourceType=instance,Tags=[{Key=Name,Value=x}]"))).rejects.toBeInstanceOf(RefusedCall);
   });
   it("terminates, describes and reads the console of machines it started, and no others", async () => {

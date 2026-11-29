@@ -301,15 +301,14 @@ describe("fix round 1", () => {
     );
   });
 
-  it("F9: a vCPU quota below the 2 of the smallest worker refuses the install; one from 2 to 3 passes with the words that each task uses 4 (N at once need 4N); 4 passes plainly", async () => {
+  it("F9: a vCPU quota below the 2 of the smallest worker refuses the install; 2 and above pass plainly (the default size is the smallest)", async () => {
     await expect(run(sampleAnswers(), passingChecks({ ec2Quota: async () => 1 }))).rejects.toThrow("must be at least 2 for the smallest worker (an m6i.large)");
     const quotaLine = async (quota: number): Promise<string | undefined> => {
       const lines: string[] = [];
       await checkPrerequisites({ answers: sampleAnswers(), release: fakeRelease(), caller, checks: passingChecks({ ec2Quota: async () => quota }), prompter: scriptedPrompter([]), write: (line) => lines.push(line) });
       return lines.find((line) => line.includes("vCPU quota"));
     };
-    for (const quota of [2, 3]) expect(await quotaLine(quota), String(quota)).toContain(`ok EC2 Standard on-demand vCPU quota is ${quota} in us-east-1, but each task uses 4 vCPUs (an m6i.xlarge) and N tasks at once need 4N`);
-    expect(await quotaLine(4)).toBe("ok EC2 Standard on-demand vCPU quota is 4 in us-east-1");
+    for (const quota of [2, 4]) expect(await quotaLine(quota), String(quota)).toBe(`ok EC2 Standard on-demand vCPU quota is ${quota} in us-east-1`);
   });
 
   it("item 6: a model that gives no answer at all still says what to check", () => {
