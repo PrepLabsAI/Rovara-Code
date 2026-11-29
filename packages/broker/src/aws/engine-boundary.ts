@@ -131,13 +131,18 @@ export async function isSetupCheckWorkspace(table: EngineStateTable, workspaceId
   const scoped = await readItem(table, workspaceKey(company.data, workspaceId));
   if (scoped === undefined || scoped["companyId"] !== company.data) return false;
   if (await readItem(table, scopedTaskPointerKey(company.data, workspaceId)) !== undefined) return false;
-  const record = await readItem(table, setupCheckRecordKey(company.data, workspaceId));
-  return record?.["companyId"] === company.data;
+  return await holdsOwnSetupCheckRecord(table, company.data, workspaceId);
+}
+
+/** Whether this company's SETUP_CHECK record for the workspace is there and names this company and this workspace (all three writers set both). */
+async function holdsOwnSetupCheckRecord(table: EngineStateTable, company: string, workspaceId: string): Promise<boolean> {
+  const record = await readItem(table, setupCheckRecordKey(company, workspaceId));
+  return record?.["entityType"] === "SETUP_CHECK" && record["companyId"] === company && record["workspaceId"] === workspaceId;
 }
 
 /**
  * Whether a workspace's rows (its META, operations, artifacts, pull requests) are the core's: the task whose pointer it holds is the core's. A workspace with no task pointer is no core
- * task's (every core start writes its pointer with the task), unless it is a system workspace of its own company (`isSetupCheckWorkspace`). Company discovery pointers require a live scoped META on every call; legacy workspace verdicts are kept.
+ * task's (every core start writes its pointer with the task), unless it holds its own company's SETUP_CHECK record (a setup check, an eval health run or a saved image's rebuild). Company discovery pointers require a live scoped META on every call; legacy workspace verdicts are kept.
  */
 export async function isCoreWorkspace(table: EngineStateTable, workspaceId: string): Promise<boolean> {
   const discovery = await readItem(table, { pk: `WORKSPACE#${workspaceId}`, sk: "META" });
@@ -151,7 +156,7 @@ export async function isCoreWorkspace(table: EngineStateTable, workspaceId: stri
     }
     const pointer = await readItem(table, scopedTaskPointerKey(company.data, workspaceId));
     // A workspace with no task is the core's only as a genuine system workspace of this company (a setup check, an eval health run or a saved image's rebuild: each holds its company's own SETUP_CHECK record); anything else stays unavailable.
-    if (pointer === undefined && await isSetupCheckWorkspace(table, workspaceId)) return true;
+    if (pointer === undefined && await holdsOwnSetupCheckRecord(table, company.data, workspaceId)) return true;
     if (typeof pointer?.taskId !== "string" || !TASK_ID.test(pointer.taskId)) throw agentXError("NOT_FOUND", "workspace unavailable");
     return await isCoreTaskThatExists(table, pointer.taskId);
   }

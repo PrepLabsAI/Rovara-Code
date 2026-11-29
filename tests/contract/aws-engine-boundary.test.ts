@@ -16,6 +16,7 @@ import { testOwnerPrincipal } from "../support/test-owner.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { createCoreHostApp, coreTaskMarkKey, coreTaskMarkOf, type CoreHostApp, type CoreTaskMark } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
+import { setupCheckRecordItem } from "../../packages/broker/src/core/setup-agent/check.js";
 import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, isCoreTask, isCoreWorkspace, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { ROUTES, TaskListRowStatusSchema, routeIdOf } from "@preplabsai/rovara-code-api";
 import { workspaceOwner } from "../../packages/broker/src/aws/admin-reads.js";
@@ -96,6 +97,58 @@ describe("reading the stamp", () => {
     await expect(isCoreWorkspace(table(db), workspaceId)).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: workspace unavailable" });
     expect(integrity.mock.calls).toEqual([[{ component: "broker", event: "workspace.pointer_integrity" }]]);
     integrity.mockRestore();
+  });
+
+  // A setup check, an eval health run and a saved image's rebuild are workspaces with no task; each holds its own company's SETUP_CHECK record, and only that makes one the core's.
+  describe("a workspace with no task", () => {
+    const refusal = { code: "NOT_FOUND", message: "NOT_FOUND: workspace unavailable" };
+    const world = (record?: Record<string, unknown>) => {
+      const db = new FakeDynamoDb();
+      const workspaceId = randomUUID();
+      const pk = workspacePartition(FAKE_COMPANY, workspaceId);
+      db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE_COMPANY_POINTER", workspaceId, companyId: FAKE_COMPANY });
+      db.set({ pk, sk: "META", entityType: "WORKSPACE", companyId: FAKE_COMPANY, orgId: FAKE_COMPANY });
+      const own = { pk, sk: "SETUP_CHECK", entityType: "SETUP_CHECK", companyId: FAKE_COMPANY, workspaceId };
+      if (record !== undefined) db.set({ ...own, ...record });
+      return { db, workspaceId, pk };
+    };
+    const asked = ({ db, workspaceId }: ReturnType<typeof world>) => isCoreWorkspace(table(db), workspaceId);
+    const table = (db: FakeDynamoDb) => ({ documentClient: db, tableName: "state" });
+
+    it("is the core's when it holds its own company's check record, whichever kind of check wrote it", async () => {
+      expect(await asked(world({}))).toBe(true);
+      // The record a saved image's rebuild (and an eval health run) writes, from the one function that writes it.
+      const workspaceId = randomUUID();
+      const written = setupCheckRecordItem({ companyId: FAKE_COMPANY }, { project: "payments", workspaceId, revision: 1, nowMs: Date.now(), purpose: "saved_env_rebuild", jobId: randomUUID() });
+      const { db } = world();
+      db.set({ pk: `WORKSPACE#${workspaceId}`, sk: "META", entityType: "WORKSPACE_COMPANY_POINTER", workspaceId, companyId: FAKE_COMPANY });
+      db.set({ pk: workspacePartition(FAKE_COMPANY, workspaceId), sk: "META", entityType: "WORKSPACE", companyId: FAKE_COMPANY, orgId: FAKE_COMPANY });
+      db.set((written as { item: Record<string, unknown> & { pk: string; sk: string } }).item);
+      expect(await isCoreWorkspace(table(db), workspaceId)).toBe(true);
+    });
+
+    it("is refused when the record is missing, another company's, another workspace's or not a check record", async () => {
+      await expect(asked(world())).rejects.toMatchObject(refusal);
+      await expect(asked(world({ companyId: OTHER }))).rejects.toMatchObject(refusal);
+      await expect(asked(world({ workspaceId: randomUUID() }))).rejects.toMatchObject(refusal);
+      await expect(asked(world({ entityType: "SOMETHING_ELSE" }))).rejects.toMatchObject(refusal);
+    });
+
+    it("never lets the record override a task: a task pointer gives the task's verdict, and a pointer that names no task is refused", async () => {
+      // (A task's verdict is kept once read, so each verdict gets its own task.)
+      const notCore = world({}), core = world({});
+      notCore.db.set({ pk: notCore.pk, sk: "DEVELOPER_TASK", taskId: randomUUID() });
+      expect(await asked(notCore), "a task that is no core task's").toBe(false);
+      const taskId = randomUUID();
+      core.db.set({ pk: core.pk, sk: "DEVELOPER_TASK", taskId });
+      core.db.set({ ...coreTaskMarkKey(taskId), coreEngine: CORE });
+      expect(await asked(core), "a core task").toBe(true);
+      for (const pointer of [{}, { taskId: 7 }, { taskId: "not-an-id" }]) {
+        const malformed = world({});
+        malformed.db.set({ pk: malformed.pk, sk: "DEVELOPER_TASK", ...pointer });
+        await expect(asked(malformed), JSON.stringify(pointer)).rejects.toMatchObject(refusal);
+      }
+    });
   });
 
   // D1 pre-review MUST-3: a workspace with no company discovery pointer is the core's only when the task its pointer names is stamped.

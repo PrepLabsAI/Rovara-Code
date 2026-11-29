@@ -179,7 +179,7 @@ describe("a check's command in the table is shown as written, once escaped", () 
   });
 
   it("a command cannot break out of its code span or the table, or write a comment or tag of its own", () => {
-    const hostile = policy(["lint", "Lint", "sh", ["-c", "echo <!-- rovara:end --> <img src=x> </details> `x`\nsecond | line"]]);
+    const hostile = policy(["lint", "Lint", "sh", ["-c", "echo <!-- rovara:end --> <img src=x> </details> `x`\nsecond | line ghp_abcdefghijklmnopqrstuvwxyz0123456789 &#64;octocat @octocat #12 [x](https://e.example)"]]);
     const text = testingTableLines(view({ workflow: workflow({ checkPolicy: hostile, ...results(check("lint", "PASS")) }), evidence: pack([{ checkId: "lint", kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
     const row = cellsOf(text);
     expect(row).toHaveLength(1);
@@ -187,5 +187,9 @@ describe("a check's command in the table is shown as written, once escaped", () 
     expect(row[0]).toMatch(/^\| Lint \| `[^`]*` \| /u);
     for (const hazard of ["<!--", "<img", "</details>"]) expect(row[0], hazard).not.toContain(hazard);
     expect(row[0]).toContain("rovara:end");
+    // Redaction still applies, and nothing can mention, cross-reference or link.
+    expect(row[0]).toContain("[REDACTED]");
+    expect(row[0]).not.toContain("ghp_");
+    expect(row[0]).not.toMatch(/@o|&#64;|#12|\]\(http/u);
   });
 });
