@@ -3,11 +3,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuditSink, OrgId, Principal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import type { KnownFailingDeps } from "../../packages/broker/src/core/test-env/known-failing.js";
+import type * as KnownFailingModule from "../../packages/broker/src/core/test-env/known-failing.js";
+type KnownFailingDeps = Parameters<typeof KnownFailingModule.createKnownFailing>[0];
 
 const captured: KnownFailingDeps[] = [];
 vi.mock("../../packages/broker/src/core/test-env/known-failing.js", async (original) => {
-  const actual = await original<typeof import("../../packages/broker/src/core/test-env/known-failing.js")>();
+  const actual = await original<typeof KnownFailingModule>();
   return { ...actual, createKnownFailing: (deps: KnownFailingDeps) => { captured.push(deps); return actual.createKnownFailing(deps); } };
 });
 const { hostedKnownFailing } = await import("../../packages/broker/src/core-host/known-failing.js");
@@ -16,7 +17,7 @@ const { routeKnownFailing } = await import("../../packages/broker/src/core-host/
 const company = "org_corehost00000000000a" as OrgId;
 const env = { ROVARA_VERIFICATION_RESULTS: "1" };
 const principal: Principal = { companyId: company, personId: "person-1", displayName: "p", provider: "hosted", roles: ["member"] };
-const audit: AuditSink = { stage: () => [], record: async () => undefined } as unknown as AuditSink;
+const audit: AuditSink = { stage: () => [], record: async () => undefined };
 
 type Role = "owner" | "admin" | "member" | undefined;
 // The words each site's reader gives: the broker's `administrator`/`developer` (hostedKnownFailing), the session words `maintainer`/`contributor` (the route).
@@ -37,7 +38,7 @@ describe("known-failing: who may maintain the marks (hostedKnownFailing)", () =>
       captured.length = 0;
       const people = {
         membershipOf: async () => (role === undefined ? undefined : { companyId: company, role }),
-        projectGrantRole: async () => { read = true; return grant === "ADMIN" ? "administrator" as const : grant === "DEVELOPER" ? "developer" as const : undefined; },
+        projectGrantRole: async () => { read = true; return grant === "ADMIN" ? "administrator" : grant === "DEVELOPER" ? "developer" : undefined; },
       };
       hostedKnownFailing({ flow: { store: new MemoryDocumentStore(), audit, companyId: company } as never, blobs: {} as never, people, env });
       expect(await captured[0]!.mayMaintain(principal, "web")).toBe(may);
@@ -49,12 +50,12 @@ describe("known-failing: who may maintain the marks (hostedKnownFailing)", () =>
 describe("known-failing: who may maintain the marks, and who may read them (routeKnownFailing)", () => {
   const members = (role: Role, grant: string | undefined, counter: { reads: number }) => ({
     companyRole: async () => role,
-    projectGrant: async () => { counter.reads += 1; return grant === "ADMIN" ? "maintainer" as const : grant === "DEVELOPER" ? "contributor" as const : undefined; },
+    projectGrant: async () => { counter.reads += 1; return grant === "ADMIN" ? "maintainer" : grant === "DEVELOPER" ? "contributor" : undefined; },
   });
   const run = (role: Role, grant: string | undefined, counter: { reads: number }) => {
     captured.length = 0;
     const flow = { store: new MemoryDocumentStore(), audit, projects: { latest: async () => ({}) } };
-    return routeKnownFailing({ flow: flow as never, principal, companyId: company, members: members(role, grant, counter) as never, webApp: true, path: "/v1/app/projects/web/known-failing", request: { method: "GET", path: "/v1/app/projects/web/known-failing", headers: {} } as never, env });
+    return routeKnownFailing({ flow: flow as never, principal, companyId: company, members: members(role, grant, counter), webApp: true, path: "/v1/app/projects/web/known-failing", request: { method: "GET", path: "/v1/app/projects/web/known-failing", headers: {} }, env });
   };
 
   for (const [name, role, grant, may] of CASES) {
