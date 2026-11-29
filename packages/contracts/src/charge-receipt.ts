@@ -37,10 +37,11 @@ function flagShapes(r: Record<string, unknown>): boolean {
   return (r.neverConfirmed === undefined || r.neverConfirmed === true) && (r.priceUnknown === undefined || (r.priceUnknown === true && r.billing === "external_provider"));
 }
 const flagged = (receipt: ChargeReceiptV1): boolean => receipt.neverConfirmed === true || receipt.priceUnknown === true;
-/** What each flag allows: a never-confirmed estimate is a bounded missing-usage estimate; an unknown-price receipt is final, or an estimate of exactly zero (nothing was reported). */
+/** What each flag allows: a never-confirmed estimate is a bounded missing-usage estimate; an unknown-price receipt is final with the provider's reported cost, or an estimate of exactly zero (nothing was reported); never a rated or a not-sent receipt. */
 function flagsRefused(receipt: ChargeReceiptV1, amount: number | undefined, reservation: number | undefined): boolean {
   if (receipt.neverConfirmed === true && (receipt.status !== "estimated" || receipt.reason !== "missing_usage" || receipt.usageComplete || amount === undefined || reservation === undefined || amount > reservation)) return true;
-  return receipt.priceUnknown === true && receipt.status !== "final" && (receipt.status !== "estimated" || receipt.reason !== "missing_usage" || amount !== 0);
+  if (receipt.priceUnknown !== true) return false;
+  return receipt.status === "final" ? receipt.reason !== "reported_cost" : receipt.status !== "estimated" || receipt.reason !== "missing_usage" || amount !== 0;
 }
 /** Strict bounded reader; legacy estimated:false is deliberately not a receipt. */
 export function parseChargeReceiptV1(value: unknown): ChargeReceiptV1 | undefined {
