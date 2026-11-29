@@ -16,6 +16,7 @@ import { type boundedCompanyReads, type CompanyMembershipReader } from "./compan
 import { namedCompanyLatestRevisionRow, requireNamedCompany } from "./company-layout.js";
 import { isProjectUnreadable, logProjectLeftOut } from "../core/project-left-out.js";
 import type { GithubInstallationBindings } from "./github-credentials.js";
+import { roleMay } from "../developer/role-may.js";
 
 /** The one answer for a repository the caller's company may not use (multi-repository create). Names no repository and no cause. */
 export const REPOSITORIES_NOT_AVAILABLE = "one or more of these repositories is not available through your company's GitHub connection; nothing was created";
@@ -209,6 +210,6 @@ export function companyProjectCreatorOf(bindingsOn: boolean, companies: CompanyM
   if (!bindingsOn) return {};
   return { async companyProjectCreator(developerId) {
     const membership = await companies?.membershipOf?.(developerId);
-    return membership !== undefined && (membership.role === "owner" || membership.role === "admin") ? membership.companyId : undefined;
+    return membership !== undefined && roleMay(membership.role, "company.projects.create") ? membership.companyId : undefined;
   } };
 }

@@ -18,6 +18,7 @@ import type { ChannelMembersInvokeResult, DeveloperCaller } from "./developer-ro
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { CompanyRecord, companyKey } from "../developer/company-membership.js";
 import { readingMembership } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_RENAME_ADMIN_ONLY = "Only a company owner or admin can rename the company.";
 export const COMPANY_RENAME_BODY_INVALID = "Send the company's new name, 1 to 80 characters with no control characters, as { \"name\": \"<name>\" }.";
@@ -96,7 +97,7 @@ export async function routeCompanyDetails(ctx: CompanyDetailsContext, caller: De
   if (request.method === "GET") return await viewOf(ctx, member);
 
   // PUT: the live role first, then the body; the sign-in service checks the role again inside its write.
-  if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", COMPANY_RENAME_ADMIN_ONLY);
+  if (!roleMay(member.role, "company.rename")) throw agentXError("FORBIDDEN", COMPANY_RENAME_ADMIN_ONLY);
   const body = CompanyRenameBodySchema.safeParse(bodyOf(request));
   if (!body.success) throw agentXError("CONFIG_INVALID", COMPANY_RENAME_BODY_INVALID);
   if (ctx.rename === undefined) throw agentXError("RUNTIME_UNAVAILABLE", COMPANY_DETAILS_UNAVAILABLE);

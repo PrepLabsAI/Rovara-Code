@@ -14,6 +14,7 @@ import { routeNotServed, errorBody, AgentXError, ON_THE_WEBSITE_MESSAGE, OrgRole
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { erasePerson, isErasablePersonId, type PersonEraseDeps } from "../core/people/erase.js";
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 const ERASE_PATH = /^\/v1\/app\/people\/([^/]+)\/erase$/u;
 const ORG_ID = /^org_[0-9a-z]{20}$/u;
@@ -61,7 +62,7 @@ export function createPersonEraseRoute(options: PersonEraseRouteOptions): { rout
         const companyId = membership.companyId;
         if (caller.principal.companyId !== companyId) return json(401, errorBody({ code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN }));
         if (caller.scriptToken !== undefined) throw agentXError("FORBIDDEN", ERASE_NOT_FOR_SCRIPT_TOKENS);
-        if (membership.role !== "owner" && membership.role !== "admin") throw agentXError("FORBIDDEN", ERASE_NEEDS_ADMIN);
+        if (!roleMay(membership.role, "company.people.erase")) throw agentXError("FORBIDDEN", ERASE_NEEDS_ADMIN);
         // Owner DEC 254zzz91: erasing a person is done only from the Rovara website's own client, never by a CLI or AI-tool token.
         if (caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
         let target: string;

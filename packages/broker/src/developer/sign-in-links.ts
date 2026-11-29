@@ -39,6 +39,7 @@ import { SESSION_BINDING_PATTERN, sameSessionBinding, sessionBindingOf } from ".
 import { endedByAdmin, type DeveloperRecord, type DeveloperSignInStore, type SessionRecord } from "./store.js";
 import { pkceChallengeMatches, sha256Hex } from "./tokens.js";
 import { readingMembership, rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "./role-may.js";
 
 type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
 interface HttpResult { statusCode: number; headers: Record<string, string>; body: string }
@@ -256,11 +257,11 @@ export function createSignInLinks(options: SignInLinkOptions) {
   /** The company owner or admin rule over a person: both live members of ONE company; only an owner acts on an owner (DEC 232e). */
   async function adminOver(company: CompanySignInStore, adminId: string, personId: string): Promise<boolean> {
     const admin = await liveMember(company, adminId);
-    if (admin === undefined || (admin.role !== "owner" && admin.role !== "admin")) return false;
+    if (admin === undefined || !roleMay(admin.role, "company.people.signin_links")) return false;
     let person;
     try { person = await readingMembership(() => company.membership(personId).catch((error: unknown) => { if (isUnreadableMembershipRow(error)) return undefined; throw error; })); } catch (error) { rethrowMembershipReadFailure(error); return false; }
     if (person === undefined || person.companyId !== admin.companyId) return false;
-    return person.role !== "owner" || admin.role === "owner";
+    return person.role !== "owner" || roleMay(admin.role, "company.people.signin_links_owner");
   }
   /** A refusal logged with its fixed reason; the answer never says which. */
   const refuse = (event: string, developerId: string, reason: string): SignInLinkRefusal => {

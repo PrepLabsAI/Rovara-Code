@@ -17,6 +17,7 @@ import {
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
+import { roleMay } from "../developer/role-may.js";
 
 const SIGN_IN_AGAIN = "your AgentX sign-in has ended; run agentx login <url> again";
 
@@ -51,7 +52,7 @@ export async function routeCompanyEgress(ctx: CompanyEgressContext, caller: Deve
   if (request.method !== "GET") throw routeNotServed("not found");
   const member = await liveMembership(ctx, caller, companyId);
   // The live role first: nobody learns more than "owner or admin".
-  if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", EGRESS_ADDRESSES_ADMIN_ONLY);
+  if (!roleMay(member.role, "company.egress")) throw agentXError("FORBIDDEN", EGRESS_ADDRESSES_ADMIN_ONLY);
   let raw: string | undefined;
   try { raw = ctx.wiring.addresses(); } catch { throw agentXError("RUNTIME_UNAVAILABLE", EGRESS_ADDRESSES_UNAVAILABLE); }
   const addresses = parseEgressAddresses(raw);

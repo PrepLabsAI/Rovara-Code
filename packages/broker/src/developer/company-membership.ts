@@ -2,11 +2,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
+import type { CapabilityId } from "@preplabsai/rovara-code-api";
 import { IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, companyScoped } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
 import { emailIndexKey } from "./store.js";
 import { CompanyMember, CompanyMemberRefusal, MemberListInput, MEMBER_CHANGED, MEMBER_LAST_OWNER, MEMBER_REVOKED, MEMBER_ONLY_OWNER, MEMBER_SUCCESSOR_INVALID, memberCursor, memberCursorPerson } from "./company-member-contract.js";
 import { CompanyIssuerRecord, CompanyIssuerSettings, companyIssuerKey } from "./company-issuer.js";
+import { roleMay } from "./role-may.js";
 
 export const CompanyPersonId = z.string().regex(/^[a-f0-9]{64}$/);
 export const CompanyEmail = z.string().trim().min(3).max(320).email();
@@ -213,7 +215,7 @@ export class CompanySignInStore {
     if (!OrgIdSchema.safeParse(companyId).success || companyId === IMPLICIT_COMPANY_ID) return "not_found";
     const found = CompanyRecord.safeParse(await this.read(companyKey(companyId)));
     if (!found.success || found.data.companyId !== companyId) return "not_found";
-    await this.checkActor(companyId, createdBy);
+    await this.checkActor(companyId, createdBy, "company.rename");
     if (found.data.name === name) return "unchanged";
     await this.operatorWrite(companyId, "company-rename", [
       { Update: { TableName: this.input.tableName, Key: companyKey(companyId), UpdateExpression: "SET #name = :name",
@@ -326,19 +328,20 @@ export class CompanySignInStore {
       ExpressionAttributeValues: { ":entity": "COMPANY_MEMBERSHIP", ":company": companyId, ":person": personId, ":owner": "owner", ...(owner === true ? {} : { ":admin": "admin" }), ...(owner === "any" ? { ":member": "member" } : {}) },
     } };
   }
-  private async checkActor(companyId: string, createdBy: string | undefined, owner = false): Promise<void> {
+  /** The actor must be a live member of this company whom the capability row `row` admits; with `owner`, an owner first (the row is then an owner row). */
+  private async checkActor(companyId: string, createdBy: string | undefined, row: CapabilityId, owner = false): Promise<void> {
     // Omission is reserved for direct operator invokes; the broker pins a live actor.
     if (createdBy === undefined) return;
     const actor = await this.membership(createdBy);
-    if (owner && actor?.role !== "owner") throw new CompanyMemberRefusal({ ok: false, error: "unavailable", message: MEMBER_ONLY_OWNER });
-    if (actor === undefined || actor.companyId !== companyId || actor.revokedAt !== undefined || (actor.role !== "admin" && actor.role !== "owner")) throw unavailable();
+    if (owner && !roleMay(actor?.role, row)) throw new CompanyMemberRefusal({ ok: false, error: "unavailable", message: MEMBER_ONLY_OWNER });
+    if (actor === undefined || actor.companyId !== companyId || actor.revokedAt !== undefined || !roleMay(actor.role, row)) throw unavailable();
   }
   private async writeMember(previous: Member, next: Member, event: string, createdBy?: string, fence: RemovalFence = {}, retryWitness = true): Promise<void> {
     // A self-actor's target snapshot must itself still be authorized. The earlier
     // actor read alone can race with this read; the snapshot CAS then fences it.
-    if (createdBy === previous.personId && (previous.revokedAt !== undefined || (previous.role !== "admin" && previous.role !== "owner"))) throw unavailable();
+    if (createdBy === previous.personId && (previous.revokedAt !== undefined || !roleMay(previous.role, "company.people.set_role"))) throw unavailable();
     const ownerChange = changesOwners(previous, next);
-    if (ownerChange) await this.checkActor(previous.companyId, createdBy, true);
+    if (ownerChange) await this.checkActor(previous.companyId, createdBy, "company.people.set_owner", true);
     // The target snapshot CAS includes its current role in this same transaction.
     // A concurrent promotion cannot turn a plain-member write into an elevated write.
     // DEC 254zzz84 (5): the role the remover saw; the target snapshot CAS below holds it to the commit.
@@ -391,7 +394,7 @@ export class CompanySignInStore {
     if (!OrgIdSchema.safeParse(companyId).success || typeof revoked !== "boolean") throw unavailable();
     // A fence belongs to a removal only (a restore names no successor).
     if (!revoked && (fence.expectedRole !== undefined || fence.successorId !== undefined)) throw unavailable();
-    await this.checkActor(companyId, createdBy);
+    await this.checkActor(companyId, createdBy, "company.people.remove");
     const member = await this.membership(personId);
     if (member === undefined || member.companyId !== companyId) return false;
     // DEC 254zzz84 (5): a fenced removal never ends a membership that has already ended (a second removal racing the first refuses, it does not re-stamp it).
@@ -402,7 +405,7 @@ export class CompanySignInStore {
   }
   async setRole(companyId: string, personId: string, role: Member["role"], createdBy?: string): Promise<"changed" | "unchanged" | "not_found"> {
     if (!OrgIdSchema.safeParse(companyId).success || !OrgRoleSchema.safeParse(role).success) throw unavailable();
-    await this.checkActor(companyId, createdBy);
+    await this.checkActor(companyId, createdBy, "company.people.set_role");
     const member = await this.membership(personId);
     if (member === undefined || member.companyId !== companyId) return "not_found";
     if (member.revokedAt !== undefined) throw new CompanyMemberRefusal({ ok: false, error: "unavailable", message: MEMBER_REVOKED });

@@ -30,6 +30,7 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 import { companyWorkspaceKey, companyWorkspaceView, parseBinding, slackWorkspaceTeam, teamKey, type BindingRow } from "./slack-workspace-binding.js";
 import type { SlackExchange, SlackInstallGrant } from "./slack-install-identity.js";
 import type { SlackWorkspaceRemovedEvent } from "./slack-workspace-removal.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const SLACK_INSTALL_PATH = "/v1/dev/company/slack";
 const START = `${SLACK_INSTALL_PATH}/install`;
@@ -145,7 +146,6 @@ async function liveMembership(ctx: SlackInstallContext, caller: DeveloperCaller,
     return member;
   } catch { throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN); }
 }
-const isAdmin = (member: z.infer<typeof Membership>) => member.role === "admin" || member.role === "owner";
 
 /** The Slack workspace the person signed in with (#827 records it on their profile); absent for any other sign-in. */
 async function signedInWorkspace(ctx: SlackInstallContext, personId: string): Promise<{ teamId: string; teamName?: string } | undefined> {
@@ -341,7 +341,7 @@ async function channelLinks(ctx: SlackInstallContext, companyId: string, teamId:
 }
 
 async function disconnect(ctx: SlackInstallContext, member: z.infer<typeof Membership>, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> {
-  if (member.role !== "owner") throw agentXError("FORBIDDEN", SLACK_OWNER_ONLY);
+  if (!roleMay(member.role, "company.disconnect")) throw agentXError("FORBIDDEN", SLACK_OWNER_ONLY);
   // Owner DEC 254zzz99: a disconnect is made only from the Rovara website's own client (never the CLI's or an AI tool's token), after the owner rule.
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
   if (!DisconnectBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "disconnecting Slack takes no body");
@@ -428,7 +428,7 @@ export async function routeSlackInstall(ctx: SlackInstallContext, caller: Develo
   }
   if (request.method !== "POST") throw routeNotServed("not found");
   if (url.pathname === START) {
-    if (!isAdmin(member)) throw agentXError("FORBIDDEN", SLACK_ADMIN_ONLY);
+    if (!roleMay(member.role, "company.connect")) throw agentXError("FORBIDDEN", SLACK_ADMIN_ONLY);
     const parsed = StartBody.safeParse(body(request));
     if (!parsed.success) throw agentXError("CONFIG_INVALID", `adding Rovara to Slack needs the https address of Rovara's ${SLACK_INSTALL_CALLBACK_PATH} page`);
     let clientId: string | undefined;
@@ -445,7 +445,7 @@ export async function routeSlackInstall(ctx: SlackInstallContext, caller: Develo
   }
   if (url.pathname === COMPLETE) {
     // Every refusal before Slack's answer is the one answer.
-    if (!isAdmin(member)) throw startAgain();
+    if (!roleMay(member.role, "company.connect")) throw startAgain();
     return complete(ctx, member, caller, request);
   }
   if (url.pathname === DISCONNECT) return disconnect(ctx, member, caller, request);

@@ -17,6 +17,7 @@ import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, offeredEngineModels, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_ENGINE_MODEL_PATH = "/v1/dev/company/engine-model";
 export const COMPANY_ENGINE_MODEL_AUDIT_ENTITY = "COMPANY_ENGINE_MODEL_AUDIT";
@@ -93,7 +94,7 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
   }
 
   // PUT: the live role first (nobody learns more than "owner or admin"), then the body, then the gateway's live list for this company.
-  if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", ENGINE_MODEL_ADMIN_ONLY);
+  if (!roleMay(member.role, "company.model")) throw agentXError("FORBIDDEN", ENGINE_MODEL_ADMIN_ONLY);
   const parsed = CompanyEngineModelBodySchema.safeParse(bodyOf(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", ENGINE_MODEL_BODY_INVALID);
   const chosen = parsed.data.model;

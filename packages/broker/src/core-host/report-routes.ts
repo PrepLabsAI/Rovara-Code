@@ -28,6 +28,7 @@ import { createFeatureStore, featureView, type FeatureActor, type FeatureRecord 
 import { mayReplaceTaskFeature, planFeatureChoices } from "../core/report/plan-feature.js";
 import { readCompanyReportTasks } from "../core/report/read.js";
 import type { SetupRunStanding } from "./setup-run-routes.js";
+import { roleMay } from "../developer/role-may.js";
 
 export interface HostedReportWiring {
   /** The person's standing on a project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the move then refuses in fixed words. */
@@ -112,7 +113,7 @@ async function mayFile(input: HostedReportInput, admin: boolean, taskId: string)
 export async function routeHostedReport(input: HostedReportInput): Promise<BrokerResponse> {
   try {
     const role = OrgRoleSchema.safeParse(input.role);
-    const admin = role.success && (role.data === "owner" || role.data === "admin");
+    const admin = role.success && roleMay(role.data, "company.report");
     const features = createFeatureStore({ store: input.flow.store, companyId: input.companyId, audit: input.audit, now: input.now });
     const actor: FeatureActor = { type: "person", id: input.principal.personId };
 

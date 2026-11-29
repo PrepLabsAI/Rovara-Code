@@ -7,6 +7,7 @@ import { companyInstallationSnapshotReader } from "./github-credentials.js";
 import { projectsUsingInstallation, ProjectJoinLimit } from "./github-lifecycle.js";
 import { CONNECTION_NOT_FOUND, DISCONNECT_OWNER_ONLY } from "./github-connect-routes.js";
 import type { ServerReadContext } from "./server-read-context.js";
+import { roleMay } from "../developer/role-may.js";
 
 const Body = z.object({ provider: z.literal("github"), operation: z.literal("disconnect"), target: z.object({ installationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict() }).strict();
 export const impactUnavailable = () => agentXError("RUNTIME_UNAVAILABLE", "GitHub disconnect preview is unavailable.");
@@ -24,7 +25,7 @@ export async function connectionImpactRoute(deps: DeveloperRouteDependencies, re
   const input = disconnectPreviewInput(request, url);
   const authority = async () => {
     const who = await standing();
-    if (who.role !== "owner") throw agentXError("FORBIDDEN", DISCONNECT_OWNER_ONLY);
+    if (!roleMay(who.role, "company.disconnect")) throw agentXError("FORBIDDEN", DISCONNECT_OWNER_ONLY);
     if (who.caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
     if (who.caller.developerId !== initial.developerId) throw impactUnavailable();
     return who;

@@ -19,6 +19,7 @@ import { routeNotServed, errorBody,
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { readGuardrails } from "../core/agents/guardrails.js";
 import { AgentStore, type AgentRecord } from "../core/agents/store.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const AGENTS_PATH = "/v1/app/agents";
 export const AGENT_DIRECTORY_NOT_ALLOWED = "Only an owner or an administrator of the company can see the company's agents.";
@@ -123,7 +124,7 @@ async function customAgents(input: HostedAgentDirectoryInput): Promise<AgentReco
 export async function routeHostedAgentDirectory(input: HostedAgentDirectoryInput): Promise<BrokerResponse> {
   try {
     // The live role first: nothing is parsed or read for anyone else.
-    if (input.role !== "owner" && input.role !== "admin") throw agentXError("FORBIDDEN", AGENT_DIRECTORY_NOT_ALLOWED);
+    if (!roleMay(input.role, "company.agent_directory")) throw agentXError("FORBIDDEN", AGENT_DIRECTORY_NOT_ALLOWED);
     if (!isAgentDirectoryPath(input.path, input.request.method)) throw routeNotServed();
     const scope = scopeOf(input.request);
     const views: AgentView[] = [];

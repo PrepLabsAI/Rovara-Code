@@ -15,6 +15,7 @@ import { parsePrivateTarget, type AllowedTarget } from "../connections/private-e
 import type { ControllerEventStore, DrainDependencies } from "./controller-events.js";
 import { inertSentence } from "./present.js";
 import { annotationVerdict, toolSchemaHash, type DiscoveredTool } from "./settings.js";
+import { roleMay } from "../developer/role-may.js";
 
 /** A test of a server failed for a reason an admin can be told in a fixed sentence. */
 export class McpProbeError extends Error {
@@ -216,7 +217,7 @@ export interface McpHostControl {
 }
 
 function guard(deps: McpServerDependencies, actor: McpServerActor): void {
-  if (actor.orgRole !== "owner" && actor.orgRole !== "admin") throw agentXError("FORBIDDEN", "Only an org owner or admin can add or approve an MCP server.");
+  if (!roleMay(actor.orgRole, "company.sources")) throw agentXError("FORBIDDEN", "Only an org owner or admin can add or approve an MCP server.");
 }
 
 /** A package-run server is refused with a clear sentence unless the install runs an MCP host (switched on, with its address). */

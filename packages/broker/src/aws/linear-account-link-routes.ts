@@ -36,6 +36,7 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 import { LINEAR_LINK_PROVIDER } from "./linear-account-links.js";
 import { LINEAR_NEEDS_RECONNECT, LINEAR_NOT_CONNECTED, type LinearAppSettings, type LinearConnections } from "./linear-connections.js";
 import { exchangeLinearCode, linearLinkAuthorizeUrl, linearViewerOf, type LinearTokens } from "./linear-oauth-client.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const LINEAR_ME_PATH = "/v1/dev/me/tracker-accounts/linear";
 export const LINEAR_PEOPLE_PATH = "/v1/dev/company/linear/people";
@@ -229,7 +230,7 @@ async function memberName(ctx: LinearLinkContext, companyId: string, personId: s
 
 /** The company's links: a live company owner or admin only. A list names who linked; a removal drops one member's link and writes an audit row naming the admin. */
 async function peopleRoute(ctx: LinearLinkContext, member: z.infer<typeof Membership>, adminId: string, rawPerson: string | undefined, request: AdaptedHttpRequest): Promise<unknown> {
-  if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", PEOPLE_ADMIN_ONLY);
+  if (!roleMay(member.role, "company.people.account_links")) throw agentXError("FORBIDDEN", PEOPLE_ADMIN_ONLY);
   if (rawPerson === undefined && request.method === "GET") return listPeople(ctx, member.companyId);
   if (rawPerson !== undefined && request.method === "DELETE") return removePerson(ctx, member.companyId, adminId, rawPerson, request);
   throw routeNotServed("not found");

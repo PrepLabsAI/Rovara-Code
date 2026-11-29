@@ -8,6 +8,7 @@
 import { routeNotServed, agentXError, type AuditSink, type OrgRole, type Principal } from "@agentx/contracts";
 import type { BrokerResponse } from "../handler.js";
 import { OfferedModelsUnavailable, OFFERED_MODELS_UNAVAILABLE, type AgentModelChoice } from "./gateway-model-selection.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const AGENT_MODELS_PATH = "/v1/app/agent-models";
 export const AGENT_MODEL_CHANGE_NOT_ALLOWED = "Only an owner or an administrator of the company can change the model its agents use.";
@@ -43,7 +44,7 @@ export async function agentModelRoute(request: AgentModelRequest): Promise<Broke
   }
   if (request.method !== "POST") throw routeNotServed();
   // The live role first, then the body (DEC 254zzz73: no step-up).
-  if (request.role !== "owner" && request.role !== "admin") throw agentXError("FORBIDDEN", AGENT_MODEL_CHANGE_NOT_ALLOWED, { reason: "not_admin" });
+  if (!roleMay(request.role, "company.agent_model")) throw agentXError("FORBIDDEN", AGENT_MODEL_CHANGE_NOT_ALLOWED, { reason: "not_admin" });
   // The rule checks the body itself (a body that is not a change is refused in these same words).
   const body = bodyOf(request.body);
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to drop them

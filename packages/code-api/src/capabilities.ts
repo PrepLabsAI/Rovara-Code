@@ -42,6 +42,7 @@ export interface Capability {
 }
 
 const OWNER_ADMIN = Object.freeze(["owner", "admin"] as const);
+const OWNER = Object.freeze(["owner"] as const);
 const ROWS = {
   // Tasks as people see and share them (the People list): what each relation may do.
   "task.read": { task: ["owner", "commenter", "viewer"], key: "read", words: "Read a task" },
@@ -64,6 +65,41 @@ const ROWS = {
   "project.setup.website": { company: OWNER_ADMIN, words: "Allow or refuse a website for a setup run" },
   "project.test_env.approve_low": { company: OWNER_ADMIN, project: ["project_admin"], words: "Approve a low or medium risk test environment" },
   "project.test_env.approve_high": { company: OWNER_ADMIN, words: "Approve a high risk test environment" },
+  // Company, people and connections (PR 2a). Each row's holders are copied from the site it replaced; the grid in tests/contract/capabilities-matrix.test.ts was written from those sites first.
+  "company.rename": { company: OWNER_ADMIN, words: "Rename the company" },
+  "company.details.read": { company: OWNER_ADMIN, words: "Read the company's details and its project catalog" },
+  "company.audit.read": { company: OWNER_ADMIN, words: "Read the company's audit trail and events" },
+  "company.people.list": { company: OWNER_ADMIN, words: "See the company's people and open the people screen" },
+  "company.people.invite": { company: OWNER_ADMIN, words: "Invite people to the company" },
+  "company.people.set_role": { company: OWNER_ADMIN, words: "Change a person's company role" },
+  "company.people.set_owner": { company: OWNER, words: "Make a person an owner, or change an owner's role" },
+  "company.people.remove": { company: OWNER_ADMIN, words: "Remove a person from the company" },
+  "company.people.remove_owner": { company: OWNER, words: "Remove an owner from the company" },
+  "company.people.signin_links": { company: OWNER_ADMIN, words: "Manage a person's sign-in links" },
+  "company.people.signin_links_owner": { company: OWNER, words: "Manage an owner's sign-in links" },
+  "company.people.account_links": { company: OWNER_ADMIN, words: "See and remove people's linked accounts" },
+  "company.people.erase": { company: OWNER_ADMIN, words: "Erase a person's data" },
+  "company.connect": { company: OWNER_ADMIN, words: "Connect GitHub, Linear or Slack to the company" },
+  "company.disconnect": { company: OWNER, words: "Disconnect a company connection" },
+  "company.projects.create": { company: OWNER_ADMIN, words: "Create a project for the company" },
+  "company.egress": { company: OWNER_ADMIN, words: "See the addresses the company's traffic comes from" },
+  "company.model": { company: OWNER_ADMIN, words: "Choose the company's engine model" },
+  "company.learning_model": { company: OWNER_ADMIN, words: "Choose the company's learning model" },
+  "company.agent_model": { company: OWNER_ADMIN, words: "Choose the company's agent model" },
+  "company.agent_directory": { company: OWNER_ADMIN, words: "Manage the company's agent directory" },
+  "company.sources": { company: OWNER_ADMIN, words: "Add or approve context sources and MCP servers" },
+  "company.registry": { company: OWNER_ADMIN, words: "Manage the company's private package registries" },
+  "company.report": { company: OWNER_ADMIN, words: "Read the company report and manage its features" },
+  "company.knowledge": { company: OWNER_ADMIN, words: "Open or close the company's knowledge to tools" },
+  "company.system_runs": { company: OWNER_ADMIN, words: "Allow or withdraw automatic system runs" },
+  "company.second_review": { company: OWNER_ADMIN, words: "Change the company's second review settings" },
+  "company.lessons_numbers": { company: OWNER_ADMIN, words: "Read the company's lesson repeat numbers" },
+  "project.linear_team": { company: OWNER_ADMIN, project: ["project_admin"], words: "Choose a project's Linear team" },
+  "project.slack_channel": { company: OWNER_ADMIN, project: ["project_admin"], words: "Link a Slack channel to a project" },
+  "project.knowledge": { company: OWNER_ADMIN, project: ["project_admin"], words: "Open or close a project's knowledge to tools" },
+  "project.upkeep": { company: OWNER_ADMIN, project: ["project_admin"], words: "Manage a project's upkeep and be told when it pauses" },
+  "project.start_estimates.full": { company: OWNER_ADMIN, words: "See a start estimate in full" },
+  "project.read": { company: OWNER_ADMIN, project: ["project_admin", "contributor", "collaborator", "viewer"], words: "Read a project" },
 } as const satisfies Record<string, Capability>;
 export type CapabilityId = keyof typeof ROWS;
 /** The table, frozen row by row and list by list: nothing can change an answer at run time (a view of it must copy before it hands a list out). */

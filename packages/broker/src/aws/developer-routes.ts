@@ -97,6 +97,7 @@ import {
 import { PEOPLE_CONFIRM_PAGE } from "./people-confirm-web.js";
 import { PEOPLE_CONFIRM_API } from "./people-confirm-web.js";
 import { createPeopleConfirmWeb } from "./people-confirm-web.js";
+import { roleMay } from "../developer/role-may.js";
 export type { ChannelMembersInvokeResult, SignInClientRegistry };
 
 export interface DeveloperApiConfiguration {
@@ -1118,7 +1119,7 @@ async function resolveInstallCompanyProjects(
   if (typeof walk.survivor.displayName !== "string") return "refused";
   const { companyId, role } = company;
   const grants = await installCompanyGrants(budget.client, deps.tableName, companyId, walk.survivorId, mayUseProject);
-  const catalog = role === "owner" || role === "admin" ? await installCompanyCatalog(budget.client, deps.tableName, companyId) : [];
+  const catalog = roleMay(role, "company.details.read") ? await installCompanyCatalog(budget.client, deps.tableName, companyId) : [];
   const teamId = deps.developer.slackTeamId;
   const bindings = teamId === undefined ? [] : await installCompanyBindings(budget.client, deps.tableName, companyId, teamId);
   const names = [...new Set([...grants, ...catalog, ...bindings.map((binding) => binding.projectName)])].sort();
@@ -2436,7 +2437,7 @@ async function requireCompanyAdminMember(
     member = Membership.parse(response.Item);
     if (member.personId !== caller.developerId || member.companyId !== companyId || member.revokedAt !== undefined) throw new Error("membership unavailable");
   } catch (error) { rethrowMembershipReadFailure(error); throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN); }
-  if (member.role !== "admin" && member.role !== "owner") throw notFound();
+  if (!roleMay(member.role, "company.people.invite")) throw notFound();
   return member;
 }
 

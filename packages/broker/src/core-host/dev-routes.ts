@@ -111,6 +111,7 @@ import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./h
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
+import { roleMay } from "../developer/role-may.js";
 
 async function applicationReadProjection(runtime: CoreRuntime, record: TaskRecord, personId: string) {
   if (record.workflow === undefined) return {};
@@ -1020,7 +1021,7 @@ async function handleStartEstimates(ctx: RouteContext, project: string): Promise
   if (parsed === undefined) throw agentXError("CONFIG_INVALID", "invalid start estimate request");
   const context = await ctx.target.wiring.startEstimates?.(project) ?? { policyRevision: "unavailable", stages: {}, limits: [] };
   const quote = await startEstimates({ store: ctx.target.runtime.flow.deps.store }, { orgId: ctx.companyId, project, request: parsed, asOf: new Date(nowOf(ctx.target)).toISOString(), context });
-  return json(200, ctx.membership.role === "owner" || ctx.membership.role === "admin" ? quote : restrictPreviewV2(quote));
+  return json(200, roleMay(ctx.membership.role, "project.start_estimates.full") ? quote : restrictPreviewV2(quote));
 }
 
 async function handlePlaybook(ctx: RouteContext, project: string): Promise<BrokerResponse> {

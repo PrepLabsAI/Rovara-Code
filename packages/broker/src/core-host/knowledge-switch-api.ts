@@ -24,6 +24,7 @@ import { DocumentLocalToolsSettings, documentLearningSettings } from "../lessons
 import { readLocalToolsState, setCompanyLocalTools, setProjectLocalTools, type LocalToolsSetResult } from "../lessons/local-tools-setting.js";
 import { NOT_FOR_SCRIPT_TOKENS, NO_SUCH_PROJECT } from "./lessons-api.js";
 import { orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const KNOWLEDGE_SWITCH_COMPANY_PATH = "/v1/dev/company/lessons/local-tools";
 const PROJECT_PATH = /^\/v1\/dev\/projects\/([^/]+)\/lessons\/local-tools$/u;
@@ -89,7 +90,7 @@ export function createKnowledgeSwitchApi(options: KnowledgeSwitchOptions): Knowl
     if (!company.success || !parsedRole.success || typeof personId !== "string") throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
     const companyId: OrgId = company.data;
     const role: OrgRole = parsedRole.data;
-    const companyAdmin = role === "owner" || role === "admin";
+    const companyAdmin = roleMay(role, "company.knowledge");
 
     let store: DocumentStore;
     let sink: AuditSink;
@@ -122,7 +123,7 @@ export function createKnowledgeSwitchApi(options: KnowledgeSwitchOptions): Knowl
     try { [exists, projectRole] = await Promise.all([options.projectExists(companyId, project), options.projectRole(companyId, project, personId).catch(orIfNotMembershipFailure(undefined))]); } catch { throw agentXError("RUNTIME_UNAVAILABLE", UNAVAILABLE); }
     // Not there, or not a place this person has any part in: the same words, so another project's name is never confirmed.
     if (!exists || (!companyAdmin && projectRole === undefined)) throw agentXError("NOT_FOUND", NO_SUCH_PROJECT);
-    const canChange = companyAdmin || projectRole === "maintainer";
+    const canChange = roleMay(role, "project.knowledge", { name: project, role: projectRole });
     const read = async (): Promise<LocalToolsState> => {
       try { return await readLocalToolsState({ localTools, settings: documentLearningSettings(store) }, companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", UNAVAILABLE); }
     };
