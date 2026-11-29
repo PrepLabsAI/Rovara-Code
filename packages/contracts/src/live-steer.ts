@@ -81,6 +81,9 @@ export const RUN_MESSAGE_WORDS = {
   notTaking: "Rovara is not taking messages on this run right now",
   full: "Rovara is already holding as many messages as it can",
   heldForFix: "kept for the next fix",
-  withFirstPrompt: "sent with the first prompt",
+  /** What the typed note says on its row: true whatever the run does with it (it may never need the AI). */
+  withFirstPrompt: "given to Rovara with the press",
+  /** The worker did not answer in time: the message may still have been taken. */
+  unconfirmed: "Rovara did not confirm in time, so it may still get your message; look at the run before you send it again",
   unusedLine: "Your message was not needed by any repository.",
 } as const;

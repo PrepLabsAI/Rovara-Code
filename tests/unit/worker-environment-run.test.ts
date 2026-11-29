@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
+import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
@@ -42,6 +42,10 @@ interface Options {
   stopAt?: string;
   /** The session's spend as the prompt moves it. */
   spendOf?: { cents: number };
+  /** The image the machine says it runs on. */
+  image?: string;
+  /** What the broker answers a `journal` call with (default: nothing). */
+  journalAnswer?: (entries: Array<{ repo?: string }>) => Record<string, unknown>;
   /** Whether the model session is streaming a prompt (default: always). */
   streaming?: () => boolean;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
@@ -98,6 +102,7 @@ async function world(options: Options = {}) {
     callback: async (body) => {
       callbacks.push(body as Record<string, unknown>);
       const asked = body as { kind?: string; repo?: string };
+      if (asked.kind === "journal") return options.journalAnswer?.((body as { entries: Array<{ repo?: string }> }).entries) ?? {};
       if (asked.kind !== "lines") return {};
       const lines = options.saved?.[asked.repo ?? ""];
       if (lines === undefined) throw new Error("no lines");
@@ -119,6 +124,7 @@ async function world(options: Options = {}) {
     rootPath, operationId: OPERATION, limits: { ...SETUP_AGENT_LIMITS_DEFAULT, budgetCents: 300, commands: 120, ...options.limits },
     price: options.withAi === true ? { inputPerMTok: 3, outputPerMTok: 15 } : undefined,
     repositories: names.map((name) => ({ name, path: `repo/${name}`, resolvedCommit: commitOf(name) })), commits: names.map((name) => ({ repository: name, commit: commitOf(name) })),
+    ...(options.image === undefined ? {} : { image: options.image }),
     environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: options.startedFrom?.[repo] ?? ("scan" as const) })), ...(options.note === undefined ? {} : { note: options.note }) }, ports,
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
@@ -515,5 +521,54 @@ describe("what the run reports for the Terminal and for every task's prompt (SES
     w.input.ports.locations = async () => { throw new Error("unreadable"); };
     await runEnvironmentSession(w.input);
     expect(w.rows()).toMatchObject([{ outcome: "ok", verified: true }]);
+  });
+});
+
+describe("telling the broker what image the machine runs on (SESSION-2)", () => {
+  it("says it once, at the start, before any command; says nothing when it does not know, and goes on when the broker refuses the kind", async () => {
+    const IMAGE = "registry.test/worker@sha256:" + "6".repeat(64);
+    const w = await world({ image: IMAGE });
+    await runEnvironmentSession(w.input);
+    expect(w.callbacks.filter((body) => body["kind"] === "image")).toEqual([{ kind: "image", image: IMAGE }]);
+    const none = await world();
+    await runEnvironmentSession(none.input);
+    expect(none.callbacks.some((body) => body["kind"] === "image")).toBe(false);
+    const refused = await world({ image: IMAGE });
+    const original = refused.input.ports;
+    refused.input.ports = { ...original, callback: async (body) => { if ((body as { kind?: string }).kind === "image") throw new Error("unknown kind"); return original.callback(body); } };
+    await runEnvironmentSession(refused.input);
+    expect(refused.rows()).toMatchObject([{ outcome: "ok", verified: true }]);
+  });
+});
+
+describe("a broker that does not know the repository of a command (SESSION-2)", () => {
+  // The broker one release older reads a journal entry with the strict schema it had: an entry with a member it does not know (`repo`) is refused and counted, the rest are stored.
+  const oldBroker = (stored: Array<Record<string, unknown>>) => (entries: Array<{ repo?: string }>) => {
+    let refused = 0;
+    for (const entry of entries) { if (!("repo" in entry) && SetupJournalEntrySchema.safeParse(entry).success) stored.push(entry); else refused += 1; }
+    return { stored: entries.length - refused, repeated: 0, refused };
+  };
+
+  it("sends the refused commands again without it and leaves it out for the rest of the run, so the Terminal keeps every command", async () => {
+    const stored: Array<Record<string, unknown>> = [];
+    const w = await world({ repos: ["web", "api"], journalAnswer: oldBroker(stored) });
+    await runEnvironmentSession(w.input);
+    const sent = w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ n: number; repo?: string }>);
+    const numbers = [...new Set(sent.map((entry) => entry.n))];
+    expect(numbers.length).toBeGreaterThan(4);
+    // Every command the run ran reached the old broker's store, none with a repository.
+    expect(new Set(stored.map((entry) => entry["n"]))).toEqual(new Set(numbers));
+    expect(stored.every((entry) => entry["repo"] === undefined)).toBe(true);
+    // Only the first batch was sent with it; after that the run leaves it out.
+    const batches = w.callbacks.filter((body) => body["kind"] === "journal").map((body) => body["entries"] as Array<{ repo?: string }>);
+    expect(batches.slice(2).every((batch) => batch.every((entry) => entry.repo === undefined))).toBe(true);
+  });
+
+  it("keeps sending it to a broker that reads it", async () => {
+    const w = await world({ repos: ["web", "api"], journalAnswer: (entries) => ({ stored: entries.length, repeated: 0, refused: 0 }) });
+    await runEnvironmentSession(w.input);
+    const sent = w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ repo?: string }>);
+    expect(sent.length).toBeGreaterThan(2);
+    expect(sent.every((entry) => entry.repo !== undefined)).toBe(true);
   });
 });

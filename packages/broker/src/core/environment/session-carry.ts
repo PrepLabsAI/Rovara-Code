@@ -7,7 +7,9 @@
 // A kept row is COPIED under the new task (`REPO#<newTask>#<repo>`, `carriedFrom` the run it was first made in) in the same transaction as the new run's start, so the new run's read is complete and a reload shows the
 // whole picture. The copies are bounded (a start transaction has item and size limits): a row that does not fit is simply not kept, so it runs again. The worker never sees a kept repository, and a `repo_result` for one is
 // refused (it is not one of the run's pinned repositories).
-import { when, type DocumentStore, type TransactItem } from "@agentx/contracts";
+import { z } from "zod";
+import { change, when, type DocumentStore, type TransactItem } from "@agentx/contracts";
+import { taskKey } from "../task-flow/keys.js";
 import { environmentRepoRowKey, expiryOf, type RunScope } from "../setup-agent/keys.js";
 import { rowItemsOf } from "./session-lines.js";
 
@@ -26,13 +28,13 @@ export interface CarryInput {
   earlier: { taskId: string; rows: ReadonlyMap<string, Record<string, unknown>> };
   /** Repositories the person named: they always run. */
   forced: ReadonlySet<string>;
-  /** The machine image in use now (undefined: the install names none). */
+  /** The image workers run on now. Undefined: not known, so nothing is kept (fail closed). */
   image: string | undefined;
 }
 
 const keeps = (row: Record<string, unknown> | undefined, now: CarryInput["repositories"][number], image: string | undefined): row is Record<string, unknown> =>
   row !== undefined && row["outcome"] === "ok" && row["verified"] === true && row["commit"] === now.head
-  && ((typeof row["baseRevision"] === "number" ? row["baseRevision"] : 0) === now.revision) && (typeof row["image"] === "string" ? row["image"] : undefined) === image;
+  && ((typeof row["baseRevision"] === "number" ? row["baseRevision"] : 0) === now.revision) && image !== undefined && row["image"] === image;
 
 /** Which repositories are kept from the earlier run (within the copy bounds); the rest are to run. */
 export function planCarry(input: CarryInput): Carried[] {
@@ -41,7 +43,7 @@ export function planCarry(input: CarryInput): Carried[] {
   for (const now of input.repositories) {
     const row = input.earlier.rows.get(now.repo);
     if (input.forced.has(now.repo) || !keeps(row, now, input.image) || carried.length >= CARRY_MAX_ROWS) continue;
-    const size = JSON.stringify(row).length;
+    const size = Buffer.byteLength(JSON.stringify(row), "utf8");
     if (bytes + size > CARRY_MAX_BYTES) continue;
     bytes += size;
     // A row kept before keeps its first run as its source: "Kept from the earlier run" always names where the proof was made.
@@ -76,3 +78,11 @@ export const ownSpendOf = (rows: Iterable<Record<string, unknown>>): number => {
   for (const row of rows) if (row["carriedFrom"] === undefined && typeof row["aiCents"] === "number") total += row["aiCents"];
   return total;
 };
+
+/** The `image` callback: the image of the machine that runs this Get ready run, as the worker names it at its start. Kept once on the run's task (the first stands) and copied onto each row. A body that is not a plain image name is ignored. */
+export async function recordRunImage(deps: { store: Pick<DocumentStore, "update"> }, run: RunScope, body: unknown): Promise<{ stored: boolean }> {
+  const parsed = z.object({ kind: z.literal("image"), image: z.string().min(1).max(300).regex(/^[A-Za-z0-9._:/@-]+$/u) }).strict().safeParse(body);
+  if (!parsed.success) return { stored: false };
+  const written = await deps.store.update({ key: taskKey(run.taskId), ops: [change.setIfAbsent("environmentRunImage", parsed.data.image)], condition: when.present() });
+  return { stored: written.applied };
+}

@@ -8,6 +8,7 @@ import { createSessionRoutes } from "../../packages/broker/src/core-host/app/ses
 import { taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { routeHostedEnvironmentSession, type HostedSessionInput } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { recordRepoResult } from "../../packages/broker/src/core/environment/session.js";
+import { recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
 import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMPANY, createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
@@ -15,7 +16,7 @@ import { COMPANY, createHarness, definition, newRequestId, type Harness } from "
 interface Body { taskId: string; sessionId?: string; delivery?: { state: string; reason?: string }; session?: { sessionId: string }; repos: Array<{ repo: string; startedFrom?: string; readiness?: { key: string } }>; carried?: unknown }
 const BASE = "/v1/dev/projects/payments/environment/session";
 const HEADS: Record<string, string> = { demo: "a".repeat(40), other: "b".repeat(40) };
-const IMAGE = `sha256:${"3".repeat(64)}`;
+const IMAGE = `registry.test/worker@sha256:${"3".repeat(64)}`;
 
 async function world() {
   const h = createHarness();
@@ -51,6 +52,8 @@ describe("Continue through the real start", () => {
     expect(first.status).toBe(202);
     expect(first.body.repos).toEqual([{ repo: "demo", startedFrom: "scan" }, { repo: "other", startedFrom: "scan" }]);
     const store = h.store;
+    // The worker names the image of its machine at the start of its run, and the row copies it.
+    await recordRunImage({ store }, { orgId: COMPANY, project: "payments", taskId: first.body.taskId }, { kind: "image", image: IMAGE });
     await recordRepoResult({ store, now: () => h.clock.now }, { orgId: COMPANY, project: "payments", taskId: first.body.taskId }, rowOf("demo"));
     await endRun(h, first.body.taskId);
 
@@ -61,8 +64,8 @@ describe("Continue through the real start", () => {
     expect(kept?.["row"]).toMatchObject({ repo: "demo", outcome: "ok", verified: true, carriedFrom: first.body.taskId, image: IMAGE });
     // The note is the person's message in the run's session, delivered with the first prompt, and the descriptor holds it framed with the person's fixed label.
     const task = await store.get(taskKey(second.body.taskId));
-    const environmentRun = task?.["environmentRun"] as { continueOf: string; note: { text: string; sender: string }; image: string };
-    expect([environmentRun.continueOf, environmentRun.note.text, environmentRun.image]).toEqual([first.body.taskId, "use pnpm for other", IMAGE]);
+    const environmentRun = task?.["environmentRun"] as { continueOf: string; note: { text: string; sender: string } };
+    expect([environmentRun.continueOf, environmentRun.note.text]).toEqual([first.body.taskId, "use pnpm for other"]);
     expect(environmentRun.note.sender).toMatch(/^person p_[0-9a-f]{6}$/u);
     const messages = (await store.query({ pk: agentSessionKey(COMPANY, taskSessionId(second.body.taskId), "META").pk, sk: { op: "beginsWith", prefix: "MESSAGE#msg_" } })).items;
     expect(messages).toHaveLength(1);

@@ -28,6 +28,7 @@ import { recordEvalDiscovery, type EvalDiscoveryLogEvent } from "./eval-discover
 import { recordEvalDependencyList, type EvalDependencyListLogEvent } from "./eval-dependency-list.js";
 import { recordRepoResult, startLinesFor } from "../environment/session.js";
 import { recordLocations } from "../environment/session-locations.js";
+import { recordRunImage } from "../environment/session-carry.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { createStandInDataStore } from "../test-env/standin-data-store.js";
 import { NO_PROD_DENY } from "../proof/evidence-guard.js";
@@ -83,6 +84,8 @@ export const SetupAgentCallbackBodySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("lines"), repo: z.string().min(1).max(200) }).strict(),
   /** SESSION-2: the knowledge, rules and tool-server places the run found in the clones (found, not saved). Read strictly by `recordLocations`. */
   z.object({ kind: z.literal("locations") }).passthrough(),
+  /** SESSION-2: the image of the machine the run is on, kept once and copied onto each row (a Continue keeps a row only on the image workers use now). Best effort: an older broker refuses the kind and the worker goes on. */
+  z.object({ kind: z.literal("image") }).passthrough(),
 ]);
 export type SetupAgentCallbackBody = z.infer<typeof SetupAgentCallbackBodySchema>;
 
@@ -149,6 +152,8 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
       return await recordEvalDependencyList({ ...table, ...(deps.log === undefined ? {} : { log: deps.log }) }, run, body.list);
     case "repo_result":
       return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
+    case "image":
+      return await recordRunImage({ store: deps.store }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "locations":
       return await recordLocations({ store: deps.store, now: deps.now }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "lines":

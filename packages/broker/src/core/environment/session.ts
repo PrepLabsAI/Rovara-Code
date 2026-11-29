@@ -56,8 +56,11 @@ export interface EnvironmentSessionDeps extends SetupAgentReadDeps {
   scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
   /** The task a request id already started for this person (the start's idempotency record), if any. */
   earlier?: ((requestId: string) => Promise<string | undefined>) | undefined;
-  /** The machine image the proof runs on now (its digest), or undefined when the install names none. A Continue keeps a row only on the same one. */
-  image?: (() => string | undefined) | undefined;
+  /**
+   * The image workers run on now (the install's worker image setting), or undefined when it is not known. A Continue keeps a proved row only when the machine that proved it ran on exactly this image, so an unknown image keeps
+   * nothing (a repository that passes costs only machine minutes to run again).
+   */
+  image?: (() => Promise<string | undefined> | string | undefined) | undefined;
   /** The fixed label the AI knows the person who pressed by (the same one a live message has). Needed only for a start with a `note`. */
   sender?: string | undefined;
 }
@@ -105,17 +108,17 @@ const NOTHING_TO_CONTINUE = "Every repository of the last run is already ready, 
 /** What a person typed with the press, cleaned as a message to the agent is (redacted, control characters out), or the refusal for text that is nothing once cleaned. */
 export const cleanNote = (text: string): string => [...redactText(text).replace(/(?![\t\n\r])[\p{Cc}\p{Cf}]/gu, "").trim()].slice(0, 500).join("");
 
-interface RunPlan { descriptor: Pick<Descriptor, "repos"> & Partial<Pick<Descriptor, "continueOf" | "carried" | "earlierAiCents" | "image" | "note">>; carried: Carried[] }
+interface RunPlan { descriptor: Pick<Descriptor, "repos"> & Partial<Pick<Descriptor, "continueOf" | "carried" | "earlierAiCents" | "note">>; carried: Carried[] }
 
 /** What the run covers and where each repository starts from: all code repositories (or the ones named) pinned at their heads; for a Continue, the ones the earlier run proved are kept and only the rest are run. */
 async function planRun(deps: EnvironmentSessionDeps, project: string, stored: unknown, body: { repos?: string[] | undefined; continueOf?: string | undefined; note?: string | undefined }, lastTaskId: string | undefined): Promise<RunPlan> {
   const repositories = environmentRepositoriesOf(stored);
   const named = body.repos === undefined ? undefined : new Set(body.repos);
   if (repositories.length === 0 || (named !== undefined && (named.size === 0 || [...named].some((name) => !repositories.some((repository) => repository.name === name))))) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
-  const image = deps.image?.();
+  const image = await deps.image?.();
   const note = noteOf(deps, body.note);
   const now = await standingOfRepositories(deps, project, repositories.filter((entry) => body.continueOf !== undefined || named === undefined || named.has(entry.name)));
-  const common = { ...(image === undefined ? {} : { image }), ...(note === undefined ? {} : { note }) };
+  const common = note === undefined ? {} : { note };
   if (body.continueOf === undefined) return { descriptor: { repos: [...now].map(([repo, entry]) => pinOf(repo, entry.head, entry.saved, undefined)), ...common }, carried: [] };
   const earlier = await lastRunOf(deps, project, body.continueOf, lastTaskId);
   const rows = await earlierRowsOf(deps.store, { orgId: deps.companyId, project, taskId: body.continueOf });
@@ -352,7 +355,7 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   const pinned = pinnedFor(task, body);
   // The first row stands: a repeat is answered before anything is scanned (a scan that is not `read` is not remembered, so a repeat would pay the host calls again).
   if (await deps.store.get(environmentRepoRowKey(run, body.repo)) !== undefined) return { stored: false, repeated: true };
-  const row = await rowOf(deps, run, body, pinned, task?.environmentRun?.image);
+  const row = await rowOf(deps, run, body, pinned, task?.environmentRunImage);
   const written = await deps.store.put({
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
     condition: when.absent(),
