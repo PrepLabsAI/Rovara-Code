@@ -14,6 +14,7 @@
 //     share is refused as before. So the share cells below are all "shown", and `ADMITTED_BY` lets both kinds of share into every part of the page: the task read, the events, the timeline, the question box (answers), the spec, the checks and their files, the code changes, the diff, the plan, the proof and the comments.
 import { rethrowMembershipReadFailure } from "../membership-read.js";
 import { AgentXError, agentXError, type OrgRole, type Principal } from "@agentx/contracts";
+import { taskMay } from "../../developer/role-may.js";
 import { taskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
@@ -129,7 +130,7 @@ function refusal(read: TaskRead, taskId: string): AgentXError {
 /** Figures belong to the stored task owner or a live company admin: a co-owner's right to act does not disclose another person's money (DEC 254zzz398). Scope budgets stay private. */
 export function maySeeTaskMoney(input: { companyId: string; membershipCompanyId: string; principal: Pick<Principal, "companyId" | "personId">; scriptToken: boolean; role: OrgRole | undefined; task: Pick<TaskRecord, "companyId" | "developerId"> & { developerName?: unknown } }): boolean {
   return !input.scriptToken && input.principal.companyId === input.companyId && input.membershipCompanyId === input.companyId && input.task.companyId === input.companyId
-    && (input.role === "owner" || input.role === "admin" || input.role === "member" && taskOwnerView(input.task)?.developerId === input.principal.personId);
+    && taskMay(input.role, "task.money.view", taskOwnerView(input.task)?.developerId === input.principal.personId ? "requester" : undefined);
 }
 
 /**

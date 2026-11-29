@@ -5,13 +5,15 @@
 // A person who may not read the task gets no standing at all: the surface says "not found", never "not yours", so a task's existence is not told to someone who cannot see it.
 import { AgentXError } from "@agentx/contracts";
 import { can, standingOf as capabilityStandingOf } from "@preplabsai/rovara-code-api";
+import { roleMay } from "../../developer/role-may.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { loadTaskAsOwner } from "../task-flow/owner-round.js";
 import { decideTaskRead } from "../task-flow/read-rule.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import type { ActionCaller, Standing, WhoRule } from "./types.js";
 
-const isCompanyAdmin = (role: unknown): boolean => role === "owner" || role === "admin";
+/** A live company owner or admin: the company part of the stop row (the matrix test pins it equal to the People view row, the other row a company admin's standing reaches). */
+const isCompanyAdmin = (role: unknown): boolean => roleMay(role, "task.stop");
 
 /** The person's standing now, or undefined when they may not read the task (or it is not of the company this runtime serves, or they hold a script token). */
 export async function standingOf(deps: TaskFlowDeps, caller: ActionCaller, task: TaskRecord): Promise<Standing | undefined> {

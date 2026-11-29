@@ -96,7 +96,7 @@ import {
 import { PEOPLE_CONFIRM_PAGE } from "./people-confirm-web.js";
 import { PEOPLE_CONFIRM_API } from "./people-confirm-web.js";
 import { createPeopleConfirmWeb } from "./people-confirm-web.js";
-import { grantMay, roleMay } from "../developer/role-may.js";
+import { grantMay, holdsAdministratorGrant, roleMay, taskMay } from "../developer/role-may.js";
 export type { ChannelMembersInvokeResult, SignInClientRegistry };
 
 export interface DeveloperApiConfiguration {
@@ -1551,7 +1551,7 @@ async function resolveSetupStatusPermissions(
   const membership = companyId === undefined ? undefined : await deps.companies?.membershipOf?.(person.developerId);
   const role = membership !== undefined && membership.companyId === companyId ? membership.role : undefined;
   const own = await projectGrant({ ...memberActions(deps), documentClient: scopeClient }, project, person.developerId, requireNamedCompany(companyId));
-  const projectAdmin = own?.role === "administrator";
+  const projectAdmin = holdsAdministratorGrant(own?.role);
   const mayChange = (companyId === undefined && person.administrator) || grantMay(role, "project.setup.skip", { name: project, role: own?.role });
   return { role, projectAdmin, mayChange };
 }
@@ -2357,8 +2357,7 @@ export function developerTaskRouteDependencies(
       if (reader === undefined) return own;
       const membership = await reader.membershipOf?.(caller.developerId);
       if (membership === undefined) return own && await reader.companyOf(caller.developerId) === taskCompanyId(task);
-      return membership.companyId === taskCompanyId(task)
-        && (own || membership.role === "owner" || membership.role === "admin");
+      return membership.companyId === taskCompanyId(task) && taskMay(membership.role, "task.money.view", own ? "requester" : undefined);
     },
     issuer: deps.developer.issuer,
     actions: deps.tasks!,
@@ -2973,8 +2972,9 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   const companyId = checked || commenting ? await resolveCompany(checkedCompanies, caller.developerId) : undefined;
   const taskDeps = developerTaskRouteDependencies(scope === undefined ? deps : { ...deps, documentClient: scope.client }, caller);
   if (checked && companies !== undefined) {
+    // A deployment that reads no membership (`membership` stays unread) has always let the requester alone decide: the role defaults to a member's, as `grantMay` does.
     taskDeps.taskMoneyVisible = async (task) => recordInCompany(task, companyId)
-      && (taskOwnerView(task)?.developerId === caller.developerId || membership?.role === "owner" || membership?.role === "admin");
+      && taskMay(membership?.role ?? "member", "task.money.view", taskOwnerView(task)?.developerId === caller.developerId ? "requester" : undefined);
   }
   const checkedDeps = wrapTaskDepsForCompanyReads(taskDeps, scope);
   const result = await routeDeveloperTaskRequest({

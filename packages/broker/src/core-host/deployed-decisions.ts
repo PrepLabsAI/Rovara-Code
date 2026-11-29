@@ -42,7 +42,8 @@ import { designTouchesOf, isReviewedDesign } from "../core/design-review/decisio
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import { createPlaybookService, type PlaybookService } from "../core/playbook/service.js";
 import { createCodeHostPlaybookSource } from "../core/playbook/source.js";
-import type { SessionCompanyRole, SessionMembers, SessionPerson, SessionProjectRole } from "../core/sessions/access.js";
+import type { SessionCompanyRole, SessionMembers, SessionPerson } from "../core/sessions/access.js";
+import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role-may.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
@@ -114,8 +115,6 @@ export async function liveGrant(people: DeployedPeople, personId: string, projec
 
 /** The company role a session level reads: the membership role as it is (owner, admin, member). An auditor role is not a membership role on the broker, so none is given. */
 const SESSION_COMPANY_ROLE: Readonly<Record<OrgRole, SessionCompanyRole>> = { owner: "owner", admin: "admin", member: "member" };
-/** The project role a grant gives: a project administrator maintains it, a developer contributes. */
-const SESSION_PROJECT_ROLE: Readonly<Record<"developer" | "administrator", SessionProjectRole>> = { administrator: "maintainer", developer: "contributor" };
 
 /**
  * The deployed session levels for one company. The person is the principal the broker's sign-in vouched for: it must name this company and be the very person the session layer asks about (its
@@ -139,7 +138,8 @@ export function deployedSessionMembers(companyId: OrgId, people: DeployedPeople)
       const personId = personOf(person);
       if (personId === undefined || (await liveMemberRole(people, companyId, personId)) === undefined) return undefined;
       const grant = await liveGrant(people, personId, project);
-      return grant === undefined ? undefined : SESSION_PROJECT_ROLE[grant];
+      // The project role a grant gives: a project administrator maintains it, a developer contributes (the one mapping, `engineProjectRole`).
+      return grant === undefined ? undefined : engineProjectRole(undefined, grant);
     },
   };
 }
@@ -216,10 +216,10 @@ async function ownerActingFor(deps: TaskFlowDeps, principal: Principal, task: { 
 /**
  * Whether a plan card shows its money to this viewer: a company admin, the task's starter, or the person the task's next step is charged to (its current owner once it was handed or taken over; a read that fails shows none).
  */
-async function moneyShownTo(deps: TaskFlowDeps, task: TaskRecord, viewer: { principal: Principal; admin: boolean }): Promise<boolean> {
-  if (viewer.admin || taskOwnerView(task)?.developerId === viewer.principal.personId) return true;
+async function moneyShownTo(deps: TaskFlowDeps, task: TaskRecord, viewer: { principal: Principal; role: OrgRole }): Promise<boolean> {
+  if (taskMay(viewer.role, "task.money.view", taskOwnerView(task)?.developerId === viewer.principal.personId ? "requester" : undefined)) return true;
   const payer = await deps.access.checkStep(task).catch(() => undefined);
-  return payer?.allowed === true && payer.owner?.personId === viewer.principal.personId;
+  return payer?.allowed === true && payer.owner?.personId === viewer.principal.personId && taskMay(viewer.role, "task.money.view", "requester");
 }
 
 /** The decision gate's own owner rule for a verified approver: the company's live owner rule for this approver, on the task and workflow as the decision reads them (anything unreadable is no owner). */
@@ -309,7 +309,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   };
 
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
-  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; admin: boolean }): Promise<DecisionItem | undefined> => {
+  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }): Promise<DecisionItem | undefined> => {
     const waiting = waitingDocument(task);
     if (waiting === undefined) return undefined;
     const { workflow, artifact, type } = waiting;
@@ -329,8 +329,8 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
       // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.
       const mayFile = await deps.access.canAct(viewer.principal, task).catch(() => false);
-      const manager = viewer.admin || (await liveGrant(people, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined))) === "administrator";
-      const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: viewer.admin });
+      const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: await liveGrant(people, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)) });
+      const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
       return {
         ...(planFeature === undefined ? {} : { planFeature }),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, claims, untestedClaims: facts.untestedClaims,
@@ -349,7 +349,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       const personId = personOfCaller(companyId, caller);
       const memberRole = personId === undefined ? undefined : await liveMemberRole(people, companyId, personId);
       if (personId === undefined || memberRole === undefined) return [];
-      const viewer = { principal: caller.principal, admin: memberRole === "owner" || memberRole === "admin" };
+      const viewer = { principal: caller.principal, role: memberRole };
       const grants = new Map<string, Promise<boolean>>();
       const granted = (project: string): Promise<boolean> => {
         let found = grants.get(project);
@@ -397,7 +397,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
       if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
       // The websites a setup run asked for: only the people who may decide one (a company owner or admin) are shown the card.
-      items.push(...await setupHostItems({ store: deps.store, now: nowMs }, companyId, viewer.admin, log));
+      items.push(...await setupHostItems({ store: deps.store, now: nowMs }, companyId, roleMay(viewer.role, "project.setup.website"), log));
       items.push(...await knownFailing.items(companyId, caller.principal));
       return items;
     },

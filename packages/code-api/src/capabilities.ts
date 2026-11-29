@@ -19,9 +19,9 @@ export const STANDING_PROJECT_ROLES = Object.freeze(["project_admin", "contribut
 export type StandingProjectRole = (typeof STANDING_PROJECT_ROLES)[number];
 /**
  * The person's relation to ONE task, as Code's live People list and read rules say it: `owner` (the person it runs for now, or a co-owner), `commenter` and `viewer` (People entries), `reader` (the read rule
- * admits them some other way). A denied person has no relation.
+ * admits them some other way), `requester` (whose money it is: the stored starter, or the person the task's next step is charged to; a People co-owner is NOT one, DEC 254zzz398). A denied person has no relation.
  */
-export const STANDING_TASK_RELATIONS = Object.freeze(["owner", "commenter", "viewer", "reader"] as const);
+export const STANDING_TASK_RELATIONS = Object.freeze(["owner", "commenter", "viewer", "reader", "requester"] as const);
 export type StandingTaskRelation = (typeof STANDING_TASK_RELATIONS)[number];
 /** The permissions a key (script token) can hold; a row that a key may reach names the one it needs. */
 export const KEY_PERMISSIONS = Object.freeze(["read", "start", "lessons", "wiki"] as const);
@@ -120,6 +120,16 @@ const ROWS = {
   "task.share": { company: OWNER_ADMIN, project: ["project_admin"], words: "Change a task's share mode" },
   "task.merge": { company: OWNER_ADMIN, project: ["project_admin"], words: "Merge a task's pull requests" },
   "project.read": { company: OWNER_ADMIN, project: ["project_admin", "contributor", "collaborator", "viewer"], words: "Read a project" },
+  // Tasks, sessions and keys (PR 2c). Each row's holders are copied from the site it replaced; the grid in tests/contract/capabilities-matrix.test.ts was written from those sites first.
+  // A task's cost is read by a company owner or admin and by the task's requester; a People co-owner acts on the task but does not read another person's money (DEC 254zzz398). A key never reads it (no key permission).
+  "task.money.view": { company: OWNER_ADMIN, task: ["requester"], words: "See what a task cost" },
+  "task.readers": { task: ["owner"], words: "Choose who else may read a task" },
+  // Keys (script tokens): who may make one, see everyone's and revoke anyone's. The project's administrator joins `keys.create` with the KEYS lane, together with the rule that a key shrinks when its creator does.
+  "keys.create": { company: OWNER_ADMIN, words: "Make an API key" },
+  "keys.list_all": { company: OWNER_ADMIN, words: "See every API key of the company" },
+  "keys.revoke_any": { company: OWNER_ADMIN, words: "Revoke anyone's API key" },
+  // The wiki's working roles: the project's administrator and a contributor correct the wiki; a company owner or admin does so as the project's maintainer (the engine-role mapping gives them that word).
+  "project.wiki.correct": { project: ["project_admin", "contributor"], words: "Correct the project's wiki" },
 } as const satisfies Record<string, Capability>;
 export type CapabilityId = keyof typeof ROWS;
 /** The table, frozen row by row and list by list: nothing can change an answer at run time (a view of it must copy before it hands a list out). */

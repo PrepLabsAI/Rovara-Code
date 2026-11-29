@@ -39,7 +39,7 @@
 //   - A start needs the company on the core for NEW tasks and the install's model gateway (which meters the run); otherwise a fixed 503 and nothing is written.
 //   - Bodies are the core's strict schemas (a request id and nothing else for start and stop: limits, payer and goal never come from the client).
 import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
-import { routeNotServed, errorBody, AgentXError, SetupHostSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, SetupHostSchema, agentXError, type AuditEvent, type AuditSink, type OrgId, type OrgRole } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { startTask } from "../core/task-flow/start.js";
@@ -93,8 +93,11 @@ export const SETUP_PROOF_UNAVAILABLE = "Your approval could not be proved just n
 
 /** Why a person may manage a project's setup run, as the audit record names it. */
 export type SetupRunBasis = "company-owner" | "company-admin" | "project-admin";
-/** A person's standing on one project of their company, read live: `manage` (with its basis), `view`, or `none`. */
-export type SetupRunStanding = { access: "manage"; basis: SetupRunBasis } | { access: "view" | "none" };
+/**
+ * A person's standing on one project of their company, read live: `manage` (with its basis), `view`, or `none`. A `manage` standing made by the wiring carries the live facts it was made from, the person's company
+ * role and project grant (`companyRole`, `grant`): the consumers ask the capability table from those (`standingMay`), and the basis word is the audit word only. A standing without them (a hand-built one) is read through its basis.
+ */
+export type SetupRunStanding = { access: "manage"; basis: SetupRunBasis; companyRole?: OrgRole; grant?: "developer" | "administrator" | undefined } | { access: "view" | "none" };
 
 /** What the deployment wires for the hosted setup run (aws/core-engine-root.ts). */
 export interface HostedSetupRunWiring {
