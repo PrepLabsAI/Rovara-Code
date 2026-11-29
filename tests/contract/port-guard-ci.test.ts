@@ -19,8 +19,8 @@ describe("CI runs on code/next and checks the port there (docs/porting.md), and 
 
   it("keeps the port guard a check of its own, outside `quick` and the `local` gate, with nothing waiting on it", async () => {
     const { jobs } = await workflow();
-    expect(jobs.local!.needs).toEqual(["plan", "quick", "typecheck", "build", "test", "linux-runtime", "ci-mode", "release-check"]);
-    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck"]);
+    expect(jobs.local!.needs).toEqual(["plan", "quick", "typecheck", "build", "test", "linux-runtime", "ci-mode", "release-check", "worker-image"]);
+    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck", "worker-image"]);
     for (const [name, job] of Object.entries(jobs)) expect(JSON.stringify(job.needs ?? []), name).not.toContain("port-guard");
     expect(jobs.quick!.steps.map((step) => step.run ?? "").join("\n")).not.toContain("port-guard");
   });
@@ -86,7 +86,8 @@ describe("CI runs on code/next and checks the port there (docs/porting.md), and 
 
   it("gives no other job a secret or a wider permission than before", async () => {
     const source = await readFile(".github/workflows/ci.yml", "utf8");
-    expect([...source.matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1])).toEqual(["GITHUB_TOKEN"]);
+    // X86 PR-2: the worker-image job logs in to the GHCR mirror with the workflow's own read-only token (packages: read), the same use the build jobs already make; no other secret.
+    expect([...source.matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1])).toEqual(["GITHUB_TOKEN", "GITHUB_TOKEN"]);
   });
 
   it("plans the device emulator job like linux-runtime, keeps it out of the local gate until its first run has been read, and gives it no secret, no token and no permission beyond the workflow's contents: read (DEC 248)", async () => {
