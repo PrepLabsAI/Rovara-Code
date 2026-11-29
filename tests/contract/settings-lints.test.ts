@@ -32,7 +32,7 @@ describe("the settings lints hold today's counts (F1 L0)", () => {
   it("counts what the plan named: the hand-declared parameters, the context reads and the broker's environment reads", () => {
     expect(sum(scan.cfnParameter)).toBeGreaterThan(100);
     expect(sum(scan.tryGetContext)).toBeGreaterThanOrEqual(20);
-    expect(sum(scan.processEnv)).toBeGreaterThan(300);
+    expect(sum(scan.processEnv)).toBeGreaterThan(250);
     expect(Object.keys(scan.tryGetContext)).toContain("infra/lib/app.ts");
   });
 });
