@@ -18,7 +18,7 @@ import { createSetupProposalSubject } from "../core/setup-agent/apply.js";
 import { createBrowserApprovalSteps } from "../core/setup-agent/browser-testing-approval.js";
 import { createEvalSpendSubject } from "../core/setup-agent/eval-spend.js";
 import { createSetupHostSubject } from "../core/setup-agent/host-ask.js";
-import { SETUP_RISK_APPROVER, setupApproverAllows, setupHostApproverAllows, type SetupApproverStanding, type SetupRisk } from "../core/setup-agent/setup-risk.js";
+import { setupApproverWord, setupApproverAllows, setupHostApproverAllows, type SetupApproverStanding, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { deployedSessionMembers } from "./deployed-decisions.js";
 import { issueEvalSpendApprovalProof, issueSetupHostApprovalProof, issueSetupApprovalProof, type SetupHostApprovalProofInput, type SetupApprovalProofInput } from "./hosted-approvers.js";
@@ -28,7 +28,7 @@ export const SETUP_HOST_NEEDS_ADMIN = "An address for a setup run changes what t
 export const SETUP_NEEDS_MAINTAINER = "Only the project's maintainers, or a company owner or admin, can decide this setup.";
 
 /** The words of a refusal by the candidate's risk and the answer (any maintainer may reject). */
-export const setupApproverRefusal = (risk: SetupRisk, outcome: "approve" | "reject"): string => (outcome === "approve" && SETUP_RISK_APPROVER[risk] === "admin" ? SETUP_NEEDS_ADMIN : SETUP_NEEDS_MAINTAINER);
+export const setupApproverRefusal = (risk: SetupRisk, outcome: "approve" | "reject"): string => (outcome === "approve" && setupApproverWord(risk) === "admin" ? SETUP_NEEDS_ADMIN : SETUP_NEEDS_MAINTAINER);
 
 /** The request id a page decides a waiting candidate under: one per candidate digest and revision (the laptop's rule, local/app/setup-agent.ts `proposalRequestId`). */
 export const setupDecisionRequestId = (digest: string, candidateRevision: number): string => `setup-${digest.slice(0, 40)}-${String(candidateRevision)}`;

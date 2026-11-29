@@ -1,10 +1,14 @@
 // What the project's Environment panel shows of the saved environment image, and its Reset. The panel carries fixed words, counts and times only (contracts `app-saved-env.ts`): no
 // digest, repository, command or secret. Reset is for a maintainer of the project: the role is checked HERE, from the role the route read for the caller, before any row is written; a viewer or a contributor
 // changes nothing and is not audited as having asked. With the saved-environments switch off the panel does not exist (`disabled`).
-import { SAVED_ENV_PANEL_FAILURES, projectAllows, type ProjectRole, type SavedEnvPanel } from "@agentx/contracts";
+import { SAVED_ENV_PANEL_FAILURES, type ProjectRole, type SavedEnvPanel } from "@agentx/contracts";
+import { can, standingOf } from "@preplabsai/rovara-code-api";
 import { requestReset, type SavedEnvDeps, type SavedEnvState, type SavedEnvStoreDeps } from "./saved-env.js";
 
 const DAY_MS = 86_400_000;
+
+/** Whether this project role may reset the saved environment or change its setting (the capability table's row `project.saved_env`: the project's maintainer). The panel knows only the project role, and its caller is a live company member. */
+const mayEdit = (role: ProjectRole): boolean => can(standingOf({ companyRole: "member", project: { role }, scriptToken: null }), "project.saved_env").allowed;
 
 /** The fixed word of a failure, or "failed" for anything else (a stored reason is never passed on as text). */
 function failureWord(stored: string): (typeof SAVED_ENV_PANEL_FAILURES)[number] {
@@ -24,10 +28,10 @@ export function panelView(state: SavedEnvState | undefined, nowMs: number, role:
     ...(rebuild === undefined ? {} : { rebuild }),
     ...(state?.lastRebuildReason === undefined ? {} : { lastRebuildReason: state.lastRebuildReason }),
     ...(failure === undefined ? {} : { lastFailure: failure }),
-    canReset: projectAllows(role, "edit_settings") && state?.archived !== true && state?.deleted !== true,
+    canReset: mayEdit(role) && state?.archived !== true && state?.deleted !== true,
     // SV-1l: the project's own setting (on until a maintainer turns it off, as `setProjectEnabled` reads it), and whether to offer its control: the same right the setting route checks.
     enabled: state?.enabled ?? true,
-    canChangeSetting: projectAllows(role, "edit_settings"),
+    canChangeSetting: mayEdit(role),
   };
 }
 
@@ -44,7 +48,7 @@ export type ResetResult = { ok: true; status: "queued" | "in_flight" | "cooldown
 /** A maintainer pressed Reset: a rebuild is queued now (a fresh backoff does not apply), unless one is already waiting or running, a Reset was asked in the last 15 minutes, or this very press was already seen (`requestId`). `actorId` is the person, recorded in the audit entry. */
 export async function resetFromPanel(deps: SavedEnvDeps, ids: { orgId: string; projectId: string }, caller: { actorId: string; projectRole: ProjectRole; requestId: string }): Promise<ResetResult> {
   if (!deps.session.config.enabled) return { ok: false, reason: "disabled" };
-  if (!projectAllows(caller.projectRole, "edit_settings")) return { ok: false, reason: "not_maintainer" };
+  if (!mayEdit(caller.projectRole)) return { ok: false, reason: "not_maintainer" };
   const checked = await requestReset(deps, ids, caller.actorId, caller.requestId);
   if (!checked.ok) return { ok: false, reason: checked.reason };
   const panel = panelView(await deps.store.get(ids.orgId, ids.projectId), deps.now(), caller.projectRole);

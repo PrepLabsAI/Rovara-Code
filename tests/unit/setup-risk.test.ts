@@ -2,7 +2,7 @@
 // test commands; medium: test mocks; high: a website, a registry, an integration, the dev container, a command's environment, any other change and anything this code does not know.
 import { describe, expect, it } from "vitest";
 import type { ProjectCommand, ProjectDefinition } from "@agentx/contracts";
-import { classifySetupChange, setupApproverAllows } from "../../packages/broker/src/core/setup-agent/setup-risk.js";
+import { classifySetupChange, setupApproverAllows, setupApproverWord } from "../../packages/broker/src/core/setup-agent/setup-risk.js";
 
 const command = (executable: string, args: string[] = [], env?: Record<string, string>): ProjectCommand => ({ cwd: "repo/demo", executable, args, timeoutSeconds: 600, ...(env === undefined ? {} : { env }) });
 const base: ProjectDefinition = {
@@ -67,5 +67,13 @@ describe("setupApproverAllows", () => {
     expect(setupApproverAllows({ companyRole: "owner" }, "extreme" as never, "approve")).toBe(false);
     expect(setupApproverAllows({ companyRole: "owner" }, "low", "request_changes" as never)).toBe(false);
     expect(setupApproverAllows(undefined as never, "low", "approve")).toBe(false);
+  });
+});
+
+describe("setupApproverWord", () => {
+  it("says who approves at each risk, and an unknown risk is an admin's, never an error", () => {
+    expect([setupApproverWord("low"), setupApproverWord("medium"), setupApproverWord("high")]).toEqual(["maintainer", "maintainer", "admin"]);
+    expect(setupApproverWord("money" as never)).toBe("admin");
+    expect(setupApproverWord("constructor" as never)).toBe("admin");
   });
 });

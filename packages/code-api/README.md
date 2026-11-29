@@ -22,6 +22,10 @@ This folder's `package.json` is `private` on purpose, so a hand `npm publish` he
 
 The package ships compiled JavaScript and TypeScript types only (`dist/`), this README and the licence files. It holds the contracts, not the engine: it imports nothing but `zod` and its own files, and none of the broker's or worker's code.
 
+## Who may do what (`src/capabilities.ts`)
+
+One table of actions and who may take each: company roles, roles in the project asked about, relation to the task asked about, and (for the few rows a script token may reach) the token permission it needs. `standingOf` turns the facts a caller just read into a standing (unknown words hold nothing; a company role that does not parse gives no standing at all; a key is a required input and never defaults to a person) and `can(standing, row, { companyId, project })` answers yes or no. Pure, browser-safe, never throws. A client uses the same table to decide what to show; Code decides what is allowed. Changing who is in a row does not change the API shape; changing the table's types does.
+
 ## The event formats (`src/events/`)
 
 `AuditEventV2` (an entry of the audit trail) and `UsageEventV1` (a charge: an AI call or machine time, revised from an estimate to a final amount under one id) are the formats of the shared event log.
