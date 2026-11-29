@@ -114,6 +114,8 @@ describe("the one model gateway stack in a named environment (#1554, #1685)", ()
     const env = (serveTask.Properties.ContainerDefinitions as Array<{ Environment: Array<Record<string, unknown>> }>)[0]!.Environment;
     expect(env).toContainEqual({ Name: "GATEWAY_SEED_PRICES_ON_START", Value: "on" });
     expect(env).toContainEqual({ Name: "GATEWAY_ROVARA_AI_MODELS", Value: "on" });
+    // #1713: the offered list carries each model's list price on installs too.
+    expect(env).toContainEqual({ Name: "GATEWAY_OFFERED_PRICES", Value: "on" });
     expect(env.some((e) => e.Name === "GATEWAY_COMPANY_TABLE")).toBe(false);
     // Conditional provider secret entries must use PascalCase Name/Value for CloudFormation.
     const conditionalEnv = env.filter((e) => "Fn::If" in e);

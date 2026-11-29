@@ -1413,6 +1413,8 @@ export class ModelGatewayStack extends Stack {
           { name: STANDALONE_GATEWAY_ENV.standaloneProvider, value: standaloneProvider.valueAsString },
           { name: MODEL_GATEWAY_ENV.rovaraAiModels, value: "on" },
           { name: STANDALONE_GATEWAY_ENV.seedPricesOnStart, value: "on" },
+          // #1713: each offered model carries its list price, as on beta and production (`rovara company models` shows it; display only).
+          { name: MODEL_GATEWAY_ENV.offeredPrices, value: "on" },
           Fn.conditionIf(providerConditionId("anthropic"), { Name: MODEL_GATEWAY_ENV.anthropicKeySecret, Value: providerKeys.anthropic.valueAsString }, Aws.NO_VALUE),
           Fn.conditionIf(providerConditionId("openai"), { Name: STANDALONE_GATEWAY_ENV.openaiKeySecret, Value: providerKeys.openai.valueAsString }, Aws.NO_VALUE),
           Fn.conditionIf(providerConditionId("openrouter"), { Name: STANDALONE_GATEWAY_ENV.openrouterKeySecret, Value: providerKeys.openrouter.valueAsString }, Aws.NO_VALUE),

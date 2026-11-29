@@ -47,8 +47,10 @@ export async function readCompanyEngineModel(store: EngineModelRowReader, compan
  * The flow's `modelAccess` for one company: its own model on the gateway's agent route when it set one, else the install's route (the same answer, byte for byte). A setting that cannot
  * be read throws (the step is not dispatched on a guess).
  */
-export function companyEngineModelRoute(input: { store: EngineModelRowReader; companyId: OrgId; install: { route(): Promise<InvocationModelRoute | undefined> }; offered?: EngineModelOfferedReader | undefined }): { route(): Promise<InvocationModelRoute | undefined> } {
+export function companyEngineModelRoute(input: { store: EngineModelRowReader; companyId: OrgId; install: { route(): Promise<InvocationModelRoute | undefined> }; offered?: EngineModelOfferedReader | undefined }): { route(): Promise<InvocationModelRoute | undefined>; isCompanyModel(): Promise<boolean> } {
   return {
+    /** Whether the route is the company's own model (it set one), not the install's. Throws as `route` does when the setting cannot be read. */
+    async isCompanyModel() { return (await readCompanyEngineModel(input.store, input.companyId)) !== undefined; },
     async route() {
       const own = await readCompanyEngineModel(input.store, input.companyId);
       const route = own === undefined ? await input.install.route() : gatewayRouteOf(own);
