@@ -15630,7 +15630,7 @@ exports[`named environment templates > agentx-staging-runtime is unchanged 1`] =
     "ExecutorImageUri": {
       "AllowedPattern": "^(none|.+@sha256:[a-f0-9]{64})$",
       "Default": "none",
-      "Description": "Immutable private ECR linux/arm64 browser executor image URI, or none",
+      "Description": "Immutable private ECR linux/amd64 browser executor image URI, or none",
       "Type": "String",
     },
     "ModelFallback": {
@@ -15683,7 +15683,7 @@ exports[`named environment templates > agentx-staging-runtime is unchanged 1`] =
     },
     "WorkerImageUri": {
       "AllowedPattern": "^.+@sha256:[a-f0-9]{64}$",
-      "Description": "Immutable private ECR linux/arm64 worker image URI",
+      "Description": "Immutable private ECR linux/amd64 worker image URI",
       "Type": "String",
     },
   },
@@ -16029,7 +16029,7 @@ exports[`named environment templates > agentx-staging-slack is unchanged 1`] = `
     },
     "OrchestratorImageUri": {
       "AllowedPattern": "^.+@sha256:[a-f0-9]{64}$",
-      "Description": "Immutable private ECR linux/arm64 Slack orchestrator image URI",
+      "Description": "Immutable private ECR linux/amd64 Slack orchestrator image URI",
       "Type": "String",
     },
     "PermissionsBoundaryArn": {
@@ -17427,7 +17427,7 @@ exports[`named environment templates > agentx-staging-slack is unchanged 1`] = `
           "FARGATE",
         ],
         "RuntimePlatform": {
-          "CpuArchitecture": "ARM64",
+          "CpuArchitecture": "X86_64",
           "OperatingSystemFamily": "LINUX",
         },
         "Tags": [
