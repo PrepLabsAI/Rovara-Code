@@ -3,7 +3,7 @@
 // coreEngine.modelGatewayUrl` / `coreEngine.agentModel`, and kept across upgrades. Before this they could only be set by a template overlay, which every `agentx upgrade` dropped,
 // so the core then refused work. The synthesized templates are checked in core-engine-infrastructure.test.ts ("the model gateway settings").
 import { describe, expect, it, vi } from "vitest";
-import { BROKER_SETTINGS, BROKER_SETTING_VALUE, CORE_ANSWERS_MODEL_MAX_LENGTH, CORE_ANSWERS_MODEL_PATTERN, CORE_ANSWERS_MODEL_VARIABLE, CORE_LEARNING_MODEL_MAX_LENGTH, CORE_LEARNING_MODEL_PATTERN, CORE_AGENT_MODEL_MAX_LENGTH, CORE_AGENT_MODEL_PATTERN, CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_HOST_MAX_LENGTH, CORE_MODEL_GATEWAY_HOST_PATTERN, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_OFFERED_MODELS_ADMIN_PATH, isCoreAgentModelId } from "@agentx/contracts";
+import { BROKER_SETTINGS, BROKER_SETTING_VALUE, CORE_ANSWERS_MODEL_MAX_LENGTH, CORE_ANSWERS_MODEL_PATTERN, CORE_ANSWERS_MODEL_VARIABLE, CORE_LEARNING_MODEL_MAX_LENGTH, CORE_LEARNING_MODEL_PATTERN, CORE_AGENT_MODEL_MAX_LENGTH, CORE_AGENT_MODEL_PATTERN, CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_HOST_MAX_LENGTH, CORE_MODEL_GATEWAY_HOST_PATTERN, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_OFFERED_MODELS_ADMIN_PATH, OFFERED_AGENT_MODELS_BODY_MAX_BYTES, isCoreAgentModelId } from "@agentx/contracts";
 import { hydrateBrokerEnvironment, hydrateBrokerSettings } from "../../packages/broker/src/aws/broker-environment.js";
 import { gatewayModelKeysModules, readGatewayModelAccess } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { runConfigGet, runConfigList, runConfigSet } from "../../packages/cli/src/config/commands.js";
@@ -223,7 +223,7 @@ describe("agentx config set", () => {
     it.each([
       ["a server error", () => new Response("upstream secret-host.internal said no", { status: 503 })],
       ["not the contract", () => Response.json({ version: 1, models: [] })],
-      ["too large", () => new Response(JSON.stringify(offeredAnswer([GLM])) + " ".repeat(300_000), { status: 200 })],
+      ["too large", () => new Response(JSON.stringify(offeredAnswer([GLM])) + " ".repeat(OFFERED_AGENT_MODELS_BODY_MAX_BYTES), { status: 200 })],
     ] as const)("fails closed when the gateway's answer is %s, in fixed words", async (_name, answer) => {
       const { cloudFormation, result } = await run(GLM, withGateway(answer));
       const error = await result.then(() => undefined, (caught: unknown) => caught as Error);
