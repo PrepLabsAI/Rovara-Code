@@ -473,6 +473,17 @@ onLinux("sandbox-file-ops with refuseSecretNames (the wiki builder's session)", 
     expect(contentOf(await wiki({ op: "readFile", path: "repo/api/src/real-link/notes.txt" }))).toBe("plain notes");
   });
 
+  it("a search never returns a line of a file holding a private key block, whatever the file is called; without the flag it does (the control)", async () => {
+    await mkdir(join(root, "repo", "api", "deploy"), { recursive: true });
+    await writeFile(join(root, "repo", "api", "deploy", "prod.txt"), "-----BEGIN PRIVATE KEY-----\nMIIEpAKEYBODY-77\n-----END PRIVATE KEY-----\n");
+    await writeFile(join(root, "repo", "api", "deploy", "readme.txt"), "MIIEpA starts a key\n");
+    expect(JSON.stringify(await op({ op: "grep", pattern: "MIIEpA", path: "repo/api", limit: 100 }))).toContain("KEYBODY");
+    const searched = JSON.stringify(await wiki({ op: "grep", pattern: "MIIEpA", path: "repo/api", limit: 100 }));
+    expect(searched).not.toContain("KEYBODY");
+    expect(searched).toContain("readme.txt");
+    expect(JSON.stringify(await wiki({ op: "grep", pattern: "MIIEpA", path: "repo/api/deploy/prod.txt", limit: 100 }))).not.toContain("KEYBODY");
+  });
+
   it("a listing, a glob and a search of a folder leave the secret names out", async () => {
     const listing = await wiki({ op: "readdir", path: "repo/api" });
     expect(JSON.stringify(listing)).not.toMatch(/\.env|secrets/u);

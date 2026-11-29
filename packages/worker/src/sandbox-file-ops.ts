@@ -96,6 +96,8 @@ const SECRET_FILE = new RegExp([
   String.raw`^service[-_]?account.*\.json$`,
 ].join("|"), "iu");
 const SECRET_WORD = /(?:^|[^a-z])secrets?(?:[^a-z]|$)/iu;
+// `holdsPrivateKeyBlock` of contracts (copied for the same reason): a file that is a private key is never searched, whatever it is called.
+const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/u;
 
 /** Whether the names of a path below the workspace root (`repo/<name>/...` is judged from the repository's own root) name a secret. */
 export function secretNamed(names: readonly string[]): boolean {
@@ -703,6 +705,11 @@ async function globOp(walker: RootWalker, request: Extract<SandboxFileRequest, {
   return { paths: found.map((relative) => `${base === "/" ? "" : base}/${relative}`) };
 }
 
+/** Whether a wiki session may not search this file: its text is a private key block. */
+function isHiddenKey(walker: RootWalker, content: Buffer): boolean {
+  return walker.refuseSecretNames && PRIVATE_KEY_BLOCK.test(content.toString("utf8"));
+}
+
 /** The listing without the entries a wiki session may not see (a secret-shaped name below the directory `walker` last located). */
 function visibleDirents(walker: RootWalker, listed: readonly Dirent[]): Dirent[] {
   const here = walker.lastNames;
@@ -755,6 +762,7 @@ async function grepOp(walker: RootWalker, request: Extract<SandboxFileRequest, {
   const searchFile = async (parent: FileHandle, name: string, absolute: string): Promise<void> => {
     const content = await readRegularFile(parent, name, MAX_GREP_FILE_BYTES);
     if (content === undefined || content === "TOO_LARGE" || content.subarray(0, 4_096).includes(0)) return;
+    if (isHiddenKey(walker, content)) return;
     const lines = content.toString("utf8").replace(/\r\n/gu, "\n").replace(/\r/gu, "\n").split("\n");
     for (let index = 0; index < lines.length && !limitReached; index += 1) {
       if (!expression.test(lines[index]!)) continue;

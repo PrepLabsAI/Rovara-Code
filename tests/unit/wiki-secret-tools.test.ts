@@ -93,6 +93,19 @@ describe("the wiki builder's file tools and secret-shaped files", () => {
     expect(answer).not.toContain("KEYMATERIAL");
   });
 
+  it("a folder search shows no line of a private-key file with a harmless name, and a search aimed at that file finds nothing", async () => {
+    const { use, repo } = await checkout();
+    await mkdir(join(repo, "deploy"), { recursive: true });
+    await writeFile(join(repo, "deploy/prod.txt"), "-----BEGIN " + "PRIVATE KEY-----\nMIIEpAKEYBODY-77\n-----END " + "PRIVATE KEY-----\n");
+    await writeFile(join(repo, "deploy/readme.txt"), "MIIEpA is the start of a key; see the vault\n");
+    const searched = await use("grep", { pattern: "MIIEpA", path: "repo/api" });
+    expect(searched).not.toContain("KEYBODY");
+    expect(searched).not.toContain("prod.txt");
+    expect(searched).toContain("readme.txt");
+    expect(await use("grep", { pattern: "MIIEpA", path: "repo/api", context: 1 })).not.toContain("KEYBODY");
+    expect(await refused(use("grep", { pattern: "MIIEpA", path: "repo/api/deploy/prod.txt" }))).toMatch(/not found/iu);
+  });
+
   it("a crafted folder name cannot hide a secret line from the search filter, and a folder called [slug] is not a notice", async () => {
     const { use, repo } = await checkout();
     await mkdir(join(repo, "ok:1: z"), { recursive: true });

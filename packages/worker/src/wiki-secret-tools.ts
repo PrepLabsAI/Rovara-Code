@@ -7,7 +7,7 @@
 //   2. What a listing, a find or a search shows is filtered again here, and the filter fails closed: a line whose path has ANY reading as a secret is dropped, and so is a line that cannot be read as a path at all.
 //   3. A file that is a private key block is refused whatever its name.
 // A refused path says the same words as a path that is not there (no oracle for which names exist).
-import { realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { holdsPrivateKeyBlock, secretShapedSegments } from "@agentx/contracts";
@@ -51,15 +51,32 @@ function grepPathCandidates(line: string): string[] {
   return [...line.matchAll(/[:-]\d+[:-] /gu)].map((found) => line.slice(0, found.index));
 }
 
-/** The text of a listing, a find or a search with the lines that name a secret taken out. Fails closed: a grep line with ANY reading as a secret path, and any line it cannot read, is dropped. */
-function withoutSecretLines(tool: string, text: string, searchRoot: string, cwd: string): string {
+/** Whether a file holds a private key block (a key with a harmless name). A file that cannot be read or is very large is judged by its name alone. */
+async function holdsKey(path: string): Promise<boolean> {
+  try {
+    if ((await stat(path)).size > 8 * 1024 * 1024) return false;
+    return holdsPrivateKeyBlock((await readFile(path)).toString("utf8"));
+  } catch { return false; }
+}
+
+/** For each reading of a grep line's path, whether that path is a file holding a private key block. */
+async function keyFilesOf(body: string, searchRoot: string): Promise<Map<string, boolean>> {
+  const keyFiles = new Map<string, boolean>();
+  for (const line of body.split("\n")) for (const candidate of grepPathCandidates(line)) if (!keyFiles.has(candidate)) keyFiles.set(candidate, await holdsKey(resolve(searchRoot, candidate)));
+  return keyFiles;
+}
+
+/** The text of a listing, a find or a search with the lines that name a secret taken out. Fails closed: a grep line with ANY reading as a secret path (or as a file holding a private key), and any line it cannot read, is dropped. */
+async function withoutSecretLines(tool: string, text: string, searchRoot: string, cwd: string): Promise<string> {
   const { body, notice } = splitNotice(text);
   const secret = (relativePath: string): boolean => isSecretPath(resolve(searchRoot, relativePath), cwd);
+  // The files a search matched that hold a private key block, found once per file.
+  const keyFiles = tool === "grep" ? await keyFilesOf(body, searchRoot) : new Map<string, boolean>();
   const keep = (line: string): boolean => {
     if (line.trim() === "") return false;
     if (tool === "grep") {
       const candidates = grepPathCandidates(line);
-      return candidates.length > 0 && !candidates.some(secret);
+      return candidates.length > 0 && !candidates.some((candidate) => secret(candidate) || keyFiles.get(candidate) === true);
     }
     return !secret(line.replace(/\/$/u, ""));
   };
@@ -67,6 +84,19 @@ function withoutSecretLines(tool: string, text: string, searchRoot: string, cwd:
   // A search or listing that had nothing but secrets reads as one that found nothing.
   if (lines.length === 0) return tool === "grep" ? "No matches found" : tool === "find" ? "No files found matching pattern" : "(empty directory)";
   return lines.join("\n") + notice;
+}
+
+type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
+
+/** What the model is shown of a tool's answer: a read of a private key is refused, and a listing, find or search of a folder is filtered line by line (a search of one file was judged above by its own name and real path). */
+async function guardedResult(tool: string, result: ToolResult, searchRoot: string, cwd: string, notFound: () => Error): Promise<ToolResult> {
+  if (tool === "read") {
+    if (result.content.some((part) => part.type === "text" && holdsPrivateKeyBlock(part.text))) throw notFound();
+    return result;
+  }
+  if ((await stat(searchRoot).catch(() => undefined))?.isDirectory() !== true) return result;
+  const content = await Promise.all(result.content.map(async (part) => (part.type === "text" ? { ...part, text: await withoutSecretLines(tool, part.text, searchRoot, cwd) } : part)));
+  return { ...result, content };
 }
 
 /** The file tools of a wiki build session, each refusing and filtering secret-shaped paths. Tools other than read, grep, find and ls pass through unchanged. */
@@ -82,16 +112,9 @@ export function secretSafeFileTools(tools: readonly ToolDefinition[], cwd: strin
         const notFound = (): Error => new Error(tool.name === "read" ? `File not found: ${given}` : `Path not found: ${resolve(base, given.startsWith("@") ? given.slice(1) : given)}`);
         if (await refusal(given, base, cwd)) throw notFound();
         const searchRoot = resolve(base, given.startsWith("@") ? given.slice(1) : given);
+        if (tool.name === "grep" && await holdsKey(searchRoot)) throw notFound();
         const result = await tool.execute(toolCallId, params, signal, onUpdate, ctx);
-        const texts = result.content.map((part) => (part.type === "text" ? part.text : ""));
-        if (tool.name === "read") {
-          if (texts.some((text) => holdsPrivateKeyBlock(text))) throw notFound();
-          return result;
-        }
-        // A search of one file was judged above by that file's own name and real path; a listing, a find or a search of a folder is filtered line by line.
-        const isFolder = (await stat(searchRoot).catch(() => undefined))?.isDirectory() === true;
-        if (!isFolder) return result;
-        return { ...result, content: result.content.map((part) => (part.type === "text" ? { ...part, text: withoutSecretLines(tool.name, part.text, searchRoot, cwd) } : part)) };
+        return await guardedResult(tool.name, result, searchRoot, cwd, notFound);
       },
     } as ToolDefinition;
   });
