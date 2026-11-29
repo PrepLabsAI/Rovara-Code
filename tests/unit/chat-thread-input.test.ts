@@ -290,6 +290,18 @@ describe("the text is information, never an instruction", () => {
 
 describe("who may add input: the web's rule", () => {
 
+  it("a thread reply to a Get ready run writes nothing: the run takes messages only from the session's own message route, never a Slack thread", async () => {
+    const t = await world({ state: "running" });
+    const record = { ...(await t.w.store.get(taskKey(t.task.taskId)))! } as Record<string, unknown>;
+    delete record["workflow"];
+    await t.w.store.put({ item: { ...record, purpose: "setup_agent", environmentRun: { reason: "first", repos: [{ repo: "demo", commit: "a".repeat(40), startedFrom: "scan" }] } } as never });
+    const before = await t.rows();
+    expect(await t.send(t.owner, { text: "use pnpm for the install" })).toEqual({ outcome: "refused", notice: "not_saved" });
+    expect(await t.rows()).toBe(before);
+    expect(await t.notes()).toEqual([]);
+    expect(await t.noteCount()).toBeUndefined();
+  });
+
   it("a co-owner whose People revision changed between the check and the write is refused; nothing is saved", async () => {
     const t = await world({ state: "running" });
     await t.w.store.put({ item: { pk: `DEVTASK#${t.task.taskId}`, sk: "PEOPLE", revision: 3 } });

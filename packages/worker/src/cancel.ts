@@ -8,7 +8,7 @@ export interface AbortablePiSession {
    * Live steer: queues a message for the step's running session(s) (pi delivers it after the current tool calls, before the next model call). Answers whether a session took it (false: none is
    * streaming now). Absent for a step that takes none.
    */
-  steer?(text: string): Promise<boolean>;
+  steer?(text: string): Promise<boolean | "held" | "full">;
   /** Whether a session of the step is streaming a prompt now: a message is given only then (an idle session would keep it for a later prompt, or lose it). Absent: never. */
   streaming?(): boolean;
 }
@@ -141,10 +141,11 @@ export class WorkerCancellationController {
    * Gives a message to the streaming session(s) of a running operation. `not_running`: no such operation is registered, it takes no message, it was cancelled, or no session of it is
    * streaming now. A rejection of pi's own is thrown (the caller turns it into a fixed outcome; the message is never put in it).
    */
-  async steer(operationId: string, text: string): Promise<"steered" | "not_running"> {
+  async steer(operationId: string, text: string): Promise<"steered" | "held" | "full" | "not_running"> {
     const operation = this.active.get(operationId);
     if (operation?.session?.steer === undefined || this.cancelled.has(operationId) || operation.session.streaming?.() !== true) return "not_running";
-    return (await operation.session.steer(text)) ? "steered" : "not_running";
+    const taken = await operation.session.steer(text);
+    return taken === "held" || taken === "full" ? taken : taken ? "steered" : "not_running";
   }
 
   /** Remembers a live message the operation's session took, for the step to read at its end (the owner's re-approval marker counts only after an owner's message). */

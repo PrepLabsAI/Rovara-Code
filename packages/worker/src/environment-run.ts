@@ -41,7 +41,7 @@ export interface EnvironmentRunPorts {
   callback(body: unknown): Promise<unknown>;
   progress(message: string): Promise<void>;
   reportUsage?(payload: Record<string, unknown>): Promise<void>;
-  register(control: { abort(): Promise<void>; steer(text: string): Promise<boolean>; streaming(): boolean }): () => void;
+  register(control: { abort(): Promise<void>; steer(text: string): Promise<boolean | "held" | "full">; streaming(): boolean }): () => void;
   /** The free scan of one repository's clone (`scanRepository` over its tracked files). */
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
   /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
@@ -77,7 +77,7 @@ export interface EnvironmentRunInput {
   ports: EnvironmentRunPorts;
 }
 
-export interface EnvironmentRunResult { workflowMode: "SETUP_AGENT"; environmentRunSummary: { stop: "done" | "budget_used" | "time_used" | "infrastructure" | "changed_repository_files"; cannot?: string } }
+export interface EnvironmentRunResult { workflowMode: "SETUP_AGENT"; environmentRunSummary: { stop: "done" | "budget_used" | "time_used" | "infrastructure" | "changed_repository_files"; cannot?: string; /** Messages kept for the AI that no repository needed (only when there were any). */ heldUnused?: number } }
 
 /** One repository's row as the worker reports it (the broker adds the sources and reads it again strictly). */
 export interface SessionRow {
@@ -103,7 +103,8 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
   } finally {
     await teardown(ctx, heartbeat);
   }
-  return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endWord(ctx) } };
+  const heldUnused = ctx.notes.unused();
+  return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endWord(ctx), ...(heldUnused === 0 ? {} : { heldUnused }) } };
 }
 
 /**
@@ -163,9 +164,19 @@ function startHeartbeat(ctx: RunContext): ReturnType<typeof setInterval> {
   timer.unref?.();
   ctx.unregister = ctx.input.ports.register({
     abort: async () => { ctx.state.cancelled = true; ctx.governor.stop("infrastructure"); await ctx.state.session?.abort().catch(() => undefined); },
-    steer: async () => false, streaming: () => ctx.state.session?.isStreaming?.() === true,
+    steer: (text) => giveToRun(ctx, text), streaming: () => !ctx.state.cancelled,
   });
   return timer;
+}
+
+/**
+ * A person's message to the run (already framed: who sent it and what it can and cannot do). While the AI works on a repository it goes to that session, which delivers it before its next model call. Any other time
+ * (the free steps, between repositories, no AI needed so far) it is HELD, whole, for the next AI prompt, so a message never starts the AI on a repository that passes by itself; `full` when the run already holds all it keeps.
+ */
+async function giveToRun(ctx: RunContext, framed: string): Promise<boolean | "held" | "full"> {
+  const session = ctx.state.session;
+  if (session?.isStreaming?.() === true && session.steer !== undefined) { await session.steer(framed); return true; }
+  return ctx.notes.hold(framed);
 }
 
 const talking = new WeakSet<RunContext>();

@@ -54,8 +54,11 @@ export const LiveSteerPayloadSchema = z.object({
 }).strict();
 export type LiveSteerPayload = z.infer<typeof LiveSteerPayloadSchema>;
 
-/** What the worker answers on the same request: it took the message, nothing runs that step now, or the step has not opened its session yet (the broker asks again, a few times). */
-export const LIVE_STEER_OUTCOMES = ["steered", "not_running", "not_ready"] as const;
+/**
+ * What the worker answers on the same request: it took the message, nothing runs that step now, or the step has not opened its session yet (the broker asks again, a few times). SESSION-2: a Get ready run answers `held` when
+ * it kept the message for its next AI prompt (the AI was not working just then), and `full` when it already holds as many as it keeps (the message is dropped whole). Only that run's worker answers either.
+ */
+export const LIVE_STEER_OUTCOMES = ["steered", "not_running", "not_ready", "held", "full"] as const;
 export type LiveSteerOutcome = (typeof LIVE_STEER_OUTCOMES)[number];
 export const LiveSteerAnswerSchema = z.object({ accepted: z.literal(true), outcome: z.enum(LIVE_STEER_OUTCOMES) }).passthrough();
 
