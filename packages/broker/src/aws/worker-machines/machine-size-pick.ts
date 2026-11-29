@@ -16,9 +16,11 @@ export interface MachinePickDependencies {
   documentClient: Pick<DynamoDBDocumentClient, "send">;
   tableName: string;
   now?: () => number;
-  /** A fixed event name, never the error's text. */
+  /** A fixed event name, never the error's text. Default: one JSON line to the Lambda's log, so a denied or failed read of the picker's rows (an IAM gap) is never silent. */
   log?: (event: "machine_size.pick_failed") => void;
 }
+
+const logLine = (event: "machine_size.pick_failed"): void => { console.log(JSON.stringify({ component: "broker", event })); };
 
 const DEFAULT_PICK: MachinePick = { rowId: MACHINE_DEFAULT_ROW, reason: { code: "unmeasured_default", runs: 0 }, machine: machineLaunchOf(MACHINE_DEFAULT_ROW)! };
 
@@ -35,10 +37,10 @@ export function machineSizePicker(dependencies: MachinePickDependencies): (works
       const machine = machineLaunchOf(decided.rowId);
       if (machine === undefined) return DEFAULT_PICK;
       // Remembered for the runs that end on this machine; a note that cannot be written never stops the worker from starting.
-      await recordMachinePick(rows, { orgId: owner.companyId, project: owner.project, workspaceId, pick: decided }).catch(() => dependencies.log?.("machine_size.pick_failed"));
+      await recordMachinePick(rows, { orgId: owner.companyId, project: owner.project, workspaceId, pick: decided }).catch(() => (dependencies.log ?? logLine)("machine_size.pick_failed"));
       return { ...decided, machine };
     } catch {
-      dependencies.log?.("machine_size.pick_failed");
+      (dependencies.log ?? logLine)("machine_size.pick_failed");
       return DEFAULT_PICK;
     }
   };

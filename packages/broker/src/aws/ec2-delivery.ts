@@ -66,7 +66,7 @@ export const STARTING_COMPUTE_MESSAGE = "Starting workspace compute";
  */
 export function machineFallbackMessage(reason: MachineFallback, launchedInstanceType?: string): string {
   const size = machineLabelOfInstanceType(launchedInstanceType);
-  const words = { "size-unavailable": "The chosen machine size wasn't available, so this task runs on the standard size" } as const satisfies Record<MachineFallback, string>;
+  const words = { "size-unavailable": "The chosen machine size wasn't available, so this task runs on a smaller size" } as const satisfies Record<MachineFallback, string>;
   return `${words[reason]}${size === undefined ? "" : ` (${size})`}.`;
 }
 

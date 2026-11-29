@@ -73,14 +73,14 @@ describe("workspace links: virtual environment interpreter links", () => {
   });
 
   it("accepts a uv-style venv whose interpreter is a uv-managed Python under the sandbox user's home", async () => {
-    const managed = `${UV_ROOT}/cpython-3.12.3-linux-aarch64-gnu/bin/python3.12`;
+    const managed = `${UV_ROOT}/cpython-3.12.3-linux-x86_64-gnu/bin/python3.12`;
     const venv = await makeVenv({ "bin/python": managed, "bin/python3": "python", "bin/python3.12": "python" });
     for (const name of ["python", "python3", "python3.12"]) expect(await isVenvInterpreterLink(join(venv, "bin", name), policy), name).toBe(true);
     // The folders are configurable.
     const elsewhere = defaultVenvLinkPolicy({ UV_PYTHON_INSTALL_DIR: "/opt/uv-pythons" }, "/home/other");
     expect(isAllowedInterpreterTarget("/opt/uv-pythons/cpython-3.13.1-linux-x86_64-gnu/bin/python3.13", elsewhere)).toBe(true);
     expect(isAllowedInterpreterTarget("/home/other/.local/share/uv/python/cpython-3.13.1-linux-x86_64-gnu/bin/python3", elsewhere)).toBe(true);
-    expect(isAllowedInterpreterTarget(`${UV_ROOT}/cpython-3.12.3-linux-aarch64-gnu/bin/python3.12`, elsewhere)).toBe(false);
+    expect(isAllowedInterpreterTarget(`${UV_ROOT}/cpython-3.12.3-linux-x86_64-gnu/bin/python3.12`, elsewhere)).toBe(false);
     const configured = defaultVenvLinkPolicy({ AGENTX_VENV_INTERPRETER_DIRS: "/opt/py/bin", AGENTX_VENV_MANAGED_PYTHON_ROOTS: "/srv/uv" }, "/home/node");
     expect(configured).toEqual({ interpreterDirectories: ["/opt/py/bin"], managedPythonRoots: ["/srv/uv"] });
     expect(isAllowedInterpreterTarget("/usr/bin/python3", configured)).toBe(false);
@@ -131,7 +131,7 @@ describe("workspace links: virtual environment interpreter links", () => {
       ["python3", "/usr/lib/python3", false],
       ["python3", "/tmp/python3", false],
       ["python3", "/home/node/.local/share/uv/python/python3", false],
-      ["python3", `${UV_ROOT}/cpython-3.12.3-linux-aarch64-gnu/lib/python3`, false],
+      ["python3", `${UV_ROOT}/cpython-3.12.3-linux-x86_64-gnu/lib/python3`, false],
       ["python3", `${UV_ROOT}/a/b/bin/python3`, false],
       ["python3", `${UV_ROOT}/../evil/bin/python3`, false],
       ["python3", "../../../usr/bin/python3", false],

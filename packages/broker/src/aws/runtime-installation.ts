@@ -254,7 +254,7 @@ export async function registerRuntimeInstallation(
   if (proposalSha256 !== request.proposalSha256) throw agentXError("CONFIG_INVALID", "runtime proposal approval digest does not match the exact proposal bytes");
   if (proposal.challenge.setupCatalogId !== deps.setupCatalogId || proposal.challenge.featureCatalogId !== deps.featureCatalogId) throw agentXError("FORBIDDEN", "runtime challenge catalogs do not match this deployment");
   const issued = await loadIssuedChallenge(deps, identity, proposal);
-  if (!isLinuxDockerProfile(proposal.challenge.profileId) || proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== proposal.challenge.profileId.split("-")[1] || proposal.runnerToolchain.execPath !== "/usr/local/bin/node") throw agentXError("CONFIG_INVALID", "standard runtime registration requires qualification on the fixed Linux (ARM64 or x64) worker supervisor");
+  if (!isLinuxDockerProfile(proposal.challenge.profileId) || proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== proposal.challenge.profileId.split("-")[1] || proposal.runnerToolchain.execPath !== "/usr/local/bin/node") throw agentXError("CONFIG_INVALID", "standard runtime registration requires qualification on the fixed Linux x64 worker supervisor");
   // A challenge issued before the instance id existed cannot be redeemed (it lives five minutes): the setup runtime row is never written without one.
   const issuedInstance = requireIssuedInstance(issued.challengeRow);
   const expectedSetupKey = projectSetupRuntimeKey(deps.setupCatalogId, projectSetupBindingDigest(proposal.challenge.binding));
@@ -360,7 +360,7 @@ export async function registerWebApiRuntimeInstallation(
   if (proposalSha256 !== request.proposalSha256) throw agentXError("CONFIG_INVALID", "runtime proposal approval digest does not match the exact proposal bytes");
   if (proposal.challenge.setupCatalogId !== deps.setupCatalogId || proposal.challenge.featureCatalogId !== deps.featureCatalogId) throw agentXError("FORBIDDEN", "runtime challenge catalogs do not match this deployment");
   const issued = await loadIssuedChallenge(deps, identity, proposal);
-  if (proposal.challenge.profileId !== WEB_API_RUNTIME_PROFILE_ID || proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== WEB_API_PROFILE_ARCH || proposal.runnerToolchain.execPath !== "/usr/local/bin/node") throw agentXError("CONFIG_INVALID", "web/API runtime registration requires qualification on the fixed Linux ARM64 worker supervisor");
+  if (proposal.challenge.profileId !== WEB_API_RUNTIME_PROFILE_ID || proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== WEB_API_PROFILE_ARCH || proposal.runnerToolchain.execPath !== "/usr/local/bin/node") throw agentXError("CONFIG_INVALID", "web/API runtime registration requires qualification on the fixed Linux x64 worker supervisor");
   const keys = { web: e2eRegisteredRuntimeKey(deps.featureCatalogId, WEB_API_RUNTIME_PROFILE_ID, "web"), api: e2eRegisteredRuntimeKey(deps.featureCatalogId, WEB_API_RUNTIME_PROFILE_ID, "api") };
   const [webBefore, apiBefore] = await Promise.all([readWebApiCatalogRow(deps, keys.web), readWebApiCatalogRow(deps, keys.api)]);
   const generation = proposal.challenge.generation;

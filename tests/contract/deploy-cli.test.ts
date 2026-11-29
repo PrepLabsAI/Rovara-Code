@@ -196,6 +196,8 @@ function safeDeployDeps(overrides: DeployCliDependencies = {}): DeployCliDepende
     },
     stackOutputs: () => unexpectedAwsCall(),
     stackParameters: () => unexpectedAwsCall(),
+    // The image overrides in these answers are read from the registry in production (F7); here they are x86.
+    imagePlatform: async () => "linux/amd64",
     templatesClients: {
       cloudFormation: { send: () => unexpectedAwsCall() } as unknown as TemplatesEngineClients["cloudFormation"],
       s3: { send: () => unexpectedAwsCall() } as unknown as TemplatesEngineClients["s3"],
@@ -1157,6 +1159,7 @@ describe("agentx deploy --mode upgrade keeps the deployed budget", () => {
         store, deployer,
         secrets: { get: async () => signingKey, create: async () => undefined },
         identity: { get: async () => ({ account: ACCOUNT, arn: `arn:aws:iam::${ACCOUNT}:user/alice` }) },
+        imagePlatform: async () => "linux/amd64",
         stackParameters: async (name) => { reads.push(name); return name === stackName("control-plane") ? { BudgetMonthlyUsd: "250", BudgetScope: "tag", CoreModelGatewayHost: "gateway.example", CoreAgentModel: "claude-sonnet-4-6" } : undefined; },
       },
       { stderr: { write: () => undefined } },
