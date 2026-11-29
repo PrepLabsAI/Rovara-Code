@@ -7,6 +7,7 @@ import { taskKey } from "../task-flow/keys.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { SETUP_AGENT_FAILURES, refusalOf } from "../setup-agent/agent.js";
 import { heldUnusedOf, settleUnusedMessages } from "./session-held.js";
+import { writeEndLine } from "./session-report.js";
 
 /** What the worker says when it finishes by itself (read strictly; anything else is "unreadable"). */
 export const EnvironmentRunSummarySchema = z.object({
@@ -67,6 +68,10 @@ export async function recordEnvironmentRunEnd(
     condition: when.present(),
   });
   // Messages the run kept for the AI that no repository needed are told so, once, with the run's first end.
-  if (written.applied) await settleUnusedMessages({ store: deps.store, now: deps.now ?? (() => new Date()) }, task, heldUnusedOf(outcome.result));
+  if (written.applied) {
+    const settle = { store: deps.store, now: deps.now ?? (() => new Date()) };
+    await writeEndLine(settle, task);
+    await settleUnusedMessages(settle, task, heldUnusedOf(outcome.result));
+  }
   return written.applied;
 }

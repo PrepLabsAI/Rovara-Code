@@ -1,4 +1,4 @@
-480 record kinds: 153 company-scoped, 18 install-wide, 309 needs-company. 253 routes: 108 company-scoped, 8 install-wide, 137 needs-company.
+481 record kinds: 153 company-scoped, 18 install-wide, 310 needs-company. 253 routes: 108 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -407,6 +407,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:SETUP_CHECK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_CHECK_REQUEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:ENV_SESSION_REPO | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:ENV_SESSION_LOCATIONS | needs-company | State table | no | - | T1: the places a Get ready run found (found, not saved); one item per run in the project's setup partition, keyed by the run; prove every read scoped before promoting this family. |
 | record | entity:SETUP_COMMAND | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_COMMAND_REQUEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_HOST_ASK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
@@ -1008,7 +1009,7 @@ A hit means a query does not itself prove per-row company isolation. It is not a
 | forwarding | packages/broker/src/core/sessions/read.ts:118:40:pk | pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | agentSessionKey, mySessionsKey |
 | forwarding | packages/broker/src/core/sessions/read.ts:133:38:pk | pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | agentSessionKey, mySessionsKey |
 | forwarding | packages/broker/src/core/sessions/steer.ts:188:43:pk | agentSessionKey(session.orgId, session.sessionId, "META").pk | Projects the partition supplied by the named key constructor; no new family. | agentSessionKey, messageKey, noteKey, sessionQueuedSteersKey, taskKey |
-| forwarding | packages/broker/src/core/environment/session-held.ts:28:45:pk | agentSessionKey(session.orgId, session.sessionId, "META").pk | Projects the partition supplied by the named key constructor; no new family. | agentSessionKey, messageKey, noteKey, sessionQueuedSteersKey, taskKey |
+| forwarding | packages/broker/src/core/environment/session-held.ts:48:38:pk | agentSessionKey(session.orgId, session.sessionId, "META").pk | Projects the partition supplied by the named key constructor; no new family. | agentSessionKey, messageKey, noteKey, sessionQueuedSteersKey, taskKey |
 | forwarding | packages/broker/src/core/sessions/steer.ts:313:82:sk | String(item["sk"]) | Runtime sort component forwarded within the feeding partition; not an independent record family. | agentSessionKey, messageKey, noteKey, sessionQueuedSteersKey, taskKey |
 | forwarding | packages/broker/src/core/sessions/sweep.ts:23:43:pk | pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | openAgentSessionKey |
 | forwarding | packages/broker/src/core/task-flow/dispatch-rows.ts:53:12:pk | row.pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | dispatchPartition, dispatchRowKey |

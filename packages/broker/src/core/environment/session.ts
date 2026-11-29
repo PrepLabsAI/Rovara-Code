@@ -16,7 +16,7 @@ import { agentXError, change, queryAll, redactText, when, type DocumentStore, ty
 import { lineProblem } from "@agentx/environment";
 import {
   ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
-  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, repoReadiness, todosOf,
+  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, repoReadiness, reportOf, summaryOf, todosOf,
   type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo,
 } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
@@ -26,6 +26,7 @@ import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKe
 import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
 import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";
 import { earlierRowsOf, ownSpendOf, planCarry, type Carried } from "./session-carry.js";
+import { readLocations } from "./session-locations.js";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
 
 /** The limits a session runs with: fixed numbers, not a setting. The run's AI total is `SESSION_BUDGET_CENTS.run` (the worker holds each repository to `repo`). */
@@ -243,10 +244,13 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
   return EnvironmentRunViewSchema.parse({
     status: standing.status, sessionId: typeof task.sessionId === "string" ? task.sessionId : id, taskId: id, ...(task.createdAt === undefined ? {} : { startedAt: String(task.createdAt) }),
     reason: run.reason, ...(standing.stop === undefined ? {} : { stop: standing.stop }), ...(standing.failure === undefined ? {} : { failure: standing.failure }),
-    todos, repos, promptLocations: [], continue: continueFor({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, row: rows.get(entry.repo) })) }),
+    todos, repos, promptLocations: await readLocations(deps.store, { orgId, project, taskId: id }), summary: summaryOf(repos), ...reportPart(reportOf({ status: standing.status, repos })),
+    continue: continueFor({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, row: rows.get(entry.repo) })) }),
     cost: { aiCents, ...(run.continueOf === undefined ? {} : { earlierAiCents: run.earlierAiCents ?? 0 }) },
   });
 }
+
+const reportPart = (report: ReturnType<typeof reportOf>): { report?: NonNullable<ReturnType<typeof reportOf>> } => (report === undefined ? {} : { report });
 
 /** One repository of the run as the view shows it: its pin, its readiness and, once it has a row, the draft and what the row was made against. */
 function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean): SessionRepo {

@@ -49,6 +49,8 @@ interface Options {
   streaming?: () => boolean;
   /** The manifest's record of the preparation's private install step. */
   privateInstall?: Array<{ repo: string; outcome?: string }>;
+  /** The places the repositories' files name for every task's prompt (default: none looked for). */
+  locations?: Array<{ repo: string; kind: "rule" | "skill" | "spec" | "runbook" | "keyDoc" | "mcp_server"; path?: string; name?: string }>;
 }
 
 async function world(options: Options = {}) {
@@ -109,6 +111,7 @@ async function world(options: Options = {}) {
     },
     progress: async () => undefined,
     register: (registered) => { control = registered; return () => undefined; },
+    ...(options.locations === undefined ? {} : { locations: async () => { order.push("locations"); return options.locations!; } }),
     scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
     trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, cache: async (root) => { const dir = await mkdtemp(join(tmpdir(), "env-trusted-cache-")); roots.push(dir); return trustPackageCache(root, dir); }, dispose: async () => { order.push("trusted.dispose"); } },
     copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); cacheSeen.push(await readFile(join(destination, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8").then((text) => text, () => false)); return join(destination, repo); },
@@ -575,5 +578,36 @@ describe("how many messages a run holds (SESSION-2)", () => {
     expect(notes.unused()).toBe(2);
     expect(notes.take()).toHaveLength(2);
     expect(notes.take()).toEqual([]);
+  });
+});
+
+describe("what the run reports for the Terminal and for every task's prompt (SESSION-2)", () => {
+  const journalOf = (w: Awaited<ReturnType<typeof world>>) => w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ command: string; repo?: string }>);
+
+  it("tags every command with the repository it ran in, so the Terminal can group them", async () => {
+    const w = await world({ repos: ["web", "api"] });
+    await runEnvironmentSession(w.input);
+    const repos = journalOf(w).map((entry) => entry.repo);
+    expect(repos.length).toBeGreaterThan(2);
+    expect(repos.every((repo) => repo === "web" || repo === "api")).toBe(true);
+    expect(repos.map((repo) => (repo === "web" ? "W" : "A")).join("").replace(/W+/gu, "W").replace(/A+/gu, "A")).toBe("WA");
+  });
+
+  it("reports the places the repositories' files name once, before any command ran, and sends nothing when there are none", async () => {
+    const found = [{ repo: "web", kind: "rule" as const, path: "CLAUDE.md" }, { repo: "web", kind: "mcp_server" as const, name: "browser" }];
+    const w = await world({ locations: found });
+    await runEnvironmentSession(w.input);
+    expect(w.callbacks.filter((body) => body["kind"] === "locations")).toEqual([{ kind: "locations", items: found }]);
+    expect(w.order.indexOf("locations")).toBeLessThan(w.order.findIndex((entry) => entry.startsWith("exec:")));
+    const none = await world({ locations: [] });
+    await runEnvironmentSession(none.input);
+    expect(none.callbacks.some((body) => body["kind"] === "locations")).toBe(false);
+  });
+
+  it("goes on without them when they cannot be read", async () => {
+    const w = await world();
+    w.input.ports.locations = async () => { throw new Error("unreadable"); };
+    await runEnvironmentSession(w.input);
+    expect(w.rows()).toMatchObject([{ outcome: "ok", verified: true }]);
   });
 });

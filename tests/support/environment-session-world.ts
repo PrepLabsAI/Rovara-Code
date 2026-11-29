@@ -52,7 +52,7 @@ export async function world(options: WorldOptions = {}) {
         if (known !== undefined) return { taskId: known, duplicate: true };
         const existing = await store.get(setupAgentKey(ORG, PROJECT));
         if (existing?.["requestId"] === request.requestId) return { taskId: existing["taskId"] as string, duplicate: true };
-        const taskId = `task-${started.length}`;
+        const taskId = `00000000-0000-4000-8000-${String(started.length).padStart(12, "0")}`;
         // The real start writes the task, the pointer and the kept rows in ONE transaction.
         const applied = await store.transact([
           { kind: "put", item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: ORG, taskId, project: PROJECT, purpose: "setup_agent", workspaceId: `w-${taskId}`, environmentRun: JSON.parse(JSON.stringify(request.environment)) as never, createdAt: new Date(clock).toISOString() } },

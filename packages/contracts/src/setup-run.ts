@@ -148,6 +148,8 @@ export const SetupJournalEntrySchema = z
     /** Plain text, no control characters other than newline and tab. */
     tail: z.string().max(SETUP_JOURNAL_TAIL_BYTES).regex(/^[\P{Cc}\n\t]*$/u, "plain text"),
     startedAt: z.string().datetime(),
+    /** SESSION-2: the repository of a Get ready run this command ran in, so the Terminal can group by it. */
+    repo: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u).optional(),
   })
   .strict()
   .refine((entry) => utf8ByteLength(entry.tail) <= SETUP_JOURNAL_TAIL_BYTES, { message: "the tail is at most 4 KiB", path: ["tail"] });
