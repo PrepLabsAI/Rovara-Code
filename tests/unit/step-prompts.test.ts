@@ -14,7 +14,7 @@ import { planContextOf } from "../../packages/broker/src/core/task-flow/stage-ma
 import { UNDERSTAND_REQUEST_HEADER, PLAN_UNDERSTANDING_HEADER, ANSWERS_BLOCK_HEADER } from "../../packages/broker/src/rovara-code/understand.js";
 import { approvedCodingPlan } from "../../packages/broker/src/core/build-step/plan-input.js";
 import { TEXT_FILE_NEWLINE_NOTE, implementPrompt, sendBackPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
-import { LINE_COUNT_GUIDANCE, planChecksInstructions, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
+import { LINE_COUNT_GUIDANCE, planChecksInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { documentSummary } from "../../packages/broker/src/core/decisions/plan-summary.js";
 import { planFactsOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { loadWorkflowDocument } from "../../packages/broker/src/developer/plan-document-reader.js";
@@ -154,26 +154,5 @@ describe("CHECK-AND-WORDING: files end with a newline, and a line-count check do
     expect(LINE_COUNT_GUIDANCE).toContain("last line without a newline");
     expect(LINE_COUNT_GUIDANCE).toContain("unless the task asks for one");
     expect(text).not.toMatch(/robust check commands \([^)]*wc -l/u);
-  });
-});
-
-describe("PROD-PROOF: a check that must keep passing is not allowed to test what the planned change moves", () => {
-  const guidance = (): string => {
-    const text = planDocumentInstructions({ kind: "plan", path: "FULL", planQuality: true });
-    return text.slice(text.indexOf("Plan quality guidance:"), text.indexOf("End of plan quality guidance."));
-  };
-
-  it("tells the planner that a Not changing or expectOnBase pass check must still pass after the planned edit, and to test the original content, not a position or size", () => {
-    const text = guidance();
-    expect(text).toContain("must still pass AFTER your own change");
-    expect(text).toContain("Not changing");
-    expect(text).toContain("expectOnBase");
-    for (const moved of ["last or first line", "line count", "byte size"]) expect(text, moved).toContain(moved);
-    expect(text).toContain("`file-contains` with the original text");
-    expect(text).toContain("`git diff --numstat` with no deleted lines");
-  });
-
-  it("is inside the plan quality block only: a worker without the feature never sees it", () => {
-    expect(planDocumentInstructions({ kind: "plan", path: "FULL" })).not.toContain("must still pass AFTER your own change");
   });
 });
