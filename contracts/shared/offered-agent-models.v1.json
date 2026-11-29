@@ -6,14 +6,14 @@
   },
   "response": {
     "version": 1,
-    "models": "1 to 64 entries, each { model, price? , identity? }; slash IDs require exact identity; legacy names have no identity",
-    "modelNamePattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\\/[a-z0-9][a-z0-9._-]{0,62})$",
-    "modelsMax": 64,
+    "models": "1 to 512 entries, each { model, price?, identity?, priceKnown? (false only, never with price), free? (true only), tested? (true only), limits? { contextWindow, maxOutputTokens } }; slash IDs require exact identity; legacy names have no identity",
+    "modelNamePattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$",
+    "modelsMax": 512,
     "identity": {
       "provider": "openrouter",
       "sourceId": "connected source id",
       "connectionRevision": "connected credential revision",
-      "modelId": "exact vendor/model, equal to model; no auto/free variants"
+      "modelId": "exact vendor/model with an optional :variant, equal to model; auto and free only as openrouter/auto and openrouter/free"
     }
   },
   "serviceToken": {

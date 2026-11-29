@@ -63,6 +63,41 @@ describe("the contract the gateway publishes", () => {
   });
 });
 
+describe("a live OpenRouter list (the contract Cloud's page and Code's picker read)", () => {
+  const identity = (modelId: string) => ({ provider: "openrouter", sourceId: "src-1", connectionRevision: "rev-1", modelId });
+  const row = (modelId: string, extra: object = {}) => ({ model: modelId, identity: identity(modelId), ...extra });
+  const list = (models: unknown[]) => ({ version: 1, models });
+  it("holds up to 512 models, and a 513th is refused", () => {
+    const rows = Array.from({ length: 513 }, (_, index) => row(`vendor/m${String(index)}`));
+    expect(OFFERED_AGENT_MODELS_MAX).toBe(512);
+    expect(OfferedAgentModelsSchema.safeParse(list(rows.slice(0, 512))).success).toBe(true);
+    expect(OfferedAgentModelsSchema.safeParse(list(rows)).success).toBe(false);
+  });
+  it("names a variant (:free) and OpenRouter's own routers, and each round-trips as the openrouter model", () => {
+    const names = ["meta-llama/llama-3.3-70b-instruct:free", "openrouter/auto", "openrouter/free", "vendor/m:thinking"];
+    expect(OfferedAgentModelsSchema.safeParse(list(names.map((name) => row(name)))).success).toBe(true);
+    for (const name of names) expect(agentModelName({ provider: "openrouter", modelId: name })).toBe(name);
+    for (const bad of ["vendor/m:", "vendor/m::x", "vendor/m:X", "vendor:x/m", "vendor/m:" + "x".repeat(33)]) expect(OfferedAgentModelsSchema.safeParse(list([row(bad)])).success, bad).toBe(false);
+    // Only OpenRouter's own router may be called auto or free; another vendor's model of that name is still refused.
+    for (const bad of ["vendor/auto", "vendor/free", "vendor/auto:free"]) expect(OfferedAgentModelsSchema.safeParse(list([row(bad)])).success, bad).toBe(false);
+  });
+  it("carries the optional facts (unknown price, free, tested, limits) and refuses a malformed one", () => {
+    const good = row("openrouter/auto", { priceKnown: false, free: true, tested: true, limits: { contextWindow: 200_000, maxOutputTokens: 32_768 } });
+    expect(OfferedAgentModelsSchema.safeParse(list([good, row("vendor/m", { price: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } })])).success).toBe(true);
+    const bad: object[] = [{ priceKnown: true }, { free: false }, { tested: "yes" }, { limits: { contextWindow: 0, maxOutputTokens: 1 } }, { limits: { contextWindow: 1 } }, { limits: { contextWindow: 1, maxOutputTokens: 2, extra: 1 } }, { unknownFact: true },
+      // A price and "price unknown" are never both said.
+      { priceKnown: false, price: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } }];
+    for (const extra of bad) expect(OfferedAgentModelsSchema.safeParse(list([row("vendor/m", extra)])).success, JSON.stringify(extra)).toBe(false);
+  });
+  it("keeps the hosted reviewers' own list at 64", () => {
+    const offered = Array.from({ length: 100 }, (_, index) => row(`vendor/m${String(index)}`));
+    const reviewer = (count: number) => ({ ...list(offered), reviewerAccess: { companyId: "org_reviewercompany00001", companyLimitUsd: 5, models: offered.slice(0, count).map(({ model }) => ({ model, provider: "openrouter" })) } });
+    const ok = OfferedAgentModelsSchema.safeParse(reviewer(64));
+    expect(ok.success, JSON.stringify(ok.error?.issues)).toBe(true);
+    expect(OfferedAgentModelsSchema.safeParse(reviewer(65)).success).toBe(false);
+  });
+});
+
 describe("a company's choice", () => {
 
   it("refuses a model that is not on the list, a model named under the wrong provider, and a change without a fresh sign-in; nothing is stored", async () => {
