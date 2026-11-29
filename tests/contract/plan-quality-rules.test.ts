@@ -10,6 +10,7 @@ import {
 } from "@agentx/contracts";
 import { e2eFeatureIntentDigest } from "../../packages/broker/src/e2e/feature-plan-intent.js";
 import type { FeatureE2EPlanningContext } from "../../packages/broker/src/e2e/feature-plan-planning-context.js";
+import { autoRevisableFindings } from "../../packages/broker/src/developer/plan-self-check.js";
 import { isStaticReaderCommand, planQualityFindings, type PlanQualityContext } from "../../packages/broker/src/developer/plan-quality.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 
@@ -199,8 +200,15 @@ describe("check-command-lint", () => {
   it("flags ecf67d6a's exact double-quoted selector in a grep, but not the fixed text of a file check", () => {
     expect(lintOf("Selector present", "grep", ["-q", "querySelector(\"#export-csv\")", "public/app.js"])).toMatchObject([{ lint: "quoted-literal" }]);
     expect(lintOf("Selector present", "grep", ["-q", "-e", "getElementById('export')", "public/app.js"])).toMatchObject([{ lint: "quoted-literal" }]);
+    expect(lintOf("Selector present", "grep", ["-q", "`export`", "public/app.js"])).toMatchObject([{ lint: "quoted-literal" }]);
     const builtin = builtinFileCheckCommand({ kind: "file-contains", cwd: FOLDER, path: "public/app.js", text: "getElementById(\"export\")" });
     expect(lintOf("Selector present", builtin.executable, builtin.args)).toEqual([]);
+  });
+
+  it("does not call an apostrophe inside a word a quote: the check has no shell, and prose has contractions", () => {
+    expect(lintOf("Sentence stays", "grep", ["-q", "we'll be happy to help\\.$", "README.md"])).toEqual([]);
+    expect(lintOf("Sentence stays", "grep", ["-q", "-e", "don't", "README.md"])).toEqual([]);
+    expect(lintOf("Sentence stays", "grep", ["-q", "'quoted'", "README.md"])).toMatchObject([{ lint: "quoted-literal" }]);
   });
 
   it("flags grep used for absence (counting, or plain) unless the script negates it, and never a sound presence grep", () => {
@@ -230,9 +238,26 @@ describe("claim-not-covered and claim-static-only", () => {
 
   it("treats a built-in file check as reading files, and a source-interface-only scenario the same way", () => {
     const builtin = { id: "proposed-1", label: "No export", command: { ...builtinFileCheckCommand({ kind: "file-not-contains", cwd: FOLDER, path: "a.js", text: "x" }), timeoutSeconds: 60 } };
-    expect(coverage(withChecks([builtin], { "proposed-1": ["1.1", "2", "nc1"] }))).toMatchObject([{ code: "claim-static-only", claimIds: ["1.1", "2", "nc1"] }]);
+    // A Not changing item is proved by the text staying: a file check is the honest proof, so only claims of behaviour are called static-only.
+    expect(coverage(withChecks([builtin], { "proposed-1": ["1.1", "2", "nc1"] }))).toMatchObject([{ code: "claim-static-only", claimIds: ["1.1", "2"] }]);
+    expect(coverage(withChecks([builtin], { "proposed-1": ["1.1"] })).map((finding) => finding.code)).toEqual(["claim-not-covered", "claim-static-only"]);
     const portable = intentOf({ targets: ["orders-owner-web"], scenarios: [scenario("p", ["orders-owner-web"], [step("inspect-contract", { operationId: "op" })])] });
     expect(coverage(withChecks([], {}, { e2e: portable, scenarioProves: { p: ["1.1"] } })).map((finding) => finding.code)).toEqual(["claim-not-covered", "claim-static-only"]);
+  });
+
+  it("lets a docs-only task prove a sentence stays with a text check (the 2026-11-29 README case): the first answer survives the self-check unchanged", () => {
+    const readme = codingPlan({
+      claims: [{ id: "1", text: "README.md ends with the new line.", children: [{ id: "1.1", text: "The line is added after line 291.", children: [{ id: "1.1.1", text: "Append the line at line 292." }] }] }],
+      notChanging: ["All existing content in README.md remains unchanged."],
+      checks: {
+        proposed: [check("proposed-1", "New line present", "grep", ["-q", "Prod release proof 2026-11-29\\.$", "README.md"]), check("proposed-2", "Original last sentence still present", "grep", ["-q", "we'll be happy to help\\.$", "README.md"])],
+        proves: { "proposed-1": ["1.1.1"], "proposed-2": ["nc1"] },
+      },
+    });
+    expect(autoRevisableFindings(quality(readme, { needs: { docsOnly: true } }), true)).toEqual([]);
+    expect(quality(readme, { needs: { docsOnly: true } })).toEqual([]);
+    // Any other task still hears that a behaviour claim needs a check that runs code, but never about the text that stays.
+    expect(quality(readme).map((finding) => [finding.code, finding.claimIds])).toEqual([["claim-static-only", ["1.1.1"]]]);
   });
 
   it("classifies commands: readers read, runners run, a find that executes runs", () => {
