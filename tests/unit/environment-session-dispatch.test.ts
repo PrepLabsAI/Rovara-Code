@@ -4,11 +4,11 @@
 //  - money: a company whose model check is refused still STARTS a session (every repository that needs no AI can finish) but with its AI OFF, and is marked in use; an ordinary start with the same check is refused;
 //    nothing in the start turns the AI on for a company the gateway would stop (the AI call itself is metered and stopped by the gateway: tested in worker-environment-run).
 import { describe, expect, it, vi } from "vitest";
-import { ENVIRONMENT_RUN_FEATURE, PREPARE_PINS_FEATURE, WORKER_INVOCATION_FEATURES, agentXError, queryAll, type WorkerInvocation } from "@agentx/contracts";
+import { ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, PREPARE_PINS_FEATURE, WORKER_INVOCATION_FEATURES, agentXError, queryAll, type WorkerInvocation } from "@agentx/contracts";
 import { startTask } from "../../packages/broker/src/core/task-flow/start.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
+import type { EnvironmentRunDescriptor, OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { SESSION_LIMITS } from "../../packages/broker/src/core/environment/session.js";
 import { COMPANY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
@@ -27,9 +27,10 @@ async function drain(h: Harness, rounds = 12): Promise<void> {
 const operationsOf = async (h: Harness, workspaceId: string): Promise<OperationRecord[]> =>
   (await queryAll(h.store, { pk: workspaceKey(COMPANY, workspaceId).pk, sk: { op: "beginsWith", prefix: "OPERATION#" } })).map((item) => item as unknown as OperationRecord).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.fence - b.fence);
 
-async function startSession(h: Harness) {
+const SENDER = "person p_0a1b2c";
+async function startSession(h: Harness, environment: Partial<EnvironmentRunDescriptor> = {}) {
   await h.registerProject();
-  const run = { setupAgent: { limits: { ...SESSION_LIMITS }, seenTaskId: undefined, environment: { reason: "first" as const, repos: [{ repo: "demo", commit: COMMIT, startedFrom: "scan" as const }] } } };
+  const run = { setupAgent: { limits: { ...SESSION_LIMITS }, seenTaskId: undefined, environment: { reason: "first" as const, repos: [{ repo: "demo", commit: COMMIT, startedFrom: "scan" as const }], ...environment } } };
   const result = await startTask(h.deps, h.owner, { requestId: newRequestId(), project: "payments", instructions: "Get the project ready", title: "Get payments ready" }, run);
   return result.task;
 }
@@ -70,6 +71,41 @@ describe("what a Get ready session sends a worker", () => {
     const ended = await readTask(h.deps, task.taskId);
     expect(ended?.environmentRunEnd).toMatchObject({ status: "failed", stop: "infrastructure" });
     expect(ended?.environmentRunEnd?.failure).not.toContain("old");
+  });
+});
+
+describe("which worker a Get ready run needs (SESSION-2)", () => {
+  const V1_ONLY = CURRENT.filter((feature) => feature !== ENVIRONMENT_RUN_V2_FEATURE);
+  const record = { repos: [{ repo: "demo", commit: COMMIT, startedFrom: "record" as const, base: { revision: 1, digest: "d".repeat(64) } }] };
+  const stepOf = (h: Harness, machineId: string) => taskInvocation(h, machineId) as unknown as { payload: { setupAgent: { environmentRun: { repos: unknown; note?: unknown } } } } | undefined;
+
+  it("a plain first run, from the scan, still goes to a worker that only knows version 1", async () => {
+    const h = createHarness({ machines: { features: V1_ONLY } });
+    const task = await startSession(h);
+    const { machineId } = await prepared(h, task.taskId, task.workspaceId);
+    expect(stepOf(h, machineId)?.payload.setupAgent.environmentRun.repos).toEqual([{ repo: "demo", startedFrom: "scan" }]);
+  });
+
+  it.each([
+    ["a start from the saved setup", record],
+    ["a Continue", { continueOf: "task-before" }],
+    ["a run with a note", { note: { text: "use pnpm", sender: SENDER } }],
+  ])("%s is never sent to a worker without version 2: it ends in the fixed words and the run ends failed, not hung", async (_name, environment) => {
+    const h = createHarness({ machines: { features: V1_ONLY } });
+    const task = await startSession(h, environment);
+    const { machineId } = await prepared(h, task.taskId, task.workspaceId);
+    expect(taskInvocation(h, machineId)).toBeUndefined();
+    expect((await operationsOf(h, task.workspaceId)).at(-1)).toMatchObject({ kind: "task", status: "FAILED", error: TOO_OLD });
+    expect((await readTask(h.deps, task.taskId))?.environmentRunEnd).toMatchObject({ status: "failed", stop: "infrastructure" });
+  });
+
+  it("a worker with version 2 gets where each repository starts from and the person's note, and never the saved lines or the pins", async () => {
+    const h = createHarness({ machines: { features: CURRENT } });
+    const task = await startSession(h, { ...record, note: { text: "use pnpm", sender: SENDER } });
+    const { machineId } = await prepared(h, task.taskId, task.workspaceId);
+    const environmentRun = stepOf(h, machineId)?.payload.setupAgent.environmentRun;
+    expect(environmentRun).toMatchObject({ repos: [{ repo: "demo", startedFrom: "record" }], note: { text: "use pnpm", sender: SENDER } });
+    expect(JSON.stringify(environmentRun)).not.toContain("digest");
   });
 });
 

@@ -67,3 +67,17 @@ export function liveSteerOperationId(messageId: string): string {
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
+
+/**
+ * The words a person's message to a getting-ready run is answered in (SESSION-2): fixed sentences, never a model's or a worker's. A delivery reason has no final full stop (the session adds its own); `unusedLine` is a whole
+ * sentence the session shows when the run ended and no repository needed a message that was kept.
+ */
+export const RUN_MESSAGE_WORDS = {
+  manage: "only a project administrator can message a getting-ready run",
+  preparing: "Rovara is still copying the repositories; send it again in a moment",
+  notTaking: "Rovara is not taking messages on this run right now",
+  full: "Rovara is already holding as many messages as it can",
+  heldForFix: "kept for the next fix",
+  withFirstPrompt: "sent with the first prompt",
+  unusedLine: "Your message was not needed by any repository.",
+} as const;

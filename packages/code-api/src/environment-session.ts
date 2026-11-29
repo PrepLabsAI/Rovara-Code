@@ -15,7 +15,10 @@ export const SESSION_REASONS = [
 export const SESSION_STATUSES = ["none", "running", "done", "stopped", "failed"] as const;
 export const SESSION_TODO_STATES = ["todo", "doing", "done", "skipped"] as const;
 export const SESSION_ASK_KINDS = ["token", "secret", "address", "version", "choice"] as const;
-export const SESSION_STARTED_FROM = ["record", "scan", "none"] as const;
+/** Where a repository's first lines came from: the saved record, an earlier run's draft that is newer than the record, the free scan, or nothing readable. */
+export const SESSION_STARTED_FROM = ["record", "draft", "scan", "none"] as const;
+/** How a repository's lines compare with what is saved: nothing saved yet, the same, or different. */
+export const SESSION_CHANGES = ["new", "same_as_saved", "differs_from_saved"] as const;
 export const SESSION_READINESS_KEYS = ["ready", "works_with_limits", "needs_you", "failed", "getting_ready", "not_started"] as const;
 export type SessionReadinessKey = (typeof SESSION_READINESS_KEYS)[number];
 
@@ -59,6 +62,11 @@ export const SessionRepoSchema = z.object({
   reason: z.enum(SESSION_REASONS).optional().catch(undefined),
   draft: z.object({ install: z.array(EnvironmentLineSchema), checks: z.array(EnvironmentCheckSchema), noAutomatedTests: EnvironmentNoTestsSchema.optional() }).passthrough().optional(),
   verified: z.boolean().optional(),
+  /** The saved revision this row was made against (absent when nothing was saved). A Save of this row is refused when the repository's revision moved since. */
+  baseRevision: z.number().int().min(0).optional().catch(undefined),
+  change: z.enum(SESSION_CHANGES).optional().catch(undefined),
+  /** The earlier run this row was kept from (Continue): the repository was not run again. */
+  carriedFrom: z.string().max(100).optional().catch(undefined),
   asks: z.array(Ask).default([]),
   notes: z.array(z.string()).default([]),
   aiCents: z.number().int().min(0).default(0),
@@ -80,14 +88,26 @@ export const EnvironmentRunViewSchema = z.object({
   todos: z.array(SessionTodoSchema).default([]),
   repos: z.array(SessionRepoSchema).default([]),
   promptLocations: z.array(z.unknown()).default([]),
-  cost: z.object({ aiCents: z.number().int().min(0) }).passthrough().default({ aiCents: 0 }),
+  /** Press Continue to run only the repositories that are not ready; derived from the rows. */
+  continue: z.object({ available: z.boolean(), repos: z.array(z.string()).default([]) }).passthrough().default({ available: false, repos: [] }),
+  /** The AI spent in this run, and in the earlier runs this one continued (a chain of presses shows what each cost). */
+  cost: z.object({ aiCents: z.number().int().min(0), earlierAiCents: z.number().int().min(0).optional().catch(undefined) }).passthrough().default({ aiCents: 0 }),
 }).passthrough();
 export type EnvironmentRunView = z.infer<typeof EnvironmentRunViewSchema>;
 
-export const EnvironmentSessionStartRequestSchema = z.object({ requestId: z.string().uuid(), repos: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u)).min(1).max(32).optional() }).strict();
+/**
+ * `continueOf`: the project's last run (ended): repositories that were proved there are kept, the others run (with `repos`: the named ones always run). `note`: what the person typed with the press (1 to 500 characters,
+ * never text a program made); it reaches the AI as a framed message from the person. An older Code refuses both (the request is strict), so a client never starts a full run that it labels Continue.
+ */
+export const EnvironmentSessionStartRequestSchema = z.object({
+  requestId: z.string().uuid(), repos: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u)).min(1).max(32).optional(),
+  continueOf: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u).optional(), note: z.string().min(1).max(500).optional(),
+}).strict();
 export type EnvironmentSessionStartRequest = z.infer<typeof EnvironmentSessionStartRequestSchema>;
 export const EnvironmentSessionStartedSchema = z.object({
   sessionId: z.string(), taskId: z.string(), repos: z.array(z.object({ repo: z.string(), startedFrom: z.enum(SESSION_STARTED_FROM).catch("none") }).passthrough()),
+  /** Repositories kept from the earlier run (a Continue): they are not run again. */
+  carried: z.array(z.object({ repo: z.string() }).passthrough()).optional(),
 }).passthrough();
 export type EnvironmentSessionStarted = z.infer<typeof EnvironmentSessionStartedSchema>;
 export const EnvironmentSessionStopRequestSchema = z.object({ requestId: z.string().uuid() }).strict();
@@ -116,18 +136,28 @@ export function repoReadiness(input: { row?: { outcome?: string | undefined; ver
  * The run's to-do list, derived from its state and rows (never stored, so a reload shows it). `repos` is in run order; `fixed` is true for a repository whose row spent the AI on a fix.
  * Ids: `scan`, then `install:<repo>`, `fix:<repo>` (only once a fix happened) and `verify:<repo>` per repository, then `report`.
  */
-export function todosOf(input: { status: (typeof SESSION_STATUSES)[number]; repos: ReadonlyArray<{ repo: string; hasRow: boolean; fixed?: boolean }> }): SessionTodo[] {
+export function todosOf(input: { status: (typeof SESSION_STATUSES)[number]; repos: ReadonlyArray<{ repo: string; hasRow: boolean; fixed?: boolean; carried?: boolean }> }): SessionTodo[] {
   const running = input.status === "running";
-  // The first repository without a row is the one being worked on.
-  const current = running ? input.repos.findIndex((repo) => !repo.hasRow) : -1;
+  // The first repository without a row, among the ones this run works on, is the one being worked on.
+  const current = running ? input.repos.findIndex((repo) => repo.carried !== true && !repo.hasRow) : -1;
   const stateOf = (index: number, hasRow: boolean, working: SessionTodo["state"]): SessionTodo["state"] => (hasRow ? "done" : !running ? "skipped" : index === current ? working : "todo");
-  const perRepo = input.repos.flatMap((repo, index): SessionTodo[] => [
+  const perRepo = input.repos.flatMap((repo, index): SessionTodo[] => repo.carried === true ? [{ id: `kept:${repo.repo}`, label: `Kept from the earlier run: ${repo.repo}`, state: "done" as const }] : [
     { id: `install:${repo.repo}`, label: `Run the install lines of ${repo.repo}`, state: stateOf(index, repo.hasRow, "doing") },
     ...(repo.fixed === true ? [{ id: `fix:${repo.repo}`, label: `Fix what failed in ${repo.repo}`, state: "done" as const }] : []),
     { id: `verify:${repo.repo}`, label: `Check ${repo.repo} on a clean copy`, state: stateOf(index, repo.hasRow, "todo") },
   ]);
-  const scan: SessionTodo = { id: "scan", label: "Read each repository's own files and CI", state: input.repos.some((repo) => repo.hasRow) || !running ? "done" : "doing" };
+  const scan: SessionTodo = { id: "scan", label: "Read each repository's own files and CI", state: input.repos.some((repo) => repo.hasRow && repo.carried !== true) || !running ? "done" : "doing" };
   return [scan, ...perRepo, { id: "report", label: "Report what is ready", state: reportState(input.status, input.repos.length > 0 && input.repos.every((repo) => repo.hasRow)) }];
+}
+
+/**
+ * Whether pressing Continue would do anything, and for which repositories: a run that has ended (done, stopped or failed) and has a repository that is not `ready` (no row, or a row that was not proved). A run with
+ * every repository ready shows no Continue; a run that is going shows none.
+ */
+export function continueFor(input: { status: (typeof SESSION_STATUSES)[number]; repos: ReadonlyArray<{ repo: string; row?: { outcome?: string | undefined; verified?: boolean | undefined; asks?: readonly unknown[] | undefined } | undefined }> }): { available: boolean; repos: string[] } {
+  if (input.status === "none" || input.status === "running") return { available: false, repos: [] };
+  const open = input.repos.filter((entry) => repoReadiness({ row: entry.row, running: false }).key !== "ready").map((entry) => entry.repo);
+  return { available: open.length > 0, repos: open };
 }
 
 function reportState(status: (typeof SESSION_STATUSES)[number], allRows: boolean): SessionTodo["state"] {
@@ -143,5 +173,5 @@ export const ENVIRONMENT_SESSION_EXAMPLE: EnvironmentRunView = {
     repo: "api", commit: "a".repeat(40), startedFrom: "scan", readiness: { key: "ready", words: SESSION_WORDS.ready.words, detail: SESSION_WORDS.ready.detail }, outcome: "ok", verified: true,
     draft: { install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json" } }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "scan", detector: "node", file: "package.json" } }] }, asks: [], notes: [], aiCents: 0,
   }],
-  promptLocations: [], cost: { aiCents: 0 },
+  promptLocations: [], continue: { available: false, repos: [] }, cost: { aiCents: 0 },
 };

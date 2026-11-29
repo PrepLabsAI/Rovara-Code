@@ -8,6 +8,9 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 
 export type SessionRepositories = (companyId: OrgId, project: string) => Promise<{ handles: readonly ScanRepositoryHandle[]; names: readonly string[] } | undefined>;
 
+/** The digest of the machine image a run's commands run in (`AGENTX_SANDBOX_IMAGE`, `repo@sha256:<digest>`), or undefined when the install names no pinned image: a Continue keeps a proved row only on the same one. */
+export const sessionImageOf = (env: Readonly<Record<string, string | undefined>>): string | undefined => /@(sha256:[a-f0-9]{64})$/u.exec(env["AGENTX_SANDBOX_IMAGE"] ?? "")?.[1];
+
 /** The project's code repositories of THIS company, each with its code host. A repository whose host cannot be resolved throws: the caller answers unavailable, never over a shorter list. */
 export function sessionRepositories(input: { companyId: OrgId; projects: Pick<TaskFlowDeps["projects"], "latest">; registry: Parameters<typeof codeHostForRecord>[0] }): SessionRepositories {
   return async (companyId, project) => {

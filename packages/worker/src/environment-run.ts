@@ -67,7 +67,7 @@ export interface EnvironmentRunInput {
   price: ModelPrice | undefined;
   repositories: readonly SetupManifestRepository[];
   commits: SetupCommits;
-  environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "scan" | "none" }> };
+  environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "draft" | "scan" | "none" }>; note?: { text: string; sender: string } | undefined };
   cacheRetention?: PiCacheRetention | undefined;
   ports: EnvironmentRunPorts;
 }
@@ -79,7 +79,7 @@ export interface SessionRow {
   outcome: "ok" | "limits" | "needs_you" | "failed"; reason?: string | undefined;
   install: Array<{ text: string }>;
   checks: Array<{ id: string; label: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } }>;
-  asks: NotedAsk[]; verified: boolean; aiCents: number; notes: string[]; startedFrom: "scan" | "none";
+  asks: NotedAsk[]; verified: boolean; aiCents: number; notes: string[]; startedFrom: "record" | "draft" | "scan" | "none";
   noAutomatedTests?: { looked: string[] };
 }
 
@@ -136,7 +136,7 @@ async function reportUnreached(ctx: RunContext, unreached: readonly SetupAgentRe
   for (const repository of unreached) {
     await ctx.input.ports.callback({
       kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, startedFrom: "none", outcome: "needs_you", reason: "run_budget_used", install: [], checks: [], verified: false, asks: [], aiCents: 0,
-      notes: ["The run used up its AI budget or its time before it reached this repository. Run Get ready again to continue."],
+      notes: ["The run used up its AI budget or its time before it reached this repository. Press Continue."],
     }).catch(() => undefined);
   }
 }

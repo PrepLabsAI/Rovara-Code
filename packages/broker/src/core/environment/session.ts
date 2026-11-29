@@ -7,21 +7,25 @@
 //   AGENT                       the project's pointer to its current run (unchanged: one run per project, a conditional write in the start's transaction);
 //   REPO#<task>#<repo>          one row per repository, written ONCE by the worker's `repo_result` (the first stands, so a stopped run keeps the repositories that finished);
 //   JOURNAL#<task>#<nnnn>       the commands the run ran (unchanged).
+// SESSION-2: a Continue (`continueOf`) keeps the earlier run's proved repositories (session-carry.ts) and runs the rest; a repository starts from the saved record, or the earlier run's newer draft, when there is one
+// (session-lines.ts: the worker pulls the lines; they are never stored on the task). Each row carries the saved revision it was made against (`baseRevision`), how it compares with it (`change`) and the machine image.
 // A row's SOURCES are the broker's word, never the worker's: for each line the worker reports, the broker finds its text in the scan of that repository at the row's commit (SCAN's memo); a match takes the scan or
 // CI source with its file and (redacted) quote, anything else is `agent`. A line that fails the Environment's own rules for a non-person line is dropped with a note and the row is not `verified`.
 import { z } from "zod";
 import { agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
 import {
-  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
-  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, repoReadiness, todosOf,
+  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
+  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, repoReadiness, todosOf,
   type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo,
 } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
-import type { TaskRecord } from "../task-flow/records.js";
+import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
 import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "../setup-agent/agent.js";
 import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "../setup-agent/keys.js";
-import { environmentRepositoriesOf, readEnvironment } from "./store.js";
+import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
+import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";
+import { earlierRowsOf, ownSpendOf, planCarry, type Carried } from "./session-carry.js";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
 
 /** The limits a session runs with: fixed numbers, not a setting. The run's AI total is `SESSION_BUDGET_CENTS.run` (the worker holds each repository to `repo`). */
@@ -29,11 +33,12 @@ export const SESSION_LIMITS = { ...SETUP_AGENT_LIMITS_DEFAULT, budgetCents: SESS
 
 export const SESSION_REQUEST_TEXT = (project: string): string => `Get the project ${project} ready: find how each repository installs and checks, and prove it on a clean copy.`;
 
-type Descriptor = NonNullable<TaskRecord["environmentRun"]>;
+type Descriptor = EnvironmentRunDescriptor;
+type RepoPin = Descriptor["repos"][number];
 
 export interface EnvironmentSessionStarter {
   /** Starts the run as the person. A repeat of `requestId` answers the first run's task and starts nothing. A pointer that moved (another run began) is `WORKSPACE_BUSY`. */
-  start(request: { requestId: string; project: string; text: string; seenTaskId: string | undefined; environment: Descriptor }): Promise<{ taskId: string; duplicate: boolean }>;
+  start(request: { requestId: string; project: string; text: string; seenTaskId: string | undefined; environment: Descriptor; /** The repositories a Continue keeps: their rows are copied under the new task in the start's own transaction (`carryItems`). */ carried: readonly Carried[] }): Promise<{ taskId: string; duplicate: boolean }>;
   /** Cancels the run's task (the task flow's own cancel). */
   cancel(request: { taskId: string; requestId: string }): Promise<void>;
 }
@@ -50,6 +55,10 @@ export interface EnvironmentSessionDeps extends SetupAgentReadDeps {
   scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
   /** The task a request id already started for this person (the start's idempotency record), if any. */
   earlier?: ((requestId: string) => Promise<string | undefined>) | undefined;
+  /** The machine image the proof runs on now (its digest), or undefined when the install names none. A Continue keeps a row only on the same one. */
+  image?: (() => string | undefined) | undefined;
+  /** The fixed label the AI knows the person who pressed by (the same one a live message has). Needed only for a start with a `note`. */
+  sender?: string | undefined;
 }
 
 const bodyError = (error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> }) => {
@@ -75,11 +84,11 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
   if (first !== undefined) return { status: 200, started: first };
   await deps.requireNewWork?.(project);
   if (before.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
-  const repos = await pinnedRepos(deps, project, latest.definition.repositories, parsed.data.repos);
-  const environment: Descriptor = { reason: before.pointer === undefined ? "first" : "again", repos };
+  const plan = await planRun(deps, project, latest.definition.repositories, parsed.data, before.pointer?.taskId);
+  const environment: Descriptor = { reason: before.pointer === undefined ? "first" : "again", ...plan.descriptor };
   let taskId: string;
   try {
-    taskId = (await deps.starter.start({ requestId, project, text, seenTaskId: before.pointer?.taskId, environment })).taskId;
+    taskId = (await deps.starter.start({ requestId, project, text, seenTaskId: before.pointer?.taskId, environment, carried: plan.carried })).taskId;
   } catch (error) {
     // The pointer moved between the read and the write: another run started first.
     if (error instanceof Error && "code" in error && (error as { code?: unknown }).code === "WORKSPACE_BUSY") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
@@ -88,28 +97,89 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
   return { status: 202, started: (await startedOf(deps, project, taskId))! };
 }
 
-/** The repositories the run covers (all code repositories, or the ones named), each pinned at its head now and marked by where it starts from. */
-async function pinnedRepos(deps: EnvironmentSessionDeps, project: string, stored: unknown, asked: readonly string[] | undefined): Promise<Descriptor["repos"]> {
+const unreadable = () => agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read the project's repositories just now. Try again.");
+const NOT_LAST_RUN = "That is not the project's last run. Reload the page and try again.";
+const NOTHING_TO_CONTINUE = "Every repository of the last run is already ready, so there is nothing to continue.";
+
+/** What a person typed with the press, cleaned as a message to the agent is (redacted, control characters out), or the refusal for text that is nothing once cleaned. */
+export const cleanNote = (text: string): string => [...redactText(text).replace(/(?![\t\n\r])[\p{Cc}\p{Cf}]/gu, "").trim()].slice(0, 500).join("");
+
+interface RunPlan { descriptor: Pick<Descriptor, "repos"> & Partial<Pick<Descriptor, "continueOf" | "carried" | "earlierAiCents" | "image" | "note">>; carried: Carried[] }
+
+/** What the run covers and where each repository starts from: all code repositories (or the ones named) pinned at their heads; for a Continue, the ones the earlier run proved are kept and only the rest are run. */
+async function planRun(deps: EnvironmentSessionDeps, project: string, stored: unknown, body: { repos?: string[] | undefined; continueOf?: string | undefined; note?: string | undefined }, lastTaskId: string | undefined): Promise<RunPlan> {
   const repositories = environmentRepositoriesOf(stored);
-  const chosen = asked === undefined ? repositories : repositories.filter((repository) => asked.includes(repository.name));
-  if (chosen.length === 0 || (asked !== undefined && chosen.length !== new Set(asked).size)) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
-  const unreadable = () => agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read the project's repositories just now. Try again.");
+  const named = body.repos === undefined ? undefined : new Set(body.repos);
+  if (repositories.length === 0 || (named !== undefined && (named.size === 0 || [...named].some((name) => !repositories.some((repository) => repository.name === name))))) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
+  const image = deps.image?.();
+  const note = noteOf(deps, body.note);
+  const now = await standingOfRepositories(deps, project, repositories.filter((entry) => body.continueOf !== undefined || named === undefined || named.has(entry.name)));
+  const common = { ...(image === undefined ? {} : { image }), ...(note === undefined ? {} : { note }) };
+  if (body.continueOf === undefined) return { descriptor: { repos: [...now].map(([repo, entry]) => pinOf(repo, entry.head, entry.saved, undefined)), ...common }, carried: [] };
+  const earlier = await lastRunOf(deps, project, body.continueOf, lastTaskId);
+  const rows = await earlierRowsOf(deps.store, { orgId: deps.companyId, project, taskId: body.continueOf });
+  const carried = planCarry({ repositories: [...now].map(([repo, entry]) => ({ repo, head: entry.head, revision: entry.saved.revision?.revision ?? 0 })), earlier: { taskId: body.continueOf, rows }, forced: named ?? new Set(), image });
+  const kept = new Set(carried.map((entry) => entry.repo));
+  const toRun = [...now].filter(([repo]) => !kept.has(repo));
+  if (toRun.length === 0) throw agentXError("CONFIG_INVALID", NOTHING_TO_CONTINUE);
+  return {
+    carried,
+    descriptor: {
+      repos: toRun.map(([repo, entry]) => pinOf(repo, entry.head, entry.saved, draftOf(rows.get(repo), body.continueOf!, entry.saved))), continueOf: body.continueOf,
+      ...(carried.length === 0 ? {} : { carried: carried.map((entry) => ({ repo: entry.repo, commit: entry.commit, from: entry.from })) }),
+      earlierAiCents: (earlier.environmentRun?.earlierAiCents ?? 0) + ownSpendOf(rows.values()), ...common,
+    },
+  };
+}
+
+/** Each repository the run may cover, with its head now and its saved Environment now (a head that cannot be read refuses the start). */
+async function standingOfRepositories(deps: EnvironmentSessionDeps, project: string, repositories: ReadonlyArray<Parameters<typeof readEnvironment>[3]>): Promise<Map<string, { head: string; saved: EnvironmentRead }>> {
   const heads = await deps.heads(project).catch(() => { throw unreadable(); });
-  const pinned: Descriptor["repos"] = [];
-  for (const repository of chosen) {
-    const commit = heads.get(repository.name);
-    if (commit === undefined || !/^[a-f0-9]{40,64}$/u.test(commit)) throw unreadable();
-    const saved = await readEnvironment(deps.store, deps.companyId, project, repository);
-    pinned.push({ repo: repository.name, commit, startedFrom: saved.state === "set_up" ? "record" : "scan" });
+  const now = new Map<string, { head: string; saved: EnvironmentRead }>();
+  for (const repository of repositories) {
+    const head = heads.get(repository.name);
+    if (head === undefined || !/^[a-f0-9]{40,64}$/u.test(head)) throw unreadable();
+    now.set(repository.name, { head, saved: await readEnvironment(deps.store, deps.companyId, project, repository) });
   }
-  return pinned;
+  return now;
+}
+
+function noteOf(deps: Pick<EnvironmentSessionDeps, "sender">, raw: string | undefined): Descriptor["note"] {
+  if (raw === undefined) return undefined;
+  const text = cleanNote(raw);
+  if (text === "" || deps.sender === undefined) throw agentXError("CONFIG_INVALID", "note: a message to Rovara needs some text");
+  return { text, sender: deps.sender };
+}
+
+/** The project's last run, which is the only one a Continue may name: the pointer's own task, an ended session of this project. */
+async function lastRunOf(deps: EnvironmentSessionDeps, project: string, taskId: string, lastTaskId: string | undefined): Promise<Partial<TaskRecord>> {
+  const task = taskId === lastTaskId ? await readTaskRecord(deps, taskId) : undefined;
+  if (task?.environmentRun === undefined || task.project !== project || (task.companyId ?? task.orgId) !== deps.companyId || task.purpose !== "setup_agent") throw agentXError("CONFIG_INVALID", NOT_LAST_RUN);
+  return task;
+}
+
+/** A repository pinned at its head: the saved record it was made against (when one reads), and where its first lines come from. */
+function pinOf(repo: string, commit: string, saved: EnvironmentRead, draft: RepoPin["draftFrom"]): RepoPin {
+  const base = saved.state === "set_up" && saved.revision !== undefined && saved.digest !== undefined ? { revision: saved.revision.revision, digest: saved.digest } : undefined;
+  if (draft !== undefined) return { repo, commit, startedFrom: "draft", draftFrom: draft, ...(base === undefined ? {} : { base }) };
+  return { repo, commit, startedFrom: base === undefined ? "scan" : "record", ...(base === undefined ? {} : { base }) };
+}
+
+/** The earlier run is where a repository starts from when its row has lines and is newer than the saved record (or nothing is saved). */
+function draftOf(row: Record<string, unknown> | undefined, earlierTaskId: string, saved: EnvironmentRead): string | undefined {
+  const lines = (Array.isArray(row?.["install"]) ? row["install"].length : 0) + (Array.isArray(row?.["checks"]) ? row["checks"].length : 0);
+  if (row === undefined || lines === 0) return undefined;
+  const at = typeof row["at"] === "string" ? Date.parse(row["at"]) : Number.NaN;
+  const savedAt = saved.state === "set_up" && saved.revision !== undefined ? Date.parse(saved.revision.savedAt) : Number.NEGATIVE_INFINITY;
+  return Number.isFinite(at) && at > savedAt ? earlierTaskId : undefined;
 }
 
 /** The run a task is, as the start answers it; undefined for a task that is not a session of this project (a request id used for something else is the start's own conflict). */
 async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: string): Promise<EnvironmentSessionStarted | undefined> {
   const task = await readTaskRecord(deps, taskId);
   if (task?.environmentRun === undefined || task.project !== project) return undefined;
-  return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })) };
+  const carried = task.environmentRun.carried;
+  return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })), ...(carried === undefined ? {} : { carried: carried.map((entry) => ({ repo: entry.repo })) }) };
 }
 
 // ---- read
@@ -119,7 +189,9 @@ async function readTaskRecord(deps: Pick<EnvironmentSessionDeps, "store">, taskI
 }
 
 const RowSchema = z.object({
-  repo: z.string(), commit: z.string(), startedFrom: z.enum(SESSION_STARTED_FROM), outcome: z.enum(SESSION_OUTCOMES), reason: z.enum(SESSION_REASONS).optional(),
+  // `.catch`: a broker one release behind reads a row a newer one wrote (a `draft` start) as one that started from nothing, instead of dropping the row.
+  repo: z.string(), commit: z.string(), startedFrom: z.enum(SESSION_STARTED_FROM).catch("none"), outcome: z.enum(SESSION_OUTCOMES), reason: z.enum(SESSION_REASONS).optional(),
+  baseRevision: z.number().int().min(0).optional().catch(undefined), change: z.enum(SESSION_CHANGES).optional().catch(undefined), carriedFrom: z.string().optional().catch(undefined), image: z.string().optional().catch(undefined),
   install: z.array(z.unknown()), checks: z.array(z.unknown()), noAutomatedTests: z.object({ at: z.string(), looked: z.array(z.string()) }).passthrough().optional(),
   verified: z.boolean(), asks: z.array(z.unknown()), aiCents: z.number().int().min(0), notes: z.array(z.string()), at: z.string(),
 }).passthrough();
@@ -161,25 +233,32 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
   const standing = await statusOf(deps, project, task, id === currentId);
   const rows = await readRows(deps, { orgId, project, taskId: id });
   const running = standing.status === "running";
-  const repos: SessionRepo[] = task.environmentRun.repos.map((entry) => {
-    const row = rows.get(entry.repo);
-    const readiness = repoReadiness({ row, running });
-    return {
-      repo: entry.repo, commit: entry.commit, startedFrom: row?.startedFrom ?? entry.startedFrom, readiness,
-      ...(row === undefined ? {} : {
-        outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
-        draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
-      }),
-      asks: (row?.asks ?? []) as SessionRepo["asks"], notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
-    } as SessionRepo;
-  });
-  const aiCents = [...rows.values()].reduce((sum, row) => sum + row.aiCents, 0);
-  const todos = todosOf({ status: standing.status, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, hasRow: rows.has(entry.repo), fixed: (rows.get(entry.repo)?.aiCents ?? 0) > 0 })) });
+  const run = task.environmentRun;
+  // The repositories kept from an earlier run come first (their copies are rows of this run), then the ones this run works on.
+  const entries = [...(run.carried ?? []).map((entry) => ({ repo: entry.repo, commit: entry.commit, startedFrom: "scan" as const, carried: true })), ...run.repos.map((entry) => ({ ...entry, carried: false }))];
+  const repos: SessionRepo[] = entries.map((entry) => repoView(entry, rows.get(entry.repo), running));
+  const own = [...rows.values()].filter((row) => row.carriedFrom === undefined);
+  const aiCents = own.reduce((sum, row) => sum + row.aiCents, 0);
+  const todos = todosOf({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, hasRow: rows.has(entry.repo), fixed: !entry.carried && (rows.get(entry.repo)?.aiCents ?? 0) > 0, carried: entry.carried })) });
   return EnvironmentRunViewSchema.parse({
     status: standing.status, sessionId: typeof task.sessionId === "string" ? task.sessionId : id, taskId: id, ...(task.createdAt === undefined ? {} : { startedAt: String(task.createdAt) }),
-    reason: task.environmentRun.reason, ...(standing.stop === undefined ? {} : { stop: standing.stop }), ...(standing.failure === undefined ? {} : { failure: standing.failure }),
-    todos, repos, promptLocations: [], cost: { aiCents },
+    reason: run.reason, ...(standing.stop === undefined ? {} : { stop: standing.stop }), ...(standing.failure === undefined ? {} : { failure: standing.failure }),
+    todos, repos, promptLocations: [], continue: continueFor({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, row: rows.get(entry.repo) })) }),
+    cost: { aiCents, ...(run.continueOf === undefined ? {} : { earlierAiCents: run.earlierAiCents ?? 0 }) },
   });
+}
+
+/** One repository of the run as the view shows it: its pin, its readiness and, once it has a row, the draft and what the row was made against. */
+function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean): SessionRepo {
+  return {
+    repo: entry.repo, commit: entry.commit, startedFrom: row?.startedFrom ?? entry.startedFrom, readiness: repoReadiness({ row, running }),
+    ...(row === undefined ? {} : {
+      outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
+      draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
+      ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
+    }),
+    asks: (row?.asks ?? []) as SessionRepo["asks"], notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
+  } as SessionRepo;
 }
 
 // ---- stop
@@ -227,7 +306,7 @@ const ReportedAsk = z.object({
 }).strict();
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
-  kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["scan", "none"]),
+  kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
   outcome: z.enum(SESSION_OUTCOMES), reason: z.enum(SESSION_REASONS).optional(),
   install: z.array(ReportedLine).max(ENVIRONMENT_LIMITS.install), checks: z.array(ReportedCheck).max(ENVIRONMENT_LIMITS.checks),
   noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).strict().optional(),
@@ -235,29 +314,18 @@ export const RepoResultBodySchema = z.object({
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
 
-type Source = { kind: "scan" | "ci"; detector?: string; file?: string; quote?: string } | { kind: "agent" };
-
-function sourceFrom(scan: ScanRepo | undefined, text: string, where: "install" | "checks"): Source {
-  const found = (scan?.[where] as ReadonlyArray<{ text: string; source: unknown }> | undefined)?.find((line) => line.text === text);
-  const source = found?.source as { kind?: unknown; detector?: unknown; file?: unknown; quote?: unknown } | undefined;
-  if (source === undefined || (source.kind !== "scan" && source.kind !== "ci")) return { kind: "agent" };
-  // The quote is repository text: it goes through the redactor again, and a quote that changes is dropped.
-  const quote = typeof source.quote === "string" && redactText(source.quote) === source.quote ? source.quote : undefined;
-  return { kind: source.kind, ...(typeof source.detector === "string" ? { detector: source.detector } : {}), ...(typeof source.file === "string" ? { file: source.file } : {}), ...(quote === undefined ? {} : { quote }) };
-}
-
 /** The scan of the row's repository through the memo; one of another commit, or not `read`, says nothing about this row's lines. */
 async function scanOfRow(deps: Pick<RepoResultDeps, "scan">, run: RunScope, body: Pick<RepoResultBody, "repo" | "commit">): Promise<ScanRepo | undefined> {
   const scan = await Promise.resolve(deps.scan?.(run.project, body.repo)).catch(() => undefined);
   return scan !== undefined && scan.commit === body.commit && scan.state === "read" ? scan : undefined;
 }
 
-/** Each reported line with the broker's source (see the file header); a line a non-person source may not hold is dropped with a fixed note. */
-function assignSources(scan: ScanRepo | undefined, body: RepoResultBody, repositoryPath: string) {
+/** Each reported line with the broker's source (see session-lines.ts); a line the agent alone vouches for that a non-person source may not hold is dropped with a fixed note. */
+function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath: string) {
   const notes = [...body.notes.map((note) => redactText(note))];
   let refused = false;
-  const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: Source }> => {
-    const source = sourceFrom(scan, line.text, where);
+  const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
+    const source = sourceOf(basis, where, line.text);
     if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...line, source }];
     refused = true; notes.push(left); return [];
   };
@@ -277,26 +345,51 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   if (!parsed.success) throw agentXError("CONFIG_INVALID", "the repository result is not one of its shapes");
   const body = parsed.data;
   const task = (await deps.store.get(taskKey(run.taskId))) as (StoredDocument & Partial<TaskRecord>) | undefined;
-  const pinned = task?.environmentRun?.repos.find((entry) => entry.repo === body.repo);
-  if (pinned === undefined || pinned.commit !== body.commit) throw agentXError("CONFIG_INVALID", "the repository result is not for a repository this run was pinned to");
+  const pinned = pinnedFor(task, body);
   // The first row stands: a repeat is answered before anything is scanned (a scan that is not `read` is not remembered, so a repeat would pay the host calls again).
   if (await deps.store.get(environmentRepoRowKey(run, body.repo)) !== undefined) return { stored: false, repeated: true };
-  // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
-  const scan = body.startedFrom === "scan" ? await scanOfRow(deps, run, body) : undefined;
-  const { install, checks, notes, refused } = assignSources(scan, body, `repo/${body.repo}`);
-  // A line the scan reported is plain by construction; the worker's own lines are checked again here.
-  const verified = body.verified && !refused;
-  const row = {
-    repo: body.repo, commit: body.commit, startedFrom: pinned.startedFrom === "record" ? "record" : body.startedFrom, outcome: refused && body.outcome === "ok" ? "limits" : body.outcome,
-    ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
-    install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at: new Date(deps.now()).toISOString(), looked: body.noAutomatedTests.looked } }),
-    verified, asks: body.asks, aiCents: body.aiCents, notes, at: new Date(deps.now()).toISOString(),
-  };
+  const row = await rowOf(deps, run, body, pinned, task?.environmentRun?.image);
   const written = await deps.store.put({
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
     condition: when.absent(),
   });
   return written.applied ? { stored: true } : { stored: false, repeated: true };
+}
+
+/** The repository's pin in this run. A repository the run kept from an earlier one is not in `repos`, so the worker can never overwrite or confirm it; a start the run did not pin is refused. */
+function pinnedFor(task: (StoredDocument & Partial<TaskRecord>) | undefined, body: RepoResultBody): RepoPin {
+  const pinned = task?.environmentRun?.repos.find((entry) => entry.repo === body.repo);
+  if (pinned === undefined || pinned.commit !== body.commit) throw agentXError("CONFIG_INVALID", "the repository result is not for a repository this run was pinned to");
+  // A worker may say it started from the saved record or draft only if the run pinned that start for this repository.
+  if ((body.startedFrom === "record" || body.startedFrom === "draft") && body.startedFrom !== pinned.startedFrom) throw agentXError("CONFIG_INVALID", "the repository result names a start this run did not pin");
+  return pinned;
+}
+
+/** The row to keep: the reported lines with the broker's sources, how they compare with the saved record the run was pinned to, and what the row was made against. */
+async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, pinned: RepoPin, image: string | undefined): Promise<Record<string, unknown>> {
+  // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
+  const scan = body.startedFrom === "none" ? undefined : await scanOfRow(deps, run, body);
+  const base = await baseRecordOf(deps.store, run, body.repo, pinned.base);
+  const earlier = pinned.draftFrom === undefined ? undefined : await earlierLinesOf(deps.store, { ...run, taskId: pinned.draftFrom }, body.repo);
+  const { install, checks, notes, refused } = assignSources({ scan, base, earlier }, body, `repo/${body.repo}`);
+  const change = changeOf(base, install, checks);
+  const at = new Date(deps.now()).toISOString();
+  return {
+    repo: body.repo, commit: body.commit, startedFrom: body.startedFrom, outcome: refused && body.outcome === "ok" ? "limits" : body.outcome,
+    ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
+    install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
+    // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
+    verified: body.verified && !refused, asks: body.asks, aiCents: body.aiCents, notes, at,
+    ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(image === undefined ? {} : { image }),
+  };
+}
+
+/** The `lines` callback: the lines a repository of the run starts from (the pinned saved record's, or the earlier run's row), never a source. A repository that is not one of the run's, or that starts from the scan, has none. */
+export async function startLinesFor(deps: Pick<RepoResultDeps, "store">, run: RunScope, repo: string): Promise<StartLines> {
+  const task = (await deps.store.get(taskKey(run.taskId))) as (StoredDocument & Partial<TaskRecord>) | undefined;
+  const pinned = task?.environmentRun?.repos.find((entry) => entry.repo === repo);
+  if (pinned === undefined) throw agentXError("CONFIG_INVALID", "the lines are for a repository this run was pinned to");
+  return startLinesOf(deps.store, run, pinned);
 }
 
 export type { OrgId };

@@ -24,6 +24,25 @@ import type { OperationModelChoice } from "./step-model.js";
 import type { EnvironmentPinRow } from "../environment/derive.js";
 
 /** The task record: Cloud's `DEVTASK#<id>/META` item. `provider` is the identity adapter's name (a string), not Cloud's closed sign-in list. */
+/**
+ * SESSION-1/2: what a Get ready session covers. `repos` are the repositories the worker RUNS (each pinned at a commit; `base` is the saved Environment revision it was made against, `draftFrom` the earlier run whose row
+ * the lines start from). Lines are NEVER stored here: the worker pulls them through the `lines` callback from the pinned revision or row. `carried` are repositories a Continue kept from the earlier run (the worker never sees them).
+ */
+export interface EnvironmentRunDescriptor {
+  reason: "first" | "again";
+  repos: Array<{ repo: string; commit: string; startedFrom: "record" | "draft" | "scan" | "none"; base?: { revision: number; digest: string }; draftFrom?: string }>;
+  /** Set when the company's model check refused at the start: the run finishes the repositories that need no AI and uses none. */
+  ai?: "off";
+  /** The run this one continued, the repositories it kept (`from` is the run each row was first made in), and the AI the earlier runs of the chain spent. */
+  continueOf?: string;
+  carried?: Array<{ repo: string; commit: string; from: string }>;
+  earlierAiCents?: number;
+  /** The machine image the proof runs on, as the broker knows it at the start (a Continue keeps a row only on the same one). Absent when the install does not name one. */
+  image?: string;
+  /** What the person typed with the press, with the fixed label the AI knows them by. */
+  note?: { text: string; sender: string };
+}
+
 export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** Server-written on new tasks; absent on records made before task-token support. */
   origin?: WorkOrigin;
@@ -74,7 +93,7 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** A setup run: what re-reading the proposal's citations from the code host found, kept once every verdict was final. */
   setupAgentVerification?: { at: string; items: Record<string, SetupVerification>; unmatched?: Record<string, string> };
   /** SESSION-1: a Get ready session's descriptor (which repositories, the commit each was pinned at, where each started from). Set once at the start. */
-  environmentRun?: { reason: "first" | "again"; repos: Array<{ repo: string; commit: string; startedFrom: "record" | "scan" | "none" }>; /** Set when the company's model check refused at the start: the run finishes the repositories that need no AI and uses none. */ ai?: "off" };
+  environmentRun?: EnvironmentRunDescriptor;
   /** SESSION-1: how a Get ready session ended (the fixed sentence for a failure). Written once with `agentRunEnd`. */
   environmentRunEnd?: { status: "done" | "stopped" | "failed"; stop?: string; failure?: string; at: string };
   /** The end of a setup run, written once with its result. */

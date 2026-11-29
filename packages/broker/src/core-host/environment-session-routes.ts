@@ -5,7 +5,8 @@
 //   GET  .../journal    the commands the run ran, redacted, with the last 4 KiB of each one's output (`?after=<n>`): the read-only Terminal.
 // Who: the same people who may Save an Environment (a live company owner or admin, or the project's administrator) start and stop; any other member reads. Another company's person, a missing project and a
 // malformed name all answer the same 404. The run is a `setup_agent` task, so its start goes through the task flow (the admission, the open-workspace limits and the audit row in the start's own transaction).
-import { AgentXError, agentXError, errorBody, type AuditSink, type OrgId } from "@agentx/contracts";
+import { AgentXError, INDEX_EXPIRY_ATTRIBUTE, RUN_MESSAGE_WORDS, SessionMessageSchema, agentSessionKey, agentXError, cleanSessionName, errorBody, when, type AuditSink, type OrgId, type TransactItem } from "@agentx/contracts";
+import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { startTask } from "../core/task-flow/start.js";
@@ -15,12 +16,18 @@ import { listHostAsks } from "../core/setup-agent/host-ask.js";
 import { EnvironmentSessionStopRequestSchema } from "@preplabsai/rovara-code-api";
 import { startIdempotencyKey } from "../core/task-flow/keys.js";
 import { developerIdOf } from "../core/sessions/create.js";
+import { livePersonLabel } from "../core/sessions/live-steer.js";
+import { carryItems } from "../core/environment/session-carry.js";
 import { readEnvironmentSession, startEnvironmentSession, stopEnvironmentSession, SESSION_LIMITS, type EnvironmentSessionDeps } from "../core/environment/session.js";
 import type { SessionRepositories } from "../aws/environment-session-wiring.js";
 import { sessionHeads } from "../aws/environment-session-wiring.js";
 import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, auditEvent, standingOf, type HostedSetupRunInput, type HostedSetupRunWiring, type SetupRunBasis } from "./setup-run-routes.js";
 
-export interface HostedSessionWiring { repositories: SessionRepositories }
+export interface HostedSessionWiring {
+  repositories: SessionRepositories;
+  /** The digest of the machine image the proof runs on now, or undefined when the install names none. */
+  image?: (() => string | undefined) | undefined;
+}
 
 export interface HostedSessionInput {
   request: BrokerRequest;
@@ -71,6 +78,7 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
       async requireNewWork(name) { if ((await flow.projects.latest(name))?.archived === true) throw agentXError("PROJECT_ARCHIVED", "This project is archived. Restore it to start new work."); },
       earlier: async (requestId) => { const found = await flow.store.get(startIdempotencyKey(developerIdOf(input.principal), requestId)); return typeof found?.["taskId"] === "string" ? found["taskId"] : undefined; },
       heads: (name) => sessionHeads(input.session.repositories, companyId, name),
+      image: input.session.image, sender: livePersonLabel(developerIdOf(input.principal)),
       stopperName: async (by) => input.wiring.displayName?.(by),
       starter: {
         async start(request) {
@@ -89,7 +97,10 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
             startExtras: (extras) => {
               const own = flow.startExtras?.(extras);
               const event = auditEvent(setupInput, rerun ? "setup_run.rerun_started" : "setup_run.started", `setup_run.started:${extras.taskId}`, request.project, basis, { requestId: request.requestId, taskId: extras.taskId });
-              return { ...(own ?? {}), items: [...(own?.items ?? []), ...input.audit.stage(event)] };
+              // A Continue's kept rows are copied under the new task, and a note is kept as the person's message, in this same transaction (nothing is kept for a start that does not commit).
+              const kept = carryItems({ orgId: companyId, project: request.project, taskId: extras.taskId }, request.carried, input.now());
+              const note = request.environment.note === undefined ? [] : noteItems(companyId, own?.sessionId, input, request.environment.note.text);
+              return { ...(own ?? {}), items: [...(own?.items ?? []), ...input.audit.stage(event), ...kept, ...note] };
             },
           };
           const caller: TaskStartCaller = { principal: input.principal, client: input.client ?? "app", origin: "app" };
@@ -107,6 +118,18 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
     if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
     return json(503, errorBody(agentXError("RUNTIME_UNAVAILABLE", "Getting ready is unavailable. Try again in a moment.")));
   }
+}
+
+/** What the person typed with the press, kept in the session as their message (delivered with the first prompt), so the session's log shows what Rovara was told. Nothing when the install has no session for the run. */
+function noteItems(companyId: OrgId, sessionId: string | undefined, input: HostedSessionInput, text: string): TransactItem[] {
+  if (sessionId === undefined) return [];
+  const at = new Date(input.now()).toISOString();
+  const messageId = `msg_${createHash("sha256").update(`${sessionId}\u0000note`, "utf8").digest("hex").slice(0, 20)}`;
+  const message = SessionMessageSchema.parse({
+    messageId, sessionId, kind: "steer", source: "app", author: { developerId: developerIdOf(input.principal), name: cleanSessionName(input.principal.displayName ?? "") ?? "A project administrator" }, text, createdAt: at, rev: 1,
+    delivery: { state: "delivered", at, reason: RUN_MESSAGE_WORDS.withFirstPrompt },
+  });
+  return [{ kind: "put", item: { ...agentSessionKey(companyId, sessionId, `MESSAGE#${messageId}`), entityType: "AGENT_SESSION_MESSAGE", orgId: companyId, ...(JSON.parse(JSON.stringify(message)) as object), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(input.now() / 1000) + 400 * 86_400 }, condition: when.absent() }];
 }
 
 function taskParam(request: BrokerRequest): string | undefined {
