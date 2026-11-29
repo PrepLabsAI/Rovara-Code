@@ -388,7 +388,7 @@ export class DeveloperSignIn extends Construct {
       metric: new cloudwatch.Metric({ namespace: props.naming.metricsNamespace, metricName: "SignInAuditFailed", statistic: "Sum", period: Duration.minutes(5) }),
       threshold: 1, evaluationPeriods: 1, comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD, treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     });
-    if (props.alerts !== undefined) signInAuditFailed.addAlarmAction(new cloudwatchActions.SnsAction(props.alerts));
+    signInAuditFailed.addAlarmAction(...[props.alerts].flatMap((topic) => (topic === undefined ? [] : [new cloudwatchActions.SnsAction(topic)])));
     // Named: one policy, as deployed. #1129, the legacy deployment (production): the company sign-in grants (1)-(4) as their own policy (company-signin.ts, unconditional since
     // #1614), and the import undo (5).
     if (named) new iam.Policy(this, "SignInCompanyGrants", { roles: [fn.role!], statements: [...companyStatements.signIn.slice(0, 3), ...companyStatements.importUndo, ...companyStatements.signIn.slice(3)] });

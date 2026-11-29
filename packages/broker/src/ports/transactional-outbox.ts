@@ -117,19 +117,24 @@ export function createTransactionalOutbox(dependencies: TransactionalOutboxDepen
     return [...pending, ...events];
   };
 
+  /**
+   * A row that cannot or must not be sent. `invalid` (corrupt ownership, another company's key) stays pending and counts as a failed row. `refused` (not an event it may be) is logged once and set aside (DEAD, kept until its
+   * time-to-live), so it never takes a relay slot again, and is not a failure.
+   */
+  const setAside = async (item: StoredDocument, key: { pk: string; sk: string }, why: "invalid" | "refused", failed: () => void): Promise<void> => {
+    if (why === "invalid") { failed(); return; }
+    console.warn(JSON.stringify({ event: "outbox.relay_refused", companyId: item.companyId, outboxId: item.id }));
+    await recordRelayFailure(store, { key, ops: [change.set("status", "DEAD"), change.set(store.ttlAttribute ?? "expiresAt", Math.floor(now().getTime() / 1_000) + retainSeconds), ...leaveIndex], condition: when.eq("status", "PENDING") });
+  };
+
   /** Relays one row. A store error on the claim or the mark is thrown to the caller (the dispatch rows' own rule). */
   const relayRow = async (item: StoredDocument, companyId: string, report: OutboxRelayReport): Promise<void> => {
     const eventRow = isEventRow(item);
     const failed = (): void => countFailure(report, eventRow);
     const closeResume = durableCloseResume(item);
     const key = { pk: item.pk, sk: item.sk };
-    if (invalidRelayRow(item, companyId)) { failed(); return; }
-    if (refusedRow(item, companyId)) {
-      // Not an event it may be: logged once and set aside (DEAD, kept until its time-to-live), so it never takes a relay slot again. Never counted as a failure.
-      console.warn(JSON.stringify({ event: "outbox.relay_refused", companyId, outboxId: item.id }));
-      await recordRelayFailure(store, { key, ops: [change.set("status", "DEAD"), change.set(store.ttlAttribute ?? "expiresAt", Math.floor(now().getTime() / 1_000) + retainSeconds), ...leaveIndex], condition: when.eq("status", "PENDING") });
-      return;
-    }
+    const unsendable = unsendableRow(item, companyId);
+    if (unsendable !== undefined) { await setAside(item, key, unsendable, failed); return; }
     const owner = randomBytes(16).toString("hex");
     const owned = when.and(when.eq("status", "PENDING"), when.eq("relayOwner", owner));
     const at = now();
@@ -228,6 +233,12 @@ function queuedReceipt(closeResume: boolean, ttlAttribute: string | undefined, a
 async function recordRelayFailure(store: TransactionalOutboxDependencies["store"], request: Parameters<DocumentStore["update"]>[0]): Promise<boolean> {
   try { return (await store.update(request)).applied; }
   catch { return false; }
+}
+
+/** Why a row is not sent, if it is not: `invalid` (see `invalidRelayRow`) or `refused` (see `refusedRow`). */
+function unsendableRow(item: StoredDocument, companyId: string): "invalid" | "refused" | undefined {
+  if (invalidRelayRow(item, companyId)) return "invalid";
+  return refusedRow(item, companyId) ? "refused" : undefined;
 }
 
 /** The actions each outside writer's ids may carry: the sign-in function's outcomes, and the company, member, project and trail events of the identity and operator functions. */
