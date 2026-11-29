@@ -1,7 +1,7 @@
 // The company rule for rows read on the developer routes (decision 45.6, ending): a row says which company it belongs to
-// (`companyId`, or `orgId` on a record the hosted product wrote). A row that says nothing belongs to the implicit company only.
+// (`companyId`, or `orgId` on a record the hosted product wrote). #1650: a row that says nothing is no company's.
 // A row of another company is read as missing, the same as a row that does not exist. A stored company that is not an
-// organisation id is never read as the implicit one: the row is refused.
+// organisation id is refused.
 import { IMPLICIT_COMPANY_ID, OrgIdSchema } from "@agentx/contracts";
 
 /** The company a stored row names; `undefined` when it names none; `null` when what it names is not an organisation id. */
@@ -11,10 +11,8 @@ export function rowCompany(row: Record<string, unknown>): string | undefined | n
   return typeof named === "string" && OrgIdSchema.safeParse(named).success ? named : null;
 }
 
-/** Whether `row` belongs to `companyId` (the implicit company when a call names none). */
+/** Whether `row` names exactly `companyId`. #1650: as recordInCompany (aws/company-check.ts), no company or the built-in placeholder matches nothing. */
 export function rowInCompany(row: Record<string, unknown>, companyId: string | undefined): boolean {
-  const wanted = companyId ?? IMPLICIT_COMPANY_ID;
-  const stored = rowCompany(row);
-  if (stored === null) return false;
-  return stored === undefined ? wanted === IMPLICIT_COMPANY_ID : stored === wanted;
+  if (companyId === undefined || companyId === IMPLICIT_COMPANY_ID || !OrgIdSchema.safeParse(companyId).success) return false;
+  return rowCompany(row) === companyId;
 }

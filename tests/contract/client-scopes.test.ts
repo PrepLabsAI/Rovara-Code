@@ -244,8 +244,7 @@ describe("creating a project from a repository (spec 065b)", () => {
     const bindings = new GithubInstallationBindings(lookup, "state");
     ({ db, handler } = createBroker({ extra: { linking, clientProjects: { ...clientProjects, bindings },
       githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => 7) } } }) as unknown as { db: FakeDynamoDb; handler: AdminHandler });
-    await bindings.backfill(async () => []);
-    await bindings.claim(COMPANY, 7, "acme", "operator");
+    await bindings.claimOperator(COMPANY, { installationId: 7, accountLogin: "acme" });
     seedCompany(["projects:members", "projects:create"], [[ADA, "Ada"], [BO, "Bo"]]);
     session(SID_ADA, ADA, { administrator: true });
     session(SID_BO, BO);

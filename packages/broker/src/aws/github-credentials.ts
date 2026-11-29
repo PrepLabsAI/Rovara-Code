@@ -162,7 +162,6 @@ function webhookSecretReader(input: { secretsManager: Pick<SecretsManagerClient,
 
 // T5 lives in this existing module until the public port guard permits new AWS files.
 const bindingKey = (installationId: number) => ({ pk: `GITHUB_INSTALLATION#${installationId}`, sk: "BINDING" });
-const backfillKey = { pk: "GITHUB_INSTALLATION_BINDING", sk: "BACKFILL" };
 const installationIdSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const bindingText = z.string().min(1).max(256);
 const installationSchema = z.object({ installationId: installationIdSchema, accountLogin: bindingText });
@@ -174,7 +173,6 @@ const bindingSchema = installationSchema.extend({
   boundAt: z.iso.datetime(), boundBy: bindingText,
   state: InstallationStateSchema.optional(), stateAt: z.iso.datetime().optional(), accountType: z.enum(["User", "Organization"]).optional(),
 });
-const markerSchema = z.object({ pk: z.literal("GITHUB_INSTALLATION_BINDING"), sk: z.literal("BACKFILL") }).strict();
 /** Guided onboarding PR 1: the company's own list of the installations bound to it (written in the binding's transaction), for its Connections read. */
 export const companyInstallationKey = (companyId: string, installationId: number) => ({ pk: `ORG#${companyId}#GITHUB_INSTALLATIONS`, sk: `INSTALLATION#${installationId}` });
 const companyInstallationRow = (companyId: string, row: { installationId: number; accountLogin: string; boundAt: string; boundBy: string }) => ({
@@ -228,6 +226,11 @@ export type LifecycleOutcome = { outcome: "unbound" } | { outcome: "unchanged"; 
 export type DisconnectOutcome = { outcome: "not_found" } | { outcome: "disconnected"; accountLogin: string; accountType?: "User" | "Organization" };
 const DELIVERY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const stateOf = (row: { state?: InstallationState | undefined }): InstallationState => row.state ?? "active";
+/** #1650: a new binding's condition: no binding yet, or one to the built-in placeholder (no binding: the next company to connect it claims it). */
+const unboundCondition = {
+  ConditionExpression: "attribute_not_exists(pk) OR companyId = :placeholder",
+  ExpressionAttributeValues: { ":placeholder": IMPLICIT_COMPANY_ID },
+};
 /** The condition that the binding is still exactly what was read: same company, same bind, same state. */
 function sameBinding(row: { companyId: string; boundAt: string; state?: InstallationState | undefined }) {
   return {
@@ -237,7 +240,7 @@ function sameBinding(row: { companyId: string; boundAt: string; state?: Installa
   };
 }
 
-/** Operator writers, plus claimPerson (guided onboarding PR 1: the GitHub connect routes, after the person proved control on GitHub). No HTTP path calls claim. The host owns
+/** The operator claim, plus claimPerson (guided onboarding PR 1: the GitHub connect routes, after the person proved control on GitHub). The host owns
  * I/O cancellation; one joined budget checks every await, without detached writes. */
 export class GithubInstallationBindings {
   constructor(private readonly client: { send(command: unknown): Promise<unknown> }, private readonly tableName: string, private readonly clock: () => number = Date.now) {}
@@ -257,54 +260,32 @@ export class GithubInstallationBindings {
     try { return await work(send, check); } catch { throw githubBindingRefusal(); }
   }
 
-  private async marker(send: (command: unknown) => Promise<{ Item?: unknown }>): Promise<boolean> {
-    const response = await send(new GetCommand({ TableName: this.tableName, Key: backfillKey, ConsistentRead: true }));
-    if (response.Item === undefined) return false;
-    markerSchema.parse(response.Item); return true;
-  }
-
   private async binding(send: (command: unknown) => Promise<{ Item?: unknown }>, installationId: number) {
     const response = await send(new GetCommand({ TableName: this.tableName, Key: bindingKey(installationId), ConsistentRead: true }));
     if (response.Item === undefined) return undefined;
     const row = bindingSchema.parse(response.Item);
     if (row.installationId !== installationId) throw githubBindingRefusal();
-    return row;
+    // #1650: a binding to the built-in placeholder is no binding (unbound and claimable).
+    return row.companyId === IMPLICIT_COMPANY_ID ? undefined : row;
   }
 
-  async ownerOf(installationId: number): Promise<string | undefined> {
-    return this.run(async (send) => {
-      installationIdSchema.parse(installationId);
-      const row = await this.binding(send, installationId);
-      if (row !== undefined) return row.companyId;
-      return await this.marker(send) ? undefined : IMPLICIT_COMPANY_ID;
-    });
-  }
-
-  /** A list shares the backfill marker and the store's total command/byte/time budget. */
+  /** Each installation's owner (#1650: no binding is nobody's), within the store's total command/byte/time budget. */
   async ownersOf(installationIds: number[]): Promise<Array<string | undefined>> {
     return this.run(async (send) => {
       const ids = z.array(installationIdSchema).max(100).parse(installationIds);
-      let marker: Promise<boolean> | undefined;
       const owners: Array<string | undefined> = [];
-      for (const id of ids) {
-        const row = await this.binding(send, id);
-        if (row !== undefined) owners.push(row.companyId);
-        else { marker ??= this.marker(send); owners.push(await marker ? undefined : IMPLICIT_COMPANY_ID); }
-      }
+      for (const id of ids) owners.push((await this.binding(send, id))?.companyId);
       return owners;
     });
   }
 
-  /**
-   * The owner and state of an installation: its binding's, or (no binding) the implicit company's before backfill and nobody's after. `bound` says whether a binding row names the owner: an
-   * implicit owner (no row) is the install's old single company, which only the legacy webhook path serves (webhook lane W0).
-   */
+  /** The owner and state of an installation: its binding's, or (#1650: no binding) nobody's. `bound` says whether a binding row names the owner. */
   async ownerAndState(installationId: number): Promise<{ owner: string | undefined; state: InstallationState; bound: boolean }> {
     return this.run(async (send) => {
       installationIdSchema.parse(installationId);
       const row = await this.binding(send, installationId);
       if (row !== undefined) return { owner: row.companyId, state: stateOf(row), bound: true };
-      return { owner: await this.marker(send) ? undefined : IMPLICIT_COMPANY_ID, state: "active" as const, bound: false };
+      return { owner: undefined, state: "active" as const, bound: false };
     });
   }
 
@@ -370,7 +351,7 @@ export class GithubInstallationBindings {
 
   /**
    * DEC 254zc(1): GitHub's signed webhook says repositories left this installation (`installation_repositories` removed: reason "removed") or moved to another owner (`repository`
-   * transferred: reason "transferred"). The company is the installation's, found by the installation id alone (its binding; before the backfill marker, the implicit company), so one
+   * transferred: reason "transferred"). The company is the installation's, found by the installation id alone (its binding), so one
    * company's event never marks another's. Each name gets one mark in the company's own partition; a "removed" never replaces a "transferred" (the more exact word stays). When the
    * event names the installation's account (`accountLogin`) it must be the binding's, else nothing is written (a body signed for another event, replayed). An unbound installation
    * writes nothing. More than REPOSITORY_MOVES_MAX names refuses the whole delivery.
@@ -403,20 +384,20 @@ export class GithubInstallationBindings {
     });
   }
 
-  /** The company a repository event writes for: the installation's binding (its account must match the event's, when the event names one), else the implicit company before the backfill marker. */
+  /** The company a repository event writes for: the installation's binding (its account must match the event's, when the event names one). #1650: unbound writes nothing. */
   private async repositoryOwner(send: (command: unknown) => Promise<{ Item?: unknown }>, installationId: number, deliveryId: string, accountLogin: string | undefined, names: number): Promise<{ companyId: string } | "unbound" | "unchanged"> {
     installationIdSchema.parse(installationId);
     if (accountLogin !== undefined) bindingText.parse(accountLogin);
     if (!DELIVERY.test(deliveryId) || names > REPOSITORY_MOVES_MAX) throw githubBindingRefusal();
     const row = await this.binding(send, installationId);
-    if (row !== undefined) return accountLogin !== undefined && accountLogin.toLowerCase() !== row.accountLogin.toLowerCase() ? "unchanged" : { companyId: row.companyId };
-    return await this.marker(send) ? "unbound" : { companyId: IMPLICIT_COMPANY_ID };
+    if (row === undefined) return "unbound";
+    return accountLogin !== undefined && accountLogin.toLowerCase() !== row.accountLogin.toLowerCase() ? "unchanged" : { companyId: row.companyId };
   }
 
   /**
    * Guided onboarding PR 3: a company owner unbinds the company's installation (the route checked the role and that no project uses it). One conditional
-   * transaction on exactly the binding that was read: the binding and the company's list row go, an audit row naming the person stays (with the claim audits, history is kept),
-   * and the backfill marker must exist (before it, an unbound installation would read as the implicit company's). Another company's, or none: not_found, nothing written.
+   * transaction on exactly the binding that was read: the binding and the company's list row go, an audit row naming the person stays (with the claim audits, history is kept).
+   * Another company's, or none: not_found, nothing written.
    */
   async disconnect(companyId: string, installationId: number, personId: string): Promise<DisconnectOutcome> {
     return this.run(async (send) => {
@@ -428,7 +409,6 @@ export class GithubInstallationBindings {
       const auditKey = { pk: `GITHUB_INSTALLATION#${installationId}`, sk: `AUDIT#DISCONNECT#${at}#${personId}` };
       try {
         await send(new TransactWriteCommand({ TransactItems: [
-          { ConditionCheck: { TableName: this.tableName, Key: backfillKey, ConditionExpression: "attribute_exists(pk)" } },
           { Delete: { TableName: this.tableName, Key: bindingKey(installationId), ...fence } },
           { Delete: { TableName: this.tableName, Key: companyInstallationKey(companyId, installationId) } },
           { Put: { TableName: this.tableName, Item: { ...auditKey, entityType: "GITHUB_INSTALLATION_DISCONNECT_AUDIT",
@@ -447,23 +427,15 @@ export class GithubInstallationBindings {
     });
   }
 
-  async claim(companyId: string, installationId: number, accountLogin: string, by: string): Promise<void> {
-    return this.run(async (send) => {
-      OrgIdSchema.parse(companyId); installationSchema.parse({ installationId, accountLogin }); bindingText.parse(by);
-      if (!await this.marker(send) && companyId !== IMPLICIT_COMPANY_ID) throw githubBindingRefusal();
-      await this.put(send, companyId, installationId, accountLogin, by);
-    });
-  }
-
-  /** Only the direct operator event calls this; the conditional transaction is the
-   * claim and its durable audit record. Replays, including same-company, refuse. */
+  /** The direct operator event and the install's connections step call this; the conditional transaction is the
+   * claim and its durable audit record. Replays, including same-company, refuse. #1650: a binding to the built-in placeholder is replaced, as no binding. */
   async claimOperator(companyId: string, installation: { installationId: number; accountLogin: string }): Promise<void> {
     return this.run(async send => {
       OrgIdSchema.parse(companyId); installationSchema.parse(installation);
       const at = new Date(this.clock()).toISOString();
       await send(new TransactWriteCommand({ TransactItems: [
         { Put: { TableName: this.tableName, Item: { ...bindingKey(installation.installationId), ...installation,
-          entityType: "GITHUB_INSTALLATION_BINDING", companyId, boundAt: at, boundBy: "operator-lambda" }, ConditionExpression: "attribute_not_exists(pk)" } },
+          entityType: "GITHUB_INSTALLATION_BINDING", companyId, boundAt: at, boundBy: "operator-lambda" }, ...unboundCondition } },
         { Put: { TableName: this.tableName, Item: { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: "AUDIT#CLAIM",
           entityType: "GITHUB_INSTALLATION_CLAIM_AUDIT", ...installation, companyId, at, actor: "operator-lambda" }, ConditionExpression: "attribute_not_exists(pk)" } },
         { Put: { TableName: this.tableName, Item: companyInstallationRow(companyId, { ...installation, boundAt: at, boundBy: "operator-lambda" }) } },
@@ -473,8 +445,7 @@ export class GithubInstallationBindings {
 
   /**
    * Guided onboarding PR 1: a company owner or admin binds an installation they proved they control (the route checked that against GitHub first).
-   * First binder wins with one conditional transaction: the binding (absent), its audit row naming the person, the company's list row, and the
-   * backfill marker (present: before backfill every unbound installation is the implicit company's, so the person path never binds then).
+   * First binder wins with one conditional transaction: the binding (absent, or #1650 the built-in placeholder's), its audit row naming the person, and the company's list row.
    * Already this company's: nothing is overwritten (the company's list row is put back if it is missing, only while that binding still stands). Another company's: "taken", nothing written.
    * Guided onboarding PR 3: this company's binding that GitHub said is uninstalled or suspended is reconnected by the claim alone (`reconnected`): its state moves to what the
    * person's GitHub check saw (active, or suspended if GitHub still says so), conditionally on what was read, with an audit row naming the person. A webhook never re-activates
@@ -513,7 +484,6 @@ export class GithubInstallationBindings {
           } catch { return undefined; }
           return "reconnected";
         }
-        if (!await this.marker(send)) return companyId === IMPLICIT_COMPANY_ID ? "already_bound" : "taken";
         return undefined;
       };
       const before = await decide();
@@ -521,16 +491,15 @@ export class GithubInstallationBindings {
       const at = new Date(this.clock()).toISOString();
       try {
         await send(new TransactWriteCommand({ TransactItems: [
-          { ConditionCheck: { TableName: this.tableName, Key: backfillKey, ConditionExpression: "attribute_exists(pk)" } },
           { Put: { TableName: this.tableName, Item: { ...bindingKey(installation.installationId), ...fields,
-            entityType: "GITHUB_INSTALLATION_BINDING", companyId, boundAt: at, boundBy: personId, ...(target === "active" ? {} : { state: target, stateAt: at }) }, ConditionExpression: "attribute_not_exists(pk)" } },
+            entityType: "GITHUB_INSTALLATION_BINDING", companyId, boundAt: at, boundBy: personId, ...(target === "active" ? {} : { state: target, stateAt: at }) }, ...unboundCondition } },
           { Put: { TableName: this.tableName, Item: { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: `AUDIT#CLAIM#${at}#${personId}`,
             entityType: "GITHUB_INSTALLATION_CLAIM_AUDIT", ...installation, companyId, at, actor: personId }, ConditionExpression: "attribute_not_exists(pk)" } },
           { Put: { TableName: this.tableName, Item: companyInstallationRow(companyId, { ...installation, boundAt: at, boundBy: personId }) } },
         ] }));
         return "bound";
       } catch (error) {
-        // Lost a race (or the marker vanished): the stored binding decides; nothing is overwritten.
+        // Lost a race: the stored binding decides; nothing is overwritten.
         const after = await decide(true);
         if (after === undefined) throw error;
         return after;
@@ -560,77 +529,6 @@ export class GithubInstallationBindings {
           ...(binding.accountType === undefined ? {} : { accountType: binding.accountType }) });
       }
       return listed;
-    });
-  }
-
-  /** Each operator invocation reads one page and writes at most 25 bindings. The
-   * durable page number prevents a forged/skipped continuation from sealing early. */
-  async backfillPage(list: (page: number) => Promise<{ installations: Array<{ installationId: number; accountLogin: string }>; more: boolean }>, page = 1): Promise<{ more: boolean; continuation?: number }> {
-    const progressKey = { pk: "GITHUB_INSTALLATION_BINDING", sk: "PROGRESS" };
-    const expected = await this.run(async send => {
-      z.number().int().positive().max(1_000_000).parse(page);
-      if (await this.marker(send)) return undefined;
-      const saved = await send(new GetCommand({ TableName: this.tableName, Key: progressKey, ConsistentRead: true }));
-      return saved.Item === undefined ? 1 : z.object({ page: z.number().int().positive().max(1_000_000) }).parse(saved.Item).page;
-    });
-    if (expected === undefined) return { more: false };
-    if (page !== expected) throw githubBindingRefusal();
-    // Listing has its own bounded HTTP request; its latency never spends the write budget.
-    let input: { installations: Array<{ installationId: number; accountLogin: string }>; more: boolean };
-    try {
-      const value = await list(page);
-      if (Buffer.byteLength(JSON.stringify(value) ?? "") > 1_000_000) throw githubBindingRefusal();
-      input = z.object({ installations: z.array(installationSchema).max(25), more: z.boolean() }).strict().parse(value);
-      if (new Set(input.installations.map(row => row.installationId)).size !== input.installations.length) throw githubBindingRefusal();
-    } catch { throw githubBindingRefusal(); }
-    return this.run(async send => {
-      for (const installation of input.installations) {
-        // A pilot explicitly claimed before backfill belongs to that company permanently.
-        if (await this.binding(send, installation.installationId) === undefined) {
-          try { await this.put(send, IMPLICIT_COMPANY_ID, installation.installationId, installation.accountLogin, "operator-backfill"); }
-          catch { if (await this.binding(send, installation.installationId) === undefined) throw githubBindingRefusal(); }
-        }
-      }
-      // Page advancement and the completion marker share the same compare-and-swap.
-      await send(new TransactWriteCommand({ TransactItems: [
-        { Put: { TableName: this.tableName, Item: { ...progressKey, page: page + 1 },
-          ConditionExpression: page === 1 ? "attribute_not_exists(pk)" : "#page = :page",
-          ...(page === 1 ? {} : { ExpressionAttributeNames: { "#page": "page" }, ExpressionAttributeValues: { ":page": page } }) } },
-        ...(input.more ? [] : [{ Put: { TableName: this.tableName, Item: backfillKey, ConditionExpression: "attribute_not_exists(pk)" } }]),
-      ] }));
-      return input.more ? { more: true, continuation: page + 1 } : { more: false };
-    });
-  }
-
-  private async put(send: (command: unknown) => Promise<{ Item?: unknown }>, companyId: string, installationId: number, accountLogin: string, by: string) {
-    const existing = await this.binding(send, installationId);
-    if (existing !== undefined) {
-      if (existing.companyId !== companyId) throw githubBindingRefusal();
-      return;
-    }
-    try {
-      await send(new PutCommand({ TableName: this.tableName, Item: { ...bindingKey(installationId),
-        entityType: "GITHUB_INSTALLATION_BINDING", installationId, companyId, accountLogin, boundAt: new Date(this.clock()).toISOString(), boundBy: by },
-        ConditionExpression: "attribute_not_exists(pk)" }));
-    } catch (error) {
-      if (!isConditional(error) || (await this.binding(send, installationId))?.companyId !== companyId) throw githubBindingRefusal();
-    }
-  }
-
-  async backfill(listInstallations: () => Promise<Array<{ installationId: number; accountLogin: string }>>): Promise<{ more: boolean }> {
-    return this.run(async (send, check) => {
-      if (await this.marker(send)) return { more: false };
-      const input = await listInstallations(); check();
-      if (!Array.isArray(input)) throw githubBindingRefusal();
-      // Never seal a truncated listing: the operator must supply a complete bounded list.
-      if (input.length > 100) return { more: true };
-      const installations = z.array(installationSchema).max(100).parse(input);
-      if (new Set(installations.map(row => row.installationId)).size !== installations.length) throw githubBindingRefusal();
-      for (const installation of installations) await this.put(send, IMPLICIT_COMPANY_ID, installation.installationId, installation.accountLogin, "operator-backfill");
-      check();
-      try { await send(new PutCommand({ TableName: this.tableName, Item: backfillKey, ConditionExpression: "attribute_not_exists(pk)" })); }
-      catch (error) { if (!isConditional(error) || !await this.marker(send)) throw githubBindingRefusal(); }
-      return { more: false };
     });
   }
 }

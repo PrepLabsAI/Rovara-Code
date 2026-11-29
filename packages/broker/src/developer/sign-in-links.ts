@@ -246,7 +246,7 @@ export function createSignInLinks(options: SignInLinkOptions) {
   async function slackAllowed(identity: Proved, companyId: string): Promise<boolean> {
     if (identity.method !== "slack") return true;
     if (identity.slackUserId !== undefined) {
-      // The install's own workspace, unless it is bound to another company.
+      // The install's own workspace, unless it is bound to another company (#1650: none, unwired, reads undefined; one bound to the placeholder is unbound too).
       const bound = await options.installSlackCompany();
       return bound === undefined || bound === IMPLICIT_COMPANY_ID || bound === companyId;
     }
@@ -304,7 +304,8 @@ export function createSignInLinks(options: SignInLinkOptions) {
       if (!cli && (client === undefined || client.webApp !== true || client.fullAccess !== true || !client.redirectUris.includes(returnTo))) return refuse("signin.link_refused", developerId, "not_web_app");
       if (live.developer.mergedInto !== undefined || live.developer.provider === method) return refuse("signin.link_refused", developerId, "same_method");
       const member = await liveMember(company, developerId);
-      if (member === undefined || member.companyId !== (live.session.companyId ?? IMPLICIT_COMPANY_ID)) return refuse("signin.link_refused", developerId, "not_member");
+      // #1650: a session with no company is refused (it names no company to link into).
+      if (member === undefined || live.session.companyId === undefined || member.companyId !== live.session.companyId) return refuse("signin.link_refused", developerId, "not_member");
       if (!await methodAllowed(company, member.companyId, method)) return refuse("signin.link_refused", developerId, "method_refused");
       if (await read({ pk: `SIGNIN_LINKS#${developerId}`, sk: `METHOD#${method}` }) !== undefined) return refuse("signin.link_refused", developerId, "already_has_method");
       const id = `lnk_${randomBytes(32).toString("base64url")}`;
@@ -347,7 +348,7 @@ export function createSignInLinks(options: SignInLinkOptions) {
       const person = live.developer;
       if (linkedId === developerId || person.mergedInto !== undefined || person.provider === link.method) return refuse("signin.link_refused", developerId, "same_method");
       const member = await liveMember(company, developerId);
-      if (member === undefined || member.companyId !== link.companyId || member.companyId !== (live.session.companyId ?? IMPLICIT_COMPANY_ID)) return refuse("signin.link_refused", developerId, "not_member");
+      if (member === undefined || live.session.companyId === undefined || member.companyId !== link.companyId || member.companyId !== live.session.companyId) return refuse("signin.link_refused", developerId, "not_member");
       if (!await methodAllowed(company, member.companyId, link.method, identity)) return refuse("signin.link_refused", developerId, "method_refused");
       if (!await slackAllowed(identity, member.companyId)) return refuse("signin.link_refused", developerId, "workspace_refused");
       // The identity is nobody's yet: no record of its own (a person, a merged or revoked sign-in) and no membership. Checked again in the transaction.

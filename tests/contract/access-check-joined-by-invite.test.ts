@@ -4,7 +4,6 @@ import { decodeJwt } from "jose";
 import { describe, expect, it } from "vitest";
 import { AccessCheckResponseSchema, IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
-import { OIDC_ISSUER } from "../support/developer-fakes.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { B, person, SECRET, sharedSignInWorld as world, X } from "../support/company-shared-signin-world.js";
 
@@ -26,17 +25,17 @@ describe("joinedByInvite in the access answer (DEC 254b f)", () => {
     expect((await w.access(plain.access)).body).not.toHaveProperty("joinedByInvite");
   });
 
-  it("true for an invite into a company with its own issuer, and into the built-in company", async () => {
+  it("true for an invite into a company with its own issuer (#1650: never into the built-in placeholder, which takes no invite)", async () => {
     const w = world();
     await w.setup();
     const bob = await w.signIn("bob", { company: B });
     expect((await w.access(bob.access)).body).toMatchObject({ companyId: B, companyRole: "admin", joinedByInvite: true });
-    await w.operator({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email: "dana@example.test", role: "member", expiresInHours: 24 });
-    const dana = await w.signIn("dana");
-    expect((await w.access(dana.access)).body).toMatchObject({ companyId: IMPLICIT_COMPANY_ID, joinedByInvite: true });
+    expect(await w.operator({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email: "dana@example.test", role: "member", expiresInHours: 24 })).toEqual({ ok: false, error: "invalid_request" });
+    expect((await w.signIn("dana")).access).toBeDefined();
+    expect(w.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP" && row.personId === person("dana"))).toEqual([]);
   });
 
-  it("absent for a self-serve owner, a legacy join, a session with no company, and the developer-id form", async () => {
+  it("absent for a self-serve owner, a session with no company, and the developer-id form", async () => {
     const w = world();
     const first = await w.setup();
     // The owner's first, company-less session (refused now that they have a company), then their company session.
@@ -45,10 +44,6 @@ describe("joinedByInvite in the access answer (DEC 254b f)", () => {
     expect((await w.access(owner.access)).body).not.toHaveProperty("joinedByInvite");
     const fresh = await w.signIn("carol");
     expect((await w.access(fresh.access)).body).toEqual(expect.not.objectContaining({ joinedByInvite: expect.anything() as unknown, companyId: expect.anything() as unknown }));
-    await w.deps.store.upsertDeveloper({ developerId: person("legacy"), provider: "oidc", issuer: OIDC_ISSUER, subject: "legacy", displayName: "Legacy" });
-    const legacy = await w.signIn("legacy");
-    expect((await w.access(legacy.access)).body).toMatchObject({ companyId: IMPLICIT_COMPANY_ID });
-    expect((await w.access(legacy.access)).body).not.toHaveProperty("joinedByInvite");
     // The confidential client's developer-id form reads no session, so never says it.
     await w.signIn("bob", { company: B });
     const basic = `Basic ${Buffer.from(`web-app:${SECRET}`).toString("base64")}`;

@@ -36,9 +36,8 @@ beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; }
 async function world(options: { bindings?: false } = {}) {
   const h = companyRouteHarness();
   const bindings = new GithubInstallationBindings(h.db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(A, 77, "acme-a", "operator");
-  await bindings.claim(B, 88, "acme-b", "operator");
+  await bindings.claimOperator(A, { installationId: 77, accountLogin: "acme-a" });
+  await bindings.claimOperator(B, { installationId: 88, accountLogin: "acme-b" });
   let company = A;
   const companyOf = vi.fn(async (): Promise<string | undefined> => company);
   const clientProjects = {

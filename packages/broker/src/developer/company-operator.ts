@@ -8,20 +8,22 @@ import { CompanyIssuerSettings } from "./company-issuer.js";
 import type { CompanyInviteStore, SelfCreateResult } from "./company-invites.js";
 import { InstallCompanyName, type EnsureInstallCompanyResult, type InstallCompanyStore } from "./install-company.js";
 
+/** A company an operator event may name: never the built-in placeholder (#1650). */
+const RealCompanyId = OrgIdSchema.refine((id) => id !== IMPLICIT_COMPANY_ID);
 const request = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("company-create"), name: z.string().trim().min(1).max(80), firstAdminEmail: CompanyEmail, expiresInHours: CompanyExpiryHours }).strict(),
   // DEC 254h: `inviteHash`, the SHA-256 of the invite link secret the broker made for this pre-approval (never the secret).
-  z.object({ kind: z.literal("company-preapprove"), companyId: OrgIdSchema, email: CompanyEmail, role: z.enum(["admin", "member"]), expiresInHours: CompanyExpiryHours, createdBy: CompanyPersonId.optional(), inviteHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
-  z.object({ kind: z.literal("company-preapproval-withdraw"), companyId: OrgIdSchema, email: CompanyEmail.optional(), emailHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), createdBy: CompanyPersonId.optional() }).strict().refine((value) => (value.email === undefined) !== (value.emailHash === undefined)),
-  z.object({ kind: z.literal("company-preapproval-resend"), companyId: OrgIdSchema, emailHash: z.string().regex(/^[a-f0-9]{64}$/), expiresInHours: CompanyExpiryHours, createdBy: CompanyPersonId, inviteHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
-  z.object({ kind: z.literal("company-preapprovals-list"), companyId: OrgIdSchema }).strict(),
+  z.object({ kind: z.literal("company-preapprove"), companyId: RealCompanyId, email: CompanyEmail, role: z.enum(["admin", "member"]), expiresInHours: CompanyExpiryHours, createdBy: CompanyPersonId.optional(), inviteHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
+  z.object({ kind: z.literal("company-preapproval-withdraw"), companyId: RealCompanyId, email: CompanyEmail.optional(), emailHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), createdBy: CompanyPersonId.optional() }).strict().refine((value) => (value.email === undefined) !== (value.emailHash === undefined)),
+  z.object({ kind: z.literal("company-preapproval-resend"), companyId: RealCompanyId, emailHash: z.string().regex(/^[a-f0-9]{64}$/), expiresInHours: CompanyExpiryHours, createdBy: CompanyPersonId, inviteHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+  z.object({ kind: z.literal("company-preapprovals-list"), companyId: RealCompanyId }).strict(),
   // DEC 254zzz84 (5): a removal with a hand-over fences the role the remover saw and a live successor inside its own transaction (both optional: an operator's revoke names neither).
-  z.object({ kind: z.literal("company-member-revoke"), companyId: OrgIdSchema, personId: CompanyPersonId, createdBy: CompanyPersonId.optional(), expectedRole: z.enum(["member", "admin", "owner"]).optional(), successorId: CompanyPersonId.optional() }).strict(),
-  z.object({ kind: z.literal("company-member-restore"), companyId: OrgIdSchema, personId: CompanyPersonId, createdBy: CompanyPersonId.optional() }).strict(),
-  z.object({ kind: z.literal("company-member-role-set"), companyId: OrgIdSchema, personId: CompanyPersonId, role: z.enum(["member", "admin", "owner"]), createdBy: CompanyPersonId.optional() }).strict(),
-  MemberListInput.extend({ kind: z.literal("company-member-list") }).strict(),
+  z.object({ kind: z.literal("company-member-revoke"), companyId: RealCompanyId, personId: CompanyPersonId, createdBy: CompanyPersonId.optional(), expectedRole: z.enum(["member", "admin", "owner"]).optional(), successorId: CompanyPersonId.optional() }).strict(),
+  z.object({ kind: z.literal("company-member-restore"), companyId: RealCompanyId, personId: CompanyPersonId, createdBy: CompanyPersonId.optional() }).strict(),
+  z.object({ kind: z.literal("company-member-role-set"), companyId: RealCompanyId, personId: CompanyPersonId, role: z.enum(["member", "admin", "owner"]), createdBy: CompanyPersonId.optional() }).strict(),
+  MemberListInput.extend({ kind: z.literal("company-member-list"), companyId: RealCompanyId }).strict(),
   z.object({ kind: z.literal("company-signin-client-set"), client: SignInClientRecordSchema }).strict(),
-  CompanyIssuerSettings.extend({ kind: z.literal("company-issuer-set"), companyId: OrgIdSchema.refine((id) => id !== IMPLICIT_COMPANY_ID) }).strict(),
+  CompanyIssuerSettings.extend({ kind: z.literal("company-issuer-set"), companyId: RealCompanyId }).strict(),
   // DEC 254a: the install's invite codes and self-serve switch (an install administrator's applied change, or a direct operator invoke). Hashes only.
   z.object({ kind: z.literal("company-invite-create"), codeHash: CompanyInviteCodeHashSchema, expiresInHours: CompanyInviteExpiryHoursSchema, createdBy: CompanyPersonId.optional() }).strict(),
   z.object({ kind: z.literal("company-invite-list") }).strict(),
@@ -30,10 +32,10 @@ const request = z.discriminatedUnion("kind", [
   // DEC 253z: a signed-in person with no company makes their own, with a code. The broker pins the person; the name is checked again here.
   z.object({ kind: z.literal("company-self-create"), personId: CompanyPersonId, name: CompanySelfServeNameSchema, codeHash: CompanyInviteCodeHashSchema }).strict(),
   // #1612: the install's own company: made once (or adopted, when an operator already moved the install into a named company) and read. Idempotent.
-  z.object({ kind: z.literal("company-install-ensure"), name: InstallCompanyName, ownerEmail: CompanyEmail.optional(), adoptCompanyId: OrgIdSchema.refine((id) => id !== IMPLICIT_COMPANY_ID).optional() }).strict(),
+  z.object({ kind: z.literal("company-install-ensure"), name: InstallCompanyName, ownerEmail: CompanyEmail.optional(), adoptCompanyId: RealCompanyId.optional() }).strict(),
   z.object({ kind: z.literal("company-install-read") }).strict(),
   // #1613: the company's new name, by a live owner or admin the broker pins (`createdBy`); the store checks that person again inside the write. Never the built-in company.
-  z.object({ kind: z.literal("company-rename"), companyId: OrgIdSchema.refine((id) => id !== IMPLICIT_COMPANY_ID), name: CompanySelfServeNameSchema, createdBy: CompanyPersonId.optional() }).strict(),
+  z.object({ kind: z.literal("company-rename"), companyId: RealCompanyId, name: CompanySelfServeNameSchema, createdBy: CompanyPersonId.optional() }).strict(),
 ]);
 export type CompanyOperatorRequest = z.infer<typeof request>;
 export type CompanyOperatorResponse = { ok: true; companyId?: string; expiresAt?: number; preapprovals?: Awaited<ReturnType<CompanySignInStore["list"]>>["preapprovals"]; more?: boolean }
@@ -69,8 +71,8 @@ export async function companyOperator(deps: { store: CompanySignInStore; invites
     }
     if (isInstallRequest(input)) return await installCompanyOperator(deps, input);
     if (input.kind === "company-signin-client-set") {
-      const companyId = input.client.companyId ?? IMPLICIT_COMPANY_ID;
-      if (deps.clients === undefined || !await deps.store.companyExists(companyId)) return { ok: false, error: "invalid_request" };
+      const companyId = await signInClientCompany(deps, input.client);
+      if (deps.clients === undefined || companyId === undefined || !await deps.store.companyExists(companyId)) return { ok: false, error: "invalid_request" };
       await deps.clients.putClient(input.client, companyId, { operator: true, commit: (writes) => deps.store.operatorWrite(companyId, input.kind, writes) });
       deps.log({ event: input.kind, companyId });
       return { ok: true };
@@ -121,6 +123,11 @@ export async function companyOperator(deps: { store: CompanySignInStore; invites
     deps.log({ event: input.kind, companyId });
     return input.kind === "company-create" ? { ok: true, companyId } : { ok: true };
   } catch (error) { return error instanceof CompanyMemberRefusal ? error.response : { ok: false, error: "unavailable" }; }
+}
+
+/** #1650: an install-level client has no company scope, so its company-log row is the install's own company's; any other client names its company (none: undefined, refused). */
+async function signInClientCompany(deps: { installCompany?: InstallCompanyStore }, client: { installLevel?: boolean | undefined; companyId?: string | undefined }): Promise<string | undefined> {
+  return client.installLevel === true ? await deps.installCompany?.companyId() : client.companyId;
 }
 
 /** #1613: the company's new name; the store checks the named actor again inside its write. */

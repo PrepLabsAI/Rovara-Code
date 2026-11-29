@@ -25,7 +25,7 @@
 import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  IMPLICIT_COMPANY_ID, OrgIdSchema, ProjectSetupEvalNoneBodySchema, ProjectSetupSkipBodySchema, SETUP_SKIPPABLE_ROWS, SETUP_STATUS_ROWS, SetupJournalEntrySchema, SetupProposalSchema, agentXError, readStoredProject, NoAutomatedTestsSchema, noAutomatedTestsOf, setupResultOf, companyScoped, projectRevisionKey, redactAndCap, workspaceProjectIndexValue,
+  OrgIdSchema, ProjectSetupEvalNoneBodySchema, ProjectSetupSkipBodySchema, SETUP_SKIPPABLE_ROWS, SETUP_STATUS_ROWS, SetupJournalEntrySchema, SetupProposalSchema, agentXError, readStoredProject, NoAutomatedTestsSchema, noAutomatedTestsOf, setupResultOf, companyScoped, projectRevisionKey, redactAndCap, workspaceProjectIndexValue,
   type DocumentKey, type DocumentStore, type OrgId, type ProjectSetupChecklist, type SetupJournalEntry, type SetupProposal, type SetupApproval, type SetupRowState, type SetupSkippableRow, type SetupStatusRow, type StoredDocument,
   WORKSPACE_PROJECT_INDEX,
 } from "@agentx/contracts";
@@ -37,7 +37,6 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { evalDiscoveryKey, readEvalDiscovery } from "../core/setup-agent/eval-discovery.js";
 import { journalKey, setupAgentKey, setupPartition } from "../core/setup-agent/keys.js";
 import { taskKey, taskPointerKey } from "../core/task-flow/keys.js";
-import { taskPointerKey as legacyTaskPointerKey } from "../developer/task-records.js";
 import { recordInCompany } from "./company-check.js";
 import { readRepositoryMoves, repositoryFullName } from "./github-credentials.js";
 import { projectSettingsKey } from "./project-settings.js";
@@ -484,25 +483,22 @@ async function aiAndSpendRow(input: SetupStatusInput, client: Client, companyId:
   return { state: call === false ? "needs_you" : "done", source: budget !== null ? "project" : companyModelSaved ? "company" : "default", companyModelSaved, modelBudgetUsd: budget, ...(modelCall === undefined ? {} : { modelCall }) };
 }
 
-/** Whether the project has a task that is not a setup run. Looks at the newest workspaces of this company's own index partition (and the install's legacy one, for the implicit company only). */
+/** Whether the project has a task that is not a setup run. Looks at the newest workspaces of this company's own index partition (#1650: never the old unscoped one). */
 async function hasRealTask(input: SetupStatusInput, client: Client, companyId: OrgId): Promise<boolean> {
-  const partitions = [{ value: workspaceProjectIndexValue(companyId, input.project), legacy: false }, ...(companyId === IMPLICIT_COMPANY_ID ? [{ value: input.project, legacy: true }] : [])];
-  for (const partition of partitions) {
-    const page = await client.send(new QueryCommand({
-      TableName: input.tableName, IndexName: WORKSPACE_PROJECT_INDEX.name, KeyConditionExpression: "#project = :project", ExpressionAttributeNames: { "#project": WORKSPACE_PROJECT_INDEX.partitionKey },
-      ExpressionAttributeValues: { ":project": partition.value }, ScanIndexForward: false, Limit: TASK_PROBE_WORKSPACES,
-    })) as { Items?: unknown[] };
-    for (const raw of page.Items ?? []) {
-      const workspace = asRecord(raw);
-      const id = workspace?.["id"];
-      if (workspace === undefined || typeof id !== "string" || workspace["entityType"] === "WORKSPACE_COMPANY_POINTER" || !recordInCompany(workspace, companyId)) continue;
-      if (typeof workspace["orgId"] === "string" && workspace["orgId"] !== companyId) continue;
-      const pointer = asRecord((await client.send(new GetCommand({ TableName: input.tableName, Key: partition.legacy ? legacyTaskPointerKey(id) : taskPointerKey(companyId, id), ConsistentRead: true })) as { Item?: unknown }).Item);
-      const taskId = pointer?.["taskId"];
-      if (typeof taskId !== "string") continue;
-      const task = asRecord((await client.send(new GetCommand({ TableName: input.tableName, Key: taskKey(taskId), ConsistentRead: true })) as { Item?: unknown }).Item);
-      if (task !== undefined && recordInCompany(task, companyId) && (typeof task["orgId"] !== "string" || task["orgId"] === companyId) && task["project"] === input.project && task["purpose"] !== "setup_agent" && task["purpose"] !== "wiki_build") return true;
-    }
+  const page = await client.send(new QueryCommand({
+    TableName: input.tableName, IndexName: WORKSPACE_PROJECT_INDEX.name, KeyConditionExpression: "#project = :project", ExpressionAttributeNames: { "#project": WORKSPACE_PROJECT_INDEX.partitionKey },
+    ExpressionAttributeValues: { ":project": workspaceProjectIndexValue(companyId, input.project) }, ScanIndexForward: false, Limit: TASK_PROBE_WORKSPACES,
+  })) as { Items?: unknown[] };
+  for (const raw of page.Items ?? []) {
+    const workspace = asRecord(raw);
+    const id = workspace?.["id"];
+    if (workspace === undefined || typeof id !== "string" || workspace["entityType"] === "WORKSPACE_COMPANY_POINTER" || !recordInCompany(workspace, companyId)) continue;
+    if (typeof workspace["orgId"] === "string" && workspace["orgId"] !== companyId) continue;
+    const pointer = asRecord((await client.send(new GetCommand({ TableName: input.tableName, Key: taskPointerKey(companyId, id), ConsistentRead: true })) as { Item?: unknown }).Item);
+    const taskId = pointer?.["taskId"];
+    if (typeof taskId !== "string") continue;
+    const task = asRecord((await client.send(new GetCommand({ TableName: input.tableName, Key: taskKey(taskId), ConsistentRead: true })) as { Item?: unknown }).Item);
+    if (task !== undefined && recordInCompany(task, companyId) && (typeof task["orgId"] !== "string" || task["orgId"] === companyId) && task["project"] === input.project && task["purpose"] !== "setup_agent" && task["purpose"] !== "wiki_build") return true;
   }
   return false;
 }

@@ -89,8 +89,7 @@ async function setupFake() {
   const secrets = memorySecretStore({ [SECRET]: JSON.stringify({ ...CLIENT, refreshToken: REFRESH }), "agentx/connectors/asana-key": JSON.stringify({ apiKey: "not-an-asana-credential" }) });
   const db = new FakeDynamoDb();
   const githubBindings = new GithubInstallationBindings(db, "state");
-  await githubBindings.backfill(async () => []);
-  await githubBindings.claim(TEST_COMPANY, 77, "example", "operator");
+  await githubBindings.claimOperator(TEST_COMPANY, { installationId: 77, accountLogin: "example" });
   // #1650: the Slack team is the test company's, as every Slack workspace now reaches the product only through its company.
   const { workspaces, companies } = slackCompanyFake({ teams: [team] });
   const { handler, brokerInput } = createBroker({

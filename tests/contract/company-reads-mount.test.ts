@@ -165,13 +165,12 @@ describe("the reads are off unless the host wires them", () => {
     expect((await call("GET", EVENTS, await token(), "from=2026-11-01T00%3A00%3A00.000Z")).status).toBe(404);
   });
 
-  it("serves one company, the implicit one, when the host gives a store and no resolver", async () => {
+  it("#1650: refuses every read when the host gives a store and no resolver (no company, never the built-in placeholder's records)", async () => {
     await broker({ companyReads: { store } });
-    const read = await call("GET", AUDIT, await token());
-    expect(read.status).toBe(200);
-    expect((read.body as unknown as Records).records).toEqual([]);
     await seedAudit(store, IMPLICIT_COMPANY_ID, { eventId: "evt_implicit", at: "2026-11-10T10:05:00.000Z", actor: { type: "person", id: ADA } });
-    expect(((await call("GET", AUDIT, await token())).body as unknown as Records).records.map((record) => record.eventId)).toEqual(["evt_implicit"]);
+    const read = await call("GET", AUDIT, await token());
+    expect(read.status).toBe(401);
+    expect(JSON.stringify(read.body)).not.toContain("evt_implicit");
   });
 });
 

@@ -12,7 +12,7 @@ const member = (companyId: unknown = COMPANY_A.orgId) => ({ pk: `COMPANY_MEMBER#
 describe("membership checked developer reads", () => {
   it("retains the original three protected routes", () => expect(COMPANY_CHECKED_ROUTES.slice(0, 3)).toEqual(["GET /v1/dev/tasks/{taskId}", "GET /v1/dev/tasks", "GET /v1/dev/projects"]));
   it.each([ ""])("refuses malformed stored company %j instead of treating it as implicit", async (company) => {
-    const h = companyRouteHarness(); h.deps.companies = { companyOf: async () => IMPLICIT_COMPANY_ID };
+    const h = companyRouteHarness(); h.deps.companies = { companyOf: async () => COMPANY_A.orgId };
     const absent = await h.read(paths[0]!);
     h.task(TASK, company, COMPANY_A.canary); h.project(company);
     expect(await h.read(paths[0]!)).toEqual(absent);

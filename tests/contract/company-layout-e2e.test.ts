@@ -334,11 +334,12 @@ describe("R2-F1 e2e: the staging shape, company sign-in on, the whole journey", 
       () => grantKeyFor(IMPLICIT_COMPANY_ID, LEGACY, "old-app"), () => projectMemberRowKeyFor(IMPLICIT_COMPANY_ID, "old-app", LEGACY)]) {
       expect(key).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
     }
+    // A membership in the built-in placeholder is no company: the access check refuses it.
     const answer = await w.access(LEGACY);
-    expect(answer.status).toBe(200);
-    expect(answer.body.projects).toEqual([]);
-    expect((await w.read(LEGACY, "old-app")).status).toBe(404);
-    expect((await w.setupStatus(LEGACY, "old-app")).status).toBe(403);
+    expect(answer.status).toBe(401);
+    expect(answer.body.projects).toBeUndefined();
+    expect((await w.read(LEGACY, "old-app")).status).toBe(401);
+    expect((await w.setupStatus(LEGACY, "old-app")).status).toBe(401);
     expect(await w.start(IMPLICIT_COMPANY_ID, LEGACY, "old-app")).toEqual({ allowed: false, code: "FORBIDDEN", message: NO_PROJECT_GRANT });
     // The built-in company has no channel binding key at all: refused, never the old row.
     await expect(w.channelProject(IMPLICIT_COMPANY_ID, LEGACY_TEAM, LEGACY_CHANNEL)).rejects.toThrow("This Slack workspace is not available.");

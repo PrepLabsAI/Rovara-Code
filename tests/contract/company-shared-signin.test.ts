@@ -4,8 +4,11 @@
 import { describe, expect, it } from "vitest";
 import { companyScoped } from "@agentx/contracts";
 import { authenticateDeveloperSessionId } from "../../packages/broker/src/aws/developer-routes.js";
-import { httpEvent, OIDC_ISSUER } from "../support/developer-fakes.js";
+import { authorizeQuery, httpEvent, OIDC_ISSUER } from "../support/developer-fakes.js";
+import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { B, person, sharedSignInWorld as world, X } from "../support/company-shared-signin-world.js";
+
+const INSTALL = "org_" + "i".repeat(20);
 
 describe("sign-in by live membership (DEC 254b a)", () => {
 
@@ -38,13 +41,10 @@ describe("sign-in by live membership (DEC 254b a)", () => {
     w.db.set({ ...bobSession, installMethod: true });
     expect((await w.access(bob.access)).status).toBe(401);
     expect((await w.refresh(bob.refresh!)).status).toBe(400);
-    // A built-in company session carrying the mark.
+    // #1650: there is no built-in company session to carry the mark: a person from before with no membership is not invited.
     await w.deps.store.upsertDeveloper({ developerId: person("legacy"), provider: "oidc", issuer: OIDC_ISSUER, subject: "legacy", displayName: "Legacy" });
-    const legacy = await w.signIn("legacy", { cli: true });
-    const legacySession = w.sessionOf(person("legacy"))[0]!;
-    w.db.set({ ...legacySession, installMethod: true });
-    expect(await w.cliCheck(legacy.access!)).toBe(401);
-    expect((await w.refresh(legacy.refresh!, true)).status).toBe(400);
+    expect((await w.signIn("legacy", { cli: true })).refused).toBe("not invited");
+    expect(w.sessionOf(person("legacy"))).toEqual([]);
   });
 
   it("the shared method follows the install's own OIDC switch", async () => {
@@ -67,19 +67,23 @@ describe("sign-in by live membership (DEC 254b a)", () => {
     await w.setup();
     await w.signIn("owner");
     expect(w.sessionOf(person("owner")).filter((row) => row.companyId === X)).toEqual([expect.not.objectContaining({ administrator: true })]);
-    // As before, a built-in company member with the claim is one.
-    await w.deps.store.upsertDeveloper({ developerId: person("legacy"), provider: "oidc", issuer: OIDC_ISSUER, subject: "legacy", displayName: "Legacy" });
+    // #1650: only a member of the install's own company with the claim is one.
+    w.deps.installCompany = new InstallCompanyStore({ company: w.company, documentClient: w.db, tableName: "signin", now: w.now, newCompanyId: () => INSTALL });
+    await w.deps.installCompany.ensure({ name: "Install" });
     await w.signIn("legacy", { cli: true });
-    expect(w.sessionOf(person("legacy"))).toEqual([expect.objectContaining({ administrator: true })]);
+    expect(w.sessionOf(person("legacy"))).toEqual([expect.objectContaining({ companyId: INSTALL, administrator: true })]);
   });
 
-  it("a company-bound client still signs in only to its own company, never the person's membership", async () => {
+  it("#1650: a client that is not install-level and names no company is nobody's: its sign-in is refused before any provider", async () => {
     const w = world();
     await w.setup();
     const at = new Date(w.now() - 1000).toISOString();
     await w.deps.store.putClient({ clientId: "legacy-web", name: "Legacy", audience: "legacy-web", redirectUris: [], loopback: true, createdAt: at, updatedAt: at, updatedBy: "operator" });
-    const back = await w.http(httpEvent("GET", "/v1/auth/authorize?request=none&method=unknown")).then(async () => w.oidcSignIn("owner", { client_id: "legacy-web" }));
-    expect(back.searchParams.get("error_description")).toBe("already a member of another company");
+    for (const query of [{}, { company: X }]) {
+      const answer = await w.http(httpEvent("GET", authorizeQuery({ client_id: "legacy-web", ...query })));
+      expect(answer.statusCode).toBe(400);
+      expect(answer.body).toContain("Sign-in method not available");
+    }
     expect(w.sessionOf(person("owner")).filter((row) => row.clientId === "legacy-web")).toEqual([]);
   });
 });

@@ -18,9 +18,8 @@ async function registerClient(h: Awaited<ReturnType<typeof world>>, _options?: u
 async function world(enabled = true, company: string = A, mode: "developer" | "linking" = "linking") {
   const h = companyRouteHarness();
   const bindings = new GithubInstallationBindings(h.db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(A, 77, "account-77", "operator");
-  await bindings.claim(B, 88, "private-canary", "operator");
+  await bindings.claimOperator(A, { installationId: 77, accountLogin: "account-77" });
+  await bindings.claimOperator(B, { installationId: 88, accountLogin: "private-canary" });
   h.claims.azp = "web-app"; h.claims.amr = "oidc"; h.claims.scope = "projects:create";
   h.db.set({ ...h.db.get("SESSION#session", "META")!, clientId: "web-app", amr: "oidc", administrator: true, endsAt: 4_000_000_000 });
   h.db.set({ ...h.db.get(`DEVELOPER#${PERSON}`, "META")!, provider: "oidc" });
@@ -101,7 +100,6 @@ it("refuses missing membership wiring and unreadable bindings without leaking ca
   const unwiredList = await h.call("/v1/dev/client/repositories", undefined, unwired.handler);
   expect(unwiredList.statusCode).toBe(403);
   expect((JSON.parse(unwiredList.body) as { error?: unknown }).error).toEqual({ code: "FORBIDDEN", message: NO_COMPANY_REFUSED });
-  expect(JSON.parse((await unwired.handler({ source: "agentx.github-binding-backfill" })).body)).toMatchObject({ more: false });
   h.db.set({ pk: "GITHUB_INSTALLATION#77", sk: "BINDING", companyId: "private-canary", entityType: "invalid" });
   const response = await h.call();
   expect(response.statusCode).toBe(403); expect(response.body).not.toContain("private-canary");
@@ -161,30 +159,17 @@ it("operator claim validates the installation, refuses every second claim and au
   } finally { audit.mockRestore(); }
 });
 
-it("operator claim can reserve the pilot before backfill and backfill preserves it", async () => {
-  const h = await world(); h.db.delete("GITHUB_INSTALLATION_BINDING", "BACKFILL");
+it("the operator claim binds an installation to a company, and never to the built-in placeholder (#1650)", async () => {
+  const h = await world();
   const { handler } = createBroker({ extra: { ...h.extra, githubBindingInstallations: {
     get: async () => ({ installationId: 99, accountLogin: "pilot" }),
     page: async () => ({ installations: [installation(99)], more: false }),
   } } });
+  expect((await handler({ source: "agentx.github-binding-claim", installationId: 99, companyId: IMPLICIT_COMPANY_ID })).statusCode).toBe(403);
+  expect(h.db.get("GITHUB_INSTALLATION#99", "BINDING")).toBeUndefined();
   expect((await handler({ source: "agentx.github-binding-claim", installationId: 99, companyId: B })).statusCode).toBe(200);
-  expect((await handler({ source: "agentx.github-binding-backfill" })).statusCode).toBe(200);
-  expect(await h.bindings.ownerOf(99)).toBe(B);
+  expect((await h.bindings.ownersOf([99]))[0]).toBe(B);
 });
-
-it("backfill uses one validated installation page per call and returns a usable continuation", async () => {
-  const h = await world(); h.db.delete("GITHUB_INSTALLATION_BINDING", "BACKFILL");
-  const page = vi.fn(async (n: number) => ({ installations: n === 1 ? Array.from({ length: 25 }, (_, i) => installation(100 + i)) : [installation(125)], more: n === 1 }));
-  const { handler } = createBroker({ extra: { ...h.extra, githubBindingInstallations: { page, get: async () => undefined } } });
-  const first = await handler({ source: "agentx.github-binding-backfill" });
-  expect(first.statusCode).toBe(200); expect(JSON.parse(first.body)).toMatchObject({ more: true, continuation: 2 });
-  expect(h.db.get("GITHUB_INSTALLATION_BINDING", "BACKFILL")).toBeUndefined();
-  expect(page).toHaveBeenCalledExactlyOnceWith(1);
-  expect(h.clientProjects.repositories).not.toHaveBeenCalled();
-  expect(JSON.parse((await handler({ source: "agentx.github-binding-backfill", continuation: 2 })).body)).toMatchObject({ more: false });
-  expect(await h.bindings.ownerOf(125)).toBe(IMPLICIT_COMPANY_ID);
-});
-
 
 it("#1673: the legacy administrator registration route is gone: no admin route serves it with bindings enabled, and it asks for no company", async () => {
   const h = await world();
@@ -193,18 +178,6 @@ it("#1673: the legacy administrator registration route is gone: no admin route s
   expect(h.companyOf).not.toHaveBeenCalled();
   expect(h.db.get("PROJECT#payments", "REV#000000000001")).toBeUndefined();
 });
-
-it("backfill refuses skipped cursors and oversized invalid pages without sealing or capturing installations", async () => {
-  const h = await world(); h.db.delete("GITHUB_INSTALLATION_BINDING", "BACKFILL");
-  const page = vi.fn(async (): Promise<unknown> => ({ installations: Array.from({ length: 26 }, (_, i) => installation(100 + i)), more: false }));
-  const { handler } = createBroker({ extra: { ...h.extra, githubBindingInstallations: { page, get: async () => undefined } } });
-  expect((await handler({ source: "agentx.github-binding-backfill", continuation: 2 })).statusCode).toBe(500);
-  expect(page).not.toHaveBeenCalled();
-  expect((await handler({ source: "agentx.github-binding-backfill" })).statusCode).toBe(500);
-  expect(h.db.get("GITHUB_INSTALLATION_BINDING", "BACKFILL")).toBeUndefined();
-  expect(h.db.get("GITHUB_INSTALLATION#100", "BINDING")).toBeUndefined();
-});
-
 
 // DEC 254zzz81 (CLIENT-ROUTES-BEFORE-ON 3): without the company GitHub bindings the App's installations cannot be filtered to a company, so both repository reads refuse in fixed
 // words (never the whole unfiltered list, never another company's account). #1650: with no company layer either, they refuse too.

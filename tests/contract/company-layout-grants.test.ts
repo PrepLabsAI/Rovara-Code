@@ -244,7 +244,8 @@ describe("DEC 254zzz80 grants: a named company's grants live only in its own par
     w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", projectName: "old-app", role: "developer" });
     w.db.set({ pk: "PROJECT#old-app", sk: "REV#0001", definition: { name: "old-app", revision: 3, repositories: [] } });
     w.db.set({ pk: `ORG#${IMPLICIT_COMPANY_ID}#MEMBER#${LEGACY}`, sk: "PROJECT#other-app", projectName: "other-app", role: "developer" });
-    expect((await w.access(LEGACY)).projects).toEqual([]);
-    expect(await w.start(LEGACY, "old-app")).toBe("PROJECT_NOT_FOUND");
+    // A membership in the built-in placeholder is no company: the access check refuses it.
+    expect(await w.access(LEGACY)).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(await w.start(LEGACY, "old-app")).toBe("FORBIDDEN");
   });
 });

@@ -49,9 +49,8 @@ function seed(db: FakeDynamoDb, input: Seed): void {
 async function world(options: { perMinute?: number } = {}) {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(ORG_A, 77, "acct-a", "operator");
-  await bindings.claim(ORG_B, 78, "acct-b", "operator");
+  await bindings.claimOperator(ORG_A, { installationId: 77, accountLogin: "acct-a" });
+  await bindings.claimOperator(ORG_B, { installationId: 78, accountLogin: "acct-b" });
   seed(db, { taskId: TASK_A, company: ORG_A, number: 7, sha: SHA, engine: "core" });
   const logs: Array<Record<string, unknown>> = [];
   const secretCalls: Array<{ refresh?: boolean } | undefined> = [];
@@ -421,9 +420,9 @@ describe("the mapping is exact and never crosses a company", () => {
     expect(w.logs.at(-1)).toMatchObject({ reason: "company_mismatch" });
   });
 
-  it("a core task with no company stamp is not the installation's, even for the install's implicit company", async () => {
+  it("a core task with no company stamp is not the installation's, and (#1650) an installation bound to the built-in placeholder is nobody's", async () => {
     const w = await world();
-    await w.bindings.claim(IMPLICIT_COMPANY_ID, 79, "acct-implicit", "operator");
+    await w.bindings.claimOperator(IMPLICIT_COMPANY_ID, { installationId: 79, accountLogin: "acct-implicit" });
     seed(w.db, { taskId: TASK_B, company: IMPLICIT_COMPANY_ID, number: 9, repo: "example/i-repo", engine: "core" });
     const task = w.db.get(taskRecordKey(TASK_B).pk, taskRecordKey(TASK_B).sk)!;
     delete task["companyId"];
@@ -431,7 +430,7 @@ describe("the mapping is exact and never crosses a company", () => {
     const answer = await w.post("issue_comment", comment({ installation: { id: 79 }, repository: { id: 44, full_name: "example/i-repo" }, issue: { number: 9, pull_request: { url: "https://api.github.com/x" } } }));
     expect(answer).toMatchObject({ status: 202, body: { delivery: "IGNORED" } });
     expect(w.snapshot()).toBe(before);
-    expect(w.logs.at(-1)).toMatchObject({ reason: "company_mismatch" });
+    expect(w.logs.at(-1)).toMatchObject({ reason: "unknown_installation" });
   });
 
   it("a head-index item that names another company is not believed, even inside this company's partition", async () => {

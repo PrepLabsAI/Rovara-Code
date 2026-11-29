@@ -2,7 +2,7 @@
 // only the primary AND verified email, and the same membership rules as every method. All GitHub calls go to a fake through the provider seam.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, companyScoped } from "@agentx/contracts";
+import { companyScoped } from "@agentx/contracts";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { developerIdentityConfigFromEnvironment, parseGithubClientSecret } from "../../packages/broker/src/aws/developer-identity.js";
 import { githubSignInFromEnvironment } from "../../packages/broker/src/aws/developer-routes.js";
@@ -254,20 +254,6 @@ describe("GitHub sign-in (DEC 254h)", () => {
     expect((await w.http(httpEvent("GET", "/v1/auth/callback/github?code=c&state=s"))).statusCode).toBe(400);
   });
 
-  it("a GitHub CLI session in the built-in company (no shared-method mark) is still refused by the broker once GitHub is off", async () => {
-    const w = world();
-    await w.operator({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email: "octo@example.test", role: "member", expiresInHours: 24 });
-    const cli = await githubSignIn(w, "octo-verified", { cli: true });
-    expect(cli.refused).toBeUndefined();
-    expect(w.db.find((row) => row.entityType === "SESSION" && row.developerId === gid(1001))).toEqual([expect.not.objectContaining({ installMethod: expect.anything() as unknown })]);
-    expect(await w.cliCheck(cli.access!)).toBe(200);
-    w.routes.developer.methods.github = false;
-    expect(await w.cliCheck(cli.access!)).toBe(401);
-    // And with GitHub on but the company layer's switch unset at the broker, the same.
-    delete w.routes.developer.methods.github;
-    expect(await w.cliCheck(cli.access!)).toBe(401);
-  });
-
   it("a returning GitHub person with no membership is never a legacy member of the built-in company", async () => {
     const w = world();
     // A GitHub sign-in record that is not company-less (as an import or an older write might leave it).
@@ -281,8 +267,9 @@ describe("GitHub sign-in (DEC 254h)", () => {
     const w = world();
     const start = await w.http(httpEvent("GET", "/v1/auth/browser/authorize?return_to=/review/11111111-1111-4111-8111-111111111111"));
     expect(start.body).not.toContain("method=github");
-    await w.operator({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email: "octo@example.test", role: "member", expiresInHours: 24 });
-    await githubSignIn(w, "octo-verified", { cli: true });
+    await w.setup();
+    await w.operator({ kind: "company-preapprove", companyId: X, email: "octo@example.test", role: "member", expiresInHours: 24 });
+    expect((await githubSignIn(w, "octo-verified", { company: X })).refused).toBeUndefined();
     expect(w.fetch.calls.filter((call) => call.includes("lookupByEmail"))).toEqual([]);
     expect(w.db.get(`DEVELOPER#${gid(1001)}`, "META")).not.toHaveProperty("slackUserId");
   });

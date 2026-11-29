@@ -173,6 +173,10 @@ const publicJson = (body: unknown): HttpResult =>
 const redirect = (location: string): HttpResult => ({ statusCode: 302, headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer" }, body: "" });
 const oauthError = (status: number, error: string, description: string) => jsonResult(status, { error, error_description: description });
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "unknown");
+/** #1650: a company the broker named that is a real one (never none or the built-in placeholder). */
+const realCompany = <T extends string>(companyId: T | undefined): companyId is T => companyId !== undefined && companyId !== IMPLICIT_COMPANY_ID;
+/** #1650: the broker always names the company of a sign-in client change; none (or the placeholder) throws, which the caller answers as invalid. */
+const namedCompany = <T extends string>(companyId: T | undefined): T => { if (!realCompany(companyId)) throw new Error("no company named"); return companyId; };
 
 function isRetryableAwsError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -284,7 +288,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if (companyId === undefined) {
       try { companyId = (await deps.company.membership(outcome.developerId))?.companyId; } catch { return; }
     }
-    if (companyId === undefined || !OrgIdSchema.safeParse(companyId).success) return;
+    // #1650: never a row under the built-in placeholder (a placeholder-only member's refusal is logged, not audited).
+    if (companyId === undefined || companyId === IMPLICIT_COMPANY_ID || !OrgIdSchema.safeParse(companyId).success) return;
     try {
       await deps.signInAudit({ companyId, developerId: outcome.developerId, method: await signInMethod(method, request),
         ...(outcome.successLog === undefined ? { outcome: "refused", cause: outcome.cause } : { outcome: "succeeded" }),
@@ -319,7 +324,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
   const providerFor = async (method: DeveloperSignInMethod, companyId?: string): Promise<SignInProvider> => (await providerChoice(method, companyId)).provider;
   const slackCompany = async (): Promise<string | undefined> => {
     if (config.slack.teamId === undefined) return undefined;
-    return deps.slackTeamCompany === undefined ? IMPLICIT_COMPANY_ID : deps.slackTeamCompany(config.slack.teamId);
+    // #1650: an unwired binding is no company's (never the built-in placeholder).
+    return deps.slackTeamCompany === undefined ? undefined : deps.slackTeamCompany(config.slack.teamId);
   };
   const methodsFor = async (companyId?: string): Promise<DeveloperSignInMethod[] | undefined> => {
     if (deps.company === undefined || companyId === undefined) return enabledMethods(deps);
@@ -336,9 +342,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     return [...enabledMethods(deps).filter((method) => method === "slack"), "oidc"];
   };
   /** Recheck live membership at each mint (session-mint.ts holds the check: the canary's session function runs the same code). */
-  async function companyMayMint(personId: string, amr: DeveloperSignInMethod, companyId: string | undefined, registered: SignInClientRecord | undefined, legacy = false, installMethod?: true): Promise<boolean> {
+  async function companyMayMint(personId: string, amr: DeveloperSignInMethod, companyId: string | undefined, registered: SignInClientRecord | undefined, installMethod?: true): Promise<boolean> {
     try {
-      return await mayMint({ company: deps.company, slackCompany, companyless: companylessMayMint }, personId, amr, companyId, registered, legacy, installMethod);
+      return await mayMint({ company: deps.company, slackCompany, companyless: companylessMayMint }, personId, amr, companyId, registered, installMethod);
     } catch (error) {
       // Kind only, never the cause: a permanent 503 (a corrupt row, a misconfigured reader) must be visible, and a passing one is the retryable answer (membership-read.ts).
       if (isMembershipReadFailure(error)) deps.log({ event: "signin.membership_read_failed", amr });
@@ -347,8 +353,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
   }
   /**
    * DEC 253z: a person with no company may hold a session only from the install's own OIDC sign-in, to the install-level web app with full access,
-   * with no membership row (a removed member keeps theirs, and stays refused) and no sign-in record from before (a legacy person joins the built-in
-   * company instead). Every company route still refuses such a session; only the access check and company create read it.
+   * with no membership row (a removed member keeps theirs, and stays refused) and no sign-in record from before (#1650: such a person is not invited).
+   * Every company route still refuses such a session; only the access check and company create read it.
    */
   async function companylessMayMint(personId: string, amr: DeveloperSignInMethod, registered: SignInClientRecord | undefined): Promise<boolean> {
     // DEC 254e: Slack (any workspace) as well as the install's OIDC.
@@ -457,10 +463,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     const clientState = query.get("state") ?? "";
     let selectedCompany = deps.company === undefined ? undefined : query.get("company") ?? undefined;
     if (deps.company !== undefined && client !== undefined && client.installLevel !== true) {
-      const owner = client.companyId ?? IMPLICIT_COMPANY_ID;
-      if (selectedCompany !== undefined && selectedCompany !== owner) return methodUnavailable();
-      // An implicit legacy client retains the install provider and exact old response path.
-      if (owner !== IMPLICIT_COMPANY_ID) selectedCompany = owner;
+      // #1650: a client that is not install-level and names no company is nobody's.
+      if (client.companyId === undefined || (selectedCompany !== undefined && selectedCompany !== client.companyId)) return methodUnavailable();
+      selectedCompany = client.companyId;
     }
     if (selectedCompany !== undefined) {
       try {
@@ -669,7 +674,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       return await completeSignIn(method, request, query.get("code"));
     } catch (error) {
       // The state is spent, so tell the CLI now rather than leave it waiting for its timeout.
-      if (deps.company !== undefined && request.companyId !== undefined && request.companyId !== IMPLICIT_COMPANY_ID) {
+      if (deps.company !== undefined && request.companyId !== undefined) {
         deps.log({ event: "signin.error", path: `/v1/auth/callback/${method}`, error: "sign_in_failed" });
         return companyNotFinished(request);
       }
@@ -775,7 +780,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     if (deps.company !== undefined) {
       const registered = request.clientId === undefined ? undefined : await registeredClient(request.clientId);
       // DEC 254b (a): an install-level client (the CLI, the browser review page, a registered install-level client) that names no company signs the
-      // person in to their LIVE membership's company, read now; no membership row: the built-in company (legacy join, preapproval) as before.
+      // person in to their LIVE membership's company, read now; no membership row: the install's own company (#1612), else not invited or companyless.
       const installLevel = request.clientId === undefined || registered?.installLevel === true;
       let candidate: string | undefined;
       let revokedMember = false;
@@ -784,16 +789,18 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       // DEC 254e: the same for Slack, from any workspace: the company comes only from live membership (or `company=`), never from the workspace.
       try {
         const member = request.companyId === undefined && installLevel ? await deps.company.membership(developerId) : undefined;
-        if (member !== undefined) outcome.companyId = member.companyId;
+        // #1650: a membership in the built-in placeholder is no company: such a person is not invited (and not moved to the install's company below).
+        const company = member?.companyId === IMPLICIT_COMPANY_ID ? undefined : member?.companyId;
+        if (company !== undefined) outcome.companyId = company;
         revokedMember = member?.revokedAt !== undefined;
-        candidate = request.companyId ?? member?.companyId ?? IMPLICIT_COMPANY_ID;
+        candidate = request.companyId ?? company;
         const own = await installCompanyFor({ asked: request.companyId, member, installLevel, installProvider, method, identity });
         if (own !== undefined) { candidate = own; installJoin = true; }
       } catch { candidate = undefined; }
-      const clientAllowed = request.clientId === undefined || (registered !== undefined && (registered.installLevel === true || (registered.companyId ?? IMPLICIT_COMPANY_ID) === candidate));
-      // The install's methods (its OIDC, its Slack app) admit into a company other than the built-in one only when that company has no issuer of
-      // its own (no downgrade). The one exception, as before: a company with an issuer whose install workspace is bound to it keeps that Slack.
-      installMethod = installProvider && candidate !== undefined && candidate !== IMPLICIT_COMPANY_ID;
+      const clientAllowed = request.clientId === undefined || (registered !== undefined && (registered.installLevel === true || (registered.companyId !== undefined && registered.companyId === candidate)));
+      // The install's methods (its OIDC, its Slack app) admit into a company only when that company has no issuer of its own (no downgrade).
+      // The one exception, as before: a company with an issuer whose install workspace is bound to it keeps that Slack.
+      installMethod = installProvider && candidate !== undefined;
       let ownIssuer = false;
       // A removed member is told so by the join below, whatever their company's sign-in.
       if (installMethod && !revokedMember) { try { ownIssuer = await deps.company.hasOwnIssuer(candidate!); } catch { candidate = undefined; } }
@@ -854,7 +861,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     }, companyId, { ...(companyless ? { companyless: true as const } : {}), ...(deps.company === undefined ? {} : { unmerged: true as const }) });
     if (request.browserReturnTo !== undefined) {
       // A membership read that FAILED refuses this NEW sign-in (nothing is created); it ends no earlier session.
-      if (!await companyMayMint(developerId, method, request.companyId ?? companyId, undefined, false, installMethod ? true : undefined).catch((error: unknown) => { if (isMembershipReadFailure(error)) return false; throw error; })) {
+      if (!await companyMayMint(developerId, method, request.companyId ?? companyId, undefined, installMethod ? true : undefined).catch((error: unknown) => { if (isMembershipReadFailure(error)) return false; throw error; })) {
         return browserReturn(request.browserReturnTo, false);
       }
       // A fixed 30 days from sign-in, with no renewal: the session record ends then, whatever the cookie says.
@@ -862,7 +869,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       const { session } = await store.createBrowserSession({ developerId, amr: method, ...(merged && signedInId !== developerId ? { signedInId } : {}),
         ...(slackUserId === undefined ? {} : { slackUserId }),
         reviewExpiresAt: endsAt, endsAt,
-        ...(companyId === undefined || (companyId === IMPLICIT_COMPANY_ID && request.companyId === undefined) ? {} : { companyId }),
+        ...(companyId === undefined ? {} : { companyId }),
         ...(installMethod ? { installMethod: true as const } : {}),
       });
       const response = browserReturn(request.browserReturnTo, true, session.sessionId);
@@ -873,11 +880,11 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
       developerId, amr: method, ...(merged && signedInId !== developerId ? { signedInId } : {}), ...(slackUserId === undefined ? {} : { slackUserId }), codeChallenge: request.codeChallenge, redirectUri: request.clientRedirectUri,
       ...(request.clientId === undefined ? {} : { clientId: request.clientId }),
       ...(request.scopes === undefined ? {} : { scopes: request.scopes }),
-      ...(companyId === undefined || (companyId === IMPLICIT_COMPANY_ID && request.companyId === undefined) ? {} : { companyId }),
+      ...(companyId === undefined ? {} : { companyId }),
       ...(installMethod ? { installMethod: true as const } : {}),
       ...(joinedByInvite ? { joinedByInvite: true as const } : {}),
       // FR-005: only a company sign-in can make an administrator; only the install issuer can make an install-wide administrator (T3).
-      // DEC 254b (a): and only into the built-in company, as before (#1612: or the install's own company); a member of another company signed in through the shared method never is one.
+      // DEC 254b (a), #1650: and only into the install's own company (#1612); a member of another company signed in through the shared method never is one.
       ...(method === "oidc" && request.companyId === undefined && identity.administrator === true && !companyless && await installAdministratorCompany(companyId) ? { administrator: true as const } : {}),
     };
     const agentxCode = await store.issueCode(grant);
@@ -895,7 +902,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     return await deps.installCompany?.companyId();
   }
 
-  /** The join for the sign-in's company: the install's own company joins by the install rule (#1612), any other by pre-approval or the legacy rule. */
+  /** The join for the sign-in's company: the install's own company joins by the install rule (#1612), any other by pre-approval. */
   async function joinCandidate(company: CompanySignInStore, installJoin: boolean, input: { personId: string; companyId: string; email?: string }): Promise<CompanyJoin> {
     const joined = installJoin && deps.installCompany !== undefined ? await deps.installCompany.join({ personId: input.personId, ...(input.email === undefined ? {} : { email: input.email }) }) : await company.join(input);
     // #1643: a join whose read or write FAILED says nothing about the person, so it is never "not invited": the sign-in fails (its "could not finish" answer, which the person may retry)
@@ -907,9 +914,9 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     return joined;
   }
 
-  /** FR-005 / DEC 254b (a): the companies an install-wide administrator may sign in to: none, the built-in one, or (#1612) the install's own company. A read that fails grants nothing. */
+  /** FR-005 / DEC 254b (a): the one company an install-wide administrator may sign in to: (#1612) the install's own (#1650: never none or the placeholder). A read that fails grants nothing. */
   async function installAdministratorCompany(companyId: string | undefined): Promise<boolean> {
-    if (companyId === undefined || companyId === IMPLICIT_COMPANY_ID) return true;
+    if (companyId === undefined || companyId === IMPLICIT_COMPANY_ID) return false;
     try { return await deps.installCompany?.companyId() === companyId; } catch { return false; }
   }
 
@@ -931,15 +938,15 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     const peeked = await store.peekCode(code);
     if (peeked !== undefined && peeked.clientId === client?.clientId) {
       await stillSeated(peeked.signedInId, peeked.developerId);
-      await companyMayMint(peeked.developerId, peeked.amr, peeked.companyId, client, false, peeked.installMethod);
+      await companyMayMint(peeked.developerId, peeked.amr, peeked.companyId, client, peeked.installMethod);
     }
     const redeemed = await store.redeemCode({ code, verifier: form.get("code_verifier") ?? "", redirectUri: form.get("redirect_uri") ?? "" });
     if (redeemed === undefined) return oauthError(400, ...INVALID_CODE);
     // A code is redeemed only by the client it was issued to (it is burned either way).
     if (redeemed.clientId !== client?.clientId) return oauthError(400, ...INVALID_CODE);
     if (!await stillSeated(redeemed.signedInId, redeemed.developerId)) return oauthError(400, ...SIGN_IN_ENDED);
-    if (!await companyMayMint(redeemed.developerId, redeemed.amr, redeemed.companyId, client, false, redeemed.installMethod)) return oauthError(400, ...SIGN_IN_ENDED);
-    if (deps.company !== undefined && redeemed.companyId !== undefined && redeemed.companyId !== IMPLICIT_COMPANY_ID && redeemed.amr === "oidc") {
+    if (!await companyMayMint(redeemed.developerId, redeemed.amr, redeemed.companyId, client, redeemed.installMethod)) return oauthError(400, ...SIGN_IN_ENDED);
+    if (deps.company !== undefined && redeemed.companyId !== undefined && redeemed.amr === "oidc") {
       try { methods = await methodsFor(redeemed.companyId) ?? []; } catch { return oauthError(400, ...SIGN_IN_ENDED); }
     }
     if (!methods.includes(redeemed.amr)) return oauthError(400, "invalid_grant", `${methodLabel(redeemed.amr)} sign-in was turned off in this environment; start signing in again`);
@@ -961,12 +968,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     // "active", or "recently_rotated": the same token presented again inside the grace window.
     const { session } = lookup;
     if (!refreshableBy(session, client?.clientId)) return refreshRefused(deps.log, session, ended);
-    if (!await companyMayMint(session.developerId, session.amr, session.companyId, client, true, session.installMethod)) {
+    if (!await companyMayMint(session.developerId, session.amr, session.companyId, client, session.installMethod)) {
       await revoke(session.sessionId, "company_changed"); return ended;
     }
     let companySince: number | undefined;
-    // A shared-method session (checked just above: its company still has no issuer) is held to the install's own methods, as the built-in company is.
-    if (deps.company !== undefined && session.companyId !== undefined && session.companyId !== IMPLICIT_COMPANY_ID && session.amr === "oidc" && session.installMethod !== true) {
+    // A shared-method session (checked just above: its company still has no issuer) is held to the install's own methods.
+    if (deps.company !== undefined && session.companyId !== undefined && session.amr === "oidc" && session.installMethod !== true) {
       try {
         const selected = await deps.companyIssuer?.(session.companyId);
         if (selected === undefined) { await revoke(session.sessionId, "method_disabled"); return ended; }
@@ -1172,7 +1179,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
         if (parsed.data.client.webApp === true) return { ok: false, error: "invalid_request" };
         if (deps.company !== undefined) {
           try {
-            await store.putClient(parsed.data.client, parsed.data.companyId ?? IMPLICIT_COMPANY_ID, { ...(parsed.data.keepSecret === true ? { keepSecret: true } : {}) });
+            await store.putClient(parsed.data.client, namedCompany(parsed.data.companyId), { ...(parsed.data.keepSecret === true ? { keepSecret: true } : {}) });
             deps.log({ event: "signin.client_registered", clientId: parsed.data.client.clientId });
             return { ok: true };
           } catch { return { ok: false, error: "invalid_request" }; }
@@ -1194,7 +1201,7 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
         const parsed = RemoveSignInClientRequestSchema.safeParse(event);
         if (!parsed.success) return { ok: false, error: "invalid_request" };
         if (deps.company !== undefined) {
-          try { return { ok: true, removed: await store.removeClient(parsed.data.clientId, parsed.data.companyId ?? IMPLICIT_COMPANY_ID) }; }
+          try { return { ok: true, removed: await store.removeClient(parsed.data.clientId, namedCompany(parsed.data.companyId)) }; }
           catch { return { ok: false, error: "invalid_request" }; }
         }
         const removed = await store.removeClient(parsed.data.clientId);
@@ -1205,7 +1212,8 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
         const parsed = ListSignInClientsRequestSchema.safeParse(event);
         if (!parsed.success) return { ok: false, error: "invalid_request" };
         if (deps.company !== undefined) {
-          try { return { ok: true, clients: (await store.listClients(parsed.data.companyId ?? IMPLICIT_COMPANY_ID)).map(signInClientView) }; }
+          if (!realCompany(parsed.data.companyId)) return { ok: false, error: "invalid_request" };
+          try { return { ok: true, clients: (await store.listClients(parsed.data.companyId)).map(signInClientView) }; }
           catch { return { ok: false, error: "unavailable" }; }
         }
         return { ok: true, clients: (await store.listClients()).map(signInClientView) };

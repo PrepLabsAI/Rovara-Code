@@ -2,7 +2,7 @@ import { rethrowMembershipReadFailure } from "../core/membership-read.js";
 import type { SlackWorkspaceScope } from "@agentx/contracts";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  DeveloperSignInMethodSchema, IMPLICIT_COMPANY_ID, OrgIdSchema, SLACK_OIDC_ISSUER,
+  DeveloperSignInMethodSchema, OrgIdSchema, SLACK_OIDC_ISSUER,
   SlackChannelIdSchema,
   SlackUserIdSchema,
   TaskPersonProofRequestSchema,
@@ -134,13 +134,13 @@ async function currentTask(deps: TaskPersonIdentityDependencies, taskId: string)
 }
 
 /**
- * The task's company, the way every stored record names it (`slackRecordScope`, `recordInCompany`): absent is the implicit company; anything malformed refuses. The one helper
+ * The task's company, the way every stored record names it (`slackRecordScope`, `recordInCompany`): #1650: absent refuses, as does anything malformed. The one helper
  * for it: the identity check, the runtime's partition reads, the dispatch guard and the invite fence all use it (R2-F1 review round 4).
  */
 export function taskCompanyId(task: DeveloperTaskRecord): string {
   const row = task as unknown as { companyId?: unknown; orgId?: unknown };
   if (row.companyId === null || row.orgId === null) return refuse();
-  const company = OrgIdSchema.safeParse(row.companyId ?? row.orgId ?? IMPLICIT_COMPANY_ID);
+  const company = OrgIdSchema.safeParse(row.companyId ?? row.orgId);
   return company.success ? company.data : refuse();
 }
 

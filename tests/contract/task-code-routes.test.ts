@@ -12,7 +12,7 @@ import type { TaskReadDecision } from "../../packages/broker/src/core/task-flow/
 import { resolveCoreTaskAccess } from "../../packages/broker/src/developer/task-access.js";
 import { createPlanComment, DIFF_PATCH_MAX_CHARS, DIFF_PATCH_TOO_LONG, listPlanComments, listTaskMessages, MESSAGES_PAGE_MAX, readCoreTaskDiffPage, readTaskDiff, sendTaskMessage } from "../../packages/broker/src/developer/task-code-routes.js";
 import { expectLinearScalingAsync } from "../support/scaling.js";
-import { OMAR, PRIYA, SAM, START, pagePlan, pageTask, type PageTaskFixture } from "../support/page-tasks.js";
+import { OMAR, PAGE_COMPANY, PRIYA, SAM, START, pagePlan, pageTask, type PageTaskFixture } from "../support/page-tasks.js";
 
 // ---- the contract's shapes, by hand
 const Author = z.object({ developerId: z.string().min(1), name: z.string().min(1) }).strict();
@@ -331,20 +331,23 @@ describe("the pull request diff", () => {
 
 describe("the company rule", () => {
 
-  it("a task of this company is served, and a task that names none belongs to the implicit company only", async () => {
+  it("a task of this company is served; #1650: a task that names none, or a call for none or the placeholder, is no company's", async () => {
     const own = withPlan();
     own.deps.companyId = OTHER;
     patchTask(own, { companyId: OTHER });
     await expect(listPlanComments(own.deps, SAM, own.taskId)).resolves.toEqual({ comments: [] });
-    // No company on the row: the implicit company's, so a call for another company does not see it.
     const old = withPlan();
     await expect(listPlanComments(old.deps, SAM, old.taskId)).resolves.toBeDefined();
-    old.deps.companyId = "org_00000000000000000000";
-    await expect(listPlanComments(old.deps, SAM, old.taskId)).resolves.toBeDefined();
-    old.deps.companyId = OTHER;
+    const { companyId: _company, ...none } = old.deps;
+    void _company;
+    for (const call of [none, { ...old.deps, companyId: "org_00000000000000000000" }]) {
+      expect((await refusal(listPlanComments(call, SAM, old.taskId))).code).toBe("TASK_NOT_FOUND");
+    }
+    // No company on the row: nobody's, so no call sees it.
+    patchTask(old, { companyId: undefined });
     expect((await refusal(listPlanComments(old.deps, SAM, old.taskId))).code).toBe("TASK_NOT_FOUND");
     expect((await refusal(listTaskMessages(old.deps, SAM, old.taskId, at(old, "/messages")))).code).toBe("TASK_NOT_FOUND");
-    // A stored company that is not an organisation id is never read as the implicit one.
+    // A stored company that is not an organisation id is refused.
     for (const bad of ["acme", "", 7, null, {}]) {
       const odd = withPlan();
       patchTask(odd, { companyId: bad });
@@ -360,7 +363,7 @@ describe("the company rule", () => {
     const listed = await listTaskMessages(fixture.deps, SAM, fixture.taskId, at(fixture, "/messages"));
     expect(listed.messages.map((message) => message.text)).toEqual(["mine"]);
     // A row that names this company is read (the company field is checked, then set aside).
-    fixture.db.set({ ...stored, sk: "NOTE#msg_bbbbbbbbbbbbbbbbbbbb", messageId: "msg_bbbbbbbbbbbbbbbbbbbb", companyId: "org_00000000000000000000", text: "ours" });
+    fixture.db.set({ ...stored, sk: "NOTE#msg_bbbbbbbbbbbbbbbbbbbb", messageId: "msg_bbbbbbbbbbbbbbbbbbbb", companyId: PAGE_COMPANY, text: "ours" });
     expect((await listTaskMessages(fixture.deps, SAM, fixture.taskId, at(fixture, "/messages"))).messages.map((message) => message.text).sort()).toEqual(["mine", "ours"]);
     // A resent request whose stored note names another company is not answered with that note.
     fixture.db.set({ ...stored, orgId: OTHER });

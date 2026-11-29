@@ -52,6 +52,8 @@ export interface PageTaskFixture {
 let counter = 0;
 
 /** A Quick task (or Full with `path`) owned by Priya, shared into the channel, with no documents until `addVersion`. */
+/** #1650: every task names its company, and every call is for one. */
+export const PAGE_COMPANY = "org_pppppppppppppppppppp";
 export function pageTask(options: { path?: "QUICK" | "FULL"; reviewPhase?: "REQUIREMENTS" | "DESIGN" | "IMPLEMENTATION_PLAN"; shared?: boolean } = {}): PageTaskFixture {
   counter += 1;
   const db = new FakeDynamoDb();
@@ -67,7 +69,7 @@ export function pageTask(options: { path?: "QUICK" | "FULL"; reviewPhase?: "REQU
   });
   const phase = options.reviewPhase ?? (options.path === "FULL" ? "REQUIREMENTS" : undefined);
   db.set({
-    pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId, developerId: PRIYA.developerId, provider: "slack", developerName: PRIYA.name,
+    pk: `DEVTASK#${taskId}`, sk: "META", entityType: "DEVELOPER_TASK", taskId, companyId: PAGE_COMPANY, developerId: PRIYA.developerId, provider: "slack", developerName: PRIYA.name,
     slackUserId: PRIYA.slackUserId, client: "slack", project: "payments", title: "Retry failed payments", workspaceId, ownerKey: OWNER_KEY,
     conversationId: "conversation", startingRevision: 1, charge: { member: { pk: "x", sk: "y" }, organization: { pk: "x", sk: "z" } },
     shared: options.shared !== false, ...(options.shared === false ? {} : { share: { teamId: TEAM, channelId: CHANNEL, mode: "view", sharedReason: "requested", sharedAt: iso(), threadTs: "1760000000.000100" } }),
@@ -76,7 +78,7 @@ export function pageTask(options: { path?: "QUICK" | "FULL"; reviewPhase?: "REQU
   const record = () => db.get(`DEVTASK#${taskId}`, "META") as Record<string, unknown> & { workflow: WorkflowSnapshot };
   const setWorkflow = (workflow: WorkflowSnapshot) => db.set({ ...record(), workflow: WorkflowSnapshotSchema.parse(workflow) });
   const deps: DeveloperTaskRouteDependencies = {
-    documentClient: validatingDocumentClient(db), tableName: "state", slackTeamId: TEAM,
+    documentClient: validatingDocumentClient(db), tableName: "state", slackTeamId: TEAM, companyId: PAGE_COMPANY,
     actions: {
       readArtifact: async (objectKey: string) => {
         const text = objects.get(objectKey);

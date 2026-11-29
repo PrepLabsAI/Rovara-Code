@@ -98,7 +98,7 @@ describe("merge-up membership-resolved reads", () => {
     }
   });
   it.each([null, {}, 3, "bad-company"])("hides malformed stored project company %j", async (company) => {
-    const h = harness(IMPLICIT_COMPANY_ID); const missing = await h.call();
+    const h = harness(COMPANY_A.orgId); const missing = await h.call();
     h.project(company, true);
     expect(await h.call()).toEqual(missing);
     expect(parsed(await h.call("/v1/dev/access", "POST")).projects).toEqual([]);

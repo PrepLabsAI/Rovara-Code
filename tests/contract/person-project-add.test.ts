@@ -31,9 +31,8 @@ const definition = (repository = "acme/web", extra: Record<string, unknown> = {}
 async function hosted(options: { role?: "owner" | "admin" | "member"; member?: boolean } = {}) {
   const h = companyRouteHarness();
   const bindings = new GithubInstallationBindings(h.db, "State");
-  await bindings.backfill(async () => []);
-  await bindings.claim(COMPANY, INSTALLATION, "acme", "operator-lambda");
-  await bindings.claim(OTHER, OTHER_INSTALLATION, "other-co", "operator-lambda");
+  await bindings.claimOperator(COMPANY, { installationId: INSTALLATION, accountLogin: "acme" });
+  await bindings.claimOperator(OTHER, { installationId: OTHER_INSTALLATION, accountLogin: "other-co" });
   // The CLI's own sign-in: a session of no registered client, signed in with Slack.
   h.db.set({ ...h.db.get("SESSION#session", "META")!, amr: "slack", endsAt: 4_000_000_000 });
   if (options.member !== false) {

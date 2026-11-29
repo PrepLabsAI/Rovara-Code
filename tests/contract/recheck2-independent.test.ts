@@ -3,19 +3,22 @@ import { IMPLICIT_COMPANY_ID, companyScoped } from "@agentx/contracts";
 import { identityHarness, OIDC_ISSUER } from "../support/developer-fakes.js";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
 import { signinCompanyWorld } from "../support/signin-company-world.js";
+import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 
-it.each([false, true].flatMap((explicit) => ["on", "off", "cutoff"].map(policy => ({explicit,policy}))))("independent install policy explicit=$explicit policy=$policy ignores all company resolvers", async ({explicit,policy}) => {
+const INSTALL = "org_" + "i".repeat(20);
+
+// #1650: the install's own company (no issuer of its own) is signed into by the install's OIDC alone: no company resolver is ever asked, even with issuer rows under the placeholder and another company.
+it.each(["on", "off", "cutoff"])("independent install policy=%s ignores all company resolvers", async (policy) => {
  const h = identityHarness({oidc:{}, oidcUsers:[{sub:"person", email:"shared@example.test",email_verified:true}]});
  const company = new CompanySignInStore({documentClient:h.db,tableName:"signin",now:h.now}); h.deps.company=company;
- await company.preapprove(IMPLICIT_COMPANY_ID,"shared@example.test","member",24);
+ h.deps.installCompany = new InstallCompanyStore({ company, documentClient: h.db, tableName: "signin", now: h.now, newCompanyId: () => INSTALL });
+ await h.deps.installCompany.ensure({ name: "Install" });
  const resolver=vi.fn(async()=>({provider:h.deps.providers.oidc!,issuer:OIDC_ISSUER,since:0})); h.deps.companyIssuer=resolver;
- for(const id of [IMPLICIT_COMPANY_ID,COMPANY_A.orgId]) h.db.set({pk:companyScoped(id,"SIGNIN_ISSUER"),sk:"OIDC",entityType:"COMPANY_SIGNIN_ISSUER",issuer:OIDC_ISSUER,clientId:"other-company-client",displayName:"Other",requiredValues:[],enabled:true,enabledSince:0,since:0});
+ for(const id of [IMPLICIT_COMPANY_ID,COMPANY_A.orgId]) h.db.set({pk:companyScoped(id,"SIGNIN_ISSUER"),sk:"OIDC",entityType:"COMPANY_SIGNIN_ISSUER",issuer:OIDC_ISSUER,clientId:"other-company-client",displayName:"Other",requiredValues:[],enabled:true,enabledSince:0});
  const first=await h.signIn("oidc","person");
- if(explicit){const row=h.db.find(r=>r.entityType==="AUTH_CODE")[0]!;h.db.set({...row,companyId:IMPLICIT_COMPANY_ID});}
  const signed=await h.exchange(first.searchParams.get("code")!);expect(signed.status).toBe(200);
  const second=await h.signIn("oidc","person");
- if(explicit){const row=h.db.find(r=>r.entityType==="AUTH_CODE")[0]!;h.db.set({...row,companyId:IMPLICIT_COMPANY_ID});}
  if(policy==="off"){delete h.deps.config.oidc;delete h.deps.providers.oidc;}
  if(policy==="cutoff")h.deps.config.oidc!.since=h.now()/1000+10;
  expect((await h.exchange(second.searchParams.get("code")!)).status).toBe(policy==="off"?400:200);
