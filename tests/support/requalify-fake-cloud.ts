@@ -54,7 +54,7 @@ export class FakeCloud {
     for (const [name, value] of Object.entries({ "worker-image": WORKER_IMAGE, "worker-executor-image": EXECUTOR_IMAGE, "worker-model-provider": "amazon-bedrock", "worker-model-id": "model-1", "worker-prompt-cache-retention": "short" })) {
       this.ssm.set(`/agentx/${ENV}/${name}`, value);
     }
-    this.ssm.set("/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64", "ami-0abcdef1234567890");
+    this.ssm.set("/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64", "ami-0abcdef1234567890");
   }
 
   now = (): number => this.clock;
@@ -90,8 +90,8 @@ export class FakeCloud {
   row = (kind: "web" | "api"): Item | undefined => this.ddb.get(this.key(e2eRegisteredRuntimeKey(CATALOG, REQUALIFY_PROFILE_ID, kind)));
   pointerKey = () => e2eModelCheckRunnerKey(REQUALIFY_PROFILE_ID);
   pointer = (): Item | undefined => this.ddb.get(this.key(e2eModelCheckRunnerKey(REQUALIFY_PROFILE_ID)));
-  lock = (): Item | undefined => this.ddb.get("RUNTIME_REQUALIFY#linux-arm64-web-api-v1|LOCK");
-  hold = (): Item | undefined => this.ddb.get("RUNTIME_REQUALIFY#linux-arm64-web-api-v1|HOLD");
+  lock = (): Item | undefined => this.ddb.get("RUNTIME_REQUALIFY#linux-x64-web-api-v1|LOCK");
+  hold = (): Item | undefined => this.ddb.get("RUNTIME_REQUALIFY#linux-x64-web-api-v1|HOLD");
 
   private runnerObject(key: string): Buffer | undefined {
     const match = /^e2e-runtime\/([A-Z0-9]+):(i-[0-9a-f]+)\/(ready|status|proposal)\.json$/.exec(key);
@@ -132,7 +132,7 @@ export class FakeCloud {
         return { Volumes: [{ VolumeId: volume.id, State: volume.state, Tags: this.tags(volume.tags) }] };
       }
       case "DescribeLaunchTemplateVersionsCommand":
-        return { LaunchTemplateVersions: [{ LaunchTemplateData: { InstanceType: "m6g.large", MetadataOptions: { HttpTokens: "required", HttpPutResponseHopLimit: 1 }, IamInstanceProfile: { Arn: "x" } } }] };
+        return { LaunchTemplateVersions: [{ LaunchTemplateData: { InstanceType: "m6i.large", MetadataOptions: { HttpTokens: "required", HttpPutResponseHopLimit: 1 }, IamInstanceProfile: { Arn: "x" } } }] };
       case "CreateVolumeCommand": {
         const id = `vol-${hex(this.counter++)}`;
         this.volumes.set(id, { id, state: "creating", tags: Object.fromEntries((input["TagSpecifications"][0].Tags as Array<{ Key: string; Value: string }>).map((tag) => [tag.Key, tag.Value])) });
@@ -255,7 +255,7 @@ export class FakeCloud {
         const instance = this.instances.get(instanceId);
         return instance === undefined ? undefined : { instanceId, state: instance.state, privateIp: instance.ip, tags: instance.tags };
       },
-      config: { workerRoleArn: ROLE_ARN, workerSettingsPrefix: `/agentx/${ENV}/`, amiParameterName: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64", controlPlaneUrl: "https://cp.example", logGroupName: "/agentx/worker",
+      config: { workerRoleArn: ROLE_ARN, workerSettingsPrefix: `/agentx/${ENV}/`, amiParameterName: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64", controlPlaneUrl: "https://cp.example", logGroupName: "/agentx/worker",
         operatorTopicArn: "arn:aws:sns:us-east-1:111122223333:alerts", metricsNamespace: "AgentX", stateMachineArn: "arn:aws:states:us-east-1:111122223333:stateMachine:renew" },
       ec2: this.ec2 as never, ssm: this.ssmClient as never, iam: this.iam as never, sns: this.sns_ as never, cloudwatch: this.cloudwatch as never, sfn: this.sfn as never,
       drain: { activeWork: async () => { if (this.drainReadFails) throw Object.assign(new Error("User: arn:aws:sts::123456789012:assumed-role/x is not authorized to perform: dynamodb:Query"), { name: "AccessDeniedException" }); return this.activeWork; } },

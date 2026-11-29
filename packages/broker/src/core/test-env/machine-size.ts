@@ -28,8 +28,8 @@ const readRow = async (deps: Pick<TestEnvDeps, "store" | "now">, key: DocumentKe
 };
 const owned = (row: Row, entity: string, orgId: OrgId, project: string): boolean => row["entityType"] === entity && row["orgId"] === orgId && row["project"] === project;
 
-/** The sizes a person may choose: the x86 rows. (A stored ARM choice from before still reads, as the x86 row with the same shape.) */
-export const CHOOSABLE_MACHINE_ROWS = MACHINE_SIZE_ROWS.filter((row) => row.chip === "x86_64");
+/** The sizes a person may choose: every row. (A stored arm64-N-M choice from before the x86 flip still reads, as the x86 row with the same shape.) */
+export const CHOOSABLE_MACHINE_ROWS = MACHINE_SIZE_ROWS;
 
 /** Stores the override. The id must be one of the choosable rows (anything else is refused without being repeated). */
 export async function setMachineChoice(deps: Pick<TestEnvDeps, "store" | "now">, input: { orgId: OrgId; project: string; rowId: unknown }): Promise<{ rowId: string }> {

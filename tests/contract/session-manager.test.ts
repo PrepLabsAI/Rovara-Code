@@ -70,7 +70,7 @@ describe("session manager: first provisioning", () => {
       sessions, workerSettings: unused, invokePublicKey: unused, bootScript: unused,
       controlPlaneUrl: "https://control.example.invalid", logGroupName: "/test/worker", ping: unused,
     });
-    const launched = typed ? { instanceType: "m6g.large", machineFallback: null } : {};
+    const launched = typed ? { instanceType: "m6i.large", machineFallback: null } : {};
     await sessions.ensureSession({ workspaceId: workspaceA, binding });
     await sessions.ensureSession({ workspaceId: workspaceB, binding });
     await handler({ action: "recordInstance", workspaceId: workspaceA, generation: 1, instanceId: "i-aaaaaaaaaaaaaaaaa", privateIp: "10.42.0.11", ...launched });
@@ -107,7 +107,8 @@ describe("session manager: first provisioning", () => {
     expect(world.instances.get(readyB.instanceId!)).toMatchObject({ workspaceId: workspaceB, generation: 1, running: true });
     expect(readyB.instanceId).not.toBe(firstA.instanceId);
     expect(readyB.privateIp).not.toBe(firstA.privateIp);
-    expect(await ensure(workspaceB)).toEqual({ ready: true, generation: 1, privateIp: readyB.privateIp, instanceId: readyB.instanceId, subnetId: readyB.subnetId });
+    // The launched type comes back with the READY answer (the fallback note names its size).
+    expect(await ensure(workspaceB)).toEqual({ ready: true, generation: 1, privateIp: readyB.privateIp, instanceId: readyB.instanceId, subnetId: readyB.subnetId, instanceType: readyB.instanceType });
 
     await world.machinesFor(COMPANY_A).stop(sessionMachineId(workspaceA));
     expect(await world.sessions.get(workspaceA)).toMatchObject({ state: "STOPPED", generation: 1 });
@@ -120,7 +121,7 @@ describe("session manager: first provisioning", () => {
     expect(new Set([firstA.privateIp, readyB.privateIp, restartedA.privateIp]).size).toBe(3);
     expect(world.executions.map(({ name }) => name)).toEqual([`ws-${workspaceA}-gen-1`, `ws-${workspaceB}-gen-1`, `ws-${workspaceA}-gen-2`]);
     expect(await world.sessions.get(workspaceB)).toEqual(readyB);
-    expect(await ensure(workspaceA)).toEqual({ ready: true, generation: 2, privateIp: restartedA.privateIp, instanceId: restartedA.instanceId, subnetId: restartedA.subnetId });
+    expect(await ensure(workspaceA)).toEqual({ ready: true, generation: 2, privateIp: restartedA.privateIp, instanceId: restartedA.instanceId, subnetId: restartedA.subnetId, instanceType: restartedA.instanceType });
   });
 
   it("starts the provisioning again when the first start failed before it was recorded", async () => {
@@ -150,12 +151,12 @@ describe("session manager: launched machine size (DEC 254zb)", () => {
     const { db, sessions, workspaceId, session } = setup();
     await sessions.ensureSession({ workspaceId, binding });
     await sessions.markVolume(workspaceId, 1, "vol-0123456789abcdef0");
-    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef0", "10.42.128.10", { instanceType: "m6g.large", machineFallback: "size-unavailable" });
-    expect(session()).toMatchObject({ instanceType: "m6g.large", machineFallback: "size-unavailable" });
-    expect(sessionFromItem(session()!)).toMatchObject({ instanceType: "m6g.large", machineFallback: "size-unavailable" });
+    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef0", "10.42.128.10", { instanceType: "m6i.large", machineFallback: "size-unavailable" });
+    expect(session()).toMatchObject({ instanceType: "m6i.large", machineFallback: "size-unavailable" });
+    expect(sessionFromItem(session()!)).toMatchObject({ instanceType: "m6i.large", machineFallback: "size-unavailable" });
     // A launch that reports no reason never clears one already recorded for this generation (an x86 choice the install cannot run is recorded before launch).
-    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef1", "10.42.128.11", { instanceType: "m6g.xlarge" });
-    expect(session()).toMatchObject({ instanceType: "m6g.xlarge", machineFallback: "size-unavailable" });
+    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef1", "10.42.128.11", { instanceType: "m6i.xlarge" });
+    expect(session()).toMatchObject({ instanceType: "m6i.xlarge", machineFallback: "size-unavailable" });
     db.set({ ...session()!, state: "FAILED", sessionState: "FAILED" });
     await sessions.ensureSession({ workspaceId, binding });
     expect(session()).toMatchObject({ state: "PROVISIONING", generation: 2 });
@@ -178,11 +179,11 @@ describe("session manager: picking the machine size", () => {
   }
 
   it("asks for the pick once per provisioning and hands the provisioner the picked machine, and nothing else of the pick", async () => {
-    const pick = vi.fn(async () => ({ ...STANDARD_PICK, machine: { instanceType: "m6i.2xlarge", chip: "x86_64" as const, extra: "x" } as never }));
+    const pick = vi.fn(async () => ({ ...STANDARD_PICK, machine: { instanceType: "m6i.2xlarge", extra: "x" } as never }));
     const w = picked(pick);
     await w.sessions.ensureSession({ workspaceId: w.workspaceId, binding });
     expect(pick).toHaveBeenCalledExactlyOnceWith(w.workspaceId);
-    expect(w.input().machine).toEqual({ instanceType: "m6i.2xlarge", chip: "x86_64" });
+    expect(w.input().machine).toEqual({ instanceType: "m6i.2xlarge" });
   });
 });
 

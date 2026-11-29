@@ -8,7 +8,7 @@
 //      byte for byte, so the copy's index digest IS the pinned digest. The tag is a label (immutable, unique per digest); the digest is the identity.
 //   4. Check (the gate before `agentx config set testServices.images mirrored`):
 //        npx tsx scripts/test-services-mirror.ts --registry <registry> --env <environment> --verify
-//      For every starter: the copy answers by the pinned digest, its tag points at that same digest, and its index lists linux/arm64 (Code's workers) and linux/amd64, each of which answers by its own digest in
+//      For every starter: the copy answers by the pinned digest, its tag points at that same digest, and its index lists linux/amd64 (every Rovara machine is x86), which answers by its own digest in
 //      the copy. Exit 0 only when all five pass. Run --copy once per environment (the tags are immutable); if a copy stopped midway, --verify names what is missing.
 //   5. Log out: crane auth logout <registry>
 //
@@ -62,7 +62,7 @@ export function verifyMirror(steps: readonly MirrorStep[], registry: MirrorRegis
     try {
       const index = JSON.parse(registry.manifest(step.pinned)) as { manifests?: Array<{ digest?: string; platform?: { os?: string; architecture?: string } }> };
       const repository = step.pinned.slice(0, step.pinned.indexOf("@"));
-      for (const platform of ["linux/arm64", "linux/amd64"]) {
+      for (const platform of ["linux/amd64"]) {
         const child = (index.manifests ?? []).find((entry) => `${entry.platform?.os ?? ""}/${entry.platform?.architecture ?? ""}` === platform);
         if (child === undefined || typeof child.digest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(child.digest)) { problems.push(`the copy's index does not list ${platform}`); continue; }
         // The platform image itself must be in the copy (a partial copy would pass the index check and fail at the worker's pull).
