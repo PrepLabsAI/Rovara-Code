@@ -176,7 +176,8 @@ it("Q-B: the only builder of an OpenRouter request body in the gateway is openRo
  const sources = readdirSync(dir).filter(f => f.endsWith(".ts")).map(f => [f, readFileSync(new URL(f, dir), "utf8")] as const);
  expect(sources.filter(([, text]) => text.includes("max_price")).map(([f]) => f)).toEqual(["openrouter-policy.ts"]);
  expect(sources.filter(([, text]) => text.includes("openRouterRequest(")).map(([f]) => f).sort()).toEqual(["agent-openai.ts", "openrouter-policy.ts"]);
- expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts"]);
+ // The one other mention is the public model-list URL (GET, no key, no request body) the daily price job reads: it sends nothing a call could cost.
+ expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts", "openrouter-catalog.ts"]);
  // The server's OpenRouter branch always hands the installed row to the translator.
  expect(sources.find(([f]) => f === "server.ts")![1]).toContain('chat.provider, policy); } catch { translated = undefined; }');
 });

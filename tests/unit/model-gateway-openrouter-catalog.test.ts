@@ -10,8 +10,9 @@ import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource, catalogFromModel
 import { DynamoPriceSnapshotStore } from "../../packages/model-gateway/src/dynamo-prices.js";
 import { fetchOpenRouterCatalog, fetchTransport, OPENROUTER_MODELS_URL } from "../../packages/model-gateway/src/price-sources.js";
 import { GATEWAY_LOG_EVENTS } from "../../packages/model-gateway/src/deploy.js";
-import { runPriceFetch } from "../../packages/model-gateway/src/process.js";
+import { readGatewayConfig, runPriceFetch } from "../../packages/model-gateway/src/process.js";
 import { LITELLM_URL } from "../../packages/model-gateway/src/price-sources.js";
+import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
 const PRICES = "gw-prices";
@@ -301,9 +302,9 @@ describe("the daily price job runs both fetches, and one cannot fail the other",
     if (url === OPENROUTER_MODELS_URL && options.openrouter) return send(JSON.stringify({ data: listOf([model("a/daily")]) }));
     throw new Error("unreachable in this test");
   };
-  const run = async (options: { litellm: boolean; openrouter: boolean }, db: Dynamo) => {
+  const run = async (options: { litellm: boolean; openrouter: boolean; off?: boolean }, db: Dynamo) => {
     const lines: Array<Record<string, unknown>> = [];
-    const code = await runPriceFetch({ mode: "price-fetch", region: "us-west-2", tables: { prices: PRICES } }, { db, fetch: fakeFetch(options), log: (line) => lines.push(line), now: () => NOW });
+    const code = await runPriceFetch({ mode: "price-fetch", region: "us-west-2", tables: { prices: PRICES }, ...(options.off === true ? {} : { openRouterList: true as const }) }, { db, fetch: fakeFetch(options), log: (line) => lines.push(line), now: () => NOW });
     return { code, events: lines.map((line) => line["event"]) };
   };
 
@@ -337,5 +338,27 @@ describe("the daily price job runs both fetches, and one cannot fail the other",
     expect(bad.code).toBe(1);
     expect(JSON.stringify(wire.items(PRICES).filter((item) => String(item.sk).startsWith("OPENROUTER#")).map((item) => [item.sk, item.version]))).toBe(before);
     expect(new Set(wire.calls.map((call) => call.table))).toEqual(new Set([PRICES]));
+  });
+});
+
+describe("OpenRouter's list is fetched only where openrouter is switched on", () => {
+  const base = { [GATEWAY_ENV.mode]: "price-fetch", AWS_REGION: "us-west-2", [GATEWAY_ENV.pricesTable]: PRICES };
+  it("the job's settings say so only when the install names the openrouter kind", () => {
+    expect(readGatewayConfig(base)).toEqual({ mode: "price-fetch", region: "us-west-2", tables: { prices: PRICES } });
+    expect(readGatewayConfig({ ...base, [GATEWAY_ENV.aiSourceKinds]: "openai,bedrock" })).toEqual({ mode: "price-fetch", region: "us-west-2", tables: { prices: PRICES } });
+    expect(readGatewayConfig({ ...base, [GATEWAY_ENV.aiSourceKinds]: "openai,openrouter" })).toEqual({ mode: "price-fetch", region: "us-west-2", tables: { prices: PRICES }, openRouterList: true });
+    expect(() => readGatewayConfig({ ...base, [GATEWAY_ENV.aiSourceKinds]: "bogus" })).toThrow();
+  });
+  it("without it the job asks OpenRouter nothing, writes no list item and logs no list event; the prices are unaffected", async () => {
+    const { wire, db } = dynamo();
+    const asked: string[] = [];
+    const lines: string[] = [];
+    const watching: typeof fetch = async (input) => { asked.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url); return fetchFor(input); };
+    const fetchFor = async (input: Parameters<typeof fetch>[0]): Promise<Response> => { const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url; throw new Error(`unreachable: ${url}`); };
+    const code = await runPriceFetch({ mode: "price-fetch", region: "us-west-2", tables: { prices: PRICES } }, { db, fetch: watching, log: (line) => lines.push(String(line["event"])), now: () => NOW });
+    expect(code).toBe(1);
+    expect(asked.some((url) => url.includes("openrouter.ai"))).toBe(false);
+    expect(lines).toEqual([GATEWAY_LOG_EVENTS.priceFetchFailed]);
+    expect(wire.items(PRICES).some((item) => String(item.sk).startsWith("OPENROUTER#"))).toBe(false);
   });
 });
