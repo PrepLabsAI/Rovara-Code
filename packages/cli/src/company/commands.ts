@@ -8,6 +8,7 @@ import { formatSuccess } from "../output.js";
 import { appRequest, result, str, type AppResult, type Body } from "../session/app-request.js";
 import { companyInvite, companyInviteResend, companyInviteWithdraw, companyInvites, inviteHours } from "./invites.js";
 import { companyModel, companyModelSet, modelOrDefault } from "./engine-model.js";
+import { companyLearningModel, companyLearningModelSet, learningModelOrDefault } from "./learning-model.js";
 import { companyStepModelClear, companyStepModelSet, companyStepModels, stageOf, thinkingOf } from "./step-models.js";
 
 const ROLE_WORDS: Record<string, string> = { owner: "owner", admin: "administrator", member: "member" };
@@ -111,7 +112,7 @@ function registerPeopleCommands(company: Command, context: CompanyCommandContext
     .action(async (member: string, options: { to?: string; yes: boolean }, command: Command) => print(command, await companyRemove(session(), context.developerEnv(command), member, options.to === undefined ? {} : { to: options.to }, io(options.yes))));
 }
 
-/** #1692, #1693, #1696-#1698: the company's model and each step's model (any member reads; a company owner or administrator changes; the server checks the rules again). */
+/** #1692-#1698: the company's model, learning model and each step's model (any member reads; a company owner or administrator changes; the server checks the rules again). */
 function registerModelCommands(company: Command, context: CompanyCommandContext, print: (command: Command, answer: AppResult) => void): void {
   const io = (yes: boolean): ChangeIo => ({ tell: context.tell, confirm: context.confirmer(yes) });
   const session = () => context.developerSession();
@@ -128,6 +129,20 @@ function registerModelCommands(company: Command, context: CompanyCommandContext,
     .action(async (id: string | undefined, options: { default: boolean; yes: boolean }, command: Command) => {
       const chosen = modelOrDefault(id, options.default);
       print(command, await companyModelSet(session(), context.developerEnv(command), chosen, io(options.yes)));
+    });
+  const learningModel = company
+    .command("learning-model")
+    .description("the Claude model your company's lessons learn with, where it comes from, and the Claude models offered to your company now")
+    .action(async (_options: unknown, command: Command) => print(command, await companyLearningModel(session(), context.developerEnv(command))));
+  learningModel
+    .command("set")
+    .description("change the Claude model your company's lessons learn with, or go back to the install's default (a company owner or administrator); shows the change and asks first")
+    .argument("[claude-model-id]", "a Claude model offered to your company (rovara company learning-model lists them)")
+    .option("--default", "go back to the install's default learning model", false)
+    .option("--yes", "make the change without asking", false)
+    .action(async (id: string | undefined, options: { default: boolean; yes: boolean }, command: Command) => {
+      const chosen = learningModelOrDefault(id, options.default);
+      print(command, await companyLearningModelSet(session(), context.developerEnv(command), chosen, io(options.yes)));
     });
   const models = company
     .command("models")
