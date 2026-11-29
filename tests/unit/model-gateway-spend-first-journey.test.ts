@@ -1,6 +1,7 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { call, caps as defaultCaps, claims, mint, now, scope, setup, type MemorySink } from "./model-gateway-fixture.js";
+import { call, caps as defaultCaps, claims, mint, now, scope, setup, sse, type MemorySink } from "./model-gateway-fixture.js";
+import { InMemoryReviewerGrants } from "../../packages/model-gateway/src/reviewer-grants.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
@@ -178,5 +179,62 @@ describe("the words of a refusal after spend are never 'this call costs too much
   it("the upkeep row, asked with the one micro a spend-first call must fit, says the month is used, not that the call is too dear; asked with a hold bigger than the month, it still says too dear", () => {
     expect(upkeepRefusal({ task: 1, projectMonth: 1, upkeepMonth: 50 }, 1).message).not.toContain("cannot fit");
     expect(upkeepRefusal({ task: 1, projectMonth: 1, upkeepMonth: 50 }, 5_000).message).toContain("cannot fit");
+  });
+});
+
+// F8 (Opus review): Rovara's own account on the COMPANY-KEY route (the company chose "rovara") is reserved first, end to end. A bedrock id the company-key route is allowed to call for it.
+describe.each([false, true])("a company that chose Rovara's AI is reserved first, like the install key (durable=%s)", (durable) => {
+  const alias = "claude-haiku-4-5", id = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
+  function chosenRovara(taskCap: number, tokens: number) {
+    const sent: unknown[] = [];
+    const limits = { task: taskCap };
+    const transport: ProviderTransport = async () => { sent.push(1); return { status: 200, body: (async function* () { yield sse("message_start", { message: { usage: { input_tokens: tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }); yield sse("message_delta", { usage: { output_tokens: 1 } }); yield sse("message_stop"); })() }; };
+    const f = setup({ prices: { priceFor: () => PRICE }, caps: { capsFor: async () => ({ ...defaultCaps, ...limits }) }, agentKeys: { connected: async () => false, keyFor: async () => undefined }, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+    f.deps.agentAi = { sources: { sourceFor: async () => "rovara" }, rovara: { models: new Map([[alias, id]]), exempt: new Set([claims.cid]), transport } };
+    let meter: InMemoryMeter | DynamoMeter = f.meter;
+    if (durable) {
+      const tables = { meter: "meter", ledger: "ledger", markers: "markers" };
+      meter = new DynamoMeter({ db: new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "fixture", secretAccessKey: "fixture" }), transport: new WireDynamo(Object.values(tables)).transport }), tables, now: () => now });
+      f.deps.meter = meter;
+    }
+    return { ...f, meter, sent, limits };
+  }
+  const chosen = BODY("claude-haiku-4-5");
+  it("refuses a call whose worst case does not fit before anything is sent, with no afterSpend", async () => {
+    const w = chosenRovara(TASK_CAP, 150);
+    const refused = await call(w.deps, { ...chosen, stream: true }, mint({ mdl: [alias] }));
+    expect(refused.status).toBe(422);
+    expect(errorOf(refused)).toMatchObject({ type: "budget_exceeded", limit: "task" });
+    expect(errorOf(refused)).not.toHaveProperty("afterSpend");
+    expect(w.sent).toHaveLength(0);
+  });
+  it("a call that fits and then costs more latches the row, and raising the limit does not free it", async () => {
+    const w = chosenRovara(300, 400);
+    expect((await call(w.deps, { ...chosen, stream: true }, mint({ mdl: [alias] }))).status).toBe(200);
+    expect((await w.meter.read(scope)).find((r) => r.item === "task")!.overrun).toBe(true);
+    w.limits.task = 1_000_000_000;
+    const next = await call(w.deps, { ...chosen, stream: true }, mint({ mdl: [alias] }));
+    expect(next.status).toBe(422);
+    expect(errorOf(next)).not.toHaveProperty("afterSpend");
+  });
+});
+
+// F1 (owner decision, ONE flow): a review on ANY customer-owned credential is per call and spend-first; the grant's ceiling is only "is any room left" before it and its real cost is charged after it.
+describe.each(["anthropic_key", "openai_key", "custom_endpoint", "bedrock_byo"] as const)("a review on %s is checked after its call", (source) => {
+  const review = { kind: "second_review", slot: "second_review", ceilingUsd: 0.00005 }; // 50 micro-dollars: below the call's hold and below its real bill (152)
+  it("is sent although its worst case passes the grant's ceiling, charges its real cost to the session, and the next review call is refused in the reviewer's words", async () => {
+    const w = await world(source, false);
+    const grants = new InMemoryReviewerGrants(); w.deps.reviewerGrants = grants;
+    const holds = vi.spyOn(w.meter, "reserve");
+    const token = w.token({ stp: "second_review", exp: now / 1000 + 120, reviewer: review });
+    const first = await call(w.deps, BODY(w.model), token);
+    expect(first.status, first.text()).toBe(200);
+    expect(holds.mock.calls[0]![0]).toMatchObject({ fit: "spend-first" });
+    expect(holds.mock.calls[0]![0].review).toBeUndefined(); // no whole-ceiling session hold
+    expect([...grants.sessions.values()][0]).toMatchObject({ ceilingMicros: 50, debitedMicros: 152, roomMicros: 0 });
+    const next = await call(w.deps, BODY(w.model), token);
+    expect(next.status).toBe(422);
+    expect(JSON.parse(next.text())).toMatchObject({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" } });
+    expect(w.sent).toHaveLength(1);
   });
 });

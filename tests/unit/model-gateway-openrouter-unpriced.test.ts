@@ -120,6 +120,17 @@ describe("a free model", () => {
   });
 });
 
+describe("a free call that reports a charge is never a silent stop (review F5)", () => {
+  it("its bill is above its one-micro hold: the company's OpenRouter stop latches AND both over-reservation lines are logged, so the stop is visible and alarmed", async () => {
+    const w = await world("free", { prompt_tokens: 20, completion_tokens: 5, cost: 0.000003 });
+    expect((await w.run()).status).toBe(200);
+    const events = w.logs.map((l) => (l as { event: string }).event);
+    expect(events).toContain("customer_source_over_reservation");
+    expect(events).toContain("openrouter_over_reservation");
+    expect(await w.meter.sourceStop(claims.iss, claims.cid, "openrouter", "agent")).toMatchObject({ stopped: true });
+  });
+});
+
 describe("a listed price keeps its worst-case hold even when the unknown and free classes are on", () => {
   it("is held at its dearest price and sent with that price cap and the privacy setting", async () => {
     const w = await world("priced", { prompt_tokens: 20, completion_tokens: 5, cost: 0.000030 });

@@ -111,7 +111,9 @@ export interface ProductGatewayEgressOptions {
 
 /** The gateway's refusal types (contract `refusals`, plus the provider limit codes its product route answers) and what each is here. */
 const GATEWAY_REFUSALS: Readonly<Record<string, ModelEgressRefusal>> = {
-  budget_exceeded: "cap", budget_held: "cap", busy: "cap",
+  budget_exceeded: "cap", busy: "cap",
+  // Another call's open hold, not a limit passed: retry in a moment (a spend-first call can wait on a big hold in flight).
+  budget_held: "rate_limit",
   product_key_refused: "key_refused",
   provider_limited: "rate_limit", provider_quota: "quota", provider_overloaded: "overloaded",
   authentication_error: "not_allowed", task_ended: "not_allowed",

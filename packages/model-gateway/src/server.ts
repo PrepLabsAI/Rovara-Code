@@ -637,12 +637,12 @@ function paidSourceOf(deps: GatewayDependencies, route: GatewayRoute, customerBe
 /**
  * WHO PAYS THE PROVIDER, once (OPENROUTER-LIVE PR3 2.1): a call on the customer's OWN credential (every company key, own Bedrock, custom endpoint; reviews and media included) is checked AFTER it runs (spend-first); only a call
  * billed by Rovara (Rovara's AI, the install key) is reserved first. Two locks: the source's billing says the customer's account pays, and its kind is a company key, so a Rovara AI source can never be spend-first. A call whose
- * source cannot be resolved (no `chargeReceipts` and no run price) stays reserve-first: nobody to tell, no settled amount to trust. A review that holds the grant's WHOLE ceiling for its session (not own Bedrock) keeps that
- * ceiling as its hold: reserve-first (`perCall`: not such a review).
+ * source cannot be resolved (no `chargeReceipts` and no run price) stays reserve-first: nobody to tell, no settled amount to trust. A review is the same: per call and spend-first on the customer's own credential, the grant's whole
+ * ceiling held up front only when Rovara pays.
  */
-function fitOf(route: GatewayRoute, paid: ChargeSource | undefined, perCall: boolean): Fit {
+function fitOf(route: GatewayRoute, paid: ChargeSource | undefined): Fit {
   const ownKey = route.ownKey === true || (paid?.billing === "external_provider" && paid.source.kind === "company_key");
-  return ownKey && perCall ? "spend-first" : "reserve";
+  return ownKey ? "spend-first" : "reserve";
 }
 /** A customer-paid call whose bill passed its own hold (own Bedrock, OpenRouter at a listed price): something unexpected, logged with the figures (and the source stop latches in the meter). */
 function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route: GatewayRoute, receipt: ChargeReceiptV1, company: string, observed: number, held: number): void {
@@ -790,12 +790,12 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         // Record the customer's true bill, even above the hold. The meter atomically latches overrun.
         const observed = chargeValue(receipt.amountMicros)!;
         // A model with no known price has no worst case: its bill is always "over" the one-micro hold, so it is neither logged as an over-reservation nor a reason to stop the company's key (server.ts, source-stop.ts).
-        if (unpriced === undefined && callClaims !== undefined) logCustomerOverReservation(log, route, receipt, callClaims.cid, observed, reservedMicros);
+        if (unpriced !== "unknown" && callClaims !== undefined) logCustomerOverReservation(log, route, receipt, callClaims.cid, observed, reservedMicros);
         const actualInputTokens = usage?.actualInputTokens?.();
         await route.meter.settleV2({ reservationId: reservation.id, receipt, ...(actualInputTokens === undefined ? {} : { actualInputTokens }), ...(cacheWritesForbidden ? { noWriteRoute: true } : {}) });
         cost = chargeValue(receipt.amountMicros)!; estimated = receipt.status !== "final";
-        if (route.provider === "openrouter" && unpriced === undefined && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
-        if (customerReview && sessionCall !== undefined) await deps.reviewerGrants?.charge(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, cost);
+        if (route.provider === "openrouter" && unpriced !== "unknown" && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
+        if (customerReview && sessionCall !== undefined && await deps.reviewerGrants?.charge(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, cost) === false) log({ event: "settle_failed" });
       } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, estimateRecord); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }) });
       settled = { ok: true, micros: cost, estimated };
       if (route.overReservation !== undefined && callClaims !== undefined && cost > reservedMicros) {
@@ -954,7 +954,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // DEC 254zzz41: a review call is held at its priced worst case, which must fit the grant's ceiling and be exact (no estimated price, no unbounded input):
     // the hold below is then taken inside the task's limit AND the company's cap, so the ceiling cannot be spent beyond either.
     const grant = claims.reviewer;
-    customerReview = grant !== undefined && route.payer === "bedrock_byo";
+    // ONE flow (owner 2026-11-29): a review on ANY customer-owned credential (own Bedrock, own Anthropic/OpenAI key, own endpoint) is per call and spend-first like every other own-key call; only a Rovara-billed review holds
+    // the grant's whole ceiling for its session (reserve-first).
+    const paidSource = paidSourceOf(deps, route, customerBedrock, claims, guarded.model);
+    fit = fitOf(route, paidSource);
+    customerReview = grant !== undefined && fit === "spend-first";
     // Bedrock reviews retain session authorization/debits, but meter each call with its own receipt and source slot.
     // REVIEW-1 M1: nothing may settle a review above its hold: no estimated price, no tier the request can reach whose rates are derived or uncertain (usageEstimated, at the most tokens the request's bytes can be), no unbounded input, and no source
     // whose provider reports its own cost (OpenRouter), which is a source Code never lists for reviews (reviewerProviderOf) but could be saved within the grant's 120 s.
@@ -981,8 +985,6 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // it runs (spend-first); only a call billed by Rovara (Rovara's AI, the install key) is reserved first. Two locks: the source's billing says the customer's account pays, and its kind is a company
     // key, so a Rovara AI source can never be spend-first. A call whose source cannot be resolved (no `chargeReceipts` and no run price) stays reserve-first: nobody to tell, no settled amount to trust.
     // A review that holds the grant's WHOLE ceiling for its session (not own Bedrock) keeps that ceiling as its hold: reserve-first.
-    const paidSource = paidSourceOf(deps, route, customerBedrock, claims, guarded.model);
-    fit = fitOf(route, paidSource, grant === undefined || customerReview);
     if ((deps.chargeReceipts !== undefined || customerBedrock) && (grant === undefined || customerReview) && guarded.media === undefined && route.meter.settleV2 !== undefined) {
       if (paidSource !== undefined) charge = initialCharge(route.product ? { ...claims, pay: { kind: "project", project: claims.pid } } : claims, { provider: route.provider, modelId: guarded.model }, paidSource, estimate, now(), price);
     }

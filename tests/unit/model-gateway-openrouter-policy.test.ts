@@ -3,6 +3,8 @@ import { toChatCompletions } from "../../packages/model-gateway/src/agent-openai
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { OPENROUTER_MAX_OUTPUT_TOKENS, OPENROUTER_TESTED_MODELS, openRouterAdmittedPolicy, openRouterHold, openRouterPolicyOf, openRouterRates, openRouterRequest, perMillionPrice } from "../../packages/model-gateway/src/openrouter-policy.js";
 import { openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
+import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
+import { STALE_ALARM_MS } from "../../packages/model-gateway/src/price-constants.js";
 beforeAll(denyNetwork);
 const now = Date.UTC(2026, 10, 29);
 const ID = "vendor/model";
@@ -61,6 +63,12 @@ describe("free and unknown-price models have no worst case", () => {
     const request = openRouterRequest(body("vendor/model:free"), policy!)!;
     expect(request.provider).toMatchObject({ max_price: { prompt: 0, completion: 0, request: 0 } });
     expect(request.provider).not.toHaveProperty("data_collection");
+  });
+
+  it("a model listed at $0 that is NOT a :free variant is free to hold but still asks for no data collection (only :free cannot be given the setting)", async () => {
+    const { policy } = await policyOf({ id: "vendor/promo", prompt: "0", completion: "0" });
+    expect(policy).toMatchObject({ class: "free" });
+    expect(openRouterRequest(body("vendor/promo"), policy!)!.provider).toMatchObject({ data_collection: "deny", max_price: { prompt: 0, completion: 0, request: 0 } });
   });
 
   it("a model whose price is not known (a router) is held at one micro and sent with no price cap at all", async () => {
@@ -126,4 +134,24 @@ describe("what may be sent", () => {
 it("'Tested' is the 64 models Rovara proved by hand, and nothing else reads that list", () => {
   expect(OPENROUTER_TESTED_MODELS.size).toBe(64);
   expect(OPENROUTER_TESTED_MODELS.has("openai/gpt-5.4-mini")).toBe(true);
+});
+
+describe("the health signal the release checks read (/healthz runPrice) is the snapshot's, not the live list's (review F4)", () => {
+  const snapshot = (fetchedAt: number) => ({ version: 9, sources: { litellm: { fetchedAt, count: 1, entries: [{ provider: "anthropic", model: "claude-haiku-4-5", kind: "chat" as const, inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 }] } } });
+  const source = async (loaded: ReturnType<typeof snapshot> | undefined, withRows: boolean) => {
+    const prices = new SnapshotPriceSource({ load: async () => loaded, save: async () => false }, { now: () => now, overrides: [], ...(withRows ? { openRouter: await openRouterRows([{ id: ID }], { now }) } : {}) });
+    await prices.reload();
+    return prices;
+  };
+  it("a stale AWS/LiteLLM snapshot is NOT ready even though the OpenRouter list (which never ages) has rows", async () => {
+    expect((await source(snapshot(now - STALE_ALARM_MS - 1), true)).runPriceSnapshotVersion()).toBeUndefined();
+  });
+  it("a fresh snapshot is ready with or without OpenRouter rows", async () => {
+    expect((await source(snapshot(now - 1000), true)).runPriceSnapshotVersion()).toBe(9);
+    expect((await source(snapshot(now - 1000), false)).runPriceSnapshotVersion()).toBe(9);
+  });
+  it("an install with no snapshot at all is ready only through its OpenRouter rows", async () => {
+    expect((await source(undefined, true)).runPriceSnapshotVersion()).toBe(1);
+    expect((await source(undefined, false)).runPriceSnapshotVersion()).toBeUndefined();
+  });
 });

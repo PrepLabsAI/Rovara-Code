@@ -57,6 +57,21 @@ describe.each(["memory", "dynamo"] as const)("spend-first holds on the %s meter"
     expect(await w.meter.reserve({ scope, caps: { task: 100, projectMonth: 500, companyMonth: 500 }, estimateMicros: 1 })).toMatchObject({ ok: false, reason: "overrun" });
   });
 
+  it("a reserve-first settle that lands on a row a spend-first call already passed does not latch it (only a settle whose own spend crosses the cap does)", async () => {
+    const w = world(kind);
+    const rovara = ok(await w.meter.reserve({ scope, caps, estimateMicros: 60 })); // admitted under the cap, still open
+    const own = ok(await w.meter.reserve({ scope: { ...scope, tid: "task_2" }, caps: { ...caps, task: 1000 }, estimateMicros: 10, ...sf }));
+    await w.meter.settle(own, 130); // the own-key call takes the shared project and company rows past 100
+    await w.meter.settle(rovara, 60); // Rovara's settle lands on rows already over the cap: no latch from it
+    const rows = await w.meter.read(scope);
+    expect(rows.find((r) => r.item === "project")).toMatchObject({ spentMicros: 190, overrun: false });
+    expect(rows.find((r) => r.item === "task")).toMatchObject({ spentMicros: 60, overrun: false });
+    // and one whose own spend crosses a cap still latches
+    const other = world(kind);
+    await other.meter.settle(ok(await other.meter.reserve({ scope, caps, estimateMicros: 60 })), 130);
+    expect((await other.meter.read(scope)).every((r) => r.overrun)).toBe(true);
+  });
+
   it("a row exactly at its cap stops the next call; one micro under lets it through", async () => {
     const w = world(kind);
     await w.meter.settle(ok(await w.meter.reserve({ scope, caps, estimateMicros: 5, ...sf })), 100);

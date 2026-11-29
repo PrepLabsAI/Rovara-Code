@@ -787,7 +787,6 @@
     "packages/model-gateway/src/aws.ts": 3,
     "packages/model-gateway/src/bedrock-converse.ts": 189,
     "packages/model-gateway/src/bedrock-event-stream.ts": 1,
-    "packages/model-gateway/src/charge-producer.ts": 0,
     "packages/model-gateway/src/charge-receipt.ts": 29,
     "packages/model-gateway/src/company-caps.ts": 4,
     "packages/model-gateway/src/company-instructions.ts": 5,

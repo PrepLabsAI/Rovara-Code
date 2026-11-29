@@ -304,7 +304,7 @@ export class InMemoryMeter implements Meter {
     for (const target of open.targets) {
       const row = this.#row(target, open.scope); const spentMicros = row.spentMicros + spend;
       // A spend-first hold records the true bill above the cap and never latches: the next call is stopped by the one-micro fit, and a raised limit frees the row.
-      const latched = latches(open.fit, target.cap, spentMicros);
+      const latched = latches(open.fit, target.cap, row.spentMicros, spentMicros, row.overrun);
       this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latched, ...(latched ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
     }
     if (open.line !== undefined) {
@@ -380,7 +380,7 @@ export class InMemoryMeter implements Meter {
     }
     for (const t of stored.targets) {
       const scope = { iss: r.issuer, cid: r.companyId, pid: r.project, tid: r.taskId }, row = this.#row(t, scope);
-      const latched = latches(stored.fit, t.cap, row.spentMicros + spendDelta);
+      const latched = latches(stored.fit, t.cap, row.spentMicros, row.spentMicros + spendDelta, row.overrun);
       this.#store(t).set(t.key, { ...row, spentMicros: row.spentMicros + spendDelta, reservedMicros: row.reservedMicros - release, ...(t.item === "company" && stored.provisional !== undefined ? { provisionalMicros: (row.provisionalMicros ?? 0) + provisionalDelta } : {}), committed: row.committed + delta, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: row.overrun || latched, ...(latched ? { overrunOwner: "" } : {}) });
     }
     this.#latch(r, stored.routeClass);

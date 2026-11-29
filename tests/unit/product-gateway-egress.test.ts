@@ -182,7 +182,8 @@ describe("answers", () => {
   });
   const refusals: Array<[number, string, string, string, string]> = [
     [422, "budget_exceeded", "Product AI budget has been exceeded! Key=task", "cap", "cap"],
-    [429, "budget_held", "budget is held by another call", "cap", "cap"],
+    // Another call's open hold, not a limit passed (a spend-first call can wait on a big hold in flight): retry in a moment, never "the budget is used".
+    [429, "budget_held", "budget is held by another call", "rate_limit", "rate_limit"],
     [429, "busy", "x", "cap", "cap"],
     [502, "product_key_refused", "not run: the product key was refused (check it in Settings)", "key_refused", "key_refused"],
     [429, "provider_limited", "x", "rate_limit", "rate_limit"],
