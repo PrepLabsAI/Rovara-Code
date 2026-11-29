@@ -23,7 +23,7 @@ import { claims, jwk, keys, kid, mint, now, requestBody } from "./model-gateway-
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
 // ---- Code's contract, copied from PrepLabsAI/Rovara-Code PR #771 (packages/contracts/src/agent-model-choice.ts at 6a2a8d3d3) -----------------
-const AGENT_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62})$/u;
+const AGENT_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$/u;
 const CodeOfferedAgentModelsSchema = z.object({
   version: z.literal(1),
   models: z.array(z.object({ model: z.string().regex(AGENT_MODEL_NAME) }).strict()).min(1).max(64),
@@ -424,7 +424,9 @@ describe("gateway process: two companies, one server", () => {
 describe("the contract file", () => {
   it("states what the code does", () => {
     const file = JSON.parse(readFileSync(new URL("../../contracts/shared/offered-agent-models.v1.json", import.meta.url), "utf8")) as { response: { modelNamePattern: string; modelsMax: number }; serviceToken: { typ: string; aud: string; lifetime: number; claims: string[] } };
-    expect(file.response.modelsMax).toBe(OFFERED_MODELS_MAX);
+    // The consumers (Cloud, Code) take up to 512 models; the gateway sends at most its own OFFERED_MODELS_MAX until it publishes the live list.
+    expect(file.response.modelsMax).toBe(512);
+    expect(OFFERED_MODELS_MAX).toBeLessThanOrEqual(file.response.modelsMax);
     expect(file.response.modelNamePattern).toBe(AGENT_MODEL_NAME.source);
     expect(file.serviceToken).toMatchObject({ typ: SERVICE_TOKEN_TYPE, aud: SERVICE_TOKEN_AUDIENCE, lifetime: SERVICE_TOKEN_SECONDS });
   });

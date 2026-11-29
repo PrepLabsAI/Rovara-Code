@@ -34,8 +34,8 @@ export const SERVICE_TOKEN_AUDIENCE = "rovara-model-gateway-offered-models";
 export const SERVICE_TOKEN_SECONDS = 60;
 export const SERVICE_TOKEN_CLAIMS = ["iss", "aud", "jti", "iat", "nbf", "exp", "cid"] as const;
 export const OFFERED_MODELS_PATH = /^\/v1\/service\/companies\/(org_[0-9a-z]{20})\/offered-models$/u;
-/** Code's AGENT_MODEL_NAME and OFFERED_AGENT_MODELS_MAX (packages/contracts/src/agent-model-choice.ts). */
-export const OFFERED_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62})$/u;
+/** Code's AGENT_MODEL_NAME (packages/contracts/src/agent-model-choice.ts). The gateway still sends at most 64 until it publishes the live OpenRouter list; Cloud and Code take 512 (OFFERED_AGENT_MODELS_MAX). */
+export const OFFERED_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$/u;
 export const OFFERED_MODELS_MAX = 64;
 /** At most this many checks at once and started per minute, per serving task, before any key fetch (the path is on the public load balancer). */
 export const OFFERED_MODELS_OPEN = 8;

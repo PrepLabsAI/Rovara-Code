@@ -9,7 +9,7 @@ import { CORE_OFFERED_MODELS_ADMIN_PATH, OfferedAgentModelsSchema, OrgIdSchema, 
 /** The longest the read may take. */
 export const GATEWAY_OFFERED_TIMEOUT_MS = 15_000;
 /** The most of the answer that is read. */
-export const GATEWAY_OFFERED_BODY_MAX_BYTES = 65_536;
+export const GATEWAY_OFFERED_BODY_MAX_BYTES = 262_144;
 /** How many offered models a refusal names. */
 export const GATEWAY_OFFERED_EXAMPLES = 5;
 

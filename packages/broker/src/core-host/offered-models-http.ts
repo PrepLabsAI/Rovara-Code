@@ -18,8 +18,8 @@ export const OFFERED_MODELS_AUDIENCE = "rovara-model-gateway-offered-models";
 export const SERVICE_TOKEN_TYP = "rovara-service+jwt";
 export const SERVICE_TOKEN_LIFETIME_SECONDS = 60;
 export const SERVICE_TOKEN_NOT_BEFORE_SKEW_SECONDS = 30;
-/** The most of an answer that is read. The contract's largest list is a few KiB. */
-export const OFFERED_MODELS_BODY_MAX_BYTES = 65_536;
+/** The most of an answer that is read. A live OpenRouter list of 512 models with identities is about 150 KiB. */
+export const OFFERED_MODELS_BODY_MAX_BYTES = 262_144;
 /** The longest a read may take. */
 export const OFFERED_MODELS_HTTP_TIMEOUT_MS = 4_000;
 /** Cloud rejects a longer issuer in a service token. */
