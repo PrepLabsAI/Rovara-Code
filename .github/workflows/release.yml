@@ -200,12 +200,55 @@ jobs:
           overwrite: true
           compression-level: 0
 
+  # The worker image is built and smoke-tested here, in a job with no id-token, for the same reason as the executor above: the build runs repository code and downloads
+  # nine toolchains from the network, and a job that can mint an OIDC token must not. The smoke test is the one the hosted release runs before its push
+  # (scripts/worker-toolchain-smoke.ts, the very commands of CI's `worker-image` job): every language builds and runs INSIDE the image, and the worker's own Node stays
+  # pinned. `images` loads this image, requires the same image ID and file hash, and pushes THAT image: the published bytes are the smoke-tested bytes (X86 design 3.6, PR-3b).
+  worker-build:
+    needs: test
+    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 45
+    permissions: { contents: read }
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      # Node runs the smoke script directly: this job installs nothing from the repository.
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .node-version }
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1.15.0
+      - id: build
+        shell: bash
+        run: |
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --file environments/base/Dockerfile --tag agentx-worker:candidate --load .
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' agentx-worker:candidate)
+          [ "$platform" = linux/amd64 ] || { echo "::error::the worker image is $platform, not linux/amd64"; exit 1; }
+          node scripts/worker-toolchain-smoke.ts agentx-worker:candidate
+          mkdir "$RUNNER_TEMP/worker-image"
+          docker save agentx-worker:candidate | gzip > "$RUNNER_TEMP/worker-image/worker.tar.gz"
+          {
+            echo "image_id=$(docker image inspect --format '{{.Id}}' agentx-worker:candidate)"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/worker-image/worker.tar.gz" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-release-image
+          path: ${{ runner.temp }}/worker-image
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
   images:
-    needs: [test, executor-build]
+    needs: [test, executor-build, worker-build]
     # #1570: `!cancelled()` and the direct needs' own results, never the implicit success(): that is false whenever a job earlier in the chain was skipped,
     # and a reused CI proof skips typecheck, lint and test-shards on purpose, which skipped every publishing job while the run showed success (v0.5.3).
     # `executor-build` is skipped on purpose while the executor image is off; with it on, a skipped build must not let the images publish without the executor.
-    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && (needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))"
+    if: "!cancelled() && needs.test.result == 'success' && needs.worker-build.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && (needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))"
     # Every image is built natively for linux/amd64 (X86 design): no emulation anywhere in the release. Bounded so a stuck build cannot hold the release open.
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
@@ -279,6 +322,27 @@ jobs:
             echo "::error::the loaded executor image is not the image ID the executor-build job smoke-tested ($IMAGE_ID)" >&2
             exit 1
           fi
+      # The smoke-tested worker image from `worker-build`, checked like the executor's: the same file hash and the same image ID, before the publish role is assumed.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-release-image
+          path: ${{ runner.temp }}/worker-image
+      - name: Load the smoke-tested worker image
+        shell: bash
+        env:
+          IMAGE_ID: ${{ needs.worker-build.outputs.image_id }}
+          IMAGE_SHA256: ${{ needs.worker-build.outputs.sha256 }}
+        run: |
+          file="$RUNNER_TEMP/worker-image/worker.tar.gz"
+          if [ "$(ls -A "$RUNNER_TEMP/worker-image")" != "worker.tar.gz" ] || [[ ! "$IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! echo "$IMAGE_SHA256  $file" | sha256sum --check --strict -; then
+            echo "::error::the worker image artifact is not the file the worker-build job reported" >&2
+            exit 1
+          fi
+          gunzip -c "$file" | docker load
+          if [ -z "$IMAGE_ID" ] || [ "$(docker image inspect --format '{{.Id}}' agentx-worker:candidate)" != "$IMAGE_ID" ]; then
+            echo "::error::the loaded worker image is not the image ID the worker-build job smoke-tested ($IMAGE_ID)" >&2
+            exit 1
+          fi
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with: { role-to-assume: "${{ vars.AGENTX_PUBLISH_ROLE_ARN }}", aws-region: us-east-1 }
       - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
@@ -297,6 +361,8 @@ jobs:
           PUBLISH_EXECUTOR: ${{ vars.AGENTX_PUBLISH_EXECUTOR_IMAGE }}
           # The image ID the executor-build job smoke-tested (empty while the executor image is off).
           EXECUTOR_IMAGE_ID: ${{ needs.executor-build.outputs.image_id }}
+          # The image ID the worker-build job smoke-tested.
+          WORKER_IMAGE_ID: ${{ needs.worker-build.outputs.image_id }}
         run: |
           VERSION="${VERSION#v}"
           # The executor goes first: its smoke test can fail, and a pushed tag is immutable, so a failure must stop the job before the worker, slack or gateway image is pushed.
@@ -311,14 +377,16 @@ jobs:
             # entries to the pushed OCI image (an index even for one platform), and the digest this job
             # would read back is the index's, not the image's: the wrong thing to pin the release to.
             # With them, a push is one image manifest, never an index, so the digest read back below is the image's own.
-            if [ "$image" = executor ]; then
-              # The executor image was built and smoke-tested by the executor-build job and loaded above; tag and push that same image, and only if it is still the tested one.
+            if [ "$image" = executor ] || [ "$image" = worker ]; then
+              # The executor and the worker were built and smoke-tested by their own jobs and loaded above; tag and push that same image, and only if it is still the tested one.
               # A failing smoke test stopped the release before this job started.
-              if [ -z "$EXECUTOR_IMAGE_ID" ] || [ "$(docker image inspect --format '{{.Id}}' agentx-executor:candidate)" != "$EXECUTOR_IMAGE_ID" ]; then
-                echo "::error::the local executor image is not the image ID the executor-build job smoke-tested" >&2
+              tested_id="$EXECUTOR_IMAGE_ID"
+              [ "$image" = worker ] && tested_id="$WORKER_IMAGE_ID"
+              if [ -z "$tested_id" ] || [ "$(docker image inspect --format '{{.Id}}' "agentx-$image:candidate")" != "$tested_id" ]; then
+                echo "::error::the local $image image is not the image ID its build job smoke-tested" >&2
                 exit 1
               fi
-              docker tag agentx-executor:candidate "$repo:$VERSION"
+              docker tag "agentx-$image:candidate" "$repo:$VERSION"
               digest=$(docker push "$repo:$VERSION" | tee /dev/stderr | sed -n 's/^.*digest: \(sha256:[a-f0-9]\{64\}\).*$/\1/p' | tail -1)
               if [ -z "$digest" ]; then
                 echo "::error::docker push of $repo:$VERSION reported no digest" >&2
