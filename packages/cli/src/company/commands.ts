@@ -1,6 +1,6 @@
 // #1613: `rovara company show` and `rovara company rename <name>`: the signed-in person's own company (GET and PUT /v1/dev/company/details, company-details-routes.ts).
 // A person in no company is told so by the server in its own words; a member who is not an owner or admin is refused with the reason.
-import { COMPANY_DETAILS_PATH, CompanyRenameBodySchema, agentXError } from "@agentx/contracts";
+import { COMPANY_DETAILS_PATH, CompanyRenameBodySchema, REPORT_ORIGINS, REPORT_PAGE_DEFAULT, REPORT_PAGE_MAX, REPORT_PATHS, REPORT_STATES, agentXError } from "@agentx/contracts";
 import type { Command } from "commander";
 import { companyMembers, companyRemove, companyRole, type ChangeIo } from "./people.js";
 import type { DeveloperSessionDeps } from "../developer/session.js";
@@ -9,6 +9,7 @@ import { appRequest, result, str, type AppResult, type Body } from "../session/a
 import { companyInvite, companyInviteResend, companyInviteWithdraw, companyInvites, inviteHours } from "./invites.js";
 import { companyModel, companyModelSet, modelOrDefault } from "./engine-model.js";
 import { companyLearningModel, companyLearningModelSet, learningModelOrDefault } from "./learning-model.js";
+import { companyReportTasks, type ReportTasksFlags } from "./report-tasks.js";
 import { companyStepModelClear, companyStepModelSet, companyStepModels, stageOf, thinkingOf } from "./step-models.js";
 
 const ROLE_WORDS: Record<string, string> = { owner: "owner", admin: "administrator", member: "member" };
@@ -85,6 +86,7 @@ export function registerCompanyCommands(program: Command, context: CompanyComman
     .action(async (email: string, options: { expiresInHours?: string }, command: Command) => print(command, await companyInviteResend(context.developerSession(), context.developerEnv(command), email, inviteHours(options.expiresInHours))));
   registerPeopleCommands(company, context, print);
   registerModelCommands(company, context, print);
+  registerReportCommands(company, context, print);
 }
 
 /** #1648: members, roles and removal (a company owner or administrator; the server checks the rules again). */
@@ -171,4 +173,24 @@ function registerModelCommands(company: Command, context: CompanyCommandContext,
       const stage = stageOf(step);
       print(command, await companyStepModelClear(session(), context.developerEnv(command), stage, io(options.yes)));
     });
+}
+
+/** #1706: the company's cost and time report (a company owner or administrator only). */
+function registerReportCommands(company: Command, context: CompanyCommandContext, print: (command: Command, answer: AppResult) => void): void {
+  const report = company
+    .command("report")
+    .description("your company's cost and time report (a company owner or administrator only)");
+  report
+    .command("tasks")
+    .description("list tasks that started in a time range, oldest first: start time, project, title, origin, state, first pull request, feature, cost, and optional time split (a company owner or administrator only)")
+    .option("--from <time>", "start of the range (ISO time such as 2026-11-01 or 2026-11-01T00:00:00.000Z, or duration such as 7d; required unless --cursor is given)")
+    .option("--to <time>", "end of the range (ISO time or duration; default: now)")
+    .option("--project-name <name>", "only tasks in this project (does not clash with global --project)")
+    .option("--origin <origin>", `where the task started: ${REPORT_ORIGINS.join(", ")}`)
+    .option("--state <state>", `task state: ${REPORT_STATES.join(", ")}`)
+    .option("--path <path>", `workflow path: ${REPORT_PATHS.join(", ")}`)
+    .option("--limit <count>", `maximum rows per page, 1 to ${REPORT_PAGE_MAX} (default ${REPORT_PAGE_DEFAULT})`)
+    .option("--cursor <cursor>", "continue from the next cursor printed by an earlier page")
+    .action(async (options: ReportTasksFlags, command: Command) =>
+      print(command, await companyReportTasks(context.developerSession(), context.developerEnv(command), options)));
 }
