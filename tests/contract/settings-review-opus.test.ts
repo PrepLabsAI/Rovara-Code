@@ -35,7 +35,7 @@ describe("review: a config key agrees with its own row", () => {
   const ownParameterRows = CODE_SETTING_ROWS.filter((row) => row.configKey?.target.kind === "stack-parameter" && row.install !== undefined);
 
   it("covers the stack-parameter keys", () => {
-    expect(ownParameterRows.length).toBeGreaterThan(20);
+    expect(ownParameterRows.length).toBeGreaterThanOrEqual(20);
   });
 
   it.each(ownParameterRows.map((row) => [row.configKey!.key, row] as const))("%s: oneOf values equal the template's AllowedValues, default equals the row's", (_key, row) => {

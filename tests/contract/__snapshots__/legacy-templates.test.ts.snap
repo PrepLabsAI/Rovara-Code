@@ -332,15 +332,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
       "MaxLength": 64,
       "Type": "String",
     },
-    "CoreAgentModelChoice": {
-      "AllowedValues": [
-        "off",
-        "on",
-      ],
-      "Default": "on",
-      "Description": "Core engine per-company agent model choice (setup's AI and spending model picker): on (the default) or off (every company runs the agent model)",
-      "Type": "String",
-    },
     "CoreAnswersModel": {
       "AllowedPattern": "^(claude-[a-z0-9][a-z0-9.-]{0,31})?$",
       "Default": "",
@@ -904,10 +895,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                   ",ml=",
                   {
                     "Ref": "SlackMemberWorkspaceLimit",
-                  },
-                  ",mx=",
-                  {
-                    "Ref": "CoreAgentModelChoice",
                   },
                   ",ol=",
                   {

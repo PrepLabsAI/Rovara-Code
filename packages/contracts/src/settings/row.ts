@@ -126,6 +126,7 @@ export const RESERVED_PACKED_CODES: Readonly<Record<string, string>> = {
   tv: "retired in F1 L1a-1 with the TaskPeoplePrivateInvitationsEnabled parameter (nothing read it)",
   si: "retired in #1614 with the CompanySignIn parameter (company mode is the only mode)",
   cw: "retired in #1614 with the SlackCompanyWorkspaces parameter (company mode is the only mode)",
+  mx: "retired with the CoreAgentModelChoice parameter (per-company agent model choice is always on when the model gateway is configured)",
 };
 
 function duplicates<T>(values: readonly T[]): T[] {

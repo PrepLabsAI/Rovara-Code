@@ -92,15 +92,6 @@ export function isCoreAgentModelId(value: string): boolean {
   return /claude|anthropic/u.test(value) ? CORE_CLAUDE_AGENT_MODEL.test(value) : true;
 }
 /**
- * DEC 254n(1), 243c: the per-company agent model CHOICE (setup's "AI and spending" model picker). The broker reads ROVARA_CORE_AGENT_MODEL_CHOICE and offers the choice by default (when unset
- * or `on`; `off` disables it, core-host/offered-models-http.ts). It is the stack parameter `CoreAgentModelChoice` (`on`, the default, or `off`), packed for the BROKER only (`mx`; the
- * dispatcher reads no choice setting), kept across upgrades and set with `agentx config set coreEngine.agentModelChoice off|on`.
- */
-export const CORE_AGENT_MODEL_CHOICE_VARIABLE = "ROVARA_CORE_AGENT_MODEL_CHOICE";
-export const CORE_AGENT_MODEL_CHOICE_PARAMETER = "CoreAgentModelChoice";
-export const CORE_AGENT_MODEL_CHOICE_VALUES = ["off", "on"] as const;
-export const CORE_AGENT_MODEL_CHOICE_DEFAULT = "on";
-/**
  * DEC 254zzn(2) (lead 4, L4-AM): the hosted ANSWERS model, a stack parameter of its own (`CoreAnswersModel`, the broker's ROVARA_CORE_ANSWERS_MODEL, packed `aa`). Empty (the default) means
  * hosted answers and the hosted start-box classifier run on the install's agent model exactly as before; set, they run on this model and ONLY they do (a coding task or any other core step
  * keeps ROVARA_CORE_AGENT_MODEL). The gateway's answers purpose runs on the company's own Anthropic account, so the value is a Claude engine name (never a Bedrock `us.anthropic....` id, never a

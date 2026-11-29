@@ -11,7 +11,6 @@
 //   - (L4-SQS, journey audit B3c) the lessons reflection queue and its dead letters, fixed names, SQS-managed encryption, TLS only; the broker alone may use the first (send, receive, delete, change visibility, attributes) and read the second's attributes;
 //   - (web task channel C8, option b) the attention email: CoreAttentionEmail (default off), CoreAttentionEmailHost and CoreAttentionEmailSender, and the small sender function the broker invokes,
 //     which with its role and invoke permission exists only while CoreAttentionEmail is on (attention-email.ts);
-//   - the `CoreAgentModelChoice` parameter (DEC 254n(1), default on; broker only, packed `mx`, ROVARA_CORE_AGENT_MODEL_CHOICE, the per-company model picker)
 //   - the `CoreAnswersModel` parameter (L4-AM, default empty = the agent model; broker only, packed `aa`, ROVARA_CORE_ANSWERS_MODEL, hosted answers and classifier only)
 //   - the `CoreLearningModel` parameter (DEC 254zzz58/63, default empty = claude-haiku-5-5; a company may choose its own; broker only, packed `lm`, ROVARA_CORE_LEARNING_MODEL, lessons learning only)
 //   - the `CoreModelGatewayHost` and `CoreAgentModel` parameters (default empty), packed for the broker and the dispatcher, which read them as ROVARA_CORE_MODEL_GATEWAY_URL
@@ -23,7 +22,7 @@
 import { CfnCondition, CfnParameter, Duration, Fn, Stack, Token, aws_cloudwatch as cloudwatch, aws_iam as iam, aws_lambda as lambda, aws_scheduler as scheduler, aws_sqs as sqs, type aws_cloudwatch_actions as cloudwatchActions } from "aws-cdk-lib";
 import { Construct } from "constructs";
 import {
-  CORE_DISPATCH_VISIBILITY_SECONDS, CORE_AGENT_MODEL_CHOICE_DEFAULT, CORE_AGENT_MODEL_CHOICE_VALUES, CORE_AGENT_MODEL_MAX_LENGTH, CORE_AGENT_MODEL_PATTERN, CORE_ANSWERS_MODEL_MAX_LENGTH, CORE_ANSWERS_MODEL_PATTERN, CORE_LEARNING_MODEL_MAX_LENGTH, CORE_LEARNING_MODEL_PATTERN, CORE_MODEL_GATEWAY_HOST_MAX_LENGTH, CORE_MODEL_GATEWAY_HOST_PATTERN,
+  CORE_DISPATCH_VISIBILITY_SECONDS, CORE_AGENT_MODEL_MAX_LENGTH, CORE_AGENT_MODEL_PATTERN, CORE_ANSWERS_MODEL_MAX_LENGTH, CORE_ANSWERS_MODEL_PATTERN, CORE_LEARNING_MODEL_MAX_LENGTH, CORE_LEARNING_MODEL_PATTERN, CORE_MODEL_GATEWAY_HOST_MAX_LENGTH, CORE_MODEL_GATEWAY_HOST_PATTERN,
   TEST_SERVICES_PARAMETER_DEFAULT, TEST_SERVICES_PARAMETER_VALUES, TEST_SERVICE_IMAGES_PARAMETER_DEFAULT, TEST_SERVICE_IMAGES_PARAMETER_VALUES, SAVED_ENVIRONMENTS_PARAMETER, SAVED_ENVIRONMENTS_PARAMETER_DEFAULT, SAVED_ENVIRONMENTS_PARAMETER_VALUES, CORE_DISPATCH_ATTEMPTS_MAX, CORE_DISPATCH_BATCH_SIZE, CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE, CORE_DISPATCH_MAX_RECEIVES, CORE_DISPATCH_QUEUE_ARN_VARIABLE, CORE_DISPATCH_QUEUE_URL_VARIABLE, CORE_JOB_EVENT_SOURCE, CORE_JOB_SCHEDULES, POLICY_HOOK_PARAMETER_MAX_LENGTH,
   CORE_OUTBOX_STREAM_RELAY_ON, coreDispatchDeadLetterName, coreDispatchQueueName, coreLessonsReflectDeadLetterName, coreLessonsReflectQueueName, LESSONS_REFLECT_MAX_RECEIVES, LESSONS_REFLECT_VISIBILITY_SECONDS, SYSTEM_RUNS_DEFAULT, SYSTEM_RUNS_PARAMETER_PATTERN, UPKEEP_NIGHT_JOB, type CoreJobSchedule,
 } from "@agentx/contracts";
@@ -160,11 +159,6 @@ export class CoreEngine extends Construct {
     // Anthropic account). No IAM, no secret: the broker already mints learning tokens with its task key.
     this.learningModel = new CfnParameter(stack, "CoreLearningModel", { type: "String", default: "", maxLength: CORE_LEARNING_MODEL_MAX_LENGTH, allowedPattern: CORE_LEARNING_MODEL_PATTERN, description: "Core engine hosted lessons learning model, a Claude model id such as claude-haiku-4-5 used for lessons learning only; empty (the default) uses claude-haiku-5-5, unless a company chose its own" });
     addBrokerSetting(broker, props.naming, "coreLearningModel", this.learningModel.valueAsString);
-    // Live switches check 2026-11-18 (DEC 254n(1), 243c): the per-company agent model choice, for the BROKER only (only it reads the offered list and validates a company's choice; the
-    // dispatcher reads the broker's stored validation and no setting). A stack parameter (written out: tests/contract/config-keys.test.ts reads the declaration), kept across upgrades
-    // (OPERATOR_PARAMETERS), packed (`mx`). On (the default): companies choose their engine model from what the gateway offers; off: every company runs coreEngine.agentModel. No IAM, no secret.
-    const agentModelChoice = new CfnParameter(stack, "CoreAgentModelChoice", { type: "String", default: CORE_AGENT_MODEL_CHOICE_DEFAULT, allowedValues: [...CORE_AGENT_MODEL_CHOICE_VALUES], description: "Core engine per-company agent model choice (setup's AI and spending model picker): on (the default) or off (every company runs the agent model)" });
-    addBrokerSetting(broker, props.naming, "coreAgentModelChoice", agentModelChoice.valueAsString);
 
     // #663 review: only the core dispatch queue may send its dead letters here (RedriveAllowPolicy). Its ARN is built from its fixed name, not referenced, because the queue's own redrive
     // policy already references this queue (a reference back would be a cycle).

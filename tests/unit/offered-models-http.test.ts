@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
-import { CORE_AGENT_MODEL_CHOICE_VARIABLE, OFFERED_MODELS_AUDIENCE, OFFERED_MODELS_READ_FAILED, SERVICE_TOKEN_TYP, offeredModelsReader, offeredModelsReaderFromEnvironment } from "../../packages/broker/src/core-host/offered-models-http.js";
+import { OFFERED_MODELS_AUDIENCE, OFFERED_MODELS_READ_FAILED, SERVICE_TOKEN_TYP, offeredModelsReader, offeredModelsReaderFromEnvironment } from "../../packages/broker/src/core-host/offered-models-http.js";
 import { hydrateBrokerSettings } from "../../packages/broker/src/aws/broker-environment.js";
 import { GATEWAY_OFFERED_MODELS, offeredAnswer } from "../support/offered-models-fake.js";
 
@@ -113,26 +113,17 @@ describe("a read that fails offers nothing, in fixed words", () => {
 });
 
 describe("the reader from the environment", () => {
-  const ENV = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: `${GATEWAY}/`, [CORE_AGENT_MODEL_VARIABLE]: "claude-sonnet-5-5", [CORE_AGENT_MODEL_CHOICE_VARIABLE]: "on" };
+  const ENV = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: `${GATEWAY}/`, [CORE_AGENT_MODEL_VARIABLE]: "claude-sonnet-5-5" };
   const tokens = () => ({ signer: taskKeySigner(signing({ rovara_purpose: undefined })), issuer: ISSUER });
-  it("is enabled by default (unset or on), and none when switched off or set to an unrecognized value", () => {
-    const unsetEnv = { ...ENV };
-    delete (unsetEnv as Record<string, unknown>)[CORE_AGENT_MODEL_CHOICE_VARIABLE];
-    expect(offeredModelsReaderFromEnvironment(unsetEnv, tokens), "undefined").toBeDefined();
-    expect(offeredModelsReaderFromEnvironment(ENV, tokens), "on").toBeDefined();
-    for (const value of ["", "off", "true", "ON", "1", " on"]) {
-      expect(offeredModelsReaderFromEnvironment({ ...ENV, [CORE_AGENT_MODEL_CHOICE_VARIABLE]: value }, tokens), value).toBeUndefined();
-    }
+  it("is built whenever the gateway settings and task-token signer are configured (no feature switch)", () => {
+    expect(offeredModelsReaderFromEnvironment(ENV, tokens)).toBeDefined();
   });
-  // Live switches check 2026-11-18: a named install's broker gets the choice packed (`mx`, the CoreAgentModelChoice stack parameter) beside the gateway settings (`gw`, `am`); unpacked as the
-  // broker does at load, it reaches this reader. `on` (the default) and a missing piece build the reader; `mx=off` disables it.
-  it("reaches the reader from the packed settings a named install gets: mx=on or absent builds it, mx=off does not", () => {
+  it("reaches the reader from the packed gateway settings a named install gets, tolerating retired mx codes during rollouts", () => {
     const unpacked = (settings: string) => { const env: NodeJS.ProcessEnv = { AGENTX_SETTINGS: settings }; hydrateBrokerSettings(env); return env; };
     const gateway = "gw=gateway.staging.example,am=claude-sonnet-5-5";
-    expect(unpacked(`${gateway},mx=on`)[CORE_AGENT_MODEL_CHOICE_VARIABLE]).toBe("on");
-    expect(offeredModelsReaderFromEnvironment(unpacked(`${gateway},mx=on`), tokens)).toBeDefined();
     expect(offeredModelsReaderFromEnvironment(unpacked(gateway), tokens)).toBeDefined();
-    expect(offeredModelsReaderFromEnvironment(unpacked(`${gateway},mx=off`), tokens)).toBeUndefined();
+    expect(offeredModelsReaderFromEnvironment(unpacked(`${gateway},mx=on`), tokens)).toBeDefined();
+    expect(offeredModelsReaderFromEnvironment(unpacked(`${gateway},mx=off`), tokens)).toBeDefined();
   });
   it("is none without the gateway settings, with a broken setting, or without the task-token signer", () => {
     expect(offeredModelsReaderFromEnvironment({}, tokens)).toBeUndefined();

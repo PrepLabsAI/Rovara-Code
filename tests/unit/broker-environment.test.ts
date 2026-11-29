@@ -39,7 +39,7 @@ const SETTINGS = {
   workflowDependencies: "false", slackTeamId: "T0123ABCD", signInSlack: "enabled", signInSlackSince: "1794693600", oidcSince: "0", signInGithub: "disabled", githubSince: "0", mcpConfirmElicitation: "enabled", channelAdapters: "enabled",
   coreTaskCap: "5", coreCompanyDayCap: "25", coreLessons: "off", coreSystemRuns: "off",
   coreModelGateway: "gateway.example.dev", coreAgentModel: "claude-sonnet-4-6", testServices: "1", savedEnvironments: "0", testServiceImages: "mirrored", coreAttentionEmail: "off",
-  coreAnswersModel: "claude-haiku-5-5", coreAgentModelChoice: "on",
+  coreAnswersModel: "claude-haiku-5-5",
   coreLearningModel: "claude-haiku-5-5",
   // CODE-PUBLIC-URL: empty, an install without a public address (the common case, and today's behaviour).
   publicApiUrl: "",

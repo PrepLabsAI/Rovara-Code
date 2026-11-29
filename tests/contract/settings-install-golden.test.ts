@@ -58,12 +58,14 @@ const DELETED_PARAMETERS = {
  *  - #1614 (company mode is the only mode): the company mode switches are deleted with their rows. The control plane no longer keeps CompanySignIn, CompanySelfServe or
  *    SlackCompanyWorkspaces, the slack stack no longer keeps CompanySignIn or SlackCompanyWorkspacesState, and the broker no longer packs `companySignIn` (si) or
  *    `slackCompanyWorkspaces` (cw); both codes are reserved.
+ *  - CoreAgentModelChoice removal: per-company agent model choice is always active whenever the model gateway is configured. The control plane no longer keeps
+ *    CoreAgentModelChoice, and the broker no longer packs `coreAgentModelChoice` (mx); `mx` is reserved.
  */
 const ON_CODE_NEXT_SINCE_BASE = {
   keptAdded: { foundation: ["PublicApiUrl"], "control-plane": ["PublicApiUrl"] } as Record<string, string[]>,
-  deletedFromKept: { "control-plane": ["TaskPersonProofEnabled", "CompanySignIn", "CompanySelfServe", "SlackCompanyWorkspaces"], slack: ["CompanySignIn", "SlackCompanyWorkspacesState"] } as Record<string, string[]>,
-  /** Packed settings deleted since the base (#1614), by key. */
-  packedRemoved: ["companySignIn", "slackCompanyWorkspaces"],
+  deletedFromKept: { "control-plane": ["TaskPersonProofEnabled", "CompanySignIn", "CompanySelfServe", "SlackCompanyWorkspaces", "CoreAgentModelChoice"], slack: ["CompanySignIn", "SlackCompanyWorkspacesState"] } as Record<string, string[]>,
+  /** Packed settings deleted since the base (#1614 and CoreAgentModelChoice removal), by key. */
+  packedRemoved: ["companySignIn", "slackCompanyWorkspaces", "coreAgentModelChoice"],
   packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }] as Golden["brokerSettings"],
   /** Packed settings that sit in the middle of the list: inserted right after the named key. */
   packedInserted: [{ after: "coreSystemRuns", entry: { key: "coreOutboxStreamRelay", code: "rl", variable: "ROVARA_CORE_OUTBOX_STREAM_RELAY" } }] as Array<{ after: string; entry: Golden["brokerSettings"][number] }>,
