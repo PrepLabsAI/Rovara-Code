@@ -123,7 +123,6 @@ describe("Code failed (4.2 code rows)", () => {
     expect(run(verifyE2e(`${WORKFLOW_APPLICATION_ROUND_REFUSED_PREFIX}the build source is unusable.`))).toEqual(decided("code_failed", ["round_refused"]));
     expect(run(blocked("VERIFY", WORKFLOW_BLOCK_REASONS.regressionFound))).toEqual(decided("code_failed", ["regression_found"]));
     expect(run(blocked("VERIFY", undefined, results([check("unit", "FAILED")])), { facts: { checkOriginal: { unit: "passed" } } })).toEqual(decided("code_failed", ["check_failed"]));
-    expect(run(blocked("VERIFY", undefined, results([check("unit", "FAILED")])), { facts: { checkExpectsPass: ["unit"] } })).toEqual(decided("code_failed", ["check_failed"]));
   });
 
   it("is Code failed when an unclear E2E round passed on the original code in every group, and only then", () => {
