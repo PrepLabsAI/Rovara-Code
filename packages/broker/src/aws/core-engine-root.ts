@@ -83,6 +83,7 @@ import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
+import { sessionRepositories, sessionScan } from "./environment-session-wiring.js";
 import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/setup-agent/eval-plan-source.js";
@@ -1365,6 +1366,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // Lead 4 J1: the smart Just answer. Any live role on the project asks (the setup run's standing); the code is the project's own repositories on the company's code host. The model is the gateway's
           // "answers" purpose (Cloud lane L4-E; L4-AG): the company's own key, its own monthly limit, a fresh answers token per call. No gateway configured (or an answering model that is not a Claude engine name, or no task-token key):
           // every answer is the fixed "answers are not set up here yet" outcome.
+          // SESSION-1: the Get ready session's routes share the answers' code repositories (pins and the scan) and the setup run's standing.
+          environmentSession: { repositories: sessionRepositories({ companyId: runtime.companyId, projects: runtime.flow.deps.projects, registry }) },
           answers: {
             model: answersModel(),
             // Lead 4 L4-AK2g: this company's own lessons host answers its briefing (never another company's); absent where the lessons switch does not cover it.
@@ -1598,7 +1601,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // Guided onboarding L2-3: a hosted setup run's callback (its journal, website asks, polls and eval report). No person types a command into a hosted run (the command route is
           // the laptop page's only), so nothing is ever handed over.
           // L4-E7: and the stand-in writer's sample data goes to this install's object storage (the broker's own bucket access; keys are `private/<company>/standins/<project>/<digest>`).
-          setupAgent: { mayStillRun: async () => false, standInObjects: fixtureObjectPortOf(registry.require("object-storage")) },
+          setupAgent: { mayStillRun: async () => false, standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.
           wikiBuild: wikiBuildCallbackWiring({
             store: registry.require("storage"), companyId, now: () => now().getTime(),

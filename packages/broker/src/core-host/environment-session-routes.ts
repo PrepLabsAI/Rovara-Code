@@ -1,0 +1,126 @@
+// The Get ready session's routes (SESSION-1), next to ENVREC's, under `/v1/dev/projects/{project}/environment/session`:
+//   POST ...            start the run (`{requestId, repos?}`): 202 started, 200 a repeat of the request id. Pins each repository's head (one host call each); NEVER scans in the request.
+//   GET  ...?task=<id>  ONE read of a run (the current or last one without `task`): to-dos, per-repository draft and readiness, asks, cost. Any member who may use the project.
+//   POST .../stop       stop the running run (`{requestId}`).
+//   GET  .../journal    the commands the run ran, redacted, with the last 4 KiB of each one's output (`?after=<n>`): the read-only Terminal.
+// Who: the same people who may Save an Environment (a live company owner or admin, or the project's administrator) start and stop; any other member reads. Another company's person, a missing project and a
+// malformed name all answer the same 404. The run is a `setup_agent` task, so its start goes through the task flow (the admission, the open-workspace limits and the audit row in the start's own transaction).
+import { AgentXError, agentXError, errorBody, type AuditSink, type OrgId } from "@agentx/contracts";
+import type { BrokerRequest, BrokerResponse } from "../handler.js";
+import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
+import { startTask } from "../core/task-flow/start.js";
+import { cancelTask } from "../core/task-flow/cancel.js";
+import { setupAgentKey } from "../core/setup-agent/keys.js";
+import { readSetupJournal } from "../core/setup-agent/journal.js";
+import { listHostAsks } from "../core/setup-agent/host-ask.js";
+import { readEnvironmentSession, startEnvironmentSession, stopEnvironmentSession, SESSION_LIMITS, type EnvironmentSessionDeps } from "../core/environment/session.js";
+import type { SessionRepositories } from "../aws/environment-session-wiring.js";
+import { sessionHeads } from "../aws/environment-session-wiring.js";
+import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, auditEvent, standingOf, type HostedSetupRunInput, type HostedSetupRunWiring, type SetupRunBasis } from "./setup-run-routes.js";
+
+export interface HostedSessionWiring { repositories: SessionRepositories }
+
+export interface HostedSessionInput {
+  request: BrokerRequest;
+  /** The request's path without its query. */
+  path: string;
+  principal: TaskStartCaller["principal"];
+  client?: string | undefined;
+  companyId: OrgId;
+  flow: TaskFlowDeps;
+  /** The setup run's own wiring: the person's standing on the project (read live). */
+  wiring: HostedSetupRunWiring;
+  session: HostedSessionWiring;
+  audit: AuditSink;
+  now: () => number;
+  log?: ((entry: Record<string, unknown>) => void) | undefined;
+}
+
+const SESSION_PATH = /^\/v1\/dev\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/environment\/session(?:\/(stop|journal))?$/u;
+const PROJECT_NOT_FOUND = "project not found";
+export const isEnvironmentSessionPath = (path: string, method: string): boolean => {
+  const match = SESSION_PATH.exec(path);
+  return match !== null && (match[2] === undefined ? method === "GET" || method === "POST" : match[2] === "stop" ? method === "POST" : method === "GET");
+};
+
+const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
+const bodyOf = (request: BrokerRequest): unknown => {
+  if (request.body === undefined || request.body === "") return {};
+  try { return JSON.parse(request.body) as unknown; } catch { throw agentXError("CONFIG_INVALID", "the request body is not JSON"); }
+};
+const queryOf = (request: BrokerRequest): URLSearchParams => new URLSearchParams(request.path.split("?")[1] ?? "");
+
+export async function routeHostedEnvironmentSession(input: HostedSessionInput): Promise<BrokerResponse> {
+  try {
+    const match = SESSION_PATH.exec(input.path);
+    if (match === null) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
+    const project = match[1]!;
+    const tail = match[2];
+    const { flow, companyId } = input;
+    const setupInput = { ...input, session: undefined } as unknown as HostedSetupRunInput;
+    let standing: Awaited<ReturnType<typeof standingOf>>;
+    try { standing = await standingOf(setupInput, project); } catch (error) { if (error instanceof AgentXError) throw error; throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
+    if (standing.access === "none") throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
+    if ((tail === "stop" || (tail === undefined && input.request.method === "POST")) && standing.access !== "manage") throw agentXError("FORBIDDEN", SETUP_RUN_NOT_ALLOWED);
+    const basis = (standing as { basis: SetupRunBasis }).basis;
+    const deps: EnvironmentSessionDeps = {
+      store: flow.store, companyId, now: input.now,
+      async latest(name) { const found = await flow.projects.latest(name); return found === undefined ? undefined : { revision: found.definition.revision, definition: found.definition }; },
+      async requireNewWork(name) { if ((await flow.projects.latest(name))?.archived === true) throw agentXError("PROJECT_ARCHIVED", "This project is archived. Restore it to start new work."); },
+      heads: (name) => sessionHeads(input.session.repositories, companyId, name),
+      stopperName: async (by) => input.wiring.displayName?.(by),
+      starter: {
+        async start(request) {
+          const rerun = request.environment.reason === "again";
+          const setupDeps: TaskFlowDeps = {
+            ...flow,
+            access: {
+              ...flow.access,
+              async checkStart(principal, name) {
+                if (principal.companyId !== companyId) return { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
+                let now: Awaited<ReturnType<typeof standingOf>>;
+                try { now = await input.wiring.standing(principal.personId, companyId, name); } catch { return { allowed: false, code: "RUNTIME_UNAVAILABLE", message: SETUP_RUN_UNREADABLE }; }
+                return now?.access === "manage" ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SETUP_RUN_NOT_ALLOWED };
+              },
+            },
+            startExtras: (extras) => {
+              const own = flow.startExtras?.(extras);
+              const event = auditEvent(setupInput, rerun ? "setup_run.rerun_started" : "setup_run.started", `setup_run.started:${extras.taskId}`, request.project, basis, { requestId: request.requestId, taskId: extras.taskId });
+              return { ...(own ?? {}), items: [...(own?.items ?? []), ...input.audit.stage(event)] };
+            },
+          };
+          const caller: TaskStartCaller = { principal: input.principal, client: input.client ?? "app", origin: "app" };
+          const started = await startTask(setupDeps, caller, { requestId: request.requestId, project: request.project, instructions: request.text, title: `Get ${request.project} ready` }, { setupAgent: { limits: { ...SESSION_LIMITS }, seenTaskId: request.seenTaskId, environment: request.environment } });
+          return { taskId: started.task.taskId, duplicate: started.duplicate };
+        },
+        async cancel(request) { await cancelTask(flow, request.taskId); },
+      },
+    };
+    if (tail === undefined && input.request.method === "POST") { const started = await startEnvironmentSession(deps, project, bodyOf(input.request)); return json(started.status, started.started); }
+    if (tail === undefined) return json(200, await readEnvironmentSession(deps, project, taskParam(input.request)));
+    if (tail === "stop") { const stopped = await stopEnvironmentSession(deps, project, bodyOf(input.request), input.principal.personId); return json(stopped.status, stopped.view); }
+    return json(200, await journalOf(input, deps, project));
+  } catch (error) {
+    if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
+    return json(503, errorBody(agentXError("RUNTIME_UNAVAILABLE", "Getting ready is unavailable. Try again in a moment.")));
+  }
+}
+
+function taskParam(request: BrokerRequest): string | undefined {
+  const task = queryOf(request).get("task");
+  if (task === null) return undefined;
+  if (!/^[A-Za-z0-9_-]{1,100}$/u.test(task)) throw agentXError("CONFIG_INVALID", "task: a run id");
+  return task;
+}
+
+/** The journal of the run (the named one, else the current), and where each address it asked for stands. Rows of another run, project or company are never read. */
+async function journalOf(input: HostedSessionInput, deps: EnvironmentSessionDeps, project: string): Promise<unknown> {
+  const after = Number(queryOf(input.request).get("after") ?? "0");
+  if (!Number.isInteger(after) || after < 0 || after > 400) throw agentXError("CONFIG_INVALID", "after: a journal position");
+  const run = await readEnvironmentSession(deps, project, taskParam(input.request));
+  if (run.taskId === undefined) return { entries: [], hosts: [] };
+  const scope = { orgId: input.companyId, project, taskId: run.taskId };
+  const entries = await readSetupJournal({ store: input.flow.store }, scope, after);
+  const asks = (await listHostAsks({ store: input.flow.store, now: input.now }, input.companyId, project, ["open", "approved", "refused"])).filter((ask) => ask.taskId === run.taskId).slice(0, 20);
+  return { entries, hosts: asks.map((ask) => ({ host: ask.host, state: ask.state })) };
+}

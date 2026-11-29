@@ -214,7 +214,7 @@ function parsed<T>(schema: z.ZodType<T>, raw: unknown): T {
   throw agentXError("CONFIG_INVALID", `${issue?.path.join(".") || "body"}: ${issue?.message ?? "invalid"}`);
 }
 
-async function standingOf(input: HostedSetupRunInput, project: string): Promise<SetupRunStanding> {
+export async function standingOf(input: HostedSetupRunInput, project: string): Promise<SetupRunStanding> {
   let standing: SetupRunStanding;
   try { standing = await input.wiring.standing(input.principal.personId, input.companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
   // Anything but the three answers is no answer: read as none (never as manage).
@@ -241,7 +241,7 @@ export function confirmAuditDetails(body: { useAnyway?: readonly string[] | unde
 }
 
 /** The audit record of one act, naming the person and why they were allowed. */
-function auditEvent(input: HostedSetupRunInput, action: string, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
+export function auditEvent(input: HostedSetupRunInput, action: string, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
   return {
     eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId }, action,
     subject: { type: "project", id: project }, details: { project, basis, ...details },

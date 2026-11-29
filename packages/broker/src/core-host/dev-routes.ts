@@ -100,6 +100,7 @@ import { z } from "zod";
 import { isReportPath, routeHostedReport, type HostedReportWiring } from "./report-routes.js";
 import { isWikiBuildPath, routeHostedWikiBuild, type HostedWikiBuildWiring } from "./wiki-build-routes.js";
 import { isEnvironmentScanPath, routeHostedEnvironmentScan } from "./environment-scan-routes.js";
+import { isEnvironmentSessionPath, routeHostedEnvironmentSession, type HostedSessionWiring } from "./environment-session-routes.js";
 import { hostedAnswerService, isAnswersPath, routeHostedAnswers, type HostedAnswersWiring } from "./answer-routes.js";
 import { isStartSuggestPath, routeHostedStartSuggest, type HostedStartSuggestWiring } from "./start-suggest-routes.js";
 import { isUpkeepPath, routeHostedUpkeep, type HostedUpkeepWiring } from "./upkeep-routes.js";
@@ -256,6 +257,8 @@ export interface CoreDevWiring {
   startSuggest?: HostedStartSuggestWiring;
   /** Lead 4 J1: the smart Just answer route (`POST /v1/app/projects/<p>/answers`, answer-routes.ts). Absent: that path says "not on the core yet". */
   answers?: HostedAnswersWiring;
+  /** SESSION-1: the Get ready session's routes (`/v1/dev/projects/<p>/environment/session...`, environment-session-routes.ts): the project's code repositories (the pins). Absent: those paths say "not on the core yet". */
+  environmentSession?: HostedSessionWiring;
   /** Lead 4 N1: the nightly upkeep switch (`/v1/app/projects/<p>/upkeep`, upkeep-routes.ts). Absent: that path says "not on the core yet". */
   upkeep?: HostedUpkeepWiring;
   /**
@@ -336,7 +339,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
+  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -1004,6 +1007,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
     return await routeHostedAnswers({
       request: ctx.request, path: ctx.path, personId: ctx.caller.principal.personId, companyId: ctx.target.runtime.companyId, store: ctx.target.runtime.flow.deps.store, wiring: requireWired(ctx.target.wiring.answers), now: () => nowOf(ctx.target), log: ctx.log,
       tasks: answerTasks(ctx.target, ctx.caller, ctx.membership.role),
+    });
+  }
+  if (isEnvironmentSessionPath(ctx.path, ctx.request.method)) {
+    // SESSION-1: the Get ready session. The run is a setup-agent task, so it starts under the setup run's own standing and audit; the project's code repositories are the answers' own.
+    return await routeHostedEnvironmentSession({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, client: ctx.caller.client, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps,
+      wiring: requireWired(ctx.target.wiring.setupRun), session: requireWired(ctx.target.wiring.environmentSession), audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log,
     });
   }
   if (isEnvironmentScanPath(ctx.path, ctx.request.method)) {

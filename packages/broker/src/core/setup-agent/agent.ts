@@ -278,7 +278,7 @@ function personStopped(
 }
 
 /** L4-T5: which refusal a worker's error is, when it is exactly one of the fixed sentences a worker refuses a setup run with (never a match on part of a text). */
-function refusalOf(error: string | undefined): SetupRunRefusal | undefined {
+export function refusalOf(error: string | undefined): SetupRunRefusal | undefined {
   // What the worker reports is the error's own text: the code, then the fixed sentence.
   return error === undefined ? undefined : (Object.keys(SETUP_RUN_REFUSED_MESSAGES) as SetupRunRefusal[]).find((name) => agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_REFUSED_MESSAGES[name]).message === error);
 }
@@ -353,11 +353,12 @@ export async function recordSetupAgentEnd(
  * What a setup run's invocation carries: the limits it started with, read again through the contract, and the commits the broker recorded when the preparation reported. Without a record there are no commits and the
  * worker refuses the run.
  */
-export function setupAgentWireOf(task: Pick<TaskRecord, "setupAgentLimits" | "preparedBase"> & Partial<Pick<TaskRecord, "setupAgentCarryOver">> | undefined): SetupAgentWire {
+export function setupAgentWireOf(task: Pick<TaskRecord, "setupAgentLimits" | "preparedBase"> & Partial<Pick<TaskRecord, "setupAgentCarryOver" | "environmentRun">> | undefined): SetupAgentWire {
   const commits = task?.preparedBase?.map((entry) => ({ repository: entry.repositoryId, commit: entry.baseCommitSha }));
   // DEC 254zzz431: a re-run's carry-over, read again through the contract (a value that does not read is left out: the run then starts as it always did).
   const carried = task?.setupAgentCarryOver === undefined ? undefined : SetupCarryOverSchema.safeParse(task.setupAgentCarryOver);
-  return { limits: effectiveSetupAgentLimits(task?.setupAgentLimits), ...(commits === undefined || commits.length === 0 ? {} : { commits }), ...(carried?.success === true ? { carryOver: carried.data } : {}) };
+  return { limits: effectiveSetupAgentLimits(task?.setupAgentLimits), ...(commits === undefined || commits.length === 0 ? {} : { commits }), ...(carried?.success === true ? { carryOver: carried.data } : {}),
+    ...(task?.environmentRun === undefined ? {} : { environmentRun: { reason: task.environmentRun.reason, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })) } }) };
 }
 
 // ---- routes' logic

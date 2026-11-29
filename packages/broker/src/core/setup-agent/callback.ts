@@ -24,6 +24,8 @@ import { listHostAsks, approvedHostsOf, requestHostAsk } from "./host-ask.js";
 import { SETUP_JOURNAL_BATCH_MAX, appendSetupJournal } from "./journal.js";
 import { recordEvalDiscovery, type EvalDiscoveryLogEvent } from "./eval-discovery.js";
 import { recordEvalDependencyList, type EvalDependencyListLogEvent } from "./eval-dependency-list.js";
+import { recordRepoResult } from "../environment/session.js";
+import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { createStandInDataStore } from "../test-env/standin-data-store.js";
 import { NO_PROD_DENY } from "../proof/evidence-guard.js";
 import type { FixtureObjectPort } from "../test-env/fixture-store.js";
@@ -42,6 +44,8 @@ export interface SetupAgentCallbackDeps {
   mayStillRun?: ((by: string) => Promise<boolean>) | undefined;
   /** L4-E7: where the stand-in writer's sample data is kept (the install's object storage as a fixture object port). Absent: a `stand_in_data` report is answered `stored: false` and nothing is kept. */
   standInObjects?: FixtureObjectPort | undefined;
+  /** SESSION-1: the scan of one repository of a project through SCAN's memo, for assigning the sources of a repository's row. Absent or failing: every line reads as the agent's. */
+  scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
   /** Fixed-word log lines (the eval discovery's); never the body. */
   log?: ((entry: { event: EvalDiscoveryLogEvent | EvalDependencyListLogEvent; reason?: string }) => void) | undefined;
 }
@@ -70,6 +74,8 @@ export const SetupAgentCallbackBodySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("eval_dry_run"), list: z.unknown() }).strict(),
   // The set is checked by the stand-in data store (`StandInWriterSetSchema`, the bytes cap, the data guard).
   z.object({ kind: z.literal("stand_in_data"), set: z.unknown() }).strict(),
+  // SESSION-1: one repository's row of a Get ready session. Read strictly by `recordRepoResult`, which also finds the repository among the ones the run was pinned to.
+  z.object({ kind: z.literal("repo_result") }).passthrough(),
 ]);
 export type SetupAgentCallbackBody = z.infer<typeof SetupAgentCallbackBodySchema>;
 
@@ -134,6 +140,8 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
       return await recordEvalDiscovery({ ...table, store: deps.store, ...(deps.log === undefined ? {} : { log: deps.log }) }, run, body.report);
     case "eval_dry_run":
       return await recordEvalDependencyList({ ...table, ...(deps.log === undefined ? {} : { log: deps.log }) }, run, body.list);
+    case "repo_result":
+      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "stand_in_data": {
       if (deps.standInObjects === undefined) return { stored: false, reason: "off" };
       // The project's production names when the install knows them (a list that cannot be read stops the write: fail closed); none known is the empty list, and the guard still scans for personal data and credentials.
