@@ -9,6 +9,7 @@ import type { ParameterStore } from "../environments/parameter-store.js";
 import type { AdminSession, SetupServices } from "../setup/services.js";
 import type { SigninFlags } from "../signin/collect.js";
 import type { CliInvocation } from "./cli-command.js";
+import type { ImagePlatformReader } from "../deploy/image-platform.js";
 import type { InitAnswers } from "./install-state.js";
 import type { Prompter, SecretSource } from "./prompts.js";
 import type { WizardCard } from "./ui/protocol.js";
@@ -162,6 +163,8 @@ export interface InitContext {
   preMadeGitHubApp?: PreMadeGitHubApp;
   /** Built on first use and reused by every deploy step in this run. */
   deployment(): Promise<PreparedDeployment>;
+  /** Reads the platform of an image override (`--worker-image`, `--slack-image`, a resumed run's stored answers): the first deploy step refuses one that is not linux/amd64 (F7). */
+  imagePlatform: ImagePlatformReader;
   stackStatus: StackStatusReader;
   home: string;
   /** True when this run already ran checkPrerequisites before the plan. */

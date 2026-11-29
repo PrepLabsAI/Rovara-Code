@@ -21,6 +21,7 @@ import { authorizeCredential, secretsManagerAuthorizeSecrets } from "../admin/au
 import { loginWithPkce, openSystemBrowser } from "../auth.js";
 import { cliErrorFor, cloudFormationOutputsReader, prepareDeployment, realCommandRunner, type DeployCliDependencies, type PreparedDeployment, type Writer } from "../deploy/commands.js";
 import { readBundleAnswers, type BundleAnswers } from "../deploy/export-bundle.js";
+import { imagePlatformReaderOf } from "../deploy/image-platform.js";
 import { assertSourceAtRelease } from "../deploy/cdk-engine.js";
 import { usesBuiltInGateway } from "../deploy/core-engine-answers.js";
 import { installOrder } from "../deploy/parameters.js";
@@ -1060,6 +1061,7 @@ async function init(options: InitOptions, deps: InitCliDependencies, services: {
       return deployment;
     },
     stackStatus,
+    imagePlatform: imagePlatformReaderOf(deployDeps.imagePlatform),
     home: services.home,
     prerequisitesPassed,
     // A resume (the only caller of context.runPrerequisites) checks everything once more, since
