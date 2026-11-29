@@ -1,6 +1,6 @@
 import { ProjectDefinitionSchema, agentXError, sameJsonContent, type ProjectDefinition } from "@agentx/contracts";
 import type { AuthenticatedIdentity } from "./auth.js";
-import { holdsAdministratorGrant } from "./developer/role-may.js";
+import { isStoredAdministratorGrant } from "./developer/task-project-access.js";
 import { authorizeProject, type ProjectMembership } from "./authorization.js";
 
 export interface RegisteredProject {
@@ -53,7 +53,7 @@ export function authorizeProjectAdministrator(
 ): void {
   if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
   const membership = authorizeProject(identity, project, memberships);
-  if (!holdsAdministratorGrant(membership.role)) {
+  if (!isStoredAdministratorGrant(membership.role)) {
     throw agentXError("FORBIDDEN", "administrator membership for this project is required");
   }
 }

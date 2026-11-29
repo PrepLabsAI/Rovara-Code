@@ -131,7 +131,7 @@ export { channelLinkRouteDependencies } from "./broker-primitives.js";
 import { answerSlackCorePress, isSlackCorePressEvent } from "./slack-core-decision.js";
 import { recordRetiredSlackButtonNote } from "./slack-retired-buttons.js";
 import { RETIRED_SLACK_BUTTON_ANSWER } from "./slack-retired-buttons.js";
-import { holdsAdministratorGrant } from "../developer/role-may.js";
+import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
 export const NAMED_COMPANY_SETUP_APPROVAL_REFUSED = "a company's browser testing is set up on the project's Browser testing page, and the rest of its setup goes through the project's setup flow, not through a setup approval sent with registration";
 
 /** The broker actions developer task routes call (spec 025); tests and the route wiring use this factory. */
@@ -5334,7 +5334,7 @@ async function requireProjectSetupCapability(
   const companyId = revisionGrantCompany();
   const member = await getMembership(dependencies, execution.data.ownerKey, execution.data.projectName, companyId);
   const catalogId = dependencies.projectSetupRuntimeCatalogId;
-  if (!holdsAdministratorGrant(member?.role) || !catalogId) throw agentXError("CALLBACK_FORBIDDEN", "project setup owner authority or runtime catalog is unavailable");
+  if (!isStoredAdministratorGrant(member?.role) || !catalogId) throw agentXError("CALLBACK_FORBIDDEN", "project setup owner authority or runtime catalog is unavailable");
   const catalogItem = await dependencies.documentClient.send(new GetCommand({ TableName: dependencies.tableName,
     Key: projectSetupRuntimeKey(catalogId, execution.data.bindingDigest), ConsistentRead: true }));
   const runtimeKey = projectSetupRuntimeKey(catalogId, execution.data.bindingDigest);

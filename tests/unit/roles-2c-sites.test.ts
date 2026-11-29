@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrgId, Principal } from "@agentx/contracts";
 import { sessionMoneyMay, sessionPayerMay } from "../../packages/broker/src/core-host/app/session-routes.js";
-import { developerTaskRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
+import { checkedTaskMoneyVisible, developerTaskRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
 import { authorizeProjectAdministrator } from "../../packages/broker/src/projects.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { maySeeTaskMoney } from "../../packages/broker/src/core/task-flow/read-rule.js";
@@ -123,6 +123,28 @@ describe("the legacy Rovara-admin project check (authorizeProjectAdministrator)"
     expect(() => authorizeProjectAdministrator(identity, "web", memberships("administrator"))).not.toThrow();
     expect(() => authorizeProjectAdministrator(identity, "web", memberships("developer"))).toThrow(/administrator membership/u);
     expect(() => authorizeProjectAdministrator(identity, "web", memberships())).toThrow(/administrator membership/u);
+    // A stored word the grant readers never write (a corrupt row) is no administrator either.
+    expect(() => authorizeProjectAdministrator(identity, "web", [{ ownerKey: "o", project: "web", role: "maintainer" } as never])).toThrow(/administrator membership/u);
     expect(() => authorizeProjectAdministrator({ ...identity, isAdministrator: false }, "web", memberships("administrator"))).toThrow(/administrator claim/u);
+  });
+});
+
+describe("the hosted /v1/dev/tasks read's money rule (checkedTaskMoneyVisible)", () => {
+  const task = { taskId: "t1", companyId: COMPANY, developerId: STARTER } as never;
+  it("shows a task's cost to the requester and to an owner or admin, not to another member or a co-owner", async () => {
+    expect(await checkedTaskMoneyVisible("admin", COMPANY, "person-other")(task)).toBe(true);
+    expect(await checkedTaskMoneyVisible("owner", COMPANY, "person-other")(task)).toBe(true);
+    expect(await checkedTaskMoneyVisible("member", COMPANY, STARTER)(task)).toBe(true);
+    expect(await checkedTaskMoneyVisible("member", COMPANY, "person-other")(task)).toBe(false);
+  });
+
+  it("lets a person whose membership was not read see only a task they started: never an admin's view", async () => {
+    expect(await checkedTaskMoneyVisible(undefined, COMPANY, STARTER)(task)).toBe(true);
+    expect(await checkedTaskMoneyVisible(undefined, COMPANY, "person-other")(task)).toBe(false);
+  });
+
+  it("shows nothing of another company's task, or when no company was resolved", async () => {
+    expect(await checkedTaskMoneyVisible("owner", "org_other000000000000001", STARTER)(task)).toBe(false);
+    expect(await checkedTaskMoneyVisible("owner", undefined, STARTER)(task)).toBe(false);
   });
 });
