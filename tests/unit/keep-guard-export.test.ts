@@ -24,7 +24,7 @@ describe("the keep-guard export", () => {
       LINEAR_CONNECTION: 1, LINEAR_WORKSPACE_BINDING: 1, LINEAR_PROJECT_TEAM: 1, ACCOUNT_LINK: 1, ACCOUNT_OF: 1,
       SLACK_CHANNEL_BINDING: 2, CHANNEL_BINDING: 1, SLACK_COMPANY_INSTALL: 1, SLACK_TEAM_COMPANY_CLAIM: 1,
       DEVELOPER_ORG_POINTER: 2, LEGACY_COMPANY: 1, LEGACY_MEMBER: 1, LEGACY_BAN: 1,
-      CLOUD_SETTINGS: 1, CLOUD_PROFILE: 1, CLOUD_AGENT_AI: 1, CLOUD_TRIAL: 1, CLOUD_GITHUB_TRIAL: 1, CLOUD_SPEND_LIMIT: 2, CLOUD_INSTALL_PAUSE_ABSENT: 1,
+      CLOUD_SETTINGS: 1, CLOUD_PROFILE: 1, CLOUD_AGENT_AI: 1, CLOUD_TRIAL: 1, CLOUD_GITHUB_TRIAL: 1, CLOUD_SPEND_LIMIT: 2, CLOUD_INSTALL_PAUSE: 1,
       PRODUCT_KEY_DOC: 1, PRODUCT_KEY: 2, SECRET_DESCRIBED: 2, KMS_DESCRIBED: 1,
     });
     // Not exported: the task index beside DEVELOPER, usage, a person who is no longer a member, invites, pending changes, the other company.
@@ -252,7 +252,7 @@ describe("the keep-guard export", () => {
     symlinkSync(join(process.cwd(), "scripts"), intoRepo);
     await expect(runExport(w.connections, { ...w.options, out: intoRepo, force: true })).rejects.toThrow(/inside a git repository/);
     const viaChild = join(intoRepo, "child");
-    expect(() => writeToDisk(viaChild, { state: [], signIn: [], companies: [], productKeys: [], secrets: [], kms: [], warnings: [] }, true)).toThrow(/inside a git repository/);
+    expect(() => writeToDisk(viaChild, { state: [], signIn: [], companies: [], productKeys: [], companyRecords: [], secrets: [], kms: [], warnings: [] }, true)).toThrow(/inside a git repository/);
     writeFileSync(join(empty, "x"), "1");
     await expect(runExport(w.connections, { ...w.options, out: empty })).rejects.toThrow(/not empty/);
   });

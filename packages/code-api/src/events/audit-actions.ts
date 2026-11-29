@@ -51,6 +51,7 @@ export const CODE_AUDIT_ACTIONS = [
   "company.preapproval_withdrawn",
   "company.preapprovals_listed",
   "company.preapproved",
+  "company.records_copied",
   "company.renamed",
   "company.rules_set",
   "company.second_review_choice_changed",

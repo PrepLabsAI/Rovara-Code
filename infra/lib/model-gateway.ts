@@ -777,6 +777,7 @@ export class CloudModelGatewayStack extends Stack {
 
     new CfnOutput(this, "GatewayAddress", { value: `https://${alb.loadBalancerDnsName}`, description: "Point the certificate's name at this (DNS is outside this stack); Code's model-access route answers that name" });
     new CfnOutput(this, "Issuer", { value: issuer, description: "The one Code install trusted" });
+    new CfnOutput(this, "CompanyRecordsTableName", { value: companyRecords.tableName, description: "The gateway's own company records (limits, AI choice, lessons switch, install pause): the operator's company copy reads the name here, never types it" });
     new CfnOutput(this, "ProviderKeySecrets", {
       value: Fn.join(",", secrets.map((secret) => secret.secretId)),
       description: fixedSecretNames

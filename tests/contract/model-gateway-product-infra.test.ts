@@ -25,6 +25,7 @@ const off = synth({ [MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY]: "fixed" }
 function withoutCompanyRecords<T extends { Resources: Record<string, { Type: string; Properties: Record<string, unknown> }> }>(template: T): T {
   const copy = structuredClone(template);
   for (const id of Object.keys(copy.Resources)) if (id.startsWith("CompanyRecords")) delete copy.Resources[id];
+  delete (copy as { Outputs?: Record<string, unknown> }).Outputs?.["CompanyRecordsTableName"];
   for (const resource of Object.values(copy.Resources)) {
     const document = resource.Properties["PolicyDocument"] as { Statement?: Array<{ Sid?: string }> } | undefined;
     if (document?.Statement !== undefined) document.Statement = document.Statement.filter((statement) => statement.Sid !== "CompanyRecordsCompanyKeys" && statement.Sid !== "ReadInstallRovaraAiRecord");
