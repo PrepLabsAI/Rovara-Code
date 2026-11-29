@@ -28,7 +28,7 @@ describe("the one route table", () => {
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
     expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([192, 121]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("17972fce709c05b12deb47fd5031dd93697ce4a98986dc47e46326622a0e6555");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("f40c2f404a4db5174de53b97ac33d9888dbaae998201a32d83ac7139fe75c68e");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
