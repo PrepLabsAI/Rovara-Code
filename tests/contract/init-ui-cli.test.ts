@@ -51,7 +51,7 @@ describe("agentx init --ui", () => {
     expect(operator.remaining()).toBe(0);
     const seen = JSON.stringify(operator.states);
     const everywhere = await h.everywhere();
-    for (const secret of [TEST_BOT_TOKEN, TEST_SIGNING_SECRET, "fedcba9876543210fedcba9876543210"]) {
+    for (const secret of [TEST_BOT_TOKEN, TEST_SIGNING_SECRET, SLACK_CLIENT_SECRET]) {
       expect(secret.length).toBeGreaterThan(10);
       expect(seen).not.toContain(secret);
       expect(everywhere).not.toContain(secret);
