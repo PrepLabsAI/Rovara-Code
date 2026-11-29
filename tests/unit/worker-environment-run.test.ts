@@ -32,7 +32,11 @@ interface Options {
   /** The exit code of a command in a sandbox (default 0). `sandbox` is the sandbox's id. */
   exit?: (input: { sandbox: string; command: string; calls: number }) => number | "timeout";
   withAi?: boolean;
-  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string; emit: (event: unknown) => void }) => Promise<void>;
+  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string; emit: (event: unknown) => void; text: string }) => Promise<void>;
+  /** SESSION-2: where each repository starts from, and the saved lines the broker gives back for a `lines` call (a repository named here with no entry in `saved` gets a failed call). */
+  startedFrom?: Record<string, "record" | "draft">;
+  saved?: Record<string, { install: string[]; checks?: Array<[string, string]> }>;
+  note?: { text: string; sender: string };
   files?: (repo: string) => { ok: boolean };
   limits?: Partial<Record<keyof typeof SETUP_AGENT_LIMITS_DEFAULT, number>>;
   cost?: number;
@@ -84,14 +88,21 @@ async function world(options: Options = {}) {
       openSession: async (parts) => {
         sessionsOpened += 1;
         const session: PiSessionHandle = {
-          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { prompts += 1; repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt, emit: (event) => { for (const listener of listeners) listener(event); } }); },
+          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { prompts += 1; repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ text: String(text), bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt, emit: (event) => { for (const listener of listeners) listener(event); } }); },
           isStreaming: () => true, abort: async () => { aborted += 1; }, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.spendOf === undefined ? (options.cost ?? 0.05) : options.spendOf.cents / 100 }) as never,
           subscribe: (listener) => { listeners.push(listener); return () => undefined; }, dispose: () => undefined,
         };
         return session;
       },
     } : {}),
-    callback: async (body) => { callbacks.push(body as Record<string, unknown>); return {}; },
+    callback: async (body) => {
+      callbacks.push(body as Record<string, unknown>);
+      const asked = body as { kind?: string; repo?: string };
+      if (asked.kind !== "lines") return {};
+      const lines = options.saved?.[asked.repo ?? ""];
+      if (lines === undefined) throw new Error("no lines");
+      return { state: "ok", install: lines.install.map((text) => ({ text })), checks: (lines.checks ?? []).map(([id, text]) => ({ id, label: id, text, kind: "test" })) };
+    },
     progress: async () => undefined,
     register: (registered) => { control = registered; return () => undefined; },
     scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
@@ -107,7 +118,7 @@ async function world(options: Options = {}) {
     rootPath, operationId: OPERATION, limits: { ...SETUP_AGENT_LIMITS_DEFAULT, budgetCents: 300, commands: 120, ...options.limits },
     price: options.withAi === true ? { inputPerMTok: 3, outputPerMTok: 15 } : undefined,
     repositories: names.map((name) => ({ name, path: `repo/${name}`, resolvedCommit: commitOf(name) })), commits: names.map((name) => ({ repository: name, commit: commitOf(name) })),
-    environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: "scan" as const })) }, ports,
+    environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: options.startedFrom?.[repo] ?? ("scan" as const) })), ...(options.note === undefined ? {} : { note: options.note }) }, ports,
     ...(options.privateInstall === undefined ? {} : { privateInstall: options.privateInstall }),
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
@@ -391,5 +402,78 @@ describe("a private package and the company's package token", () => {
     await withNpmrc(other);
     await runEnvironmentSession(other.input);
     expect(other.prompts()).toBe(1);
+  });
+});
+
+describe("starting from the saved setup (SESSION-2)", () => {
+  const saved = { web: { install: ["pnpm install --frozen-lockfile"], checks: [["unit", "pnpm test"]] as Array<[string, string]> } };
+  const failingSaved = { exit: ({ command }: { command: string }) => (command.startsWith("pnpm install") ? 1 : 0) };
+
+  it("runs the saved lines first and not the scan's, for $0 with no model session, and says the row started from the record; the scan is still read", async () => {
+    const w = await world({ startedFrom: { web: "record" }, saved, withAi: true });
+    await runEnvironmentSession(w.input);
+    const ran = w.order.filter((entry) => entry.startsWith(`exec:${OPERATION}-web:`)).map((entry) => entry.split(":").slice(2).join(":"));
+    expect(ran).toEqual(["pnpm install --frozen-lockfile", "pnpm test"]);
+    expect(w.order).toContain("scan:web");
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.rows()).toMatchObject([{ repo: "web", startedFrom: "record", outcome: "ok", verified: true, aiCents: 0, install: [{ text: "pnpm install --frozen-lockfile" }], checks: [{ id: "unit", text: "pnpm test", result: { status: "passed" } }] }]);
+    expect(w.callbacks.filter((body) => body["kind"] === "lines")).toEqual([{ kind: "lines", repo: "web" }]);
+  });
+
+  it("does not start the AI because the scan could not be read, when saved lines pass", async () => {
+    const w = await world({ startedFrom: { web: "record" }, saved, withAi: true, scans: { web: scanOf("web", [], [], "unreadable") } });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.rows()[0]).toMatchObject({ startedFrom: "record", outcome: "ok", verified: true });
+  });
+
+  it("starts the AI only for a saved line that fails, and then reports what the AI left", async () => {
+    const w = await world({ startedFrom: { web: "draft" }, saved, withAi: true, ...failingSaved, prompt: async ({ tools }) => { await use(tools, "report_repo", { install: ["pnpm install"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(1);
+    expect(w.rows()[0]).toMatchObject({ startedFrom: "draft", install: [{ text: "pnpm install" }] });
+  });
+
+  it("starts from its own scan, and says so, when the saved lines cannot be had", async () => {
+    const w = await world({ startedFrom: { web: "record" } });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ startedFrom: "scan", install: [{ text: "npm ci" }] });
+  });
+
+  it("never reads lines for a repository that starts from the scan", async () => {
+    const w = await world({ saved });
+    await runEnvironmentSession(w.input);
+    expect(w.callbacks.some((body) => body["kind"] === "lines")).toBe(false);
+  });
+});
+
+describe("what the person typed with the press (SESSION-2)", () => {
+  const note = { text: "use pnpm, not npm", sender: "person p_0a1b2c" };
+
+  it("reaches the AI only when an AI attempt starts, framed as the person's words, outside the repository's data", async () => {
+    let text = "";
+    const w = await world({ note, withAi: true, exit: ({ command }) => (command === "npm ci" ? 1 : 0), prompt: async (parts) => { text = parts.text; await use(parts.tools, "report_repo", { install: ["pnpm i"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(text).toContain("use pnpm, not npm");
+    expect(text.indexOf("</repository-data>")).toBeLessThan(text.indexOf("<person_message"));
+    expect(text.indexOf("<person_message")).toBeGreaterThan(-1);
+    expect(text).toContain("</person_message>");
+    expect(text.slice(text.indexOf("<repository-data>"), text.indexOf("</repository-data>"))).not.toContain("use pnpm");
+  });
+
+  it("never starts the AI for a repository that passes by itself, however much was typed", async () => {
+    const w = await world({ note, withAi: true });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.prompts()).toBe(0);
+  });
+
+  it("is given once: a second repository that needs the AI does not get it again", async () => {
+    const texts: string[] = [];
+    const w = await world({ repos: ["web", "api"], note, withAi: true, exit: ({ command }) => (command === "npm ci" ? 1 : 0), prompt: async (parts) => { texts.push(parts.text); await use(parts.tools, "report_repo", { install: ["pnpm i"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain("use pnpm, not npm");
+    expect(texts[1]).not.toContain("use pnpm, not npm");
   });
 });

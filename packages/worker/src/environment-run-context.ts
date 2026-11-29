@@ -13,13 +13,14 @@ import { checkTrackedFiles, type SetupAgentRepository, type SetupCommandRecord, 
 import { SetupAgentGovernor, centsFromDollars, shellOneLine } from "./setup-agent-journal.js";
 import { createSetupWatchdog, type SetupWatchdog } from "./setup-agent-watchdog.js";
 import { createEnvironmentTools, type EnvironmentTools } from "./environment-tools.js";
+import { createRunNotes, type RunNotes } from "./environment-run-notes.js";
 import type { EnvironmentRunInput } from "./environment-run.js";
 
 /** Why the AI cannot be used now, as the row's reason and one fixed sentence (never a provider's or a model's words). */
 export interface AiOff { reason: "ai_not_set_up" | "run_budget_used"; note: string }
 
 export const AI_NOT_SET_UP_NOTE = "This repository needs the AI, and the AI is not set up for this company yet.";
-export const AI_USED_UP_NOTE = "The run used up its AI budget or its time before it could fix this repository. Run Get ready again to continue.";
+export const AI_USED_UP_NOTE = "The run used up its AI budget or its time before it could fix this repository. Press Continue.";
 export const AI_NOT_ALLOWED_NOTE = "The AI model is not allowed for this company, so this repository could not be fixed.";
 
 export interface RunState {
@@ -45,6 +46,8 @@ export interface RunContext {
   watchdog: SetupWatchdog;
   usage: SetupUsageReporter;
   tools: EnvironmentTools;
+  /** What a person said to the run (the press's note, and later messages), held for the next AI prompt. */
+  notes: RunNotes;
   spend: SetupSpendMeter | undefined;
   state: RunState;
   /** The commands the journal holds, waiting to be sent, and the websites this repository could not reach. */
@@ -97,7 +100,7 @@ export async function createRunContext(input: EnvironmentRunInput): Promise<RunC
   };
   const refreshBlocked = async (): Promise<void> => { journal.blocked = await network.readBlocked().catch(() => journal.blocked); };
   return {
-    input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), spend, state, over, aiOff, refreshBlocked, runSpendCents,
+    input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), notes: createRunNotes(input.environmentRun.note), spend, state, over, aiOff, refreshBlocked, runSpendCents,
     usage: createSetupUsageReporter({ report: ports.reportUsage?.bind(ports), cacheRetention: input.cacheRetention, ownUsd: () => spend?.bookedUsd ?? 0 }),
     pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), namesPackagesHost: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record)); },
     delegatingOps: { exec: (command, cwd, options) => { if (state.currentOps === undefined) throw new Error("no sandbox"); return state.currentOps.exec(command, cwd, options); } },
