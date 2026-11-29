@@ -4,6 +4,8 @@ import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-rou
 import { committedResponse } from "../core/task-flow/committed-response.js";
 import type { WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
+import { readTaskPlanDocument } from "../aws/task-plan-document.js";
+import { textReaderOf } from "../core/build-step/plan-input.js";
 import { routeNotServed, errorBody, PullRequestResultSchema, rowStandingOf } from "@agentx/contracts";
 import type { OperationRecord } from "../core/task-flow/records.js";
 import { startManualPublication } from "../core/task-flow/manual-publication.js";
@@ -739,7 +741,9 @@ async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<Br
   if (ctx.caller.scriptToken !== undefined && scriptTokenRoute(ctx.request.method, ctx.path)?.permission !== "wiki") throw agentXError("FORBIDDEN", NOT_FOR_SCRIPT_TOKENS);
   // The pack is read through the company-bound store (the key must name a workspace of this company and its owner), not the shared bucket as it is.
   const pack = await loadEvidencePack(hostedEvidenceBlobs({ blobs: ctx.target.blobs, store: ctx.target.runtime.flow.deps.store, companyId: ctx.target.runtime.companyId }), { ownerKey: record.ownerKey, workspaceId: record.workspaceId, taskId: record.taskId }, record.workflow?.candidate?.digest);
-  return json(200, proofIndexOf(record.taskId, record.workflow, pack));
+  // The plan's `proves` ties each check to criteria; a plan that is missing, old or cannot be verified ties none (the checks then show as "also checked").
+  const proves = (await readTaskPlanDocument(record, textReaderOf(ctx.target.blobs), { document: "plan" }).catch(() => undefined))?.content.checks?.proves;
+  return json(200, proofIndexOf(record.taskId, record.workflow, pack, proves));
 }
 
 /**
