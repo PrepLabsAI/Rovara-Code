@@ -47,19 +47,16 @@ export interface PrerequisiteChecks {
 /** The foundation stack gives each of its two NAT gateways its own Elastic IP. */
 export const NAT_ELASTIC_IPS = 2;
 /**
- * The Standard on-demand vCPU quota a worker needs. A task launches as the default size (EC2_WORKER_TYPE, 4 vCPU x86), so each task at once needs 4 and a quota below
- * that is a WARNING; a launch over the quota falls back once to the smallest size (m6i.large, 2 vCPU), so a quota below 2 is the only one that can run no task at all, and fails.
+ * The Standard on-demand vCPU quota a worker needs. A task launches as the default size (EC2_WORKER_TYPE, the smallest size: m6i.large, 2 vCPU x86), so a quota below 2 is the only one
+ * that can run no task at all, and fails. A project that measured runs moved up to a larger size and has a smaller quota falls back once to the smallest size.
  */
 export { EC2_WORKER_TYPE };
-export const EC2_WORKER_VCPU_REQUIREMENT = MACHINE_SIZE_ROWS.find((row) => row.id === MACHINE_DEFAULT_ROW)!.vcpu;
-export const EC2_WORKER_MIN_VCPUS = MACHINE_SIZE_ROWS[0]!.vcpu;
-/** The init check of the vCPU quota: refused below the smallest worker, a passing line that says what a smaller quota means from 2 to 3, plain from 4. */
+export const EC2_WORKER_MIN_VCPUS = MACHINE_SIZE_ROWS.find((row) => row.id === MACHINE_DEFAULT_ROW)!.vcpu;
+/** The init check of the vCPU quota: refused below the smallest worker (the default size), a plain passing line from there. */
 function ec2QuotaVerdict(quota: number, region: string): { ok: boolean; detail: string } {
   if (!Number.isFinite(quota) || quota < EC2_WORKER_MIN_VCPUS) return { ok: false, detail: `EC2 Standard on-demand vCPU quota in ${region} must be at least ${EC2_WORKER_MIN_VCPUS} for the smallest worker (an m6i.large); request an increase in Service Quotas` };
-  if (quota < EC2_WORKER_VCPU_REQUIREMENT) return { ok: true, detail: `ok EC2 Standard on-demand vCPU quota is ${quota} in ${region}, but ${ec2QuotaWords(quota)}; request an increase in Service Quotas for more` };
   return { ok: true, detail: `ok EC2 Standard on-demand vCPU quota is ${quota} in ${region}` };
 }
-export const ec2QuotaWords = (quota: number): string => `each task uses ${EC2_WORKER_VCPU_REQUIREMENT} vCPUs (an ${EC2_WORKER_TYPE}) and N tasks at once need ${EC2_WORKER_VCPU_REQUIREMENT}N; with ${quota}, a launch over the quota falls back to a smaller size`;
 
 export type ModelRole = "orchestrator" | "classifier" | "worker";
 export type OpenRouterCheckConfig = Partial<NonNullable<ModelsAnswers["openRouter"]>>;

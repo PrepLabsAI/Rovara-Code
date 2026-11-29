@@ -2,7 +2,7 @@
 //
 //   npx tsx scripts/measure/beta-launch.ts --env <name> | --legacy --region <region> --profile <aws profile> --account <12 digits> --beta-account <12 digits | ROVARA_BETA_ACCOUNT>
 //     --image <ecr image uri with a linux/amd64 manifest> --out <path outside every git work tree>
-//     [--count 2] [--size x86_64-4-16|x86_64-8-32] [--probe-mib 2048] [--timeout-min 25] [--subnet subnet-...] [--refuse-account <12 digits>] [--plan] [--force]
+//     [--count 2] [--size x86_64-2-8|x86_64-4-16|x86_64-8-32] (default: the standard size, 2 vCPU / 8 GB) [--probe-mib 2048] [--timeout-min 25] [--subnet subnet-...] [--refuse-account <12 digits>] [--plan] [--force]
 //
 // What it measures per machine (the controller runs it; nothing here runs on a person's machine but the AWS CLI calls):
 //   start        the RunInstances call -> the machine reports `running` -> its first line of boot code -> Docker installed and answering (the same `dnf install docker` the worker's boot does)
@@ -15,7 +15,7 @@
 // Safety, in this order:
 //   1. `--account` and `--beta-account` are both required and must be equal; `--refuse-account` names accounts this run must never touch. The first AWS call is `sts get-caller-identity`; any other account stops the run
 //      (exit 2) before anything else is called. Inherited AWS credential variables are removed: only `--profile` applies. Only the last four digits of an account are printed or written.
-//   2. Only the calls in LAUNCH_VERBS run, through a guard: at most MAX_MACHINES machines for the whole run, only the two x86 sizes below, every machine tagged `rovara-measure`, and a terminate names only
+//   2. Only the calls in LAUNCH_VERBS run, through a guard: at most MAX_MACHINES machines for the whole run, only the three x86 sizes below, every machine tagged `rovara-measure`, and a terminate names only
 //      machines this run started.
 //   3. Whatever happens (a failed call, a timeout, Ctrl-C), the machines it started are terminated, and the report says whether each one was confirmed gone. The boot code also shuts the machine down by
 //      itself after --timeout-min (the launch template makes a shutdown a termination).
@@ -28,6 +28,7 @@ import { STACK_PARTS, environmentStackName } from "../../packages/contracts/src/
 import { MACHINE_LAUNCH_AMI_PARAMETER, MACHINE_LAUNCH_TYPES } from "../../packages/contracts/src/machine-size-launch.js";
 import { MACHINE_HOURLY_USD } from "../../packages/contracts/src/machine-size-price.js";
 import { MACHINE_SIZE_ROWS } from "../../packages/contracts/src/machine-size.js";
+import { MACHINE_DEFAULT_ROW } from "../../packages/contracts/src/machine-pick.js";
 import {
   LEGACY_STACKS, cliRunner, environmentArg, flagValue, flagValues, outsideRepo, requiredFlag, accountValue, summarize, writeReport,
   type AwsRunner, type Summary,
@@ -40,7 +41,7 @@ export const LAUNCH_VERBS: ReadonlySet<string> = new Set([
 ]);
 /** The most machines one run may start, and the only sizes it may start. */
 export const MAX_MACHINES = 3;
-export const LAUNCH_SIZES: readonly string[] = ["x86_64-4-16", "x86_64-8-32"];
+export const LAUNCH_SIZES: readonly string[] = ["x86_64-2-8", "x86_64-4-16", "x86_64-8-32"];
 export const MEASURE_TAG = "rovara-measure";
 
 // ---------------------------------------------------------------------------------------------
@@ -120,7 +121,7 @@ export function parseLaunchArgs(argv: readonly string[], repoRoot: string, envir
   const imageParts = IMAGE_PATTERN.exec(image);
   if (imageParts === null) throw new Error("--image must be an ECR image uri with a tag or a sha256 digest");
   if (imageParts[1] !== account || imageParts[2] !== region) throw new Error("--image must be in the same account and region as the run");
-  const size = flagValue(argv, "--size") ?? "x86_64-4-16";
+  const size = flagValue(argv, "--size") ?? MACHINE_DEFAULT_ROW;
   if (!LAUNCH_SIZES.includes(size)) throw new Error(`--size must be one of ${LAUNCH_SIZES.join(", ")}`);
   const subnet = flagValue(argv, "--subnet");
   if (subnet !== undefined && !SUBNET_PATTERN.test(subnet)) throw new Error("--subnet is not a subnet id");

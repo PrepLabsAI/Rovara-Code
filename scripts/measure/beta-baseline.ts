@@ -13,7 +13,7 @@
 // What it reads, and only this (BASELINE_READ_VERBS; the reader refuses any other verb before it reaches the CLI):
 //   operations  the State table's OPERATION rows of the last N days (one filtered, paged Scan; only the id, kind, workflow mode, status and four timestamps are kept) -> created -> delivered -> ended per kind
 //   images      ECR image sizes of the worker and executor repositories the runtime stack points at
-//   prices      the live on-demand hourly price of the standard size and the 4/16 and 8/32 sizes, next to the pinned price table
+//   prices      the live on-demand hourly price of the standard size (2/8) and the 4/16 and 8/32 sizes, next to the pinned price table
 //   settings    named stack parameters and outputs, and the egress variable of the control-plane Lambdas (no other value is copied)
 //   boot        the worker log group's boot lines (Logs Insights), paired per log stream
 // Not read here (it needs a launch; scripts/measure/beta-launch.ts does that): pull time of an x86 image and memory under load. Saved-environment size and spot prices are measured by neither.
@@ -576,7 +576,7 @@ export function parseArgs(argv: readonly string[], repoRoot: string, environment
 
 export const LEGACY_STACKS: readonly string[] = ["AgentXControlPlane", "AgentXProductionFoundation", "AgentXProductionRuntime"];
 const PRICE_LOCATIONS: Readonly<Record<string, string>> = { "us-east-1": "US East (N. Virginia)", "us-west-2": "US West (Oregon)" };
-/** The sizes compared: the 2/8 launch-template size, the standard 4/16 and the 8/32 the picker may grow to. */
+/** The sizes compared: the standard 2/8 (the launch template size), the 4/16 a measured project moves up to and the 8/32 the picker may grow to. */
 const PRICED_ROWS: readonly string[] = ["x86_64-2-8", "x86_64-4-16", "x86_64-8-32"];
 
 export interface Context {

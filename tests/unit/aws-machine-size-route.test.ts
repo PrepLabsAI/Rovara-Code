@@ -52,7 +52,7 @@ describe("hosted machine-size dispatcher", () => {
   });
   it("with no choice the pick is the measured one, and says so", async () => {
     const w = world(); w.membership(A, "member");
-    expect(JSON.parse((await w.call("GET")).body)).toMatchObject({ currentSize: null, pick: { size: "x86_64-4-16", reason: { code: "unmeasured_default" } } });
+    expect(JSON.parse((await w.call("GET")).body)).toMatchObject({ currentSize: null, pick: { size: "x86_64-2-8", reason: { code: "unmeasured_default" } } });
     for (const at of ["2026-11-29T01:00:00.000Z", "2026-11-29T02:00:00.000Z", "2026-11-29T03:00:00.000Z"]) w.run(A, 18000, at);
     expect(JSON.parse((await w.call("GET")).body)).toMatchObject({ currentSize: null, pick: { size: "x86_64-8-32", reason: { code: "measured_memory" } } });
   });
