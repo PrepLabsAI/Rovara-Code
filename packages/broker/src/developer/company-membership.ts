@@ -341,7 +341,7 @@ export class CompanySignInStore {
     // actor read alone can race with this read; the snapshot CAS then fences it.
     if (createdBy === previous.personId && (previous.revokedAt !== undefined || !roleMay(previous.role, "company.people.set_role"))) throw unavailable();
     const ownerChange = changesOwners(previous, next);
-    if (ownerChange) await this.checkActor(previous.companyId, createdBy, next.revokedAt === undefined ? "company.people.set_owner" : "company.people.remove_owner", true);
+    if (ownerChange) await this.checkActor(previous.companyId, createdBy, ownerRow(next), true);
     // The target snapshot CAS includes its current role in this same transaction.
     // A concurrent promotion cannot turn a plain-member write into an elevated write.
     // DEC 254zzz84 (5): the role the remover saw; the target snapshot CAS below holds it to the commit.
@@ -477,3 +477,8 @@ export const isUnreadableMembershipRow = (error: unknown): boolean => error inst
 
 /** A seat write lost a RACE only when a condition failed (a ConditionalCheckFailed reason); a cancelled transaction for any other reason (throttled, conflicting) is a failed write: a retryable failure, never "no" (membership-read.ts). */
 export const lostTheSeatRace = (error: unknown): boolean => error instanceof Error && (error.name === "ConditionalCheckFailedException" || (error.name === "TransactionCanceledException" && ((error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? []).some((reason) => reason.Code === "ConditionalCheckFailed")));
+
+/** The owner row an owner-changing write needs: an ended membership is a removal of an owner, anything else makes one. */
+function ownerRow(next: Member): CapabilityId {
+  return next.revokedAt === undefined ? "company.people.set_owner" : "company.people.remove_owner";
+}
