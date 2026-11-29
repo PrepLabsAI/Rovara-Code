@@ -283,6 +283,20 @@ describe("the developer API with a scoped client's token (a named environment)",
     expect((await call("GET", "/v1/dev/tasks")).status).toBe(401);
   });
 
+  // The guard for a row the core host alone serves: it must be forwarded to the core by the hosted router, not fall through to "route not found" (the environment scan and the Get ready session did, on BETA).
+  it("sends every core-only row through the hosted router to the core: none answers route not found", async () => {
+    const token = await cli();
+    // The task page's four reads are forwarded for a task the core owns (a task that does not exist here is the old router's, on purpose: tests/contract/aws-engine-boundary.test.ts); every other core-only row has no task to find.
+    const rows = gated.filter((row) => coreOnlyRow(row.path) && !row.path.startsWith("/v1/dev/tasks/"));
+    expect(rows.map((row) => `${row.method} ${row.path}`)).toHaveLength(5);
+    previewCore.mockClear();
+    for (const route of rows) {
+      const response = await call(route.method, sample(route.path), token);
+      expect((response.body.error as { reason?: string } | undefined)?.reason, `${route.method} ${route.path}`).not.toBe("route_not_served");
+      expect(response.body.error?.message ?? "", `${route.method} ${route.path}`).not.toMatch(/route not found/);
+    }
+  });
+
   // #1673: `rovara admin project grant|revoke` change a project's members through these routes as the signed-in person.
   it("lets the Rovara CLI's token change a project's members as the signed-in person, with the same rights as on the website", async () => {
     const BEN = "b".repeat(64), BEN_SESSION = "550e8400-e29b-41d4-a716-446655440103";

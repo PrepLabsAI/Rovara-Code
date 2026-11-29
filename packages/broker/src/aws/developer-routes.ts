@@ -2866,12 +2866,29 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   return undefined;
 }
 
-async function routeStartEstimates(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> {
+/** The core host's answer to a developer route it alone serves, returned as the value the router answers with (the path keeps its query). No core wired, or no answer: the fixed `words`, never "route not found". A 202 (a started run) answers as 200. */
+async function forwardToCore(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, words: string): Promise<unknown> {
   const core = deps.developer.coreTasks;
-  if (core === undefined) throw agentXError("NOT_FOUND", "Start estimates are not available on this install.");
+  if (core === undefined) throw agentXError("NOT_FOUND", words);
   const answer = await core.route({ method: request.method, path: request.path, headers: {}, ...(request.body === undefined ? {} : { body: request.body }), requestId: request.requestId }, caller);
-  if (answer === undefined) throw agentXError("NOT_FOUND", "Start estimates are not available on this install.");
-  return coreAnswerValue(answer);
+  if (answer === undefined) throw agentXError("NOT_FOUND", words);
+  return coreAnswerValue(answer.statusCode === 202 ? { ...answer, statusCode: 200 } : answer);
+}
+
+const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");
+
+/**
+ * SCAN and SESSION-1: `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
+ * environment-session-routes.ts). A repository literally named "scan" or "session" is still `PUT .../environment/{repo}` (a different method, handled by routeEnvironmentPath).
+ */
+function routeEnvironmentCorePath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|session(?:\/stop|\/journal)?)$/u.exec(url.pathname);
+  if (match === null) return undefined;
+  const tail = match[1]!;
+  const get = request.method === "GET";
+  const post = request.method === "POST";
+  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" ? post : get || post)) return undefined;
+  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : "The Get ready session is not available on this install.");
 }
 
 async function routeDeveloperProjectsList(deps: DeveloperRouteDependencies, caller: DeveloperCaller): Promise<unknown> {
@@ -2970,6 +2987,8 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (/^\/v1\/dev\/projects\/([^/]+)\/start-estimates$/u.test(url.pathname)) return routeStartEstimates(deps, caller, request);
   const machineSize = /^\/v1\/dev\/projects\/([^/]+)\/machine-size$/u.exec(url.pathname);
   if (machineSize !== null && (request.method === "GET" || request.method === "POST")) return routeMachineSize(deps, caller, request, machineSize[1]!);
+  const environmentCore = routeEnvironmentCorePath(deps, caller, request, url);
+  if (environmentCore !== undefined) return environmentCore;
   const environment = routeEnvironmentPath(deps, caller, request, url);
   if (environment !== undefined) return environment;
   const settings = /^\/v1\/dev\/projects\/([^/]+)\/settings$/.exec(url.pathname);
