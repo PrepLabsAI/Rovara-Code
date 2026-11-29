@@ -153,7 +153,7 @@ export const MODEL_GATEWAY_STEPS = [
 
 export const AGENTX_RELEASE_AWS_CLI_VERSION = "2.36.47";
 export const AGENTX_RELEASE_CRANE_VERSION = "0.20.6";
-export const AGENTX_RELEASE_CRANE_SHA256 = "fc0515857bc38e4ddd2d37a5ab03fb5959449c7b2d4ad759bcc1174ac0cad91b";
+export const AGENTX_RELEASE_CRANE_SHA256 = "c1d593d01551f2c9a3df5ca0a0be4385a839bd9b86d4a76e18d7b17d16559127";
 
 // Every stack the release scripts name (scripts/release-production.ts, release-common.ts): the release roles may read these (cloudformation:DescribeStacks) and no more.
 // tests/contract/release-stacks-list.test.ts fails if a stack the scripts name is missing. Append only: [0] is the install's GitHub App stack for CI's proof.
@@ -556,7 +556,7 @@ function createPreflightProject(stack: Stack, args: PreflightProjectArgs): codeb
       ? "Closes the transition into Production, then runs the port guard on the Code tree with the private name list (#1242, L14)"
       : "Runs the port guard on the Code tree with the private name list, before Beta's writes (L14)",
     environment: {
-      buildImage: codebuild.LinuxArmBuildImage.AMAZON_LINUX_2023_STANDARD_3_0,
+      buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2023_5,
       computeType: codebuild.ComputeType.MEDIUM,
     },
     concurrentBuildLimit: 1,
@@ -640,7 +640,7 @@ function createModelGatewayProject(stack: Stack, args: ModelGatewayProjectArgs):
     description: `Runs Code's ${args.environment} model gateway release steps (image, deploy, check) (#1578)`,
     role,
     environment: {
-      buildImage: codebuild.LinuxArmBuildImage.AMAZON_LINUX_2023_STANDARD_3_0,
+      buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2023_5,
       computeType: codebuild.ComputeType.LARGE,
       privileged: true,
       environmentVariables: {
@@ -712,7 +712,7 @@ function betaProfileSetupCommands(): string[] {
 export function modelGatewayBuildSpec(environment: "beta" | "production"): codebuild.BuildSpec {
   const craneInstall = environment === "production"
     ? [
-        'curl -fsSL -o /tmp/crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_arm64.tar.gz"',
+        'curl -fsSL -o /tmp/crane.tar.gz "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"',
         'echo "${CRANE_SHA256}  /tmp/crane.tar.gz" | sha256sum -c -',
         "mkdir -p /opt/crane && tar -xzf /tmp/crane.tar.gz -C /opt/crane crane",
         'export PATH="/opt/crane:$PATH"',
@@ -789,7 +789,7 @@ export const PROMOTION_GATE_REASON = "Production waits for the owner - enable th
 export function releaseProjectSettings(logGroup: logs.ILogGroup) {
   return {
     environment: {
-      buildImage: codebuild.LinuxArmBuildImage.AMAZON_LINUX_2023_STANDARD_3_0,
+      buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2023_5,
       computeType: codebuild.ComputeType.LARGE,
       privileged: true,
     },
@@ -801,18 +801,18 @@ export function releaseProjectSettings(logGroup: logs.ILogGroup) {
 }
 
 /** The versions RELEASE_TOOL_INSTALL_COMMANDS reads. */
-export const RELEASE_TOOL_VARIABLES = { AWS_CLI_VERSION: AGENTX_RELEASE_AWS_CLI_VERSION, GITLEAKS_VERSION: "8.30.1", GITLEAKS_SHA256: "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080" } as const;
+export const RELEASE_TOOL_VARIABLES = { AWS_CLI_VERSION: AGENTX_RELEASE_AWS_CLI_VERSION, GITLEAKS_VERSION: "8.30.1", GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" } as const;
 
 /** Pinned Node, AWS CLI and gitleaks, installed under /opt (shared with the environment release pipeline). */
 export const RELEASE_TOOL_INSTALL_COMMANDS: readonly string[] = [
   'node_version="$(cat .node-version)"',
-  'node_archive="node-v${node_version}-linux-arm64.tar.xz"',
+  'node_archive="node-v${node_version}-linux-x64.tar.xz"',
   'curl -fsSL -o "/tmp/${node_archive}" "https://nodejs.org/dist/v${node_version}/${node_archive}"',
   'curl -fsSL "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" | grep " ${node_archive}$" | (cd /tmp && sha256sum -c -)',
   'mkdir -p /opt/node && tar -xJf "/tmp/${node_archive}" -C /opt/node --strip-components=1',
-  'curl -fsSL -o /tmp/awscliv2.zip "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-${AWS_CLI_VERSION}.zip"',
+  'curl -fsSL -o /tmp/awscliv2.zip "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"',
   "unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin",
-  'curl -fsSL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"',
+  'curl -fsSL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"',
   'echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -',
   "mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks",
   'export PATH="/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH"',

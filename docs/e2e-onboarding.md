@@ -15,7 +15,7 @@ Before saving E2E setup, AgentX shows the proposed setup and readiness commands,
 `project add` lists a browser or API target for every web or service `package.json` it finds (React Native packages get a mobile target and Electron packages a desktop target instead). A target is only runnable when Rovara can also build and start the app, which it can do for a Node.js app that:
 
 - has a `package.json` with a `start` script (and optionally a `build` script) at the root of the repository, and an npm lockfile next to it (`package-lock.json` or `npm-shrinkwrap.json`). Rovara runs `npm ci`, then `npm run build` if there is one, then `npm start`.
-- runs on Node 22 (the fixed image is `node:22.23.2-bookworm-slim`; today's executor image is built for arm64 only, and the move to x86 rebuilds it) and needs no outside service: no database, no docker-compose services, and no private package registry (an `.npmrc` is ignored and traffic to private networks is blocked).
+- runs on Node 22 (the fixed image is `node:22.23.2-bookworm-slim`; the executor image is built for linux/amd64) and needs no outside service: no database, no docker-compose services, and no private package registry (an `.npmrc` is ignored and traffic to private networks is blocked).
 - needs no secrets: environment variable names that contain TOKEN, SECRET, PASSWORD or API_KEY are refused.
 - is one repository: browser testing is set up for a project with one repository. Signed-in checks also need a form login described in the repository's `agentx.e2e` contract and a seed script; single sign-on, OAuth and multi-factor sign-in are not supported.
 

@@ -82,7 +82,7 @@ flowchart LR
   end
 
   subgraph Orchestrator[Hosted Slack orchestrator]
-    Fargate[ECS Fargate ARM64 service\nPi orchestrator, Rovara tools only]
+    Fargate[ECS Fargate x86_64 service\nPi orchestrator, Rovara tools only]
     Threads[(DynamoDB thread records)]
     Sessions[(S3 Pi session per thread)]
   end

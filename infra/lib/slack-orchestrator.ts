@@ -40,7 +40,7 @@ export class SlackOrchestratorStack extends Stack {
     const imageUri = new CfnParameter(this, "OrchestratorImageUri", {
       type: "String",
       allowedPattern: "^.+@sha256:[a-f0-9]{64}$",
-      description: "Immutable private ECR linux/arm64 Slack orchestrator image URI",
+      description: "Immutable private ECR linux/amd64 Slack orchestrator image URI",
     });
     const imageRepositoryName = new CfnParameter(this, "OrchestratorImageRepositoryName", {
       type: "String",
@@ -361,7 +361,7 @@ export class SlackOrchestratorStack extends Stack {
       networkMode: "awsvpc",
       cpu: "512",
       memory: "1024",
-      runtimePlatform: { cpuArchitecture: "ARM64", operatingSystemFamily: "LINUX" },
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
       executionRoleArn: executionRole.roleArn,
       taskRoleArn: taskRoleArn.valueAsString,
       containerDefinitions: [{

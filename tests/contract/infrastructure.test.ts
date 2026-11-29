@@ -209,10 +209,10 @@ describe("hosted Slack control-plane infrastructure", () => {
 describe("hosted Slack orchestrator service", () => {
   const template = Template.fromStack(new SlackOrchestratorStack(new App(), "TestSlackOrchestrator", { env: { region: "us-east-1" } }));
 
-  it("runs one ARM64 Fargate task with the control-plane task role and no public IP", () => {
+  it("runs one x86_64 Fargate task with the control-plane task role and no public IP", () => {
     template.hasResourceProperties("AWS::ECS::TaskDefinition", {
       RequiresCompatibilities: ["FARGATE"],
-      RuntimePlatform: { CpuArchitecture: "ARM64", OperatingSystemFamily: "LINUX" },
+      RuntimePlatform: { CpuArchitecture: "X86_64", OperatingSystemFamily: "LINUX" },
       TaskRoleArn: { Ref: "TaskRoleArn" },
       ContainerDefinitions: [Match.objectLike({
         Image: { Ref: "OrchestratorImageUri" },
@@ -780,7 +780,7 @@ describe("production release pipeline", () => {
       Name: AGENTX_BETA_RELEASE_PROJECT_NAME,
       ConcurrentBuildLimit: 1,
       TimeoutInMinutes: 120,
-      Environment: Match.objectLike({ Type: "ARM_CONTAINER", ComputeType: "BUILD_GENERAL1_LARGE", PrivilegedMode: true }),
+      Environment: Match.objectLike({ Type: "LINUX_CONTAINER", ComputeType: "BUILD_GENERAL1_LARGE", PrivilegedMode: true }),
     });
     template.hasResourceProperties("AWS::IAM::Role", { RoleName: AGENTX_BETA_BUILD_ROLE_NAME });
     template.hasParameter("BetaAccountId", { Type: "String", AllowedPattern: "^[0-9]{12}$" });
@@ -805,15 +805,15 @@ describe("production release pipeline", () => {
     expect(sids).not.toContain("ProductionWorkerRepository");
   });
 
-  it("runs the checked production release on one native ARM Docker build at a time", () => {
+  it("runs the checked production release on one native x86 Docker build at a time", () => {
     template.hasResourceProperties("AWS::CodeBuild::Project", {
       Name: AGENTX_RELEASE_PROJECT_NAME,
       ConcurrentBuildLimit: 1,
       TimeoutInMinutes: 120,
       Environment: Match.objectLike({
-        Type: "ARM_CONTAINER",
+        Type: "LINUX_CONTAINER",
         ComputeType: "BUILD_GENERAL1_LARGE",
-        Image: "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+        Image: "aws/codebuild/amazonlinux-x86_64-standard:5.0",
         PrivilegedMode: true,
       }),
     });
@@ -829,9 +829,9 @@ describe("production release pipeline", () => {
     expect(buildSpec).toContain("--require-existing-foundation");
     expect(buildSpec).not.toMatch(/--allow-dirty/);
     expect(buildSpec).toContain("sha256sum -c");
-    expect(buildSpec).toContain("awscli-exe-linux-aarch64-${AWS_CLI_VERSION}.zip");
+    expect(buildSpec).toContain("awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip");
     // The port guard's tests run the real secret scan: the release machine has the same pinned gitleaks as CI, checked before use.
-    expect(buildSpec).toContain("gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz");
+    expect(buildSpec).toContain("gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz");
     expect(buildSpec).toContain('echo \\"${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -');
     expect(buildSpec).toContain("/opt/gitleaks:$PATH");
     // #1118: tsc -b needs about 4 GB since mainline took code/next; without a larger heap the release's typecheck dies out of memory.

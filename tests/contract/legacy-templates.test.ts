@@ -59,7 +59,8 @@ const BOUNDED_STACK_PINS: Record<string, string> = {
   AgentXControlPlane: "bfb7355944966dd64bbfe6e9bb23634ea8d6fb338f922bd9a1c3ad01068f7410",
   AgentXProductionFoundation: "37cec1f7637591a8315345f8e5fe75bacf0f43e475e66837da41d805e743fd28",
   // #1614 (re-pin): the Slack stack lost exactly its two company mode parameters (CompanySignIn, SlackCompanyWorkspacesState) and their two container variables; the old value was 545e3b68...
-  AgentXSlackOrchestrator: "ef222171757ade8347ec9bec469aac7d844c9e7173405953f992da738af8d2d6",
+  // X86 PR-3 (2026-11-29): re-pinned for exactly the Fargate task definition's CpuArchitecture (ARM64 to X86_64) and the image URI description (linux/amd64); the named-templates snapshot shows the same two lines. Before: ef222171757ade8347ec9bec469aac7d844c9e7173405953f992da738af8d2d6.
+  AgentXSlackOrchestrator: "105833e0631cfbbfd436194f9d29ea9dd8f4b27719d5b2505902adb61ced14dd",
 };
 // The pins recorded just before RETAIN (code/next 0074f4139): holding after exactly the nine policies are put back is the proof RETAIN changed nothing else.
 // The control plane's pin recorded just before CODE-PUBLIC-URL (code/next f70b51001, the RETAIN pin above): holding after exactly the public API URL additions are taken out is the proof it changed nothing else.

@@ -77,14 +77,14 @@ export const INSTALL_ROWS = [
   installRow({
     part: "runtime", parameter: "WorkerImageUri",
     type: { kind: "text", pattern: "^.+@sha256:[a-f0-9]{64}$" }, default: "REQUIRED",
-    words: "Immutable private ECR linux/arm64 worker image URI",
+    words: "Immutable private ECR linux/amd64 worker image URI",
     class: "answer", declaredIn: "both",
     carriedBy: ["answers"],
   }),
   installRow({
     part: "runtime", parameter: "ExecutorImageUri",
     type: { kind: "text", pattern: "^(none|.+@sha256:[a-f0-9]{64})$" }, default: "none",
-    words: "Immutable private ECR linux/arm64 browser executor image URI, or none",
+    words: "Immutable private ECR linux/amd64 browser executor image URI, or none",
     class: "answer", declaredIn: "both",
     carriedBy: ["answers"],
   }),
@@ -648,7 +648,7 @@ export const INSTALL_ROWS = [
   installRow({
     part: "slack", parameter: "OrchestratorImageUri",
     type: { kind: "text", pattern: "^.+@sha256:[a-f0-9]{64}$" }, default: "REQUIRED",
-    words: "Immutable private ECR linux/arm64 Slack orchestrator image URI",
+    words: "Immutable private ECR linux/amd64 Slack orchestrator image URI",
     class: "answer", declaredIn: "both",
     carriedBy: ["answers"],
   }),
@@ -899,7 +899,7 @@ export const INSTALL_ROWS = [
   installRow({
     part: "gateway", parameter: "GatewayImageUri",
     type: { kind: "text", pattern: "^.+@sha256:[a-f0-9]{64}$" }, default: "REQUIRED",
-    words: "Immutable private ECR linux/arm64 Model Gateway image URI",
+    words: "Immutable private ECR linux/amd64 Model Gateway image URI",
     class: "answer", declaredIn: "named",
     carriedBy: ["answers"],
   }),
