@@ -25,6 +25,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.8": "4f34e6f9fde7d6e96e3a7f2e92ebecdab982cf0971acdb75a4db0902487e434b",
   // 1.9 (SCAN): the row `environment.scan` (GET /v1/dev/projects/{project}/environment/scan?repo=: one repository's free scan of its own files and CI as Environment lines with sources, versions, browser downloads and private package source names). Code first: an older client never calls the row.
   "1.9": "9afc866142d19be49a728da76d455298990bc880a9e507c59ba4fc20984ab4f5",
+  "1.10": "f15e7f533616fedd15e77d80b285fd081c9f1fffc2401af58567aba2d7d1962b",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
