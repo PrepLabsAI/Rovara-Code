@@ -361,12 +361,12 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
 }
 
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */
-export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string): Promise<void> {
+export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closeOperationId !== undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== expectedRevision || workflow.state === "COMPLETE") return;
   try {
-    await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps)));
+    await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop }));
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;
   }

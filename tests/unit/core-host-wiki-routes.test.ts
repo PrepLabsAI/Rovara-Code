@@ -141,7 +141,7 @@ describe("wiki read routes: isolation", () => {
     }
   });
 
-  it("a repository no longer in the project leaves nothing behind: its pages and cross-repo pages are deleted before the read", async () => {
+  it("a repository no longer in the project is not shown, and reading never deletes it (the cleanup belongs to the next write)", async () => {
     const repos: Record<string, Record<string, string[]>> = { [A]: { alpha: ["web", "api"] } };
     const w = world({ [`${A}/alpha/ada`]: "view" }, repos);
     await w.a.writePage("alpha", { ...page("web-page"), pageId: "repo-web", kind: "repo" });
@@ -152,6 +152,13 @@ describe("wiki read routes: isolation", () => {
     const after = await w.get(A, "ada", "/v1/app/projects/alpha/wiki");
     expect((after.body["pages"] as Array<{ pageId: string }>).map((entry) => entry.pageId)).toEqual(["repo-api"]);
     expect((await w.get(A, "ada", "/v1/app/projects/alpha/wiki/pages/repo-web")).status).toBe(404);
+    expect((await w.get(A, "ada", "/v1/app/projects/alpha/wiki/pages/connections/sources")).status).toBe(404);
+    expect(((await w.get(A, "ada", "/v1/app/projects/alpha/wiki/search?q=Text")).body["results"] as Array<{ pageId: string }>).map((entry) => entry.pageId)).toEqual(["repo-api"]);
+    // Nothing was deleted by those reads: the rows are still in the store.
+    expect(await w.a.readPage("alpha", "connections", "person")).toBeDefined();
+    expect(await w.a.readPage("alpha", "repo-web", "person")).toBeDefined();
+    // A write path clears them (the store's own prune, called by the build controls and the corrections routes).
+    await w.a.pruneRepositories("alpha", ["api"]);
     expect(await w.a.readPage("alpha", "connections", "person")).toBeUndefined();
   });
 });

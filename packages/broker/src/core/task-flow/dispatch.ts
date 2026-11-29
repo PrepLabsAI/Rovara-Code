@@ -9,6 +9,7 @@ import { acceptedCloseForRun, closeDeliveryReceipt, readAcceptedClose, retireClo
 // At least once, and idempotent: the queue may deliver a message twice, a crash can follow the delivery, and `deliver` is idempotent on the
 // operation id. The consumer therefore only moves an operation forward and never undoes a state a result has set.
 import {
+  CANCEL_REASON_FEATURE,
   CORE_DISPATCH_CLAIM_STALE_MS,
   AGENTX_PROTOCOL_VERSION,
   OrgIdSchema,
@@ -25,6 +26,7 @@ import {
   workerProjectDefinition,
   projectUseRefusal,
   type ProjectDefinition,
+  PREPARE_BEST_EFFORT_FEATURE,
   PREPARE_EGRESS_S3_FEATURE,
   browserRunnerMissingWords,
   projectAllowedS3Hosts,
@@ -49,7 +51,7 @@ import { environmentAtStart, environmentOfPins, unusableRepositories, withEnviro
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
-import { RUN_START_ACTION, cancelInvocation, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
+import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
 import { readWorkspace } from "./stage-machine.js";
@@ -218,12 +220,19 @@ async function feedbackApprovalRefusal(deps: TaskFlowDeps, operation: OperationR
   }
 }
 
+/** The words a cancel carries for a run stopped for money, and only to a worker that lists CANCEL_REASON_FEATURE (an older worker's strict parse would refuse the field and the cancel would fail). Any doubt: no reason, the cancel as before. */
+async function cancelReasonFor(deps: TaskFlowDeps, operation: OperationRecord): Promise<string | undefined> {
+  const reason = cancelReasonOf(operation);
+  if (reason === undefined || operation.machineId === undefined) return undefined;
+  try { return (await deps.machines.health(operation.machineId)).features.includes(CANCEL_REASON_FEATURE) ? reason : undefined; } catch { return undefined; }
+}
+
 /** A queued cancel handed to the worker that runs the operation (moved unchanged out of handleWorkerDispatch, train 5, complexity ratchet). */
 async function deliverQueuedCancel(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, cancelId: string): Promise<Outcome> {
   const workspace = operation.status === "CANCEL_REQUESTED" && operation.machineId !== undefined ? await readWorkspace(deps, operation.workspaceId) : undefined;
   if (workspace === undefined || operation.machineId === undefined) { await queue.ack(message.receiptHandle); return "dropped"; }
   try {
-    await deps.machines.deliver(operation.machineId, cancelInvocation(deps, workspace, operation, cancelId));
+    await deps.machines.deliver(operation.machineId, cancelInvocation(deps, workspace, operation, cancelId, await cancelReasonFor(deps, operation)));
   } catch (error) {
     if (error instanceof MachineError && error.retryable && message.receiveCount < CANCEL_DELIVERY_ATTEMPTS) { await queue.changeVisibility(message.receiptHandle, 1); return "retried"; }
     log(deps, { event: "task_flow.cancel_not_delivered", error: error instanceof MachineError ? error.code : error instanceof Error ? error.name : "unknown" });
@@ -465,7 +474,10 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   if (unusable !== undefined) return unusable;
   const forWorker = toWorker(withEnvironmentCommands(definition, environment));
   if (typeof forWorker === "string") return forWorker;
-  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features });
+  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features,
+    // A task's own start (best-effort setup, sent only to a worker that takes it) goes on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
+    bestEffort: spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE),
+    onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });
   if (typeof registries === "string") return registries;
   // Saved project images: a rebuild's preparation is sent with its job's lease token, taken now and put in THIS invocation only (never in what is stored; nothing here logs the payload). A refusal is a sentence and the
   // operation ends (fail closed); the registry's settle then ends the job. Any other preparation: nothing added.

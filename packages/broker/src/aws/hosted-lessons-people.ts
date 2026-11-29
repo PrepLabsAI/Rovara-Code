@@ -22,6 +22,7 @@ import { CompanySignInStore } from "../developer/company-membership.js";
 import { OtherCompanyError, type HostedApprovers, type HostedLessonPeople } from "../lessons/hosted-people.js";
 import { MERGE_HOPS_MAX } from "./install-company.js";
 import { hostedDisplayNameOf, membershipWithRoleFromDynamo, personStandingFromDynamo, projectGrantRoleFromDynamo } from "./core-engine-root.js";
+import { roleMay } from "../developer/role-may.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -118,8 +119,8 @@ export function createHostedLessonsPeople(base: HostedLessonsPeopleBase): (compa
       if (typeof project !== "string" || !PROJECT_NAME.test(project)) return false;
       const membership = await membershipOf(personId);
       if (membership === undefined || membership.companyId !== company) return false;
-      if (membership.role === "owner" || membership.role === "admin") return true;
-      return (await grantOf(personId, project)) !== undefined;
+      if (roleMay(membership.role, "project.read")) return true;
+      return roleMay(membership.role, "project.read", { name: project, role: await grantOf(personId, project) });
     }
 
     return {
@@ -130,8 +131,8 @@ export function createHostedLessonsPeople(base: HostedLessonsPeopleBase): (compa
         const answers = await mapLimited(rows, async (row) => {
           const live = await membershipOf(row.personId);
           if (live === undefined || live.companyId !== company) return { row, owner: false, eligible: false };
-          const admin = live.role === "owner" || live.role === "admin";
-          const maintainer = !admin && scope !== undefined && (await grantOf(row.personId, scope)) === "administrator";
+          const admin = roleMay(live.role, "project.knowledge");
+          const maintainer = !admin && scope !== undefined && roleMay(live.role, "project.knowledge", { name: scope, role: await grantOf(row.personId, scope) });
           return { row, owner: live.role === "owner", eligible: admin || maintainer };
         });
         const ownerIds = answers.filter((answer) => answer.owner).map((answer) => answer.row.personId).sort();

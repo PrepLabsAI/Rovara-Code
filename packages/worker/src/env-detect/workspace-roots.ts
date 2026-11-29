@@ -1,9 +1,9 @@
 // Static workspace declarations only: never evaluate repository code or invoke a build tool.
 import { posix } from "node:path";
 import { boundedReader, ENV_DETECT_MAX_PATHS } from "./index.js";
-import { blankBlocks } from "./java.js";
+import { blankBlocks } from "@agentx/environment";
 import { blocksBetween } from "./types.js";
-import { parseSafeYaml } from "./safe-yaml.js";
+import { parseSafeYaml } from "@agentx/environment";
 
 const MANIFEST = /(?:^|\/)(?:package\.json|project\.json|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?)$/u;
 const DEFINITIONS = new Set(["package.json", "pnpm-workspace.yaml", "nx.json", "workspace.json", "turbo.json", "settings.gradle", "settings.gradle.kts", "pyproject.toml", "pom.xml"]);

@@ -49,6 +49,7 @@ import { createTaskTestEnvironment } from "../../core/test-env/seam.js";
 import { savedEnvDispatchLeaseFor } from "../../core/test-env/saved-env-dispatch-lease.js";
 import { hostedServiceCatalog } from "../hosted-test-services.js";
 import { createWikiForStep } from "../../core/wiki/agent-context.js";
+import { companyRegistryEntriesOnly, companyRegistryStoreOf } from "../../core/project-registries/company-registry-store.js";
 import { wikiBuildEndedHook } from "../../core/wiki-build/wiring.js";
 import { createDispatcherLearned, type DispatcherLessonsOptions } from "./dispatcher-lessons.js";
 import { createStandingInstructions } from "../../core/instructions/step-block.js";
@@ -325,6 +326,9 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
           ...unreportedSettle(inputs, registry, companyId, now) }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended (this company's store only).
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }),
+        // REGISTRY-WIRE: the dispatcher builds the PREPARE payload, so it lists the company's package registries (host and scopes, read from this company's settings rows). It never reads a token (the worker asks the broker's exchange
+        // for it), so this store has no secret behind it and the dispatcher needs no company-secrets role.
+        projectRegistries: { company: companyRegistryStoreOf(companyId, companyRegistryEntriesOnly({ store: registry.require("storage"), now: () => now().getTime() })) },
         ...(inputs.moneyStop === undefined ? {} : { moneyStop: inputs.moneyStop(registry, companyId) }),
         ...(inputs.taskCapUsd === undefined ? {} : { taskCapUsd: inputs.taskCapUsd(registry, companyId) }),
         // L4-ART: the flow's reader of saved documents (the approved plan, a diff, the eval rounds), held to THIS company's own workspaces (an outside key or another company's workspace reads as "not there").

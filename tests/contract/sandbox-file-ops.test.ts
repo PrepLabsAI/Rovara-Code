@@ -7,6 +7,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, s
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { secretShapedSegments } from "@agentx/contracts";
 import { FILE_OPS_NODE_FLAGS } from "../../packages/worker/src/file-ops-exec.js";
 import { processEnded } from "../support/process-liveness.js";
 import {
@@ -15,6 +16,7 @@ import {
   globToRegExp,
   parseRequestArgument,
   runFileOp,
+  secretNamed,
   type SandboxFileRequest,
   type SandboxFileResponse,
 } from "../../packages/worker/src/sandbox-file-ops.js";
@@ -93,6 +95,18 @@ describe("sandbox-file-ops (no filesystem)", () => {
   it("refuses a root that is not an absolute path, without touching any file", async () => {
     expect(failure(await runFileOp({ root: "relative", op: "exists", path: "a" }))).toBe("INVALID");
     expect(failure(await runFileOp({ root: "/ws/", op: "exists", path: "a" }))).toBe("INVALID");
+  });
+});
+
+describe("the helper's copy of the secret-name rules (no filesystem)", () => {
+  it("judges every name exactly as the contracts' definition does, with a repository judged from its own root", () => {
+    const paths = [".env", ".env.local", "a/.ENV", "config/credentials.yml", "key.pem", "id_rsa", "id_rsa.pub", "src/secrets/db.ts", "secrets", "my-secrets/x.ts", "secretary/notes.txt", "src/app.ts", "src/environment.ts", ".git/config", "certs/ca.crt",
+      "service-account-prod.json", "terraform.tfstate.backup", "keys/a.txt", "docs/keys.md", "kubeconfig", ".npmrc", "a/b/.aws/credentials", "README.md"];
+    for (const path of paths) {
+      expect(secretNamed(path.split("/")), path).toBe(secretShapedSegments(path.split("/")));
+      expect(secretNamed(["repo", "api", ...path.split("/")]), `repo/api/${path}`).toBe(secretShapedSegments(path.split("/")));
+    }
+    expect(secretNamed(["repo", "secrets-service", "src", "app.ts"])).toBe(false);
   });
 });
 
@@ -432,3 +446,53 @@ function runHelperProcess(request: Record<string, unknown>, options: { stdin?: B
     child.stdin.end(options.stdin);
   });
 }
+
+
+onLinux("sandbox-file-ops with refuseSecretNames (the wiki builder's session)", () => {
+  const WIKI_SECRET = "WIKI-CANARY-ENV-VALUE";
+  beforeEach(async () => {
+    await mkdir(join(root, "repo", "api", "src"), { recursive: true });
+    await mkdir(join(root, "repo", "api", "config", "secrets"), { recursive: true });
+    await writeFile(join(root, "repo", "api", ".env"), WIKI_SECRET);
+    await writeFile(join(root, "repo", "api", "config", "secrets", "db.txt"), WIKI_SECRET);
+    await writeFile(join(root, "repo", "api", "src", "app.ts"), `export const started = true; // ${"API_TOKEN"}\n`);
+    await symlink("../.env", join(root, "repo", "api", "src", "config.txt"));
+    await symlink("../config/secrets", join(root, "repo", "api", "src", "vault"));
+    await writeFile(join(root, "real", "notes.txt"), "plain notes");
+    await symlink("../../../real", join(root, "repo", "api", "src", "real-link"));
+  });
+  const wiki = (request: Record<string, unknown>) => op({ refuseSecretNames: true, ...request });
+
+  it("a link to a .env is the .env: read, access, stat and an explicit-path search all say the file is not there; without the flag the same link reads (the control)", async () => {
+    expect(contentOf(await op({ op: "readFile", path: "repo/api/src/config.txt" }))).toBe(WIKI_SECRET);
+    for (const request of [{ op: "readFile", path: "repo/api/.env" }, { op: "readFile", path: "repo/api/src/config.txt" }, { op: "access", path: "repo/api/src/config.txt" }, { op: "stat", path: "repo/api/src/config.txt" },
+      { op: "grep", pattern: "CANARY", path: "repo/api/src/config.txt", limit: 10 }, { op: "readFile", path: "repo/api/src/vault/db.txt" }, { op: "readdir", path: "repo/api/src/vault" }]) {
+      expect(failure(await wiki(request)), JSON.stringify(request)).toBe("ENOENT");
+    }
+    expect(contentOf(await wiki({ op: "readFile", path: "repo/api/src/app.ts" }))).toContain("started");
+    expect(contentOf(await wiki({ op: "readFile", path: "repo/api/src/real-link/notes.txt" }))).toBe("plain notes");
+  });
+
+  it("a search never returns a line of a file holding a private key block, whatever the file is called; without the flag it does (the control)", async () => {
+    await mkdir(join(root, "repo", "api", "deploy"), { recursive: true });
+    await writeFile(join(root, "repo", "api", "deploy", "prod.txt"), "-----BEGIN PRIVATE KEY-----\nMIIEpAKEYBODY-77\n-----END PRIVATE KEY-----\n");
+    await writeFile(join(root, "repo", "api", "deploy", "readme.txt"), "MIIEpA starts a key\n");
+    expect(JSON.stringify(await op({ op: "grep", pattern: "MIIEpA", path: "repo/api", limit: 100 }))).toContain("KEYBODY");
+    const searched = JSON.stringify(await wiki({ op: "grep", pattern: "MIIEpA", path: "repo/api", limit: 100 }));
+    expect(searched).not.toContain("KEYBODY");
+    expect(searched).toContain("readme.txt");
+    expect(JSON.stringify(await wiki({ op: "grep", pattern: "MIIEpA", path: "repo/api/deploy/prod.txt", limit: 100 }))).not.toContain("KEYBODY");
+  });
+
+  it("a listing, a glob and a search of a folder leave the secret names out", async () => {
+    const listing = await wiki({ op: "readdir", path: "repo/api" });
+    expect(JSON.stringify(listing)).not.toMatch(/\.env|secrets/u);
+    expect(JSON.stringify(listing)).toContain("src");
+    const found = await wiki({ op: "glob", pattern: "**/*", cwd: "repo/api", ignore: [], limit: 100 });
+    expect(JSON.stringify(found)).not.toMatch(/\.env|secrets|db\.txt/u);
+    expect(JSON.stringify(found)).toContain("app.ts");
+    const searched = await wiki({ op: "grep", pattern: "CANARY|API_TOKEN", path: "repo/api", limit: 100 });
+    expect(JSON.stringify(searched)).not.toContain("CANARY");
+    expect(JSON.stringify(searched)).toContain("app.ts");
+  });
+});

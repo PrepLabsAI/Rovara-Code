@@ -112,6 +112,11 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); } catch (error) { throw error instanceof AgentXError ? error : unavailable(); }
 }
 
+/** The cleanup of a repository that left the project runs on a write only: a read deletes nothing. */
+async function pruneOnWrite(method: string, store: WikiStore, project: string, repositories: readonly string[]): Promise<void> {
+  if (method === "POST") await guarded(async () => await store.pruneRepositories(project, repositories));
+}
+
 /** One request on a correction path (`isWikiCorrectionPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedWikiCorrections(input: HostedWikiCorrectionsInput): Promise<BrokerResponse> {
   try {
@@ -133,7 +138,8 @@ export async function routeHostedWikiCorrections(input: HostedWikiCorrectionsInp
     if ((route.action === "approve_note" || route.action === "resolve_marks" || route.action === "disputed" || route.action === "gaps") && !isMaintainer(role)) throw forbidden(WIKI_NEEDS_MAINTAINER);
     const store = createWikiStore({ store: input.store, companyId: input.companyId, now: input.now });
     const ctx: Ctx = { input, store, project, role, repositories };
-    await guarded(async () => await store.pruneRepositories(project, repositories));
+    // A read deletes nothing (a short repository list on a GET must never lose pages): pages of a repository that left the project are left out of what is read, and the next write clears them.
+    await pruneOnWrite(route.method, store, project, repositories);
     if (route.action === "disputed") return json(200, await disputedAnswer(ctx));
     if (route.action === "gaps") return json(200, AnswerGapsResponseSchema.parse(await guarded(async () => await listGaps(store, project))));
     let pageId: string;
@@ -164,7 +170,7 @@ interface Ctx { input: HostedWikiCorrectionsInput; store: WikiStore; project: st
 
 async function readPerson(ctx: Ctx, pageId: string): Promise<WikiPageRead> {
   const read = await guarded(async () => await ctx.store.readPage(ctx.project, pageId, "person"));
-  if (read === undefined) throw pageNotFound();
+  if (read === undefined || !read.page.repos.every((entry) => ctx.repositories.includes(entry.repo))) throw pageNotFound();
   return read;
 }
 
@@ -295,7 +301,7 @@ async function resolveMarks(ctx: Ctx, pageId: string) {
 
 const DISPUTED_PAGES_AT_ONCE = 8;
 async function disputedAnswer(ctx: Ctx) {
-  const index = await guarded(async () => await ctx.store.readIndex(ctx.project));
+  const index = (await guarded(async () => await ctx.store.readIndex(ctx.project))).filter((entry) => entry.repos.every((repo) => ctx.repositories.includes(repo.repo)));
   const items: Array<Record<string, unknown>> = [];
   let more = false;
   // The list is bounded (`WIKI_DISPUTED_MAX`): a person who marks many claims, or marks that pile up, can never make the answer too big to send. The oldest pages first; `more` says the list was cut.

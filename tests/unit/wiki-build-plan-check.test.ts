@@ -125,6 +125,27 @@ class MemoryCache implements WikiCheckCache {
   async put(entries: ReadonlyArray<[string, unknown]>) { for (const [hash, verdict] of entries) this.rows.set(hash, verdict); }
 }
 
+describe("the page check and secret-shaped files", () => {
+  it("never reads a cited .env or key, and a sentence resting on one is dropped like one whose file is not there (even when an earlier verdict was cached as found)", async () => {
+    const secret = "API_TOKEN=CANARY-ENV-VALUE";
+    const { read, calls } = reader({ ...FILES, [`api:.env@${API_SHA}`]: secret, [`api:config/secrets/db.ts@${API_SHA}`]: "export const password = 'hunter2hunter2';" });
+    const draft = draftOf({ pageId: "repo-api", sections: [{ heading: "Config", claims: [
+      { sentence: "The token is set in `API_TOKEN`.", citations: [cite(1, secret, { path: ".env" })] },
+      { sentence: "The password is set in `password`.", citations: [cite(1, "export const password = 'hunter2hunter2';", { path: "config/secrets/db.ts" })] },
+      { sentence: "A refund starts in `refundOrder`.", citations: [cite(2, "export async function refundOrder(orderId: string) {")] },
+    ] }] });
+    const cache = new MemoryCache();
+    // An earlier run cached the .env quote as found: a secret-shaped file is still not trusted from the cache.
+    cache.rows.set(citationCacheHash(cite(1, secret, { path: ".env" }), `commit:${API_SHA}`), { outcome: "source_found" });
+    const result = await checkWikiPage({ read, plan, draft, pins, taskId: TASK, now, cache });
+    expect(calls.map((call) => call.path)).toEqual(["src/refund.ts"]);
+    expect(result.claimsKept).toBe(1);
+    expect(result.claimsDropped).toBe(2);
+    expect(JSON.stringify(result.page)).not.toContain("CANARY");
+    expect(result.dropped).toEqual({ source_not_found: 2 });
+  });
+});
+
 describe("the page check", () => {
   it("keeps a cited sentence as a store page (every claim found, at the pinned commit) with Rovara's own title and the first kept sentence as summary", async () => {
     const { read } = reader(FILES);

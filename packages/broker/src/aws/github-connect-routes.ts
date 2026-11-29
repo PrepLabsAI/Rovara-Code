@@ -33,6 +33,7 @@ import { SESSION_BINDING_PATTERN, sameSessionBinding, sessionBindingOf } from ".
 import type { AdaptedHttpRequest } from "./lambda.js";
 import type { ControlledInstallation } from "../plugins/code-host/github/user-authorization.js";
 import type { GithubInstallationBindings, PersonClaimOutcome } from "./github-credentials.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const GITHUB_CONNECT_PATH = "/v1/dev/company/github";
 export const START_AGAIN = "Start again from Rovara.";
@@ -125,8 +126,6 @@ async function liveMembership(ctx: GithubConnectContext, caller: DeveloperCaller
   } catch { throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN); }
 }
 
-const isAdmin = (member: z.infer<typeof Membership>) => member.role === "admin" || member.role === "owner";
-
 /** Mints and stores (hashed) a state or a ticket for this company, person and session. */
 /** The state rows keep a digest of the caller's sign-in session, so a caller with none (a registered service's own token has no sign-in session) never mints or spends one. */
 const sessionBindingOfCaller = (caller: DeveloperCaller): string => {
@@ -204,7 +203,7 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
   if (request.method !== "POST") throw routeNotServed("not found");
 
   if (url.pathname === CONNECT) {
-    if (!isAdmin(member)) throw agentXError("FORBIDDEN", CONNECT_ADMIN_ONLY);
+    if (!roleMay(member.role, "company.connect")) throw agentXError("FORBIDDEN", CONNECT_ADMIN_ONLY);
     if (!ConnectBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "connecting GitHub takes no body");
     let slug: string; let client: { clientId: string } | undefined;
     try { [slug, client] = await Promise.all([ctx.wiring.github.appSlug(), ctx.wiring.github.oauthClient()]); }
@@ -222,7 +221,7 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
   }
 
   // Claim and choose: every refusal before the GitHub check passes is the one answer.
-  if (!isAdmin(member)) throw startAgain();
+  if (!roleMay(member.role, "company.connect")) throw startAgain();
 
   if (url.pathname === CLAIM) {
     const parsed = ClaimBody.safeParse(body(request));
@@ -292,7 +291,7 @@ async function readConnections(ctx: GithubConnectContext, companyId: string): Pr
  * them), then the conditional unbind with its audit row. The answer: GitHub's page where the installation itself is removed.
  */
 async function disconnect(ctx: GithubConnectContext, member: z.infer<typeof Membership>, personId: string, rawId: string, webApp: boolean): Promise<unknown> {
-  if (member.role !== "owner") throw agentXError("FORBIDDEN", DISCONNECT_OWNER_ONLY);
+  if (!roleMay(member.role, "company.disconnect")) throw agentXError("FORBIDDEN", DISCONNECT_OWNER_ONLY);
   // Owner DEC 254zzz99: a disconnect is made only from the Rovara website's own client (never the CLI's or an AI tool's token), after the owner rule.
   if (!webApp) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
   const parsed = /^[1-9][0-9]{0,15}$/.test(rawId) ? InstallationId.safeParse(Number(rawId)) : undefined;

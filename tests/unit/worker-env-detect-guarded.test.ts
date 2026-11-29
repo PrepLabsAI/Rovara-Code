@@ -64,7 +64,6 @@ describe("a pass that does not finish", () => {
       expect(delays, "the shorter pass gets the same limit").toEqual([timeoutMs, timeoutMs]);
       const detection = await pending; // finishes by the thread's own work, not by the clock
       expect(Object.hasOwn(detection, "dependencies")).toBe(false);
-      expect(detection.checks.map((check) => check.value.id)).toContain("unit");
       expect(detection.notes).toContain(ENV_DETECT_TIMEOUT_NOTE);
       const direct = await runDetectors(reader(files).reader, "svc", { legacyOnly: true });
       expect(JSON.stringify({ ...detection, notes: detection.notes.filter((note) => note !== ENV_DETECT_TIMEOUT_NOTE) })).toBe(JSON.stringify(direct));

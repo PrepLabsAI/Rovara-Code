@@ -19,6 +19,7 @@ import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { offeredEngineModels, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { COMPANY_LEARNING_MODEL_ENTITY, companyLearningModelKey, isLearnableModel, readCompanyLearningModel } from "../core-host/company-learning-model.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_LEARNING_MODEL_PATH = "/v1/dev/company/learning-model";
 export const COMPANY_LEARNING_MODEL_AUDIT_ENTITY = "COMPANY_LEARNING_MODEL_AUDIT";
@@ -94,7 +95,7 @@ export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext
   }
 
   // PUT: the live role first (nobody learns more than "owner or admin"), then the body, then the gateway's live list for this company.
-  if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", LEARNING_MODEL_ADMIN_ONLY);
+  if (!roleMay(member.role, "company.learning_model")) throw agentXError("FORBIDDEN", LEARNING_MODEL_ADMIN_ONLY);
   const parsed = CompanyLearningModelBodySchema.safeParse(bodyOf(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", LEARNING_MODEL_BODY_INVALID);
   const chosen = parsed.data.model;

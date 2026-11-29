@@ -149,7 +149,7 @@ describe("the project's setup limits: who may read and who may change", () => {
     expect(token.body).toEqual({ error: { code: "FORBIDDEN", message: NOT_FOR_SCRIPT_TOKENS } });
     const bare = createCoreDevRoutes({ app: h.app, companyOf: async () => ({ companyId: FAKE_COMPANY, role: "owner" }), wiring: () => ({ origin: () => "https://api.example" }) });
     const answer = await bare.route(put(change(0, { commands: 5 })), owner);
-    expect(JSON.parse(answer!.body)).toEqual({ error: { code: "NOT_FOUND", message: NOT_ON_THE_CORE_YET } });
+    expect(JSON.parse(answer!.body)).toEqual({ error: { code: "NOT_FOUND", message: NOT_ON_THE_CORE_YET, reason: "route_not_served" } });
     expect(await rowOf(h.world)).toBeUndefined();
   });
 

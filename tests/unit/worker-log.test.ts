@@ -288,7 +288,9 @@ describe("worker invocation log lines", () => {
     expect(lines[1]!.line).not.toContain("owner");
   });
 
-  it("logs a cancellation before it writes the journal, as a failure does", async () => {
+  // STOP-SHOW review (item 3): the line is written once the end is decided, after the journal write, so it never says "failed" or "succeeded" for an end the journal turned into the cancel's CANCELLED.
+  // A journal fault still leaves the line: the worker records the end without throwing, so the line is written whatever the journal did.
+  it("logs a cancellation once its end is decided, and still logs it when the journal cannot take the end", async () => {
     const order: string[] = [];
     const root = await mkdtemp(join(tmpdir(), "agentx-worker-log-order-"));
     const journal = new OperationJournal(root);
@@ -298,9 +300,17 @@ describe("worker invocation log lines", () => {
       log: (_level, line) => { order.push(`log:${(JSON.parse(line) as { outcome?: string }).outcome ?? "started"}`); },
     });
     await handleWorkerRequest(invocationRequest(taskInvocation()), state);
-    await vi.waitFor(() => expect(order).toContain("journal:CANCELLED"));
-    expect(order.indexOf("log:cancelled")).toBeGreaterThan(-1);
-    expect(order.indexOf("log:cancelled")).toBeLessThan(order.indexOf("journal:CANCELLED"));
+    await vi.waitFor(() => expect(order).toContain("log:cancelled"));
+    expect(order.indexOf("journal:CANCELLED")).toBeGreaterThan(-1);
+    expect(order.indexOf("journal:CANCELLED")).toBeLessThan(order.indexOf("log:cancelled"));
+
+    const faulty: string[] = [];
+    const faultyJournal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-worker-log-fault-")));
+    const real = faultyJournal.transition.bind(faultyJournal);
+    vi.spyOn(faultyJournal, "transition").mockImplementation((id, status, ...rest) => status === "CANCELLED" ? Promise.reject(new Error("disk full")) : real(id, status, ...rest));
+    const faultyState = createWorkerServerState(faultyJournal, { execute: async () => { throw new WorkerOperationCancelledError("c"); } }, { log: (_level, line) => { faulty.push(line); } });
+    await handleWorkerRequest(invocationRequest(taskInvocation()), faultyState);
+    await vi.waitFor(() => expect(faulty.some((line) => line.includes("invocation.finished") && line.includes('"outcome":"cancelled"'))).toBe(true));
   });
 
   it("cannot throw out of the start line, whatever the invocation looks like", () => {

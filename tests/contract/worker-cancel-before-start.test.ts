@@ -155,3 +155,41 @@ describe("the worker's close check while another operation is active (review I2)
     await expect(closeInvocationResult("/nonexistent-root", () => true)).rejects.toMatchObject({ code: "WORKSPACE_BUSY" });
   });
 });
+
+describe("a cancel that carries the reason it was asked for", () => {
+  it("hands the reason to the running operation's abort, and an ordinary cancel hands none", async () => {
+    for (const reason of ["The limit's words.", undefined] as const) {
+      const store = await journal();
+      const controller = new WorkerCancellationController();
+      const target = randomUUID();
+      await store.accept(taskInvocation(target));
+      const heard: Array<string | undefined> = [];
+      controller.register(target, { abort: async (why?: string) => { heard.push(why); } });
+      const invocation = cancelOf(target);
+      await executeWorkerCancelInvocation(reason === undefined ? invocation : { ...invocation, payload: { targetOperationId: target, reason } }, controller, store);
+      expect(heard).toEqual([reason]);
+    }
+  });
+});
+
+describe("the run writes its own end before the cancel does (the reverse of the race)", () => {
+  it("a run that finished on its own was not stopped: the cancel fails as it does for any finished operation", async () => {
+    const store = await journal();
+    const controller = new WorkerCancellationController();
+    const target = randomUUID();
+    await store.accept(taskInvocation(target));
+    controller.register(target, { abort: async () => { await store.transition(target, "SUCCEEDED"); } });
+    await expect(executeWorkerCancelInvocation(cancelOf(target), controller, store)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await store.get(target))?.status).toBe("SUCCEEDED");
+  });
+
+  it("a run that wrote its own stop first is a stop: the cancel answers CANCELLED", async () => {
+    const store = await journal();
+    const controller = new WorkerCancellationController();
+    const target = randomUUID();
+    await store.accept(taskInvocation(target));
+    controller.register(target, { abort: async () => { await store.transition(target, "INTERRUPTED", "x"); } });
+    await expect(executeWorkerCancelInvocation(cancelOf(target), controller, store)).resolves.toMatchObject({ status: "CANCELLED" });
+    expect((await store.get(target))?.status).toBe("INTERRUPTED");
+  });
+});

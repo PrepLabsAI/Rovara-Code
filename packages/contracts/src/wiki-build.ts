@@ -194,7 +194,7 @@ export const WIKI_BUILD_WORDS = {
   noRepositories: "This project has no repository Rovara can read, so there is nothing to build.",
   noMap: "Map the project's files first, then build the wiki.",
   nothingToContinue: "There is no stopped wiki build to continue.",
-  raiseCap: "This wiki build already used its spending limit. Raise the limit, then continue.",
+  raiseCap: "This wiki build used its own spending limit, and that limit cannot be changed from this page yet. The pages it finished are kept and can be read. Refresh now writes the pages that are missing.",
   built: "Wiki built.",
   budget_used: "The wiki build reached its spending limit. It kept the pages it finished.",
   pages_used: "The wiki build reached its page limit. It kept the pages it finished.",

@@ -7,13 +7,14 @@
 // Who set each line is Code's word, never the caller's: a line identical to one in the revision the save was made from keeps that line's source; every other line is `person`. The person route is the only door open now;
 // auto-save and the Get ready session add theirs with their own rules (SAVE, SESSION), so `via` is `person` and nothing else is accepted here.
 import {
-  agentXError, canonicalJson, inlineEnvEntries, parseCommandLine, projectCommandEnvProblems, projectMetaKey, redactText, remoteCodeReason, shellLineOf, when,
+  agentXError, canonicalJson, projectMetaKey, shellLineOf, when,
   type AgentXError, type AuditSink, type DocumentStore, type OrgId, type TransactItem,
 } from "@agentx/contracts";
-import { ENVIRONMENT_LIMITS, ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentRevision, type EnvironmentSaveRequest, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
+import { ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentRevision, type EnvironmentSaveRequest, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
+import { lineProblem, type LineProblem } from "@agentx/environment";
 import { projectIncarnationSettlement, requireProjectIncarnation } from "../project-incarnation.js";
 import {
-  ENVIRONMENT_STEP_SECONDS, environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironment, readEnvironmentPointer, readEnvironmentRevision,
+  environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironment, readEnvironmentPointer, readEnvironmentRevision,
   type EnvironmentRepository,
 } from "./store.js";
 
@@ -138,13 +139,11 @@ function inheritedSource<T extends { source: EnvironmentSource }>(unused: T[], s
  * field, never the line's text. Returns the command the line becomes.
  */
 function refuseLine(text: string, repository: EnvironmentRepository, source: EnvironmentSource, field: string) {
-  if (text.length > ENVIRONMENT_LIMITS.lineChars) throw invalid(`${field}: too long`);
-  let command;
-  try { command = parseCommandLine(text, repository.path, ENVIRONMENT_STEP_SECONDS); } catch { throw invalid(`${field}: this is not one plain command line`); }
-  const env = Object.fromEntries(inlineEnvEntries(text).map((word) => [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)]));
-  if (projectCommandEnvProblems(env).length > 0) throw invalid(`${field}: it sets an environment variable the system owns or that looks like a secret`);
-  // A secret is refused whoever typed it (the line is stored for good, shown to every member and sent to every worker); downloading and running code only from a line that was not typed by a person.
-  if (redactText(text) !== text) throw invalid(`${field}: it holds a secret`);
-  if (source.kind !== "person" && remoteCodeReason(text) !== undefined) throw invalid(`${field}: it downloads and runs code`);
-  return command;
+  const result = lineProblem(text, repository.path, source.kind === "person");
+  if ("command" in result) return result.command;
+  throw invalid(`${field}: ${LINE_WORDS[result.problem]}`);
 }
+const LINE_WORDS: Record<LineProblem, string> = {
+  too_long: "too long", not_plain: "this is not one plain command line", env: "it sets an environment variable the system owns or that looks like a secret",
+  secret: "it holds a secret", remote_code: "it downloads and runs code",
+};

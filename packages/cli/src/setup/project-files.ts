@@ -34,7 +34,6 @@ const API = "https://api.github.com";
 export const SETUP_TIMEOUT = 900;
 /** Seconds a test (readiness) command may run. */
 export const TEST_TIMEOUT = 1800;
-const NPM_PLACEHOLDER = /no test specified/;
 /** A repository's file is untrusted content: never hold more of it than this in memory. Every
  * build file this module reads (package.json, pyproject.toml, requirements.txt, a Makefile) states
  * what it needs near the top, so a cap this size never changes what is proposed for a real project. */
@@ -49,12 +48,6 @@ function safeSnapshotPath(path: string): boolean {
   return path.length > 0 && path.length <= 1024 && !path.startsWith("/") && !path.includes("\\")
     && !path.split("/").some((part) => part === "" || part === "." || part === ".." || forbiddenSnapshotPart.test(part));
 }
-
-export const BUILD_FILES: readonly string[] = [
-  "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
-  "pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt",
-  "go.mod", "Cargo.toml", "Makefile",
-];
 
 /** Reads at most `maxBytes` of the response body. When the runtime gives a streaming body, reading
  * stops (and the connection is cancelled) as soon as the cap is reached, so an oversized file is
@@ -213,47 +206,6 @@ export function parseCommandLine(line: string, cwd: string, timeoutSeconds: numb
   }
   const [executable, ...args] = words as [string, ...string[]];
   return { cwd, executable, args, timeoutSeconds };
-}
-
-export function commandLine(command: ProjectCommand): string {
-  return [command.executable, ...command.args].map((word) => (/[\s"']/.test(word) ? JSON.stringify(word) : word)).join(" ");
-}
-
-export interface ProposedCommands { setup: ProjectCommand[]; readiness: ProjectCommand[]; basis: string[] }
-
-export function proposeCommands(files: Readonly<Record<string, string | undefined>>, cwd: string): ProposedCommands {
-  const has = (name: string) => files[name] !== undefined;
-  const setup: ProjectCommand[] = [];
-  const readiness: ProjectCommand[] = [];
-  const basis: string[] = [];
-  const add = (target: ProjectCommand[], line: string, why: string) => {
-    target.push(parseCommandLine(line, cwd, target === setup ? SETUP_TIMEOUT : TEST_TIMEOUT));
-    basis.push(`${why}: ${line}`);
-  };
-  if (has("package.json")) {
-    const tool = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : "npm";
-    const install = tool === "npm" ? (has("package-lock.json") ? "npm ci" : "npm install") : `${tool} install --frozen-lockfile`;
-    const lock = tool === "pnpm" ? "pnpm-lock.yaml" : tool === "yarn" ? "yarn.lock" : has("package-lock.json") ? "package-lock.json" : undefined;
-    add(setup, install, lock === undefined ? "package.json" : `package.json and ${lock}`);
-    let test: unknown;
-    try { test = (JSON.parse(files["package.json"]!) as { scripts?: { test?: unknown } }).scripts?.test; } catch { test = undefined; }
-    if (typeof test === "string" && !NPM_PLACEHOLDER.test(test)) add(readiness, `${tool} test`, "package.json's test script");
-  } else if (has("pyproject.toml")) {
-    const pyproject = files["pyproject.toml"]!;
-    const pytest = /pytest/.test(pyproject);
-    if (has("uv.lock")) { add(setup, "uv sync", "pyproject.toml and uv.lock"); if (pytest) add(readiness, "uv run pytest", "pytest in pyproject.toml"); }
-    else if (has("poetry.lock")) { add(setup, "poetry install", "pyproject.toml and poetry.lock"); if (pytest) add(readiness, "poetry run pytest", "pytest in pyproject.toml"); }
-    else { add(setup, "python3 -m pip install -e .", "pyproject.toml"); if (pytest) add(readiness, "python3 -m pytest", "pytest in pyproject.toml"); }
-  } else if (has("requirements.txt")) {
-    add(setup, "python3 -m pip install -r requirements.txt", "requirements.txt");
-    if (/^pytest\b/m.test(files["requirements.txt"]!)) add(readiness, "python3 -m pytest", "pytest in requirements.txt");
-  } else if (has("go.mod")) {
-    add(setup, "go mod download", "go.mod"); add(readiness, "go test ./...", "go.mod");
-  } else if (has("Cargo.toml")) {
-    add(setup, "cargo fetch", "Cargo.toml"); add(readiness, "cargo test", "Cargo.toml");
-  }
-  if (readiness.length === 0 && has("Makefile") && /^test:/m.test(files.Makefile!)) add(readiness, "make test", "the Makefile's test target");
-  return { setup, readiness, basis };
 }
 
 /** The GitHub App's installation token for `env`'s recorded app (FR-040): reads the app's id and

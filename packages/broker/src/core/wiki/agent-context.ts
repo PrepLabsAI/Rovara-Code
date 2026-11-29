@@ -1,7 +1,7 @@
 // Lead 4 A1 (DEC 254zh/254zi; wiki design review fixes 5 and 8): the broker's side of "agents get the wiki".
 //
-//  - The switch "Give the wiki to agents" is one row per company AND project (`wikiAgentSwitchKey`). OFF until a person turns it on: no row means off, and a row that cannot be read means off
-//    (never "on by accident"). W4's route calls `setWikiAgentSwitch` (who may is that route's check); nothing here decides who.
+//  - The switch "Give the wiki to agents" is one row per company AND project (`wikiAgentSwitchKey`). No row means off, and a row that cannot be read means off (never "on by accident"); the first good build writes the row ON
+//    (`giveWikiToAgentsAfterBuild`), and a person's own choice is a row that build never overwrites. W4's route calls `setWikiAgentSwitch` (who may is that route's check); nothing here decides who.
 //  - `buildWikiContext` makes the `wikiContext` of a task step, at delivery, from ONE project's pages as W2's store gives them to an agent (`readPage(project, id, "agent")`: no pending note, no
 //    flagged or not-found claim, no flagged page). It adds its own rules on top: only pages whose repositories are all still in the project, no page mostly out of date by the store's own
 //    freshness marks, a fixed priority and a size budget. It reads only; it never prunes or deletes (a removed repository's pages are simply not given).
@@ -10,7 +10,7 @@
 //    delivery was for. Information only: a lost report loses only a "pages this task read" line.
 import {
   INDEX_EXPIRY_ATTRIBUTE, WIKI_AGENT_LIMITS, WikiAgentPageSchema, WikiContextSchema, WikiUseRefRowSchema, WikiUseRowSchema, WikiAgentSwitchRowSchema, OrgIdSchema, queryAll, wikiAgentSwitchKey, wikiUseKey,
-  wikiUsePartition, wikiUseRefKey, wikiUseRowKey, wikiReadReportOfProgress, wikiModeAllows,
+  wikiUsePartition, wikiUseRefKey, wikiUseRowKey, wikiReadReportOfProgress, wikiModeAllows, when,
   type DocumentStore, type OrgId, type WikiAgentPage, type WikiContext, type WikiIndexEntry, type WikiPageKind, type WikiPageRead, type WikiReadReport,
 } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
@@ -39,6 +39,16 @@ export async function wikiAgentSwitchIsOn(options: WikiAgentOptions, project: st
   }
 }
 
+/**
+ * After a first good build the wiki goes to agents with no one pressing a switch (owner rule: new behaviour ships on; no default-off switch). It is a plain write of the project's own row, ON, only while NO row exists: a person who
+ * turned it off (or on) has a row and is never overridden, and a project whose wiki was deleted has no row again, so it is on again after its next good build. Answers whether it wrote.
+ */
+export async function giveWikiToAgentsAfterBuild(options: WikiAgentOptions, project: string): Promise<boolean> {
+  const companyId = OrgIdSchema.parse(options.companyId);
+  const written = await options.store.put({ item: { ...wikiAgentSwitchKey(companyId, project), entityType: "WIKI_AGENT_SWITCH", companyId, project, on: true, changedAt: new Date(options.now()).toISOString(), by: "first_build" }, condition: when.absent() });
+  return written.applied;
+}
+
 /** Turns the switch on or off for one project of the company. The caller (W4's route) has already checked that the person may. */
 export async function setWikiAgentSwitch(options: WikiAgentOptions, project: string, on: boolean): Promise<void> {
   const companyId = OrgIdSchema.parse(options.companyId);
@@ -49,7 +59,7 @@ export async function setWikiAgentSwitch(options: WikiAgentOptions, project: str
 // ---- The context -------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 /** The order pages are placed in when the budget is short: the map first, then the repositories, then the rest. */
-const KIND_RANK: Readonly<Record<WikiPageKind, number>> = { overview: 0, connections: 1, repo: 2, module: 3, data_flow: 4, how_to_run: 5, patterns: 6, glossary: 7, docs: 8 };
+const KIND_RANK: Readonly<Record<WikiPageKind, number>> = { overview: 0, connections: 1, repo: 2, module: 3 };
 
 /** Whether the page is too out of date to give: more of its cited claims than the share are marked `changed` by the store's freshness check. */
 function mostlyStale(entry: WikiIndexEntry): boolean {

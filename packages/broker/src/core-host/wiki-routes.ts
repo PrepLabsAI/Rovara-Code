@@ -12,7 +12,8 @@
 //  - Who reads: any project role. A live owner or admin of the company, or a person with a grant on the project (the setup run's `lifecycleAccess` standing: `manage` or `view`). Anyone
 //    else, a project the company does not have, a malformed name and another company's project all get the same 404 "project not found". A missing page is its own fixed 404.
 //  - The dev routes admit a script token only with the dedicated `wiki` permission and this project in its scope. Nothing here writes.
-//  - A repository no longer in the project (removed, whichever path removed it) has its pages and every cross-repo page naming it deleted before the read (`pruneRepositories`).
+//  - A repository no longer in the project (removed, whichever path removed it) has its pages and every cross-repo page naming it LEFT OUT of every answer. A read never deletes anything: the store's `pruneRepositories`
+//    runs on the write paths (the build controls, the corrections), so a failed or short repository list on a read can only hide pages for a moment, never lose them.
 //  - People never see a stored quote, a flag's author or reason, or a claim id's text beyond the claim: the answers are built field by field and parsed with the contract's strict schemas.
 //  - Refusals are fixed words; nothing a caller sent is echoed, and a store fault is a fixed 503.
 import { routeNotServed, errorBody,
@@ -109,15 +110,15 @@ export async function routeHostedWiki(input: HostedWikiInput): Promise<BrokerRes
     try { repositories = await input.wiring.projectRepositories(input.companyId, project); } catch { throw unavailable(); }
     if (!Array.isArray(repositories)) throw projectNotFound();
     const store = createWikiStore({ store: input.store, companyId: input.companyId, now: input.now });
-    // A repository removed from the project leaves nothing behind: its pages, and every cross-repo page naming it, go before anything is read.
-    await guarded(async () => await store.pruneRepositories(project, repositories));
-    if (match[2] === undefined && input.path.endsWith("/search")) return json(200, await searchAnswer(input, store, project));
-    if (match[2] === undefined) return json(200, await indexAnswer(input, store, project));
+    // A repository removed from the project is not shown: its pages, and every cross-repo page naming it, are left out of what is read (nothing is deleted here).
+    const current = new Set(repositories);
+    if (match[2] === undefined && input.path.endsWith("/search")) return json(200, await searchAnswer(input, store, project, current));
+    if (match[2] === undefined) return json(200, await indexAnswer(input, store, project, current));
     let pageId: string;
     try { pageId = decodeURIComponent(match[2]); } catch { throw pageNotFound(); }
     if (!WikiPageIdSchema.safeParse(pageId).success) throw pageNotFound();
-    const answer = match[3] === undefined ? await pageAnswer(input, store, project, pageId)
-      : match[3] === "/sources" ? await sourcesAnswer(store, project, pageId) : await lessonsAnswer(input, store, project, pageId);
+    const answer = match[3] === undefined ? await pageAnswer(input, store, project, pageId, current)
+      : match[3] === "/sources" ? await sourcesAnswer(store, project, pageId, current) : await lessonsAnswer(input, store, project, pageId, current);
     if (answer === undefined) throw pageNotFound();
     return json(200, answer);
   } catch (error) {
@@ -130,20 +131,30 @@ async function guarded<T>(read: () => Promise<T>): Promise<T> {
   try { return await read(); } catch { throw unavailable(); }
 }
 
-async function indexAnswer(input: HostedWikiInput, store: WikiStore, project: string): Promise<WikiIndexResponse> {
-  const [pages, last] = await guarded(async () => await Promise.all([store.readIndex(project), store.lastBuild(project)]));
+/** Whether every repository a page rests on is still in the project. */
+const inProject = (repos: ReadonlyArray<{ repo: string }>, current: ReadonlySet<string>): boolean => repos.every((entry) => current.has(entry.repo));
+/** The index without the pages of a repository that left the project. */
+const visibleIndex = async (store: WikiStore, project: string, current: ReadonlySet<string>) => (await store.readIndex(project)).filter((entry) => inProject(entry.repos, current));
+/** A page as a person may read it: undefined when it is not there or rests on a repository that left the project. */
+async function visiblePage(store: WikiStore, project: string, pageId: string, current: ReadonlySet<string>) {
+  const read = await guarded(async () => await store.readPage(project, pageId, "person"));
+  return read !== undefined && inProject(read.page.repos, current) ? read : undefined;
+}
+
+async function indexAnswer(input: HostedWikiInput, store: WikiStore, project: string, current: ReadonlySet<string>): Promise<WikiIndexResponse> {
+  const [pages, last] = await guarded(async () => await Promise.all([visibleIndex(store, project, current), store.lastBuild(project)]));
   return WikiIndexResponseSchema.parse({
     project, state: pages.length === 0 ? "empty" : "ready", agentsEnabled: await wikiAgentSwitchIsOn({ store: input.store, companyId: input.companyId, now: input.now }, project), pages,
     ...(last === undefined ? {} : { lastBuild: { buildId: last.buildId, kind: last.kind, state: last.state, startedAt: last.startedAt, ...(last.endedAt === undefined ? {} : { endedAt: last.endedAt }), ...(last.stopReason === undefined ? {} : { stopReason: last.stopReason }) } }),
   });
 }
 
-async function searchAnswer(input: HostedWikiInput, store: WikiStore, project: string) {
+async function searchAnswer(input: HostedWikiInput, store: WikiStore, project: string, current: ReadonlySet<string>) {
   let query: string | null;
   try { query = new URL(input.request.path, "https://agentx.invalid").searchParams.get("q"); } catch { query = null; }
   if (query === null || query.trim().length === 0 || query.length > 80 || /[\p{Cc}\p{Cf}]/u.test(query)) throw agentXError("CONFIG_INVALID", "the request is not valid");
   const needle = new RegExp(query.trim().replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "iu");
-  const pages = (await guarded(async () => await store.readIndex(project))).slice(0, WIKI_SEARCH_SCAN_MAX);
+  const pages = (await guarded(async () => await visibleIndex(store, project, current))).slice(0, WIKI_SEARCH_SCAN_MAX);
   const results: Array<{ pageId: string; title: string; summary: string; snippet: string }> = [];
   for (let start = 0; start < pages.length && results.length < 20; start += WIKI_SEARCH_BATCH_SIZE) {
     const batch = await guarded(async () => await Promise.all(pages.slice(start, start + WIKI_SEARCH_BATCH_SIZE).map((entry) => store.readPageBody(project, entry.pageId))));
@@ -169,8 +180,8 @@ function snippetAround(text: string, at: number, length: number): string {
   return Array.from(plain).slice(0, 240).join("");
 }
 
-async function pageAnswer(input: HostedWikiInput, store: WikiStore, project: string, pageId: string): Promise<WikiPageResponse | undefined> {
-  const read = await guarded(async () => await store.readPage(project, pageId, "person"));
+async function pageAnswer(input: HostedWikiInput, store: WikiStore, project: string, pageId: string, current: ReadonlySet<string>): Promise<WikiPageResponse | undefined> {
+  const read = await visiblePage(store, project, pageId, current);
   if (read === undefined) return undefined;
   const flaggedClaims = new Set(read.flags.filter((flag) => flag.claimId !== undefined).map((flag) => flag.claimId!));
   const nameOf = async (personId: string): Promise<string> => {
@@ -196,8 +207,8 @@ async function pageAnswer(input: HostedWikiInput, store: WikiStore, project: str
   });
 }
 
-async function sourcesAnswer(store: WikiStore, project: string, pageId: string): Promise<WikiSourcesResponse | undefined> {
-  const read = await guarded(async () => await store.readPage(project, pageId, "person"));
+async function sourcesAnswer(store: WikiStore, project: string, pageId: string, current: ReadonlySet<string>): Promise<WikiSourcesResponse | undefined> {
+  const read = await visiblePage(store, project, pageId, current);
   if (read === undefined) return undefined;
   const files = new Map<string, { repo: string; path: string; commit: string; ranges: Array<{ line: number; lineEnd?: number }>; claimIds: string[] }>();
   for (const claim of read.page.claims) {
@@ -213,10 +224,10 @@ async function sourcesAnswer(store: WikiStore, project: string, pageId: string):
 }
 
 /** Lead 4 L4-LP3W: the page's area and the team's lessons an agent is told there. A page about no single area, or a company with no lessons wired, answers an empty list (or the route is not found when lessons are not wired). */
-async function lessonsAnswer(input: HostedWikiInput, store: WikiStore, project: string, pageId: string): Promise<TeamLessonsAnswer | undefined> {
+async function lessonsAnswer(input: HostedWikiInput, store: WikiStore, project: string, pageId: string, current: ReadonlySet<string>): Promise<TeamLessonsAnswer | undefined> {
   const deps = input.wiring.lessonsOf?.(input.companyId);
   if (deps === undefined) throw routeNotServed();
-  const read = await guarded(async () => await store.readPage(project, pageId, "person"));
+  const read = await visiblePage(store, project, pageId, current);
   if (read === undefined) return undefined;
   const citedPaths = read.page.claims.flatMap((claim) => claim.citations.map((citation) => citation.path)).slice(0, 200);
   const found = await teamLessonsForArea(deps, { key: { workspaceId: input.companyId, project }, target: { page: { pageId, kind: read.page.kind, repos: read.page.repos.map((entry) => entry.repo), citedPaths } } });

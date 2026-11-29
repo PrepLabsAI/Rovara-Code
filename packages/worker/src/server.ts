@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { AgentXError, PREPARE_SAVED_ENV_BUILD_FEATURE, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, modelFailureCodeOf, noChangeFindingsFrom, readStop, redactText, type Stop, type WorkerInvocation, type WorkerInvocationFeature } from "@agentx/contracts";
 import { pinnedSavedEnvBuilder } from "./saved-env/builder.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "./implemented-features.js";
-import type { OperationJournal } from "./journal.js";
+import type { JournalStatus, OperationJournal } from "./journal.js";
 import { WorkerOperationCancelledError } from "./cancel.js";
 import {
   invocationMatchesClaims,
@@ -10,7 +10,7 @@ import {
   type InvokeAuthentication,
   type InvokeRejection,
 } from "./invoke-auth.js";
-import { logInvocationStarted, logTerminalCallbackFailed, type WorkerInvocationLog, type WorkerLogSink } from "./worker-log.js";
+import { logBackgroundFailed, logInvocationStarted, logJournalEndNotRecorded, logTerminalCallbackFailed, type WorkerInvocationLog, type WorkerLogSink } from "./worker-log.js";
 
 const MAX_INVOCATION_BYTES = 1_048_576;
 
@@ -152,7 +152,7 @@ export async function handleWorkerRequest(request: Request, state: WorkerServerS
       if (!accepted.duplicate) {
         state.activeOperations.add(invocation.operationId);
         queueMicrotask(() => {
-          void executeInBackground(invocation, state);
+          void executeInBackground(invocation, state).catch(backgroundFailure(state, invocation));
         });
       }
       return response(200, {
@@ -209,41 +209,72 @@ export function startWorkerServer(
   return server;
 }
 
+/** How an operation a cancel already ended reads in the journal: the cancel's own write stands, whatever the run did after it. */
+const STOPPED_IN_JOURNAL: ReadonlySet<JournalStatus> = new Set(["CANCELLED", "INTERRUPTED"]);
+const ENDED_IN_JOURNAL: ReadonlySet<JournalStatus> = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"]);
+type EndStatus = "SUCCEEDED" | "FAILED" | "CANCELLED";
+
+/** The end the journal already holds when it is not `wanted` (a cancel ended the operation while its run was finishing, or the other way round); undefined when there is none. */
+async function endStanding(state: WorkerServerState, operationId: string, wanted: EndStatus): Promise<{ status: EndStatus; error?: string } | undefined> {
+  const current = await state.journal.get(operationId);
+  if (current === undefined || !ENDED_IN_JOURNAL.has(current.status) || current.status === wanted) return undefined;
+  return { status: STOPPED_IN_JOURNAL.has(current.status) ? "CANCELLED" : current.status as EndStatus, ...(current.error === undefined ? {} : { error: current.error }) };
+}
+
+/**
+ * Writes the operation's end in the journal and answers the terminal result to report. The journal is read first: a cancel can end the operation (its own write, from the cancel invocation) while the run is passing its last
+ * check, and a terminal journal result is immutable, so the run then reports what the cancel recorded (CANCELLED) and never tries to change it. A journal fault is never allowed to stop the worker: the end is reported as the run knows it.
+ * `fields` are what the run's own end carries (its result, its words); a run that a cancel had already ended reports only the cancel's.
+ */
+async function recordEnd(state: WorkerServerState, invocation: WorkerInvocation, wanted: EndStatus, journalError: string | undefined, fields: Record<string, unknown>): Promise<WorkerTerminalResult> {
+  const operationId = invocation.operationId;
+  let ended: Awaited<ReturnType<typeof endStanding>>;
+  try {
+    ended = await endStanding(state, operationId, wanted);
+    if (ended === undefined) await state.journal.transition(operationId, wanted, journalError);
+  } catch (fault) {
+    // A cancel may have ended it between the read and the write; any other fault leaves the end as the run knows it.
+    ended = await endStanding(state, operationId, wanted).catch(() => undefined);
+    if (ended === undefined && state.callbacks.log !== undefined) logJournalEndNotRecorded(state.callbacks.log, { invocation, outcome: wanted, error: fault });
+  }
+  return ended === undefined ? { operationId, status: wanted, ...fields } : { operationId, status: ended.status, ...(ended.error === undefined ? {} : { error: ended.error }) };
+}
+
+/** What a failure of the background run itself (not of the operation: the operation's end is always reported) leaves: one line, so it is never silent. */
+function backgroundFailure(state: WorkerServerState, invocation: WorkerInvocation): (error: unknown) => void {
+  return (error) => { if (state.callbacks.log !== undefined) logBackgroundFailed(state.callbacks.log, { invocation, error }); };
+}
+
+/** The worker's own line for how the operation ended, written after the end is decided (the journal may have turned a failure into the cancel's CANCELLED). */
+function logEnded(log: WorkerInvocationLog | undefined, status: WorkerTerminalResult["status"], error?: unknown): void {
+  if (status === "FAILED") log?.failed(error);
+  else log?.finished(status === "SUCCEEDED" ? "succeeded" : "cancelled");
+}
+
 async function executeInBackground(invocation: WorkerInvocation, state: WorkerServerState): Promise<void> {
   let terminal: WorkerTerminalResult;
   const log: WorkerInvocationLog | undefined = state.callbacks.log === undefined ? undefined : logInvocationStarted(state.callbacks.log, invocation);
   try {
     await state.journal.transition(invocation.operationId, "RUNNING");
     const result = await state.executor.execute(invocation);
-    await state.journal.transition(invocation.operationId, "SUCCEEDED");
-    terminal = {
-      operationId: invocation.operationId,
-      status: "SUCCEEDED",
-      ...(result === undefined ? {} : { result }),
-    };
-    log?.finished("succeeded");
+    terminal = await recordEnd(state, invocation, "SUCCEEDED", undefined, result === undefined ? {} : { result });
+    logEnded(log, terminal.status);
   } catch (error) {
-    if (error instanceof WorkerOperationCancelledError) {
-      // Logged before the journal write, as a failure is, so a journal fault leaves a line too.
-      log?.finished("cancelled");
-      await state.journal.transition(invocation.operationId, "CANCELLED", error.message);
-      terminal = { operationId: invocation.operationId, status: "CANCELLED", error: error.message, ...checksResult(error) };
-    } else {
-      // Redacted before the journal stores it on disk or the terminal callback sends it: an error
-      // can carry a command's or Git's output (#170).
-      const message = redactText(error instanceof Error ? error.message : "worker execution failed");
-      log?.failed(error);
-      await state.journal.transition(
-        invocation.operationId,
-        "FAILED",
-        message,
-      );
-      terminal = { operationId: invocation.operationId, status: "FAILED", error: message, ...stopResult(error), ...checksResult(error) };
-    }
+    terminal = await recordFailure(state, invocation, error);
+    logEnded(log, terminal.status, error);
   } finally {
     state.activeOperations.delete(invocation.operationId);
   }
   await reportTerminal(state, terminal!, invocation);
+}
+
+/** The end of a run that threw: cancelled (the run was stopped) or failed, with what each carries. */
+async function recordFailure(state: WorkerServerState, invocation: WorkerInvocation, error: unknown): Promise<WorkerTerminalResult> {
+  if (error instanceof WorkerOperationCancelledError) return recordEnd(state, invocation, "CANCELLED", error.message, { error: error.message, ...checksResult(error) });
+  // Redacted before the journal stores it on disk or the terminal callback sends it: an error can carry a command's or Git's output (#170).
+  const message = redactText(error instanceof Error ? error.message : "worker execution failed");
+  // A run a cancel already stopped that then failed (its session was aborted under it) was stopped, not failed.
+  return recordEnd(state, invocation, "FAILED", message, { error: message, ...stopResult(error), ...checksResult(error) });
 }
 
 /** W-STOP: the typed stop an error carries (a spent budget's `stop`), as a field of the terminal result; none for any other failure. */

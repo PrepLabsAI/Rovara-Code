@@ -160,6 +160,7 @@ import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import { hostedSavedEnvDeps } from "./hosted-saved-env.js";
 import { savedEnvRoleSessionsFromEnvironment, type SavedEnvRoleSessions } from "./saved-env-role-sessions.js";
 import { companySecretsFromEnvironment } from "./company-secrets-sessions.js";
+import { companyRegistryStore, companyRegistryStoreOf } from "../core/project-registries/company-registry-store.js";
 import { savedEnvImageModules } from "./ecr-image-registry.js";
 import { baseFlakyTests } from "../core/test-env/base-flaky.js";
 import { flakyFactsPort } from "../lessons/knowledge-facts.js";
@@ -992,6 +993,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       startExtras: ticketSessionStartExtras(companyId, { chatThreads: inputs.chatThreads !== undefined }),
       // People is initialized lazily by its owner view. Starting work must not require the optional person-proof runtime.
       moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }),
+      // REGISTRY-WIRE: the company's package token for a run's prepare: the exchange route (this broker) gives the worker the token once; the settings rows come from this company's own store. Where the install has no
+      // company-secrets role nothing is wired, and a company's prepare carries no registries (as before). The dispatcher builds the prepare payload itself from the same rows (dispatcher-core.ts).
+      ...(companySecrets === undefined ? {} : { projectRegistries: { company: companyRegistryStoreOf(companyId, companyRegistryStore({ env: companySecrets.env, store: registry.require("storage"), secrets: companySecrets.secrets, now: () => now().getTime() })) } }),
       // L6a: a finished task teaches this company's estimate from the same company-scoped usage ledger as hosted spend.
       onTaskClosed: async (task, closedAt) => {
         const store = registry.require("storage");
@@ -1325,7 +1329,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // R1 + L1 6.2b: the waiting tickets at the one /v1/app address; the intake itself is built below (read when a request comes).
           intake: { standing: setupRunStanding, intake: () => intake },
           // PRIVATE-PACKAGES P1b: the company's package tokens (write only: the status line is read, no route answers a value). Through the company-tagged session of the CompanySecrets role; an install
-          // without that role has no wiring and the path says "not on the core yet". Nothing here hands a token to a run: the exchange's company store is a later step (P2).
+          // without that role has no wiring and the path says "not on the core yet". The exchange's company store is wired in the task flow's options (REGISTRY-WIRE), not here.
           ...(companySecrets === undefined ? {} : { packageRegistries: { env: companySecrets.env, secrets: companySecrets.secrets } }),
           // Lead 4 W2: the project wiki's reads. Any live role on the project reads (the setup run's standing); the project must be in the company's catalog.
           wiki: {
@@ -1609,6 +1613,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             readFor: (project) => projectCitationReader({
               projects: runtime.flow.deps.projects,
               fileAt: (repository, path, commit, read) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }).fileAtRevision({ url: repository.url }, path, commit, { orgId: companyId }, read),
+              kindOf: async (repository, path, commit, read) => (await codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }).pathKind?.({ url: repository.url }, path, commit, { orgId: companyId }, read)) ?? "file",
             }, project),
           }),
         });

@@ -18,6 +18,7 @@ import type { CoreLessons } from "./lessons.js";
 import { switchCovers, type CoreSwitch } from "./flags.js";
 import { LESSONS_OFF, NO_SUCH_PROJECT } from "./lessons-api.js";
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 const PROJECT_PATH = /^\/v1\/dev\/projects\/([^/]+)\/lessons\/repeats$/u;
 const COMPANY_PATH = "/v1/dev/lessons/repeats";
@@ -119,7 +120,7 @@ export function createLessonsRepeatsApi(options: LessonsRepeatsOptions): Lessons
     }
 
     // The company's number: owners and admins, read live.
-    if (role.data !== "owner" && role.data !== "admin") throw agentXError("FORBIDDEN", COMPANY_NUMBER_NEEDS_ADMIN);
+    if (!roleMay(role.data, "company.lessons_numbers")) throw agentXError("FORBIDDEN", COMPANY_NUMBER_NEEDS_ADMIN);
     let projects: string[];
     try { projects = (await options.projectsOf(companyId)).slice().sort(); } catch { throw agentXError("RUNTIME_UNAVAILABLE", UNAVAILABLE); }
     const total = { repeats: 0, corrections: 0, split: { lessonLoaded: 0, lessonNotLoaded: 0, noLesson: 0 }, unjudged: 0, truncated: projects.length > COMPANY_PROJECTS_MAX };

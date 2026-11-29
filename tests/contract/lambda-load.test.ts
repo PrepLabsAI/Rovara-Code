@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { IMPORT_META_ALLOWLIST, checkLambdaBundles, classifyLoad, importMetaProblems, lambdaLoadError } from "../../scripts/lambda-load-check.js";
+import { BUILT_FILE_ESBUILD_FLAGS } from "../../infra/lib/control-plane.js";
+import { IMPORT_META_ALLOWLIST, LAMBDA_BUNDLE_OPTIONS, checkLambdaBundles, classifyLoad, importMetaProblems, lambdaLoadError } from "../../scripts/lambda-load-check.js";
 import { CONTROL_PLANE_LAMBDAS, lambdaLoadEntries } from "../../scripts/test-deploy.js";
 import { REQUALIFY_LAMBDA } from "../../scripts/test-deploy-requalify.js";
 
@@ -31,11 +32,17 @@ describe("the real control-plane Lambdas (I-1 LAMBDALOAD gate)", () => {
   // Each entry, and each module an entry loads only at its first invocation (ENV-ROOM 2: the broker's broker.ts), so an init-time crash there is caught too.
   const entries = lambdaLoadEntries(Object.keys(CONTROL_PLANE_LAMBDAS) as Array<keyof typeof CONTROL_PLANE_LAMBDAS>);
 
-  it("loads the broker's broker.ts as well as its entry", () => {
+  it("loads the broker's broker.ts as well as its entry, and starts the scan thread's own bundle", () => {
     expect(entries.filter((entry) => entry.name.startsWith("broker"))).toEqual([
       { name: "broker", entry: "packages/broker/src/aws/broker-handler.ts" },
       { name: "broker:broker.ts", entry: "packages/broker/src/aws/broker.ts" },
+      { name: "broker:scan-thread", entry: "packages/environment/src/scan/thread.ts", thread: true },
     ]);
+  });
+
+  it("builds the scan thread beside the broker with the same options as the handler's own bundle (CDK, test-deploy and the load check cannot drift)", () => {
+    const fromOptions = [LAMBDA_BUNDLE_OPTIONS.bundle ? "--bundle" : "", `--platform=${LAMBDA_BUNDLE_OPTIONS.platform}`, `--target=${LAMBDA_BUNDLE_OPTIONS.target}`, LAMBDA_BUNDLE_OPTIONS.minify ? "--minify" : ""].filter((flag) => flag !== "");
+    expect([...BUILT_FILE_ESBUILD_FLAGS]).toEqual(fromOptions);
   });
 
   it("every CONTROL_PLANE_LAMBDAS bundle loads, or stops at init on a missing environment variable only", async () => {

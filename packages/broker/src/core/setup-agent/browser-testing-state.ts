@@ -100,7 +100,6 @@ export const BROWSER_TESTING_WORDS = {
   notHere: "Browser testing is decided on the project's Browser testing page.",
   adminOnly: "Only a company owner or admin can approve or reject browser testing.",
   accountsRefresh: "Rovara couldn't refresh this project's test accounts. Browser checks can't sign in until it does. Try again in a few minutes.",
-  signInSetupFault: "Rovara couldn't sign in as a test user. This is a problem with the project's browser testing setup, not with this change.",
 } as const;
 
 /**

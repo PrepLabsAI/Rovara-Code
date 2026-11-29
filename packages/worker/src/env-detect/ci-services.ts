@@ -3,7 +3,7 @@
 // ports, whether a health check is set. A value is never copied; the options text of a GitHub service is only searched for flags Rovara refuses (`--privileged`, `--network host`, `--cap-add`, `--device`) and for
 // `--health-cmd`, and none of it is kept. YAML is read under `safe-yaml.ts`'s limits. Nothing is run.
 import { awsServicesFromList, candidate, DEPENDENCY_SKIP_DIRS, familyFromImage, mergeCandidates, safeEnvName } from "./dependency-candidates.js";
-import { ownEntries, ownGet, pairOf, parseSafeYaml, YAML_REFUSAL_WORDS } from "./safe-yaml.js";
+import { ownEntries, ownGet, pairOf, parseSafeYaml, YAML_REFUSAL_WORDS } from "@agentx/environment";
 import type { DependencyCandidate, DependencyHints, DependencyRefusedField, Detector } from "./types.js";
 import { isAlias, isMap, isScalar, isSeq } from "yaml";
 

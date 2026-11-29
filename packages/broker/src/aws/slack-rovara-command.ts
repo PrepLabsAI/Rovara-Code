@@ -21,6 +21,7 @@ import {
 } from "./slack-channel-link.js";
 import { ROVARA_LINK_ACTION, ROVARA_UNLINK_ACTION } from "./slack-rovara-front.js";
 import { parseBinding, slackWorkspaceTeam, teamKey } from "./slack-workspace-binding.js";
+import { roleMay } from "../developer/role-may.js";
 
 export { ROVARA_LINK_ACTION, ROVARA_UNLINK_ACTION };
 
@@ -159,7 +160,7 @@ async function spendAction(ctx: SlackRovaraContext, press: Extract<SlackRovaraEv
 /** The projects this person may link, inside their company: a company owner or admin, the company's catalog; anyone, the projects they administer. Sorted, capped. */
 async function linkableProjects(ctx: SlackRovaraContext, linker: ChannelLinker): Promise<{ names: string[]; more: boolean }> {
   const candidates = new Set<string>();
-  if (linker.role === "owner" || linker.role === "admin") {
+  if (roleMay(linker.role, "project.slack_channel")) {
     const pk = orgProjectCatalogPk(OrgIdSchema.parse(linker.companyId));
     const catalog = await ctx.documentClient.send(new QueryCommand({ TableName: ctx.tableName, ConsistentRead: true, Limit: 50, KeyConditionExpression: "pk = :pk AND begins_with(sk, :project)",
       ExpressionAttributeValues: { ":pk": pk, ":project": "PROJECT#" } })) as { Items?: Array<Record<string, unknown>> };

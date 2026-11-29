@@ -26,7 +26,7 @@ export const WIKI_CONTROLS_WORDS = {
   unreadable: "The project's wiki could not be read just now. Try again.",
   unavailable: "Building the wiki isn't available for this company yet.",
   auditUnavailable: "The record of this change could not be written, so nothing was done. Try again.",
-  nothingToRefresh: "Every page is up to date, so there is nothing to refresh.",
+  nothingToRefresh: "No page is marked wrong, changed or missing, so there is nothing to refresh.",
   buildFirst: "Build the wiki first, then refresh it.",
   deleteWhileRunning: "Stop the wiki build, then delete the wiki.",
   deleted: "The wiki was deleted.",
@@ -69,8 +69,13 @@ export const WikiControlsViewSchema = z.object({
   stop: z.enum(WIKI_BUILD_END_WORDS).optional(),
   message: z.string().optional(),
   summary: WikiBuildSummarySchema.optional(),
-  /** A stopped build with pages left: "Continue" (or "Raise cap and continue" when `stop` is `budget_used`). */
+  /** A stopped build with pages left that a Continue would be accepted for now: it resumes within what is left of the build's own spending limit (the gateway's limits are asked again on the first page). */
   canContinue: z.boolean().optional(),
+  /** A stopped build with pages left but no room under its own spending limit: Continue is not offered, and `nextStep` says what is true (that limit cannot be changed from the page yet). */
+  needsLimit: z.boolean().optional(),
+  nextStep: z.string().optional(),
+  /** Pages the build finished without writing (the model's answer could not be read, or every sentence lost its source): the report lists them, and Refresh now writes them again. */
+  notWritten: z.number().int().min(0).max(1_000).optional(),
   payer: z.literal("project"),
   stoppedBy: z.object({ name: z.string(), at: z.string() }).strict().optional(),
 }).strict().and(WikiControlsExtraSchema);

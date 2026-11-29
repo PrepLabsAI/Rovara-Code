@@ -5,6 +5,7 @@
 //   - the lists are bounded, a person id that is not a 64-hex person id is dropped, and a source that cannot be read THROWS (the notice then gives its marker back and a later night tries again).
 // A company is bound at creation: a call for another company answers nobody (never another company's admins).
 import type { OrgId, OrgRole } from "@agentx/contracts";
+import { roleMay } from "../developer/role-may.js";
 
 /** The most people one notice names (the attention queue's own cap is the same order). */
 export const UPKEEP_RECIPIENTS_MAX = 50;
@@ -21,8 +22,6 @@ export interface UpkeepRecipientSources {
   projectGrantRole(personId: string, project: string): Promise<"developer" | "administrator" | undefined>;
 }
 
-const isCompanyAdminRole = (role: OrgRole): boolean => role === "owner" || role === "admin";
-
 /** Whether the person administers the project NOW in this company: a live owner or admin, or a live project administrator. Never throws (a read that fails is "no"). */
 export function createUpkeepAdministers(companyId: OrgId, sources: Pick<UpkeepRecipientSources, "membershipOf" | "projectGrantRole">): (orgId: OrgId, personId: string, project: string) => Promise<boolean> {
   return async (orgId, personId, project) => {
@@ -30,8 +29,8 @@ export function createUpkeepAdministers(companyId: OrgId, sources: Pick<UpkeepRe
     try {
       const membership = await sources.membershipOf(personId);
       if (membership === undefined || membership.companyId !== companyId) return false;
-      if (isCompanyAdminRole(membership.role)) return true;
-      return (await sources.projectGrantRole(personId, project)) === "administrator";
+      if (roleMay(membership.role, "project.upkeep")) return true;
+      return roleMay(membership.role, "project.upkeep", { name: project, role: await sources.projectGrantRole(personId, project) });
     } catch {
       return false;
     }

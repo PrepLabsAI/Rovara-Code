@@ -216,7 +216,7 @@ describe("MR2 deadline and syntax guards", () => {
     const plan = { source: "project" as const, readiness: [{ executable: process.execPath, args: ["-e", "throw Error('must not run')"], cwd: "repo0", timeoutSeconds: 10 }] };
     const result = await runChecks(plan, supplier.scope(createCheckRunners({ rootPath: f.root, local: true })), { signal: new AbortController().signal, budgetMs: 1_000 });
     expect(charged).toBe(true);
-    expect(result.entries[0]).toMatchObject({ after: "not_run", output: "AgentX did not run this check: the time budget for checks ran out." });
+    expect(result.entries[0]).toMatchObject({ after: "not_run", output: "Rovara did not run this check: the time budget for checks ran out." });
     expect((await supplier.evidence(LIVE_ROUND))).toBeUndefined();
   });
   it("a derivation that ran out of one round's budget is derived again by the next round", async () => {

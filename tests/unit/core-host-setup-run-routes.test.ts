@@ -141,7 +141,7 @@ describe("hosted setup run: who may do what", () => {
     const bare = createCoreDevRoutes({ app, companyOf: async () => ({ companyId: FAKE_COMPANY, role: "owner" }), wiring: () => ({ origin: () => "https://api.example" }) });
     const answer = await bare.route(get(RUN), caller);
     expect(answer?.statusCode).toBe(404);
-    expect(JSON.parse(answer!.body)).toEqual({ error: { code: "NOT_FOUND", message: NOT_ON_THE_CORE_YET } });
+    expect(JSON.parse(answer!.body)).toEqual({ error: { code: "NOT_FOUND", message: NOT_ON_THE_CORE_YET, reason: "route_not_served" } });
   });
 });
 

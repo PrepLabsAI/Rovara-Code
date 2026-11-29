@@ -1,7 +1,7 @@
 // P1a: the prepare the dispatcher builds. Every project of a company that set a package token gets the company's registries in its PREPARE payload (where they are, never a credential) and nowhere else: not
 // in the agent's task step, not in the project the worker is sent, not in anything stored. The dispatcher never reads the token (the worker asks for it, at the route). FAKE tokens, built at run time.
 import { describe, expect, it, vi } from "vitest";
-import { PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, type CompanyRegistryEntry, type ProjectDefinition, type ProjectRegistry, type WorkerInvocation } from "@agentx/contracts";
+import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, type CompanyRegistryEntry, type ProjectDefinition, type ProjectRegistry, type WorkerInvocation } from "@agentx/contracts";
 import { OPERATION_SK_PREFIX, operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import type { CompanyRegistryStore } from "../../packages/broker/src/core/project-registries/mint.js";
@@ -14,12 +14,13 @@ const FEATURES = ["task.workflowMode", "task.structuredPlans", PREPARE_REGISTRIE
 
 function build(options: { features?: string[]; serve?: boolean; entries?: CompanyRegistryEntry[]; failEntries?: boolean } = {}) {
   const tokenReads = vi.fn();
+  const logs: Array<Record<string, unknown>> = [];
   const company: CompanyRegistryStore = {
     entries: async () => { if (options.failEntries === true) throw new Error(`down ${PAT}`); return options.entries ?? [ENTRY]; },
     token: async (...args) => { tokenReads(...args); return { token: PAT }; },
   };
-  const h = createHarness({ machines: { features: options.features ?? FEATURES }, extra: () => ({ ...(options.serve === false ? {} : { projectRegistries: { company } }) }) });
-  return { h, tokenReads };
+  const h = createHarness({ machines: { features: options.features ?? FEATURES }, extra: () => ({ log: (entry: Record<string, unknown>) => { logs.push(entry); }, ...(options.serve === false ? {} : { projectRegistries: { company } }) }) });
+  return { h, tokenReads, logs };
 }
 
 async function drain(h: Harness): Promise<void> {
@@ -117,6 +118,50 @@ describe("the prepare payload", () => {
     const text = JSON.stringify(await run.operationOf());
     expect(text).toContain(COMPANY_REGISTRIES_UNREADABLE);
     expect(text).not.toContain(PAT);
+  });
+
+  // Owner principle (2026-11-29): a task's own start (best-effort setup) never ends because the company's package settings could not be offered. The strict refusals above stay for the setup check.
+  describe("a task's own start (best-effort setup)", () => {
+    const BEST_EFFORT = ["task.workflowMode", "task.structuredPlans", PREPARE_BEST_EFFORT_FEATURE, PREPARE_REGISTRIES_FEATURE];
+    const delivered = async (h: Harness) => {
+      const run = await startOf(h, definition);
+      const prepare = run.delivered().at(-1);
+      if (prepare?.kind !== "prepare") throw new Error("the preparation was not delivered");
+      return prepare;
+    };
+
+    it("goes on without the company's registries for a worker with no company install step, and says so in the log", async () => {
+      const { h, tokenReads, logs } = build({ features: BEST_EFFORT });
+      const prepare = await delivered(h);
+      expect(Object.hasOwn(prepare.payload, "registries")).toBe(false);
+      expect(Object.hasOwn(prepare.payload, "registriesWithheld")).toBe(false);
+      expect(logs).toContainEqual(expect.objectContaining({ event: "prepare.company_registries_dropped", reason: "worker_feature_missing" }));
+      expect(JSON.stringify(prepare)).not.toContain(PAT);
+      expect(tokenReads).not.toHaveBeenCalled();
+    });
+
+    it("goes on when the company's settings cannot be read, and tells a worker that knows the field (the worker words it as 'could not read', not 'no token')", async () => {
+      const { h, logs } = build({ features: [...BEST_EFFORT, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE], failEntries: true });
+      const prepare = await delivered(h);
+      expect(Object.hasOwn(prepare.payload, "registries")).toBe(false);
+      expect(prepare.payload.registriesWithheld).toBe(true);
+      expect(logs).toContainEqual(expect.objectContaining({ event: "prepare.company_registries_dropped", reason: "unreadable" }));
+      expect(JSON.stringify([prepare, logs])).not.toContain(PAT);
+      expect(JSON.stringify([prepare, logs])).not.toContain("down ");
+    });
+
+    it("sends the 'withheld' field to no worker that does not list it", async () => {
+      const { h } = build({ features: [...BEST_EFFORT, PREPARE_COMPANY_REGISTRIES_FEATURE], failEntries: true });
+      expect(Object.hasOwn((await delivered(h)).payload, "registriesWithheld")).toBe(false);
+    });
+
+    it("still carries the registries when all is well (nothing is dropped)", async () => {
+      const { h, logs } = build({ features: [...BEST_EFFORT, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE] });
+      const prepare = await delivered(h);
+      expect(prepare.payload.registries).toHaveLength(1);
+      expect(Object.hasOwn(prepare.payload, "registriesWithheld")).toBe(false);
+      expect(logs.filter((entry) => entry["event"] === "prepare.company_registries_dropped")).toEqual([]);
+    });
   });
 
   it("is refused for a project that names a CodeArtifact registry the install cannot serve", async () => {

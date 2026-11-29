@@ -12,7 +12,7 @@
 //   - stored text is redacted, one line, without hidden characters, and with every frame tag broken, so a page cannot carry a frame into an agent's prompt later (page -> agent hop).
 import { createHash } from "node:crypto";
 import {
-  WIKI_LIMITS, WIKI_QUOTE_MAX, defuseFrameTags, redactText, stripHiddenCharacters,
+  WIKI_LIMITS, WIKI_QUOTE_MAX, defuseFrameTags, redactText, secretShapedName, stripHiddenCharacters,
   type DocumentStore, type JsonValue, type WikiBlock, type WikiClaim, type WikiDraftCitation, type WikiPageDraft, type WikiPagePlan, type WikiPageWrite,
 } from "@agentx/contracts";
 import {
@@ -140,6 +140,16 @@ function claimDrop(sentence: string, quotes: readonly string[], verdicts: readon
   return names.every((name) => quotes.some((quote) => hasCodeToken(quote, name))) ? undefined : "code_name_not_in_quote";
 }
 
+/** A citation whose verdict may be cached: at the pinned commit, a safe path, and not a secret-shaped file (those are never cached, so an old verdict can never vouch for one). */
+function cacheableCitation(pins: ReadonlyMap<string, string>, citation: CitationRef): boolean {
+  return pins.get(citation.repo) === citation.commit && isSafeCitedPath(citation.path) && !secretShapedName(citation.path);
+}
+
+/** The reader that never opens a secret-shaped file (a `.env`, a key): it reads as a file that is not there, so no page can quote one and the check is no way to learn what such a file holds. */
+function withoutSecretFiles(read: CitationFileReader | undefined): CitationFileReader | undefined {
+  return read === undefined ? undefined : async (repository, path, commit, options) => (secretShapedName(path) ? undefined : await read(repository, path, commit, options));
+}
+
 /** Checks one page. Never throws for a reader or cache fault: those make citations unreadable (cache faults are misses). */
 export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPageCheck> {
   const { draft, pins } = input;
@@ -149,7 +159,8 @@ export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPage
 
   // The version of each file: only for a citation whose commit is the pinned one (anything else is "not bound" and never cached).
   const versionOf = new Map<string, string>();
-  const cacheable = (citation: CitationRef) => pins.get(citation.repo) === citation.commit && isSafeCitedPath(citation.path);
+  const cacheable = (citation: CitationRef) => cacheableCitation(pins, citation);
+  const read = withoutSecretFiles(input.read);
   for (const citation of all) {
     if (!cacheable(citation)) continue;
     const file = `${citation.repo}\0${citation.path}`;
@@ -177,7 +188,7 @@ export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPage
   for (const chunk of chunksOf(toRead)) {
     const remaining = deadline - input.now();
     if (remaining <= 0) { for (const item of chunk) verdicts[item.index] = { outcome: "unreadable", reason: "deadline" }; continue; }
-    const check = await checkCitations(input.read, chunk.map((item) => item.citation), {
+    const check = await checkCitations(read, chunk.map((item) => item.citation), {
       commits: pins, mode: "prose", now: input.now, limits: { deadlineMs: Math.max(1, Math.min(CITATION_CHECK_LIMITS.deadlineMs, remaining)) },
     });
     chunk.forEach((item, at) => {

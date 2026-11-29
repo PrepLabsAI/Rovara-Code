@@ -7,6 +7,7 @@ import { membershipKey } from "./company-check.js";
 import type { ChannelMembersInvokeResult, DeveloperCaller } from "./developer-routes.js";
 import { CompanyMember, MemberListInput, MemberPersonId, MemberReply, memberCursorPerson, type CompanyMemberReply } from "../developer/company-member-contract.js";
 import { failedReadOr, readingMembership } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 const Request = z.discriminatedUnion("kind", [
   // DEC 254zzz84 (5): the removal's fences (the role the remover saw, the live successor); the identity side checks both inside its transaction.
@@ -29,7 +30,7 @@ export function companyMembersThroughLambda(deps: {
       const response = await readingMembership(() => deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: membershipKey(authenticated.data.developerId), ConsistentRead: true }))) as { Item?: unknown };
       if (Buffer.byteLength(JSON.stringify(response)) > 409_600) return { ok: false, error: "not_found" };
       member = CompanyMember.parse(response.Item);
-      if (member.personId !== authenticated.data.developerId || member.companyId !== input.data.companyId || member.revokedAt !== undefined || (member.role !== "admin" && member.role !== "owner")) return { ok: false, error: "not_found" };
+      if (member.personId !== authenticated.data.developerId || member.companyId !== input.data.companyId || member.revokedAt !== undefined || !roleMay(member.role, "company.people.list")) return { ok: false, error: "not_found" };
     } catch (error) {
       // A membership read that FAILED is not "not a member": the caller's route answers the retryable 503 (membership-read.ts); a row that reads and refuses is the "not_found" it always was.
       return failedReadOr<CompanyMemberReply>(error, { ok: false, error: "not_found" }, { ok: false, error: "unavailable" });

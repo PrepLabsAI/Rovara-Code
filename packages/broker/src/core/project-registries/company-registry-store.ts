@@ -95,3 +95,19 @@ export function companyRegistryStore(input: { env: string; store: Pick<DocumentS
     },
   };
 }
+
+/** The same store held to ONE company (the runtime's own): a call that names another company reads as nothing, so a wrong id upstream can never read another company's settings or token. */
+export function companyRegistryStoreOf(companyId: string, store: CompanyRegistryStore): CompanyRegistryStore {
+  return {
+    entries: async (id) => (id === companyId ? store.entries(id) : []),
+    token: async (id, host) => (id === companyId ? store.token(id, host) : undefined),
+  };
+}
+
+/** A company store that can only LIST (the root that builds the prepare payload never serves a token): it is given no secret reader, and its `token` is typed and built to answer nothing. */
+export interface CompanyRegistryEntriesOnly extends CompanyRegistryStore {
+  token(companyId: string, host: PrivateRegistryHost): Promise<undefined>;
+}
+export function companyRegistryEntriesOnly(input: { store: Pick<DocumentStore, "get">; now?: () => number }): CompanyRegistryEntriesOnly {
+  return { entries: companyRegistryEntries(input.store, input.now ?? Date.now), token: async () => undefined };
+}

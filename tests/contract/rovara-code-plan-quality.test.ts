@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { builtinRecipe, ROVARA_CODE_BUILD_GUIDANCE, ROVARA_CODE_PLAN_GUIDANCE } from "../../packages/contracts/src/agent-templates.js";
 import { PLAN_DOCUMENT_INFO_STRING, parsePlanDocument, planAnswerProposesChecks, planDocumentMarkdown, withCiChecks, type CiCheckInput } from "../../packages/contracts/src/workflow-plan-document.js";
 import { PLAN_CRITIC_QUALITY_CHECKLIST, planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
-import { CI_CHECKS_MAX, ciChecksFromWorkflows, readCiChecks } from "../../packages/broker/src/rovara-code/ci-checks.js";
+import { CI_CHECKS_MAX, ciChecksFromWorkflows, readCiChecks } from "@agentx/environment";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 
 // ---- the guidance, word for word
@@ -100,6 +100,11 @@ describe("the checks a repository's CI requires", () => {
       ["CI: Lint and type-check", "npm run lint", "repo/app"],
       ["CI: npm test", "npm test", "repo/app"],
     ]);
+  });
+
+  it("keep reading the checks of a step that also holds a command with a workflow variable (the scan skips such a step whole; the plan's Checks never did)", () => {
+    const workflow = ["on: [push]", "jobs:", "  t:", "    steps:", "      - run: |", "          npm run test:unit", "          npm test -- --shard=${{ matrix.shard }}"].join("\n");
+    expect(ciChecksFromWorkflows([{ path: ".github/workflows/ci.yml", text: workflow }], "repo/app").map(commandOf)).toEqual(["npm run test:unit"]);
   });
 
   it("leave out installs, setup and anything else that is not a check", () => {

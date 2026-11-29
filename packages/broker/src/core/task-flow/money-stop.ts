@@ -13,7 +13,7 @@
 //
 // Absent `moneyStop` (the laptop, and any install that does not wire it), Stop, close and dispatch are exactly as before.
 import { createHash } from "node:crypto";
-import { AGENTX_PROTOCOL_VERSION, budgetExhaustedWords, change, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
+import { AGENTX_PROTOCOL_VERSION, CANCEL_REASON_MAX_CHARS, INDEX_EXPIRY_ATTRIBUTE, budgetExhaustedWords, change, stopSentence, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../callbacks.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { workspaceKeys } from "./workspace-location.js";
@@ -92,12 +92,51 @@ function cancelIdOf(operation: Pick<OperationRecord, "id">, at: string): string 
 }
 
 /** The worker's cancel invocation of `operation`: no callback right (it is answered on its own request). Built by the dispatcher, which holds the worker's address. */
-export function cancelInvocation(deps: Pick<TaskFlowDeps, "callbackSigningKey">, workspace: Pick<WorkspaceRecord, "id" | "projectRevision">, operation: Pick<OperationRecord, "id" | "fence">, cancelId: string): WorkerInvocation {
+export function cancelInvocation(deps: Pick<TaskFlowDeps, "callbackSigningKey">, workspace: Pick<WorkspaceRecord, "id" | "projectRevision">, operation: Pick<OperationRecord, "id" | "fence">, cancelId: string, reason?: string): WorkerInvocation {
   return {
     protocolVersion: AGENTX_PROTOCOL_VERSION, kind: "cancel", operationId: cancelId, workspaceId: workspace.id, fence: operation.fence, projectRevision: workspace.projectRevision,
     callbackCapability: new CallbackCapabilities(Buffer.from(deps.callbackSigningKey)).issue({ workspaceId: workspace.id, operationId: cancelId, fence: operation.fence, actions: [], expiresInSeconds: CANCEL_CAPABILITY_SECONDS }),
-    payload: { targetOperationId: operation.id },
+    // The reason (the words of the limit that stopped the run) is given only when the caller has checked that the worker lists CANCEL_REASON_FEATURE.
+    payload: { targetOperationId: operation.id, ...(reason === undefined ? {} : { reason: reason.slice(0, CANCEL_REASON_MAX_CHARS) }) },
   };
+}
+
+/** The words a cancel tells the worker for a run being stopped for money (its limit's words); none for any other cancel (a person's Stop, a close). */
+export const cancelReasonOf = (operation: Pick<OperationRecord, "stopReason">): string | undefined => (isSpendStopCode(operation.stopReason) ? spendStopReason(operation.stopReason) : undefined);
+
+const EVENT_KEEP_SECONDS = 14 * 86_400;
+/** How many of the run's latest lines are looked at to tell whether the worker already said the stop's words. */
+const RECENT_LINES = 8;
+const STOP_LINE_ATTEMPTS = 3;
+
+/**
+ * A run stopped for money says so on the task's own activity, in the limit's words (the ones the blocked step carries), so every client that shows the run's lines names the limit, not only the page that reads the step.
+ * The worker's own last line carries the same words when its image lists CANCEL_REASON_FEATURE (`stopSentence` of them), so a line that is already there is not written twice. Written exactly once: the line, the run's event counter and a
+ * once-marker go in one transaction, so a worker's result racing the sweep's end cannot write it twice. Best effort: the stop is recorded already, so a failure here is only logged.
+ */
+export async function recordSpendStopLine(deps: Pick<TaskFlowDeps, "store" | "companyId" | "now" | "log">, operation: OperationRecord, words: string): Promise<void> {
+  try {
+    const location = await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId);
+    const marker = location.row(`EVENTONCE#${operation.id}#stop-line`);
+    const said = (item: Record<string, unknown>): boolean => { const message = (item["payload"] as { message?: unknown } | null | undefined)?.message; return typeof message === "string" && (message.includes(words) || message.includes(stopSentence(words))); };
+    for (let attempt = 0; attempt < STOP_LINE_ATTEMPTS; attempt += 1) {
+      if (await deps.store.get(marker) !== undefined) return;
+      const recent = await deps.store.query({ pk: location.workspaceKey.pk, sk: { op: "beginsWith", prefix: `EVENT#${operation.id}#` }, descending: true, limit: RECENT_LINES });
+      if (recent.items.some(said)) return;
+      const current = (await deps.store.get(location.operationKey(operation.id)))?.["eventSequence"];
+      if (typeof current !== "number") return;
+      const at = iso(deps);
+      const expiry = { [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(Date.parse(at) / 1000) + EVENT_KEEP_SECONDS };
+      const written = await deps.store.transact([
+        { kind: "update", key: location.operationKey(operation.id), ops: [change.set("eventSequence", current + 1)], condition: when.eq("eventSequence", current) },
+        { kind: "put", item: { ...location.operationEventKey(operation.id, current + 1), entityType: "OPERATION_EVENT", operationId: operation.id, sequence: current + 1, ...expiry, type: "progress", timestamp: at, payload: { message: words } }, condition: when.absent() },
+        { kind: "put", item: { ...marker, entityType: "OPERATION_EVENT", operationId: operation.id, ...expiry }, condition: when.absent() },
+      ]);
+      if (written.applied) return;
+    }
+  } catch (error) {
+    log(deps, { event: "task_flow.spend_stop_line_not_recorded", error: error instanceof Error ? error.name : "unknown" });
+  }
 }
 
 /** The cancel a dispatch message carries (`cancel`: the cancel's own id), or undefined for an ordinary dispatch message. */

@@ -36,6 +36,7 @@ import { devcontainerContextFile, hostPath, type DevcontainerPaths } from "./dev
 import { AGENTX_GIT_IDENTITY_ENVIRONMENT } from "./git.js";
 import type { FileOpsTarget } from "./file-ops-exec.js";
 import { sandboxFileTools } from "./sandbox-file-tools.js";
+import { secretSafeFileTools } from "./wiki-secret-tools.js";
 import { agentStepTools, materializeSkills, skillsPromptSection, type AgentSkillFile } from "./agent-step.js";
 import { readSkillTool } from "./read-skill-tool.js";
 import { isEc2WorkerRuntime, localBashOperations } from "./task-sandbox.js";
@@ -689,10 +690,7 @@ async function createDefaultSession(
       customTools: [
         ...(stepTools.shell ? [agentShellTool(input.cwd, input.bashOperations, input.sequentialTools === true)] : []),
         // Every file tool the session exposes runs in the task's container when there is one; a tool with a built-in's name replaces it.
-        ...(input.fileTools !== undefined
-          ? sandboxFileTools({ target: input.fileTools, cwd: input.cwd, names: stepTools.tools })
-          : !capabilities.customFileTools || input.devcontainerPaths === undefined ? []
-            : devcontainerFileTools(input.cwd, input.devcontainerPaths).filter((tool) => stepTools.tools.includes(tool.name))),
+        ...sessionFileTools({ mode, cwd: input.cwd, tools: stepTools.tools, fileTools: input.fileTools, devcontainerPaths: input.devcontainerPaths, customFileTools: capabilities.customFileTools }),
         ...(skillFiles.length === 0 ? [] : [readSkillTool(skillFiles)]),
         ...knowledgeTool,
         ...(input.proposeTool === undefined || input.agentRun !== undefined ? [] : [input.proposeTool]),
@@ -956,6 +954,20 @@ export function executionRoleBedrockProvider(): ReturnType<typeof amazonBedrockP
       },
     },
   };
+}
+
+/**
+ * The file tools a session is given. In the task's container when it has one, else Pi's local tools for a devcontainer; for a wiki writer (`WIKI`) always the same-named tools that refuse and hide secret-shaped files, in the
+ * container and on a laptop alike, so what the writer reads can never put a `.env` on a page.
+ */
+function sessionFileTools(input: { mode: PiWorkflowMode; cwd: string; tools: readonly string[]; fileTools: FileOpsTarget | undefined; devcontainerPaths: DevcontainerPaths | undefined; customFileTools: boolean }): ToolDefinition[] {
+  const sandboxed = input.fileTools === undefined ? undefined : sandboxFileTools({ target: input.fileTools, cwd: input.cwd, names: input.tools, ...(input.mode === "WIKI" ? { refuseSecretNames: true as const } : {}) });
+  if (input.mode === "WIKI") {
+    const local = [createReadToolDefinition(input.cwd), createGrepToolDefinition(input.cwd), createFindToolDefinition(input.cwd), createLsToolDefinition(input.cwd)] as unknown as ToolDefinition[];
+    return secretSafeFileTools(sandboxed ?? local.filter((tool) => input.tools.includes(tool.name)), input.cwd);
+  }
+  if (sandboxed !== undefined) return sandboxed;
+  return !input.customFileTools || input.devcontainerPaths === undefined ? [] : devcontainerFileTools(input.cwd, input.devcontainerPaths).filter((tool) => input.tools.includes(tool.name));
 }
 
 /**

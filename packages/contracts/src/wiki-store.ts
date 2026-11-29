@@ -77,7 +77,8 @@ export const WikiPathSchema = z.string().min(1).max(256).regex(NO_CONTROL).refin
 export const WikiPersonIdSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/u);
 export const WikiTaskIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u);
 
-export const WIKI_PAGE_KINDS = ["overview", "repo", "module", "connections", "data_flow", "glossary", "patterns", "how_to_run", "docs"] as const;
+/** The kinds of page the build writes (plan.ts makes exactly these four). Kinds nothing wrote or read (data flow, glossary, patterns, how to run, docs) were removed; a later lane that builds one adds it here with its writer. */
+export const WIKI_PAGE_KINDS = ["overview", "repo", "module", "connections"] as const;
 export const WikiPageKindSchema = z.enum(WIKI_PAGE_KINDS);
 export type WikiPageKind = z.infer<typeof WikiPageKindSchema>;
 
@@ -119,7 +120,11 @@ export type WikiClaim = z.infer<typeof WikiClaimSchema>;
 
 // ---- Pages ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** The prose of a page, in order. A paragraph or a diagram names the claims it rests on, so a stale or flagged claim marks (or hides) exactly its paragraph. */
+/**
+ * The prose of a page, in order. A paragraph or a diagram names the claims it rests on, so a stale or flagged claim marks (or hides) exactly its paragraph.
+ * OUT OF SCOPE FOR NOW: the build writes headings and paragraphs only; no writer produces a `diagram` block yet. It stays because its readers (the page view, the agent files, the MCP tool) already render one, so a
+ * later lane that writes cited diagrams needs no schema change; until then nothing may claim the wiki has diagrams.
+ */
 export const WikiBlockSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("heading"), blockId: WikiIdSchema, level: z.union([z.literal(2), z.literal(3)]), text: line(200) }).strict(),
   z.object({ kind: z.literal("paragraph"), blockId: WikiIdSchema, text: prose(4_000), claimIds: z.array(WikiIdSchema).max(WIKI_LIMITS.claimsPerBlock) }).strict(),

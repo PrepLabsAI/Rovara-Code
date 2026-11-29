@@ -22,9 +22,10 @@ describe("the one route table", () => {
     // #1649: one developer row for `rovara project add`'s own registration, POST /v1/dev/projects, after the client create's row (182 became 183). Only its scope, projects:create.
     // #1649: one developer row for `rovara channel add`'s bind, PUT /v1/dev/company/slack/projects/{project}/bindings/{team}/{channel}, after the channel check's row (183 became 184).
     // #1673: one developer row for `rovara admin task share-mode` as the signed-in person, POST /v1/dev/tasks/{taskId}/share-mode, after the task readers' rows (184 became 185).
+    // SCAN: one developer row for a repository's free scan, GET /v1/dev/projects/{project}/environment/scan (187 became 188).
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([187, 113]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("ba457e61b298f8ec7725dde7aec141f8bbee55ae734ce37445e9ea35919cab44");
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([188, 113]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("19397d51c3022f5d35626ad2ffeb39b6edffd19c9aca20c7511c5de5b1468c4f");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("f40c2f404a4db5174de53b97ac33d9888dbaae998201a32d83ac7139fe75c68e");
   });
 
@@ -40,7 +41,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.save", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "environment.read", "environment.scan", "environment.save", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
     ]);
   });
 

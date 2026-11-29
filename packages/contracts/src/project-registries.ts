@@ -23,6 +23,8 @@ export const PREPARE_REGISTRIES_FEATURE = "prepare.registries.v1" as const;
  * A company's package token reaches no worker without it: a `prepare.registries.v1` worker alone would hand the token to the project's own setup commands, so the broker refuses the company's registries for such a worker.
  */
 export const PREPARE_COMPANY_REGISTRIES_FEATURE = "prepare.registries.companyInstallStep.v1" as const;
+/** A worker that lists this takes `registriesWithheld` in a PREPARE payload: the broker could not read the company's package token settings for this task start, so it says so instead of "the company has no package token". */
+export const PREPARE_REGISTRIES_WITHHELD_FEATURE = "prepare.registries.withheld.v1" as const;
 
 export const REGISTRY_FORMATS = ["npm", "pypi", "maven"] as const;
 export type RegistryFormat = (typeof REGISTRY_FORMATS)[number];

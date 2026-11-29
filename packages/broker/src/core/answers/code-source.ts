@@ -14,7 +14,7 @@ export interface AnswerRepositoryHandle {
   name: string;
   defaultBranch: string;
   repository: RepositoryRef;
-  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision">;
+  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree">>;
   scope: HostScope;
 }
 

@@ -14,6 +14,7 @@ import {
 import { readCompanyAudit } from "../core/audit-read/index.js";
 import { readCompanyEvents } from "../core/work-events/read.js";
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "./role-may.js";
 
 export interface CompanyReadsConfiguration {
   /** The company's rows. Only `query` is used: nothing here writes. */
@@ -92,7 +93,7 @@ async function readableCompany(config: CompanyReadsConfiguration, caller: Compan
     rethrowMembershipReadFailure(error);
     throw agentXError("AUTH_REQUIRED", COMPANY_READ_REFUSED);
   }
-  if (membership === undefined || membership === null || (membership.role !== "owner" && membership.role !== "admin")) throw agentXError("FORBIDDEN", COMPANY_READ_FORBIDDEN);
+  if (membership === undefined || membership === null || !roleMay(membership.role, "company.audit.read")) throw agentXError("FORBIDDEN", COMPANY_READ_FORBIDDEN);
   const company = await companyOfCaller(config, caller);
   if (membership.companyId !== company || (caller.companyId !== undefined && caller.companyId !== company)) throw agentXError("FORBIDDEN", COMPANY_READ_FORBIDDEN);
   return company;

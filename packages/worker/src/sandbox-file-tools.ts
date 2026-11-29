@@ -43,6 +43,8 @@ class FileToolError extends Error {
 interface ToolEnvironment {
   target: FileOpsTarget;
   cwd: string;
+  /** The wiki builder's session: every request asks the helper to refuse secret-shaped names (sandbox-file-ops.ts). */
+  refuseSecretNames?: true;
 }
 
 type Mapped = { path: string; root: string };
@@ -107,7 +109,7 @@ async function call<Op extends SandboxFileRequest["op"]>(
   options: { stdin?: Buffer; signal?: AbortSignal } = {},
 ): Promise<FileOpsResult<Op>> {
   const mapped = map(env, path);
-  const full = { root: mapped.root, ...request(mapped) } as unknown as Extract<SandboxFileRequest, { op: Op }>;
+  const full = { root: mapped.root, ...(env.refuseSecretNames === true ? { refuseSecretNames: true } : {}), ...request(mapped) } as unknown as Extract<SandboxFileRequest, { op: Op }>;
   let reply: FileOpsReply<Op>;
   try {
     reply = await fileOpsExec<Op>(env.target, full, options.stdin, options.signal);
@@ -293,8 +295,8 @@ function grepTool(env: ToolEnvironment, cwd: string): ToolDefinition {
  * `edit`, `find` and `ls` with operations that call the helper, and AgentX's `grep`. They replace the built-ins of the same
  * name, for the names the session exposes.
  */
-export function sandboxFileTools(input: { target: FileOpsTarget; cwd: string; names: readonly string[] }): ToolDefinition[] {
-  const env: ToolEnvironment = { target: input.target, cwd: input.cwd };
+export function sandboxFileTools(input: { target: FileOpsTarget; cwd: string; names: readonly string[]; refuseSecretNames?: true }): ToolDefinition[] {
+  const env: ToolEnvironment = { target: input.target, cwd: input.cwd, ...(input.refuseSecretNames === true ? { refuseSecretNames: true as const } : {}) };
   const builders: Record<FileToolName, () => ToolDefinition> = {
     read: () => createReadToolDefinition(input.cwd, { operations: readOperations(env, false) }) as unknown as ToolDefinition,
     write: () => createWriteToolDefinition(input.cwd, { operations: writeOperations(env) }) as unknown as ToolDefinition,

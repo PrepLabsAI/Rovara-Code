@@ -153,7 +153,7 @@ describe("a wiki page's area", () => {
     expect(wikiPageArea({ pageId: modulePageId("web", "src/billing"), kind: "module", repos: ["api"], citedPaths: [], lessonScopes: scopes })).toBeUndefined();
   });
   it("other pages have no area", () => {
-    for (const kind of ["overview", "connections", "glossary", "patterns", "how_to_run", "docs", "data_flow"]) expect(wikiPageArea({ pageId: "overview", kind, repos: ["api"], citedPaths: ["src/a.ts"], lessonScopes: scopes })).toBeUndefined();
+    for (const kind of ["overview", "connections"] as const) expect(wikiPageArea({ pageId: "overview", kind, repos: ["api"], citedPaths: ["src/a.ts"], lessonScopes: scopes })).toBeUndefined();
   });
 });
 

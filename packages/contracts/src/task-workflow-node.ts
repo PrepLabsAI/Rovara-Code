@@ -2220,12 +2220,14 @@ export function skipPlanRevision(currentInput: unknown, input: { expectedRevisio
 }
 
 /** Blocks the current step with `reason`; `regressedChecks` names the tests a review-only rerun found regressed. */
-export function blockWorkflow(currentInput: unknown, reason: string, now: string, detail: { regressedChecks?: readonly string[]; noChangeFindings?: NoChangeFindings | undefined;
+export function blockWorkflow(currentInput: unknown, reason: string, now: string, detail: { regressedChecks?: readonly string[]; noChangeFindings?: NoChangeFindings | undefined; stop?: { limit: string } | undefined;
   failedE2ERound?: { status: "FAILED"; candidateDigest: string; roundId: string; groupRunIds: readonly string[]; admissionSha256: string; evidenceSha256: string } } = {}): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
-  const { regressedChecks: _prior, noChangeFindings: _priorFindings, ...withoutRegressions } = current;
+  // An earlier block's stop goes with that block: a stop is kept only when this block is its own (`detail.stop`).
+  const { regressedChecks: _prior, noChangeFindings: _priorFindings, stop: _priorStop, ...withoutRegressions } = current;
   void _prior;
   void _priorFindings;
+  void _priorStop;
   const failure = detail.failedE2ERound;
   const failedRound = failure !== undefined && current.e2e?.required === true && current.candidate?.digest === failure.candidateDigest
     && current.e2e.currentRoundId === failure.roundId && current.e2e.currentGroupRunIds.length === failure.groupRunIds.length
@@ -2235,6 +2237,7 @@ export function blockWorkflow(currentInput: unknown, reason: string, now: string
   return WorkflowSnapshotSchema.parse({
     ...withoutRegressions, revision: current.revision + 1, state: "BLOCKED", blockReason: reason.slice(0, 500), updatedAt: now,
     ...(detail.regressedChecks === undefined || detail.regressedChecks.length === 0 ? {} : { regressedChecks: detail.regressedChecks }),
+    ...(detail.stop === undefined ? {} : { stop: { limit: detail.stop.limit } }),
     // Only the no-code-change stop keeps what the run found; any other block drops an earlier run's findings with the block they belonged to.
     ...(detail.noChangeFindings === undefined || !isNoCodeChangedReason(reason) ? {} : { noChangeFindings: detail.noChangeFindings }),
     ...(current.e2e === undefined ? {} : { e2e: { ...e2eWithoutFailure, ...(failedRound === undefined ? {} : { failedRound }) } }),

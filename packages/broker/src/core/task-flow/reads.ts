@@ -1,6 +1,6 @@
 import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js";
 // Lane L6a, task flow core: reading a task. A task of someone else reads as "not found" (no leak).
-import { PullRequestSummarySchema, redactBlockReason, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { PullRequestSummarySchema, redactBlockReason, workflowStopOf, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
 import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
@@ -25,10 +25,10 @@ export interface TaskView {
   createdAt: string;
   updatedAt: string;
   closedAt?: string;
-  workflow?: { definitionVersion: string; path: string; stage: string; state: string; revision: number; blockReason?: string };
+  workflow?: { definitionVersion: string; path: string; stage: string; state: string; revision: number; blockReason?: string; /** The limit a spending stop blocked the step at, beside `blockReason` (whose words are unchanged); absent for any other block. */ stop?: { limit: string } };
   failure?: DeveloperTaskFailure;
   pullRequests?: Array<{ repository: string; number: number; url: string; state: "open" | "closed" | "merged" }>;
-  operations: Array<{ id: string; kind: string; status: string; workflowMode?: string }>;
+  operations: Array<{ id: string; kind: string; status: string; workflowMode?: string; /** The limit that stopped the run (W-STOP), when one did; absent otherwise. */ stopLimit?: string }>;
   /** W-PREP: "Setup did not finish; work continues." when the task's own preparation could not finish the project's setup. Otherwise L4-DR (DEC 254z c): the one quiet line when Rovara re-checked the project's setup for this task ("Setup re-checked after dependency files changed: still works."). Absent when there was no drift. */
   setupRecheck?: string;
   /** ENVREC: the Environment of each repository the task started with: the revision it used, or why none (`not_set_up`, `unreadable`, `address_changed`). Absent on a task that started before the Environment existed. */
@@ -72,6 +72,21 @@ async function operationsAt(deps: Pick<TaskFlowDeps, "store" | "companyId">, loc
   }
   // Oldest first; a hold of the workspace takes the next fence, so the fence orders operations made in one instant.
   return items.map((item: StoredDocument) => item as unknown as OperationRecord).sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.fence - right.fence);
+}
+
+/** The workflow as the task read says it: where it stands, the block's words (redacted) and the limit a spending stop blocked it at, when one did (`workflowStopOf`: only for the block that stop made). */
+function workflowViewOf(workflow: WorkflowSnapshot): NonNullable<TaskView["workflow"]> {
+  const stop = workflowStopOf(workflow);
+  return {
+    definitionVersion: workflow.definitionVersion, path: workflow.path, stage: workflow.stage, state: workflow.state, revision: workflow.revision,
+    ...(workflow.blockReason === undefined ? {} : { blockReason: redactBlockReason(workflow.blockReason, 500) }),
+    ...(stop === undefined ? {} : { stop }),
+  };
+}
+
+/** One run as the task read lists it, with the limit that stopped it (W-STOP) when one did. */
+function operationViewOf(operation: OperationRecord): TaskView["operations"][number] {
+  return { id: operation.id, kind: operation.kind, status: operation.status, ...(operation.workflowMode === undefined ? {} : { workflowMode: operation.workflowMode }), ...(operation.stopLimit === undefined ? {} : { stopLimit: operation.stopLimit }) };
 }
 
 export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<TaskView> {
@@ -118,12 +133,9 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     ...(task.closedAt === undefined ? {} : { closedAt: task.closedAt }),
-    ...(workflow === undefined ? {} : { workflow: {
-      definitionVersion: workflow.definitionVersion, path: workflow.path, stage: workflow.stage, state: workflow.state, revision: workflow.revision,
-      ...(workflow.blockReason === undefined ? {} : { blockReason: redactBlockReason(workflow.blockReason, 500) }),
-    } }),
+    ...(workflow === undefined ? {} : { workflow: workflowViewOf(workflow) }),
     ...(derived.failure === undefined ? {} : { failure: derived.failure }),
-    operations: operations.map((operation) => ({ id: operation.id, kind: operation.kind, status: operation.status, ...(operation.workflowMode === undefined ? {} : { workflowMode: operation.workflowMode }) })),
+    operations: operations.map(operationViewOf),
     ...(setupRecheck === undefined ? {} : { setupRecheck }),
     ...(task.environmentPin === undefined ? {} : { environment: task.environmentPin.map((pin) => ({ repo: pin.repo, state: pin.state, ...(pin.revision === undefined ? {} : { revision: pin.revision }) })) }),
     ...(assignment === undefined ? {} : { feature: assignment.featureId === null || featureRecord === undefined ? null : { id: featureRecord.id, name: featureRecord.name, source: assignment.source } }),

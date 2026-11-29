@@ -32,6 +32,7 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 import { companyInstallKey } from "./slack-company-install.js";
 import { SlackNoToken, type SlackChannelView } from "./slack-install-identity.js";
 import { parseBinding, slackWorkspaceTeam, teamKey } from "./slack-workspace-binding.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const SLACK_CHANNELS_PATH = "/v1/dev/company/slack/channels";
 const PROJECT_CHANNEL = /^\/v1\/dev\/company\/slack\/projects\/([^/]+)\/channel(\/check)?$/;
@@ -130,9 +131,9 @@ export async function projectInCompany(ctx: SlackChannelStore, companyId: string
 
 /** DEC 254l item 8: a company owner or admin, or that project's administrator (its grant in this company). Live. */
 export async function mayLinkProject(ctx: SlackChannelStore, linker: ChannelLinker, project: string): Promise<boolean> {
-  if (linker.role === "owner" || linker.role === "admin") return true;
+  if (roleMay(linker.role, "project.slack_channel")) return true;
   const grant = await projectGrant({ documentClient: ctx.documentClient, tableName: ctx.tableName }, project, linker.personId, linker.companyId);
-  return grant?.role === "administrator";
+  return grant !== undefined && roleMay(linker.role, "project.slack_channel", { name: project, role: grant.role });
 }
 
 interface TeamLink { channelId: string; projectName: string }

@@ -43,7 +43,7 @@ import type { StepOutcome } from "./outcome.js";
 import type { CodeMilestones, SessionBindingsReader } from "../merge/seams.js";
 import type { PlaybookMode } from "../playbook/service.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
-import type { CiDefinitionReader } from "../../rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 import type { StructuredPlanContext, StructuredPlanInput } from "../plan/prompts.js";
 import type { SecondReview } from "../second-review/service.js";
 import type { ModelSelectionService } from "../model-selection/service.js";

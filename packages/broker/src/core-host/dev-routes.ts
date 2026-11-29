@@ -99,6 +99,7 @@ import type { HostedTestEnvironmentDecider } from "./hosted-test-environment-dec
 import { z } from "zod";
 import { isReportPath, routeHostedReport, type HostedReportWiring } from "./report-routes.js";
 import { isWikiBuildPath, routeHostedWikiBuild, type HostedWikiBuildWiring } from "./wiki-build-routes.js";
+import { isEnvironmentScanPath, routeHostedEnvironmentScan } from "./environment-scan-routes.js";
 import { hostedAnswerService, isAnswersPath, routeHostedAnswers, type HostedAnswersWiring } from "./answer-routes.js";
 import { isStartSuggestPath, routeHostedStartSuggest, type HostedStartSuggestWiring } from "./start-suggest-routes.js";
 import { isUpkeepPath, routeHostedUpkeep, type HostedUpkeepWiring } from "./upkeep-routes.js";
@@ -111,6 +112,7 @@ import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./h
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
+import { roleMay } from "../developer/role-may.js";
 
 async function applicationReadProjection(runtime: CoreRuntime, record: TaskRecord, personId: string) {
   if (record.workflow === undefined) return {};
@@ -334,7 +336,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
+  isEnvironmentScanPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -375,7 +377,7 @@ function bodyOf(request: BrokerRequest): Record<string, unknown> {
 
 /** Dispatch a mounted session request after checking hosted close readiness. */
 async function sessionAnswer(target: Mounted, request: BrokerRequest, caller: TaskCaller, path: string): Promise<BrokerResponse> {
-  if (target.sessions === undefined) throw agentXError("NOT_FOUND", NOT_ON_THE_CORE_YET);
+  if (target.sessions === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   // Readiness follows the production retention provider, never an install switch.
   if (request.method === "POST" && path.endsWith("/close") && target.runtime.flow.deps.closeInspection === undefined) {
     const body = bodyOf(request);
@@ -653,7 +655,8 @@ interface RouteContext {
 type RouteHandler = (ctx: RouteContext) => Promise<RouteOutcome>;
 
 function requireWired<T>(value: T | undefined): T {
-  if (value === undefined) throw agentXError("NOT_FOUND", NOT_ON_THE_CORE_YET);
+  // A part this install has not wired: the same code and words as ever (a Cloud already running reads them) and the stable reason a client picks its words by, so "not here" is never read from the sentence.
+  if (value === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   return value;
 }
 
@@ -1003,6 +1006,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
       tasks: answerTasks(ctx.target, ctx.caller, ctx.membership.role),
     });
   }
+  if (isEnvironmentScanPath(ctx.path, ctx.request.method)) {
+    // SCAN: one repository's free scan; the caller's live standing on the project is read inside (any project role). The code host wiring is the answers read's own.
+    return await routeHostedEnvironmentScan({
+      request: ctx.request, path: ctx.path, personId: ctx.caller.principal.personId, companyId: ctx.target.runtime.companyId, store: ctx.target.runtime.flow.deps.store, wiring: requireWired(ctx.target.wiring.answers),
+      now: () => nowOf(ctx.target), log: ctx.log,
+    });
+  }
   if (isAgentDirectoryPath(ctx.path, ctx.request.method)) {
     // Lead 4 L4-MF3: the company-wide agent directory. The live role from membership (read for this request) decides inside: only a company owner or administrator reads it.
     return await routeHostedAgentDirectory({
@@ -1020,7 +1030,7 @@ async function handleStartEstimates(ctx: RouteContext, project: string): Promise
   if (parsed === undefined) throw agentXError("CONFIG_INVALID", "invalid start estimate request");
   const context = await ctx.target.wiring.startEstimates?.(project) ?? { policyRevision: "unavailable", stages: {}, limits: [] };
   const quote = await startEstimates({ store: ctx.target.runtime.flow.deps.store }, { orgId: ctx.companyId, project, request: parsed, asOf: new Date(nowOf(ctx.target)).toISOString(), context });
-  return json(200, ctx.membership.role === "owner" || ctx.membership.role === "admin" ? quote : restrictPreviewV2(quote));
+  return json(200, roleMay(ctx.membership.role, "project.start_estimates.full") ? quote : restrictPreviewV2(quote));
 }
 
 async function handlePlaybook(ctx: RouteContext, project: string): Promise<BrokerResponse> {

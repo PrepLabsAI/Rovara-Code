@@ -27,6 +27,7 @@ import { isLinearAccountLinkPath } from "./linear-account-link-routes.js";
 import { unlinkProviderForCompany } from "../core/people/account-links.js";
 import { exchangeLinearCode, linearAuthorizeUrl, linearTeamsOf, linearWorkspaceOf, revokeLinearToken, type LinearTokens, type LinearWorkspace } from "./linear-oauth-client.js";
 import { LINEAR_NEEDS_RECONNECT, LINEAR_NOT_CONNECTED, type LinearAppSettings, type LinearConnections } from "./linear-connections.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const LINEAR_CONNECT_PATH = "/v1/dev/company/linear";
 export const START_AGAIN = "Start again from Rovara.";
@@ -119,8 +120,6 @@ async function liveMembership(ctx: LinearConnectContext, caller: DeveloperCaller
   } catch { throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN); }
 }
 
-const isAdmin = (member: z.infer<typeof Membership>) => member.role === "admin" || member.role === "owner";
-
 /**
  * R1 + L1: removes every member link of the company's Linear workspace (a stale link that revived on a later reconnect would be a hidden identity grant). `throws`: the caller decides whether the
  * failure stops what it is doing (a disconnect, before it changes anything) or is only logged by name (a sweep after the fact).
@@ -172,7 +171,7 @@ export async function routeLinearConnect(ctx: LinearConnectContext, caller: Deve
   if (request.method !== "POST") throw routeNotServed("not found");
 
   if (url.pathname === CONNECT) {
-    if (!isAdmin(member)) throw agentXError("FORBIDDEN", CONNECT_ADMIN_ONLY);
+    if (!roleMay(member.role, "company.connect")) throw agentXError("FORBIDDEN", CONNECT_ADMIN_ONLY);
     if (!ConnectBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "connecting Linear takes no body");
     const app = await ctx.wiring.app().catch(() => undefined);
     if (app === undefined) throw agentXError("RUNTIME_UNAVAILABLE", CONNECT_NOT_SET_UP);
@@ -184,7 +183,7 @@ export async function routeLinearConnect(ctx: LinearConnectContext, caller: Deve
 
   if (url.pathname === COMPLETE) {
     // Every refusal before the code exchange succeeds is the one answer.
-    if (!isAdmin(member)) throw startAgain();
+    if (!roleMay(member.role, "company.connect")) throw startAgain();
     const parsed = CompleteBody.safeParse(body(request));
     if (!parsed.success) throw startAgain();
     const verifier = await ctx.wiring.connections.spendState(parsed.data.state, whoOf());
@@ -231,7 +230,7 @@ async function readStatus(ctx: LinearConnectContext, companyId: string): Promise
 
 /** A live owner, before anything is read; then the store's conditional disconnect (revoke, unbind, clear picks). */
 async function disconnect(ctx: LinearConnectContext, member: z.infer<typeof Membership>, personId: string, webApp: boolean): Promise<unknown> {
-  if (member.role !== "owner") throw agentXError("FORBIDDEN", DISCONNECT_OWNER_ONLY);
+  if (!roleMay(member.role, "company.disconnect")) throw agentXError("FORBIDDEN", DISCONNECT_OWNER_ONLY);
   // Owner DEC 254zzz99: a disconnect is made only from the Rovara website's own client (never the CLI's or an AI tool's token), after the owner rule.
   if (!webApp) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
   // R1 + L1: the members' links go FIRST: if they cannot be removed nothing else changes (the owner tries again), so a disconnected company never keeps a link that a later reconnect would revive.
@@ -265,13 +264,14 @@ async function projectRoute(ctx: LinearConnectContext, member: z.infer<typeof Me
   try { project = decodeURIComponent(rawProject); } catch { throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
   const companyId = member.companyId;
+  const companyMay = roleMay(member.role, "project.linear_team");
   let inCompany: boolean; let role: "administrator" | "developer" | undefined;
-  try { [inCompany, role] = await Promise.all([ctx.projectInCompany(project, companyId), isAdmin(member) ? Promise.resolve(undefined) : ctx.projectRole(project, personId, companyId)]); }
+  try { [inCompany, role] = await Promise.all([ctx.projectInCompany(project, companyId), companyMay ? Promise.resolve(undefined) : ctx.projectRole(project, personId, companyId)]); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", STATUS_UNAVAILABLE); }
   if (!inCompany) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
-  if (!isAdmin(member)) {
+  if (!companyMay) {
     if (role === undefined) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
-    if (role !== "administrator") throw agentXError("FORBIDDEN", TEAM_ADMIN_ONLY);
+    if (!roleMay(member.role, "project.linear_team", { name: project, role })) throw agentXError("FORBIDDEN", TEAM_ADMIN_ONLY);
   }
   const { connections } = ctx.wiring;
   if (request.method === "DELETE") {

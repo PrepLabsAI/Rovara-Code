@@ -25,3 +25,18 @@ export const stopLimitOfScope = (scope: string | undefined): StopLimit => (isBud
 
 /** The words a stop ends a run with: its limit's own, or the generic ones for `other`. */
 export const stopWords = (stop: Stop): string => budgetExhaustedWords(stop.limit);
+
+/**
+ * The stop a blocked workflow carries (`workflow.stop`), read tolerantly: only while the step is BLOCKED with that stop's own words (`blockReason`). A workflow that moved on, or was blocked again for another reason, has none,
+ * whatever a record left behind says. Every writer and reader of the field goes through this, so a stale stop is never shown.
+ */
+export function workflowStopOf(workflow: { state: string; blockReason?: string | undefined; stop?: { limit: string } | undefined }): Stop | undefined {
+  const stop = readStop(workflow.stop);
+  return stop !== undefined && workflow.state === "BLOCKED" && workflow.blockReason === stopWords(stop) ? stop : undefined;
+}
+
+/** A stop's words as the sentence that follows "Rovara stopped this run.": a leading "Stopped: " is dropped (the line already says it) and the first letter is a capital. The worker writes it and the broker's check for a line already said uses it. */
+export const stopSentence = (words: string): string => {
+  const rest = words.trim().replace(/^Stopped:\s*/u, "");
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+};

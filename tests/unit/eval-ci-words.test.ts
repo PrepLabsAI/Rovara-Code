@@ -6,7 +6,7 @@ import {
 import { ROVARA_STATUS_END, ROVARA_STATUS_START, withEvalCiLine } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/handler.js";
 import { EVAL_PROPOSALS_MAX, evalProposalsOf, proposeEvalChecks } from "../../packages/broker/src/core/ci-evidence/eval-check-proposal.js";
-import type { CiDefinitionReader } from "../../packages/broker/src/rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 
 const URL = "https://github.com/acme/app/actions/runs/5/job/77";
 
@@ -145,10 +145,17 @@ describe("proposing which job is the eval", () => {
   it("says it cannot tell, for the whole repository, when it cannot read a file whole", async () => {
     expect(await proposeEvalChecks(reader({ "a.yml": workflow("  evals:\n    steps: []\n"), "b.yml": "on: [unclosed\n  jobs: {" }))).toEqual({ verdict: "unknown" });
     expect(await proposeEvalChecks(reader({ "a.yml": "just text" }))).toEqual({ verdict: "unknown" });
-    expect(await proposeEvalChecks(reader({}))).toEqual({ verdict: "unknown" });
     expect(await proposeEvalChecks(reader({ "a.yml": workflow("  evals:\n    steps: []\n") }, { truncated: true }))).toEqual({ verdict: "unknown" });
     expect(await proposeEvalChecks({ list: async () => { throw new Error("boom"); }, read: async () => undefined })).toEqual({ verdict: "unknown" });
     expect(await proposeEvalChecks({ list: async () => ({ entries: [{ name: "a.yml", path: ".github/workflows/a.yml", type: "file" }], truncated: false }), read: async () => ({ tooLarge: true }) })).toEqual({ verdict: "unknown" });
+  });
+  it("a repository with no workflow files is a lasting \"no workflows\" answer, never \"can't tell\": no folder, an empty folder, or only files that are not workflows", async () => {
+    const none = { verdict: "none_found", reason: "no_workflows" };
+    expect(await proposeEvalChecks(reader({}))).toEqual(none);
+    expect(await proposeEvalChecks({ list: async () => undefined, read: async () => undefined })).toEqual(none);
+    expect(await proposeEvalChecks(reader({ "README.md": "# not a workflow" }))).toEqual(none);
+    // A repository WITH workflow files and no eval in them is a different answer.
+    expect(await proposeEvalChecks(reader({ "ci.yml": workflow("  unit:\n    steps:\n      - run: npm test\n") }))).toEqual({ verdict: "none_found" });
   });
   it("reads a bounded amount: too many files is \"can't tell\", and a large file is bounded in time", async () => {
     const many = Object.fromEntries(Array.from({ length: 21 }, (_, index) => [`w${String(index)}.yml`, workflow("  evals:\n    steps: []\n")]));

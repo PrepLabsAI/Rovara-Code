@@ -177,7 +177,7 @@ export async function readApprovedEvalPlan(deps: Pick<Table, "store" | "companyI
 
 /** What the setup card shows of the eval spend item (L4-EVC, DEC 254zzz20 D5/D6/D8): dollars only. Present only for an item that carries its approved dollars. */
 export interface EvalSpendCardView {
-  /** "Running your evals on each AI change will cost about $A-$B per PR, at most $X a month. Approve?" */
+  /** "Running your evals when an AI change is detected will cost about $A-$B per PR, at most $X a month. Approve?" */
   sentence: string;
   perPr: string;
   monthly: string;
@@ -215,7 +215,7 @@ export async function readEvalSpendItem(deps: Table, project: string): Promise<E
     return { state, ...(card === undefined
       ? { label: `Run the eval health check: about ${estimate.calls} calls, about ${money(estimate.costMicros)}`,
         budget: `Usually about ${budget.usual.calls} calls (about ${money(budget.usual.costMicros)}), at most ${budget.maximum.calls} calls (about ${money(budget.maximum.costMicros)})${fitsMonthlyCap(deps, row.plan) ? ", within the monthly cap" : ""}.` }
-      : { label: "Run your evals on each AI change", budget: `${card.perPr} per PR, at most ${card.monthly} a month.`, card }),
+      : { label: "Run your evals when an AI change is detected", budget: `${card.perPr} per PR, at most ${card.monthly} a month.`, card }),
       ...(row.state === "waiting" ? { approval: { requestId: `eval-${row.digest.slice(0, 40)}-${row.revision}`, revision: row.revision, artifactDigest: row.digest, kind: EVAL_SPEND_KIND, risk: "high" as const } } : {}),
     };
   } catch { return undefined; }

@@ -232,7 +232,7 @@ describe("candidate-bound multi-repository rounds", () => {
     const f = await fixture();
     f.input.setup = [command("require('fs').writeFileSync('ready.txt',process.cwd()); process.exit(3)")];
     const round = await f.run([command("throw new Error('must not run')")]);
-    expect(round.entries[0]).toMatchObject({ after: "not_run", output: "AgentX did not run this check: multi-repository setup failed." });
+    expect(round.entries[0]).toMatchObject({ after: "not_run", output: "Rovara did not run this check: multi-repository setup failed." });
     expect(await readdir(f.root)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\.agentx-check-/u)]));
     await expect(stat(join(f.root, "app/ready.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -538,7 +538,7 @@ describe("candidate-bound multi-repository rounds", () => {
     const began = Date.now();
     const result = await runChecks({ source: "project", readiness: [command("console.log('no')")] }, f.runners(), { signal: new AbortController().signal, budgetMs: 1_000 });
     expect(Date.now() - began).toBeLessThan(2_800);
-    expect(result.entries[0]).toMatchObject({ after: "not_run", output: "AgentX did not run this check: the time budget for checks ran out." });
+    expect(result.entries[0]).toMatchObject({ after: "not_run", output: "Rovara did not run this check: the time budget for checks ran out." });
     expect((await readdir(f.root)).filter((name) => name.startsWith(".agentx-check-"))).toEqual([]);
   });
 
@@ -547,7 +547,7 @@ describe("candidate-bound multi-repository rounds", () => {
     const copy = partCopies.createPartWorkingCopy;
     vi.spyOn(partCopies, "createPartWorkingCopy").mockImplementation(async (input) => { await new Promise((resolve) => setTimeout(resolve, 1_700)); return copy(input); });
     const result = await runChecks({ source: "project", readiness: [command("console.log('no')")] }, f.runners(), { signal: new AbortController().signal, budgetMs: 1_500 });
-    expect(result.entries[0]).toMatchObject({ after: "not_run", output: "AgentX did not run this check: the time budget for checks ran out." });
+    expect(result.entries[0]).toMatchObject({ after: "not_run", output: "Rovara did not run this check: the time budget for checks ran out." });
     expect((await readdir(f.root)).filter((name) => name.startsWith(".agentx-check-"))).toEqual([]);
   });
 
@@ -690,7 +690,7 @@ describe("candidate-bound multi-repository rounds", () => {
     f.input.setup = [command(`require('fs').symlinkSync(${JSON.stringify(join(f.root, "lib"))},'node_modules','dir')`)];
     const before = await f.identity();
     const round = await f.run([command("console.log(require('lib'))")]);
-    expect(round.entries[0]).toMatchObject({ after: "not_run", output: "AgentX did not run this check: multi-repository setup failed." });
+    expect(round.entries[0]).toMatchObject({ after: "not_run", output: "Rovara did not run this check: multi-repository setup failed." });
     expect(await readdir(join(f.root, "lib"))).not.toContain("lib");
     expect(await f.identity()).toEqual(before);
   });
@@ -745,7 +745,7 @@ describe("candidate-bound multi-repository rounds", () => {
     const round = await runChecks({ source: "project", readiness: [command("check")] }, runners, { signal: new AbortController().signal, budgetMs: 1_000 });
     expect(aborted).toBe(true);
     expect(Date.now() - began).toBe(1_000);
-    expect(round.entries[0]?.output).toBe("AgentX did not run this check: the time budget for checks ran out.");
+    expect(round.entries[0]?.output).toBe("Rovara did not run this check: the time budget for checks ran out.");
   });
 
   it("refuses an oversized injection before touching repositories", async () => {

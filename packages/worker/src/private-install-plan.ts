@@ -17,7 +17,7 @@ export type InstallManager = "npm" | "yarn1";
 export type LockfileKind = "npm" | "yarn1" | "pnpm" | "berry";
 
 export const PRIVATE_INSTALL_OUTCOMES = [
-  "installed", "untested_missing", "untested_refused", "registry_unreachable",
+  "installed", "untested_missing", "untested_withheld", "untested_refused", "registry_unreachable",
   "refused_manager_not_in_image", "refused_ambiguous_lockfile", "refused_no_lockfile", "refused_npmrc_key", "refused_devcontainer", "refused_not_ec2", "refused_no_secure_tmpfs", "refused_unsafe_token",
   "failed_token_unavailable", "failed_network", "failed_public_registry", "failed_engine", "failed_timeout", "failed_changed_files", "failed_unknown",
 ] as const;
@@ -26,6 +26,7 @@ export type PrivateInstallOutcome = (typeof PRIVATE_INSTALL_OUTCOMES)[number];
 /** One line per outcome, in fixed words (what the diagnostic and the person see). Never a package-manager line. */
 export const PRIVATE_INSTALL_SENTENCES: Readonly<Record<Exclude<PrivateInstallOutcome, "installed">, string>> = {
   untested_missing: "the company has no package token for this registry",
+  untested_withheld: "Rovara could not read the company's package token settings for this run, so private packages were not installed",
   untested_refused: "the package token was not accepted by the registry",
   registry_unreachable: "Rovara staff must turn on GitHub Packages for this install",
   refused_manager_not_in_image: "this repository's package manager is not in Rovara's image yet (npm and yarn 1 only)",

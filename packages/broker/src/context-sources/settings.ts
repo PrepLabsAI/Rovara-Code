@@ -23,6 +23,7 @@ import {
   type ContextSourcesDocument,
   type OrgId,
 } from "@agentx/contracts";
+import { roleMay } from "../developer/role-may.js";
 
 /** A tool as an MCP server lists it. Only what the rules read is typed. */
 export interface DiscoveredTool {
@@ -204,7 +205,7 @@ export interface SettingsDependencies {
 }
 
 function requireAdmin(actor: SettingsActor): void {
-  if (actor.orgRole !== "owner" && actor.orgRole !== "admin") throw agentXError("FORBIDDEN", "Only an org owner or admin can change a project's context sources.");
+  if (!roleMay(actor.orgRole, "company.sources")) throw agentXError("FORBIDDEN", "Only an org owner or admin can change a project's context sources.");
 }
 
 async function told(deps: SettingsDependencies, event: Parameters<NonNullable<SettingsDependencies["audit"]>>[0]): Promise<void> {

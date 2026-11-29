@@ -15,6 +15,7 @@ import {
 import { BEING_REMOVED_MESSAGE, type ConnectionSecrets } from "../../connections/org-secrets.js";
 import { companyRegistryKey, companyRegistryStatus, effectiveState, parseCompanyRegistryRow, COMPANY_REGISTRY_ENTITY, type CompanyRegistryRow } from "./company-registry-store.js";
 import { checkRegistryToken, type GithubScopeProbe } from "./token-check.js";
+import { roleMay } from "../../developer/role-may.js";
 
 /**
  * What the control asks of the company's secret store (the adapter's `putRegistryToken`): the token goes in as a NEW VERSION of the one secret `companyRegistrySecretName` names (created when there is none,
@@ -42,7 +43,7 @@ export interface RegistryControlDeps {
 const W = COMPANY_REGISTRY_WORDS;
 
 function requireAdmin(deps: Pick<RegistryControlDeps, "role">): void {
-  if (deps.role !== "owner" && deps.role !== "admin") throw agentXError("FORBIDDEN", W.adminOnly);
+  if (!roleMay(deps.role, "company.registry")) throw agentXError("FORBIDDEN", W.adminOnly);
 }
 
 function hostOf(value: string): PrivateRegistryHost {

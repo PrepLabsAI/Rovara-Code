@@ -71,7 +71,7 @@ async function latestOf(deps: BrowserTestingDeps, project: string): Promise<{ de
   if (latest === undefined) throw agentXError("NOT_FOUND", BROWSER_TESTING_WORDS.projectNotFound);
   if (latest.archived === true) throw agentXError("PROJECT_ARCHIVED", BROWSER_TESTING_WORDS.archived);
   const row = await deps.flow.store.get(projectRevisionKey(deps.flow.companyId, project, latest.definition.revision));
-  if (row === undefined) throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable);
+  if (row === undefined) throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable, { writes: "none" });
   return { definition: latest.definition, row };
 }
 
@@ -222,9 +222,9 @@ export async function refreshDraft(deps: BrowserTestingDeps, project: string, by
   let read: ReturnType<typeof readRepository>;
   try {
     read = readRepository(await deps.capture(repository), await deps.readyProfiles(project));
-  } catch { throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable); }
+  } catch { throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable, { writes: "none" }); }
   const source = sourceObject({ companyId: orgId, project, repository, read });
-  try { await storeSourceObject(deps.objects, source); } catch { throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable); }
+  try { await storeSourceObject(deps.objects, source); } catch { throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable, { writes: "none" }); }
   const at = iso(deps);
   const row: BrowserDraftRow = {
     ...key, entityType: "E2E_BROWSER_DRAFT", orgId, project, draftRevision: (before?.draftRevision ?? 0) + 1, baseRevision: definition.revision,
@@ -269,7 +269,7 @@ async function readyToCheck(deps: BrowserTestingDeps, project: string, expectedD
   if ((await waitingSetupApply(flow.store, flow.companyId, project)) !== undefined) throw anotherWaiting();
   if (draft.found.problem !== null) throw agentXError("CONFIG_INVALID", draft.found.problem === "too-many-user-kinds" ? BROWSER_TESTING_WORDS.tooManyKinds : BROWSER_TESTING_WORDS.needsInput);
   const registeredBy = row["registeredBy"];
-  if (typeof registeredBy !== "string" || registeredBy === "" || row["runtimeBinding"] === undefined || !(await deps.sandboxAvailable(project).catch(() => false))) throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.sandboxUnavailable);
+  if (typeof registeredBy !== "string" || registeredBy === "" || row["runtimeBinding"] === undefined || !(await deps.sandboxAvailable(project).catch(() => false))) throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.sandboxUnavailable, { writes: "none" });
   return { draft, definition, registeredBy };
 }
 
@@ -286,7 +286,7 @@ export async function checkDraft(deps: BrowserTestingDeps, project: string, by: 
   const policy = browserPolicy({ proposal: read.proposal, proof: draft.proof, runTimeoutMs: draft.runTimeoutMs, policyRevision: (definition.e2e?.policyRevision ?? 0) + 1 });
   const proposal = proposalObject({ companyId: orgId, project, issuerOwnerKey: registeredBy, repository, read, policy });
   if (proposal === undefined) throw agentXError("CONFIG_INVALID", BROWSER_TESTING_WORDS.needsInput);
-  try { await storeProposalObject(deps.objects, proposal); } catch { throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable); }
+  try { await storeProposalObject(deps.objects, proposal); } catch { throw agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable, { writes: "none" }); }
   const candidate = ProjectDefinitionSchema.safeParse({ ...definition, revision: definition.revision + 1, e2e: policy });
   if (!candidate.success) throw agentXError("CONFIG_INVALID", BROWSER_TESTING_WORDS.invalid);
   const facts: BrowserCandidateFacts = { proposalRef: proposal.ref, proposalSha256: proposal.sha256, candidateDigest: read.candidateDigest, draftRevision: draft.draftRevision };

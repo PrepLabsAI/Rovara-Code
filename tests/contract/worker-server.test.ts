@@ -96,7 +96,7 @@ describe("worker HTTP contract", () => {
     // Spec 053: what this build parses, so the dispatcher sends the thinking level only to it; spec 051 adds readiness,
     // and publish's reportChecks (P-2), so only this build is asked to publish despite a failing check.
     await expect((await handleWorkerRequest(new Request("http://worker/ping"), state)).json())
-      .resolves.toMatchObject({ invocationFeatures: ["task.evalRound.v1", "task.evalGateway.v1", "prepare.evalHealth.v1", "task.modelPolicy", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "model.route", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "task.workflowUnderstand", "task.workflowPlanCritique", "task.setupDraft", "task.setupProposal.v2", "task.workflowReviewRisk", "task.workflowFix", "task.workflowFeedbackAutonomy", "task.workflowParallelParts", "maintain.workflowSync", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.setupAgent.v1", "task.setupAgent.carryOver.v1", "task.wikiBuild.v1", "task.setupRecipes.v1", "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.ownerRedirect.v1", "task.peek.v1", "publish.attribution", "task.diagnosis.v1", "task.evidenceCapture.v1", "task.browserEvidence.v1", "task.browserEvidenceVideo.v1", "task.learnedContext.v1", "task.wikiContext.v1", "task.knowledgeContext.v1", "task.rovaraSkills.v1", "task.testEnvDetect.v1", "task.testEnvironment.v1", "task.flakyRerun.v1", "task.testEnvCoveragePath.v1", "prepare.registries.v1", "prepare.registries.companyInstallStep.v1", "prepare.egressS3.v1", "prepare.savedEnv.v1", "prepare.pins.v1", "prepare.bestEffort.v1", "repository.credentialKinds.v1", "task.workflowSecondReviewer.v1", "task.designReview.v1", "task.nightlyRun.v1", "task.standingInstructions.v1", "task.evalFiles.v1", "task.generalFakes.v1", "task.workflowApprovedPlan.v1", "task.usageCheckpoints.v1", "task.testEnvBaseline.v1", "task.testEnvMultiRepo.v1", "task.evalPromptLocations.v1"] });
+      .resolves.toMatchObject({ invocationFeatures: ["task.evalRound.v1", "task.evalGateway.v1", "prepare.evalHealth.v1", "task.modelPolicy", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "model.route", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "task.workflowUnderstand", "task.workflowPlanCritique", "task.setupDraft", "task.setupProposal.v2", "task.workflowReviewRisk", "task.workflowFix", "task.workflowFeedbackAutonomy", "task.workflowParallelParts", "maintain.workflowSync", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.setupAgent.v1", "task.setupAgent.carryOver.v1", "task.wikiBuild.v1", "task.setupRecipes.v1", "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.ownerRedirect.v1", "task.peek.v1", "publish.attribution", "task.diagnosis.v1", "task.evidenceCapture.v1", "task.browserEvidence.v1", "task.browserEvidenceVideo.v1", "task.learnedContext.v1", "task.wikiContext.v1", "task.knowledgeContext.v1", "task.rovaraSkills.v1", "task.testEnvDetect.v1", "task.testEnvironment.v1", "task.flakyRerun.v1", "task.testEnvCoveragePath.v1", "prepare.registries.v1", "prepare.registries.companyInstallStep.v1", "prepare.registries.withheld.v1", "prepare.egressS3.v1", "prepare.savedEnv.v1", "prepare.pins.v1", "prepare.bestEffort.v1", "repository.credentialKinds.v1", "task.workflowSecondReviewer.v1", "task.designReview.v1", "task.nightlyRun.v1", "task.standingInstructions.v1", "task.evalFiles.v1", "task.generalFakes.v1", "task.workflowApprovedPlan.v1", "task.usageCheckpoints.v1", "task.testEnvBaseline.v1", "task.testEnvMultiRepo.v1", "task.evalPromptLocations.v1", "task.cancelReason.v1"] });
   });
 
   it("withholds the agent step feature (Task 4.3a) from /ping with its reason exactly as it withholds another feature, and lists it once nothing withholds it", async () => {
@@ -132,6 +132,63 @@ describe("worker HTTP contract", () => {
       expect(terminal[0]).toMatchObject(expected);
       if (!("result" in expected)) expect(terminal[0]).not.toHaveProperty("result");
     }
+  });
+
+  it("a cancel that ended the operation while its run was finishing: the worker reports CANCELLED, keeps the journal as the cancel wrote it, and stays up", async () => {
+    // The run passed its last cancel check, so it returns normally (or fails) AFTER the cancel invocation wrote CANCELLED to the journal (a terminal journal result is immutable).
+    for (const finish of [async () => undefined, async () => { throw new Error("the session was aborted under it"); }]) {
+      const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-cancel-race-")));
+      const terminal: Array<Record<string, unknown>> = [];
+      const invocation = taskInvocation();
+      const state = createWorkerServerState(journal, { execute: async () => { await journal.transition(invocation.operationId, "CANCELLED", "operation cancelled by user"); await finish(); } }, { onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); } });
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => { unhandled.push(reason); };
+      process.on("unhandledRejection", listener);
+      try {
+        await handleWorkerRequest(invocationRequest(invocation), state);
+        await vi.waitFor(() => expect(terminal).toHaveLength(1));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      } finally { process.off("unhandledRejection", listener); }
+      expect(terminal[0]).toMatchObject({ status: "CANCELLED" });
+      expect(unhandled).toEqual([]);
+      expect((await journal.get(invocation.operationId))?.status).toBe("CANCELLED");
+      await expect((await handleWorkerRequest(new Request("http://worker/ping"), state)).json()).resolves.toMatchObject({ status: "Healthy", activeOperations: 0 });
+    }
+  });
+
+  it("the worker's own line says how the operation ended after it is decided: a run a cancel stopped that then failed is logged as cancelled, not failed", async () => {
+    const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-cancel-log-")));
+    const lines: string[] = [];
+    const terminal: Array<Record<string, unknown>> = [];
+    const invocation = taskInvocation();
+    const state = createWorkerServerState(journal, { execute: async () => { await journal.transition(invocation.operationId, "CANCELLED", "operation cancelled by user"); throw new Error("the session was aborted under it"); } },
+      { onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); }, log: (_level, line) => { lines.push(line); } });
+    await handleWorkerRequest(invocationRequest(invocation), state);
+    await vi.waitFor(() => expect(terminal).toHaveLength(1));
+    const events = lines.map((line) => JSON.parse(line) as { event: string; outcome?: string });
+    expect(terminal[0]).toMatchObject({ status: "CANCELLED" });
+    expect(events).toContainEqual(expect.objectContaining({ event: "invocation.finished", outcome: "cancelled" }));
+    expect(events.some((entry) => entry.event === "invocation.failed")).toBe(false);
+  });
+
+  it("a failure of the background run itself leaves a line instead of vanishing", async () => {
+    const lines: string[] = [];
+    const state = createWorkerServerState(new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-background-"))), { execute: async () => undefined },
+      { onTerminal: async () => { throw new Error("the broker is unreachable"); }, retrySleep: async () => { throw new Error("the clock failed"); }, log: (_level, line) => { lines.push(line); } });
+    await handleWorkerRequest(invocationRequest(taskInvocation()), state);
+    await vi.waitFor(() => expect(lines.some((line) => line.includes("invocation.background_failed"))).toBe(true));
+    expect(lines.join("\n")).not.toContain("the clock failed");
+  });
+
+  it("a journal that cannot take the end never stops the worker: the end is still reported as the run knows it", async () => {
+    const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-journal-fault-")));
+    const terminal: Array<Record<string, unknown>> = [];
+    const original = journal.transition.bind(journal);
+    vi.spyOn(journal, "transition").mockImplementation(async (id, status, error) => { if (status === "SUCCEEDED") throw new Error("disk full"); return original(id, status, error); });
+    const state = createWorkerServerState(journal, { execute: async () => undefined }, { onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); } });
+    await handleWorkerRequest(invocationRequest(taskInvocation()), state);
+    await vi.waitFor(() => expect(terminal).toHaveLength(1));
+    expect(terminal[0]).toMatchObject({ status: "SUCCEEDED" });
   });
 
   it("W-STOP: a run a spending limit stopped sends the typed stop beside its words, and any other failure sends none", async () => {

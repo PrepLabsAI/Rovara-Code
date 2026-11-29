@@ -6,6 +6,7 @@ import type {
 import type { SecondReviewPrice } from "./picker.js";
 import type { SecondReviewCap } from "./store.js";
 import type { SecondReviewStore } from "./settings.js";
+import { roleMay } from "../../developer/role-may.js";
 
 /** The route a model is reached by, the way the broker checked it. */
 export interface SecondReviewRoute {
@@ -55,4 +56,4 @@ export interface SecondReviewDeps {
 
 export const isSecondReviewEnabled = (deps: Pick<SecondReviewDeps, "enabled">): boolean => deps.enabled === undefined || deps.enabled();
 export const secondReviewNow = (deps: Pick<SecondReviewDeps, "now">): number => (deps.now ?? Date.now)();
-export const defaultMayAdminister = (principal: Principal): boolean => principal.roles.includes("owner") || principal.roles.includes("admin");
+export const defaultMayAdminister = (principal: Principal): boolean => principal.roles.some((role) => roleMay(role, "company.second_review"));

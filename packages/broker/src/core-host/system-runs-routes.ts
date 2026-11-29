@@ -11,6 +11,7 @@ import { routeNotServed, errorBody, AgentXError, SYSTEM_RUNS_CONSENT_AUDIT, agen
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { SYSTEM_RUNS_WORDS, setSystemRunsConsent, systemRunsView, type SystemRunsControlDeps } from "../core/system-runs/consent-control.js";
+import { roleMay } from "../developer/role-may.js";
 
 export interface HostedSystemRunsInput {
   request: BrokerRequest;
@@ -49,7 +50,7 @@ export async function routeHostedSystemRuns(input: HostedSystemRunsInput): Promi
     const { companyId, principal } = input;
     const personId = principal.personId;
     const role = input.role;
-    const admin = role === "owner" || role === "admin";
+    const admin = roleMay(role, "company.system_runs");
     const deps: SystemRunsControlDeps = {
       store: input.flow.store, companyId, now: input.now, isCompanyAdmin: async () => admin, webApp: input.webApp === true,
       available: input.available === undefined ? undefined : () => input.available!(companyId),

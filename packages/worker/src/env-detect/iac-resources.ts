@@ -8,7 +8,7 @@
 // `.`, `_`, `-`); anything built from a function or a variable falls back to the template's own id for the resource. The key schema is attribute NAMES and the types S, N or B.
 import { awsServiceKeyFromCfnType, looksLikeSecretValue, normaliseAwsServiceKey } from "@agentx/contracts";
 import { callArguments, candidate, DEPENDENCY_SKIP_DIRS, isTableAwsService, mergeCandidates, MAX_RESOURCES, normalizeAwsService } from "./dependency-candidates.js";
-import { ownEntries, ownGet, pairOf, parseSafeYaml, YAML_REFUSAL_WORDS } from "./safe-yaml.js";
+import { ownEntries, ownGet, pairOf, parseSafeYaml, YAML_REFUSAL_WORDS } from "@agentx/environment";
 import { lineOf, type DependencyCandidate, type DependencyKeyAttribute, type DependencyResource, type Detector, type RepositoryReader } from "./types.js";
 import { isMap, isScalar } from "yaml";
 import type { Pair } from "yaml";

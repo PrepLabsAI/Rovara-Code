@@ -1,4 +1,4 @@
-// ROLES (Code PR 1): the one table of who may do what (`@preplabsai/rovara-code-api`, `capabilities.ts`). The grid below is the SPEC of the TABLE, written by hand from what the six tables it replaced allowed (canDecide's
+// ROLES (Code PR 1, rows added by PR 2a): the one table of who may do what (`@preplabsai/rovara-code-api`, `capabilities.ts`). The grid below is the SPEC of the TABLE, written by hand from what the six tables it replaced allowed (canDecide's
 // mark_ready_anyway, projectAllows edit_settings, TASK_ACTION_ROLES, the task-action `who` rules, the setup risk approver and the test-environment approver), BEFORE the table was written. The table reads the words every source
 // uses (administrator, developer, granted, channel ...); a SITE keeps the words its own readers have always given it (markReadyAnyway: maintainer, contributor, viewer; tests/unit/core-merge-proof-hold.test.ts). Y = may, . = may not.
 // Nothing about a person is read here from a store: `standingOf` takes the facts a site just read, and `can` answers yes or no for one row.
@@ -41,6 +41,45 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "project.setup.website":               "YY. .... .... ...",
   "project.test_env.approve_low":        "YY. Y... .... ...",
   "project.test_env.approve_high":       "YY. .... .... ...",
+  // PR 2a, company, people and connections. Written from the inventory of the sites it replaces (ROLES-DESIGN Appendix A groups A to C and Appendix D), before the rows existed.
+  // Company rows: a company owner or admin (what each site read as `role === "owner" || role === "admin"`); a project role or a task relation gives nothing.
+  "company.rename":                      "YY. .... .... ...",
+  "company.details.read":                "YY. .... .... ...",
+  "company.audit.read":                  "YY. .... .... ...",
+  "company.people.list":                 "YY. .... .... ...",
+  "company.people.invite":               "YY. .... .... ...",
+  "company.people.set_role":             "YY. .... .... ...",
+  "company.people.remove":               "YY. .... .... ...",
+  "company.people.signin_links":         "YY. .... .... ...",
+  "company.people.account_links":        "YY. .... .... ...",
+  "company.people.erase":                "YY. .... .... ...",
+  "company.connect":                     "YY. .... .... ...",
+  "company.projects.create":             "YY. .... .... ...",
+  "company.egress":                      "YY. .... .... ...",
+  "company.model":                       "YY. .... .... ...",
+  "company.learning_model":              "YY. .... .... ...",
+  "company.agent_model":                 "YY. .... .... ...",
+  "company.agent_directory":             "YY. .... .... ...",
+  "company.sources":                     "YY. .... .... ...",
+  "company.registry":                    "YY. .... .... ...",
+  "company.report":                      "YY. .... .... ...",
+  "company.knowledge":                   "YY. .... .... ...",
+  "company.system_runs":                 "YY. .... .... ...",
+  "company.second_review":               "YY. .... .... ...",
+  "company.lessons_numbers":             "YY. .... .... ...",
+  // Owner only: making, changing or removing an owner, sign-in links for an owner, and disconnecting a connection.
+  "company.people.set_owner":            "Y.. .... .... ...",
+  "company.people.remove_owner":         "Y.. .... .... ...",
+  "company.people.signin_links_owner":   "Y.. .... .... ...",
+  "company.disconnect":                  "Y.. .... .... ...",
+  // Project rows reached from these sites: a company owner or admin, or the project's own administrator (a project role of any other kind gives nothing here).
+  "project.linear_team":                 "YY. Y... .... ...",
+  "project.slack_channel":               "YY. Y... .... ...",
+  "project.knowledge":                   "YY. Y... .... ...",
+  "project.upkeep":                      "YY. Y... .... ...",
+  "project.start_estimates.full":        "YY. .... .... ...",
+  // Whoever holds any role in the project reads it, and a company owner or admin reads every project of the company.
+  "project.read":                        "YY. YYYY YYY. ...",
 };
 const cells = (row: string) => [...row.replaceAll(" ", "")];
 
@@ -116,6 +155,13 @@ describe("who can do what: words the table does not know hold nothing", () => {
     for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.saved_env", { project: "web" }).allowed).toBe(true);
     for (const word of ["developer", "contributor", "granted", "channel", "collaborator", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.saved_env", { project: "web" }).allowed).toBe(false);
     for (const word of ["developer", "contributor", "granted", "channel"]) expect(can(standingOf(person({ project: { name: "web", role: word }, taskRelation: "owner" })), "task.mark_ready_anyway", { project: "web" }).allowed).toBe(true);
+  });
+
+  it("reads maintainer and project_admin as the project admin on the company, people and connection project rows", () => {
+    for (const id of ["project.linear_team", "project.slack_channel", "project.knowledge", "project.upkeep"] as const) {
+      for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(true);
+      for (const word of ["developer", "contributor", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(false);
+    }
   });
 
   it("refuses an unknown row, a hostile standing and hostile facts without throwing", () => {

@@ -9,7 +9,7 @@
 // A call with no literal endpoint name anywhere is a question for a maintainer, never a guess. Detection reads; nothing is run.
 import { awsEmulatorServiceRow, looksLikeSecretValue, SAGEMAKER_DETECTION_SIGNALS, SageMakerEndpointNameSchema, type SageMakerDetectionSignal } from "@agentx/contracts";
 import { callArguments, candidate, DEPENDENCY_SKIP_DIRS, mergeCandidates } from "./dependency-candidates.js";
-import { ownEntries, ownGet, parseSafeYaml } from "./safe-yaml.js";
+import { ownEntries, ownGet, parseSafeYaml } from "@agentx/environment";
 import { lineOf, type DependencyCandidate, type Detection, type Detector } from "./types.js";
 
 export const SAGEMAKER_FAMILY = "aws:sagemaker-runtime";

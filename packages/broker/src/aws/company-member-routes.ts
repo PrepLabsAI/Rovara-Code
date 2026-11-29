@@ -47,6 +47,7 @@ import {
   type HandOverContext, type MemberRemovalRecord,
 } from "./company-member-handover.js";
 import { readingMembership, rethrowMembershipReadFailure } from "../core/membership-read.js";
+import { roleMay } from "../developer/role-may.js";
 
 export const MEMBER_NOT_FOUND = "member not found";
 export const NOT_FOUND = "not found";
@@ -177,8 +178,6 @@ function body(request: AdaptedHttpRequest): unknown {
   try { return JSON.parse(request.body) as unknown; } catch { return undefined; }
 }
 
-const isAdmin = (role: OrgRole) => role === "admin" || role === "owner";
-
 /** A person's live membership row, as the sign-in table holds it now; undefined when it is missing or does not read. */
 async function membershipOf(ctx: CompanyMemberRouteContext, personId: string): Promise<z.infer<typeof Membership> | undefined> {
   const answer = await readingMembership(() => ctx.documentClient.send(new GetCommand({ TableName: ctx.signInTableName, Key: membershipKey(personId), ConsistentRead: true }))) as { Item?: unknown };
@@ -209,7 +208,7 @@ export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input:
   let me: z.infer<typeof Membership> | undefined;
   try { me = await membershipOf(ctx, caller.developerId); } catch (error) { rethrowMembershipReadFailure(error); me = undefined; }
   if (me === undefined || me.companyId !== companyId || me.revokedAt !== undefined || !OrgIdSchema.safeParse(companyId).success) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
-  if (!isAdmin(me.role)) throw agentXError("NOT_FOUND", NOT_FOUND, { reason: "not_admin" });
+  if (!roleMay(me.role, "company.people.list")) throw agentXError("NOT_FOUND", NOT_FOUND, { reason: "not_admin" });
 
   if (url.pathname === MEMBERS) {
     if (request.method !== "GET") throw routeNotServed(NOT_FOUND);
@@ -251,13 +250,13 @@ export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input:
     const parsed = RoleBody.safeParse(body(request));
     if (!parsed.success) throw agentXError("CONFIG_INVALID", ROLE_BODY);
     if (selfStepDown && parsed.data.role === "owner") throw agentXError("FORBIDDEN", OWN_MEMBERSHIP, { reason: "own_membership" });
-    if ((target.role === "owner" || parsed.data.role === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
+    if ((target.role === "owner" || parsed.data.role === "owner") && !roleMay(me.role, "company.people.set_owner")) throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
     unwrap(await ctx.members.setRole(caller, { companyId: me.companyId, personId: targetId, role: parsed.data.role }));
     return { ok: true };
   }
   const removal = RemovalBody.safeParse(body(request));
   if (!removal.success) throw agentXError("CONFIG_INVALID", REMOVAL_BODY);
-  if ((target.role === "owner" || removal.data.expectedRole === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
+  if ((target.role === "owner" || removal.data.expectedRole === "owner") && !roleMay(me.role, "company.people.remove_owner")) throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
   return removeWithHandOver(ctx, caller, me, target, { removalId: removal.data.requestId.toLowerCase(), expectedRole: removal.data.expectedRole, successorId: removal.data.successorId ?? me.personId });
 }
 
@@ -408,7 +407,7 @@ async function finishStuckHandOver(ctx: CompanyMemberRouteContext, me: z.infer<t
   let record: MemberRemovalRecord | undefined;
   try { record = await pendingHandOver(handOver, companyId, leaverId); } catch { throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
   if (record === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER, { reason: "no_pending_handover" });
-  if ((record.expectedRole === "owner" || target.role === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
+  if ((record.expectedRole === "owner" || target.role === "owner") && !roleMay(me.role, "company.people.remove_owner")) throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
   // A removal still being made (its remover between the revoke and the hand-over) is its remover's to finish for a while; only a stuck one is anyone's.
   if (record.by !== me.personId && ctx.now() - Date.parse(record.startedAt) < FINISH_AFTER_MS) throw agentXError("CHANGE_STALE", HANDOVER_IN_PROGRESS, { reason: "handover_in_progress" });
   await liveSuccessor(ctx, companyId, request.successorId, leaverId);
@@ -540,6 +539,6 @@ async function removalPreview(ctx: CompanyMemberRouteContext, me: z.infer<typeof
     successor: { personId: successorId, ...(successorName === undefined ? {} : { name: successorName }) },
     handOver: { agents: handOver.agents, chains: handOver.chains, projects: handOver.projects, tasks: handOver.tasks, tasksLeft: handOver.tasksLeft },
     // What the caller would be refused before pressing: an owner only by an owner, never themselves.
-    mayRemove: personId !== me.personId && (target.role !== "owner" || me.role === "owner"),
+    mayRemove: personId !== me.personId && (target.role !== "owner" || roleMay(me.role, "company.people.remove_owner")),
   };
 }

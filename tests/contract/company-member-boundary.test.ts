@@ -72,7 +72,7 @@ it("only the member helper constructs member payloads and derives company/actor 
     };finally:none | ExpressionStatement: member = CompanyMember.parse(response.Item);",
       "function:companyMembersThroughLambda(deps) > function:anonymous(caller,request) > try:body;catch:catch (error) {
         return failedReadOr<CompanyMemberReply>(error, { ok: false, error: "not_found" }, { ok: false, error: "unavailable" });
-    };finally:none > if:member.personId !== authenticated.data.developerId || member.companyId !== input.data.companyId || member.revokedAt !== undefined || (member.role !== "admin" && member.role !== "owner"):condition | BinaryExpression: member.personId !== authenticated.data.developerId || member.companyId !== input.data.companyId || member.revokedAt !== undefined || (member.role !== "admin" && member.role !== "owner")",
+    };finally:none > if:member.personId !== authenticated.data.developerId || member.companyId !== input.data.companyId || member.revokedAt !== undefined || !roleMay(member.role, "company.people.list"):condition | BinaryExpression: member.personId !== authenticated.data.developerId || member.companyId !== input.data.companyId || member.revokedAt !== undefined || !roleMay(member.role, "company.people.list")",
       "function:companyMembersThroughLambda(deps) > function:anonymous(caller,request) > try:body;catch:catch {
         return { ok: false, error: "unavailable" };
     };finally:none | VariableDeclaration: forwarded = { ...input.data, companyId: member.companyId,

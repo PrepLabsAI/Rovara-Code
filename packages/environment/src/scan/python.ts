@@ -1,0 +1,81 @@
+// Python: install into a virtual environment (uv and poetry when their lockfile is there), pytest with the report path the config already writes, ruff, flake8, mypy, bandit. The commands run through the
+// environment's own tool prefix (`uv run`, `poetry run`, `.venv/bin/`), because a system Python is often externally managed and refuses a global pip install. Moved from the worker's env-detect/python.ts.
+import { parseCommandLine } from "@agentx/contracts";
+import { findLine } from "../reader.js";
+import type { BuildContext, BuildDetector } from "./types.js";
+
+async function firstExisting(context: BuildContext, names: readonly string[]): Promise<{ path: string; text: string } | undefined> {
+  for (const name of names) {
+    if (!context.repo.paths.includes(name)) continue;
+    const text = await context.repo.read(name);
+    if (text !== undefined) return { path: name, text };
+  }
+  return undefined;
+}
+
+type Setup = NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>;
+
+/** The install line(s) for what the repository has (uv, poetry, requirements, or the project itself), pushed onto `setup`; the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`). */
+function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup): string {
+  const venv = "python3 -m venv .venv";
+  if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return "uv run "; }
+  if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return "poetry run "; }
+  if (paths.includes("requirements.txt")) {
+    setup.push({ value: command(`${venv} && .venv/bin/pip install -r requirements.txt`, 900), source: { path: "requirements.txt", line: 1 } });
+    if (paths.includes("requirements-dev.txt")) setup.push({ value: command(".venv/bin/pip install -r requirements-dev.txt", 900), source: { path: "requirements-dev.txt", line: 1 } });
+  } else if (pyproject !== undefined && /^\[(?:project|tool\.poetry)\]/mu.test(pyproject.text)) {
+    setup.push({ value: command(`${venv} && .venv/bin/pip install -e .`, 900), source: { path: "pyproject.toml", line: findLine(pyproject.text, /^\[(?:project|tool\.poetry)\]/mu) ?? 1 } });
+  }
+  return ".venv/bin/";
+}
+
+export const detectPythonBuild: BuildDetector = async (context) => {
+  const { repo, cwd } = context;
+  const hasPython = repo.paths.some((path) => path.endsWith(".py")) || ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements.txt"].some((name) => repo.paths.includes(name));
+  if (!hasPython) return {};
+  const found = { setupCommands: [] as NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>, checks: [] as NonNullable<Awaited<ReturnType<BuildDetector>>["checks"]>, notes: [] as string[] };
+  const command = (line: string, timeoutSeconds: number) => parseCommandLine(line, cwd, timeoutSeconds);
+  const pyproject = await firstExisting(context, ["pyproject.toml"]);
+  const pytestIni = await firstExisting(context, ["pytest.ini", "tox.ini", "setup.cfg"]);
+  const configs = [pyproject, pytestIni].filter((item) => item !== undefined);
+  const requirements = await firstExisting(context, ["requirements-dev.txt", "requirements.txt"]);
+
+  const prefix = pythonInstall(repo.paths, pyproject, command, found.setupCommands);
+  const run = (tool: string, args: string[], timeoutSeconds: number) => command(`${prefix}${tool}${args.length === 0 ? "" : ` ${args.join(" ")}`}`, timeoutSeconds);
+
+  // pytest
+  let pytestAt: { path: string; line: number } | undefined;
+  for (const config of configs) {
+    const line = findLine(config.text, /^\[(?:tool\.pytest\.ini_options|tool:pytest|pytest)\]/mu);
+    if (line !== undefined) { pytestAt = { path: config.path, line }; break; }
+  }
+  if (pytestAt === undefined && requirements !== undefined) {
+    const line = findLine(requirements.text, /^[ \t]*pytest(?:[<>=!~\s[]|$)/mu);
+    if (line !== undefined) pytestAt = { path: requirements.path, line };
+  }
+  const looksTested = pytestAt !== undefined || repo.paths.some((path) => /(?:^|\/)test_[^/]+\.py$/u.test(path));
+  if (looksTested) {
+    const text = configs.map((config) => config.text).join("\n");
+    const junit = /--junit-?xml[= ]([A-Za-z0-9_./-]{1,200})/u.exec(text)?.[1];
+    const coverage = /--cov-report[= ]xml:([A-Za-z0-9_./-]{1,200})/u.exec(text)?.[1] ?? (/--cov-report[= ]xml(?![:\w])/u.test(text) ? "coverage.xml" : undefined);
+    const reportPath = junit ?? "reports/junit.xml";
+    const args = ["-q", ...(junit === undefined ? [`--junitxml=${reportPath}`] : [])];
+    found.checks.push({
+      value: { id: "unit", label: "Unit tests (pytest)", kind: "test", command: run("pytest", args, 1_800), reportPath, ...(coverage === undefined ? {} : { coveragePath: coverage }), selectArgs: ["{tests}"] },
+      source: pytestAt ?? "detector:python",
+    });
+    if (junit === undefined) found.notes.push("pytest does not write a JUnit report yet: the proposed command adds --junitxml so test names and counts can be shown.");
+    if (coverage === undefined) found.notes.push("No XML coverage report is configured, so changed-line coverage will show as not measured.");
+  }
+
+  // linters and type checkers
+  const toml = pyproject?.text ?? "";
+  const ruff = findLine(toml, /^\[tool\.ruff/mu);
+  if (ruff !== undefined || repo.paths.includes("ruff.toml") || repo.paths.includes(".ruff.toml")) found.checks.push({ value: { id: "lint", label: "Lint (ruff)", kind: "lint", command: run("ruff", ["check", "."], 600) }, source: ruff === undefined ? { path: repo.paths.includes("ruff.toml") ? "ruff.toml" : ".ruff.toml", line: 1 } : { path: "pyproject.toml", line: ruff } });
+  else if (repo.paths.includes(".flake8") || /^\[flake8\]/mu.test(pytestIni?.text ?? "")) found.checks.push({ value: { id: "lint", label: "Lint (flake8)", kind: "lint", command: run("flake8", [], 600) }, source: repo.paths.includes(".flake8") ? { path: ".flake8", line: 1 } : { path: pytestIni?.path ?? "setup.cfg", line: findLine(pytestIni?.text ?? "", /^\[flake8\]/mu) ?? 1 } });
+  const mypy = findLine(toml, /^\[tool\.mypy\]/mu);
+  if (mypy !== undefined || repo.paths.includes("mypy.ini")) found.checks.push({ value: { id: "typecheck", label: "Type check (mypy)", kind: "typecheck", command: run("mypy", ["."], 600) }, source: mypy === undefined ? { path: "mypy.ini", line: 1 } : { path: "pyproject.toml", line: mypy } });
+  const bandit = findLine(toml, /^\[tool\.bandit/mu);
+  if (bandit !== undefined || repo.paths.includes(".bandit")) found.checks.push({ value: { id: "security", label: "Security scan (bandit)", kind: "security", command: run("bandit", ["-r", ".", "-f", "sarif", "-o", "reports/bandit.sarif"], 600), sarifPath: "reports/bandit.sarif" }, source: bandit === undefined ? { path: ".bandit", line: 1 } : { path: "pyproject.toml", line: bandit } });
+  return found;
+};

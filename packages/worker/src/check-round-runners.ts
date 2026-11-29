@@ -63,7 +63,7 @@ function createSealedCheckRunners(rootPath: string, seam: SealedSeam): CheckRunn
 
     async runAgentCommand(replay, timeoutMs, signal) {
       if (signal.aborted) throw new Error("aborted");
-      if (matchTestCommand(replay) !== replay) throw new CheckNotRunError("AgentX replays only a simple test command, and this is not one.");
+      if (matchTestCommand(replay) !== replay) throw new CheckNotRunError("Rovara replays only a simple test command, and this is not one.");
       const root = await canonicalRoot;
       const cd = /^cd (\S+) && (.+)$/s.exec(replay);
       const command = cd === null ? replay : cd[2]!;

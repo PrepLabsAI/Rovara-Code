@@ -6,13 +6,14 @@
 // reaches a row only with the row's scope; the Rovara CLI's own token reaches every row, as before. Migration plan v3.2, lane ID part 1 (DEC 214 decision 7): named scopes.
 import { z } from "zod";
 import type { ClientScope } from "./scopes.js";
+import { SCAN_EXAMPLE, ScanRepoSchema } from "./environment-scan.js";
 import { ENVIRONMENT_EXAMPLE, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
 import { ROUTE_NOT_SERVED_MESSAGE } from "./errors.js";
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
-import { TaskListRowStatusSchema, TaskStandingWireSchema } from "./task-standing.js";
+import { TaskListRowStatusSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
 import { TASK_TIMELINE_EXAMPLE, TaskTimelineReadSchema } from "./task-timeline.js";
 
 /**
@@ -76,6 +77,8 @@ export const ROUTES: readonly Route[] = [
   { method: "PUT", path: "/v1/dev/projects/{name}/settings", requires: "full" },
   // ENVREC: each repository's saved Environment (the lines that install what it needs and the checks a task is held to). Read by any member of the project; saved by the project's administrator or a company owner or admin.
   { id: "environment.read", method: "GET", path: "/v1/dev/projects/{project}/environment", requires: "full", response: EnvironmentViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: ENVIRONMENT_EXAMPLE } },
+  // SCAN: the free scan of ONE repository of the project at its default branch head (what its files and CI say about installing and testing it), as ENVREC lines with their sources. A read: no model, no machine. Any member of the project; `?repo=` names it and is required.
+  { id: "environment.scan", method: "GET", path: "/v1/dev/projects/{project}/environment/scan", requires: "full", response: ScanRepoSchema, errors: [{ code: "NOT_FOUND", status: 404 }, { code: "FORBIDDEN", status: 403 }, { code: "CONFIG_INVALID", status: 400 }], example: { response: SCAN_EXAMPLE } },
   { id: "environment.save", method: "PUT", path: "/v1/dev/projects/{project}/environment/{repo}", requires: "full", request: EnvironmentSaveRequestSchema, response: EnvironmentSavedSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "ENVIRONMENT_UNREADABLE", status: 409 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "PROJECT_NOT_FOUND", status: 404 }], example: { request: { expectedRevision: 0, install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }] }, response: { repo: "api", revision: 1, digest: "a".repeat(64) } } },
   // M4a slice 3 (TE-D8): the company administrator's read of every project against the company's bounds.
   { method: "GET", path: "/v1/dev/company/settings-compliance", requires: "full" },
@@ -129,8 +132,9 @@ export const ROUTES: readonly Route[] = [
   // M1 STATUS (Code API 1.6): the task list, ordinary, `?detail=1` and `?involved=1`. Only each row's status members are named (`standing`, `statusView`: where the task stands for the reader, and the person-free status line); the list's other members
   // (`tasks`' other row members, `nextCursor`, `involved`) pass through. A row of a Code without the members reads, with neither.
   { id: "tasks.list", method: "GET", path: "/v1/dev/tasks", requires: "tasks:read", response: z.object({ tasks: z.array(TaskListRowStatusSchema).optional() }).passthrough() },
+  // Lane STOP-SHOW: the task read also names `workflow.stop` and each operation's `stopLimit` (the limit a spending stop stopped the task at, beside the unchanged words); both optional, so a Code without them reads. Code first: an older client ignores them.
   // F2-B: the task read carries `standing` (where the task stands for the person reading it). The answer is read tolerantly: only `standing` is named here, every other member passes through, and a standing that does not read leaves the answer as it is.
-  { id: "tasks.read", method: "GET", path: "/v1/dev/tasks/{taskId}", requires: "tasks:read", response: z.object({ task: z.object({ standing: TaskStandingWireSchema.optional().catch(undefined) }).passthrough() }).passthrough() },
+  { id: "tasks.read", method: "GET", path: "/v1/dev/tasks/{taskId}", requires: "tasks:read", response: z.object({ task: TaskStopReadSchema.extend({ standing: TaskStandingWireSchema.optional().catch(undefined) }) }).passthrough() },
   // RD-2.0: the task page's reads. The six that Code already served now name themselves and carry a tolerant response schema (task-existing-reads.ts); the four new ones (spec, checks, changes, timeline) are listed after the proof index below.
   { id: "tasks.events", method: "GET", path: "/v1/dev/tasks/{taskId}/events", requires: "tasks:read", response: TaskEventsReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.events } },
   { id: "tasks.plan", method: "GET", path: "/v1/dev/tasks/{taskId}/plan", requires: "tasks:read", response: TaskPlanReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.plan } },
