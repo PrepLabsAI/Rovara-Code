@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime, type CoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import type { HostedLessonPeople } from "../../../packages/broker/src/lessons/hosted-people.js";
 import { setLearnedLessonsGate } from "../../../packages/broker/src/lessons/policy.js";
@@ -49,7 +49,7 @@ async function hostedWorld(companyOfTask: string = A): Promise<{ fake: FakeWorld
     registry, companyId: A, callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5),
     repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(fake.clock.now), log: () => undefined,
   });
-  const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId: A }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
+  const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId: A }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   if (companyOfTask !== A) {
     const record = (await fake.store.get(taskKey(task.taskId)))! as unknown as Record<string, unknown>;
     await fake.store.put({ item: { ...record, companyId: companyOfTask } as never });

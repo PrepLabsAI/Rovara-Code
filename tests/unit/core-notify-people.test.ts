@@ -3,17 +3,17 @@
 // tells the same people as before.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, agentSessionKey, type AgentSessionRecord, type OrgId } from "@agentx/contracts";
+import { agentSessionKey, type AgentSessionRecord, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import { PENDING_PK, attentionRecipients, inboxPartition, queueAttention, type PeopleRecipients } from "../../packages/broker/src/core/notify/index.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { PEOPLE_RECIPIENTS_MAX, taskPeopleRecipients } from "../../packages/broker/src/aws/task-people-recipients.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
+const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_peopleother000000001" as OrgId;
-const OWNER = localOwnerPrincipal();
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const T0 = "2026-11-09T10:00:00.000Z";
 const NOW = Date.parse("2026-11-09T12:00:00.000Z");

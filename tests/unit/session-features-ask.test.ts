@@ -2,17 +2,18 @@
 // words, and the context the model is given (a tier, a fence, no secrets). The model is a fake `AskAnswerer`.
  
 import { describe, expect, it } from "vitest";
-import { ASK_RATE, IMPLICIT_COMPANY_ID, sessionRateKey, askLockKey, askRequestKey, sessionAskKey, type Admission, type AdmissionRequest, type AuditEvent, type OrgId, type Principal } from "@agentx/contracts";
+import { ASK_RATE, sessionRateKey, askLockKey, askRequestKey, sessionAskKey, type Admission, type AdmissionRequest, type AuditEvent, type OrgId, type Principal } from "@agentx/contracts";
 import { ASK_BUSY_TEXT, ASK_CLOSED_TEXT, ASK_NOT_SET_UP_TEXT, ASK_RATE_TEXT, askIdFor, createAsk, type AskAnswerer } from "../../packages/broker/src/core/sessions/ask.js";
 import { buildAskContext, ASK_AUDIENCE_POLICY } from "../../packages/broker/src/core/sessions/ask-context.js";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { sessionNoteItems } from "../../packages/broker/src/core/sessions/notes.js";
 import { holdingAdmission } from "../support/holding-admission.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);

@@ -9,7 +9,7 @@ import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { OperationRecord, TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { evidencePackKey, loadEvidencePack } from "../../packages/broker/src/core/proof/evidence-keep.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { createHostedEvidence, hostedKeepEvidence, hostedEvidenceBlobs } from "../../packages/broker/src/core-host/hosted-evidence.js";
@@ -71,7 +71,7 @@ async function world(options: { env?: NodeJS.ProcessEnv } = {}) {
   }
   const members = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(`${caller.principal.personId}|${caller.principal.companyId}`));
-  const person = (personId: string, companyId: string): DeployedCaller => { members.set(`${personId}|${companyId}`, { companyId, role: "member" }); return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" }; };
+  const person = (personId: string, companyId: string): DeployedCaller => { members.set(`${personId}|${companyId}`, { companyId, role: "member" }); return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" }; };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ origin: () => "https://api.example", testEnvironment: { env: options.env ?? {}, catalogName: "owner-starter-list" } }) });
   const blobs = (await app.registry()).require("object-storage");
 

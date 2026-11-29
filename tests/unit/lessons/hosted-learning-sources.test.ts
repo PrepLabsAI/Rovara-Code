@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime, type CoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../../packages/broker/src/core-host/lessons.js";
 import type { HostedLessonPeople } from "../../../packages/broker/src/lessons/hosted-people.js";
@@ -50,7 +50,7 @@ async function hostedWorld(): Promise<{ fake: FakeWorld; runtime: CoreRuntime; l
   const lessons = createCoreLessons({ flow: runtime.flow, registry, companyId: A, lessonsSwitch: readCoreLessonsSwitch(env).value, people: people([MEMBER]), hostFor: async (id) => hosts.get(id)?.host, now: () => fake.clock.now })!;
   hosts.set(A, lessons);
   lessons.attach();
-  const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId: A }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
+  const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId: A }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   return { fake, runtime, lessons, taskId: task.taskId };
 }
 

@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { START_SUGGEST_WORDS, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld } from "../support/core-host-fakes.js";
@@ -27,7 +27,7 @@ describe("the suggest route through the deployed API's guards", () => {
     });
     const member = new Map<string, CompanyMembership>();
     const companyOf = vi.fn(async (caller: DeployedCaller) => member.get(caller.principal.personId + caller.principal.companyId));
-    const caller = { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "cli" } as DeployedCaller;
+    const caller = { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "cli" } as DeployedCaller;
     member.set(caller.principal.personId + FAKE_COMPANY, { companyId: FAKE_COMPANY, role: "owner" });
     return { app, companyOf, caller };
   }

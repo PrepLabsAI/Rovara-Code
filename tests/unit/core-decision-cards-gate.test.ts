@@ -2,9 +2,10 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- vitest's expect.* matchers are typed any */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { DecisionCardsViewSchema, IMPLICIT_COMPANY_ID, createWorkflowSnapshot, submitWorkflowArtifact, type WorkflowSnapshot } from "@agentx/contracts";
+import { DecisionCardsViewSchema, createWorkflowSnapshot, submitWorkflowArtifact, type WorkflowSnapshot } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { CODE_HOST_COMMENT_METHOD, LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { CODE_HOST_COMMENT_METHOD, LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey, waitingDocumentDigest } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { WORKFLOW_DOCUMENT_CARD_KINDS, createDecisionPerformer, workflowDocumentHandler, type ProvingCaller } from "../../packages/broker/src/core/decisions/performer.js";
@@ -16,7 +17,7 @@ import { commentReads, freshComment } from "../support/comment-fakes.js";
 const TASK_ID = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = ["local", "session", "for", "the", "card", "tests"].join("-");
 const NOW = Date.parse("2026-11-09T12:00:00.000Z");
-const OWNER = localOwnerPrincipal();
+const OWNER = testOwnerPrincipal();
 
 function waiting(): WorkflowSnapshot {
   const initial = createWorkflowSnapshot({ taskId: TASK_ID, ownerId: "a".repeat(64), now: "2026-11-09T09:59:00.000Z" });
@@ -29,7 +30,7 @@ function waiting(): WorkflowSnapshot {
 async function setup(risk: "low" | "medium" | "high", options: { bound?: boolean } = {}) {
   const memory = new MemoryDocumentStore();
   const workflow = waiting();
-  await memory.put({ item: { ...workflowTaskKey(TASK_ID), orgId: IMPLICIT_COMPANY_ID, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) } });
+  await memory.put({ item: { ...workflowTaskKey(TASK_ID), orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) } });
   const approvers = createLocalOwnerApprovers({ owner: OWNER, now: () => new Date(NOW), verifySession: (token) => token === SESSION, ...commentReads(freshComment({ provider: "any-code-host", tenant: "", accountId: "c" })) });
   const gate = createDecisionGate({ store: memory, approvers, audit: createNoopAuditSink(), subjects: [createWorkflowDocumentSubject({ store: memory, riskOf: () => risk })], now: () => new Date(NOW) });
   const digest = waitingDocumentDigest(workflow)!;
@@ -42,7 +43,7 @@ async function setup(risk: "low" | "medium" | "high", options: { bound?: boolean
   const performer = createDecisionPerformer<ProvingCaller>({ approve_plan: workflowDocumentHandler(gate) });
   const store = documentDecisionStore({ store: memory, now: () => NOW });
   const deps = { sources, performer, store, now: () => NOW, highOnCard: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS), evidenceFirstOnHigh: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS) };
-  const caller = (credentials: ProvingCaller["credentials"]): ProvingCaller => ({ orgId: IMPLICIT_COMPANY_ID, developerId: "local-owner", credentials });
+  const caller = (credentials: ProvingCaller["credentials"]): ProvingCaller => ({ orgId: TEST_COMPANY, developerId: "local-owner", credentials });
   const call = (who: ProvingCaller, method: string, pathname: string, body?: unknown) => routeDecisionCards(deps, who, { method, pathname, searchParams: new URLSearchParams(), body });
   const view = async () => DecisionCardsViewSchema.parse((await call(caller([]), "GET", "/v1/app/decisions"))?.body);
   const stored = async () => (await memory.get(workflowTaskKey(TASK_ID)))!["workflow"] as unknown as WorkflowSnapshot;
@@ -78,7 +79,7 @@ describe("a card's Approve goes through the approval gate", () => {
     const moved = await setup("low");
     const shownDigest = (await moved.view()).digests[moved.cardId]!;
     const later = JSON.parse(JSON.stringify(waiting())) as WorkflowSnapshot;
-    await moved.memory.put({ item: { ...workflowTaskKey(TASK_ID), orgId: IMPLICIT_COMPANY_ID, project: "web", workflow: JSON.parse(JSON.stringify({ ...later, revision: later.revision + 3 })) } });
+    await moved.memory.put({ item: { ...workflowTaskKey(TASK_ID), orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify({ ...later, revision: later.revision + 3 })) } });
     await expect(moved.call(moved.caller([{ method: LOCAL_SESSION_METHOD, token: SESSION }]), "POST", moved.path("approve"), { requestId: randomUUID(), shownDigest })).rejects.toMatchObject({ code: "CHANGE_STALE" });
     expect((await moved.stored()).decisions).toHaveLength(0);
   });

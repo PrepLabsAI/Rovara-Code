@@ -17,7 +17,7 @@ import { bindSessionSurface, unbindSessionSurface } from "../../../packages/brok
 import { taskSessionId } from "../../../packages/broker/src/core/sessions/create.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
 import { createAdapterRegistry } from "../../../packages/broker/src/ports/adapter-registry.js";
-import { createLocalOwnerIdentity, localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerIdentity, testOwnerPrincipal } from "../../support/test-owner.js";
 import { FAKE_TRACKER_KIND, FakeTracker } from "../../../packages/broker/src/plugins/fake/tracker.js";
 import { COMPANY, createHarness, definition, newRequestId } from "../../support/task-flow-harness.js";
 
@@ -37,9 +37,9 @@ async function world(options: { tracker?: FakeTracker; level?: TicketUpdateLevel
   const h = createHarness({ understandFirst: true });
   h.deps.startExtras = createSessionStartExtras(COMPANY);
   await h.registerProject();
-  const owner = localOwnerPrincipal({ companyId: COMPANY });
+  const owner = testOwnerPrincipal({ companyId: COMPANY });
   const registry = createAdapterRegistry();
-  registry.register("identity", "local-owner", createLocalOwnerIdentity({ linkedAccounts: [OWNER_ACCOUNT] }));
+  registry.register("identity", "local-owner", testOwnerIdentity({ companyId: COMPANY, linkedAccounts: [OWNER_ACCOUNT] }));
   const tracker = options.tracker ?? new FakeTracker();
   registry.register("tracker", FAKE_TRACKER_KIND, tracker);
   const milestones = createLocalMilestones({ store: h.store, now: () => h.clock.now });

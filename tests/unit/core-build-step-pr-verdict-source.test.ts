@@ -2,7 +2,7 @@
 // Rules: the verdict is only ever about the code Rovara recorded and checked, for this company; the files come from the list the code host gave; a source that cannot say gives nothing and the Check is what it was; the verdict never
 // changes the Check's conclusion; the Check says the description's words.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { type OrgId, type StoredDocument } from "@agentx/contracts";
 import type { MergeTask } from "../../packages/broker/src/core/merge/index.js";
 import { createPullRequestVerdictSource } from "../../packages/broker/src/core/build-step/pull-request-verdict.js";
 import { VERIFIED_FILES_KEPT_MAX, verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
@@ -14,6 +14,7 @@ import { createMergeTrackingService, createMilestoneService } from "../../packag
 import { fixedCodeSettings, summaryCheckKey, type SummaryCheckSource } from "../../packages/broker/src/core/merge/index.js";
 import { ORG, host } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
+import { TEST_COMPANY } from "../support/test-owner.js";
 
 type TaskDoc = { workflow: { pullRequests: Array<{ candidateDigest: string; state: string }>; definitionVersion: string }; closedAt?: string };
 const OTHER = "org_11111111111111111111" as OrgId;
@@ -106,7 +107,7 @@ describe("the verdict source", () => {
     expect(await other({ ...w.input, task: { ...w.input.task, orgId: OTHER } })).toBeUndefined();
     // Positive control: this company's source does answer the same input.
     expect(await w.source(w.input)).toBeDefined();
-    expect(ORG).toBe(IMPLICIT_COMPANY_ID);
+    expect(ORG).toBe(TEST_COMPANY);
   });
   // Mutants S3a / S3b: each company guard alone must stop the read, so neither is only a second line of defence that the other hides.
   const reads = <T extends object>(store: T, log: string[]): T => new Proxy(store, { get: (target, key) => (key === "get" ? async (k: { pk: string; sk: string }) => { log.push(`${k.pk}|${k.sk}`); return ((target as unknown as { get: (x: unknown) => Promise<unknown> }).get).call(target, k); } : (Reflect.get(target, key) as unknown)) });

@@ -2,18 +2,18 @@
 // channel adapters the registry holds. The adapters here are fakes; no provider is named.
  
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, agentSessionKey, type ConversationRef, type OrgId } from "@agentx/contracts";
+import { agentSessionKey, type ConversationRef, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionChange, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import {
   ATTENTION_TARGET_TRIES_MAX, attentionText, batchEventId, deliverAttention, queueAttention, writeNotifyPrefs, PENDING_PK,
 } from "../../packages/broker/src/core/notify/index.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);

@@ -9,7 +9,7 @@ import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
 import { createCoreDevRoutes } from "../../packages/broker/src/core-host/dev-routes.js";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { DocumentLocalToolsSettings } from "../../packages/broker/src/lessons/document-settings.js";
 import { LocalLessonsUnavailable, wikiToolsGate } from "../../packages/broker/src/lessons/local-tools.js";
@@ -57,7 +57,7 @@ async function world(options: { learning?: Partial<LearningSettings>; gateFails?
     }),
   });
   for (const [company, project, tag] of [[FAKE_COMPANY, "alpha", "A-alpha"], [OTHER, "alpha", "B-alpha"]]) await createWikiStore({ store: w.store, companyId: company!, now: deps.now }).writePage(project!, page(tag!));
-  const principalOf = (companyId: string) => localOwnerPrincipal({ companyId });
+  const principalOf = (companyId: string) => testOwnerPrincipal({ companyId });
   /** A person's own sign-in token (the CLI's, an AI tool's): not the web app. */
   const tool = async (path: string, companyId: string = FAKE_COMPANY) => routes.route({ method: "GET", path, headers: {} }, { principal: principalOf(companyId) });
   /** The Rovara web app's own verified sign-in client. */

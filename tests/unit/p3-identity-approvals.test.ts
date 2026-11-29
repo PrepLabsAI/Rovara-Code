@@ -4,20 +4,21 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  AppMeResponseSchema, BUILT_IN_SIGN_IN_METHODS, DeveloperSummarySchema, ExternalAccountRefSchema, IMPLICIT_COMPANY_ID, KNOWN_ORG_ROLES, LinkedIdentitySchema, OrgRoleNameSchema, OrgRoleSchema, SignInMethodIdSchema, ownRoleEntry,
+  AppMeResponseSchema, BUILT_IN_SIGN_IN_METHODS, DeveloperSummarySchema, ExternalAccountRefSchema, KNOWN_ORG_ROLES, LinkedIdentitySchema, OrgRoleNameSchema, OrgRoleSchema, SignInMethodIdSchema, ownRoleEntry,
   actorOfExternalAccount, checkApprovalSignIn, createWorkflowSnapshot, externalAccountKey, externalAccountOfActor, externalAccountOfHostAccount, isKnownOrgRole, readExternalAccount,
   submitWorkflowArtifact,
   type ApprovalProof, type ApprovalRequest, type ApprovalRequirement, type ApprovalVerdict, type Approvers, type AuditSink, type IdentityProvider, type Principal, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { CODE_HOST_COMMENT_METHOD, LOCAL_SESSION_METHOD, createLocalOwnerIdentity, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { CODE_HOST_COMMENT_METHOD, LOCAL_SESSION_METHOD, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate, approvalRecordKey, type DecisionAttempt } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey, waitingDocumentDigest } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { createIdentityMergePeople, soleOwnerPeople } from "../../packages/broker/src/core/merge/people.js";
 import { mergeReadiness, prepareMerge } from "../../packages/broker/src/core/merge/index.js";
 import { TASK_ID as MERGE_TASK, mergeWorld, pressAsOwner } from "../support/merge-world.js";
 
-const COMPANY = IMPLICIT_COMPANY_ID;
+const COMPANY = TEST_COMPANY;
 const NOW = new Date("2026-11-10T12:00:00.000Z");
 const TASK_ID = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const OWNER_HEX = "a".repeat(64);
@@ -207,20 +208,8 @@ describe("the presser on the merge press", () => {
 describe("I1: the identity abilities", () => {
   const linked = { provider: "examplehost", tenant: "", accountId: "4711" };
 
-  it("the local owner lists its one member and its linked accounts, and offers no sign-in flow", async () => {
-    const identity = createLocalOwnerIdentity({ linkedAccounts: [linked] });
-    const owner = localOwnerPrincipal();
-    expect(identity.capabilities).toMatchObject({ interactiveSignIn: false, externalAccounts: true, members: true, companySignIn: false });
-    expect(typeof identity.beginSignIn).toBe("undefined");
-    expect(await identity.listMembers!(COMPANY)).toEqual({ members: [owner] });
-    expect(await identity.listMembers!("org_zzzzzzzzzzzzzzzzzzzz")).toEqual({ members: [] });
-    expect(await identity.accountsOf!(COMPANY, owner.personId)).toEqual([linked]);
-    expect(await identity.accountsOf!(COMPANY, "someone")).toEqual([]);
-    expect(await identity.accountsOf!("org_zzzzzzzzzzzzzzzzzzzz", owner.personId)).toEqual([]);
-  });
-
   it("MergePeople folds into the identity port: the same lookups from accountsOf and resolveExternalAccount", async () => {
-    const owner = localOwnerPrincipal();
+    const owner = testOwnerPrincipal();
     const auditor = person({ personId: "audra", roles: ["auditor"] });
     const identity: IdentityProvider = {
       capabilities: { interactiveSignIn: false, externalAccounts: true },
@@ -240,7 +229,7 @@ describe("I1: the identity abilities", () => {
   });
 
   it("a person with two code host accounts is excluded by BOTH: as a requester and as the presser (review M1)", async () => {
-    const requester = localOwnerPrincipal();
+    const requester = testOwnerPrincipal();
     const second = { provider: "examplehost", tenant: "", accountId: "4712" };
     const identity: IdentityProvider = {
       capabilities: { interactiveSignIn: false, externalAccounts: true },

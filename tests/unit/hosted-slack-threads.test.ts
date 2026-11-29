@@ -3,7 +3,7 @@
 // kills each. No real Slack call is made: the web API is a fake fetch that records every call.
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { IMPLICIT_COMPANY_ID, SLACK_CHANNEL, orgScoped, type ActorRef, type ChannelEvent, type CodeMilestone, type ConversationRef, type DocumentStore, type OrgId, type Principal, type StoredDocument } from "@agentx/contracts";
+import { SLACK_CHANNEL, orgScoped, type ActorRef, type ChannelEvent, type CodeMilestone, type ConversationRef, type DocumentStore, type OrgId, type Principal, type StoredDocument } from "@agentx/contracts";
 import { startSlackWorkflowOnCore } from "../../packages/broker/src/aws/slack-core-start.js";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
 import { coreTaskEntryFrom, type CoreEntryCaller, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
@@ -13,10 +13,10 @@ import { channelThreadHandler } from "../../packages/broker/src/core/channel/thr
 import { readTaskThread, taskThreadKey } from "../../packages/broker/src/core/channel/threads.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { driftTaskKey, recheckRowKey, setupNotRecheckedWords, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
-const COMPANY = IMPLICIT_COMPANY_ID as OrgId;
+const COMPANY = TEST_COMPANY as OrgId;
 const COMPANY_B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 const TEAM_A = "T0AAAAAAAAA";
 const TEAM_B = "T0BBBBBBBBB";
@@ -206,7 +206,7 @@ describe("remembering the Slack thread of a hosted core task", () => {
 
   it("only the task's own people: another member of the company, another company's person and a task that does not exist record nothing", async () => {
     const w = await hosted();
-    const stranger: Principal = { ...localOwnerPrincipal({ companyId: w.h.deps.companyId }), personId: "someone-else", roles: ["member"] };
+    const stranger: Principal = { ...testOwnerPrincipal({ companyId: w.h.deps.companyId }), personId: "someone-else", roles: ["member"] };
     expect(await w.record({ principal: stranger })).toBe(false);
     expect(await w.record({ principal: { ...w.owner, companyId: COMPANY_B } })).toBe(false);
     expect(await recordChatThread({ chatThreads: w.threads, runtimeFor: async () => ({ flow: { deps: w.h.deps } }), now: () => 1 }, { principal: w.owner }, { taskId: "00000000-0000-4000-8000-000000000000", conversation: CONVERSATION, actor: ACTOR })).toBe(false);

@@ -3,14 +3,14 @@
 // A red marked check is the customer's environment (failed before tests, or red on main), a question for a person (no detail, rounds used, timeout), or a fix within its cap; logs stay off unless turned on.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  CI_EVIDENCE_ASK_PREFIX, createCandidateManifest, DEFAULT_CI_EVIDENCE_SETTINGS, GITHUB_ACTIONS_APP_ID, IMPLICIT_COMPANY_ID, isCiFixBlockReason,
+  CI_EVIDENCE_ASK_PREFIX, createCandidateManifest, DEFAULT_CI_EVIDENCE_SETTINGS, GITHUB_ACTIONS_APP_ID, isCiFixBlockReason,
   type ChangeRequestStatus, type Check, type CheckRunner, type CiEvidenceSettings, type LatestCheck,
 } from "@agentx/contracts";
 import { readCi, registerMergeActionDecider, trackTask, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/merge-tracking.js";
 import { installCiFixDecider, uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-fix.js";
 import { LANDED_LINE_MAX, landedLine } from "../../packages/broker/src/core/ci-evidence/tracking.js";
 import { checkTimesKey, readCheckTimes } from "../../packages/broker/src/core/ci-evidence/history.js";
-import { CLOCK, TASK_ID, mergeWorld, wrapStore, type MergeWorld } from "../support/merge-world.js";
+import { CLOCK, ORG, TASK_ID, mergeWorld, wrapStore, type MergeWorld } from "../support/merge-world.js";
 
 const MIN = 60_000;
 const ACTIONS = String(GITHUB_ACTIONS_APP_ID);
@@ -117,7 +117,7 @@ describe("a result that lands", () => {
     await trackTask(deps, TASK_ID);
     expect((await item(w)).ci).toBe("pending");
     expect(comments(w)).toEqual([]);
-    const times = await readCheckTimes(w.store, IMPLICIT_COMPANY_ID, "web", "app");
+    const times = await readCheckTimes(w.store, ORG, "web", "app");
     expect(Object.values(times.durations)).toEqual([[40 * MIN]]);
   });
   it("is told again for a re-run (a new run), not for the same one", async () => {
@@ -222,8 +222,8 @@ describe("learned times are the company's own", () => {
   it("never reads another company's item as this one's", async () => {
     const w = await mergeWorld();
     const other = "22222222-2222-4222-8222-222222222222";
-    await w.store.put({ item: { ...checkTimesKey(IMPLICIT_COMPANY_ID, "web", "app"), entityType: "CI_CHECK_TIMES", orgId: other, version: 1, durations: { k: [MIN] } } });
-    expect(await readCheckTimes(w.store, IMPLICIT_COMPANY_ID, "web", "app")).toEqual({ version: 0, durations: {} });
-    expect(checkTimesKey(IMPLICIT_COMPANY_ID, "web", "app").pk).not.toBe(checkTimesKey(other as never, "web", "app").pk);
+    await w.store.put({ item: { ...checkTimesKey(ORG, "web", "app"), entityType: "CI_CHECK_TIMES", orgId: other, version: 1, durations: { k: [MIN] } } });
+    expect(await readCheckTimes(w.store, ORG, "web", "app")).toEqual({ version: 0, durations: {} });
+    expect(checkTimesKey(ORG, "web", "app").pk).not.toBe(checkTimesKey(other as never, "web", "app").pk);
   });
 });

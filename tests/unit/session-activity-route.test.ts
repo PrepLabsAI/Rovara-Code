@@ -1,17 +1,17 @@
 // #1548: `GET /v1/app/sessions/<session>/activity`. The agent's saved events for the session's own task, across its steps in the order they started, after a cursor. Read by anyone who
 // can see the task (the same rule as the task's log); everyone else gets the missing-session answer. Usage and result events are never answered.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, SessionActivityPageSchema, agentSessionKey, sessionActivityView, type OrgId, type Principal, type SessionActivityPage } from "@agentx/contracts";
+import { SessionActivityPageSchema, agentSessionKey, sessionActivityView, type OrgId, type Principal, type SessionActivityPage } from "@agentx/contracts";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../packages/broker/src/core/sessions/access.js";
 import { createSessionRoutes } from "../../packages/broker/src/core-host/app/session-routes.js";
 import { SESSION_ACTIVITY_PAGE_MAX_BYTES, encodeActivityCursor } from "../../packages/broker/src/core-host/app/session-activity.js";
 import { operationEventKey, operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);
 const WORKSPACE = "3f1d2c4b-5a69-4e7f-8a1b-2c3d4e5f6a7b";

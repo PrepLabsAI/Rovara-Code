@@ -2,7 +2,7 @@
 // dependencies built on them. Nothing here names a provider.
 import { INDEX_EXPIRY_ATTRIBUTE, type Admission, type AdmissionRequest, type AuditEvent, type AuditSink, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "./test-owner.js";
 import type { AutomationSwitch } from "../../packages/broker/src/core/automation/switch.js";
 import type { AutomatedRunRequest, AutomatedRunStarter, UnattendedStartDeps } from "../../packages/broker/src/core/automation/run-seam.js";
 import { AgentStore } from "../../packages/broker/src/core/agents/store.js";
@@ -12,8 +12,8 @@ import { ChainStore } from "../../packages/broker/src/core/chains/store.js";
 import type { ChainRunnerDeps } from "../../packages/broker/src/core/chains/runner.js";
 import type { UnattendedTasks } from "../../packages/broker/src/core/automation/run-seam.js";
 
-export const COMPANY = "org_00000000000000000000" as OrgId;
-export const OWNER = localOwnerPrincipal();
+export const COMPANY = TEST_COMPANY as OrgId;
+export const OWNER = testOwnerPrincipal();
 export const PROJECT = "web";
 export const START = Date.parse("2026-11-10T10:00:00.000Z");
 

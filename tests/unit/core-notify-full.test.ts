@@ -3,21 +3,21 @@
 // person's pages hear an ids-only realtime hint. Adapted from the hosted product's attention tests (who is told, how and how often, no leakage, review fixes I1 and N2) plus new cases. Fakes only.
 
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, NOTIFY_BATCH_MINUTES, effectiveNotify, isRealtimeNotice, type ConversationRef, type EmailSender, type OrgId } from "@agentx/contracts";
+import { NOTIFY_BATCH_MINUTES, effectiveNotify, isRealtimeNotice, type ConversationRef, type EmailSender, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { createFakeEmailSender, createUnavailableEmailSender } from "../../packages/broker/src/ports/email.js";
 import { createInProcessRealtime } from "../../packages/broker/src/ports/realtime.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import {
   ATTENTION_RETRY_BASE_MS, ATTENTION_TARGET_TRIES_MAX, EMAIL_TARGET, PENDING_PK, attentionEmail, attentionNotice, dayBefore, deliverAttention, digestSlotDay, holdOf, inQuietHours, localClock, prefsKey, queueAttention, readNotifyPrefs,
   writeNotifyPrefs,
 } from "../../packages/broker/src/core/notify/index.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const TASKS = ["8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", "1f0e2d3c-4b5a-4697-8877-665544332211"];
 const T0 = "2026-11-09T10:00:00.000Z";

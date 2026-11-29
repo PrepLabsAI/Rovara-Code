@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { KNOWLEDGE_CONTEXT_FEATURE, LEARNED_CONTEXT_FEATURE, companyScoped, projectPk, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { digestWeekOf, writeDigestSetting } from "../../packages/broker/src/lessons/digest-notice.js";
 import { buildCoreRegistry, createCoreRuntime, type CoreRuntime } from "../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, erasePersonLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../packages/broker/src/core-host/lessons.js";
@@ -82,7 +82,7 @@ async function companyWorld(world: FakeWorld, env: NodeJS.ProcessEnv, people: Ho
     });
     lessons?.attach();
     if (lessons !== undefined) hosts.set(companyId, lessons);
-    const principal = localOwnerPrincipal({ companyId });
+    const principal = testOwnerPrincipal({ companyId });
     const { task } = await runtime.flow.start({ principal, client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint\nreturn 200 and wrap network calls in withRetry", workflow: true, workflowPath: "QUICK" });
     out.set(companyId, { runtime, lessons, personId: principal.personId, taskId: task.taskId, workspaceId: task.workspaceId });
   }
@@ -353,7 +353,7 @@ describe("what a finished task teaches, per person", () => {
       registry, companyId: A, callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5),
       repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined,
     });
-    const principal = localOwnerPrincipal({ companyId: A });
+    const principal = testOwnerPrincipal({ companyId: A });
     const { task } = await runtime.flow.start({ principal, client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     const repos = createLessonRepositories({ flow: runtime.flow.deps, registry, companyId: A, now: () => world.clock.now });
     const sources = createLocalLessonSources({ flow: runtime.flow.deps, companyId: A, ownerId: "rovara-system", repos, now: () => world.clock.now, hosted: { people: peopleOf({ [A]: members }, erased) } });
@@ -369,13 +369,13 @@ describe("what a finished task teaches, per person", () => {
     expect(outsider?.facts.task.developerId).toBe(member.personId);
 
     const onRoster = createFakeWorld();
-    const listed = await sourcesFor(onRoster, [localOwnerPrincipal({ companyId: A }).personId]);
+    const listed = await sourcesFor(onRoster, [testOwnerPrincipal({ companyId: A }).personId]);
     const read = await listed.sources.source.read({ workspaceId: A, taskId: listed.task.taskId });
     expect(read?.facts.rest.initiatorTrust).toBe("member");
     expect(read?.facts.rest.spans?.find((span) => span.kind === "intent")).toMatchObject({ trust: "member", authorId: listed.personId });
 
     const erasedWorld = createFakeWorld();
-    const gone = await sourcesFor(erasedWorld, [localOwnerPrincipal({ companyId: A }).personId], [localOwnerPrincipal({ companyId: A }).personId]);
+    const gone = await sourcesFor(erasedWorld, [testOwnerPrincipal({ companyId: A }).personId], [testOwnerPrincipal({ companyId: A }).personId]);
     expect(await gone.sources.source.read({ workspaceId: A, taskId: gone.task.taskId })).toBeUndefined();
     // Another company's workspace never reads A's task.
     expect(await listed.sources.source.read({ workspaceId: B, taskId: listed.task.taskId })).toBeUndefined();
@@ -392,7 +392,7 @@ describe("a findings answer's send-back, per person", () => {
       registry, companyId: A, callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5),
       repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined,
     });
-    const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId: A }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
+    const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId: A }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     const requestId = randomUUID();
     const record = (await world.store.get(taskKey(task.taskId)))! as unknown as Record<string, unknown> & { workflow: { decisions: unknown[]; revision: number } };
     const decision = { requestId, workflowRevision: record.workflow.revision, decision: "REQUEST_CHANGES", actorId: "ann", actorRole: "TASK_OWNER", reason: SUMMARY, source: "FINDINGS", at: new Date(world.clock.now).toISOString() };

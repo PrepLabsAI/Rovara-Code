@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { DEFAULT_CODE_SETTINGS, PLAYBOOK_FILE_PATH, IMPLICIT_COMPANY_ID, projectRevisionKey, orgProjectCatalogKey, type JsonValue, type OrgId } from "@agentx/contracts";
+import { DEFAULT_CODE_SETTINGS, PLAYBOOK_FILE_PATH, projectRevisionKey, orgProjectCatalogKey, type JsonValue, type OrgId } from "@agentx/contracts";
 import { createBrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { codeSettingsKey, codeSettingsReader, companyCodeSettingsReader } from "../../packages/broker/src/aws/project-code-settings.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
@@ -72,7 +72,7 @@ describe("merge tracking on the hosted job services", () => {
     const settings = { read: async (orgId: OrgId, project: string) => { const answer = await inner.read(orgId, project); answers.push(answer); return answer; } };
     const services = createBrokerCoreServices({ companyId: SERVICE_ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, settings });
     expect(await services["merge-tracking"].pass({ budgetMs: 1000 })).toMatchObject({ attempted: 1 });
-    expect(t.reads).toEqual([`${STATE}|CODE_SETTINGS#${IMPLICIT_COMPANY_ID}#web`]);
+    expect(t.reads).toEqual([`${STATE}|CODE_SETTINGS#${SERVICE_ORG}#web`]);
     expect(answers).toEqual([{ allowSelfApproval: true, mergeMethod: "merge", codeReviewers: ["bob"], revision: 2 }]);
   });
 });

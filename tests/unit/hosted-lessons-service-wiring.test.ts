@@ -17,7 +17,7 @@ import { LEARNING_MESSAGES_PATH } from "../../packages/broker/src/lessons/gatewa
 import { setLearnedLessonsGate } from "../../packages/broker/src/lessons/policy.js";
 import { codeMilestoneItems, type DocumentMilestones } from "../../packages/broker/src/core/milestones/milestones.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { createFakeWorld, FAKE_COMPANY, type FakeWorld } from "../support/core-host-fakes.js";
 import { candidateJson, reply } from "./lessons/lesson-helpers.js";
@@ -122,7 +122,7 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
 async function mergedTask(s: Setup, companyId: OrgId, personId: string, words: string): Promise<string> {
   await registerProject(s.world, companyId);
   const runtime = await s.root.app.runtimeFor(companyId);
-  const principal = localOwnerPrincipal({ companyId, personId });
+  const principal = testOwnerPrincipal({ companyId, personId });
   const { task } = await runtime.flow.start({ principal, client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   const record = (await s.world.store.get(taskKey(task.taskId)))! as unknown as Record<string, unknown> & { workflow: { decisions: unknown[]; revision: number } };
   const at = new Date(s.world.clock.now).toISOString();
@@ -138,7 +138,7 @@ async function mergedTask(s: Setup, companyId: OrgId, personId: string, words: s
 async function servedCompany(s: Setup, companyId: OrgId, personId: string): Promise<void> {
   await registerProject(s.world, companyId);
   const runtime = await s.root.app.runtimeFor(companyId);
-  await runtime.flow.start({ principal: localOwnerPrincipal({ companyId, personId }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
+  await runtime.flow.start({ principal: testOwnerPrincipal({ companyId, personId }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
 }
 
 describe("(a) the lessons job is wired on the hosted root", () => {

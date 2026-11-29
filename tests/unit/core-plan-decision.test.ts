@@ -1,9 +1,9 @@
 // What a plan decision takes from the stored plan: its own decisions and what it says of needing no change come from the checked document, never from the surface; a structured plan that cannot be read
 // back is not approved (fail closed); and a Markdown plan has nothing to read.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, createWorkflowSnapshot, submitWorkflowArtifact, type JsonValue, type WorkflowSnapshot } from "@agentx/contracts";
+import { createWorkflowSnapshot, submitWorkflowArtifact, type JsonValue, type WorkflowSnapshot } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { PLAN_UNREADABLE_REFUSAL, createWorkflowDocumentSubject, workflowTaskKey, type WorkflowSubjectOptions } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
@@ -21,11 +21,11 @@ function waiting(format: "structured" | "markdown"): WorkflowSnapshot {
 async function decide(options: Partial<WorkflowSubjectOptions>, details: Record<string, unknown>, outcome: "approve" | "request_changes" = "approve", format: "structured" | "markdown" = "structured") {
   const workflow = waiting(format);
   const store = new MemoryDocumentStore();
-  await store.put({ item: { ...workflowTaskKey(TASK), orgId: IMPLICIT_COMPANY_ID, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
+  await store.put({ item: { ...workflowTaskKey(TASK), orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
   const subject = createWorkflowDocumentSubject({ store, riskOf: () => "low", ...options });
-  const loaded = (await subject.load(IMPLICIT_COMPANY_ID, TASK))!;
-  const attempt = { companyId: IMPLICIT_COMPANY_ID, kind: subject.kind, subjectId: TASK, requestId: "11111111-1111-4111-8111-111111111111", outcome, seen: { revision: workflow.revision, artifactDigest: PLAN }, reason: "Please change it.", credentials: [], details };
-  const applied = await subject.apply(loaded, attempt, [localOwnerPrincipal({ companyId: IMPLICIT_COMPANY_ID })], "2026-11-09T10:05:00.000Z");
+  const loaded = (await subject.load(TEST_COMPANY, TASK))!;
+  const attempt = { companyId: TEST_COMPANY, kind: subject.kind, subjectId: TASK, requestId: "11111111-1111-4111-8111-111111111111", outcome, seen: { revision: workflow.revision, artifactDigest: PLAN }, reason: "Please change it.", credentials: [], details };
+  const applied = await subject.apply(loaded, attempt, [testOwnerPrincipal({ companyId: TEST_COMPANY })], "2026-11-09T10:05:00.000Z");
   return (applied.result as { workflow: WorkflowSnapshot }).workflow;
 }
 

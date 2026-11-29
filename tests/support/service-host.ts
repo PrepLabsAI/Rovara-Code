@@ -1,11 +1,11 @@
 // A host that is not the local app: the host-neutral services composed over fake adapters (the in-memory store and queue, a fake code host, a fake chat channel, the fake worker machines of the task-flow harness).
 // One task waits for the merge of one pull request, with a session of its own and a tracking row.
-import { IMPLICIT_COMPANY_ID, WorkflowSnapshotSchema, type CodeHost, change, createCandidateManifest, createWorkflowSnapshot, type ConversationRef, type OrgId, type WorkflowProgram } from "@agentx/contracts";
+import { WorkflowSnapshotSchema, type CodeHost, change, createCandidateManifest, createWorkflowSnapshot, type ConversationRef, type OrgId, type WorkflowProgram } from "@agentx/contracts";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "./test-owner.js";
 import { TASK_FLOW_INDEXES } from "../../packages/broker/src/core/task-flow/flow.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createTaskSessionItems, developerIdOf, taskSessionId, type SessionTaskFacts } from "../../packages/broker/src/core/sessions/index.js";
@@ -15,8 +15,8 @@ import { createMergeTrackingService, createMilestoneService, createNoticeService
 import { TASK_ID, mergeWorld } from "./merge-world.js";
 import { createHarness } from "./task-flow-harness.js";
 
-export const ORG = IMPLICIT_COMPANY_ID as OrgId;
-export const OWNER = localOwnerPrincipal();
+export const ORG = TEST_COMPANY as OrgId;
+export const OWNER = testOwnerPrincipal();
 export const OWNER_ID = developerIdOf(OWNER);
 export const SESSION = taskSessionId(TASK_ID);
 export const CONVERSATION: ConversationRef = { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" };
@@ -46,7 +46,7 @@ export async function host(options: { repositories?: readonly string[] } = {}) {
   const repositories = options.repositories ?? ["app"];
   // One store holds everything; the harness builds the task flow's ports over it.
   const world = await mergeWorld({ store: new MemoryDocumentStore({ indexes: TASK_FLOW_INDEXES, ttlAttribute: "indexExpiresAt" }), pullRequests: repositories.map((repositoryId) => ({ repositoryId, number: 1 })) });
-  const h = createHarness({ audit: "recording", backend: (clock) => ({ store: world.store, queues: new MemoryQueueService({ now: () => clock.now }) }) });
+  const h = createHarness({ companyId: ORG, audit: "recording", backend: (clock) => ({ store: world.store, queues: new MemoryQueueService({ now: () => clock.now }) }) });
   await h.registerProject({
     name: "web", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
     repositories: repositories.map((name) => ({ name, url: `https://github.com/acme/${name}`, path: `repo/${name}`, defaultBranch: "main", credentialRef: `host-${name}` })),

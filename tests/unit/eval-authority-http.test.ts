@@ -16,6 +16,7 @@ import { evalSpendKey } from "../../packages/broker/src/core/setup-agent/eval-sp
 import { boundEvalMonthlyCap, boundEvalProviderConnected, boundEvalReservation, createBoundEvalSpendCapabilities } from "../../packages/broker/src/core/setup-agent/eval-reservation.js";
 import { evalSpendDigest, evalSpendInputsDigest } from "../../packages/contracts/src/eval-spend.js";
 import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 const ORG_A = "org_evalauthority000000a" as OrgId;
 const ORG_B = "org_evalauthority000000b" as OrgId;
@@ -215,7 +216,7 @@ describe("DEC 253q(c): the eval monthly cap from Cloud's company budget (monthly
   });
   it("the install's cap source is the bound adapter's only: none bound (a laptop) or an adapter without it is no source", async () => {
     const empty = createAdapterRegistry();
-    registerCodeDefaults(empty, { priceTable: { currency: "USD", models: {} } });
+    registerCodeDefaults(empty, { owner: testOwnerPrincipal(), priceTable: { currency: "USD", models: {} } });
     expect(boundEvalMonthlyCap(empty)).toBeUndefined();
     const without: EvalReservationAdapter = { authority: async () => undefined, reserve: async () => undefined };
     expect(boundEvalMonthlyCap({ names: () => ["x"], get: () => without } as never)).toBeUndefined();

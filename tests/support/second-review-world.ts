@@ -1,16 +1,16 @@
 // A second review on the document-store fake, with the policy seams recorded and a model seam the test fills. One world is one company with one owner.
 import { secondReviewModelKey, type Approvers, type ApprovalProof, type JsonValue, type ApprovalRequest, type AuditEvent, type AuditSink, type ModelIdentifier, type Principal, type SecondReviewModelRef, type SecondReviewReplayCase, type SecondReviewReplayRun, type SecondReviewVerdict, type TransactItem } from "@agentx/contracts";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createAllowAllAdmission, createLocalOwnerApprovers, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createAllowAllAdmission, createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "./test-owner.js";
 import { recordReplayRun, recordVerdict } from "../../packages/broker/src/core/second-review/evidence.js";
 import { createSecondReview, secondReviewReplayKey, secondReviewVerdictKey, type SecondReview, type SecondReviewSeams } from "../../packages/broker/src/core/second-review/index.js";
 
 /** Plain JSON of a value (a document the store holds), typed. */
 export const plain = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value)) as JsonValue;
 
-export const COMPANY = IMPLICIT_COMPANY_ID;
-export const OWNER: Principal = localOwnerPrincipal({ companyId: COMPANY });
+export const COMPANY = TEST_COMPANY;
+export const OWNER: Principal = testOwnerPrincipal({ companyId: COMPANY });
 export const OTHER: Principal = { companyId: COMPANY, personId: "second-admin", displayName: "Second admin", roles: ["admin"], provider: "test" };
 export const MEMBER: Principal = { companyId: COMPANY, personId: "member", displayName: "Member", roles: [], provider: "test" };
 
@@ -77,7 +77,7 @@ export function recordingAudit(events: AuditEvent[], stages = true): AuditSink {
 
 /** Approvers that need a different person for a `setting` (as a hosted adapter would): the proof token is `ok:<personId>`. */
 export function secondPersonApprovers(): Approvers {
-  const local = createLocalOwnerApprovers();
+  const local = createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: COMPANY }) });
   return {
     async requirement(request: ApprovalRequest) {
       return request.kind === "setting" ? { methods: ["test-proof"], minApprovers: 2, selfApprovalAllowed: false } : local.requirement(request);
@@ -106,7 +106,7 @@ export function createWorld(options: WorldOptions = {}): SecondReviewWorld {
     projectExists: async (project) => project === "payments" || project === "web",
   };
   const review = createSecondReview({
-    store, companyId: COMPANY, audit: recordingAudit(audit, options.auditStages !== false), approvers: options.approvers ?? createLocalOwnerApprovers(), admission: options.admission ?? createAllowAllAdmission(),
+    store, companyId: COMPANY, audit: recordingAudit(audit, options.auditStages !== false), approvers: options.approvers ?? createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: COMPANY }) }), admission: options.admission ?? createAllowAllAdmission(),
     seams, now: () => clock.now, log: (entry) => logs.push(entry), ...(options.enabled === undefined ? {} : { enabled: options.enabled }),
   });
   return {

@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, LIVE_STEER_REAPPROVAL_REASON, LIVE_STEER_REVISED_REASON, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, change } from "@agentx/contracts";
+import { LIVE_STEER_REAPPROVAL_REASON, LIVE_STEER_REVISED_REASON, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, change } from "@agentx/contracts";
 import { createSessionControl, createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { markSteerRevised, messageKey, messageOf, readSteerMessage } from "../../packages/broker/src/core/sessions/steer.js";
 import { settleLiveSteerReapproval } from "../../packages/broker/src/core/sessions/live-steer-reapproval.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { legacyMessageSchema } from "../support/session-message-legacy.js";
 
-const orgId = IMPLICIT_COMPANY_ID;
+const orgId = TEST_COMPANY;
 const taskId = "11111111-1111-4111-8111-111111111111";
 const sessionId = taskSessionId(taskId);
-const owner = localOwnerPrincipal();
+const owner = testOwnerPrincipal();
 const at = "2026-11-21T12:00:00.000Z";
 const requestId = "22222222-2222-4222-8222-222222222222";
 

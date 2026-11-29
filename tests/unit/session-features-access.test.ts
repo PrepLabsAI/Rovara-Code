@@ -3,7 +3,7 @@
 // no level reads a missing session; a person short of the level is told what they need. On a Code install the local owner holds `edit` on every session and nobody else holds anything.
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- vitest's expect.* matchers are typed any */
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, agentSessionKey, type OrgId, type Principal } from "@agentx/contracts";
+import { agentSessionKey, type OrgId, type Principal } from "@agentx/contracts";
 import {
   SessionStore, createSessionControl, createTaskSessionItems, developerIdOf, taskSessionId, type MessagePlan, type SessionControlHost,
 } from "../../packages/broker/src/core/sessions/index.js";
@@ -13,11 +13,12 @@ import {
 import { createAsk, type AskAnswerer } from "../../packages/broker/src/core/sessions/ask.js";
 import { followSession, recordPresence } from "../../packages/broker/src/core/sessions/followers.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { holdingAdmission } from "../support/holding-admission.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);
 const T0 = "2026-11-10T10:00:00.000Z";

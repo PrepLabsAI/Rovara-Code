@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { OfferedAgentModelsSchema, agentModelIdentity, type Principal } from "@agentx/contracts";
 import { createAgentModelChoice, type OfferedModelsReader } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
-import { createLocalOwnerApprovers, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createHarness } from "../support/task-flow-harness.js";
 import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
 
@@ -33,8 +34,8 @@ describe("the engine with a priced list", () => {
     const h = createHarness();
     const company = h.deps.companyId;
     const reader: OfferedModelsReader = { offered: async () => PRICED };
-    const choice = createAgentModelChoice({ store: h.store, companyId: company, audit: h.deps.audit, approvers: createLocalOwnerApprovers({ now: () => new Date(h.clock.now) }), reader, now: () => h.clock.now, defaultModel: async () => "claude-sonnet-5-5" });
-    const owner = { ...localOwnerPrincipal({ companyId: company }), authTime: new Date(h.clock.now).toISOString() } as Principal;
+    const choice = createAgentModelChoice({ store: h.store, companyId: company, audit: h.deps.audit, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: company }), now: () => new Date(h.clock.now) }), reader, now: () => h.clock.now, defaultModel: async () => "claude-sonnet-5-5" });
+    const owner = { ...testOwnerPrincipal({ companyId: company }), authTime: new Date(h.clock.now).toISOString() } as Principal;
     return { h, company, choice, owner };
   }
   it("the page's list carries the prices; a step is set, chosen and stored as before", async () => {

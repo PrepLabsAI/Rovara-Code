@@ -1,9 +1,9 @@
 // What the plan decision does with a work breakdown digest (spec 059): the subject derives the graph's digest from the checked document through its `breakdown` hook; a digest a surface sent must be that one;
 // without the hook a digest cannot be checked and is refused; a refusal of the hook refuses the decision; a repeat keeps the digest it was recorded with.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, createWorkflowSnapshot, submitWorkflowArtifact, type JsonValue, type WorkflowSnapshot } from "@agentx/contracts";
+import { createWorkflowSnapshot, submitWorkflowArtifact, type JsonValue, type WorkflowSnapshot } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createWorkflowDocumentSubject, workflowTaskKey, type WorkflowSubjectOptions } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { WORKFLOW_BREAKDOWN_REFUSALS } from "../../packages/broker/src/developer/workflow-actions.js";
 
@@ -21,11 +21,11 @@ function waiting(): WorkflowSnapshot {
 
 async function apply(options: Partial<WorkflowSubjectOptions>, details: Record<string, unknown>, workflow = waiting(), requestId = "11111111-1111-4111-8111-111111111111", seenRevision = workflow.revision) {
   const store = new MemoryDocumentStore();
-  await store.put({ item: { ...workflowTaskKey(TASK), orgId: IMPLICIT_COMPANY_ID, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
+  await store.put({ item: { ...workflowTaskKey(TASK), orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
   const subject = createWorkflowDocumentSubject({ store, riskOf: () => "low", ...options });
-  const loaded = (await subject.load(IMPLICIT_COMPANY_ID, TASK))!;
-  const attempt = { companyId: IMPLICIT_COMPANY_ID, kind: subject.kind, subjectId: TASK, requestId, outcome: "approve" as const, seen: { revision: seenRevision, artifactDigest: PLAN }, credentials: [], details };
-  return subject.apply(loaded, attempt, [localOwnerPrincipal({ companyId: IMPLICIT_COMPANY_ID })], "2026-11-09T10:05:00.000Z");
+  const loaded = (await subject.load(TEST_COMPANY, TASK))!;
+  const attempt = { companyId: TEST_COMPANY, kind: subject.kind, subjectId: TASK, requestId, outcome: "approve" as const, seen: { revision: seenRevision, artifactDigest: PLAN }, credentials: [], details };
+  return subject.apply(loaded, attempt, [testOwnerPrincipal({ companyId: TEST_COMPANY })], "2026-11-09T10:05:00.000Z");
 }
 const workflowOf = (applied: Awaited<ReturnType<typeof apply>>) => (applied.result as { workflow: WorkflowSnapshot }).workflow;
 

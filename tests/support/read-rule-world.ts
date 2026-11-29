@@ -25,7 +25,7 @@ import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, t
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { TaskAccess } from "../../packages/broker/src/core/task-flow/deps.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "./test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CoreDevRoutes, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { createCoreTaskRuleRoutes } from "../../packages/broker/src/aws/core-task-rule-routes.js";
@@ -163,13 +163,13 @@ export async function readRuleWorld(options: { access?: TaskAccess; diffPullRequ
     runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: options.access ?? personaAccess({ hosted: options.hosted === true }), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI }),
   });
   const owner = personaOf("owner");
-  const ownerPrincipal = { ...localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: owner.personId }), roles: ["member"] };
+  const ownerPrincipal = { ...testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: owner.personId }), roles: ["member"] };
   const { task } = await (await app.runtimeFor(FAKE_COMPANY)).flow.start({ principal: ownerPrincipal, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   const taskId = task.taskId;
   // The starters' own tasks.
   const ownTasks = new Map<string, string>();
   for (const starter of [...STARTERS, CHANNEL_STARTER]) {
-    const principal = { ...localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: starter.personId }), roles: ["member"] };
+    const principal = { ...testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: starter.personId }), roles: ["member"] };
     const started = await (await app.runtimeFor(FAKE_COMPANY)).flow.start({ principal, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     ownTasks.set(starter.personId, started.task.taskId);
   }
@@ -253,7 +253,7 @@ export async function readRuleWorld(options: { access?: TaskAccess; diffPullRequ
       return persona === undefined || persona.role === undefined ? undefined : { companyId: persona.companyId, role: persona.role };
     },
   });
-  const principalOf = (persona: Persona) => ({ ...localOwnerPrincipal({ companyId: persona.companyId, personId: persona.personId }), roles: [persona.role ?? "member"] });
+  const principalOf = (persona: Persona) => ({ ...testOwnerPrincipal({ companyId: persona.companyId, personId: persona.personId }), roles: [persona.role ?? "member"] });
   const caller = (persona: Persona): DeployedCaller => ({ principal: principalOf(persona), client: persona.scriptToken === true ? "cli" : "cloud-web", ...(persona.scriptToken === true ? { scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa" } } : {}) });
 
   const get = (path: string) => ({ method: "GET", path, headers: {}, body: "" });

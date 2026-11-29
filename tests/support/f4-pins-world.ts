@@ -5,7 +5,8 @@ import {
   change, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, secondReviewModelKey,
   type AuditEvent, type MeterEntry, type OrgId, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { createLocalOwnerApprovers, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "./test-owner.js";
 import { createHostedAdmission, createHostedHoldSweep, createHostedLedger } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { companyDayKey, utcDayOf } from "../../packages/broker/src/core/cost/ledger.js";
 import { holdStateOf } from "../../packages/broker/src/core/cost/holds.js";
@@ -64,7 +65,7 @@ export function hostedHolds(h: Pick<Harness, "store" | "clock">, companyId: OrgI
 export function secondReviewFor(h: Pick<Harness, "store" | "clock">, admission: Parameters<typeof createSecondReview>[0]["admission"], logs: Array<Record<string, unknown>> = [], audit: AuditEvent[] = []): SecondReview {
   const sources = [SONNET, GPT];
   return createSecondReview({
-    store: h.store, companyId: COMPANY, audit: recordingAudit(audit, true), approvers: createLocalOwnerApprovers(), admission,
+    store: h.store, companyId: COMPANY, audit: recordingAudit(audit, true), approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: COMPANY }) }), admission,
     seams: {
       sources: async () => sources,
       route: async (model) => ({ workerRoute: { alias: `${model.provider}/${model.modelId}`, api: "openai-responses", catalog: model.modelId }, alias: `${model.provider}/${model.modelId}` }),
@@ -76,7 +77,7 @@ export function secondReviewFor(h: Pick<Harness, "store" | "clock">, admission: 
   });
 }
 
-export const OWNER = localOwnerPrincipal({ companyId: COMPANY });
+export const OWNER = testOwnerPrincipal({ companyId: COMPANY });
 
 export interface ReviewWorld { h: Harness; money: ReturnType<typeof hostedHolds>; review: SecondReview; logs: Array<Record<string, unknown>> }
 

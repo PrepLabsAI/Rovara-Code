@@ -4,16 +4,17 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  IMPLICIT_COMPANY_ID, NEEDS_SETTLING_CALLER, createWorkflowSnapshot, submitWorkflowArtifact,
+  NEEDS_SETTLING_CALLER, createWorkflowSnapshot, submitWorkflowArtifact,
   type ApprovalProof, type ApprovalRequest, type ApprovalVerdict, type Approvers, type JsonValue, type Principal, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate, type DecisionAttempt } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, waitingDocumentDigest, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 
-const COMPANY = IMPLICIT_COMPANY_ID;
-const OWNER = localOwnerPrincipal();
+const COMPANY = TEST_COMPANY;
+const OWNER = testOwnerPrincipal();
 const TASK_ID = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const NOW = new Date("2026-11-15T12:00:00.000Z");
 const METHOD = "one-time-step-up";

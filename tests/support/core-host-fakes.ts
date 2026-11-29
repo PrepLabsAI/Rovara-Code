@@ -1,12 +1,13 @@
 // Engine host (lane E2): adapter modules over fakes, for the deployed composition root's tests. Each module fills one point the way a deployed adapter will; nothing here touches a cloud provider.
 // Ported from the monolith's host-root fake world, over Code's own ports and fakes only.
-import { IMPLICIT_COMPANY_ID, WORKER_INVOCATION_FEATURES, type Admission, type AuditEvent, type AuditSink, type DocumentStore, type ObjectStorage, type QueueService, type SecretStore, type TransactItem } from "@agentx/contracts";
+import { WORKER_INVOCATION_FEATURES, type Admission, type AuditEvent, type AuditSink, type DocumentStore, type ObjectStorage, type QueueService, type SecretStore, type TransactItem } from "@agentx/contracts";
 import { MemoryObjectStorage } from "./memory-object-storage.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
 import { FakeWorkerMachines, type FakeWorkerMachinesOptions } from "../../packages/broker/src/ports/fake-worker-machines.js";
 import { createMemoryModelKeyStore } from "../../packages/broker/src/ports/model-key-stores.js";
-import { createAllowAllAdmission, createLocalOwnerApprovers, createLocalOwnerIdentity, createPriceTableMetering } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createAllowAllAdmission, createLocalOwnerApprovers, createPriceTableMetering } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerIdentity, testOwnerPrincipal } from "./test-owner.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeCheckRunner } from "../../packages/broker/src/plugins/fake/check-runner.js";
@@ -94,8 +95,8 @@ export function createFakeWorld(options: FakeWorldOptions = {}): FakeWorld {
     coreAdapter({ point: "admission", name: "deployed", owner: "fake", create: () => options.admission ?? recordingAdmission(createAllowAllAdmission(), spend) }),
     coreAdapter({ point: "metering", name: "deployed", owner: "fake", create: () => createPriceTableMetering({ currency: "USD", models: {} }) }),
     coreAdapter({ point: "audit-sink", name: "deployed", owner: "fake", create: () => recordingAudit(audit) }),
-    coreAdapter({ point: "approvers", name: "deployed", owner: "fake", create: () => createLocalOwnerApprovers({ now }) }),
-    coreAdapter({ point: "identity", name: "deployed", owner: "fake", create: () => createLocalOwnerIdentity({ companyId: IMPLICIT_COMPANY_ID }) }),
+    coreAdapter({ point: "approvers", name: "deployed", owner: "fake", create: () => createLocalOwnerApprovers({ owner: testOwnerPrincipal(), now }) }),
+    coreAdapter({ point: "identity", name: "deployed", owner: "fake", create: () => testOwnerIdentity() }),
     coreAdapter({ point: "object-storage", name: "s3", owner: "fake", create: () => options.objects ?? memoryObjects() }),
     coreAdapter({ point: "code-host", name: host.kind, owner: "fake", create: () => host }),
     coreAdapter({ point: "check-runner", name: "fake-checks", owner: "fake", create: () => ({ kind: "fake-checks", create: () => new FakeCheckRunner(hostModel) }) }),

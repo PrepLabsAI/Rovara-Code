@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TestEnvironmentBodySchema, testEnvDigest, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { proposeTestEnvironment } from "../../packages/broker/src/core/test-env/environment.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { hostedServiceCatalog, markHostedTestServices } from "../../packages/broker/src/aws/hosted-test-services.js";
@@ -43,7 +43,7 @@ async function setup(switches: NodeJS.ProcessEnv) {
   const members = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(caller.principal.personId + caller.principal.companyId));
   const callerOf = (companyId: string, role: CompanyMembership["role"] = "owner", personId?: string): DeployedCaller => {
-    const caller: DeployedCaller = { principal: localOwnerPrincipal({ companyId, ...(personId === undefined ? {} : { personId }) }), client: "cli" };
+    const caller: DeployedCaller = { principal: testOwnerPrincipal({ companyId, ...(personId === undefined ? {} : { personId }) }), client: "cli" };
     members.set(caller.principal.personId + companyId, { companyId, role });
     return caller;
   };
@@ -99,7 +99,7 @@ describe("the state answer on the deployed API", () => {
     const token = await h.routes.route(get(PATH), { ...caller, scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa" } });
     expect(token?.statusCode).toBe(403);
     expect(bodyOf(token).error?.message).toBe(NOT_FOR_SCRIPT_TOKENS);
-    const stranger: DeployedCaller = { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "nobody" }), client: "cli" };
+    const stranger: DeployedCaller = { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "nobody" }), client: "cli" };
     expect((await h.routes.route(get(PATH), stranger))?.statusCode).toBe(401);
     for (const method of ["POST", "PUT", "DELETE"]) expect(await h.routes.route({ ...get(PATH), method }, caller), method).toBeUndefined();
   });

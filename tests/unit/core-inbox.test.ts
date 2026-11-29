@@ -2,9 +2,9 @@
 // them newest first, one bounded page with a cursor, each row checked again against the person's session access now; POST /v1/app/inbox/read marks only the caller's own rows.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { AgentXError, IMPLICIT_COMPANY_ID, agentSessionKey, type OrgId, type Principal } from "@agentx/contracts";
+import { AgentXError, agentSessionKey, type OrgId, type Principal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../packages/broker/src/core/sessions/access.js";
 import { INBOX_PAGE_MAX, INBOX_READ_IDS_MAX, inboxIdOf, inboxKey, inboxPartition, inboxRow, queueAttention } from "../../packages/broker/src/core/notify/index.js";
@@ -15,11 +15,11 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { appRouteOf } from "../../packages/broker/src/aws/dev-route-scopes.js";
 import { createFakeWorld, FAKE_COMPANY } from "../support/core-host-fakes.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
+const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_inboxother0000000001" as OrgId;
 const T0 = "2026-11-09T10:00:00.000Z";
 const NOW = Date.parse("2026-11-09T12:00:00.000Z");
-const OWNER = localOwnerPrincipal();
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const person = (personId: string, companyId: string = ORG): Principal => ({ companyId, personId, displayName: personId, roles: ["member"], provider: "test" });
 const DANA = person("dana");
@@ -294,7 +294,7 @@ describe("on the core host", () => {
     });
     const member = new Map<string, CompanyMembership>();
     const callerOf = (companyId: string, personId?: string): DeployedCaller => {
-      const principal = { ...localOwnerPrincipal({ companyId }), ...(personId === undefined ? {} : { personId }) };
+      const principal = { ...testOwnerPrincipal({ companyId }), ...(personId === undefined ? {} : { personId }) };
       member.set(principal.personId + companyId, { companyId, role: "owner" });
       return { principal, client: "web-app" };
     };

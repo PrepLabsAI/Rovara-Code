@@ -6,6 +6,7 @@ import { evaluateApplicationPlanApproval } from "../../packages/broker/src/e2e/a
 import { planDocument } from "../support/plan-documents.js";
 import { definition } from "../support/task-flow-harness.js";
 import { NOW, binding, planFixture, sha, webApiRow } from "../support/e2e-application-plan-fixtures.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 function approvalFixture() {
   const fx = planFixture({});
@@ -63,7 +64,7 @@ it("rolls back approval and IMPLEMENT together when a selected runtime moves; re
   const { MemoryDocumentStore } = await import("../../packages/broker/src/ports/memory-document-store.js");
   const { createDecisionGate, approvalRecordKey } = await import("../../packages/broker/src/core/decisions/approval-gate.js");
   const { createWorkflowDocumentSubject, workflowTaskKey } = await import("../../packages/broker/src/core/decisions/workflow-subject.js");
-  const { createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal, LOCAL_SESSION_METHOD } = await import("../../packages/broker/src/ports/policy-defaults.js");
+  const { createLocalOwnerApprovers, createNoopAuditSink, LOCAL_SESSION_METHOD } = await import("../../packages/broker/src/ports/policy-defaults.js");
   const f = approvalFixture();
   const store = new MemoryDocumentStore();
   const key = workflowTaskKey(f.task.taskId);
@@ -76,7 +77,7 @@ it("rolls back approval and IMPLEMENT together when a selected runtime moves; re
       if (move) await store.put({ item: { pk: "company-a#runtime", sk: "web", generation: 5 } });
       return [{ kind: "put", item: { ...dispatchKey, required: after.e2e?.required ?? false }, condition: when.absent() }];
     } });
-  const owner = localOwnerPrincipal({ companyId: f.task.companyId });
+  const owner = testOwnerPrincipal({ companyId: f.task.companyId });
   const gate = createDecisionGate({ store, subjects: [subject], audit: createNoopAuditSink(),
     approvers: createLocalOwnerApprovers({ owner, verifySession: () => true }), now: () => new Date(NOW) });
   const request = { companyId: f.task.companyId, kind: subject.kind, subjectId: f.task.taskId, requestId: "11111111-1111-4111-8111-111111111111", outcome: "approve" as const,
@@ -138,7 +139,7 @@ it("fences live approver authority together with the approved workflow", async (
   const { MemoryDocumentStore } = await import("../../packages/broker/src/ports/memory-document-store.js");
   const { createDecisionGate } = await import("../../packages/broker/src/core/decisions/approval-gate.js");
   const { createWorkflowDocumentSubject, workflowTaskKey } = await import("../../packages/broker/src/core/decisions/workflow-subject.js");
-  const { createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal, LOCAL_SESSION_METHOD } = await import("../../packages/broker/src/ports/policy-defaults.js");
+  const { createLocalOwnerApprovers, createNoopAuditSink, LOCAL_SESSION_METHOD } = await import("../../packages/broker/src/ports/policy-defaults.js");
   const f = approvalFixture(); const store = new MemoryDocumentStore(); const key = workflowTaskKey(f.task.taskId);
   await store.put({ item: { ...key, companyId: f.task.companyId, project: f.task.project, startingRevision: 1, workflow: JSON.parse(JSON.stringify(f.before)) as JsonValue } });
   const authority = { pk: "live-approver", sk: "META" };
@@ -147,7 +148,7 @@ it("fences live approver authority together with the approved workflow", async (
   const subject = createWorkflowDocumentSubject({ store, riskOf: () => "low", ownerActing: async () => ({ actorId: f.before.ownerId,
     items: [{ kind: "check", key: authority, condition: when.eq("revision", 1) }] }),
     onDecided: async () => { await store.put({ item: { ...authority, revision: 2 } }); return [{ kind: "put", item: marker }]; } });
-  const owner = localOwnerPrincipal({ companyId: f.task.companyId });
+  const owner = testOwnerPrincipal({ companyId: f.task.companyId });
   const gate = createDecisionGate({ store, subjects: [subject], audit: createNoopAuditSink(), approvers: createLocalOwnerApprovers({ owner, verifySession: () => true }), now: () => new Date(NOW) });
   expect(await gate.decide({ companyId: f.task.companyId, kind: subject.kind, subjectId: f.task.taskId, requestId: "11111111-1111-4111-8111-111111111111", outcome: "approve",
     seen: { revision: f.before.revision, artifactDigest: f.artifact.sha256 }, credentials: [{ method: LOCAL_SESSION_METHOD, token: "fixture-session" }] })).toMatchObject({ status: "refused" });

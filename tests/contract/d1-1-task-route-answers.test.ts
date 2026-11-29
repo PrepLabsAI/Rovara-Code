@@ -20,7 +20,7 @@ import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectD
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, coreTaskMarkKey, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { coreTaskEntryFrom, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
@@ -102,18 +102,18 @@ async function worldFor(variant: Variant) {
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
   const app = appOver(world, variant.actions ? ownerRule() : createOwnerTaskAccess());
-  const owner = localOwnerPrincipal({ companyId: FAKE_COMPANY });
+  const owner = testOwnerPrincipal({ companyId: FAKE_COMPANY });
   const runtime = await app.runtimeFor(FAKE_COMPANY);
   const { task } = await runtime.flow.start({ principal: owner, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" as const });
   const colleague = { ...owner, personId: "colleague-person-0001" };
-  const principals = new Map<string, DeployedCaller>([[MAYA.developerId, { principal: owner, client: "cli" }], [OMAR.developerId, { principal: localOwnerPrincipal({ companyId: OTHER }), client: "cli" }]]);
+  const principals = new Map<string, DeployedCaller>([[MAYA.developerId, { principal: owner, client: "cli" }], [OMAR.developerId, { principal: testOwnerPrincipal({ companyId: OTHER }), client: "cli" }]]);
   const members = new Map<string, CompanyMembership>([[`${owner.personId}${FAKE_COMPANY}`, { companyId: FAKE_COMPANY, role: "owner" }], [`${owner.personId}${OTHER}`, { companyId: OTHER, role: "owner" }]]);
   if (variant.caller === "no-read-colleague") {
     const member = { ...colleague, roles: ["member"] };
     principals.set(MAYA.developerId, { principal: member, client: "cli" });
     members.set(`${member.personId}${FAKE_COMPANY}`, { companyId: FAKE_COMPANY, role: "member" });
   }
-  if (variant.caller === "stranger-script-token") principals.set(OMAR.developerId, { principal: localOwnerPrincipal({ companyId: OTHER }), client: "cli", scriptToken: { tokenId: "token-0002" } });
+  if (variant.caller === "stranger-script-token") principals.set(OMAR.developerId, { principal: testOwnerPrincipal({ companyId: OTHER }), client: "cli", scriptToken: { tokenId: "token-0002" } });
   if (variant.caller === "colleague" || variant.caller === "admin") {
     principals.set(MAYA.developerId, { principal: colleague, client: "cli" });
     members.set(`${colleague.personId}${FAKE_COMPANY}`, { companyId: FAKE_COMPANY, role: variant.caller === "admin" ? "admin" : "member" });

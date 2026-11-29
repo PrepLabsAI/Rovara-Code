@@ -4,7 +4,7 @@ import { workspacePartition } from "../../packages/broker/src/core/task-flow/key
 // The setup agent's stores and rules, on the in-memory document store: the person's commands, the websites a run asks for, the journal, what a proposal's commands become, and the status of a setup check.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, SETUP_JOURNAL_TAIL_BYTES, SetupProposalSchema, sanitizeSetupProposal, setupItemsOf, type ProjectCommand, type SetupProposal } from "@agentx/contracts";
+import { SETUP_JOURNAL_TAIL_BYTES, SetupProposalSchema, sanitizeSetupProposal, setupItemsOf, type ProjectCommand, type SetupProposal } from "@agentx/contracts";
 import { SETUP_COMMAND_SHOWN_MAX, readSetupApply, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
 import { projectRevisionKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -15,13 +15,13 @@ import { readJournalEntry } from "../../packages/broker/src/core/setup-agent/jou
 import { chooseCandidateItems, commandsFromProposal } from "../../packages/broker/src/core/setup-agent/apply.js";
 import { FAILED_REASON_MAX, failedStepOf, setupStateOfCheck } from "../../packages/broker/src/core/setup-agent/check.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { setupAgentWireOf } from "../../packages/broker/src/core/setup-agent/agent.js";
 
-const orgId = IMPLICIT_COMPANY_ID;
+const orgId = TEST_COMPANY;
 const scope = (taskId = randomUUID()) => ({ orgId, project: "payments", taskId });
 const clock = (start = Date.parse("2026-11-10T12:00:00Z")) => { let now = start; return { now: () => now, advance: (ms: number) => { now += ms; } }; };
-const OWNER = developerIdOf(localOwnerPrincipal());
+const OWNER = developerIdOf(testOwnerPrincipal());
 
 describe("a person's command in a setup run", () => {
   it("is one plain line with no secret, exactly as the redactor leaves it", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildE2ESharedView, createCandidateManifest, createWorkflowSnapshot, IMPLICIT_COMPANY_ID, type ChannelEvent, type OrgId } from "@agentx/contracts";
+import { buildE2ESharedView, createCandidateManifest, createWorkflowSnapshot, type ChannelEvent, type OrgId } from "@agentx/contracts";
 import { createWorkflowE2EDisplayObject } from "../../packages/broker/src/aws/workflow-e2e-notifier-projection.js";
 import { applicationE2ENotice, applicationNoticeText } from "../../packages/broker/src/core/e2e/application-notices.js";
 import type { ApplicationTask } from "../../packages/broker/src/core/e2e/application-seams.js";
@@ -7,12 +7,12 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import { createNoticeService, type NoticeServiceOptions } from "../../packages/broker/src/services/notices.js";
 import { failedBaseline, fiveScenarios, row } from "../support/e2e-scenario-results.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
+const ORG = TEST_COMPANY as OrgId;
 const AT = "2026-11-21T12:00:00.000Z";
 const TASK = "44444444-4444-4444-8444-444444444444";
 const d = (char: string) => char.repeat(64);
@@ -34,7 +34,7 @@ async function world(rows = fiveScenarios()) {
 
 async function delivery(options: { allowed?: boolean; otherCompany?: boolean; projectionFails?: boolean } = {}) {
   const w = await world();
-  const owner = localOwnerPrincipal();
+  const owner = testOwnerPrincipal();
   const ownerId = developerIdOf(owner);
   const sessionId = taskSessionId(TASK);
   const registry = createAdapterRegistry();

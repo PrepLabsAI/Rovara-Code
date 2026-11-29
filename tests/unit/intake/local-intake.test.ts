@@ -1,7 +1,7 @@
 // A ticket asks for work, on a laptop: the project's intake rule, the poll through a registered tracker, the owner's list ("Start" and "Not this one"), the task that follows its ticket, and the write-back to the ticket
 // from the milestone hook. A ticket starts a task and never approves anything. The task flow is the real one on its fakes; the tracker is the fake tracker.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, IntakeWaitingListSchema, intakeItemIdOf, intakeItemKey, type CodeMilestone, type DocumentStore, type ExternalAccountRef, type OrgId } from "@agentx/contracts";
+import { IntakeWaitingListSchema, intakeItemIdOf, intakeItemKey, type CodeMilestone, type DocumentStore, type ExternalAccountRef, type OrgId } from "@agentx/contracts";
 import { noteOwnWrite, ownWriteVerdictOf } from "../../../packages/broker/src/core/intake/own-writes.js";
 import { sendTicketUpdate } from "../../../packages/broker/src/core/ticket-updates/index.js";
 import { createLocalIntake, type LocalIntake } from "../../../packages/broker/src/core-host/app/intake.js";
@@ -12,7 +12,7 @@ import { bindSessionSurface, sessionBindingsOf, unbindSessionSurface } from "../
 import { developerIdOf, taskSessionId } from "../../../packages/broker/src/core/sessions/create.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
 import { createAdapterRegistry } from "../../../packages/broker/src/ports/adapter-registry.js";
-import { createLocalOwnerIdentity, localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerIdentity, testOwnerPrincipal } from "../../support/test-owner.js";
 import { FAKE_TRACKER_KIND, FakeTracker } from "../../../packages/broker/src/plugins/fake/tracker.js";
 import { planWhyOf } from "../../../packages/broker/src/core/plan/answer.js";
 import { COMPANY, createHarness, newRequestId } from "../../support/task-flow-harness.js";
@@ -25,9 +25,9 @@ async function world(options: { linked?: boolean } = {}) {
   const h = createHarness({ understandFirst: true });
   h.deps.startExtras = createSessionStartExtras(COMPANY);
   await h.registerProject();
-  const owner = localOwnerPrincipal({ companyId: COMPANY });
+  const owner = testOwnerPrincipal({ companyId: COMPANY });
   const registry = createAdapterRegistry();
-  registry.register("identity", "local-owner", createLocalOwnerIdentity({ linkedAccounts: options.linked === false ? [] : [OWNER_ACCOUNT] }));
+  registry.register("identity", "local-owner", testOwnerIdentity({ companyId: COMPANY, linkedAccounts: options.linked === false ? [] : [OWNER_ACCOUNT] }));
   const tracker = new FakeTracker();
   registry.register("tracker", FAKE_TRACKER_KIND, tracker);
   const milestones = createLocalMilestones({ store: h.store, now: () => h.clock.now });
@@ -212,7 +212,7 @@ describe("the ticket hears about the task", () => {
     return { w, taskId: item.taskId!, sessionId: item.sessionId! };
   }
   const pullRequestReady = async (w: Awaited<ReturnType<typeof world>>, taskId: string, sessionId: string) => {
-    const milestone: CodeMilestone = { kind: "pr_ready", orgId: IMPLICIT_COMPANY_ID, taskId, sessionId: sessionId, at: new Date(w.h.clock.now).toISOString(), text: "The pull request is ready.", pullRequests: [PR] };
+    const milestone: CodeMilestone = { kind: "pr_ready", orgId: COMPANY, taskId, sessionId: sessionId, at: new Date(w.h.clock.now).toISOString(), text: "The pull request is ready.", pullRequests: [PR] };
     expect((await w.h.store.transact(w.milestones.items(milestone, 1, { definitionVersion: "1.1.0" }))).applied).toBe(true);
     await w.milestones.deliver(taskId);
   };

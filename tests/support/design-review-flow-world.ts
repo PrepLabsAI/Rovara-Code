@@ -16,7 +16,8 @@ import { createDesignReviewSteps } from "../../packages/broker/src/core/design-r
 import { putSlotKey, readSlotCeiling } from "../../packages/broker/src/core/design-review/slot-keys.js";
 import { writeDesignReviewSetting } from "../../packages/broker/src/core/design-review/playbook-store.js";
 import type { DesignReviewRuntime } from "../../packages/broker/src/core/design-review/round-ports.js";
-import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "./test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { DESIGN_CHOICE_KIND, createDesignChoiceSubject, designChoiceDigest } from "../../packages/broker/src/core/design-review/choice-subject.js";
@@ -167,7 +168,7 @@ export function makeGate(w: World) {
       return [...designApprovalRecordItems({ taskId, before, after, attempt, approverId: approver.personId, approverLabel: approver.displayName ?? approver.personId, risk, at }), dispatchRowItem(w.h.deps, taskId, after.revision, "PLAN", at)];
     },
   });
-  const approvers = createLocalOwnerApprovers({ owner: localOwnerPrincipal({ companyId: w.company }), verifySession: (token) => token === SESSION });
+  const approvers = createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: w.company }), verifySession: (token) => token === SESSION });
   return createDecisionGate({ store: w.h.store, approvers, audit: createNoopAuditSink(), subjects: [subject, createDesignChoiceSubject({ flow: w.h.deps, reader: w.runtime.reader })], now: () => new Date(w.h.clock.now) });
 }
 

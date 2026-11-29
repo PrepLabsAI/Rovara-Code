@@ -6,6 +6,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { createAdapterRegistry, loadAdapters, parsePluginConfig, registerCodeDefaults, type ModuleImporter } from "../../packages/broker/src/ports/index.js";
 import * as pluginModule from "../../packages/broker/src/plugins/audit-sink/document/module.js";
 import { DocumentAuditSink } from "../../packages/broker/src/plugins/audit-sink/document/sink.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 const event = (n: number, extra: Partial<AuditEvent> = {}): AuditEvent => ({
   eventId: `evt-${String(n)}`, companyId: IMPLICIT_COMPANY_ID, at: `2026-11-10T00:00:0${String(n)}.000Z`, actor: { type: "person", id: "local-owner" }, action: "lessons.added",
@@ -73,7 +74,7 @@ describe("the audit-sink plug-in and Code's defaults", () => {
     const store = new MemoryDocumentStore();
     const registry = createAdapterRegistry();
     registry.register("storage", "memory", store);
-    registerCodeDefaults(registry, { priceTable: { currency: "USD", models: {} } });
+    registerCodeDefaults(registry, { owner: testOwnerPrincipal(), priceTable: { currency: "USD", models: {} } });
     expect(registry.names("audit-sink")).toEqual(["none"]);
     await loadAdapters(parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "audit-sink", name: "document", module: "@agentx/broker/plugins/audit-sink-document" }] }), { registry, importModule: importer });
     expect(registry.names("audit-sink")).toEqual(["document"]);

@@ -12,7 +12,7 @@ import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-m
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { createCoreHostApp, coreTaskMarkKey, coreTaskMarkOf, type CoreHostApp, type CoreTaskMark } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -168,10 +168,10 @@ async function coreWorld(options: { access?: TaskFlowDeps["access"]; withoutRead
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
   const app = appOver(world, options.access ?? (options.actions === true ? ownerRule() : createOwnerTaskAccess()), options.understand === true);
-  const owner = localOwnerPrincipal({ companyId: FAKE_COMPANY });
+  const owner = testOwnerPrincipal({ companyId: FAKE_COMPANY });
   const runtime = await app.runtimeFor(FAKE_COMPANY);
   const { task } = await runtime.flow.start({ principal: owner, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, ...(options.understand === true ? {} : { workflowPath: "QUICK" as const }) });
-  const principals = new Map<string, DeployedCaller>([[MAYA.developerId, { principal: owner, client: "cli" }], [OMAR.developerId, { principal: localOwnerPrincipal({ companyId: OTHER }), client: "cli" }]]);
+  const principals = new Map<string, DeployedCaller>([[MAYA.developerId, { principal: owner, client: "cli" }], [OMAR.developerId, { principal: testOwnerPrincipal({ companyId: OTHER }), client: "cli" }]]);
   const members = new Map<string, CompanyMembership>([[`${owner.personId}${FAKE_COMPANY}`, { companyId: FAKE_COMPANY, role: "owner" }], [`${owner.personId}${OTHER}`, { companyId: OTHER, role: "owner" }]]);
   // OMAR signed in to the broker but unknown to the core: no principal for him, or a principal with no membership.
   if (options.unknown === "principal") principals.delete(OMAR.developerId);
@@ -576,7 +576,7 @@ describe("the AWS readers see only workflow rows", () => {
       await writeInvolvedRow({ store: world.store }, { companyId: OTHER, personId: "local-owner", taskId: task.taskId, createdAt: task.createdAt });
       expect(await dev(OMAR, "GET", "/v1/dev/tasks?involved=1"), String(wired)).toEqual(empty);
       // A task of OMAR's own company, started by someone else, is listed for him when the core's access lets him see it (and only then).
-      const other = await (await app.runtimeFor(OTHER)).flow.start({ principal: localOwnerPrincipal({ companyId: OTHER, personId: "someone" }), client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "A task OMAR was added to", workflow: true, workflowPath: "QUICK" });
+      const other = await (await app.runtimeFor(OTHER)).flow.start({ principal: testOwnerPrincipal({ companyId: OTHER, personId: "someone" }), client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "A task OMAR was added to", workflow: true, workflowPath: "QUICK" });
       await writeInvolvedRow({ store: world.store }, { companyId: OTHER, personId: "local-owner", taskId: other.task.taskId, createdAt: other.task.createdAt });
       const listed = await dev(OMAR, "GET", "/v1/dev/tasks?involved=1");
       if (wired) expect(listed).toMatchObject({ status: 200, body: { involved: true, tasks: [{ taskId: other.task.taskId, title: "A task OMAR was added to" }] } });

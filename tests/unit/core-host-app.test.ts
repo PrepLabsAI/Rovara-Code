@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, when, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { createAllowAllAdmission, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createAllowAllAdmission } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import type { CoreRegistryError} from "../../packages/broker/src/core-host/index.js";
 import {
   CORE_JOBS, coreInUseKey, createCoreHostApp, coreTaskMarkKey, ensureCoreInUse, parseCoreSwitch,
@@ -125,7 +126,7 @@ describe("a task keeps the core mark it started with", () => {
     const on = appOver(world);
     const runtime = await on.runtimeFor(FAKE_COMPANY);
     expect(await on.runtimeFor(FAKE_COMPANY)).toBe(runtime);
-    const owner = { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "test", origin: "app" as const };
+    const owner = { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "test", origin: "app" as const };
     const { task } = await runtime.flow.start(owner, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     expect(coreTaskMarkOf(await world.store.get(coreTaskMarkKey(task.taskId)))).toMatchObject({ engine: "core", flags: "cc=on" });
   });

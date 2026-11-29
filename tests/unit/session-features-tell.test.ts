@@ -2,17 +2,18 @@
 // answered `delivered` with the note marked; a queued one is settled when a step takes its note, and closed when the session ends.
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- vitest's expect.* matchers are typed any */
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, agentSessionKey, sessionQueuedSteersKey, when, type OrgId, type TransactItem } from "@agentx/contracts";
+import { agentSessionKey, sessionQueuedSteersKey, when, type OrgId, type TransactItem } from "@agentx/contracts";
 import {
   SessionStore, createSessionControl, createTaskSessionItems, developerIdOf, readSessionEvents, taskSessionId, type MessagePlan, type SessionControlHost,
 } from "../../packages/broker/src/core/sessions/index.js";
 import { noteKey, sessionNoteItems } from "../../packages/broker/src/core/sessions/notes.js";
 import { closeQueuedSteers, messageKey, settleSteerDeliveries, settleSteerDeliveriesFor, SESSION_ENDED_REASON } from "../../packages/broker/src/core/sessions/steer.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);
 const T0 = "2026-11-10T10:00:00.000Z";

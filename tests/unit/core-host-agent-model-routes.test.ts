@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { agentModelIdentity, type OrgRole } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -34,12 +34,12 @@ function setup() {
   const choices = new Map<string, AgentModelChoice>();
   const wiring = (runtime: { companyId: string; flow: { deps: { store: never; audit: never } } }): CoreDevWiring => {
     const companyId = runtime.companyId as never;
-    if (!choices.has(companyId)) choices.set(companyId, createAgentModelChoice({ store: runtime.flow.deps.store, companyId, audit: runtime.flow.deps.audit, approvers: createLocalOwnerApprovers({ now: () => new Date(world.clock.now) }), reader, defaultModel: async () => DEFAULT, now: () => world.clock.now, readTimeoutMs: 25 }));
+    if (!choices.has(companyId)) choices.set(companyId, createAgentModelChoice({ store: runtime.flow.deps.store, companyId, audit: runtime.flow.deps.audit, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId }), now: () => new Date(world.clock.now) }), reader, defaultModel: async () => DEFAULT, now: () => world.clock.now, readTimeoutMs: 25 }));
     return { origin: () => "https://api.example", modelChoice: choices.get(companyId)!, scriptTokens: {} };
   };
   const routes = createCoreDevRoutes({ app, companyOf: async (caller) => members.get(caller.principal.personId + caller.principal.companyId), wiring: (runtime) => wiring(runtime as never) });
   const person = (companyId: string, role: OrgRole, extra: Partial<DeployedCaller> = {}): DeployedCaller => {
-    const principal = localOwnerPrincipal({ companyId });
+    const principal = testOwnerPrincipal({ companyId });
     const personId = `${role}-${companyId}`.padEnd(64, "0").slice(0, 64);
     const caller: DeployedCaller = { principal: { ...principal, personId }, client: "web", ...extra };
     members.set(personId + companyId, { companyId, role });

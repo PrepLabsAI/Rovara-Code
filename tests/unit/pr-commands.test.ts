@@ -3,16 +3,17 @@ import { describe, expect, it } from "vitest";
 import type { ApprovalOffer } from "../../packages/broker/src/core/page-views.js";
 import { createPrCommentCommands, type CommentPermission, type LookedUpComment, type PendingOffer, type PrCommentEvent, type PrCommandWorld } from "../../packages/broker/src/core/pr-commands/index.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { ARTIFACT_DIGEST, commentReads, freshComment } from "../support/comment-fakes.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { IMPLICIT_COMPANY_ID, ROVARA_REPLY_MARKER, parseRovaraComment, type ApprovalProof, type ExternalAccountRef } from "@agentx/contracts";
+import { ROVARA_REPLY_MARKER, parseRovaraComment, type ApprovalProof, type ExternalAccountRef } from "@agentx/contracts";
 
 const OFFER: ApprovalOffer = { requestId: "card-7", revision: 4, artifactDigest: ARTIFACT_DIGEST, kind: "plan" };
 const PENDING: PendingOffer = { taskId: "0b4f2b1e-3c6a-4d2e-9a77-5f1d8c0a1e11", approval: OFFER, postedAt: "2026-11-09T10:00:00.000Z", repository: "example/repo" };
 const AUTHOR: ExternalAccountRef = { provider: "examplehost", tenant: "", accountId: "dana" };
 
 /** What the webhook says; the text, author and time are read back from the fake host below. */
-const event = (overrides: Partial<PrCommentEvent> = {}): PrCommentEvent => ({ companyId: IMPLICIT_COMPANY_ID, action: "created", repository: "example/repo", number: 12, commentId: "c-100", ...overrides });
+const event = (overrides: Partial<PrCommentEvent> = {}): PrCommentEvent => ({ companyId: TEST_COMPANY, action: "created", repository: "example/repo", number: 12, commentId: "c-100", ...overrides });
 
 function hostComment(body: string, overrides: Partial<LookedUpComment> = {}): LookedUpComment {
   return { body, createdAt: "2026-11-09T10:05:00.000Z", updatedAt: "2026-11-09T10:05:00.000Z", author: AUTHOR, authorPermission: "write", authorIsBot: false, on: { repository: "example/repo", number: 12 }, ...overrides };
@@ -25,13 +26,13 @@ function setup(options: { permission?: CommentPermission; pending?: PendingOffer
   let failNext = false;
   const stored = new Map<string, LookedUpComment>();
   // The approvers seam, fed by a fake host that looks a comment up by id: what the real task flow does with the proof.
-  const approvers = createLocalOwnerApprovers({ ...commentReads(freshComment(AUTHOR, { permission: options.hostPermission ?? "write" })) });
+  const approvers = createLocalOwnerApprovers({ owner: testOwnerPrincipal(), ...commentReads(freshComment(AUTHOR, { permission: options.hostPermission ?? "write" })) });
   const world: PrCommandWorld = {
     async pendingFor() { return "pending" in options ? options.pending : PENDING; },
     async decide(input) {
       if (failNext) { failNext = false; throw new Error("store unavailable"); }
       decided.push({ taskId: input.taskId, decision: input.decision, ...(input.note === undefined ? {} : { note: input.note }), proof: input.proof });
-      const verdict = await approvers.verify({ companyId: IMPLICIT_COMPANY_ID, requestId: input.approval.requestId, kind: "plan", subject: { type: "task", id: input.taskId }, revision: input.approval.revision, artifactDigest: input.approval.artifactDigest }, input.proof);
+      const verdict = await approvers.verify({ companyId: TEST_COMPANY, requestId: input.approval.requestId, kind: "plan", subject: { type: "task", id: input.taskId }, revision: input.approval.revision, artifactDigest: input.approval.artifactDigest }, input.proof);
       return verdict.approved ? { ok: true } : { ok: false, reason: "refused", message: `Not approved: ${verdict.reason}.` };
     },
     async lesson(input) { verdicts.push(input); return { ok: true }; },
