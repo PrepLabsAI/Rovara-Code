@@ -65,6 +65,8 @@ const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCo
 const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", BROWSER_TESTING_WORDS.projectNotFound);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable);
+/** The same refusal where nothing has been changed yet (a read before the change): `writes: "none"`, so a client does not tell the person the change may have been made. */
+const unavailableBefore = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable, { writes: "none" });
 
 function bodyOf(request: BrokerRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
@@ -104,7 +106,7 @@ export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput
     const { flow, companyId, wiring } = input;
     const personId = input.principal.personId;
     let standing: SetupRunStanding;
-    try { standing = await wiring.standing(personId, companyId, project); } catch { throw unavailable(); }
+    try { standing = await wiring.standing(personId, companyId, project); } catch { throw unavailableBefore(); }
     // Anything but the two answers is no answer: read as none (never as manage).
     const manage = standing?.access === "manage";
     if (!manage && standing?.access !== "view") throw notFound();
@@ -129,7 +131,7 @@ export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput
         eventId: `browser_testing.${name}:${companyId}:${project}:${personId}:${requestId}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId },
         action: `browser_testing.${name}`, subject: { type: "project", id: project }, details: { project, basis, requestId },
       };
-      try { await input.audit.record(event); } catch { throw agentXError("AUDIT_UNAVAILABLE", BROWSER_TESTING_WORDS.auditUnavailable); }
+      try { await input.audit.record(event); } catch { throw agentXError("AUDIT_UNAVAILABLE", BROWSER_TESTING_WORDS.auditUnavailable, { writes: "none" }); }
     };
     if (action === "decision") return json(200, { ...(await decide(input, deps, project, parseBody(DecisionBodySchema, raw))), view: await read() });
     await applyChange(deps, { personId, project, action, raw, record });
@@ -167,7 +169,7 @@ async function decide(input: HostedBrowserTestingInput, deps: BrowserTestingDeps
   }
   // With nothing waiting the gate still answers a repeat of a decision already made (it keeps the record under the request id), and refuses anything else.
   let who: Awaited<ReturnType<HostedSetupApproval["standing"]>>;
-  try { who = await wiring.approval.standing(personId, project); } catch { throw unavailable(); }
+  try { who = await wiring.approval.standing(personId, project); } catch { throw unavailableBefore(); }
   if (!setupHostApproverAllows(who)) throw agentXError("FORBIDDEN", BROWSER_TESTING_WORDS.adminOnly);
   const card = setupCardOf(project, body.seen.artifactDigest);
   let credential: { method: string; token: string };
@@ -179,6 +181,5 @@ async function decide(input: HostedBrowserTestingInput, deps: BrowserTestingDeps
     credentials: [{ method: credential.method, token: credential.token }], card,
   });
   if (result.status === "refused") throw gateRefusal(result);
-  void flow;
   return { project, decision: body.outcome === "approve" ? "approved" : "rejected", revision: result.record.revision, replayed: result.status === "replayed" };
 }

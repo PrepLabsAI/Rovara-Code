@@ -227,7 +227,7 @@ describe("the write path: draft, check, approve", () => {
     expect(await view(w)).toMatchObject({ state: "draft", sandboxAvailable: false, faults: ["sandbox-unavailable"] });
     const refused = await w.call(browserPost("check", { requestId: uuid(), expectedDraftRevision: 1 }), w.owner);
     expect(refused.status).toBe(503);
-    expect(refused.body["error"]).toMatchObject({ message: BROWSER_TESTING_WORDS.sandboxUnavailable });
+    expect(refused.body["error"]).toMatchObject({ message: BROWSER_TESTING_WORDS.sandboxUnavailable, writes: "none" });
     expect(refused.raw).not.toMatch(/contact|support|turn it on|not enabled/iu);
     sandbox.available = true;
     expect((await w.call(browserPost("check", { requestId: uuid(), expectedDraftRevision: 1 }), w.owner)).status).toBe(200);
@@ -238,11 +238,31 @@ describe("the write path: draft, check, approve", () => {
     const w = await browserWorld({ snapshot: () => inferredSnapshot, audit });
     const refused = await w.call(browserPost("refresh", { requestId: uuid() }), w.owner);
     expect(refused.status).toBeGreaterThanOrEqual(500);
-    expect(refused.body["error"]).toMatchObject({ message: BROWSER_TESTING_WORDS.auditUnavailable });
+    expect(refused.body["error"]).toMatchObject({ message: BROWSER_TESTING_WORDS.auditUnavailable, writes: "none" });
     expect(await w.world.store.get(browserDraftKey(FAKE_COMPANY, "payments"))).toBeUndefined();
     audit.failing = false;
     expect((await w.refresh()).status).toBe(200);
     expect(w.audit.filter((event) => event.action === "browser_testing.refresh")).toEqual([expect.objectContaining({ actor: { type: "person", id: "p-owner" }, details: expect.objectContaining({ basis: "company-owner" }) as unknown })]);
+  });
+});
+
+describe("a refusal that left everything as it was says so (writes none), so a client never has to read the sentence", () => {
+  it("a repository that cannot be read at the start, and an object store that cannot be written, are 5xx refusals with writes none and no draft", async () => {
+    const reads = { fail: true };
+    const w = await browserWorld({ snapshot: () => { if (reads.fail) throw new Error("code host down"); return inferredSnapshot; } });
+    const refused = await w.call(browserPost("refresh", { requestId: uuid() }), w.owner);
+    expect(refused.status).toBe(503);
+    expect(refused.body["error"]).toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: BROWSER_TESTING_WORDS.unreadable, writes: "none" });
+    expect(await w.world.store.get(browserDraftKey(FAKE_COMPANY, "payments"))).toBeUndefined();
+    reads.fail = false;
+    const put = w.objects.put.bind(w.objects);
+    w.objects.put = async () => { throw new Error("object store down"); };
+    const second = await w.call(browserPost("refresh", { requestId: uuid() }), w.owner);
+    expect(second.status).toBe(503);
+    expect(second.body["error"]).toMatchObject({ message: BROWSER_TESTING_WORDS.unreadable, writes: "none" });
+    expect(await w.world.store.get(browserDraftKey(FAKE_COMPANY, "payments"))).toBeUndefined();
+    w.objects.put = put;
+    expect((await w.refresh()).status).toBe(200);
   });
 });
 

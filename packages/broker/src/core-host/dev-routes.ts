@@ -376,7 +376,7 @@ function bodyOf(request: BrokerRequest): Record<string, unknown> {
 
 /** Dispatch a mounted session request after checking hosted close readiness. */
 async function sessionAnswer(target: Mounted, request: BrokerRequest, caller: TaskCaller, path: string): Promise<BrokerResponse> {
-  if (target.sessions === undefined) throw agentXError("NOT_FOUND", NOT_ON_THE_CORE_YET);
+  if (target.sessions === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   // Readiness follows the production retention provider, never an install switch.
   if (request.method === "POST" && path.endsWith("/close") && target.runtime.flow.deps.closeInspection === undefined) {
     const body = bodyOf(request);
@@ -654,7 +654,8 @@ interface RouteContext {
 type RouteHandler = (ctx: RouteContext) => Promise<RouteOutcome>;
 
 function requireWired<T>(value: T | undefined): T {
-  if (value === undefined) throw agentXError("NOT_FOUND", NOT_ON_THE_CORE_YET);
+  // A part this install has not wired: the same code and words as ever (a Cloud already running reads them) and the stable reason a client picks its words by, so "not here" is never read from the sentence.
+  if (value === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   return value;
 }
 
