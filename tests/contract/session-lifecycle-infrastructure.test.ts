@@ -51,6 +51,17 @@ describe("EC2 session lifecycle infrastructure (issue #83)", () => {
     expect(withBootScript).toHaveLength(1);
   }, 240_000);
 
+  // N4 (MEASURE): every Lambda here that can start a provisioning asks the size picker, which reads the workspace and the project's measured runs and writes its note in the State table.
+  // A denial is not fatal (the standard size launches, `machine_size.pick_failed` is logged), but it would silently turn the picker off, so each role must hold the three actions.
+  it("lets the step Lambda, the reaper and the reconciler read and write the State table rows the size picker uses", () => {
+    for (const prefix of ["SessionsSteps", "SessionsReaper", "SessionsReconciler"]) {
+      const [, lambda] = ofType("AWS::Lambda::Function").find(([id]) => id.startsWith(prefix))!;
+      const roleId = (lambda.Properties.Role as { "Fn::GetAtt": [string] })["Fn::GetAtt"][0];
+      const granted = actions(roleStatements(roleId));
+      for (const action of ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]) expect(granted, `${prefix} ${action}`).toContain(action);
+    }
+  });
+
   it("lets the step Lambda read only the worker settings and the signing key's public key", () => {
     const roleId = (resources[stepsId()]!.Properties.Role as { "Fn::GetAtt": [string] })["Fn::GetAtt"][0];
     const statements = roleStatements(roleId);

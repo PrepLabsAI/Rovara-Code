@@ -326,7 +326,7 @@ describe("web/API runtime registration (linux-x64-web-api-v1)", () => {
     await registerRuntimeInstallation(t.deps, admin, t.request());
     await expect(registerRuntimeInstallation(t.deps, admin, t.request())).rejects.toThrow(/already consumed/);
     const wrongSupervisor = await setup({ toolchain: { execPath: "/opt/other/node" } });
-    await expect(registerRuntimeInstallation(wrongSupervisor.deps, admin, wrongSupervisor.request())).rejects.toThrow(/fixed Linux ARM64 worker supervisor/);
+    await expect(registerRuntimeInstallation(wrongSupervisor.deps, admin, wrongSupervisor.request())).rejects.toThrow(/fixed Linux x64 worker supervisor/);
     expect(wrongSupervisor.transactions).toHaveLength(0);
   });
 

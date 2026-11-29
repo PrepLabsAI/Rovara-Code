@@ -77,7 +77,7 @@ describe("runtime installation broker registration", () => {
     const proposal = proposalFor(challenge);
     const parsedProposal = RuntimeInstallationProposalSchema.safeParse(proposal);
     if (!parsedProposal.success) throw new Error(JSON.stringify(parsedProposal.error.issues));
-    await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: runtimeInstallationProposalSha256(proposal) })).rejects.toThrow(/fixed Linux \(ARM64 or x64\) worker supervisor/);
+    await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: runtimeInstallationProposalSha256(proposal) })).rejects.toThrow(/fixed Linux x64 worker supervisor/);
     expect(items.size).toBe(1);
   });
 

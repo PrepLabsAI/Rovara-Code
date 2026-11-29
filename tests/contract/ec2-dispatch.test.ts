@@ -594,11 +594,11 @@ describe("ec2-ebs delivery", () => {
       const { deliver, post } = delivery({ sessions: ready(reason, "m6i.large"), machineNote });
       const record = taskRecord();
       expect(await deliver(record, record.invocation)).toBe("DELIVERED");
-      expect(machineNote).toHaveBeenCalledExactlyOnceWith(record, "The chosen machine size wasn't available, so this task runs on the standard size (x86, 2 vCPU, 8 GB).");
-      expect(machineFallbackMessage(reason, "m6i.large")).toBe("The chosen machine size wasn't available, so this task runs on the standard size (x86, 2 vCPU, 8 GB).");
+      expect(machineNote).toHaveBeenCalledExactlyOnceWith(record, "The chosen machine size wasn't available, so this task runs on a smaller size (x86, 2 vCPU, 8 GB).");
+      expect(machineFallbackMessage(reason, "m6i.large")).toBe("The chosen machine size wasn't available, so this task runs on a smaller size (x86, 2 vCPU, 8 GB).");
       // A launched type that is not one of the sizes is not guessed at: the note then names no size.
-      expect(machineFallbackMessage(reason, "m6g.large")).toBe("The chosen machine size wasn't available, so this task runs on the standard size.");
-      expect(machineFallbackMessage(reason)).toBe("The chosen machine size wasn't available, so this task runs on the standard size.");
+      expect(machineFallbackMessage(reason, "m6g.large")).toBe("The chosen machine size wasn't available, so this task runs on a smaller size.");
+      expect(machineFallbackMessage(reason)).toBe("The chosen machine size wasn't available, so this task runs on a smaller size.");
       expect(post).toHaveBeenCalledTimes(1);
     });
 

@@ -235,6 +235,22 @@ describe("deploy environment", () => {
     expect(secrets.creates).toEqual([]);
   });
 
+  it("refuses an image override that is not linux/amd64 before deploying anything, taking the lock or creating a key (F7), and deploys one that is", async () => {
+    const images = { worker: `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-staging/worker@sha256:${"a".repeat(64)}` };
+    for (const platform of ["linux/arm64", undefined]) {
+      const store = new MemoryParameterStore();
+      const secrets = memorySecrets();
+      await writeEnvironmentSettings(store, stagingSettings);
+      const attempt = fakeDeployer(scriptedOutputs());
+      await expect(
+        deployEnvironment({ mode: "upgrade", engine: "templates", answers: { ...baseAnswers(), images }, release: fakeRelease(), deployer: attempt.deployer, store, secrets, holder: HOLDER, deployedParameters: nothingDeployed, imagePlatform: async () => platform }),
+      ).rejects.toThrow(/the worker image override is .*not linux\/amd64.*Nothing was deployed/s);
+      expect(attempt.requests).toEqual([]);
+      expect(store.values.has("/agentx/staging/lock")).toBe(false);
+      expect(secrets.creates).toEqual([]);
+    }
+  });
+
   it("refuses to deploy an environment adopted with legacy stack naming, before deploying anything, taking the lock or creating a key", async () => {
     const store = new MemoryParameterStore();
     const secrets = memorySecrets();

@@ -18,7 +18,7 @@ import { posix } from "node:path";
 const LINK_NAME = /^(?:python(?:w|3(?:\.\d{1,2}t?)?)?|\u{1D70B}thon)$/u;
 /** A target is python, python3, python3.N or the pi alias only. */
 const TARGET_NAME = /^(?:python(?:3(?:\.\d{1,2}t?)?)?|\u{1D70B}thon)$/u;
-/** One folder of uv's managed Pythons, for example cpython-3.12.3-linux-aarch64-gnu. */
+/** One folder of uv's managed Pythons, for example cpython-3.12.3-linux-x86_64-gnu. */
 const MANAGED_FOLDER = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const MAX_CHAIN = 8;
 

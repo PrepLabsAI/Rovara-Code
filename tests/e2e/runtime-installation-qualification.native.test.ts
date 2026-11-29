@@ -61,7 +61,7 @@ describe("installed P0 runtime qualification on the current native supervisor", 
     expect(proposal.runnerToolchain).toMatchObject({ version: "v22.23.2", platform: "darwin", arch: "arm64" });
     expect(challenge.profileId).toBe("darwin-arm64-colima-v1");
 
-    await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: createHash("sha256").update(canonicalJson(proposal)).digest("hex") })).rejects.toThrow(/Linux ARM64 worker supervisor/);
+    await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: createHash("sha256").update(canonicalJson(proposal)).digest("hex") })).rejects.toThrow(/Linux x64 worker supervisor/);
     expect([...rows.values()].filter((row) => row.entityType === "RUNTIME_INSTALL_CHALLENGE" && row.state === "ISSUED")).toHaveLength(1);
     expect([...rows.values()].some((row) => row.entityType === "PROJECT_SETUP_RUNTIME" || row.entityType === "E2E_FEATURE_VERIFIER")).toBe(false);
   }, 120_000);

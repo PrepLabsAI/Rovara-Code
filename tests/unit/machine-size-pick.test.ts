@@ -89,4 +89,17 @@ describe("the size a worker launches as", () => {
     expect(w.log).toHaveBeenCalledWith("machine_size.pick_failed");
     expect(JSON.stringify(w.log.mock.calls)).not.toContain("CANARY");
   });
+
+  // N4: a denied read of the picker's rows (an IAM gap on one of the Lambdas that provision) falls back to the standard size; it must leave a line in that Lambda's log, with no option wired.
+  it("with no logger given, a fault is still logged as one fixed JSON line (never silent), and carries nothing of the error", async () => {
+    const w = world();
+    const id = w.workspace(COMPANY_A, "api");
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => { lines.push(String(line)); });
+    try {
+      const denied = machineSizePicker({ documentClient: { send: async () => { throw Object.assign(new Error("CANARY-secret is not authorized to perform: dynamodb:Query"), { name: "AccessDeniedException" }); } } as never, tableName: "state" });
+      expect(await denied(id)).toEqual(DEFAULT_PICK);
+    } finally { spy.mockRestore(); }
+    expect(lines).toEqual([JSON.stringify({ component: "broker", event: "machine_size.pick_failed" })]);
+  });
 });
