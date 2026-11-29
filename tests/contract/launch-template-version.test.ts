@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // #1191: every launch and every check of the worker launch template reads $Latest, the version CloudFormation last wrote.
-// CloudFormation adds a version on update but never moves $Default, so a $Default launch kept v1 (m6g.medium) and the provisioner's
+// CloudFormation adds a version on update but never moves $Default, so a $Default launch kept v1 (an earlier size) and the provisioner's
 // instance-type allow-list refused it. A mix would also check one version and launch another.
 const SITES = [
   "infra/lib/session-state-machines.ts",

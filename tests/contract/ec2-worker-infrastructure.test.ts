@@ -66,11 +66,10 @@ describe("EC2 worker infrastructure (issue #82), shown for a named environment",
     // Check the actual lifecycle wiring, not just the standalone definition helper.
     const definitions = ofType(controlPlane, "AWS::StepFunctions::StateMachine").map(([, r]) => JSON.stringify(r.Properties.DefinitionString).replaceAll("\\", ""));
     const provisioner = definitions.find((definition) => definition.includes("createVolume"))!;
-    // The workspace volume, and the instance launch in all its forms: launch template AMI and pinned AMI, each also with a chosen arm64 size (DEC 254zb),
-    // and the x86 size. Every one of them is tagged.
-    expect(provisioner.match(/"Key":"agentx:env","Value":"staging"/g)).toHaveLength(6);
-    expect(provisioner.match(/"ResourceType":"instance"/g)).toHaveLength(5);
-    expect(provisioner.match(/"Resource":"arn:aws:states:::aws-sdk:ec2:runInstances"/g)).toHaveLength(5);
+    // The workspace volume, and the instance launch in all its forms: launch template AMI and pinned AMI, each also with a chosen size (DEC 254zb). Every one of them is tagged.
+    expect(provisioner.match(/"Key":"agentx:env","Value":"staging"/g)).toHaveLength(5);
+    expect(provisioner.match(/"ResourceType":"instance"/g)).toHaveLength(4);
+    expect(provisioner.match(/"Resource":"arn:aws:states:::aws-sdk:ec2:runInstances"/g)).toHaveLength(4);
   });
 
   it("gives production the same resources under its own names", () => {
@@ -101,12 +100,13 @@ describe("EC2 worker infrastructure (issue #82), shown for a named environment",
     expect(JSON.stringify(legacy.map((t) => t.toJSON()))).toContain(WORKSPACE_SESSION_STATE_INDEX.name);
   });
 
-  it("launches arm64 Amazon Linux 2023 m6g.large with IMDSv2 at one hop and an encrypted root volume", () => {
+  it("launches x86_64 Amazon Linux 2023 m6i.large with IMDSv2 at one hop and an encrypted root volume", () => {
     const [[, template]] = ofType(foundation, "AWS::EC2::LaunchTemplate") as [[string, Resource]];
     const data = (template.Properties.LaunchTemplateData ?? {}) as Record<string, unknown>;
     expect(template.Properties.LaunchTemplateName).toBe("agentx-staging-worker");
     expect(data.ImageId).toBe(`resolve:ssm:${EC2_WORKER_AMI_PARAMETER}`);
-    expect(data.InstanceType).toBe("m6g.large");
+    expect(data.InstanceType).toBe("m6i.large");
+    expect(data.ImageId).toContain("al2023-ami-kernel-default-x86_64");
     expect(data.MetadataOptions).toEqual({
       HttpEndpoint: "enabled", HttpTokens: "required", HttpPutResponseHopLimit: 1, InstanceMetadataTags: "disabled",
     });

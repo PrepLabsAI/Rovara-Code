@@ -135,8 +135,8 @@ export function createSessionMachinesWorld(options: { startedAt?: number } = {})
     const instanceId = `i-${randomUUID().replace(/-/g, "").slice(0, 17)}`;
     const privateIp = `10.42.0.${ipCounter++}`;
     instances.set(instanceId, { instanceId, privateIp, workspaceId: input.workspaceId, generation: input.generation, running: true, accepted: new Set(), active: new Set() });
-    const result: RunInstancesResult = { Instances: [{ InstanceId: instanceId, PrivateIpAddress: privateIp, InstanceType: input.machine?.instanceType ?? "m6g.large" }] };
-    const launch = input.machine === undefined ? "RunInstance" : input.machine.chip === "x86_64" ? "RunInstanceX86" : "RunInstanceSized";
+    const result: RunInstancesResult = { Instances: [{ InstanceId: instanceId, PrivateIpAddress: privateIp, InstanceType: input.machine?.instanceType ?? "m6i.large" }] };
+    const launch = input.machine === undefined ? "RunInstance" : "RunInstanceSized";
     const payload = await provisionerRecordInstancePayload(input, launch, result);
     await sessionSteps(payload);
     await sessions.markReady(input.workspaceId, input.generation);

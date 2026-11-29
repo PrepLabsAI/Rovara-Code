@@ -68,16 +68,16 @@ describe("doctor: the budget's fix (final review I1)", () => {
 });
 
 describe("doctor: capacity (item 5)", () => {
-  it("requires the two vCPUs needed by an m6g.large worker", async () => {
-    const quotaOne = passingChecks({ ec2Quota: async () => 1 });
-    expect((await capacityChecks(doctorContext({ services: doctorServices({ checks: quotaOne }) })))
-      .find((entry) => entry.name === "EC2 vCPUs")).toMatchObject({
-      status: "fail", detail: "the Standard on-demand vCPU quota is 1 in us-east-1; an m6g.large worker needs 2 vCPUs",
-    });
+  it("requires the four vCPUs of the default worker size (an m6i.xlarge): a quota that fits only the old two is refused", async () => {
     const quotaTwo = passingChecks({ ec2Quota: async () => 2 });
     expect((await capacityChecks(doctorContext({ services: doctorServices({ checks: quotaTwo }) })))
       .find((entry) => entry.name === "EC2 vCPUs")).toMatchObject({
-      status: "ok", detail: "the Standard on-demand vCPU quota is 2 in us-east-1",
+      status: "fail", detail: "the Standard on-demand vCPU quota is 2 in us-east-1; an m6i.xlarge worker needs 4 vCPUs",
+    });
+    const quotaFour = passingChecks({ ec2Quota: async () => 4 });
+    expect((await capacityChecks(doctorContext({ services: doctorServices({ checks: quotaFour }) })))
+      .find((entry) => entry.name === "EC2 vCPUs")).toMatchObject({
+      status: "ok", detail: "the Standard on-demand vCPU quota is 4 in us-east-1",
     });
   });
 

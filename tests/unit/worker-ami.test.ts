@@ -8,7 +8,7 @@ import {
   workerQualifiedAmiParameterName,
 } from "../../packages/broker/src/aws/worker-ami.js";
 
-const NAME = "/agentx/test/worker-qualified-ami";
+const NAME = "/agentx/test/worker-qualified-ami-x86";
 const ssmReturning = (outcome: { value?: string; error?: Error }) => ({
   send: vi.fn<(command: GetParameterCommand) => Promise<{ Parameter: { Value: string | undefined } }>>(async () => {
     if (outcome.error !== undefined) throw outcome.error;
@@ -18,9 +18,10 @@ const ssmReturning = (outcome: { value?: string; error?: Error }) => ({
 
 describe("worker AMI pin parameter", () => {
   it("lives under the environment's worker settings prefix, outside the worker's own settings", () => {
-    expect(WORKER_QUALIFIED_AMI_SETTING).toBe("worker-qualified-ami");
+    // Named for x86 on purpose: the pin before the flip held an ARM AMI id, so the new code never reads it.
+    expect(WORKER_QUALIFIED_AMI_SETTING).toBe("worker-qualified-ami-x86");
     expect(workerQualifiedAmiParameterName("/agentx/test/")).toBe(NAME);
-    expect(workerQualifiedAmiParameterName("/agentx/production/")).toBe("/agentx/production/worker-qualified-ami");
+    expect(workerQualifiedAmiParameterName("/agentx/production/")).toBe("/agentx/production/worker-qualified-ami-x86");
   });
 
   it.each(["ami-0123456789abcdef0"])("accepts the AMI ID %s", (value) => {

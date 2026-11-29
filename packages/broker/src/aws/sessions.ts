@@ -54,7 +54,7 @@ export interface DeletionInput {
 
 export type EnsureSessionResult =
   /** `machineFallback`: this generation runs on the default size instead of the project's choice, for that fixed reason (the task is told). */
-  | { ready: true; generation: number; privateIp: string; /** The READY row's instance: the dispatcher asks EC2 about it before any POST (machine-check.ts). */ instanceId?: string | undefined; /** The subnet it was placed in (the check holds the instance to it). */ subnetId?: string | undefined; machineFallback?: MachineFallback }
+  | { ready: true; generation: number; privateIp: string; /** The READY row's instance: the dispatcher asks EC2 about it before any POST (machine-check.ts). */ instanceId?: string | undefined; /** The subnet it was placed in (the check holds the instance to it). */ subnetId?: string | undefined; /** The type it launched as (the fallback note names its size). */ instanceType?: string | undefined; machineFallback?: MachineFallback }
   | { ready: false; generation: number; state: WorkspaceSessionState };
 
 export interface SessionExecutions {
@@ -116,7 +116,7 @@ export class SessionManager {
             set: { lastActivityAt: this.now() },
             when: { state: "READY", generation: ready.generation },
           })))) continue;
-          return { ready: true, generation: ready.generation, privateIp: ready.privateIp!, instanceId: ready.instanceId, subnetId: ready.subnetId, ...(ready.machineFallback === undefined ? {} : { machineFallback: ready.machineFallback }) };
+          return readyAnswer(ready);
         }
         case "NONE":
         case "STOPPED":
@@ -495,7 +495,7 @@ export class SessionManager {
       volumeId: session.volumeId ?? null,
       volumeSizeGiB: binding.volumeSizeGiB,
       volumeType: binding.volumeType,
-      machine: { instanceType: pick.machine.instanceType, chip: pick.machine.chip },
+      machine: { instanceType: pick.machine.instanceType },
     };
     const executionArn = await this.start("provisioner", sessionProvisioningName(session.workspaceId, session.generation), input);
     await this.conditional(this.update(session.workspaceId, {
@@ -719,6 +719,12 @@ export async function workspaceBinding(
 }
 
 /** A stored SESSION item without its keys and index attribute, its waiting set as a sorted list. */
+/** What `ensureSession` answers for a READY session: where it is, the type it launched as (a fallback note names its size) and, when it fell back to the default size, why. */
+function readyAnswer(ready: WorkspaceSession): Extract<EnsureSessionResult, { ready: true }> {
+  return { ready: true, generation: ready.generation, privateIp: ready.privateIp!, instanceId: ready.instanceId, subnetId: ready.subnetId,
+    ...(ready.instanceType === undefined ? {} : { instanceType: ready.instanceType }), ...(ready.machineFallback === undefined ? {} : { machineFallback: ready.machineFallback }) };
+}
+
 export function sessionFromItem(item: Record<string, unknown>): WorkspaceSession {
   const storageKeys = new Set(["pk", "sk", "entityType", WORKSPACE_SESSION_STATE_INDEX.partitionKey]);
   const session = Object.fromEntries(Object.entries(item).filter(([key]) => !storageKeys.has(key)));

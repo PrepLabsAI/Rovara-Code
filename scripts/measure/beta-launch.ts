@@ -25,7 +25,7 @@ import { dirname, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { STACK_PARTS, environmentStackName } from "../../packages/contracts/src/environments.js";
-import { MACHINE_LAUNCH_AMI_PARAMETERS, MACHINE_LAUNCH_TYPES } from "../../packages/contracts/src/machine-size-launch.js";
+import { MACHINE_LAUNCH_AMI_PARAMETER, MACHINE_LAUNCH_TYPES } from "../../packages/contracts/src/machine-size-launch.js";
 import { MACHINE_HOURLY_USD } from "../../packages/contracts/src/machine-size-price.js";
 import { MACHINE_SIZE_ROWS } from "../../packages/contracts/src/machine-size.js";
 import {
@@ -379,7 +379,7 @@ async function resolvePlan(ctx: LaunchContext): Promise<LaunchPlan | string> {
   const launchTemplateId = outputs["Ec2WorkerLaunchTemplateId"];
   const subnet = args.subnet ?? firstSubnet(outputs["Ec2WorkerSubnets"]);
   if (launchTemplateId === undefined || subnet === undefined) return "the installation's launch template or worker subnets could not be read from its stacks (pass --subnet to name a subnet)";
-  const ami = ((await runner.aws(["ssm", "get-parameter", "--name", MACHINE_LAUNCH_AMI_PARAMETERS.x86_64, "--region", args.region, "--query", "Parameter"])) as { Value?: string } | null)?.Value;
+  const ami = ((await runner.aws(["ssm", "get-parameter", "--name", MACHINE_LAUNCH_AMI_PARAMETER, "--region", args.region, "--query", "Parameter"])) as { Value?: string } | null)?.Value;
   if (ami === undefined || !/^ami-[0-9a-f]{8,17}$/u.test(ami)) return "the x86 machine image could not be read";
   const instanceType = MACHINE_LAUNCH_TYPES[args.size]!.instanceType;
   return { size: args.size, instanceType, count: args.count, image: imageShown(args.image), imageStoredMiB: await imageStoredMiB(ctx), launchTemplateId, subnet, ami, hourlyUsd: MACHINE_HOURLY_USD[instanceType] ?? null, probeMiB: args.probeMiB, timeoutMin: args.timeoutMin };

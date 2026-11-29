@@ -9,7 +9,7 @@ import { ec2WorkerUserData, type E2E_QUALIFICATION_PROFILE_ID, type Ec2RuntimeBi
  */
 
 /** The runner's instance type: the launch template must be this shape or the launch is refused. */
-export const QUALIFICATION_INSTANCE_TYPE = "m6g.large";
+export const QUALIFICATION_INSTANCE_TYPE = "m6i.large";
 export const QUALIFICATION_VOLUME_DEVICE = "/dev/sdf";
 /** The worker uploads ready.json once it answers /ping: boot, volume attach and image pulls take a few minutes. */
 export const QUALIFICATION_READY_TIMEOUT_MS = 20 * 60_000;
@@ -17,7 +17,7 @@ export const QUALIFICATION_READY_TIMEOUT_MS = 20 * 60_000;
 export const QUALIFICATION_POLL_TIMEOUT_MS = 60 * 60_000;
 
 /** The SSM setting (under the environment's worker settings prefix) that names the AMI the last renewal qualified. AR-4 reads it when it launches task workers. */
-export const QUALIFIED_AMI_SETTING_NAME = "worker-qualified-ami";
+export const QUALIFIED_AMI_SETTING_NAME = "worker-qualified-ami-x86";
 
 /** Extra reason codes of the renewal's step machine, beside REQUALIFY_REASON_CODES. */
 export const REQUALIFY_STEP_REASON_CODES = ["settings-changed", "unexpected-error"] as const;

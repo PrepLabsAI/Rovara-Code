@@ -1,4 +1,5 @@
 import { GetParameterCommand, ParameterNotFound, type SSMClient } from "@aws-sdk/client-ssm";
+import { QUALIFIED_AMI_SETTING_NAME } from "@agentx/contracts";
 
 /**
  * AUTOREQUALIFY AR-4: task workers boot from the AMI the browser and API test machine (the runner)
@@ -6,12 +7,13 @@ import { GetParameterCommand, ParameterNotFound, type SSMClient } from "@aws-sdk
  * AMI ID to this setting once a new runner is registered; the session provisioner launches workers
  * with it and the reconciler recycles workers still on another AMI. Until the first automatic
  * requalification the setting does not exist and workers launch from the public AL2023 parameter
- * as before.
+ * as before. The setting is named for x86 (`worker-qualified-ami-x86`) on purpose: the one before the x86
+ * flip held an ARM AMI id, so the code never reads it and an old pin can never reach an x86 launch.
  *
  * Not one of WORKER_SETTING_PARAMETERS: the worker never reads it, and the session steps Lambda
  * has no grant on it.
  */
-export const WORKER_QUALIFIED_AMI_SETTING = "worker-qualified-ami";
+export const WORKER_QUALIFIED_AMI_SETTING = QUALIFIED_AMI_SETTING_NAME;
 
 /**
  * An EC2 AMI ID: `ami-` and 8 or 17 hex digits. The session provisioner state machine checks the

@@ -141,13 +141,13 @@ describe("prices", () => {
     expect(parsePriceList([priceItem("5", "Quantity")])).toEqual({ error: "no-price" });
     expect(parsePriceList(["not json"])).toEqual({ error: "no-price" });
   });
-  it("compares each size with the standard m6g.large and flags a pinned price that drifted", () => {
-    const rows = priceComparison({ "m6g.large": 0.077, "m6i.xlarge": 0.192, "m6i.2xlarge": 0.5, "m6g.xlarge": undefined });
+  it("compares each size with the standard x86 size (the picker's default) and flags a pinned price that drifted", () => {
+    const rows = priceComparison({ "m6i.large": 0.096, "m6i.xlarge": 0.192, "m6i.2xlarge": 0.5, "m6i.4xlarge": undefined });
     const byType = Object.fromEntries(rows.map((r) => [r.instanceType, r]));
-    expect(byType["m6g.large"]).toMatchObject({ liveUsdPerHour: 0.077, timesStandard: 1, pinnedUsdPerHour: MACHINE_HOURLY_USD["m6g.large"], drifted: false });
-    expect(byType["m6i.xlarge"]?.timesStandard).toBeCloseTo(2.49, 2);
+    expect(byType["m6i.xlarge"]).toMatchObject({ liveUsdPerHour: 0.192, timesStandard: 1, pinnedUsdPerHour: MACHINE_HOURLY_USD["m6i.xlarge"], drifted: false });
+    expect(byType["m6i.large"]?.timesStandard).toBeCloseTo(0.5, 2);
     expect(byType["m6i.2xlarge"]?.drifted).toBe(true);
-    expect(byType["m6g.xlarge"]).toMatchObject({ liveUsdPerHour: null, timesStandard: null, drifted: null });
+    expect(byType["m6i.4xlarge"]).toMatchObject({ liveUsdPerHour: null, timesStandard: null, drifted: null });
   });
 });
 
@@ -359,7 +359,7 @@ describe("the script's own AWS calls", () => {
 describe("buildBaseline and renderMarkdown", () => {
   const sections = {
     operations: { windowDays: 14, scannedItems: 40, truncated: false, groups: timingsByKind([row(), row({ kind: "task", workflowMode: "IMPLEMENT" })]).groups, rejected: { "created-at-missing": 2 } },
-    prices: priceComparison({ "m6g.large": 0.077, "m6i.xlarge": 0.192 }),
+    prices: priceComparison({ "m6i.large": 0.096, "m6i.xlarge": 0.192 }),
   };
   it("keeps a failed section as a fixed code and renders every section it has", () => {
     const baseline = buildBaseline({ env: "beta", region: "us-east-1", now: new Date(T0), sections, failures: { images: { code: "aws-failed", verb: "ecr describe-images" } } });
@@ -404,7 +404,7 @@ describe("main, with a fake reader", () => {
           case "ecr describe-images":
             return options.failEcr ? Promise.reject(new AwsCallError("ecr describe-images", 254)) : Promise.resolve({ imageDetails: [{ imageDigest: "sha256:" + "d".repeat(64), imageSizeInBytes: 5 * 1024 * 1024, imagePushedAt: "2026-11-20T00:00:00Z" }] });
           case "pricing get-products":
-            return Promise.resolve({ PriceList: [priceItem(args.includes("Type=TERM_MATCH,Field=instanceType,Value=m6g.large") ? "0.077" : "0.2")] });
+            return Promise.resolve({ PriceList: [priceItem(args.includes("Type=TERM_MATCH,Field=instanceType,Value=m6i.xlarge") ? "0.192" : "0.2")] });
           case "logs start-query":
             return Promise.resolve({ queryId: "q1" });
           case "logs get-query-results":
@@ -436,7 +436,8 @@ describe("main, with a fake reader", () => {
     expect(baseline.sections.operations?.groups[0]?.createdToDelivered.p50).toBe(12);
     expect(baseline.sections.images?.[0]).toMatchObject({ repository: "agentx-beta-worker", images: 1 });
     expect(baseline.sections.settings?.lambdaValues).toEqual([{ function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
-    expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.xlarge")?.timesStandard).toBeCloseTo(2.6, 1);
+    expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.xlarge")?.timesStandard).toBe(1);
+    expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.2xlarge")?.timesStandard).toBeCloseTo(1.04, 2);
     for (const text of Object.values(written)) expect(text).not.toMatch(/hunter2|ACCOUNT-HOST|(?<!\d)\d{12}(?!\d)/);
     const scan = calls.find((c) => c[1] === "scan")!;
     expect(scan).toContain("state-table");
