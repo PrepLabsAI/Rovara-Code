@@ -126,6 +126,8 @@ export function deployStep(input: { id: DeployStepId; title: string; after?: (co
         holder: context.holder,
         parts: [...parts],
         lockHeld: true,
+        // F7: an image override (a flag, or a resumed run's saved answers) must be linux/amd64, checked before the first stack of the run deploys.
+        imagePlatform: context.imagePlatform,
         ...(deployment.declaredParameters === undefined ? {} : { declaredParameters: deployment.declaredParameters }),
         onEvent: (event) => context.write(progressLine(event)),
         now: context.now,

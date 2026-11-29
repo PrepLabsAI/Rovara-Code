@@ -50,6 +50,22 @@ describe("init deploy steps", () => {
     expect(context.deployer.requests).toEqual([]);
   });
 
+  // F7: the answers of a fresh install (--worker-image, --slack-image) or of a resumed run (saved answers) may name an image that is not linux/amd64; the first deploy step refuses it.
+  it("refuses an image override that is not linux/amd64 before the first stack of the run deploys, and deploys one that is", async () => {
+    const images = { worker: `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-staging/w@sha256:${"a".repeat(64)}`, slack: `123456789012.dkr.ecr.us-east-1.amazonaws.com/s@sha256:${"b".repeat(64)}` };
+    for (const platform of ["linux/arm64", undefined]) {
+      const context = initContext({ answers: sampleAnswers({ images }) });
+      homes.push(context.home);
+      context.imagePlatform = async () => platform;
+      await expect(deployStep({ id: "access", title: "a" }).run(context, progressHandle())).rejects.toThrow(/the worker image override is .*not linux\/amd64.*Nothing was deployed/s);
+      expect(context.deployer.requests).toEqual([]);
+    }
+    const ok = initContext({ answers: sampleAnswers({ images }) });
+    homes.push(ok.home);
+    await deployStep({ id: "access", title: "a" }).run(ok, progressHandle());
+    expect(ok.deployer.requests.map((request) => request.part)).toEqual(["access"]);
+  });
+
   it("skips the identity stack when the environment brings its own OIDC provider", async () => {
     const context = initContext({ answers: sampleAnswers({ identity: { mode: "oidc", issuer: "https://id.example.com", audience: "a", clientId: "c", adminClaim: "groups", adminValues: ["x"] } }) });
     homes.push(context.home);
