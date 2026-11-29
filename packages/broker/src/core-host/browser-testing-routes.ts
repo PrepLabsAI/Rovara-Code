@@ -127,7 +127,7 @@ export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput
     if (!admin) throw agentXError("FORBIDDEN", BROWSER_TESTING_WORDS.notAllowed);
     const basis: SetupRunBasis = adminBasis;
     const raw = bodyOf(input.request);
-    const record = async (name: string, requestId: string): Promise<void> => {
+    const record = async (name: "refresh" | "choices" | "check" | "discard" | "pause" | "resume", requestId: string): Promise<void> => {
       const event: AuditEvent = {
         eventId: `browser_testing.${name}:${companyId}:${project}:${personId}:${requestId}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId },
         action: `browser_testing.${name}`, subject: { type: "project", id: project }, details: { project, basis, requestId },
@@ -144,7 +144,7 @@ export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput
 }
 
 /** One of the changes that is not the decision: the audit record first, then the change. */
-async function applyChange(deps: BrowserTestingDeps, input: { personId: string; project: string; action: string | undefined; raw: unknown; record: (name: string, requestId: string) => Promise<void> }): Promise<void> {
+async function applyChange(deps: BrowserTestingDeps, input: { personId: string; project: string; action: string | undefined; raw: unknown; record: (name: "refresh" | "choices" | "check" | "discard" | "pause" | "resume", requestId: string) => Promise<void> }): Promise<void> {
   const { personId, project, raw, record } = input;
   switch (input.action) {
     case "refresh": { const body = parseBody(RefreshBodySchema, raw); await record("refresh", body.requestId); return await refreshDraft(deps, project, personId, body); }

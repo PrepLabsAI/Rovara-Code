@@ -16,7 +16,8 @@ import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { OrgIdSchema, OrgRoleSchema, agentDirectoryKey, agentKey, chainDirectoryKey, chainKey, companyScoped, type AuditEvent, type OrgId, type OrgRole } from "@agentx/contracts";
-import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
+import { stageAuditOf } from "../plugins/audit-sink/document/sink.js";
+import { rawOutboxPut } from "../events/outbox-put.js";
 import { revokeProjectAccess } from "./admin-actions.js";
 import { ownPartitionRow, recordInCompany } from "./company-check.js";
 import { isProjectUnreadable } from "../core/project-left-out.js";
@@ -309,16 +310,9 @@ export async function planHandOver(ctx: HandOverContext, input: { companyId: str
   return { agents: agents.length, chains: chains.length, projects: projects.count, tasks, tasksLeft, steps };
 }
 
-/** The audit record of a finished hand-over: the row Code's audit sink (`DocumentAuditSink`) writes, as one raw step of this transaction. */
+/** The audit event of a finished hand-over: the sink's outbox step, as one raw step of this transaction. */
 function auditStep(tableName: string, event: AuditEvent): Write {
-  const [staged] = new DocumentAuditSink({ store: () => { throw new Error("staged only"); } }).stage(event);
-  if (staged === undefined || staged.kind !== "update") throw new Error("audit step did not stage");
-  const fields: Record<string, unknown> = {};
-  for (const op of staged.ops) {
-    if (op.op !== "setIfAbsent" || op.path.length !== 1) throw new Error("audit step did not stage");
-    fields[op.path[0]] = op.value;
-  }
-  return { Put: { TableName: tableName, Item: { ...staged.key, ...fields }, ConditionExpression: "attribute_not_exists(pk)" } };
+  return rawOutboxPut(tableName, stageAuditOf(event));
 }
 
 /** The pending row's delete, only while it still names this removal (a newer removal of the same person keeps its own). */

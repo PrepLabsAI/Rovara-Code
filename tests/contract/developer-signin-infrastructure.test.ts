@@ -364,16 +364,25 @@ describe("developer sign-in infrastructure (named environments)", () => {
     expect(JSON.stringify(reads.map((s) => s.Resource))).toContain("ChannelApiSlackAdapterSecret");
   });
 
-  it("gives DeveloperIdentity exactly one State-table PutItem for company audit rows", () => {
+  it("gives DeveloperIdentity exactly one State-table PutItem: the `signin_` outbox rows that stage a sign-in outcome as an audit event", () => {
     const [stateId] = ofType(named, "AWS::DynamoDB::Table").find(([logicalId]) => logicalId.startsWith("State"))!;
     const statements = statementsOfRole(named, "DeveloperSignInFunctionServiceRole").filter((statement) => touches(statement, "dynamodb") && reaches(named, statement, stateId, SAMPLE_TABLE_ARN));
     expect(statements).toHaveLength(1);
     expect(actionsOf(statements[0]!)).toEqual(["dynamodb:PutItem"]);
     expect(statements[0]!.Resource).toEqual({ "Fn::GetAtt": [stateId, "Arn"] });
     expect(statements[0]!.Condition).toEqual({
-      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#AUDIT"] },
+      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*"] },
       Null: { "dynamodb:LeadingKeys": "false" },
     });
+  });
+
+  it("alarms an operator when a sign-in outcome could not be recorded (the person is then not signed in)", () => {
+    const filters = ofType(named, "AWS::Logs::MetricFilter").filter(([logicalId]) => logicalId.includes("SignInAuditFailed"));
+    expect(filters).toHaveLength(1);
+    expect(filters[0]![1]).toMatchObject({ Properties: { FilterPattern: '{ $.event = "signin.audit_failed" }', MetricTransformations: [expect.objectContaining({ MetricName: "SignInAuditFailed", MetricValue: "1" })] } });
+    const alarms = ofType(named, "AWS::CloudWatch::Alarm").filter(([logicalId]) => logicalId.includes("SignInAuditFailed"));
+    expect(alarms).toHaveLength(1);
+    expect(alarms[0]![1]).toMatchObject({ Properties: { MetricName: "SignInAuditFailed", Threshold: 1, EvaluationPeriods: 1 } });
   });
 
   // SIGNIN-STATE-TABLE (0.5.34): the Slack company switch once turned this variable into an Fn::If to "" while off, and sign-in's init needs the real table with CompanySignIn on.

@@ -32,6 +32,7 @@ const OutcomeSchema = z.strictObject({ result: z.enum(AUDIT_OUTCOME_RESULTS), re
   if (outcome.result !== "success" && outcome.reason === undefined) context.addIssue({ code: "custom", message: "a failure or a denial names a reason code", path: ["reason"] });
 });
 
+// Facts that are not settings (a tier, a count, a reason a step ended) ride in `changes` too, with `after` only: the collector keeps their keys in the written-once fact row and their values in the erasable detail row.
 const ChangeSchema = z.strictObject({
   key: z.string().regex(DOTTED_NAME).max(128),
   sensitive: z.boolean().optional(),
@@ -63,7 +64,8 @@ const eventMembers = {
   targets: z.array(TargetSchema).max(EVENT_LIST_MAX).optional(),
   scope: z.strictObject({ project: SubjectIdSchema.optional(), task: SubjectIdSchema.optional() }).optional(),
   changes: z.array(ChangeSchema).max(AUDIT_CHANGES_MAX).optional(),
-  client: z.strictObject({ kind: z.enum(AUDIT_CLIENT_KINDS), requestId: SubjectIdSchema.optional() }).optional(),
+  /** Where the request came from. `via` is the caller's own word for it (`cli`, `slack`, `client:web-app`; for a sign-in, how the person signed in). */
+  client: z.strictObject({ kind: z.enum(AUDIT_CLIENT_KINDS), via: z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/u).optional(), requestId: SubjectIdSchema.optional() }).optional(),
   correlationId: SubjectIdSchema.optional(),
 };
 /** The audit event a writer sends. No `seq`, no hash: the collector adds them. */
@@ -102,7 +104,7 @@ export const AuditEventReaderSchema = z.object({
   targets: z.array(z.object({ type: text(60), id: text(256), display: text(400).optional() })).max(64).optional(),
   scope: z.object({ project: text(256).optional(), task: text(256).optional() }).optional(),
   changes: z.array(ReaderChangeSchema).max(64).optional(),
-  client: z.object({ kind: text(40), requestId: text(256).optional() }).optional(),
+  client: z.object({ kind: text(40), via: text(64).optional(), requestId: text(256).optional() }).optional(),
   correlationId: text(256).optional(),
   /** The company's sequence number of the entry, as the read API serves it (the cursor). A writer never sets it. */
   seq: z.number().int().min(1).optional(),

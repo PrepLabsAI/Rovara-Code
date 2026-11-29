@@ -6,6 +6,7 @@
 // The keys and the record are Cloud's (decision 45.6). Differences, all additive or wider: a record also keeps `personId` (the identity port is asked for the creator by Rovara id; Cloud's reader strips
 // the field), `amr` may also be `local` (the sign-in method of a laptop's owner) or, on a record made before DEC 254zzz73 removed the step-up, a step-up factor (`email_code`, `passkey`, `company_reauth`, with its time as `authTime`); new records never name one. Cloud also refuses to make or use a token without its audit ledger; here the audit sink is a port whose
 // default writes nothing, but `rovara up` registers the document audit sink (the events are kept in the install's own audit trail), and the audit steps are staged whatever the sink is.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
@@ -201,7 +202,7 @@ type Occurrence = (tokenId: string, kind: string) => string;
 const occurrence: Occurrence = (tokenId, kind) => `${tokenId}\n${kind}`;
 const eventId = (action: string, key: string): string => createHash("sha256").update(`${action}\n${key}`).digest("hex");
 
-function auditEvent(input: { orgId: OrgId; at: string; actor: AuditEvent["actor"]; action: string; key: string; tokenId: string; related?: string; details?: Record<string, string | number> }): AuditEvent {
+function auditEvent(input: { orgId: OrgId; at: string; actor: AuditEvent["actor"]; action: CodeAuditAction; key: string; tokenId: string; related?: string; details?: Record<string, string | number> }): AuditEvent {
   return {
     eventId: eventId(input.action, input.key), companyId: input.orgId, at: input.at, actor: input.actor, action: input.action,
     subject: { type: "script_token", id: input.tokenId },

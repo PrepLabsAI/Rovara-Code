@@ -220,7 +220,7 @@ export const HEALTH_ALARM_SUFFIXES = [
   "GatewayHealthyTasks", "GatewaySettleFailures", "GatewayTarget5xx", "GithubWebhookRejected", "LinearWebhookRejected",
   "ReconcilerLostInstances", "ReconcilerQualifiedAmiReadFailures", "ReconcilerQuarantinedVolumes", "ReconcilerStuckProvisioning", "RecordingFailures",
   "RuntimeRequalifyAgeUnreadable", "RuntimeRequalifyMachineFailures", "RuntimeRequalifyStale", "RuntimeRequalifyStepErrors",
-  "SessionDeleterFailures", "SessionProvisionerFailures", "SessionReaperErrors", "SessionReconcilerErrors", "SessionStuckStopping", "SetupMachineUnverified",
+  "SessionDeleterFailures", "SessionProvisionerFailures", "SessionReaperErrors", "SessionReconcilerErrors", "SessionStuckStopping", "SetupMachineUnverified", "SignInAuditFailed",
   "SlackDeadLetters", "SlackDeliveryFailed", "SlackHandOffFailures", "SlowTurns", "StuckCancels", "TestAlarm", "TurnErrors", "UnwaitedTaskFailures", "WorkerTerminalCallbackFailed",
 ] as const;
 /** The listed alarms an environment creates only on Amazon Bedrock (or, for Gateway*, only when the self-hosted gateway stack is deployed; for RuntimeRequalify*, only with the automatic renewal on; for CanarySession*, only the beta install that holds the canary session function), so their absence is expected. */

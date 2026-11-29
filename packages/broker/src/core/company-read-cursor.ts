@@ -11,12 +11,12 @@ export function filterDigest(filters: Readonly<Record<string, unknown>>): string
   return createHash("sha256").update(text).digest("hex").slice(0, 32);
 }
 
-export function encodeCursor(positionField: "k" | "p", companyId: string, digest: string, position: string): string {
+export function encodeCursor(positionField: "k" | "p" | "a", companyId: string, digest: string, position: string): string {
   return Buffer.from(JSON.stringify({ v: 1, c: companyId, h: digest, [positionField]: position })).toString("base64url");
 }
 
 /** The position inside a cursor made for this company and these filters, or a refusal with fixed words. */
-export function decodeCursor(positionField: "k" | "p", cursor: string, companyId: string, digest: string, validPosition: (position: string) => boolean): string {
+export function decodeCursor(positionField: "k" | "p" | "a", cursor: string, companyId: string, digest: string, validPosition: (position: string) => boolean): string {
   const refused = () => agentXError("CONFIG_INVALID", CURSOR_REFUSED);
   let body: unknown;
   try {

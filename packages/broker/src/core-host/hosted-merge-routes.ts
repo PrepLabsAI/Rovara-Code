@@ -16,6 +16,7 @@
 //     each claim. After a merge the task's tracking row is made due now, so the next sweep records the merge in the workflow.
 //   - Refusals are the merge core's fixed words or this file's; nothing a caller sent and no token is echoed. The core's "didn't merge" words may carry GitHub's own reason, cleaned and cut by the
 //     GitHub client (`githubReasonOf`), shown only to someone who may merge this task.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -184,7 +185,7 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
   const release = async (): Promise<void> => { await flow.store.delete({ key: lockKey(companyId, taskId), condition: when.eq("requestId", requestId) }).catch(() => undefined); };
   // Each attempt has its own event id (a refused press may be sent again with the same request id).
   const attempt = randomUUID();
-  const event = (action: string, details: Record<string, string | number | boolean | null | Array<Record<string, string | number>>>): AuditEvent => ({
+  const event = (action: CodeAuditAction, details: Record<string, string | number | boolean | null | Array<Record<string, string | number>>>): AuditEvent => ({
     eventId: `${action}:${companyId}:${taskId}:${requestId}:${attempt}`, companyId, at: new Date(input.now()).toISOString(),
     actor: { type: "person", id: personId }, action, subject: { type: "task", id: taskId }, details: { basis, requestId, ...details },
   });

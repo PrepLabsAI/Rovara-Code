@@ -38,6 +38,7 @@
 //     transaction; the others' before the act, so nothing is done when the record cannot be written.
 //   - A start needs the company on the core for NEW tasks and the install's model gateway (which meters the run); otherwise a fixed 503 and nothing is written.
 //   - Bodies are the core's strict schemas (a request id and nothing else for start and stop: limits, payer and goal never come from the client).
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { routeNotServed, errorBody, AgentXError, SetupHostSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
@@ -241,7 +242,7 @@ export function confirmAuditDetails(body: { useAnyway?: readonly string[] | unde
 }
 
 /** The audit record of one act, naming the person and why they were allowed. */
-export function auditEvent(input: HostedSetupRunInput, action: string, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
+export function auditEvent(input: HostedSetupRunInput, action: CodeAuditAction, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
   return {
     eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId }, action,
     subject: { type: "project", id: project }, details: { project, basis, ...details },

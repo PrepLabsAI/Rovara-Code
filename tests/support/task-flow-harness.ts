@@ -1,5 +1,6 @@
 // Lane L6a: the task flow on the W0 fakes. One harness is a flow over an in-memory store and queue, a fake worker machine adapter, and a clock
 // the test moves (a queue's retry delay and a dispatch row's backoff are waited out by advancing it, never by sleeping).
+import { DocumentAuditSink } from "../../packages/broker/src/plugins/audit-sink/document/sink.js";
 import { randomUUID } from "node:crypto";
 import {
   IMPLICIT_COMPANY_ID,
@@ -14,7 +15,6 @@ import {
   type OrgId,
   type Principal,
   type ProjectDefinition,
-  type TransactItem,
 } from "@agentx/contracts";
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
 import { FakeWorkerMachines, type FakeWorkerMachinesOptions } from "../../packages/broker/src/ports/fake-worker-machines.js";
@@ -78,12 +78,14 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   };
   const machines = new FakeWorkerMachines({ startingChecks: 2, features: ["task.workflowMode", "task.structuredPlans"], now, ...options.machines });
   const audit: AuditEvent[] = [];
+  // The recording sink is Code's own: it stages the event in the event log beside the change (so a test sees what a person's change really leaves), and keeps the sink's events for assertions.
+  const real = new DocumentAuditSink({ store: () => store, log: () => undefined });
   const sink: AuditSink = options.audit === "recording" ? {
     stage(event) {
       audit.push(event);
-      const step: TransactItem = { kind: "put", item: { pk: `AUDIT#${event.companyId}`, sk: `EVENT#${event.eventId}`, entityType: "AUDIT", action: event.action, at: event.at }, condition: { op: "notExists", path: ["pk"] } };
-      return [step];
+      return real.stage(event);
     },
+    // `record` only notes the event: tests that record an event twice with other facts (the same id) are about the flow, not the sink's repeat rule.
     async record(event) { audit.push(event); },
   } : createNoopAuditSink();
   const grants: Array<{ operationId: string }> = [];

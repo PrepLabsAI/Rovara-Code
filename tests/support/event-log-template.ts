@@ -1,10 +1,25 @@
 /**
  * EVENTS-2: the event log adds one construct (`EventLog`: the events table, its queues and dead letters, the collector with its role, policy and mappings, the alarms and the relay-failure filter) to a control plane, and nothing
  * else (the broker is given its right to send by the queues' own policies, and derives its queue URLs). Taken out here by its logical ids, so the rest of the template must still match what was recorded before it.
+ *
+ * EVENTS-3 adds two things on the sign-in function, taken out here too so every older pin still holds as recorded: the sign-in role's one State `PutItem` moves from the company's `AUDIT` rows to its `signin_` outbox rows (put back to
+ * the recorded key), and the alarm on a sign-in outcome that could not be recorded (a metric filter and an alarm). The new key is asserted where the grant is: tests/contract/developer-signin-infrastructure.test.ts.
  * Takes the resources out of `input` itself (like the other withoutX helpers) and returns it; clone first to keep the original.
  */
 export function withoutEventLog<T>(input: T): T {
   const resources = (input as { Resources: Record<string, unknown> }).Resources;
-  for (const id of Object.keys(resources)) if (id.startsWith("EventLog")) delete resources[id];
+  for (const id of Object.keys(resources)) if (id.startsWith("EventLog") || id.includes("SignInAuditFailed")) delete resources[id];
+  revertSignInKey(resources);
   return input;
+}
+
+const RECORDED = "ORG#org_????????????????????#AUDIT";
+const STAGED = "ORG#org_????????????????????#OUTBOX#signin_*";
+function revertSignInKey(node: unknown): void {
+  if (Array.isArray(node)) {
+    node.forEach((entry, index) => { if (entry === STAGED) node[index] = RECORDED; else revertSignInKey(entry); });
+  } else if (node !== null && typeof node === "object") {
+    const record = node as Record<string, unknown>;
+    for (const [key, value] of Object.entries(record)) { if (value === STAGED) record[key] = RECORDED; else revertSignInKey(value); }
+  }
 }

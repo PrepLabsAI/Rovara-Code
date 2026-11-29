@@ -150,8 +150,9 @@ it.each(["missing", "expired", "wrong-company", "wrong-model", "unavailable"] as
 it.each(["missing", "unavailable"] as const)("refuses unauthorized hosted starts before reading %s gateway readiness or writing", async priceState => {
   const h = await world({ priceState });
   const flow = (await h.root.app.runtimeFor(A)).flow;
-  const writes = [vi.spyOn(h.w.store, "put"), vi.spyOn(h.w.store, "delete"), vi.spyOn(h.w.store, "transact")];
-  const update = vi.spyOn(h.w.store, "update");
+  const writes = [vi.spyOn(h.w.store, "put"), vi.spyOn(h.w.store, "delete"), vi.spyOn(h.w.store, "update")];
+  // The refusal's own audit event is the one write: an outbox row staged by one transaction (the audit sink's `record`).
+  const transact = vi.spyOn(h.w.store, "transact");
   const record = vi.spyOn(flow.deps.audit, "record");
   const stage = vi.spyOn(flow.deps.audit, "stage");
   const readiness = vi.spyOn(flow.deps, "startModelCheck");
@@ -162,8 +163,8 @@ it.each(["missing", "unavailable"] as const)("refuses unauthorized hosted starts
   expect(record).toHaveBeenCalledTimes(1);
   expect(record.mock.calls[0]?.[0]).toMatchObject({ action: "task.start_refused", details: { code: "FORBIDDEN" } });
   expect(stage).not.toHaveBeenCalled();
-  expect(update).toHaveBeenCalledTimes(1);
-  expect(update.mock.calls[0]?.[0].key.pk).toBe(`ORG#${A}#AUDIT`);
+  expect(transact).toHaveBeenCalledTimes(1);
+  expect(transact.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ kind: "put", item: expect.objectContaining({ entityType: "OUTBOX", queue: "events-audit", pk: expect.stringContaining(`ORG#${A}#OUTBOX#task.start_refused:`) as unknown }) as unknown })]);
   expect(await h.w.store.get(coreInUseKey(A))).toBeUndefined();
   expect(h.w.spend).toEqual([]);
   expect(await (await h.w.queues.queue("task-dispatch")).receive()).toEqual([]);

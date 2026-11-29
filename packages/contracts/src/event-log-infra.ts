@@ -25,6 +25,8 @@ export const EVENTS_AUDIT_QUEUE_URL_VARIABLE = "EVENTS_AUDIT_QUEUE_URL";
 export const EVENTS_AUDIT_DEAD_LETTER_URL_VARIABLE = "EVENTS_AUDIT_DEAD_LETTER_URL";
 export const EVENTS_USAGE_QUEUE_URL_VARIABLE = "EVENTS_USAGE_QUEUE_URL";
 export const EVENTS_USAGE_DEAD_LETTER_URL_VARIABLE = "EVENTS_USAGE_DEAD_LETTER_URL";
+/** The variable the broker reads the events table's name as (derived from the environment's name, DERIVED_BROKER_VARIABLES): it reads the audit events there. */
+export const EVENTS_TABLE_NAME_VARIABLE = "EVENTS_TABLE_NAME";
 /** The events table, by a fixed per-environment name. */
 export const eventsTableName = (env: string): string => `agentx-${env}-events`;
 

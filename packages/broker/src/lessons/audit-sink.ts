@@ -5,10 +5,11 @@
 // action of the library is either mapped or listed, so a new action cannot be added without a decision.
 //
 // `rovara up` registers the document audit sink, which keeps every event this maps; an adapter that keeps a ledger commits the event with the change (`stage`).
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { createHash } from "node:crypto";
 import type { AuditActor, AuditEvent, AuditSink, TransactItem } from "@agentx/contracts";
 
-type AuditAction = string;
+type AuditAction = CodeAuditAction;
 import type { LessonAuditEvent, LessonAuditSink } from "./ports.js";
 import type { LessonAuditAction } from "./types.js";
 

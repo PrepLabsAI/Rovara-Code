@@ -510,7 +510,8 @@ describe("repository credential exchange: liveness, count, audit and log", () =>
     const given = w.h.audit.filter((event) => event.action === "repository_credential.issued");
     expect([requested.length, given.length], "a row for the request before the mint, a row for the credential after it").toEqual([2, 2]);
     expect(requested[0]).toMatchObject({ companyId: ORG, details: { repository: "app", kind: "push", grantId: id, count: 1, operationId: w.operation.id } });
-    expect(w.h.audit.filter((event) => event.action === "repository_credential.used")).toEqual([]);
+    // A credential that was only handed out is never recorded as one that was used.
+    expect(w.h.audit.filter((event) => (event.action as string) === "repository_credential.used")).toEqual([]);
     // The grant, its nonce and the credential are in no line and no audit row.
     const raw = JSON.stringify([w.lines, w.h.audit]);
     for (const secret of [TOKEN, grant, grant.split(".")[0]!, grant.split(".")[1]!, w.nonceOf(grant)]) expect(raw).not.toContain(secret);

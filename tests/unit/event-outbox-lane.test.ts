@@ -42,6 +42,39 @@ describe("an event is recorded with its change and with nothing else", () => {
   });
 });
 
+describe("a retry of a committed event, and rows a role outside the broker may write", () => {
+  it("a retry of the same facts is harmless: the row is sent again, the collector says duplicate, and the row leaves the pending index again; other facts under the same id refuse the transaction", async () => {
+    const { store, queues, outbox } = setup();
+    expect((await store.transact([stageAuditEvent(audit("a-1"))])).applied).toBe(true);
+    await outbox.relay({ companyId: COMPANY });
+    expect(await pendingIn(store, `EVENTS#${COMPANY}`)).toHaveLength(0);
+    // The same event again, later (a site retried after its transaction committed): the step is accepted and the row is pending once more.
+    expect((await store.transact([stageAuditEvent(audit("a-1", { time: "2026-11-29T11:00:00.000Z" }))])).applied).toBe(true);
+    expect(await pendingIn(store, `EVENTS#${COMPANY}`)).toHaveLength(1);
+    expect(await outbox.relay({ companyId: COMPANY })).toMatchObject({ delivered: 1, failed: 0 });
+    const queue = await queues.queue(EVENTS_AUDIT_QUEUE);
+    const seen = (await queue.receive({ maxMessages: 10 })).map((message) => (message.body as { id: string }).id);
+    expect(seen.every((id) => id === "a-1")).toBe(true);
+    expect(await pendingIn(store, `EVENTS#${COMPANY}`)).toHaveLength(0);
+    expect((await store.transact([stageAuditEvent(audit("a-1", { action: "task.closed" }))])).applied).toBe(false);
+  });
+
+  it("never sends a `signin_` or `company_` row that names a dispatch queue (a role outside the broker may write the key, not the row's values), and says so without failing the batch", async () => {
+    const { store, queues, outbox } = setup();
+    const forged = (id: string, queue: string, partition: string) => ({
+      pk: `ORG#${COMPANY}#OUTBOX#${id}`, sk: "OUTBOX", entityType: "OUTBOX", companyId: COMPANY, id, queue, body: { forged: true }, attributes: {}, status: "PENDING", attempts: 0,
+      [OUTBOX_PENDING_INDEX.partitionAttribute]: partition, [OUTBOX_PENDING_INDEX.sortAttribute!]: "2026-11-29T10:00:00.000Z",
+    });
+    await store.put({ item: forged("signin_forged", "task-dispatch", `PENDING#${COMPANY}`) });
+    await store.put({ item: forged("company_forged", "task-dispatch", `EVENTS#${COMPANY}`) });
+    await store.put({ item: forged("signin_honest", EVENTS_AUDIT_QUEUE, `EVENTS#${COMPANY}`) });
+    const report = await outbox.relay({ companyId: COMPANY });
+    expect(report).toMatchObject({ delivered: 1, failed: 0, dead: 0 });
+    expect((await queues.queue("task-dispatch").then((queue) => queue.receive({ maxMessages: 10 })))).toEqual([]);
+    expect((await store.get({ pk: `ORG#${COMPANY}#OUTBOX#signin_forged`, sk: "OUTBOX" }))?.["status"]).toBe("PENDING");
+  });
+});
+
 describe("the relay hands events to their queues and never sets one aside", () => {
   it("delivers an event to the audit queue, grouped by company, and a revision of a charge as its own row", async () => {
     const { store, queues, outbox } = setup();

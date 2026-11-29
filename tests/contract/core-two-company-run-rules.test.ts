@@ -113,16 +113,17 @@ it("with the company-rules point NOT mocked: A's start asks the gateway as A onl
   stubGateway((company) => (company === A ? B : company));
   const rows = rowCount(h.w.store);
   const written: string[] = [];
-  const update = h.w.store.update.bind(h.w.store);
-  h.w.store.update = async (request) => { written.push(`${request.key.pk}/${request.key.sk}`); return update(request); };
+  // The refusal's own audit event is the one write: an outbox row staged by one transaction (the audit sink's `record`).
+  const transact = h.w.store.transact.bind(h.w.store);
+  h.w.store.transact = async (steps) => { for (const step of steps) written.push(step.kind === "put" ? `${String(step.item.pk)}/${String(step.item.sk)}` : `${step.key.pk}/${step.key.sk}`); return transact(steps); };
   const wrong = await h.start(personA);
   expect(wrong?.statusCode).not.toBe(200);
   expect(wrong?.body).toMatch(/company rules could not be read/iu);
   expect(wrong?.body).not.toContain("B-ONLY-RULE");
   expect(asked).toEqual([A]);
-  // The only thing written is A's own refusal record (one new row), which holds none of B's rules.
+  // The only thing written is A's own refusal event (one new outbox row), which holds none of B's rules.
   expect(written).toHaveLength(1);
-  expect(written[0]).toMatch(new RegExp(`^ORG#${A}#AUDIT/EVENT#task\\.start_refused:`, "u"));
+  expect(written[0]).toMatch(new RegExp(`^ORG#${A}#OUTBOX#task\\.start_refused:`, "u"));
   expect(written.join()).not.toContain("B-ONLY-RULE");
   expect(rowCount(h.w.store)).toBe(rows + 1);
 });

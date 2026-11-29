@@ -7,6 +7,7 @@
 //   - the audit queue (FIFO, one batch in flight per company) and the usage queue (standard), each with a dead-letter queue (redrive allowed from its own queue only, so a redrive back is safe: the collector is idempotent);
 //   - the collector Lambda with one mapping per queue (partial-batch failures);
 //   - alarms: a message in a dead-letter queue; the oldest message of a queue older than 15 minutes ("events delayed"); the relay failing to hand an event to its queue for three minutes in a row;
+//   - the broker's right to query a company's audit events (the audit page), on the table's own resource policy;
 //   - the broker's right to send to the two queues and read their attributes, on the queues' own resource policies (the broker role's inline policy is at IAM's size limit: core-engine.ts).
 import { Duration, RemovalPolicy, Stack, aws_cloudwatch as cloudwatch, type aws_cloudwatch_actions as cloudwatchActions, aws_dynamodb as dynamodb, aws_iam as iam, type aws_lambda as lambda, aws_lambda_event_sources as eventSources, aws_logs as logs, aws_sqs as sqs } from "aws-cdk-lib";
 import { Construct } from "constructs";
@@ -34,6 +35,8 @@ export const EVENTS_TABLE_WRITE_ACTIONS = [
   // The same writes through PartiQL (ExecuteStatement, BatchExecuteStatement) are authorized by these, and deleting the whole table is denied too.
   "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete", "dynamodb:DeleteTable",
 ] as const;
+/** The broker's action on the events table: the audit read. */
+export const EVENTS_BROKER_TABLE_ACTIONS = ["dynamodb:Query"] as const;
 export const EVENTS_RELAY_FAILED_ALARM = "EventsRelayFailed";
 
 export class EventLog extends Construct {
@@ -97,6 +100,10 @@ export class EventLog extends Construct {
       resourcePolicy: new iam.PolicyDocument({ statements: [new iam.PolicyStatement({
         sid: "OnlyTheCollectorWrites", effect: iam.Effect.DENY, principals: [new iam.AnyPrincipal()], actions: [...EVENTS_TABLE_WRITE_ACTIONS], resources: ["*"],
         conditions: { ArnNotEquals: { "aws:PrincipalArn": collectorRole.roleArn } },
+      }), new iam.PolicyStatement({
+        // EVENTS-3: the audit page's read. Query only, and only a company's audit facts: not the detail rows (the page shows no values), not usage, not the head. The broker role's own policy is at IAM's size limit (core-engine.ts).
+        sid: "BrokerReadsAuditEvents", effect: iam.Effect.ALLOW, principals: [brokerPrincipal], actions: [...EVENTS_BROKER_TABLE_ACTIONS], resources: ["*"],
+        conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#EVT#AUDIT"] } },
       })] }),
     });
     this.collector.addEnvironment("EVENTS_TABLE_NAME", this.table.tableName);

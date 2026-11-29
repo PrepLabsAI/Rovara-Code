@@ -1,28 +1,27 @@
-// Port lane P6 (item L2, review H1/M2): Code's default `audit-sink`. The audit record COMMITS WITH THE CHANGE, as the port says (`audit-sink.ts`): `stage` returns an `update` step (sets each field only if absent) for the caller's own
-// document-store transaction, an `AUDIT#` row in the same store. So a change that is refused, lost to a competing writer, or interrupted before its transaction commits leaves NO row, and
-// a change that commits always leaves one. The "audit before add" rule holds because the record and the add are one atomic step.
+// Port lane P6 (item L2, review H1/M2), rebuilt for the event log (EVENTS-3): Code's default `audit-sink`. The audit record COMMITS WITH THE CHANGE, as the port says (`audit-sink.ts`): `stage` returns the outbox step
+// of the event (`events/stage.ts`) for the caller's own document-store transaction, so a change that is refused, lost to a competing writer, or interrupted before its transaction commits leaves NO event, and a change
+// that commits always leaves one. The relay hands the event to the event queue and the collector stores it (`events/collect.ts`); nothing here writes the audit table.
 //
-// The row's key is the event id, and the step's condition is "absent, or the same facts": a retry of a committed event is harmless, and the same event id used for DIFFERENT facts makes the step
-// fail (the caller's transaction is refused; it is never silently dropped). The facts exclude the time, so a retry at a later moment is the same record.
+// The step is accepted when the event id is new or the row holds the same facts, and refuses the transaction when the id is used for other facts, as the sink's `AUDIT#` rows did.
 // Moved out of the retired `@agentx/local-adapters` (issue #1538): the hosted product registers this sink.
-import { AuditLogError, auditRow, change, when, type AuditEvent, type AuditSink, type DocumentStore, type StoredDocument, type TransactItem, type UpdateOp } from "@agentx/contracts";
+import { AuditLogError, companyLog, type AuditEvent, type AuditSink, type DocumentStore, type TransactItem } from "@agentx/contracts";
+import { stageAuditEvent } from "../../../events/stage.js";
+import { toAuditEventV2 } from "../../../events/legacy-event.js";
 
-/**
- * The write for an event's row: an update that sets each field only when it is not there yet, under "absent, or the same facts". A new row is created whole; a same-facts retry changes nothing, so the row
- * keeps the time of the FIRST commit (a plain `put` would overwrite it).
- */
-function auditWrite(item: StoredDocument): { key: { pk: string; sk: string }; ops: UpdateOp[]; condition: ReturnType<typeof when.or> } {
-  const { pk, sk, ...fields } = item;
-  return {
-    key: { pk, sk },
-    ops: Object.entries(fields).map(([name, value]) => change.setIfAbsent(name, value)),
-    condition: when.or(when.absent(), when.eq("digest", item.digest as string)),
-  };
+type Line = (entry: Record<string, unknown>) => void;
+const warn: Line = (line) => console.warn(JSON.stringify(line));
+
+/** The outbox step of an audit event of the sink's own format. Names of facts the log could not carry are logged (names only, never values). */
+export function stageAuditOf(event: AuditEvent, log: Line = warn): Extract<TransactItem, { kind: "put" }> {
+  const { event: mapped, dropped, overflow } = toAuditEventV2(event);
+  if (dropped.length > 0 || overflow.length > 0) companyLog(event.companyId, log)({ event: "audit.detail_dropped", action: event.action, ...(dropped.length > 0 ? { keys: dropped } : {}), ...(overflow.length > 0 ? { overflow } : {}) });
+  return stageAuditEvent(mapped);
 }
 
 export interface DocumentAuditSinkOptions {
-  /** The store the rows go to; asked when `record` is called, so the registry's `storage` adapter (which may be a plug-in loaded later) is the one used. */
-  store: () => Pick<DocumentStore, "update" | "get">;
+  /** The store the events go to (the State table); asked when `record` is called, so the registry's `storage` adapter (which may be a plug-in loaded later) is the one used. */
+  store: () => Pick<DocumentStore, "transact">;
+  log?: Line;
 }
 
 export class DocumentAuditSink implements AuditSink {
@@ -33,15 +32,14 @@ export class DocumentAuditSink implements AuditSink {
   }
 
   stage(event: AuditEvent): readonly TransactItem[] {
-    return [{ kind: "update", ...auditWrite(auditRow(event)) }];
+    return [stageAuditOf(event, this.#options.log)];
   }
 
   async record(event: AuditEvent): Promise<void> {
-    const write = auditWrite(auditRow(event));
-    const store = this.#options.store();
+    const step = stageAuditOf(event, this.#options.log);
     let result;
     try {
-      result = await store.update(write);
+      result = await this.#options.store().transact([step]);
     } catch (error) {
       throw new AuditLogError("the audit record could not be written", { cause: error });
     }

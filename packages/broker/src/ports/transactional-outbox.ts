@@ -2,6 +2,7 @@
 // the DynamoDB-stream publisher: the message is staged in the same transaction as the state change, then relayed.
 import { randomBytes } from "node:crypto";
 import {
+  EVENTS_AUDIT_QUEUE,
   EVENTS_PENDING_PREFIX,
   EVENT_ROW_MAX_BYTES,
   OUTBOX_PENDING_INDEX,
@@ -42,6 +43,11 @@ const outboxKey = (companyId: string, id: string) => ({ pk: companyScoped(compan
 const pendingPartition = (companyId: string) => `PENDING#${companyId}`;
 /** The event log's rows wait in a partition of their own, so a relay older than the event log never reads (or dead-letters) one. */
 const eventPartition = (companyId: string) => `${EVENTS_PENDING_PREFIX}${companyId}`;
+/**
+ * Rows a role OUTSIDE the broker may write into the State table (the sign-in Lambda's `signin_<id>`, the identity and operator Lambdas' `company_<id>`; infra/lib/developer-signin.ts grants only those id prefixes). IAM limits the
+ * key, not the row's values, so the relay sends such a row only as what it may be: an audit event, waiting in the event partition. Any other queue is a forged dispatch message.
+ */
+export const OUTSIDE_WRITER_ID = /^(?:signin|company)_/u;
 const isEventRow = (item: StoredDocument): boolean => typeof item.queue === "string" && isEventQueue(item.queue);
 
 /**
@@ -117,6 +123,10 @@ export function createTransactionalOutbox(dependencies: TransactionalOutboxDepen
     const closeResume = durableCloseResume(item);
     const key = { pk: item.pk, sk: item.sk };
     if (invalidRelayRow(item, companyId)) { failed(); return; }
+    if (outsideWriterRefused(item, companyId)) {
+      console.warn(JSON.stringify({ event: "outbox.relay_refused", companyId, outboxId: item.id }));
+      return;
+    }
     const owner = randomBytes(16).toString("hex");
     const owned = when.and(when.eq("status", "PENDING"), when.eq("relayOwner", owner));
     const at = now();
@@ -215,6 +225,11 @@ function queuedReceipt(closeResume: boolean, ttlAttribute: string | undefined, a
 async function recordRelayFailure(store: TransactionalOutboxDependencies["store"], request: Parameters<DocumentStore["update"]>[0]): Promise<boolean> {
   try { return (await store.update(request)).applied; }
   catch { return false; }
+}
+
+function outsideWriterRefused(item: StoredDocument, companyId: string): boolean {
+  if (typeof item.id !== "string" || !OUTSIDE_WRITER_ID.test(item.id)) return false;
+  return !(item.queue === EVENTS_AUDIT_QUEUE && item[OUTBOX_PENDING_INDEX.partitionAttribute] === eventPartition(companyId));
 }
 
 /** Validate before claiming or logging any row identity. Corrupt ownership stays pending. */

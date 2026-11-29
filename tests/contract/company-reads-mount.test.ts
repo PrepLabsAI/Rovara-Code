@@ -80,7 +80,8 @@ describe("the company audit read on the developer API", () => {
     expect((first.body as unknown as Records).records).toHaveLength(1);
     const second = await call("GET", AUDIT, await token(), `limit=1&cursor=${(first.body as unknown as Records).next!}`);
     const both = [...(first.body as unknown as Records).records, ...(second.body as unknown as Records).records].map((record) => record.eventId).sort();
-    expect(both).toEqual(["evt_a0", "evt_a1"]);
+    // Newest first: the two newest events, one on each page, none twice.
+    expect(both).toEqual(["evt_a1", "evt_stranger"]);
     expect((await call("GET", AUDIT, await token(), "limit=0")).status).toBe(400);
   });
 

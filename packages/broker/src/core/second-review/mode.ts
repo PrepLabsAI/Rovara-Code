@@ -13,6 +13,7 @@
 //   - Stored under the company's partition beside the other second-review settings (settings.ts): the company's mode is written as BOTH its `default` and its `lock` (the floor a project cannot go below); a
 //     project's override is its `mode`. A proposal is `SECONDREVIEW#MODECHANGE#<id>` (the shared key layout).
 //   - Every write is conditional on the values it was made against, and an approval commits the claim on the proposal, the setting and the audit event in ONE transaction.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { createHash, randomUUID } from "node:crypto";
 import {
   SecondReviewModeSchema, change, configuredSecondReviewMode, queryAll, secondReviewModeLoweringNeedsSecondPerson, stricterSecondReviewMode, when,
@@ -82,7 +83,7 @@ const loweredCheck = (deps: ModeDeps, seen: SecondReviewSettings): TransactItem 
   ({ kind: "check", key: { pk: secondReviewPartition(deps.companyId), sk: SECOND_REVIEW_SETTINGS_SK }, condition: sameAsRead([["default", seen.companyDefault], ["lock", seen.companyLock], ["loweredAt", seen.companyLoweredAt]]) });
 
 /** The audit event as transaction steps (Code: the sink's own; none when it writes somewhere else). */
-export function stagedAudit(deps: Pick<ModeDeps, "audit" | "companyId">, event: { action: string; subject?: { type: string; id: string }; details?: Record<string, JsonValue> }, actorId: string, at: number): TransactItem[] {
+export function stagedAudit(deps: Pick<ModeDeps, "audit" | "companyId">, event: { action: CodeAuditAction; subject?: { type: string; id: string }; details?: Record<string, JsonValue> }, actorId: string, at: number): TransactItem[] {
   const when_ = new Date(at).toISOString();
   const full: AuditEvent = {
     eventId: `${event.action}:${createHash("sha256").update(JSON.stringify([deps.companyId, event.action, when_, actorId, event.subject, event.details, randomUUID()])).digest("hex").slice(0, 40)}`,

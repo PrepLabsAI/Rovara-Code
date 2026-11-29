@@ -2,9 +2,11 @@
 // action, a bounded page at a time. Every row is checked against the company; the read never writes; nothing but the record's facts leaves.
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, companyScoped, type AuditEvent, type AuditSink } from "@agentx/contracts";
+import { collectAudit, auditPartition } from "../../packages/broker/src/events/collect.js";
+import { pendingEvents } from "../support/staged-events.js";
 import { DocumentAuditSink } from "../../packages/broker/src/plugins/audit-sink/document/sink.js";
 import { COMPANY_AUDIT_SCAN_MAX, auditViaCaller, readCompanyAudit } from "../../packages/broker/src/core/audit-read/index.js";
-import { COMPANY_A, COMPANY_B, countingReadOnly, newStore, plantAuditRow, seedAudit } from "../support/company-reads-fixtures.js";
+import { COMPANY_A, COMPANY_B, countingReadOnly, newStore, plantAuditRow, plantEventRow, seedAudit } from "../support/company-reads-fixtures.js";
 
 const T = (minute: number) => `2026-11-10T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const ids = (page: { records: Array<{ eventId: string }> }) => page.records.map((record) => record.eventId).sort();
@@ -12,9 +14,9 @@ const ids = (page: { records: Array<{ eventId: string }> }) => page.records.map(
 describe("the audit read: what a record looks like", () => {
   it("answers the contract's record shape: when, who, what, on what, outcome, and the caller it came via", async () => {
     const store = newStore();
-    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1), actor: { type: "person", id: "dev_ada" }, action: "task.approved", subject: { type: "task", id: "t-1" }, details: { via: "client:web-app", note: "hidden" } });
+    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1), actor: { type: "person", id: "dev_ada" }, action: "task.started", subject: { type: "task", id: "t-1" }, details: { via: "client:web-app", note: "hidden" } });
     const page = await readCompanyAudit(store, COMPANY_A, {});
-    expect(page).toEqual({ records: [{ eventId: "evt_1", at: T(1), actor: { developerId: "dev_ada", name: "dev_ada", type: "person" }, action: "task.approved", subject: "task:t-1", outcome: "ok", via: "client:web-app" }], skipped: 0 });
+    expect(page).toEqual({ records: [{ eventId: "evt_1", at: T(1), actor: { developerId: "dev_ada", name: "dev_ada", type: "person" }, action: "task.started", subject: "task:t-1", outcome: "ok", via: "client:web-app" }], skipped: 0 });
   });
 
   it("never returns the record's details, only the one fact `via`", async () => {
@@ -28,7 +30,7 @@ describe("the audit read: what a record looks like", () => {
   it("calls a refusal a refusal", async () => {
     const store = newStore();
     await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1), action: "lesson.refused" });
-    await seedAudit(store, COMPANY_A, { eventId: "evt_2", at: T(2), action: "task.approved" });
+    await seedAudit(store, COMPANY_A, { eventId: "evt_2", at: T(2), action: "task.started" });
     const { records } = await readCompanyAudit(store, COMPANY_A, {});
     expect(Object.fromEntries(records.map((record) => [record.eventId, record.outcome]))).toEqual({ evt_1: "refused", evt_2: "ok" });
   });
@@ -36,16 +38,16 @@ describe("the audit read: what a record looks like", () => {
   it("projects the fixed sign-in method and cause only when the sign-in filter is selected", async () => {
     const store = newStore();
     await seedAudit(store, COMPANY_A, { eventId: "signin_1", at: T(3), action: "signin.refused", details: { method: "slack", cause: "not_invited", token: "never-return-this" } });
-    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(2), action: "task.approved" });
+    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(2), action: "task.started" });
     const signIns = await readCompanyAudit(store, COMPANY_A, { kind: "sign-in" });
     expect(signIns.records).toEqual([expect.objectContaining({ eventId: "signin_1", method: "slack", cause: "not_invited" })]);
     expect(JSON.stringify(signIns)).not.toContain("never-return-this");
     expect((await readCompanyAudit(store, COMPANY_A, {})).records.some((record) => record.eventId === "signin_1")).toBe(false);
   });
 
-  it("lists a page newest first", async () => {
+  it("lists a page newest first: the latest collected event leads", async () => {
     const store = newStore();
-    for (const [index, minute] of [[1, 5], [2, 9], [3, 1]] as const) await seedAudit(store, COMPANY_A, { eventId: `evt_${String(index)}`, at: T(minute) });
+    for (const [index, minute] of [[1, 1], [2, 5], [3, 9]] as const) await seedAudit(store, COMPANY_A, { eventId: `evt_${String(index)}`, at: T(minute) });
     expect((await readCompanyAudit(store, COMPANY_A, {})).records.map((record) => record.at)).toEqual([T(9), T(5), T(1)]);
   });
 });
@@ -75,15 +77,27 @@ describe("the audit read: one company only", () => {
     expect(page.skipped).toBe(1);
   });
 
-  it("fails closed if the store's company query returns another company's sign-in row", async () => {
+  it("fails closed if the store's company query returns another company's events too", async () => {
     const store = await twoCompanies();
     const mutant = { query: async (request: { pk: string; limit: number; [key: string]: unknown }) => {
       const page = await store.query(request);
-      const foreign = await store.query({ ...request, pk: companyScoped(COMPANY_B, "AUDIT") });
+      const foreign = await store.query({ ...request, pk: request.pk.replace(COMPANY_A, COMPANY_B) });
       return { ...page, items: [...page.items, ...foreign.items] };
     } };
-    const page = await readCompanyAudit(mutant, COMPANY_A, { kind: "sign-in" });
-    expect(page.records.every((record) => record.eventId.startsWith("evt_a"))).toBe(true);
+    const page = await readCompanyAudit(mutant, COMPANY_A, {});
+    expect(ids(page)).toEqual(["evt_a0", "evt_a1", "evt_a2", "evt_a3"]);
+    expect(page.skipped).toBe(4);
+  });
+
+  it("shows no event row that is not this company's own audit fact: another company's, one with no company, one of another kind", async () => {
+    const store = newStore();
+    await seedAudit(store, COMPANY_A, { eventId: "evt_ok", at: T(1) });
+    await plantEventRow(store, COMPANY_A, 50, { company: COMPANY_B });
+    await plantEventRow(store, COMPANY_A, 51, { company: undefined });
+    await plantEventRow(store, COMPANY_A, 52, { company: "implicit" });
+    await plantEventRow(store, COMPANY_A, 53, { entityType: "EVENT_AUDIT_DETAIL" });
+    const page = await readCompanyAudit(store, COMPANY_A, {});
+    expect(ids(page)).toEqual(["evt_ok"]);
     expect(page.skipped).toBe(4);
   });
 
@@ -130,7 +144,7 @@ describe("the audit read: one company only", () => {
     const store = newStore();
     const spy = { async query(request: { pk: string }) { seen.push(request.pk); return store.query(request); } };
     await readCompanyAudit(spy, COMPANY_A, {});
-    expect(seen).toEqual([companyScoped(COMPANY_A, "AUDIT")]);
+    expect(seen).toEqual([auditPartition(COMPANY_A), companyScoped(COMPANY_A, "AUDIT")]);
   });
 
   it("refuses a cursor made for another company or for other filters, with the same fixed words", async () => {
@@ -148,8 +162,8 @@ describe("the audit read: one company only", () => {
 describe("the audit read: filters", () => {
   async function mixed() {
     const store = newStore();
-    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1), actor: { type: "person", id: "dev_ada" }, action: "task.approved", subject: { type: "task", id: "t-1" }, details: { project: "payments" } });
-    await seedAudit(store, COMPANY_A, { eventId: "evt_2", at: T(2), actor: { type: "person", id: "dev_bob" }, action: "task.rejected", subject: { type: "project", id: "payments" } });
+    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1), actor: { type: "person", id: "dev_ada" }, action: "task.started", subject: { type: "task", id: "t-1" }, details: { project: "payments" } });
+    await seedAudit(store, COMPANY_A, { eventId: "evt_2", at: T(2), actor: { type: "person", id: "dev_bob" }, action: "task.closed", subject: { type: "project", id: "payments" } });
     await seedAudit(store, COMPANY_A, { eventId: "evt_3", at: T(3), actor: { type: "agent", id: "dev_ada" }, action: "agent.created", subject: { type: "agent", id: "a-1" } });
     await seedAudit(store, COMPANY_A, { eventId: "evt_4", at: T(4), actor: { type: "system", id: "rovara" }, action: "automatic_runs.paused", subject: { type: "project", id: "ledger" } });
     return store;
@@ -171,7 +185,7 @@ describe("the audit read: filters", () => {
 
   it("filters by action: exactly, or by a dotted family ending in `.*`", async () => {
     const store = await mixed();
-    expect(ids(await readCompanyAudit(store, COMPANY_A, { action: "task.approved" }))).toEqual(["evt_1"]);
+    expect(ids(await readCompanyAudit(store, COMPANY_A, { action: "task.started" }))).toEqual(["evt_1"]);
     expect(ids(await readCompanyAudit(store, COMPANY_A, { action: "task.*" }))).toEqual(["evt_1", "evt_2"]);
     expect(ids(await readCompanyAudit(store, COMPANY_A, { action: "task" }))).toEqual([]);
   });
@@ -185,7 +199,7 @@ describe("the audit read: filters", () => {
   it("combines the filters (all must hold)", async () => {
     const store = await mixed();
     expect(ids(await readCompanyAudit(store, COMPANY_A, { project: "payments", person: "dev_bob", from: T(1), to: T(2), action: "task.*" }))).toEqual(["evt_2"]);
-    expect(ids(await readCompanyAudit(store, COMPANY_A, { project: "payments", person: "dev_ada", action: "task.rejected" }))).toEqual([]);
+    expect(ids(await readCompanyAudit(store, COMPANY_A, { project: "payments", person: "dev_ada", action: "task.closed" }))).toEqual([]);
   });
 
   it("refuses a query it does not understand, by runtime check, with fixed words that echo nothing", async () => {
@@ -275,7 +289,7 @@ describe("the audit read: a bounded page at a time", () => {
     const forged = [
       "not-base64!", Buffer.from("{}").toString("base64url"), Buffer.from("[]").toString("base64url"),
       tamper((body) => { body["v"] = 2; }), tamper((body) => { body["h"] = 7; }), tamper((body) => { body["extra"] = 1; }), tamper((body) => { delete body["v"]; }),
-      tamper((body) => { body["k"] = "OTHER#a"; }), tamper((body) => { body["k"] = 5; }), tamper((body) => { body["k"] = `EVENT#${"x".repeat(500)}`; }),
+      tamper((body) => { body["a"] = "OTHER#a"; }), tamper((body) => { body["a"] = 5; }), tamper((body) => { body["a"] = "e:SEQ#1"; }), tamper((body) => { body["a"] = `l:EVENT#${"x".repeat(500)}`; }), tamper((body) => { body["k"] = "EVENT#a"; }), tamper((body) => { body["p"] = body["a"]; delete body["a"]; }),
     ];
     for (const cursor of forged) await expect(readCompanyAudit(store, COMPANY_A, { limit: 1, cursor }), cursor).rejects.toMatchObject({ code: "CONFIG_INVALID", message: "CONFIG_INVALID: that cursor is not valid" });
     await expect(readCompanyAudit(store, COMPANY_A, { limit: 1, cursor: real })).resolves.toBeDefined();
@@ -293,12 +307,14 @@ describe("the audit read: a store that misbehaves", () => {
 
   it("never makes a row with a key a cursor cannot carry the place to resume from", async () => {
     const store = newStore();
-    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1) });
-    await store.put({ item: { pk: companyScoped(COMPANY_A, "AUDIT"), sk: "ZZZ-odd-key", entityType: "AUDIT", companyId: COMPANY_A } });
+    await plantAuditRow(store, COMPANY_A, "evt_1", { companyId: COMPANY_A });
+    await store.put({ item: { pk: companyScoped(COMPANY_A, "AUDIT"), sk: `EVENT#evt_1_${"x".repeat(500)}`, entityType: "AUDIT", companyId: COMPANY_A } });
+    await plantAuditRow(store, COMPANY_A, "evt_2", { companyId: COMPANY_A });
     const first = await readCompanyAudit(store, COMPANY_A, { limit: 1 });
     expect(ids(first)).toEqual(["evt_1"]);
+    expect((JSON.parse(Buffer.from(first.next!, "base64url").toString("utf8")) as Record<string, string>)["a"]).toBe("l:EVENT#evt_1");
     const rest = await readCompanyAudit(store, COMPANY_A, { limit: 1, cursor: first.next! });
-    expect(rest.records).toEqual([]);
+    expect(ids(rest)).toEqual(["evt_2"]);
     expect(rest.skipped).toBe(1);
     expect(rest.next).toBeUndefined();
   });
@@ -317,10 +333,10 @@ describe("the audit read: failures and writes", () => {
   it("never writes: it works with a store that has only `query`, and a read leaves the rows exactly as they were", async () => {
     const store = newStore();
     await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1) });
-    const before = JSON.stringify((await store.query({ pk: companyScoped(COMPANY_A, "AUDIT") })).items);
+    const before = JSON.stringify((await store.query({ pk: auditPartition(COMPANY_A) })).items);
     const probe = countingReadOnly(store);
     await readCompanyAudit(probe.store, COMPANY_A, {});
-    expect(JSON.stringify((await store.query({ pk: companyScoped(COMPANY_A, "AUDIT") })).items)).toBe(before);
+    expect(JSON.stringify((await store.query({ pk: auditPartition(COMPANY_A) })).items)).toBe(before);
   });
 });
 
@@ -330,7 +346,7 @@ describe("person via caller: every engine action names the caller it came throug
     const recorded: AuditEvent[] = [];
     return { staged, recorded, sink: { stage(event) { staged.push(event); return []; }, async record(event) { recorded.push(event); } } };
   };
-  const event: AuditEvent = { eventId: "evt_1", companyId: COMPANY_A, at: T(1), actor: { type: "person", id: "dev_ada" }, action: "task.approved" };
+  const event: AuditEvent = { eventId: "evt_1", companyId: COMPANY_A, at: T(1), actor: { type: "person", id: "dev_ada" }, action: "task.started" };
 
   it("stamps `via` on every staged and recorded event, keeping the other facts", async () => {
     const { sink, staged, recorded } = collect();
@@ -357,10 +373,11 @@ describe("person via caller: every engine action names the caller it came throug
     for (const bad of ["", "Web App", "client:WEB", "x".repeat(65), "a b", "client:ünï", undefined as never, 7 as never]) expect(() => auditViaCaller(collect().sink, bad), String(bad)).toThrow();
   });
 
-  it("is what the reader shows: a record written through the wrapper, with Code's own sink, reads back with its caller", async () => {
+  it("is what the reader shows: an event written through the wrapper, with Code's own sink, is collected and reads back with its caller", async () => {
     const store = newStore();
-    const sink = auditViaCaller(new DocumentAuditSink({ store: () => store }), "client:web-app");
+    const sink = auditViaCaller(new DocumentAuditSink({ store: () => store, log: () => undefined }), "client:web-app");
     await sink.record({ ...event, details: { note: "n" } });
+    for (const staged of await pendingEvents(store, COMPANY_A)) await collectAudit({ store, now: () => new Date(T(1)) }, staged);
     const { records } = await readCompanyAudit(store, COMPANY_A, {});
     expect(records[0]).toMatchObject({ eventId: "evt_1", actor: { developerId: "dev_ada" }, via: "client:web-app" });
   });
@@ -370,6 +387,87 @@ describe("person via caller: every engine action names the caller it came throug
     await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1), details: { via: "NOT A CALLER!" } });
     const { records } = await readCompanyAudit(store, COMPANY_A, {});
     expect(records[0]).not.toHaveProperty("via");
+  });
+});
+
+describe("the audit read: the event log first, then what was written before it", () => {
+  const legacy = async (store: ReturnType<typeof newStore>, count: number, extra: Record<string, unknown> = {}) => {
+    for (let index = 0; index < count; index += 1) await plantAuditRow(store, COMPANY_A, `old_${String(index)}`, { companyId: COMPANY_A, at: `2026-11-0${String(index + 1)}T10:00:00.000Z`, ...extra });
+  };
+  const NOW = Date.parse("2026-11-29T00:00:00.000Z");
+
+  it("pages across the boundary: new events first, then old rows, every one once, a page filled from both", async () => {
+    const store = newStore();
+    await legacy(store, 3);
+    for (let index = 1; index <= 3; index += 1) await seedAudit(store, COMPANY_A, { eventId: `evt_${String(index)}`, at: `2026-11-1${String(index)}T10:00:00.000Z` });
+    const first = await readCompanyAudit(store, COMPANY_A, { limit: 4 }, { now: () => NOW });
+    expect(first.records.map((record) => record.eventId)).toEqual(["evt_3", "evt_2", "evt_1", "old_0"]);
+    const second = await readCompanyAudit(store, COMPANY_A, { limit: 4, cursor: first.next! }, { now: () => NOW });
+    expect(second.records.map((record) => record.eventId)).toEqual(["old_2", "old_1"]);
+    expect(second.next).toBeUndefined();
+  });
+
+  it("continues from a cursor of the earlier version (a position among the old rows)", async () => {
+    const store = newStore();
+    await legacy(store, 3);
+    const first = await readCompanyAudit(store, COMPANY_A, { limit: 1 }, { now: () => NOW });
+    expect(first.records).toHaveLength(1);
+    const body = JSON.parse(Buffer.from(first.next!, "base64url").toString("utf8")) as Record<string, string>;
+    expect(body["a"]).toMatch(/^l:EVENT#old_/u);
+    // The version before this one wrote the same position as `k`.
+    const earlier = Buffer.from(JSON.stringify({ v: 1, c: body["c"], h: body["h"], k: body["a"]!.slice(2) })).toString("base64url");
+    const rest = await readCompanyAudit(store, COMPANY_A, { limit: 5, cursor: earlier }, { now: () => NOW });
+    expect([...first.records, ...rest.records].map((record) => record.eventId).sort()).toEqual(["old_0", "old_1", "old_2"]);
+  });
+
+  it("refuses the cursor of the work-events read (another read's position) with the fixed words", async () => {
+    const store = newStore();
+    await seedAudit(store, COMPANY_A, { eventId: "evt_1", at: T(1) });
+    const forged = Buffer.from(JSON.stringify({ v: 1, c: COMPANY_A, h: "x", p: "e:SEQ#0000000000000001" })).toString("base64url");
+    await expect(readCompanyAudit(store, COMPANY_A, { cursor: forged })).rejects.toMatchObject({ code: "CONFIG_INVALID", message: "CONFIG_INVALID: that cursor is not valid" });
+  });
+
+  it("a page that ends exactly where the new events end has no cursor when there are no old rows, and has one when there are", async () => {
+    const store = newStore();
+    for (let index = 1; index <= 2; index += 1) await seedAudit(store, COMPANY_A, { eventId: `evt_${String(index)}`, at: T(index) });
+    expect((await readCompanyAudit(store, COMPANY_A, { limit: 2 }, { now: () => NOW })).next).toBeUndefined();
+    await legacy(store, 1);
+    expect((await readCompanyAudit(store, COMPANY_A, { limit: 2 }, { now: () => NOW })).next).toBeDefined();
+  });
+
+  it("hides old rows past the owner's keep time (one year), and does not count an expired event as unreadable", async () => {
+    const store = newStore();
+    await plantAuditRow(store, COMPANY_A, "old_year", { companyId: COMPANY_A, at: "2025-01-01T00:00:00.000Z" });
+    await plantAuditRow(store, COMPANY_A, "old_recent", { companyId: COMPANY_A, at: "2026-10-01T00:00:00.000Z" });
+    await plantEventRow(store, COMPANY_A, 1, { id: "evt_expired", expiresAt: 1 });
+    const page = await readCompanyAudit(store, COMPANY_A, {}, { now: () => NOW });
+    expect(ids(page)).toEqual(["old_recent"]);
+    expect(page.skipped).toBe(0);
+  });
+
+  it("never reads the receipts that share the events' partition, however it pages", async () => {
+    const store = newStore();
+    for (let index = 1; index <= 4; index += 1) await seedAudit(store, COMPANY_A, { eventId: `evt_${String(index)}`, at: T(index) });
+    const seen: string[] = [];
+    const spy = { async query(request: Parameters<typeof store.query>[0]) { const page = await store.query(request); seen.push(...page.items.map((row) => row.sk)); return page; } };
+    let cursor: string | undefined;
+    const got: string[] = [];
+    do {
+      const page = await readCompanyAudit(spy, COMPANY_A, { limit: 1, ...(cursor === undefined ? {} : { cursor }) });
+      got.push(...page.records.map((record) => record.eventId));
+      cursor = page.next;
+    } while (cursor !== undefined);
+    expect(got).toEqual(["evt_4", "evt_3", "evt_2", "evt_1"]);
+    expect(seen.filter((key) => key.startsWith("ID#"))).toEqual([]);
+  });
+
+  it("a late event (a higher number, an older time) is still found by a `from` filter, and a scan ends only well past `from`", async () => {
+    const store = newStore();
+    // A is collected at 10:00 with time 10:00; B is collected at 10:05 with time 09:00 (it waited in the relay): B has the higher number.
+    await collectAudit({ store, now: () => new Date("2026-11-10T10:00:00.000Z") }, { v: 2, id: "evt_a", company: COMPANY_A, time: "2026-11-10T10:00:00.000Z", action: "task.started", outcome: { result: "success" }, actor: { type: "person", id: "dev_ada" } });
+    await collectAudit({ store, now: () => new Date("2026-11-10T10:05:00.000Z") }, { v: 2, id: "evt_b", company: COMPANY_A, time: "2026-11-10T09:00:00.000Z", action: "task.started", outcome: { result: "success" }, actor: { type: "person", id: "dev_ada" } });
+    expect(ids(await readCompanyAudit(store, COMPANY_A, { from: "2026-11-10T09:30:00.000Z" }, { now: () => NOW }))).toEqual(["evt_a"]);
+    expect(ids(await readCompanyAudit(store, COMPANY_A, { from: "2026-11-10T08:00:00.000Z" }, { now: () => NOW }))).toEqual(["evt_a", "evt_b"]);
   });
 });
 

@@ -5,9 +5,10 @@
 //   3. the money: a task over its cap, a spend nobody can read and a refused admission start no round;
 //   4. the same request id once: a repeat answers the first and starts nothing, other words under it are refused; two at once start one round;
 //   5. the round, its idempotency record and its audit line commit together.
+import { pendingEvents } from "../support/staged-events.js";
 import { describe, expect, it } from "vitest";
 import type { Admission } from "@agentx/contracts";
-import { change, queryAll, when } from "@agentx/contracts";
+import { change, when } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createTaskActions } from "../../packages/broker/src/core/task-flow/task-actions.js";
@@ -90,7 +91,7 @@ describe("continue", () => {
     // The one that lost the race either answers the first or is told the task is busy; never a second round.
     for (const result of results) if (result.status === "rejected") expect((result.reason as { code?: string }).code).toMatch(/TASK_BUSY|WORKSPACE_BUSY/u);
     expect(results.some((result) => result.status === "fulfilled")).toBe(true);
-    expect(await queryAll(h.store, { pk: `AUDIT#${COMPANY}`, sk: { op: "beginsWith", prefix: "EVENT#task.continued" } })).toHaveLength(1);
+    expect((await pendingEvents(h.store, COMPANY)).filter((event) => event.action === "task.continued")).toHaveLength(1);
   });
 
   it("a round that lost the workspace to another run meanwhile says TASK_BUSY and writes nothing; one that finds its request id taken by other words is refused", async () => {

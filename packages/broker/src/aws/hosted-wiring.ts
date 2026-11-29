@@ -51,9 +51,14 @@ export function companyReadsFromEnvironment(env: NodeJS.ProcessEnv, clients: { d
   if (stateTable === "" || signInTable === "") return undefined;
   let store: DocumentStore | undefined;
   const storeOnce = (): DocumentStore => (store ??= createDynamoStoreFromSettings({ tableName: stateTable, ...(env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION }) }, clients.dynamo));
+  // The audit events are in the events table (a derived name); without it the audit read shows only the rows written before the event log.
+  const eventsTable = env.EVENTS_TABLE_NAME ?? "";
+  let events: DocumentStore | undefined;
+  const eventsOnce = (): DocumentStore => (events ??= createDynamoStoreFromSettings({ tableName: eventsTable, ...(env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION }) }, clients.dynamo));
   const membership = companyMembershipFromDynamo(clients.documentClient, signInTable);
   return {
     store: { query: (query) => storeOnce().query(query) },
+    ...(eventsTable === "" ? {} : { events: { query: (query: Parameters<DocumentStore["query"]>[0]) => eventsOnce().query(query) } }),
     companyOf: (developerId) => membership.companyOf(developerId),
     // The live role, from the same membership row: a company owner or admin reads their own company's records (the other company admin routes' rule).
     membershipOf: async (developerId) => membership.membershipOf?.(developerId),
