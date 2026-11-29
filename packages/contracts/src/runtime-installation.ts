@@ -17,7 +17,12 @@ const FIXED_PACKET_IDENTITIES = [
   { sourceDigest: "d364565e3e56fec557da690e15fbc385fccd215096deff75b92dcfb7229e3a4a", sourceBytes: 2021 },
 ] as const;
 const catalogId = z.string().trim().min(1).max(160);
-const profile = z.enum(["darwin-arm64-colima-v1", "linux-arm64-docker-v1", "linux-arm64-web-api-v1"]);
+const profile = z.enum(["darwin-arm64-colima-v1", "linux-arm64-docker-v1", "linux-x64-docker-v1", "linux-arm64-web-api-v1", "linux-x64-web-api-v1"]);
+/** The fixed EC2 Docker host profiles, one per CPU architecture: the setup runtime's standard profile. Their socket is the host's own. */
+export const LINUX_DOCKER_PROFILE_IDS = ["linux-arm64-docker-v1", "linux-x64-docker-v1"] as const;
+export function isLinuxDockerProfile(profileId: unknown): profileId is (typeof LINUX_DOCKER_PROFILE_IDS)[number] {
+  return typeof profileId === "string" && (LINUX_DOCKER_PROFILE_IDS as readonly string[]).includes(profileId);
+}
 const privateIpv4Url = z.string().url().max(512).superRefine((value, context) => {
   let url: URL;
   try { url = new URL(value); } catch { context.addIssue({ code: "custom", message: "endpoint must be a private IPv4 HTTP URL" }); return; }
@@ -113,7 +118,7 @@ const RuntimeInstallProbeSchema = z.object({
     const responseBytes = Buffer.from(probe.captures[1]?.bytesBase64 ?? "", "base64");
     const stderrBytes = Buffer.from(probe.captures[2]?.bytesBase64 ?? "", "base64");
     if (Object.keys(evidence).sort().join(",") !== "capture,profileId,receipt"
-      || (evidence.profileId !== "darwin-arm64-colima-v1" && evidence.profileId !== "linux-arm64-docker-v1")
+      || (evidence.profileId !== "darwin-arm64-colima-v1" && !isLinuxDockerProfile(evidence.profileId))
       || receipt.scope !== "contained-candidate-process-response/v1" || receipt.adapterVersion !== 1
       || typeof receipt.plannedName !== "string" || !/^agentx-contained-[a-f0-9]{20}$/.test(receipt.plannedName)
       || typeof receipt.recordRef !== "string" || !/^[a-f0-9]{32}$/.test(receipt.recordRef)
@@ -121,7 +126,7 @@ const RuntimeInstallProbeSchema = z.object({
       || receipt.image !== RUNTIME_IMAGE || receipt.sourceDigest !== FIXED_PACKET_IDENTITIES[probeIndex]?.sourceDigest
       || receipt.sourceBytes !== FIXED_PACKET_IDENTITIES[probeIndex]?.sourceBytes
       || receipt.entry !== "__agentx_adapter__/entry.mjs" || receipt.exportName !== "default"
-      || typeof receipt.endpoint !== "string" || (evidence.profileId === "linux-arm64-docker-v1" ? receipt.endpoint !== "unix:///var/run/docker.sock" : !/^unix:\/\/\/Users\/[^/]+\/\.colima\/default\/docker\.sock$/.test(receipt.endpoint))
+      || typeof receipt.endpoint !== "string" || (isLinuxDockerProfile(evidence.profileId) ? receipt.endpoint !== "unix:///var/run/docker.sock" : !/^unix:\/\/\/Users\/[^/]+\/\.colima\/default\/docker\.sock$/.test(receipt.endpoint))
       || Object.keys(labels).sort().join(",") !== "agentx.nonce,agentx.owner,agentx.source"
       || owner.nonce !== labels["agentx.nonce"] || typeof owner.nonce !== "string" || !/^[a-f0-9]{48}$/.test(owner.nonce)
       || labels["agentx.owner"] !== "contained-candidate-v1" || labels["agentx.source"] !== receipt.sourceDigest
@@ -311,7 +316,7 @@ export const RuntimeInstallationProposalSchema = z.object({
     try {
       const evidence = JSON.parse(Buffer.from(probe.containmentReceipt.bytesBase64, "base64").toString("utf8")) as Record<string, unknown>;
       const receipt = isRecord(evidence.receipt) ? evidence.receipt : {};
-      const endpointOkay = proposal.challenge.profileId === "linux-arm64-docker-v1"
+      const endpointOkay = isLinuxDockerProfile(proposal.challenge.profileId)
         ? receipt.endpoint === "unix:///var/run/docker.sock"
         : typeof receipt.endpoint === "string" && /^unix:\/\/\/Users\/[^/]+\/\.colima\/default\/docker\.sock$/.test(receipt.endpoint);
       if (evidence.profileId !== proposal.challenge.profileId || !endpointOkay) context.addIssue({ code: "custom", path: ["probes"], message: "actual candidate receipt must use the challenge-bound runtime profile and socket" });

@@ -200,7 +200,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
     await mkdir(join(workerWorkspace, ".agentx"), { recursive: true, mode: 0o700 });
     await writeFile(join(workerWorkspace, ".agentx", "preparation-manifest.json"), `${JSON.stringify({ schemaVersion: 2, projectName: "payments", projectRevision: 1,
       repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: baseCommit, resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-      completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, complete: true, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
+      completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, arch: process.arch, complete: true, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
     return { ...(manifest === undefined ? {} : { manifest }), payload };
   }
 

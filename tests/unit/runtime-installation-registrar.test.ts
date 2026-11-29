@@ -77,7 +77,7 @@ describe("runtime installation broker registration", () => {
     const proposal = proposalFor(challenge);
     const parsedProposal = RuntimeInstallationProposalSchema.safeParse(proposal);
     if (!parsedProposal.success) throw new Error(JSON.stringify(parsedProposal.error.issues));
-    await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: runtimeInstallationProposalSha256(proposal) })).rejects.toThrow(/Linux ARM64 worker supervisor/);
+    await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: runtimeInstallationProposalSha256(proposal) })).rejects.toThrow(/fixed Linux \(ARM64 or x64\) worker supervisor/);
     expect(items.size).toBe(1);
   });
 
@@ -121,6 +121,15 @@ describe("runtime installation broker registration", () => {
     const INSTANCE = "i-0123456789abcdef0";
     const baseRequest = { binding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" }, endpoint: "http://10.0.2.15:8080", generation: 3, transportCorrelationId: randomUUID(), profileId: "linux-arm64-docker-v1" };
     const depsFor = (documentClient: unknown) => ({ documentClient, s3: { send: async () => { throw new Error("unused"); } }, tableName: "state", artifactBucketName: "artifacts", setupCatalogId: "configured-setup", featureCatalogId: "configured-feature" }) as unknown as RuntimeInstallationDependencies;
+
+    it("holds the x64 standard profile to the same rules: an instance id to be issued, and the boot-injected identity to be qualified", async () => {
+      const { documentClient } = challengeStore();
+      await expect(issueRuntimeInstallChallenge(depsFor(documentClient), admin, { ...baseRequest, profileId: "linux-x64-docker-v1" })).rejects.toThrow(/EC2 instance/);
+      const issued = await issueRuntimeInstallChallenge(depsFor(documentClient), admin, { ...baseRequest, profileId: "linux-x64-docker-v1", instanceId: INSTANCE });
+      expect(issued.profileId).toBe("linux-x64-docker-v1");
+      expect(() => assertRuntimeInstallationHostIdentity(issued.profileId, issued, {})).toThrow(/boot-injected workspace identity/);
+      expect(() => assertRuntimeInstallationHostIdentity(issued.profileId, issued, { AGENTX_WORKSPACE_ID: randomUUID(), AGENTX_SESSION_GENERATION: String(issued.generation) })).toThrow(/boot-injected workspace identity/);
+    });
 
     it("is kept on the challenge row when the administrator names it, and refused when it is not an instance id; the challenge itself is unchanged", async () => {
       const { items, documentClient } = challengeStore();

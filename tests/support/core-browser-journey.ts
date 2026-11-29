@@ -559,7 +559,7 @@ export async function startCoreBrowserJourney(journeyInput: JourneyInput, roots:
     async function writePreparationManifest(projectRevision: number) {
       await writeFile(join(workerWorkspace, ".agentx", "preparation-manifest.json"), `${JSON.stringify({ schemaVersion: 2, projectName: "payments", projectRevision,
         repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: baseCommit, resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-        completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, complete: true, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
+        completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, arch: process.arch, complete: true, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
     }
     /** Readiness runs through the core recovery sweep and fake machine's health port. */
     async function completeReadiness() {

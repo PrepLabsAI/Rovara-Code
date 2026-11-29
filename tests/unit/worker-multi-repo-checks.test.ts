@@ -72,7 +72,7 @@ async function fixture(files: Record<string, string> = {}) {
 describe("candidate-bound multi-repository rounds", () => {
   it("routes the real CHECKS invocation through the worker injection without changing identity shapes", async () => {
     const f = await fixture();
-    await put(f.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, projectName: "r1", projectRevision: 1,
+    await put(f.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, arch: process.arch, projectName: "r1", projectRevision: 1,
       repositories: f.input.repositories.map((repo) => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })),
       completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], complete: true, updatedAt: new Date().toISOString() }));
     const dependencies: TaskInvocationDependencies & { multiRepoChecks: MultiRepoChecks } = { rootPath: f.root, model: FAUX_MODEL,
@@ -868,7 +868,7 @@ describe("MR2 automatic invocation (MR1-LIVE: MR1 on)", () => {
     const check = command("console.log(process.cwd()); console.log(require('fs').existsSync('node_modules/lib')); require('fs').writeFileSync('report.json',JSON.stringify({testResults:[{name:'wired.test.cjs',assertionResults:[{fullName:'wired provider',status:'passed',failureMessages:[]}]}]}));");
     check.args.push("--", "--outputFile=report.json", "--reporter=json");
     const before = await readCandidateRepositories(f.input.repositories.map(repo => ({ repositoryId: repo.repositoryId, directory: join(f.root, repo.path), baseCommitSha: bases.find(b => b.repositoryId === repo.repositoryId)!.baseCommitSha })));
-    await put(f.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, projectName: "mr2", projectRevision: 1, repositories: f.input.repositories.map(repo => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })), completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], complete: true, updatedAt: new Date().toISOString() }));
+    await put(f.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, arch: process.arch, projectName: "mr2", projectRevision: 1, repositories: f.input.repositories.map(repo => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })), completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], complete: true, updatedAt: new Date().toISOString() }));
     const artifacts = new Map<string, string>();
     const result = await runTaskInvocation({ protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64), payload: { workflowMode: "CHECKS", workflowBase: bases, evidenceCapture: true, conversationId: randomUUID(), prompt: "check", readiness: [check] } }, {
       rootPath: f.root, model: FAUX_MODEL, taskShell: { kind: "local" }, stopBeforeReading: { stopWorkspaceProcesses: async () => ({ stopped: 0 }), sweepWorkspaceContainers: async () => ({ removed: 0 }) }, eventSink: async () => undefined, artifactSink: async artifact => { artifacts.set(artifact.name, String(artifact.content)); },
@@ -890,7 +890,7 @@ describe("TE-H1 browser evidence hook (DEC 241): the CHECKS run hands the broker
     const f = await fixture();
     for (const repo of f.input.repositories) git(join(f.root, repo.path), "reset", "--hard", repo.baseCommit);
     const bases = f.input.repositories.map(repo => ({ repositoryId: repo.repositoryId, baseCommitSha: git(join(f.root, repo.path), "rev-parse", "HEAD") }));
-    await put(f.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, projectName: "h1", projectRevision: 1, repositories: f.input.repositories.map(repo => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })), completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], complete: true, updatedAt: new Date().toISOString() }));
+    await put(f.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, arch: process.arch, projectName: "h1", projectRevision: 1, repositories: f.input.repositories.map(repo => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })), completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], complete: true, updatedAt: new Date().toISOString() }));
     const events: string[] = [];
     const result = await runTaskInvocation({ protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64), payload: { workflowMode: "CHECKS", workflowBase: bases, conversationId: randomUUID(), prompt: "check", readiness: [command("console.log('ok')")], ...payload } }, {
       rootPath: f.root, model: FAUX_MODEL, taskShell: { kind: "local" }, stopBeforeReading: { stopWorkspaceProcesses: async () => ({ stopped: 0 }), sweepWorkspaceContainers: async () => ({ removed: 0 }) },

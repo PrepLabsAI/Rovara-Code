@@ -33,7 +33,7 @@ async function invoke(payload: { generalFakes?: GeneralFakesPayload; readiness: 
   const baseCommit = git(join(root, "app"), "rev-parse", "HEAD");
   // The candidate: the agent's uncommitted changes on top of the base.
   for (const [path, text] of Object.entries(candidate)) await put(root, `app/${path}`, text);
-  await put(root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, projectName: "pay", projectRevision: 1, repositories: [{ name: "app", path: "app", defaultBranch: "main", resolvedCommit: baseCommit }],
+  await put(root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, arch: process.arch, projectName: "pay", projectRevision: 1, repositories: [{ name: "app", path: "app", defaultBranch: "main", resolvedCommit: baseCommit }],
     completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], complete: true, updatedAt: new Date().toISOString() }));
   const events: unknown[] = [];
   const artifacts = new Map<string, string>();

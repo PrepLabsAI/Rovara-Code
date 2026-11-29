@@ -44,7 +44,7 @@ async function workspace(change: (repo: string) => Promise<void> = async () => u
   await mkdir(join(root, ".agentx"));
   await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "p", projectRevision: 1,
     repositories: [{ name: repositoryName, path: repositoryName, defaultBranch: "main", resolvedCommit: commit, resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString() }));
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
   await change(repo);
   return { root, repo };
 }

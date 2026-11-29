@@ -12,7 +12,7 @@ const model = { provider: "fixture", modelId: "fixture-model" };
 async function fixture(events?: unknown[]) {
   const rootPath = await mkdtemp(join(tmpdir(), "missing-usage-"));
   await mkdir(join(rootPath, ".agentx"));
-  await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "usage", projectRevision: 1, repositories: [], completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString() }));
+  await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "usage", projectRevision: 1, repositories: [], completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
   const adapter: PiSessionAdapter = { async create(input) {
     const sessionFile = join(input.sessionDirectory, "missing.jsonl"); await writeFile(sessionFile, "");
     const listeners = new Set<(event: unknown) => void>();

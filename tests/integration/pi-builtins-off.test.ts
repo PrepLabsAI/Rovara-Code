@@ -72,7 +72,7 @@ describe("Pi 1.0's MCP client, codemode and tool_search stay off", () => {
     await mkdir(join(rootPath, ".agentx"));
     await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
       schemaVersion: 2, projectName: "builtins", projectRevision: 1, repositories: [], completedSetupSteps: [],
-      readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+      readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
     }));
     await plant(rootPath, sentinel, ".pi");
     await plant(rootPath, sentinel, ".agentx/pi");

@@ -30,7 +30,7 @@ async function workspace() {
   git("commit", "-qm", "fixture");
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "p", projectRevision: 1,
     repositories: [{ name: "app", path: "app", defaultBranch: "main", resolvedCommit: git("rev-parse", "HEAD"), resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString() }));
+    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
   return rootPath;
 }
 

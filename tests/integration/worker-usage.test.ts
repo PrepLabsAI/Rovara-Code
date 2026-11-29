@@ -199,6 +199,7 @@ async function preparedRoot(): Promise<string> {
     completedSetupSteps: [],
     readinessResults: [],
     creationIdentity: "fixture",
+    arch: process.arch,
     complete: true,
     updatedAt: new Date().toISOString(),
   }));

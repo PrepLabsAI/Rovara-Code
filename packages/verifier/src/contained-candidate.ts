@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { spawn } from "node:child_process";
 import { types as utilTypes } from "node:util";
-import { CONTAINED_IMAGE, CONTAINED_RUNTIME_PROFILE, CONTAINED_SOCKET, buildCreateArgs, containedRuntimeProfileForHost, isOwnedContainer } from "./container-envelope.js";
+import { CONTAINED_IMAGE, CONTAINED_RUNTIME_PROFILE, CONTAINED_SOCKET, buildCreateArgs, containedRuntimeProfileForHost, isOwnedContainer, pinnedImageMatchesProfile } from "./container-envelope.js";
 import { evaluateContainedRuntimePrerequisites, type ContainedRuntimeReadiness } from "./contained-runtime-readiness.js";
 import { FIXED_CANDIDATE_BOOTSTRAP } from "./fixed-candidate-bootstrap.js";
 
@@ -542,7 +542,7 @@ export async function inspectContainedRuntimeReadinessForHost(platform: string, 
   if (imageResult?.code === 0 && !imageResult.error && !imageResult.timedOut && !imageResult.aborted) {
     try {
       const image = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(imageResult.stdout)) as { RepoDigests?: string[]; Os?: string; Architecture?: string };
-      pinnedImageReady = image.RepoDigests?.includes(profile.image) === true && image.Os === "linux" && image.Architecture === "arm64";
+      pinnedImageReady = pinnedImageMatchesProfile(image, profile);
     } catch { /* a malformed inspect result is unavailable */ }
   }
   return evaluateContainedRuntimePrerequisites({ profileId: profile.id, nodeVersion: process.version, privatePathsReady: true, pinnedImageReady });
@@ -841,7 +841,7 @@ export async function runContainedCandidate(packetInput: unknown, requestInput: 
     if (image.aborted || image.timedOut || noteWindow()) throw new Error(image.aborted || aborted ? "execution aborted while checking the pinned image" : "pinned image check exceeded execution deadline");
     let imageInfo: { RepoDigests?: string[]; Os?: string; Architecture?: string } | null = null;
     try { imageInfo = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(image.stdout)) as { RepoDigests?: string[]; Os?: string; Architecture?: string }; } catch { /* unavailable below */ }
-    if (image.code !== 0 || !imageInfo?.RepoDigests?.includes(CONTAINED_IMAGE) || imageInfo.Os !== "linux" || imageInfo.Architecture !== "arm64") fail("pinned local Docker linux/arm64 image is unavailable");
+    if (image.code !== 0 || !pinnedImageMatchesProfile(imageInfo, CONTAINED_RUNTIME_PROFILE)) fail(`pinned local Docker linux/${CONTAINED_RUNTIME_PROFILE.imageArchitecture} image is unavailable`);
 
     const planned = await inspectDocker(name, env, workCwd, deadline, signal);
     if (noteWindow()) throw new Error(aborted ? "execution aborted before allocation" : "execution deadline elapsed before allocation");
@@ -851,7 +851,7 @@ export async function runContainedCandidate(packetInput: unknown, requestInput: 
     await writeRecord(record);
     if (noteWindow()) throw new Error(aborted ? "execution aborted before container creation" : "execution deadline elapsed before container creation");
     attemptedCreate = true;
-    const create = await runProcess(buildCreateArgs({ name, cidfile, sourcePath: join(workspace, "candidate"), sourceDigest: packet.sourceDigest, nonce, entry: packet.entry, exportName: packet.exportName }), { env, cwd: workCwd, deadline, ...(signal ? { signal } : {}), maxAggregateBytes: 16_384 });
+    const create = await runProcess(buildCreateArgs({ name, cidfile, sourcePath: join(workspace, "candidate"), sourceDigest: packet.sourceDigest, nonce, entry: packet.entry, exportName: packet.exportName, imageArchitecture: CONTAINED_RUNTIME_PROFILE.imageArchitecture }), { env, cwd: workCwd, deadline, ...(signal ? { signal } : {}), maxAggregateBytes: 16_384 });
     stdoutBytes += create.stdoutBytes; stderrBytes += create.stderrBytes; aggregateBytes += create.aggregateBytes; overflow ||= create.overflow;
     aborted ||= create.aborted; timedOut ||= create.timedOut;
     if (create.error) diagnostic = create.error;

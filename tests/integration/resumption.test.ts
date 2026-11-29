@@ -10,6 +10,9 @@ import { OperationJournal } from "../../packages/worker/src/journal.js";
 import { openRegisteredWorkspacePiSession, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
 import { reconcileInterruptedOperations } from "../../packages/worker/src/reconcile.js";
 import { verifyWorkspaceResume } from "../../packages/worker/src/resume.js";
+import { WorkerCancellationController } from "../../packages/worker/src/cancel.js";
+import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
+import { assertWorkspaceArchitecture } from "../../packages/worker/src/prepare.js";
 import { describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
@@ -38,6 +41,7 @@ describe("workspace and conversation resumption", () => {
         completedSetupSteps: [],
         readinessResults: [],
         creationIdentity: "test",
+        arch: process.arch,
         complete: true,
         updatedAt: new Date().toISOString(),
       }),
@@ -134,3 +138,40 @@ function reopenAdapter(): PiSessionAdapter {
     },
   };
 }
+
+describe("a workspace another kind of machine prepared", () => {
+  // A task is sent to a ready workspace without a new preparation, so the step itself must refuse a volume whose native modules were built for another CPU.
+  const other = process.arch === "arm64" ? "x64" : "arm64";
+  async function readyRoot(arch: string | undefined): Promise<string> {
+    const rootPath = await mkdtemp(join(tmpdir(), "agentx-arch-ready-"));
+    await mkdir(join(rootPath, ".agentx"), { recursive: true });
+    await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
+      schemaVersion: 2, projectName: "payments", projectRevision: 1, repositories: [], completedSetupSteps: [], readinessResults: [], creationIdentity: "test",
+      ...(arch === undefined ? {} : { arch }), complete: true, updatedAt: new Date().toISOString(),
+    }));
+    return rootPath;
+  }
+  const taskOn = (rootPath: string) => runTaskInvocation({
+    protocolVersion: 1, kind: "task", operationId: randomUUID(), workspaceId: randomUUID(), fence: 1, projectRevision: 1, callbackCapability: "c".repeat(64),
+    payload: { conversationId: randomUUID(), prompt: "Do the change" },
+  }, {
+    rootPath, model: { provider: "fixture", modelId: "fixture" }, piAdapter: reopenAdapter(), eventSink: async () => undefined, artifactSink: async () => undefined,
+    cancellationController: new WorkerCancellationController(), log: () => undefined,
+  });
+
+  it("refuses a task step on a workspace prepared on another architecture, before anything runs", async () => {
+    await expect(taskOn(await readyRoot(other))).rejects.toMatchObject({ code: "WORKSPACE_NOT_READY" });
+  });
+
+  it("refuses a resume the same way, and accepts one of its own architecture", async () => {
+    const input = { projectName: "payments", projectRevision: 1 };
+    await expect(verifyWorkspaceResume({ ...input, rootPath: await readyRoot(other) })).rejects.toMatchObject({ code: "WORKSPACE_NOT_READY" });
+    await expect(verifyWorkspaceResume({ ...input, rootPath: await readyRoot(process.arch) })).resolves.toMatchObject({ complete: true });
+  });
+
+  it("reads a manifest with no architecture as ARM: refused on x64, accepted on ARM", () => {
+    expect(() => assertWorkspaceArchitecture({}, "x64")).toThrow(expect.objectContaining({ code: "WORKSPACE_NOT_READY" }));
+    expect(() => assertWorkspaceArchitecture({}, "arm64")).not.toThrow();
+    expect(() => assertWorkspaceArchitecture({ arch: "x64" }, "x64")).not.toThrow();
+  });
+});

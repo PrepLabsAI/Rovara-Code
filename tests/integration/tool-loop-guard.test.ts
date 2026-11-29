@@ -292,7 +292,7 @@ async function preparedRoot(): Promise<string> {
   await mkdir(join(rootPath, ".agentx"));
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "loop", projectRevision: 1, repositories: [], completedSetupSteps: [],
-    readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+    readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
   }));
   return rootPath;
 }

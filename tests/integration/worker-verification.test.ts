@@ -59,7 +59,7 @@ async function workspaceRoot(prepared: ProjectCommand[] = []): Promise<string> {
   await mkdir(join(rootPath, "app"));
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "verify", projectRevision: 1, repositories: [], completedSetupSteps: [],
-    readinessResults: [], readinessCommandKeys: prepared.map(projectCheckKey), creationIdentity: "fixture", complete: true,
+    readinessResults: [], readinessCommandKeys: prepared.map(projectCheckKey), creationIdentity: "fixture", arch: process.arch, complete: true,
     updatedAt: new Date().toISOString(),
   }));
   return rootPath;

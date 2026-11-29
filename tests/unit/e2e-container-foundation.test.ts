@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
 import {
   CONTAINED_IMAGE,
@@ -71,7 +72,7 @@ describe("contained candidate foundation", () => {
   });
 
   it("builds only the fixed Docker containment profile and explicit host endpoint", () => {
-    const args = buildCreateArgs({ name: "agentx-contained-0123456789abcdefabcd", cidfile: "/tmp/ax/cid", sourcePath: "/tmp/ax/source", entry: "café #?.mjs", sourceDigest: "a".repeat(64), nonce: "a".repeat(48) });
+    const args = buildCreateArgs({ name: "agentx-contained-0123456789abcdefabcd", cidfile: "/tmp/ax/cid", sourcePath: "/tmp/ax/source", entry: "café #?.mjs", sourceDigest: "a".repeat(64), nonce: "a".repeat(48), imageArchitecture: "arm64" });
     expect(args).toContain(CONTAINED_IMAGE);
     expect(args).toContain("--pull=never");
     expect(args).toContain("--network=none");
@@ -91,8 +92,8 @@ describe("contained candidate foundation", () => {
     expect(darwin).toMatchObject({
       id: "darwin-arm64-colima-v1",
       dockerPath: "/opt/homebrew/bin/docker",
-      dockerHost: "unix:///Users/abhishekgarg/.colima/default/docker.sock",
-      socketEndpoint: "unix:///Users/abhishekgarg/.colima/default/docker.sock",
+      dockerHost: `unix://${homedir()}/.colima/default/docker.sock`,
+      socketEndpoint: `unix://${homedir()}/.colima/default/docker.sock`,
     });
     const linux = containedRuntimeProfileForHost("linux", "arm64");
     expect(linux).toMatchObject({
@@ -102,11 +103,11 @@ describe("contained candidate foundation", () => {
       socketEndpoint: "unix:///var/run/docker.sock",
       installedRuntimeRoot: "/opt/agentx",
     });
-    const unsupported = containedRuntimeProfileForHost("linux", "x64");
+    const unsupported = containedRuntimeProfileForHost("linux", "riscv64");
     expect(unsupported).toBeUndefined();
     expect(unsupported?.dockerHost ?? "").toBe("");
     expect(CONTAINED_SOCKET).toBe(CONTAINED_RUNTIME_PROFILE?.dockerHost ?? "");
-    expect(() => buildCreateArgs({ name: "agentx-contained-0123456789abcdefabcd", cidfile: "/tmp/ax,cid", sourcePath: "/tmp/ax/source", entry: "candidate.mjs", sourceDigest: "a".repeat(64), nonce: "a".repeat(48) })).toThrow(/input/i);
+    expect(() => buildCreateArgs({ name: "agentx-contained-0123456789abcdefabcd", cidfile: "/tmp/ax,cid", sourcePath: "/tmp/ax/source", entry: "candidate.mjs", sourceDigest: "a".repeat(64), nonce: "a".repeat(48), imageArchitecture: "arm64" })).toThrow(/input/i);
   });
 
   it("only authorizes cleanup when exact owner labels and nonce match", () => {

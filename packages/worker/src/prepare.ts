@@ -110,6 +110,11 @@ export interface PreparationManifest {
    */
   readinessCommandKeys?: string[];
   creationIdentity: string;
+  /**
+   * The CPU architecture of the machine that prepared this workspace (`process.arch`: "arm64" or "x64"). What the project's install built (native modules) only runs on that CPU, so a workspace
+   * is reused only on a machine of the same architecture. Absent from manifests written before it was recorded: every one of those machines was ARM, so absent reads as "arm64".
+   */
+  arch?: string;
   complete: boolean;
   updatedAt: string;
   failure?: string;
@@ -144,8 +149,20 @@ export type PreparationCommandRunner = (
   session?: ShellSession,
 ) => Promise<CommandResult>;
 
+/** Whether a manifest was written by a machine of another architecture than `host` (absent reads as "arm64"; a non-string value never matches). One rule for the prepare, a task start and a resume. */
+export function workspaceArchitectureMismatch(manifest: Pick<PreparationManifest, "arch">, host: string = process.arch): boolean {
+  return (manifest.arch ?? "arm64") !== host;
+}
+
+/** A step that runs the project's code on a workspace another kind of machine prepared is refused: the broker prepares the workspace again (the prepare wipes it) and the step starts over. */
+export function assertWorkspaceArchitecture(manifest: Pick<PreparationManifest, "arch">, host: string = process.arch): void {
+  if (workspaceArchitectureMismatch(manifest, host)) throw agentXError("WORKSPACE_NOT_READY", "this workspace was prepared on another kind of machine; it must be prepared again");
+}
+
 export interface PrepareWorkspaceOptions {
   rootPath: string;
+  /** The architecture of this machine; a test gives its own. Default `process.arch`. */
+  hostArchitecture?: string;
   /** A definition already on record: its `integrations.connectors`, unused here, may contain an
    * entry of a type this release does not know (see `StoredProjectDefinitionSchema`). */
   project: StoredProjectDefinition;
@@ -354,16 +371,19 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   await removeLeftoverRegistryConfigs(canonicalRoot);
   let registrySession: RegistrySession | undefined;
   let services: PrepareServices | undefined;
+  const hostArchitecture = options.hostArchitecture ?? process.arch;
   let manifest = await loadOrCreateManifest(
     canonicalRoot,
     project,
     options.creationIdentity ?? "agentx-worker",
+    hostArchitecture,
   );
   // N9: a tainted workspace is never resumed. Everything the project's code made is removed, and this attempt starts from a fresh clone and a fresh manifest.
-  if (manifest.tainted === true) {
+  // The same for a workspace another kind of machine prepared: its native modules do not run here, so it is removed and prepared again, once.
+  if (manifest.tainted === true || workspaceArchitectureMismatch(manifest, hostArchitecture)) {
     await wipeWorkspaceForTaint(canonicalRoot);
     await rm(resolve(canonicalRoot, MANIFEST_PATH), { force: true });
-    manifest = await loadOrCreateManifest(canonicalRoot, project, options.creationIdentity ?? "agentx-worker");
+    manifest = await loadOrCreateManifest(canonicalRoot, project, options.creationIdentity ?? "agentx-worker", hostArchitecture);
   }
 
   // A finished workspace is reused as it is, so the meta repository it holds must be the one asked for now (a task never reads a commit the broker did not pin for it).
@@ -708,12 +728,13 @@ async function loadOrCreateManifest(
   rootPath: string,
   project: StoredProjectDefinition,
   creationIdentity: string,
+  architecture: string,
 ): Promise<PreparationManifest> {
   const path = resolve(rootPath, MANIFEST_PATH);
   try {
     const parsed = JSON.parse(await readFile(path, "utf8")) as PreparationManifest;
-    // A tainted manifest is wiped by the caller, whatever revision it was pinned to.
-    if (parsed.tainted === true) return parsed;
+    // A tainted manifest, or one from another architecture, is wiped by the caller, whatever revision it was pinned to.
+    if (parsed.tainted === true || workspaceArchitectureMismatch(parsed, architecture)) return parsed;
     if (
       parsed.schemaVersion !== 2 ||
       parsed.projectName !== project.name ||
@@ -735,6 +756,7 @@ async function loadOrCreateManifest(
         completedSetupSteps: [],
         readinessResults: [],
         creationIdentity,
+        arch: architecture,
         complete: false,
         updatedAt: new Date().toISOString(),
       });
