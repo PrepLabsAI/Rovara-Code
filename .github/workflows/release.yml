@@ -505,6 +505,7 @@ jobs:
       - run: npm ci
       # release:pack-cli bundles packages/cli, which resolves @agentx/contracts through its built
       # dist/ output (gitignored): without this, a fresh checkout fails with ERR_MODULE_NOT_FOUND.
+      # It also packs packages/code-api's built dist/ into the tarball as the `@preplabsai/rovara-code/api` subpath.
       - run: npm run build
       - id: pack
         env:
@@ -596,109 +597,6 @@ jobs:
           fi
           # No provenance flag needed: npm trusted publishing adds provenance automatically for
           # this public repository.
-          npm publish "$TARBALL" --access public --ignore-scripts
-
-  # The Code API package (@preplabsai/rovara-code-api), at the same version as the CLI. Its own pair of jobs, after `release` like the CLI's and in parallel with them,
-  # and nothing waits on them: a failed package pack or publish (the one-time owner setup in docs/npm-package.md not done yet, a registry blip) must never stop the CLI
-  # or the installer. Re-run them alone with "Re-run failed jobs". The same trusted publishing (GitHub-hosted runner, no token, no provenance flag) and the same skip
-  # when that version is already on the registry (a hand-published first version, or a re-run). The name is fixed, not a repository variable, because Cloud installs it by name.
-  npm-code-api-pack:
-    needs: release
-    # #1570: as `images`, on the direct need's result.
-    if: "!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
-    runs-on: blacksmith-4vcpu-ubuntu-2604
-    timeout-minutes: 15
-    permissions: { contents: read }
-    outputs:
-      file: ${{ steps.pack.outputs.file }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
-    steps:
-      - uses: actions/checkout@v5
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@v5
-        with: { node-version-file: .node-version, cache: npm }
-      - run: npm ci
-      # release:pack-code-api packs packages/code-api's built dist/ (gitignored): without this, a fresh checkout has nothing to pack.
-      - run: npm run build
-      - id: pack
-        env:
-          VERSION: ${{ github.ref_name }}
-        run: |
-          VERSION="${VERSION#v}"
-          npm run release:pack-code-api -- --version "$VERSION" --out "$RUNNER_TEMP/code-api"
-          FILE="preplabsai-rovara-code-api-$VERSION.tgz"
-          test -f "$RUNNER_TEMP/code-api/$FILE"
-          mkdir "$RUNNER_TEMP/code-api-artifact"
-          cp "$RUNNER_TEMP/code-api/$FILE" "$RUNNER_TEMP/code-api-artifact/$FILE"
-          {
-            echo "file=$FILE"
-            echo "sha256=$(sha256sum "$RUNNER_TEMP/code-api-artifact/$FILE" | cut -d' ' -f1)"
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: npm-code-api
-          path: ${{ runner.temp }}/code-api-artifact
-          retention-days: 7
-          if-no-files-found: error
-          overwrite: true
-
-  npm-code-api:
-    needs: npm-code-api-pack
-    # #1570: as `images`, on the direct need's result.
-    if: "!cancelled() && needs.npm-code-api-pack.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions: { contents: read, id-token: write }
-    steps:
-      # As the CLI's `npm` job: no checkout, the same Node version as .node-version, and the same one exact npm.
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
-      - run: |
-          npm install -g --ignore-scripts npm@11.21.2
-          test "$(npm --version)" = "11.21.2"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: npm-code-api
-          path: ${{ runner.temp }}/npm-code-api
-      - env:
-          VERSION: ${{ github.ref_name }}
-          NAME: "@preplabsai/rovara-code-api"
-          PACKED_FILE: ${{ needs.npm-code-api-pack.outputs.file }}
-          PACKED_SHA256: ${{ needs.npm-code-api-pack.outputs.sha256 }}
-        run: |
-          VERSION="${VERSION#v}"
-          FILE="preplabsai-rovara-code-api-$VERSION.tgz"
-          TARBALL="$RUNNER_TEMP/npm-code-api/$FILE"
-          # As the CLI's job: one file, this exact name, the pack job's sha256, and this package at this version inside it.
-          if [ "$PACKED_FILE" != "$FILE" ] || [ "$(ls -A "$RUNNER_TEMP/npm-code-api")" != "$FILE" ]; then
-            echo "::error::the packed Code API artifact is not exactly $FILE (pack job reported \"$PACKED_FILE\")" >&2
-            exit 1
-          fi
-          if [[ ! "$PACKED_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! echo "$PACKED_SHA256  $TARBALL" | sha256sum --check --strict -; then
-            echo "::error::$FILE does not match the sha256 the pack job reported" >&2
-            exit 1
-          fi
-          # npm unpacks a tarball with its first path part stripped, so a second entry (x/package.json) would be read as the manifest instead of package/package.json:
-          # every entry must be under package/, with no .. part, and package/package.json must be there exactly once.
-          entries=$(tar -tzf "$TARBALL")
-          if printf '%s\n' "$entries" | grep -qv '^package/' || printf '%s\n' "$entries" | grep -Eq '(^|/)\.\.(/|$)' || [ "$(printf '%s\n' "$entries" | grep -cx 'package/package.json')" != 1 ]; then
-            echo "::error::$FILE is not a single package/ tree with one package.json" >&2
-            exit 1
-          fi
-          manifest=$(tar -xOzf "$TARBALL" package/package.json | jq -r '"\(.name)@\(.version)"')
-          if [ "$manifest" != "$NAME@$VERSION" ]; then
-            echo "::error::$FILE holds $manifest, not $NAME@$VERSION" >&2
-            exit 1
-          fi
-          if published=$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null) && [ -n "$published" ]; then
-            # A version already on the registry (a hand-published first version, or a re-run) is kept, never overwritten. Say so when its bytes are not this tag's.
-            built="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | openssl base64 -A)"
-            if [ "$published" != "$built" ]; then
-              echo "::warning::$NAME@$VERSION is on the registry but its integrity ($published) and this tag's tarball ($built) differ; check how it was published"
-            fi
-            echo "$NAME@$VERSION is already published; skipping npm publish"
-            exit 0
-          fi
           npm publish "$TARBALL" --access public --ignore-scripts
 
   # The Launch in AWS button's installer: its quick-create template and the setup page's code, in the public installer bucket (docs/releases.md, one-time owner setup).

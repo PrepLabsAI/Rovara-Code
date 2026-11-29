@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -56,10 +56,16 @@ function cliBundleAsExternal(): Plugin {
   };
 }
 
+// The Code API package's folder (packages/code-api, private in the workspace): its built dist/ ships inside the CLI package under api/.
+const CODE_API_DIR = join(REPO_ROOT, "packages/code-api");
+const CODE_API_SUBPATH = "api";
+
 export interface PackCliInput {
   version: string;
   out: string;
   name?: string;
+  /** The Code API package folder; defaults to packages/code-api. A test passes a copy it built itself. */
+  codeApiDir?: string;
 }
 
 export interface PackCliResult {
@@ -141,6 +147,54 @@ export async function thirdPartyNotices(metafile: Metafile, root: string): Promi
   return { text, packages: entries.map(({ name, version, license }) => ({ name, version, license })) };
 }
 
+/** Every path under `dir` (files only, folders walked), relative to `dir` with `/` separators, sorted. */
+async function walk(dir: string, prefix = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
+    const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) found.push(...(await walk(dir, relative)));
+    else found.push(relative);
+  }
+  return found.sort();
+}
+
+/** Every built .js and .d.ts of dist/ that has a source file in src/ (dist/events/index.js for src/events/index.ts), relative to dist/. A file left in dist/ by a deleted source, a declaration map or the build-info file is not listed. */
+async function codeApiBuiltFiles(codeApiDir: string): Promise<string[]> {
+  const names = new Set((await walk(join(codeApiDir, "src"))).filter((file) => file.endsWith(".ts")).map((file) => file.slice(0, -".ts".length)));
+  return (await walk(join(codeApiDir, "dist")))
+    .filter((file) => {
+      const match = /^(.+?)(?:\.d\.ts|\.js)$/u.exec(file);
+      return match !== null && names.has(match[1]!);
+    })
+    .sort();
+}
+
+interface CodeApiManifest {
+  exports?: Record<string, { types: string; default: string }>;
+  peerDependencies?: Record<string, string>;
+}
+
+/**
+ * Stages the Code API's built dist/ as `<packageDir>/api/` and returns the manifest fields that expose it: the package's own `exports` moved under `./api`
+ * (`.` becomes `./api`, `./errors` becomes `./api/errors`, targets `./dist/x` become `./api/x`) and its peer dependency on zod, which the API files import.
+ */
+async function stageCodeApi(codeApiDir: string, packageDir: string): Promise<{ exports: Record<string, { types: string; default: string }>; peerDependencies: Record<string, string> }> {
+  const dist = join(codeApiDir, "dist");
+  if (!(await stat(join(dist, "index.js")).then(() => true, () => false))) throw new Error(`${dist} has no index.js: run npm run build first`);
+  const source = JSON.parse(await readFile(join(codeApiDir, "package.json"), "utf8")) as CodeApiManifest;
+  for (const file of await codeApiBuiltFiles(codeApiDir)) {
+    const target = join(packageDir, CODE_API_SUBPATH, file);
+    await mkdir(dirname(target), { recursive: true });
+    // The declaration maps are not shipped, so the comment that names one (`//# sourceMappingURL=index.d.ts.map`) is stripped: it would point at nothing.
+    await writeFile(target, (await readFile(join(dist, file), "utf8")).replace(/^\/\/# sourceMappingURL=.*(?:\r?\n|$)/gmu, ""), "utf8");
+  }
+  const moved = (path: string): string => path.replace(/^\.\/dist\//u, `./${CODE_API_SUBPATH}/`);
+  const exports = Object.fromEntries(
+    Object.entries(source.exports ?? {}).map(([key, target]) => [key === "." ? `./${CODE_API_SUBPATH}` : `./${CODE_API_SUBPATH}/${key.slice(2)}`, { types: moved(target.types), default: moved(target.default) }]),
+  );
+  return { exports, peerDependencies: source.peerDependencies ?? {} };
+}
+
 function readmeText(name: string): string {
   return [
     `# ${name}`,
@@ -162,6 +216,21 @@ function readmeText(name: string): string {
     "The `agentx` command is retained as a compatibility alias. Existing `~/.agentx`",
     "configuration and MCP tool names continue to work.",
     "",
+    "## Code API definitions",
+    "",
+    "The contracts of Rovara Code's API (the route table, the refusal codes and the API version)",
+    "ship in this package as a subpath, for clients that build against them. Install it at an",
+    "exact version, with `zod` (the one thing it imports):",
+    "",
+    "```",
+    `npm install --save-exact ${name} zod`,
+    "```",
+    "",
+    "```ts",
+    `import { ROUTES, CODE_API_VERSION } from "${name}/api";`,
+    `import { agentXError } from "${name}/api/errors";`,
+    "```",
+    "",
     "## Deploy to your AWS account",
     "",
     "```",
@@ -179,7 +248,8 @@ function readmeText(name: string): string {
  * Builds the publishable npm package for the AgentX CLI: a single esbuild bundle at
  * `bin/agentx-cli.mjs` (no `dependencies` in package.json, because everything is bundled), the
  * executable `bin/agentx.mjs` that checks the Node version and then loads that bundle, a generated
- * `package.json` and `README.md`, then packs it with `npm pack` and returns the tarball path.
+ * `package.json` and `README.md`, then packs it with `npm pack` and returns the tarball path. The Code API's built dist/ travels in the same tarball under `api/`,
+ * exposed as the `<name>/api` subpath (see stageCodeApi).
  */
 export async function packCli(input: PackCliInput): Promise<PackCliResult> {
   const name = input.name ?? DEFAULT_PACKAGE_NAME;
@@ -228,6 +298,7 @@ export async function packCli(input: PackCliInput): Promise<PackCliResult> {
   });
   await chmod(executablePath, 0o755);
 
+  const codeApi = await stageCodeApi(resolve(input.codeApiDir ?? CODE_API_DIR), packageDir);
   const manifest = {
     name,
     version: input.version,
@@ -235,8 +306,13 @@ export async function packCli(input: PackCliInput): Promise<PackCliResult> {
     // npm exec can infer the executable when all bin aliases point to the same file.
     bin: { rovara: "bin/agentx.mjs", agentx: "bin/agentx.mjs" },
     engines: { node: NODE_ENGINE_RANGE },
+    // Only the Code API subpath is importable (the CLI is run through `bin`). The API files import zod, which a CLI-only install does not need: an optional peer.
+    exports: codeApi.exports,
+    sideEffects: false,
+    peerDependencies: codeApi.peerDependencies,
+    peerDependenciesMeta: Object.fromEntries(Object.keys(codeApi.peerDependencies).map((dependency) => [dependency, { optional: true }])),
     license: "MIT",
-    files: ["bin", "README.md", "LICENSE", "LICENSE-APACHE", "RELICENSED.md", "THIRD_PARTY_NOTICES"],
+    files: ["bin", "api", "README.md", "LICENSE", "LICENSE-APACHE", "RELICENSED.md", "THIRD_PARTY_NOTICES"],
     description: "Rovara Code installer and administration CLI",
     homepage: "https://rovara-dev.github.io/",
     publishConfig: { access: "public", registry: "https://registry.npmjs.org/" },
