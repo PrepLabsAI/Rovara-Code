@@ -293,7 +293,8 @@ A developer can share a task from their AI tool into a project's Slack channel, 
 to the channel (continue). A project's `developerTasks` settings decide whether sharing is required,
 the default mode and whether continue is allowed; see
 [docs/project-configuration.md](project-configuration.md#developer-tasks). To switch a shared task's
-mode, sign in as an admin (`agentx --env <env> login`) and run:
+mode, sign in as yourself (`agentx login <url>`) and run the command below. It works for a company
+owner or admin, or the project's administrator:
 
 ```sh
 agentx --env <env> admin task share-mode --task <task-id> --mode view|continue

@@ -85,7 +85,6 @@ export interface PreAuthHttpHooks {
 export interface AdminHttpHooks {
   adminChanges: AdminChangeDependencies | undefined;
   adminReads: AdminReadDependencies;
-  tasks: DeveloperTaskActions;
   retryProjectSetupAsAdministrator: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, executionId: string, body: unknown) => Promise<unknown>;
   routeSetupProposal: (dependencies: AwsBrokerDependencies, request: AdaptedHttpRequest, identity: AuthenticatedIdentity, body: unknown) => Promise<BrokerHttpResponse>;
   routeSetupApproval: (dependencies: AwsBrokerDependencies, request: AdaptedHttpRequest, identity: AuthenticatedIdentity, body: unknown) => Promise<BrokerHttpResponse>;
@@ -94,7 +93,6 @@ export interface AdminHttpHooks {
   putSlackBinding: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, teamId: string, channelId: string, body: unknown) => Promise<unknown>;
   deleteSlackBinding: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, teamId: string, channelId: string) => Promise<unknown>;
   cancelWorkspaceTask: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, workspaceId: string) => Promise<unknown>;
-  adminTaskShareMode: (dependencies: AwsBrokerDependencies, identity: AuthenticatedIdentity, taskId: string, body: unknown, tasks: DeveloperTaskActions) => Promise<unknown>;
 }
 
 // ---------------------------------------------------------------------------
@@ -552,8 +550,6 @@ async function dispatchAdminWorkspaceAndTaskOps(
   const cancelTask = /^\/v1\/admin\/workspaces\/([0-9a-f-]+)\/cancel$/.exec(url.pathname);
   if (request.method === "POST" && cancelTask?.[1]) return json(await hooks.cancelWorkspaceTask(dependencies, identity, cancelTask[1]), request.requestId, 202);
   // D1: the admin audit replay of an old workflow engine task round (/v1/admin/tasks/<id>/e2e-replay) is gone with that engine; `agentx admin task e2e-replay` went with it.
-  const taskShareMode = /^\/v1\/admin\/tasks\/([^/]+)\/share-mode$/.exec(url.pathname);
-  if (request.method === "POST" && taskShareMode?.[1]) return json(await hooks.adminTaskShareMode(dependencies, identity, taskShareMode[1], body, hooks.tasks), request.requestId);
   return undefined;
 }
 

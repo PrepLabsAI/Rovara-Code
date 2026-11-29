@@ -101,8 +101,9 @@ What is built today:
   `agentx mcp` gives that tool 11 Rovara tools. With them it lists the projects the developer may
   use, starts, checks, continues, shares, cancels and closes coding tasks, and opens pull requests.
 - **Sharing to Slack.** A developer can share a task into the project's Slack channel, view only
-  or open to the channel ("continue"). A project can require sharing, and an administrator can
-  switch a shared task's mode with `agentx admin task share-mode`.
+  or open to the channel ("continue"). A project can require sharing, and a company owner or
+  admin, or the project's administrator, can switch a shared task's mode with
+  `agentx admin task share-mode`.
 
 Not built yet:
 

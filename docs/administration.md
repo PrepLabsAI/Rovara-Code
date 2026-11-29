@@ -109,8 +109,9 @@ ends CANCELLED, its workspace is closed and its machine is released, and the pro
 as failed ("the setup check was stopped before it finished") until it is checked again. A check that
 does not finish within 50 minutes is ended the same way automatically.
 
-An administrator can also switch a task that a developer shared from an AI tool between view only
-and continue, within the project's `developerTasks` settings:
+A company owner or admin, or the project's administrator, can also switch a task that a developer
+shared from an AI tool between view only and continue, within the project's `developerTasks`
+settings. The command runs as you, signed in with `agentx login <url>`:
 
 ```sh
 agentx --env <name> admin task share-mode --task <task-id> --mode view|continue

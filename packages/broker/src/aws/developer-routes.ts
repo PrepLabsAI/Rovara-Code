@@ -2388,6 +2388,11 @@ export function developerTaskRouteDependencies(
       }
     },
     taskReaderPerson: (developerId, project, taskCompany, options) => taskReaderPerson(deps, developerId, project, taskCompany, options),
+    // #1673: the share mode route's rights, read live (a failed read is the retryable answer, membership-read.ts): the caller's company role, and their grant in a company's own partition.
+    callerCompanyRights: {
+      membership: () => readingMembership(async () => (deps.companies ?? deps.developer.companies)?.membershipOf?.(caller.developerId)),
+      projectRole: async (project, companyId) => (await projectGrant(memberActions(deps), project, caller.developerId, companyId))?.role,
+    },
     ...(!companySlackMode(deps) ? {} : { workspaceForTask: taskWorkspace, workspaceForProject }),
     channelMember: async (slackUserId, channelId, workspace) => {
       if (companySlackMode(deps) && (workspace === undefined || await callerWorkspace(deps, caller, { companyId: workspace.companyId }, workspace.teamId) === undefined)) throw new SlackWorkspaceRefused();

@@ -4,7 +4,7 @@ import { devRouteOf } from "./dev-route-scopes.js";
 import { withoutDesignReviewMoney } from "../core/task-flow/money-view.js";
 import type { SlackWorkspaceScope } from "@agentx/contracts";
 import { CompanyReadItemLimit, recordInCompany } from "./company-check.js";
-import { latestRevisionRowFor, requireNamedCompany } from "./company-layout.js";
+import { latestRevisionRowFor, namedCompany, requireNamedCompany } from "./company-layout.js";
 // Spec 025 FR-016 to FR-021: the developer task routes. Every task has its own workspace, reached
 // through the existing handlers (DeveloperTaskActions) with the task's owner key. Nothing here
 // reads the deployment mode (FR-024).
@@ -17,7 +17,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 
 import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
+import { AGENTX_CLI_CLIENT_ID, AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
 import { z } from "zod";
 import { channelLabel, decideMode, type BoundChannel } from "../developer/share.js";
 import { releaseConflict, releaseItems } from "../developer/limits.js";
@@ -111,6 +111,14 @@ export interface DeveloperTaskRouteDependencies extends Pick<TaskPeopleEffectsDe
   issuer?: string;
   /** Lane E2: the core's own handlers, for a task stamped `core` (engine-boundary.ts). Absent: a core task reads exactly like a missing one here. */
   coreTasks?: CoreTaskEntry;
+  /**
+   * #1673: the caller's live company membership and their grant role on a project of a company, both read now: the share mode route's rights (`personMayChangeShareMode`).
+   * Absent: nobody may change a task's share mode here.
+   */
+  callerCompanyRights?: {
+    membership(): Promise<{ companyId: string; role: string } | undefined>;
+    projectRole(project: string, companyId: string): Promise<"developer" | "administrator" | undefined>;
+  };
   /** Spec 061 slice 2: the Slack service's request queue, for "Ask AgentX to reply to this comment"; without it the page says AgentX can't answer here. */
   slackRequestQueue?: SlackRequestQueue;
   now(): number;
@@ -1393,12 +1401,12 @@ async function attemptAdminShareMode(
 
 /**
  * C25 (owner answer to Q2, 2026-09-29): an AgentX admin switches a shared task between view only and
- * continue, within the latest revision's policy. The broker's admin route has already checked the
- * admin claim and the project's administrator membership (FR-015). An admin cannot share a private
- * task (sharing stays the developer's choice), move it to another channel, or change a closed task.
+ * continue, within the latest revision's policy. The share mode route has already checked who may
+ * (`personMayChangeShareMode`). An admin cannot share a private task (sharing stays the developer's
+ * choice), move it to another channel, or change a closed task.
  * Ruling F5 (D22): the answer is the task's ID and share only, never its title or results.
  */
-export async function adminShareMode(deps: ShareModeDependencies, admin: ShareAdmin, task: DeveloperTaskRecord, value: unknown): Promise<{ task: { taskId: string; share?: DeveloperTaskShare } }> {
+async function adminShareMode(deps: ShareModeDependencies, admin: ShareAdmin, task: DeveloperTaskRecord, value: unknown): Promise<{ task: { taskId: string; share?: DeveloperTaskShare } }> {
   const request = parse(AdminShareModeRequestSchema, value, deps, "admin-share-mode");
   const turns = turnTable(deps);
   const idempotencyKey = shareIdempotencyKey(task, request.requestId);
@@ -1415,6 +1423,48 @@ export async function adminShareMode(deps: ShareModeDependencies, admin: ShareAd
     if (step.done) return adminShareAnswer(current);
   }
   throw agentXError("WORKSPACE_BUSY", "the task changed while switching its mode; try again");
+}
+
+/** #1673: `POST /v1/dev/tasks/{taskId}/share-mode`, `rovara admin task share-mode` as the person signed in with `rovara login`. */
+const TASK_SHARE_MODE_PATH = /^\/v1\/dev\/tasks\/([^/]+)\/share-mode$/;
+
+/**
+ * #1673: who may change a shared task's mode: a live owner or admin of the task's own company, or the holder of the administrator grant on the task's project in that
+ * company (its own partition). Both are read now, never taken from a claim or the request. No company layer here, or a task with no named company: nobody.
+ */
+async function personMayChangeShareMode(deps: DeveloperTaskRouteDependencies, task: DeveloperTaskRecord): Promise<boolean> {
+  const company = namedCompany(typeof task.companyId === "string" ? task.companyId : undefined);
+  const rights = deps.callerCompanyRights;
+  if (company === undefined || rights === undefined) return false;
+  const membership = await rights.membership();
+  if (membership?.companyId !== company) return false;
+  return membership.role === "owner" || membership.role === "admin" || await rights.projectRole(task.project, company) === "administrator";
+}
+
+/** The person the share's audit record names: the sign-in they used (the Rovara CLI's, or a full-access client's) and their developer ID and name. */
+function personAsShareAdmin(caller: DeveloperCaller): ShareAdmin {
+  const name = caller.name.trim().slice(0, 200);
+  return { issuer: `sign-in-client:${caller.clientId ?? AGENTX_CLI_CLIENT_ID}`, subject: caller.developerId, ...(name === "" ? {} : { displayName: name }) };
+}
+
+/**
+ * #1673: a task that does not exist, is not the core's, is another company's or is one this person may not change all get a missing task's answer, as the neighbouring task
+ * routes give: the route never says whether another company's task exists. The body is read only after that.
+ */
+async function changeShareModeAsPerson(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, taskId: string): Promise<unknown> {
+  if (!await isCoreTask(deps, taskId)) return answerAsMissing(taskId);
+  const task = await get<DeveloperTaskRecord>(deps, taskKey(taskId));
+  if (task === undefined || !await personMayChangeShareMode(deps, task)) return answerAsMissing(taskId);
+  return adminShareMode(deps, personAsShareAdmin(caller), task, requestJson(request));
+}
+
+function requestJson(request: AdaptedHttpRequest): unknown {
+  if (request.body === undefined || request.body === "") return {};
+  try {
+    return JSON.parse(request.body) as unknown;
+  } catch {
+    throw agentXError("CONFIG_INVALID", "the request body is not JSON");
+  }
 }
 
 
@@ -1474,6 +1524,8 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
     if (url.searchParams.get("involved") === "1") return involvedOnCore(deps.coreTasks, request, caller);
     return listTasks(deps, caller, url);
   }
+  const shareMode = request.method === "POST" ? TASK_SHARE_MODE_PATH.exec(url.pathname) : null;
+  if (shareMode !== null) return changeShareModeAsPerson(deps, caller, request, safeDecode(shareMode[1]!));
   // Lane E2: a task's route goes by the task's stored engine. A task the core owns is answered by the core's own handlers (or refused), never by the readers below.
   // Matched by string, not by a path pattern, so the route inventory (named-scopes) reads no new route here.
   const entry = parseTaskEntryRoute(url.pathname);
