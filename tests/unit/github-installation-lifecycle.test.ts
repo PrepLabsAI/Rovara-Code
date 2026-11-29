@@ -17,7 +17,6 @@ async function setup() {
   const db = new FakeDynamoDb();
   let now = Date.parse(NOW);
   const store = new GithubInstallationBindings(db, "state", () => now);
-  db.set({ pk: "GITHUB_INSTALLATION_BINDING", sk: "BACKFILL" });
   expect(await store.claimPerson(A, { installationId: 101, accountLogin: "acme" }, ADA, { accountType: "Organization" })).toBe("bound");
   expect(await store.claimPerson(B, { installationId: 202, accountLogin: "beta" }, BEA)).toBe("bound");
   return { db, store, tick: (ms = 1000) => { now += ms; } };
@@ -117,7 +116,7 @@ describe("disconnect", () => {
     expect(db.get(`ORG#${A}#GITHUB_INSTALLATIONS`, "INSTALLATION#101")).toBeUndefined();
     expect(db.find((item) => item.pk === "GITHUB_INSTALLATION#101" && String(item.sk).startsWith("AUDIT#DISCONNECT#"))[0]).toMatchObject({ actor: ADA, companyId: A, accountLogin: "acme" });
     expect(db.find((item) => item.pk === "GITHUB_INSTALLATION#101" && String(item.sk).startsWith("AUDIT#CLAIM#"))).toHaveLength(1);
-    expect(await store.ownerOf(101)).toBeUndefined();
+    expect((await store.ownersOf([101]))[0]).toBeUndefined();
     expect(companyRows(db, B)).toBe(beforeB);
     expect(await store.companyInstallations(A)).toEqual([]);
   });

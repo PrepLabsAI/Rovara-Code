@@ -144,8 +144,9 @@ describe("R2-F1 lane 1: a named company's revisions come from its own partition"
     w.db.set({ pk: `MEMBER#${LEGACY}`, sk: "PROJECT#old-app", projectName: "old-app", role: "developer" });
     w.db.set({ pk: "PROJECT#old-app", sk: "REV#0001", definition: { name: "old-app", revision: 3, repositories: [{ name: "r", url: "https://github.com/acme/r", defaultBranch: "main" }] } });
     w.project(A, "old-app", 5);
-    expect((await w.access(LEGACY)).body.projects).toEqual([]);
-    expect((await w.read(LEGACY, "old-app")).status).toBe(404);
+    // A membership in the built-in placeholder is no company: the access check refuses it.
+    expect((await w.access(LEGACY)).body).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect((await w.read(LEGACY, "old-app")).status).toBe(401);
   });
 
   it("the latest revision in the core's order: the catalog pointer (an approved candidate too), else the newest non-candidate; an unparsable newest is no revision", async () => {
@@ -324,7 +325,7 @@ describe("R2-F1 lane 1: a named company's revisions come from its own partition"
     const ID = "00000000-0000-4000-8000-00000000000e";
     w.db.set({ pk: `WORKSPACE#${ID}`, sk: "META", entityType: "WORKSPACE", [WORKSPACE_PROJECT_INDEX.partitionKey]: "old-app", [WORKSPACE_PROJECT_INDEX.sortKey]: TIME,
       id: ID, ownerKey: "o".repeat(64), projectName: "old-app", projectRevision: 1, deploymentMode: "ec2-ebs", rootPath: "/mnt/workspace", status: "READY", activeOperationId: null, fence: 1, createdAt: TIME, updatedAt: TIME });
-    expect((await w.call(LEGACY, "GET", "/v1/dev/workspaces")).body.workspaces).toEqual([]);
+    expect((await w.call(LEGACY, "GET", "/v1/dev/workspaces")).body.workspaces).toBeUndefined();
   });
 });
 

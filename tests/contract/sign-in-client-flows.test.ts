@@ -149,14 +149,15 @@ describe("Rovara refuses a client's token (FR-003)", () => {
 });
 
 describe("administrator, recorded at sign-in (FR-005)", () => {
-  it("is set for a company sign-in carrying the claim, and never for one without it or for Slack", async () => {
+  // #1650: the flag is granted only in the install's own company (install-company-signin.test.ts); with no company layer there is none, so nobody gets it.
+  it("is never set with no company layer, with the claim or without it, or for Slack", async () => {
     const { h, register, signIn, exchange } = harness();
     await register();
     await exchange(codeOf(await signIn("oidc", "ada")));
     await exchange(codeOf(await signIn("oidc", "bo")));
     await exchange(codeOf(await signIn("slack", "U0MAYA001")));
     const administrator = (developerId: string) => sessions(h).find((session) => session.developerId === developerId)?.administrator;
-    expect(administrator(ownerKeyForSubject(OIDC_ISSUER, "ada"))).toBe(true);
+    expect(administrator(ownerKeyForSubject(OIDC_ISSUER, "ada"))).toBeUndefined();
     expect(administrator(ownerKeyForSubject(OIDC_ISSUER, "bo"))).toBeUndefined();
     expect(administrator(ownerKeyForSubject("https://slack.com", "U0MAYA001"))).toBeUndefined();
   });

@@ -11,8 +11,7 @@ it("the real broker refuses a webhook bound to another company exactly like an u
   const { GithubInstallationBindings } = await import("../../packages/broker/src/aws/github-credentials.js");
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim("org_aaaaaaaaaaaaaaaaaaaa", 77, "shared-account", "operator");
+  await bindings.claimOperator("org_aaaaaaaaaaaaaaaaaaaa", { installationId: 77, accountLogin: "shared-account" });
   const { handler } = createBroker({ extra: { documentClient: db, githubBindings: bindings,
     githubWebhookSecret: async () => "fixture-only", githubPullRequests: { verifyWebhookRepository: async () => true } } });
   seedLinkedProject(db, "org_bbbbbbbbbbbbbbbbbbbb");
@@ -47,8 +46,7 @@ it("#1650: the old engine's worker grant exchange finds its project by name only
   const operationId = "550e8400-e29b-41d4-a716-446655440011";
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim("org_aaaaaaaaaaaaaaaaaaaa", 77, "shared-account", "operator");
+  await bindings.claimOperator("org_aaaaaaaaaaaaaaaaaaaa", { installationId: 77, accountLogin: "shared-account" });
   let minted = 0;
   const grants = new RepositoryGrantService(Buffer.alloc(32, 1), async () => { minted++; return { username: "fixture" }; });
   const repository = { credentialRef: "github", repositoryUrl: "https://github.com/example/demo.git", access: "clone" as const };
@@ -70,8 +68,7 @@ it.each([ "connectors/github/tools"])("the GitHub MCP route refuses a foreign in
   const { ownerKeyForSubject } = await import("../../packages/broker/src/aws/lambda.js");
   const { call, orchestratorPrincipal } = await import("../support/slack-broker.js");
   const db = new FakeDynamoDb(); const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim("org_aaaaaaaaaaaaaaaaaaaa", 77, "shared-account", "operator");
+  await bindings.claimOperator("org_aaaaaaaaaaaaaaaaaaaa", { installationId: 77, accountLogin: "shared-account" });
   let minted = 0;
   const { handler } = createBroker({ extra: { documentClient: db, githubBindings: bindings,
     githubPullRequests: { installationIdFor: async () => 77 }, githubMcp: { credentials: async () => { minted++; throw new Error("mint reached"); } } } });
@@ -96,8 +93,7 @@ it.each(["github/tools?repository=demo"])("#1650, two companies: grants in compa
   const { call, orchestratorPrincipal } = await import("../support/slack-broker.js");
   const A = "org_aaaaaaaaaaaaaaaaaaaa", B = "org_bbbbbbbbbbbbbbbbbbbb";
   const db = new FakeDynamoDb(); const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(A, 77, "shared-account", "operator");
+  await bindings.claimOperator(A, { installationId: 77, accountLogin: "shared-account" });
   let minted = 0;
   const { handler } = createBroker({ extra: { documentClient: db, githubBindings: bindings,
     githubPullRequests: { installationIdFor: async () => 77 }, githubMcp: { credentials: async () => { minted++; throw new Error("mint reached"); } } } });

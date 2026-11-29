@@ -34,9 +34,8 @@ async function hosted(options: { company?: string; role?: Role; administrator?: 
   const h = companyRouteHarness();
   const bindings = new GithubInstallationBindings(h.db, "State");
   // Staging: the backfill marker is written, so an installation with no binding row belongs to nobody.
-  await bindings.backfill(async () => []);
-  await bindings.claim(STAGING_COMPANY, STAGING_INSTALLATION, "acme-staging", "operator-lambda");
-  await bindings.claim(OTHER, OTHER_INSTALLATION, "other-co", "operator-lambda");
+  await bindings.claimOperator(STAGING_COMPANY, { installationId: STAGING_INSTALLATION, accountLogin: "acme-staging" });
+  await bindings.claimOperator(OTHER, { installationId: OTHER_INSTALLATION, accountLogin: "other-co" });
   // As the PR 19 tests sign in: the Rovara administrator by OIDC, a company owner/admin/member by Slack.
   // The install administrator signs in through the install's own OIDC: a session the sign-in server marked as the shared method, in their company.
   const amr = options.administrator === true ? "oidc" : "slack";

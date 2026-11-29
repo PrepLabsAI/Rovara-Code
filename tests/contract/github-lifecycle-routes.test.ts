@@ -44,7 +44,6 @@ async function world() {
     db.set({ pk: `SESSION#${SESSIONS[id]}`, sk: "META", sessionId: SESSIONS[id], developerId: id, amr: "slack", clientId: "web-app", startedAt: new Date(NOW - 60_000).toISOString(), endsAt: NOW / 1000 + 3600 });
   }
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(MEMBER, A, "member"); join(OTHER, B, "owner");
-  db.set({ pk: "GITHUB_INSTALLATION_BINDING", sk: "BACKFILL" });
   const bindings = new GithubInstallationBindings(db, "State", () => NOW);
   expect(await bindings.claimPerson(A, { installationId: 101, accountLogin: "acme" }, OWNER, { accountType: "Organization" })).toBe("bound");
   expect(await bindings.claimPerson(B, { installationId: 202, accountLogin: "beta" }, OTHER)).toBe("bound");

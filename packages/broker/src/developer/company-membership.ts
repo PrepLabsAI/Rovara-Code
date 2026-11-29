@@ -4,7 +4,6 @@ import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteComma
 import { z } from "zod";
 import { IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, companyScoped } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
-import { ownerKeyForSubject } from "../aws/lambda.js";
 import { emailIndexKey } from "./store.js";
 import { CompanyMember, CompanyMemberRefusal, MemberListInput, MEMBER_CHANGED, MEMBER_LAST_OWNER, MEMBER_REVOKED, MEMBER_ONLY_OWNER, MEMBER_SUCCESSOR_INVALID, memberCursor, memberCursorPerson } from "./company-member-contract.js";
 import { CompanyIssuerRecord, CompanyIssuerSettings, companyIssuerKey } from "./company-issuer.js";
@@ -45,7 +44,7 @@ export const CompanyInviteLink = z.object({
 type Member = z.infer<typeof CompanyMember>;
 export const companyMemberKey = (companyId: string, personId: string) => ({ pk: companyScoped(OrgIdSchema.parse(companyId), "MEMBERS"), sk: `MEMBER#${CompanyPersonId.parse(personId)}` });
 export type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
-/** `viaPreapproval`: DEC 254b (f), this very call wrote the membership by consuming a live pre-approval (never an existing member, a legacy join or a lost race). */
+/** `viaPreapproval`: DEC 254b (f), this very call wrote the membership by consuming a live pre-approval (never an existing member or a lost race). */
 /**
  * DEC 254zzz84 (5): what a removal with a hand-over fences inside the removal's own transaction: the role the remover saw (the target's snapshot CAS
  * then holds it), and the successor, who must be a live member of the same company (any role) at the moment the removal commits.
@@ -82,7 +81,8 @@ export class CompanySignInStore {
   }
   async companyExists(companyId: string): Promise<boolean> {
     if (!OrgIdSchema.safeParse(companyId).success) return false;
-    if (companyId === IMPLICIT_COMPANY_ID) return true;
+    // #1650: the built-in placeholder is no company anyone joins or signs in to.
+    if (companyId === IMPLICIT_COMPANY_ID) return false;
     const found = CompanyRecord.safeParse(await this.read(companyKey(companyId)));
     return found.success && found.data.companyId === companyId;
   }
@@ -115,30 +115,24 @@ export class CompanySignInStore {
       const existing = await this.membership(input.personId);
       if (existing !== undefined) return this.memberResult(existing, input.companyId);
       if (!await this.companyExists(input.companyId)) return refused();
-      let legacy = false;
-      if (input.companyId === IMPLICIT_COMPANY_ID) {
-        const developer = z.object({ entityType: z.literal("DEVELOPER"), provider: z.enum(["slack", "oidc"]), issuer: z.string().min(1), subject: z.string().min(1), revoked: z.literal(false), firstSignInAt: z.iso.datetime(), companyless: z.unknown().optional(), mergedInto: z.unknown().optional() }).safeParse(await this.read({ pk: `DEVELOPER#${input.personId}`, sk: "META" }));
-        // DEC 253z: a record first written by a sign-in with no company is never "legacy": that person joins only by invitation or their own company. SLACK-LINK-L2: nor is a record that points at a person (`mergedInto`): never a seat of its own.
-        legacy = developer.success && developer.data.companyless === undefined && developer.data.mergedInto === undefined && ownerKeyForSubject(developer.data.issuer, developer.data.subject) === input.personId;
-      }
+      // #1650: a pre-approval is the only way in (the legacy seat in the built-in company is gone: companyExists refuses it above).
       const key = input.email === undefined || !CompanyEmail.safeParse(input.email).success ? undefined : preapprovalKey(input.companyId, input.email);
-      const approval = !legacy && key !== undefined ? CompanyPreapproval.safeParse(await this.read(key)) : undefined;
-      if (!legacy && (!approval?.success || approval.data.status !== "live" || approval.data.expiresAt <= this.seconds())) return refused();
-      const member: Member = { entityType: "COMPANY_MEMBERSHIP", personId: input.personId, companyId: input.companyId, role: legacy ? "member" : approval!.data!.role, joinedAt: this.iso(), joinedVia: legacy ? "legacy" : "preapproval" };
-      const writes: Write[] = [{ Put: { TableName: this.input.tableName, Item: { ...membershipKey(input.personId), ...member }, ConditionExpression: "attribute_not_exists(pk)" } }, this.memberMirror(member)];
-      if (!legacy) writes.push({ Update: { TableName: this.input.tableName, Key: key!,
+      const approval = key === undefined ? undefined : CompanyPreapproval.safeParse(await this.read(key));
+      if (key === undefined || !approval?.success || approval.data.status !== "live" || approval.data.expiresAt <= this.seconds()) return refused();
+      const member: Member = { entityType: "COMPANY_MEMBERSHIP", personId: input.personId, companyId: input.companyId, role: approval.data.role, joinedAt: this.iso(), joinedVia: "preapproval" };
+      const writes: Write[] = [{ Put: { TableName: this.input.tableName, Item: { ...membershipKey(input.personId), ...member }, ConditionExpression: "attribute_not_exists(pk)" } }, this.memberMirror(member), { Update: { TableName: this.input.tableName, Key: key,
         UpdateExpression: "SET #status = :used, usedBy = :person, usedAt = :at",
         ConditionExpression: "#status = :live AND expiresAt > :now AND expiresAt = :expires AND #role = :role AND createdAt = :created",
         ExpressionAttributeNames: { "#status": "status", "#role": "role" },
-        ExpressionAttributeValues: { ":used": "used", ":person": input.personId, ":at": this.iso(), ":live": "live", ":now": this.seconds(), ":expires": approval!.data!.expiresAt, ":role": approval!.data!.role, ":created": approval!.data!.createdAt },
-      } });
+        ExpressionAttributeValues: { ":used": "used", ":person": input.personId, ":at": this.iso(), ":live": "live", ":now": this.seconds(), ":expires": approval.data.expiresAt, ":role": approval.data.role, ":created": approval.data.createdAt },
+      } }];
       try { await this.input.documentClient.send(new TransactWriteCommand({ TransactItems: writes })); }
       catch (error) {
         if (!lostTheSeatRace(error)) throw error;
         const won = await this.membership(input.personId);
         return won === undefined ? refused() : this.memberResult(won, input.companyId);
       }
-      return { ok: true, membership: member, ...(legacy ? {} : { viaPreapproval: true as const }) };
+      return { ok: true, membership: member, viaPreapproval: true };
     } catch (error) { return isUnreadableMembershipRow(error) ? refused() : { ok: false, reason: "not_invited", readFailed: true }; }
   }
   /**

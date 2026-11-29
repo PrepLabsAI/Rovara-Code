@@ -111,7 +111,7 @@ describe("person erase: what it removes", () => {
     expect(fetched).toEqual([]);
   });
 
-  it("in the implicit company, a legacy task whose record and index row name no company is erased (the repo's company rule)", async () => {
+  it("#1650: a legacy task whose record and index row name no company is no company's, so even an erase for the built-in placeholder leaves it", async () => {
     const w = world();
     const legacy = await task(w, MALLORY, IMPLICIT_COMPANY_ID);
     // Rewrite both rows the way the legacy path wrote them: no company named at all.
@@ -119,9 +119,10 @@ describe("person erase: what it removes", () => {
     await w.store.put({ item: strip((await w.store.get(taskKey(legacy.taskId)))!) });
     const index = (await w.store.query({ pk: `DEVELOPER#${MALLORY}` })).items;
     for (const row of index) await w.store.put({ item: strip(row) });
+    const before = left(w, legacy.prefixes);
     const receipt = await erasePerson(w.deps, { companyId: IMPLICIT_COMPANY_ID, personId: MALLORY, by: ADMIN, requestId: REQ });
-    expect(receipt).toMatchObject({ evidence: "done", counts: { erased: 1 } });
-    expect(left(w, legacy.prefixes)).toBe(0);
+    expect(receipt).toMatchObject({ evidence: "done", counts: { erased: 0 } });
+    expect(left(w, legacy.prefixes)).toBe(before);
   });
 
   it("removes the person's in-app inbox rows in this company only, and nobody else's", async () => {

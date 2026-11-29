@@ -11,6 +11,7 @@ import { companySelfCreateThroughLambda, routeDeveloperRequest, type DeveloperRo
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { CompanyInviteStore, INVITE_CODES_PK, INVITE_LOG_PK, SELF_CREATE_TRIES_PER_HOUR } from "../../packages/broker/src/developer/company-invites.js";
 import { CompanySignInStore, companyKey, companyMemberKey } from "../../packages/broker/src/developer/company-membership.js";
+import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { companyOperator } from "../../packages/broker/src/developer/company-operator.js";
 import { COMPANY_CHECKED_ROUTES } from "../support/company-route-harness.js";
 import { identityHarness, ISSUER, OIDC_ISSUER } from "../support/developer-fakes.js";
@@ -108,11 +109,11 @@ describe("a sign-in with no company (DEC 253z)", () => {
     expect(w.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toEqual([]);
   });
 
-  it("a legacy person (a record from before, unmarked) joins the built-in company as before, never no company", async () => {
+  it("#1650: a legacy person (a record from before, unmarked) is not invited: never seated in the built-in placeholder, never no company", async () => {
     const w = world();
     await w.deps.store.upsertDeveloper({ developerId: person("legacy"), provider: "oidc", issuer: OIDC_ISSUER, subject: "legacy", displayName: "Legacy" });
-    const signed = await w.signIn("legacy");
-    expect((await w.access(signed.access)).body).toMatchObject({ companyId: IMPLICIT_COMPANY_ID, companyRole: "member" });
+    expect((await w.signIn("legacy")).refused).toBe("not invited");
+    expect(w.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toEqual([]);
     expect(w.db.get(`DEVELOPER#${person("legacy")}`, "META")).not.toHaveProperty("companyless");
   });
 
@@ -395,7 +396,9 @@ describe("POST /v1/dev/company (DEC 253z, 254a)", () => {
 
   it("a CLI token is refused in fixed words before anything is forwarded, even for a signed-in member", async () => {
     const w = world();
-    await w.deps.store.upsertDeveloper({ developerId: person("legacy"), provider: "oidc", issuer: OIDC_ISSUER, subject: "legacy", displayName: "Legacy" });
+    // A member of the install's own company (#1612), signed in with the CLI.
+    w.deps.installCompany = new InstallCompanyStore({ company: w.deps.company!, documentClient: w.db, tableName: "signin", now: w.now, newCompanyId: () => "org_" + "i".repeat(20) });
+    await w.deps.installCompany.ensure({ name: "Install" });
     const cli = await w.signIn("legacy", "agentx-cli");
     expect(cli.access).toBeDefined();
     const answer = await w.create(cli.access, { name: "Acme", inviteCode: (await w.code()).code });

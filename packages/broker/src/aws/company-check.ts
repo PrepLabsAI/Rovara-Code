@@ -58,10 +58,14 @@ export function companyMembershipFromDynamo(client: { send(command: unknown): Pr
  */
 export async function resolveCompany(reader: CompanyMembershipReader | undefined, personId: string): Promise<string | undefined> {
   if (reader === undefined) return undefined;
+  let placeholder = false;
   try {
     const company = OrgIdSchema.safeParse(await reader.companyOf(personId));
-    if (company.success) return company.data;
+    if (company.success && company.data !== IMPLICIT_COMPANY_ID) return company.data;
+    // #1650: a membership in the built-in placeholder is no company: the not-in-a-company refusal, so no caller ever receives the placeholder.
+    if (company.success) placeholder = true;
   } catch (error) { throw isMembershipReadFailure(error) ? error : membershipReadFailed(); /* A reader that threw FAILED: no cause of its own belongs in a caller's response, and absence is never inferred from it. */ }
+  if (placeholder) throw agentXError("FORBIDDEN", NOT_IN_A_COMPANY_MESSAGE);
   throw await noCompanyRefusal(reader, personId);
 }
 
@@ -85,7 +89,8 @@ export async function resolveAdminCompany(reader: CompanyMembershipReader | unde
   let value: unknown;
   try { value = await reader.companyOf(personId); } catch (error) { throw isMembershipReadFailure(error) ? error : membershipReadFailed(); }
   const company = OrgIdSchema.safeParse(value);
-  if (company.success) return company.data;
+  // #1650: the built-in placeholder is no company (the clean "no company" refusal).
+  if (company.success && company.data !== IMPLICIT_COMPANY_ID) return company.data;
   throw refusal();
 }
 

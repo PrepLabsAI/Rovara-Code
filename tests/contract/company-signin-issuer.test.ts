@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { companyScoped } from "@agentx/contracts";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
+import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { companyIssuerProvider, companyIssuerSecretName } from "../../packages/broker/src/developer/company-issuer.js";
 import { fakeOidc, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_ISSUER, routeFetch, T0 } from "../support/developer-fakes.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -76,7 +77,9 @@ it.each(["secretDown", "discoveryDown"] as const)("a company %s failure gives fi
   await h.create(COMPANY_B.orgId);
   const other = await h.signInCompany(COMPANY_B.orgId);
   expect((await h.exchange(new URL(other.headers.location!).searchParams.get("code")!)).status).toBe(200);
-  await h.operator({ kind: "company-preapprove", companyId: "org_00000000000000000000", email: "shared@example.test", role: "member", expiresInHours: 24 });
+  // #1650: the install's own Slack workspace signs a person in to the install's company (never the built-in placeholder).
+  h.deps.installCompany = new InstallCompanyStore({ company: h.company, documentClient: h.db, tableName: "signin", now: h.now, newCompanyId: () => "org_" + "i".repeat(20) });
+  await h.deps.installCompany.ensure({ name: "Install" });
   const slack = await h.signIn("slack", "U0SHARED");
   expect((await h.exchange(slack.searchParams.get("code")!)).status).toBe(200);
 });

@@ -149,8 +149,8 @@ it.each([ "required-claim"])("runtime-refuses issuer %s with fixed words", async
 
 
 // Frozen ordinary broker outcomes; no runtime git/history reads. The legacy sign-in
-// response/item goldens in company-signin-goldens cover the rest of the flow.
-it.each([false, true].flatMap((enabled) => paths.flatMap((path) => ["oidc", "slack"].flatMap((amr) => ["on", "off", "cutoff"].map((policy) => ({ enabled, path, amr, policy }))))))("legacy bytes enabled=$enabled $path $amr $policy", async ({ enabled, path, amr, policy }) => {
+// response/item goldens in company-signin-goldens cover the rest of the flow. #1650: only with no membership reader; with one, the placeholder member is no company's (below).
+it.each([false].flatMap((enabled) => paths.flatMap((path) => ["oidc", "slack"].flatMap((amr) => ["on", "off", "cutoff"].map((policy) => ({ enabled, path, amr, policy }))))))("legacy bytes enabled=$enabled $path $amr $policy", async ({ enabled, path, amr, policy }) => {
   const h = await world(path);
   h.db.set({ ...h.row("COMPANY_MEMBERSHIP"), companyId: IMPLICIT_COMPANY_ID });
   const session = h.db.get(h.session.pk as string, "META")!; delete session.companyId;
@@ -193,7 +193,8 @@ it.each(paths.flatMap((path) => ["on", "off", "cutoff"].map((policy) => ({ path,
     catch (error) { return { status: (error as { statusCode: number }).statusCode, message: (error as Error).message }; }
   };
   const baseline = await run();
-  expect(baseline.status).toBe(policy === "on" || (path === "browser" && policy === "off") ? 200 : 401);
+  // #1650: a membership and session in the built-in placeholder are no company's: refused, whatever the policy.
+  expect(baseline.status).toBe(401);
   for (const settings of [{ enabled: true, since: 0 }, { enabled: false, since: h.now() / 1000 + 100 }, { enabled: "private-canary" }]) {
     h.db.set({ ...h.issuer(), pk: companyScoped(IMPLICIT_COMPANY_ID, "SIGNIN_ISSUER"), ...settings });
     expect(await run()).toEqual(baseline);

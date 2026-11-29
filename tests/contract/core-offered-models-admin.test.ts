@@ -179,7 +179,7 @@ describe(`GET ${CORE_OFFERED_MODELS_ADMIN_PATH} for an operator in no company (P
   const named = (company: string) => `${CORE_OFFERED_MODELS_ADMIN_PATH}?companyId=${encodeURIComponent(company)}`;
 
   it("answers 200 with the named company's list, and only that company's, without reading the operator's membership", async () => {
-    for (const [company, expected] of [[ORG_A, ["claude-sonnet-5-5", "zai.glm-5"]], [ORG_B, ["claude-sonnet-5-5"]], [IMPLICIT_COMPANY_ID, ["claude-sonnet-5-5", "zai.glm-4.7"]]] as const) {
+    for (const [company, expected] of [[ORG_A, ["claude-sonnet-5-5", "zai.glm-5"]], [ORG_B, ["claude-sonnet-5-5"]]] as const) {
       const w = await world();
       const answer = await adminCall(w.handler, { method: "GET", path: named(company) });
       expect(answer.status, company).toBe(200);
@@ -187,6 +187,10 @@ describe(`GET ${CORE_OFFERED_MODELS_ADMIN_PATH} for an operator in no company (P
       expect(w.asked, company).toEqual([company]);
       expect(w.membershipAsked, company).toEqual([]);
     }
+    // #1650: the built-in placeholder is no company with offered models: refused as unknown, and no list is asked for.
+    const w = await world();
+    expect(await adminCall(w.handler, { method: "GET", path: named(IMPLICIT_COMPANY_ID) })).toMatchObject({ status: 400 });
+    expect(w.asked).toEqual([]);
   });
 
   it("an operator who IS a member of A may still name B (the agent model is the install's), and gets B's list, not A's", async () => {
@@ -229,9 +233,9 @@ describe(`GET ${CORE_OFFERED_MODELS_ADMIN_PATH} for an operator in no company (P
     expect(w.asked).toEqual([]);
   });
 
-  it("only the built-in company is known where developer sign-in (Code's company records) is not set up", async () => {
+  it("no company is known where developer sign-in (Code's company records) is not set up (#1650: not even the built-in placeholder)", async () => {
     const { handler } = await createAdminBroker({ coreOfferedModels: async (company: string) => lists.get(company)! });
-    expect(await adminCall(handler, { method: "GET", path: named(IMPLICIT_COMPANY_ID) })).toMatchObject({ status: 200 });
+    expect(await adminCall(handler, { method: "GET", path: named(IMPLICIT_COMPANY_ID) })).toMatchObject({ status: 400 });
     expect(await adminCall(handler, { method: "GET", path: named(ORG_A) })).toMatchObject({ status: 400 });
   });
 
@@ -281,7 +285,7 @@ describe(`GET ${CORE_OFFERED_MODELS_ADMIN_PATH} for an operator in no company (P
     const check = (value: string, company?: string) => requireGatewayOffers({ key: "coreEngine.agentModel", env: "staging", value, session: SESSION, fetch: fetchImpl, ...(company === undefined ? {} : { company }) });
     await expect(check("zai.glm-5", ORG_A)).resolves.toBeUndefined();
     expect(g.urls).toEqual([`${GATEWAY}/v1/service/companies/${ORG_A}/offered-models`]);
-    await expect(check("zai.glm-5", IMPLICIT_COMPANY_ID)).rejects.toThrow("the model gateway does not offer zai.glm-5 to this company; it offers zai.glm-4.7, claude-sonnet-5-5; nothing changed");
+    await expect(check("zai.glm-5", IMPLICIT_COMPANY_ID)).rejects.toThrow(`coreEngine.agentModel was not changed: ${IMPLICIT_COMPANY_ID} is not one of the companies on staging, so zai.glm-5 cannot be checked for it`);
     await expect(check("zai.glm-5")).rejects.toThrow("coreEngine.agentModel was not changed: this computer's admin sign-in for staging is not a member of a company, so name the company whose offered models to check: agentx --env staging config set coreEngine.agentModel zai.glm-5 --company <company id>; nothing changed");
     await expect(check("zai.glm-5", "org_unknowncompany000000")).rejects.toThrow("coreEngine.agentModel was not changed: org_unknowncompany000000 is not one of the companies on staging, so zai.glm-5 cannot be checked for it");
     const before = g.urls.length;

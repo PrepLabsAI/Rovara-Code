@@ -91,8 +91,7 @@ beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; }
 async function companyBroker(connectorCredentials?: ConnectorCredentialsConfiguration) {
   const db = new FakeDynamoDb();
   const githubBindings = new GithubInstallationBindings(db, "state");
-  await githubBindings.backfill(async () => []);
-  await githubBindings.claim(COMPANY, INSTALLATION, "example", "operator");
+  await githubBindings.claimOperator(COMPANY, { installationId: INSTALLATION, accountLogin: "example" });
   const credentialRegistry = connectorCredentials === undefined ? undefined : new CredentialRegistry({ ...connectorCredentials, documentClient: db as never, tableName: "state" });
   const { brokerInput, handler } = createBroker({
     slack: false,

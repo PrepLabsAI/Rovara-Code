@@ -32,8 +32,7 @@ beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; }
 async function brokerWithPayments() {
   const db = new FakeDynamoDb();
   const githubBindings = new GithubInstallationBindings(db, "state");
-  await githubBindings.backfill(async () => []);
-  await githubBindings.claim(COMPANY, INSTALLATION, "example", "operator");
+  await githubBindings.claimOperator(COMPANY, { installationId: INSTALLATION, accountLogin: "example" });
   const { brokerInput } = createBroker({ slack: false, extra: {
     documentClient: db, githubBindings,
     githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => INSTALLATION) },

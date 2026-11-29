@@ -30,7 +30,8 @@ export interface OfferedModelsCompanyInputs {
 }
 
 async function companyIsKnown(signIn: OfferedModelsCompanyInputs["signIn"], companyId: string): Promise<boolean> {
-  if (companyId === IMPLICIT_COMPANY_ID) return true;
+  // #1650: the built-in placeholder is no company with offered models.
+  if (companyId === IMPLICIT_COMPANY_ID) return false;
   if (signIn === undefined) return false;
   const key = companyKey(companyId);
   let stored: unknown;

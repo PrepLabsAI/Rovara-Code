@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { IMPLICIT_COMPANY_ID, SignInClientRecordSchema, signInClientKey } from "@agentx/contracts";
 import { signinCompanyWorld } from "../support/signin-company-world.js";
+import { InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { httpEvent, authorizeQuery, VERIFIER } from "../support/developer-fakes.js";
 
@@ -12,6 +13,12 @@ const call = (h: ReturnType<typeof signinCompanyWorld>, event: unknown) => h.han
 const put = (h: ReturnType<typeof signinCompanyWorld>, companyId: string, clientId = "web-app", audience = clientId) => call(h, { kind: "put-sign-in-client", companyId, client: { ...client(clientId, audience), companyId } });
 const list = (h: ReturnType<typeof signinCompanyWorld>, companyId: string) => call(h, { kind: "list-sign-in-clients", companyId });
 const remove = (h: ReturnType<typeof signinCompanyWorld>, companyId: string, clientId = "web-app") => call(h, { kind: "remove-sign-in-client", companyId, clientId });
+const INSTALL = "org_" + "i".repeat(20);
+/** #1650: an install-level client's company-log row is the install's own company's, so the operator's write needs one. */
+const installed = async (h: ReturnType<typeof signinCompanyWorld>) => {
+  h.deps.installCompany = new InstallCompanyStore({ company: h.company, documentClient: h.db, tableName: "signin", now: h.now, newCompanyId: () => INSTALL });
+  await h.deps.installCompany.ensure({ name: "Install" });
+};
 
 it("strict records accept either company ownership or operator install level, never both", () => {
   expect(SignInClientRecordSchema.safeParse({ ...client(), companyId: A }).success).toBe(true);
@@ -83,23 +90,31 @@ it.each(["malformed", "duplicate", "missing", "paginated", "over-limit", "bytes"
   expect(h.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")).toBeDefined();
 });
 
-it("accepts exactly 100 clients but refuses a 101st; legacy rows are implicit", async () => {
+it("accepts exactly 100 clients but refuses a 101st; #1650: rows naming no company are nobody's, and no call names none or the placeholder", async () => {
   const h = signinCompanyWorld();
   for (let i = 0; i < 100; i++) h.db.set({ ...signInClientKey(`app-${i}`), entityType: "SIGN_IN_CLIENT", ...client(`app-${i}`) });
-  expect(await list(h, IMPLICIT_COMPANY_ID)).toMatchObject({ ok: true, clients: expect.any(Array) as unknown });
   expect(await list(h, A)).toEqual({ ok: true, clients: [] });
   expect(await put(h, A, "overflow-app")).toEqual({ ok: false, error: "invalid_request" });
-  expect(await put(h, IMPLICIT_COMPANY_ID, "app-0")).toEqual({ ok: true });
+  const before = JSON.stringify(h.db.find(() => true));
+  for (const companyId of [IMPLICIT_COMPANY_ID, undefined]) {
+    expect(await call(h, { kind: "list-sign-in-clients", ...(companyId === undefined ? {} : { companyId }) })).toEqual({ ok: false, error: "invalid_request" });
+    expect(await call(h, { kind: "put-sign-in-client", ...(companyId === undefined ? {} : { companyId }), client: client("app-0") })).toEqual({ ok: false, error: "invalid_request" });
+    expect(await call(h, { kind: "remove-sign-in-client", ...(companyId === undefined ? {} : { companyId }), clientId: "app-0" })).toEqual({ ok: false, error: "invalid_request" });
+  }
+  expect(JSON.stringify(h.db.find(() => true))).toBe(before);
 });
 
 it("only the operator installs an install-level client; company lists hide it", async () => {
   const h = signinCompanyWorld();
+  // #1650: with no install company there is no company log to write its row under.
+  expect(await call(h, { kind: "company-signin-client-set", client: { ...client(), installLevel: true } })).toEqual({ ok: false, error: "invalid_request" });
+  await installed(h);
   expect(await call(h, { kind: "put-sign-in-client", companyId: A, client: { ...client(), installLevel: true } })).toEqual({ ok: false, error: "invalid_request" });
   expect(await call(h, { kind: "company-signin-client-set", client: { ...client(), installLevel: true } })).toEqual({ ok: true });
   expect(await list(h, A)).toEqual({ ok: true, clients: [] });
-  expect(await list(h, IMPLICIT_COMPANY_ID)).toEqual({ ok: true, clients: [] });
+  expect(await list(h, INSTALL)).toEqual({ ok: true, clients: [] });
   expect(await remove(h, A)).toEqual({ ok: true, removed: false });
-  expect(h.db.find((row) => row.event === "company-signin-client-set")).toHaveLength(1);
+  expect(h.db.find((row) => row.event === "company-signin-client-set")).toEqual([expect.objectContaining({ pk: expect.stringContaining(INSTALL) as unknown })]);
 });
 
 const codeOf = (answer: { headers: Record<string, string> }) => new URL(answer.headers.location!).searchParams.get("code")!;
@@ -122,7 +137,7 @@ it("company client selects its issuer and binds code and refresh to live members
 });
 
 it("install-level client signs in each company's verified member", async () => {
-  const h = signinCompanyWorld(); await h.create(A); await h.create(B);
+  const h = signinCompanyWorld(); await h.create(A); await h.create(B); await installed(h);
   expect(await call(h, { kind: "company-signin-client-set", client: { ...client(), installLevel: true } })).toEqual({ ok: true });
   for (const c of [A, B]) expect((await exchange(h, codeOf(await h.signInCompany(c, "person", "shared@example.test", { client_id: "web-app" })))).statusCode).toBe(200);
 });
@@ -221,13 +236,13 @@ it("a client's stolen code or refresh cannot mint for a foreign company's member
 });
 
 it("the web app marker is the operator's, on an install-level client: a company administrator's write is refused whatever it names (DEC 236h)", async () => {
-  const h = signinCompanyWorld();
+  const h = signinCompanyWorld(); await installed(h);
   const webApp = { ...client(), fullAccess: true, secretHash: "f".repeat(64), webApp: true };
   // A company's own write, by the sign-in server's put event: refused, nothing stored.
   expect(await call(h, { kind: "put-sign-in-client", companyId: A, client: { ...webApp, companyId: A } })).toEqual({ ok: false, error: "invalid_request" });
   expect(h.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")).toBeUndefined();
-  // The operator's write of a client that is not install-level (the implicit company's own) is refused too: the marker belongs only on an install-level client.
-  expect(await call(h, { kind: "company-signin-client-set", client: { ...webApp } })).toEqual({ ok: false, error: "unavailable" });
+  // The operator's write of a client that is not install-level is refused too (#1650: naming no company, it is nobody's): the marker belongs only on an install-level client.
+  expect(await call(h, { kind: "company-signin-client-set", client: { ...webApp } })).toEqual({ ok: false, error: "invalid_request" });
   expect(h.db.get("SIGNIN_CLIENTS", "CLIENT#web-app")).toBeUndefined();
   // The operator's install-level client carries it.
   expect(await call(h, { kind: "company-signin-client-set", client: { ...webApp, installLevel: true } })).toEqual({ ok: true });
@@ -275,7 +290,7 @@ it.each(["put", "remove"] as const)("a late revision conflict rolls back the ent
 it("the total registry byte cap applies across valid rows under the item limit", async () => {
   const h = signinCompanyWorld();
   for (let i = 0; i < 50; i++) h.db.set({ ...signInClientKey(`app-${i}`), entityType: "SIGN_IN_CLIENT", ...client(`app-${i}`), redirectUris: Array.from({ length: 10 }, () => "x".repeat(2_000)) });
-  expect(await list(h, IMPLICIT_COMPANY_ID)).toEqual({ ok: false, error: "unavailable" });
+  expect(await list(h, A)).toEqual({ ok: false, error: "unavailable" });
   expect(await put(h, A)).toEqual({ ok: false, error: "invalid_request" });
 });
 
@@ -291,10 +306,10 @@ it("a client reassigned during the provider callback cannot join or write a prof
 it("a 101-row complete snapshot is refused even without a revision row", async () => {
   const h = signinCompanyWorld();
   for (let i = 0; i < 101; i++) h.db.set({ ...signInClientKey(`app-${i}`), entityType: "SIGN_IN_CLIENT", ...client(`app-${i}`) });
-  expect(await list(h, IMPLICIT_COMPANY_ID)).toEqual({ ok: false, error: "unavailable" });
+  expect(await list(h, A)).toEqual({ ok: false, error: "unavailable" });
 });
 it.each([{ entityType: "OTHER" }, { sk: "WRONG" }])("registry snapshot runtime validates row identity: %j", async (damage) => {
   const h = signinCompanyWorld(); const send = h.db.send.bind(h.db);
   vi.spyOn(h.db, "send").mockImplementation(async (command) => command instanceof QueryCommand ? { Items: [{ ...signInClientKey("web-app"), entityType: "SIGN_IN_CLIENT", ...client(), ...damage }] } : send(command));
-  expect(await list(h, IMPLICIT_COMPANY_ID)).toEqual({ ok: false, error: "unavailable" });
+  expect(await list(h, A)).toEqual({ ok: false, error: "unavailable" });
 });

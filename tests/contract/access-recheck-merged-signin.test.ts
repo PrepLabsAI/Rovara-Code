@@ -12,22 +12,26 @@ const FIRST = "a".repeat(64), MIDDLE = "b".repeat(64), PERSON = "c".repeat(64), 
 const layouts = ["code-company", "install-company", "legacy"] as const;
 type Layout = typeof layouts[number];
 
-function world(layout: Layout, method: "oidc" | "slack" = "oidc", tokenClient = "web-app", companyId: string = IMPLICIT_COMPANY_ID) {
+// #1650: a membership in the built-in placeholder is no company, so the company layout's person is in a real company, signed in through the install's shared method.
+const CODE_COMPANY = "org_recheckcompanyaaaaaa";
+const SESSION = "5e551011-0000-4000-8000-000000000001";
+function world(layout: Layout, method: "oidc" | "slack" = "oidc", tokenClient = "web-app", companyId: string = CODE_COMPANY) {
   const db = new FakeDynamoDb({ seed: 21 });
   const reads: Array<{ pk: string; consistent: boolean }> = [];
   const writes: string[] = [];
-  const claims: Record<string, unknown> = { azp: tokenClient, iss: "https://signin.example.test", aud: DEVELOPER_TOKEN_AUDIENCE, env: "test", sub: PERSON, sid: "session", amr: method };
+  const claims: Record<string, unknown> = { azp: tokenClient, iss: "https://signin.example.test", aud: DEVELOPER_TOKEN_AUDIENCE, env: "test", sub: PERSON, sid: SESSION, amr: method };
   const person = (id: string, extra: Record<string, unknown> = {}) => db.set({
     pk: `DEVELOPER#${id}`, sk: "META", developerId: id, provider: method, displayName: id === PERSON ? "Casey" : "Other",
     revoked: false, ...extra,
   });
   person(PERSON); person(OTHER); person(FIRST, { mergedInto: PERSON, slackTeamId: "T0FIRST" });
-  db.set({ pk: "SESSION#session", sk: "META", sessionId: "session", developerId: PERSON, amr: method, signedInId: FIRST,
+  db.set({ pk: `SESSION#${SESSION}`, sk: "META", sessionId: SESSION, developerId: PERSON, amr: method, signedInId: FIRST,
     clientId: "web-app", startedAt: TIME, endsAt: NOW / 1000 + 3600 });
   db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app",
     redirectUris: ["https://web.example.test/callback"], loopback: false, installLevel: true, fullAccess: true, createdAt: TIME, updatedAt: TIME, updatedBy: "admin" });
   if (layout === "code-company") {
     db.set({ ...membershipKey(PERSON), entityType: "COMPANY_MEMBERSHIP", personId: PERSON, companyId, role: "member", joinedAt: TIME });
+    db.set({ ...db.get(`SESSION#${SESSION}`, "META")!, companyId, installMethod: true });
   } else if (layout === "install-company") {
     db.set({ pk: `DEVELOPER_ORG#${PERSON}`, sk: "ORG", orgId: IMPLICIT_COMPANY_ID });
     db.set({ pk: `ORG#${IMPLICIT_COMPANY_ID}`, sk: `MEMBER#${PERSON}`, role: "member" });
@@ -57,7 +61,7 @@ function world(layout: Layout, method: "oidc" | "slack" = "oidc", tokenClient = 
     }
   };
   const access = () => request("POST", "/v1/dev/access");
-  const changeSession = (extra: Record<string, unknown>) => db.set({ ...db.get("SESSION#session", "META")!, ...extra });
+  const changeSession = (extra: Record<string, unknown>) => db.set({ ...db.get(`SESSION#${SESSION}`, "META")!, ...extra });
   const refusal = async () => {
     changeSession({ revokedAt: TIME });
     const answer = await access();
@@ -188,7 +192,7 @@ function pathWorld(path: AccessPath) {
     }
     if (path === "CLI") return w.request("GET", "/v1/dev/projects");
     // The browser's opaque cookie identifies the server-side session, never token claims.
-    w.db.set({ ...w.db.get("SESSION#session", "META")!, pk: `SESSION#${cookieId}`, sessionId: cookieId, reviewExpiresAt: NOW / 1000 + 86400 });
+    w.db.set({ ...w.db.get(`SESSION#${SESSION}`, "META")!, pk: `SESSION#${cookieId}`, sessionId: cookieId, reviewExpiresAt: NOW / 1000 + 86400 });
     try { return { status: 200, body: await authenticateDeveloperSessionId(w.deps, cookieId) }; }
     catch (error) {
       if (!(error instanceof AgentXError)) throw error;

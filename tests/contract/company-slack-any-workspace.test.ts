@@ -1,7 +1,7 @@
 // DEC 254e: with Code's company layer on, Slack is the shared sign-in method for every company: any Slack workspace may sign in, the company comes
 // only from live membership (or an invite), never from the workspace. And (DEC 254b, the import lane) a merged sign-in is seated as its survivor.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, SLACK_OIDC_ISSUER, companyInviteCodeHash } from "@agentx/contracts";
+import { SLACK_OIDC_ISSUER, companyInviteCodeHash } from "@agentx/contracts";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
 import { inviteLinkKey } from "../../packages/broker/src/developer/company-membership.js";
@@ -36,12 +36,11 @@ describe("Slack from any workspace (DEC 254e)", () => {
     const w = world();
     await w.setup();
     await w.operator({ kind: "company-preapprove", companyId: X, email: "invited@other.test", role: "member", expiresInHours: 24 });
-    await w.operator({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email: "invited@other.test", role: "member", expiresInHours: 24 });
     // The invite link (company=X) and a plain sign-in: neither spends the invite for the foreign workspace's asserted email.
     expect((await w.signIn("U0INVITE1", { slackTeam: OTHER, company: X })).refused).toBe("not invited");
     const plain = await w.signIn("U0INVITE1", { slackTeam: OTHER });
     expect((await w.access(plain.access)).body).not.toHaveProperty("companyId");
-    expect(w.db.find((row) => row.entityType === "COMPANY_PREAPPROVAL" && row.status === "live" && !String(row.pk).includes(B))).toHaveLength(2);
+    expect(w.db.find((row) => row.entityType === "COMPANY_PREAPPROVAL" && row.status === "live" && !String(row.pk).includes(B))).toHaveLength(1);
     expect(w.db.get(membershipKey(slackId(`${OTHER}:U0INVITE1`)).pk, "COMPANY")).toBeUndefined();
     // No email is kept for them: no email index row, no factor email.
     const record = w.db.get(`DEVELOPER#${slackId(`${OTHER}:U0INVITE1`)}`, "META")!;

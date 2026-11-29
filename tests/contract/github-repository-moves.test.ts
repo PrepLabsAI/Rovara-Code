@@ -2,7 +2,7 @@
 // setup-status read shows it on the repos row. Two companies throughout: A (acme, installation 101) and B (beta, installation 202), each with a project that names the SAME repository.
 import { createHmac } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { ProjectSetupChecklistSchema } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, ProjectSetupChecklistSchema } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { GithubInstallationBindings, REPOSITORY_MOVES_MAX, repositoryMovedKey } from "../../packages/broker/src/aws/github-credentials.js";
 import { SETUP_STATUS_UNREADABLE, readProjectSetupStatus } from "../../packages/broker/src/aws/project-setup-status.js";
@@ -20,7 +20,6 @@ const listed = (...names: string[]) => names.map((full_name, id) => ({ id: id + 
 
 function world() {
   const db = new FakeDynamoDb({ seed: 21 });
-  db.set({ pk: "GITHUB_INSTALLATION_BINDING", sk: "BACKFILL" });
   const bindings = new GithubInstallationBindings(db, "State", () => NOW);
   const logs: Array<Record<string, unknown>> = [];
   vi.spyOn(console, "log").mockImplementation((line: unknown) => { try { logs.push(JSON.parse(String(line)) as Record<string, unknown>); } catch { /* not a log line */ } });
@@ -28,7 +27,6 @@ function world() {
 }
 async function bound() {
   const w = world();
-  await w.bindings.claim(A, 101, "acme", "b".repeat(64)).catch(() => undefined);
   w.db.set({ pk: "GITHUB_INSTALLATION#101", sk: "BINDING", entityType: "GITHUB_INSTALLATION_BINDING", installationId: 101, accountLogin: "acme", companyId: A, boundAt: "2026-11-01T09:00:00.000Z", boundBy: "a".repeat(64) });
   w.db.set({ pk: "GITHUB_INSTALLATION#202", sk: "BINDING", entityType: "GITHUB_INSTALLATION_BINDING", installationId: 202, accountLogin: "beta", companyId: B, boundAt: "2026-11-01T09:00:00.000Z", boundBy: "c".repeat(64) });
   return w;
@@ -80,10 +78,14 @@ describe("installation_repositories removed", () => {
     expect((await send("installation_repositories", removed(101, "acme", ...names.slice(0, REPOSITORY_MOVES_MAX)), { delivery: D(2) })).statusCode).toBe(200);
     expect(marks(db, A)).toHaveLength(REPOSITORY_MOVES_MAX);
   });
-  it("before the backfill marker, an unbound installation is the implicit company's, as for pull request webhooks", async () => {
+  it("#1650: an unbound installation, or one bound to the built-in placeholder, writes no mark (never one under the placeholder)", async () => {
     const db = new FakeDynamoDb({ seed: 22 }); const bindings = new GithubInstallationBindings(db, "State", () => NOW);
-    expect((await webhook(db, bindings)("installation_repositories", removed(404, "legacy", "legacy/web"))).statusCode).toBe(200);
-    expect(db.find((item) => item.entityType === "GITHUB_REPOSITORY_MOVED")).toHaveLength(1);
+    db.set({ pk: "GITHUB_INSTALLATION#405", sk: "BINDING", entityType: "GITHUB_INSTALLATION_BINDING", installationId: 405, accountLogin: "legacy", companyId: IMPLICIT_COMPANY_ID, boundAt: "2026-11-01T09:00:00.000Z", boundBy: "operator-backfill" });
+    const send = webhook(db, bindings);
+    expect((await send("installation_repositories", removed(404, "legacy", "legacy/web"))).statusCode).toBe(200);
+    expect((await send("installation_repositories", removed(405, "legacy", "legacy/web"), { delivery: D(3) })).statusCode).toBe(200);
+    expect(db.find((item) => item.entityType === "GITHUB_REPOSITORY_MOVED")).toEqual([]);
+    expect(marks(db, IMPLICIT_COMPANY_ID)).toEqual([]);
   });
 });
 

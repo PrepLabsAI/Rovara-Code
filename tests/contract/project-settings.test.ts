@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { AgentXError, ON_THE_WEBSITE_MESSAGE, POLICY_FIELDS, POLICY_FIELD_SURFACES, policyFieldPageOnly, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, orgProjectCatalogKey, projectRevisionKey } from "@agentx/contracts";
+import { AgentXError, ON_THE_WEBSITE_MESSAGE, POLICY_FIELDS, POLICY_FIELD_SURFACES, policyFieldPageOnly, IMPLICIT_COMPANY_ID, orgProjectCatalogKey, projectRevisionKey } from "@agentx/contracts";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
 import { createProjectSettingsPolicySource } from "../../packages/broker/src/aws/project-settings.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -127,7 +127,8 @@ it("#1650: the built-in company has no projects: its caller is refused before an
   w.db.set({ pk: "PROJECT#web", sk: "REV#000000000001", entityType: "PROJECT", definition: { name: "web", revision: 1 } });
   w.db.set({ pk: `MEMBER#${person}`, sk: "PROJECT#web", projectName: "web", role: "administrator" });
   w.send.mockClear();
-  for (const method of ["GET", "PUT"]) await expect(w.call(method, { expectedRevision: 0, preset: "careful" })).rejects.toMatchObject({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
+  // A membership in the built-in placeholder is no company: refused at the access check, as one in no company.
+  for (const method of ["GET", "PUT"]) await expect(w.call(method, { expectedRevision: 0, preset: "careful" })).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
   expect(reads(w).some((input) => input.includes("PROJECT#web") || input.includes("PROJECT_CATALOG"))).toBe(false);
   expect(w.db.find((row) => row.entityType === "PROJECT_SETTINGS")).toEqual([]);
 });

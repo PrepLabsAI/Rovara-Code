@@ -31,8 +31,7 @@ type Answer = { status: number; body: Record<string, unknown> };
 async function companyBroker(options: { githubMcp?: GitHubMcpDependencies; connectorCredentials?: ConnectorCredentialsConfiguration; checkRepositoryAccess?: (repository: { credentialRef: string; url: string }) => Promise<void> } = {}) {
   const db = new FakeDynamoDb();
   const githubBindings = new GithubInstallationBindings(db, "state");
-  await githubBindings.backfill(async () => []);
-  await githubBindings.claim(COMPANY, INSTALLATION, "example", "operator");
+  await githubBindings.claimOperator(COMPANY, { installationId: INSTALLATION, accountLogin: "example" });
   const registry = options.connectorCredentials === undefined ? undefined : new CredentialRegistry({ ...options.connectorCredentials, documentClient: db as never, tableName: "state" });
   const { brokerInput, handler } = createBroker({
     slack: false,
