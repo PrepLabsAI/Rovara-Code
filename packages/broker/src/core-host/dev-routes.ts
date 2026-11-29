@@ -1125,7 +1125,7 @@ async function handleCreateScriptToken(
   scriptCaller: ScriptTokenCaller,
 ): Promise<BrokerResponse> {
   // Refuse the role before reading the body; core creation enforces it too.
-  if (scriptCaller.orgRole !== "owner" && scriptCaller.orgRole !== "admin") throw agentXError("FORBIDDEN", SCRIPT_TOKEN_CREATE_ADMIN_ONLY);
+  if (!roleMay(scriptCaller.orgRole, "keys.create")) throw agentXError("FORBIDDEN", SCRIPT_TOKEN_CREATE_ADMIN_ONLY);
   // Owner DEC 254zzz91: a long-lived credential is made only from the Rovara website's own client, never by a CLI or AI-tool token.
   if (ctx.caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
   const canRead = requireWired(ctx.target.wiring.canReadProject);
@@ -1149,7 +1149,7 @@ async function handleScriptTokenRoute(ctx: RouteContext): Promise<RouteOutcome> 
   // Read live for this request: the role controls creation and whether list/revoke reach every company token or only the caller's own.
   const scriptCaller: ScriptTokenCaller = { developerId: developerIdOf(ctx.caller.principal), personId: ctx.caller.principal.personId, orgId: ctx.companyId, orgRole: ctx.membership.role };
   if (tokens[1] === undefined && ctx.request.method === "POST") return await handleCreateScriptToken(ctx, deps, scriptCaller);
-  if (tokens[1] === undefined && ctx.request.method === "GET") return json(200, { canCreate: scriptCaller.orgRole === "owner" || scriptCaller.orgRole === "admin", tokens: await listScriptTokens(deps, scriptCaller, async (developerId) => (developerId === scriptCaller.developerId ? ctx.caller.principal.displayName : undefined)) });
+  if (tokens[1] === undefined && ctx.request.method === "GET") return json(200, { canCreate: roleMay(scriptCaller.orgRole, "keys.create"), tokens: await listScriptTokens(deps, scriptCaller, async (developerId) => (developerId === scriptCaller.developerId ? ctx.caller.principal.displayName : undefined)) });
   if (tokens[1] !== undefined && ctx.request.method === "POST") return json(200, { token: await revokeScriptToken(deps, scriptCaller, tokenIdOf(tokens[1])) });
   throw routeNotServed();
 }

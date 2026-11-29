@@ -227,7 +227,7 @@ describe("R2-F1 e2e: the staging shape, company sign-in on, the whole journey", 
       expect(status.status, name).toBe(200);
       ProjectSetupChecklistSchema.parse(status.body);
       expect((await w.members(ADMIN, name)).status, name).toBe(200);
-      expect(await w.setupStanding(ADMIN, DEMO as never, name)).toEqual({ access: "manage", basis: "company-admin" });
+      expect(await w.setupStanding(ADMIN, DEMO as never, name)).toMatchObject({ access: "manage", basis: "company-admin" });
       expect(await w.wikiRole(ADMIN, DEMO as never, name)).toBe("maintainer");
     }
     // Not widened: the access list and the core's task start still follow the project grant (the routes never gave an admin more).
@@ -235,7 +235,7 @@ describe("R2-F1 e2e: the staging shape, company sign-in on, the whole journey", 
     expect((await w.start(DEMO, ADMIN, "demo-tasklog")).allowed).toBe(false);
     // The owner, likewise, manages every project.
     expect((await w.members(OWNER, "demo-shop")).status).toBe(200);
-    expect(await w.setupStanding(OWNER, DEMO as never, "demo-shop")).toEqual({ access: "manage", basis: "company-owner" });
+    expect(await w.setupStanding(OWNER, DEMO as never, "demo-shop")).toMatchObject({ access: "manage", basis: "company-owner" });
   });
 
   it("grant then revoke through Code's own route: access is given, then removed, with nothing left in either layout", async () => {

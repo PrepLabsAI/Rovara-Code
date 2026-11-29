@@ -13,6 +13,7 @@
 // repeat (or a race of two) stops nothing more and answers the task as it is now; the same id used for another action on the task is refused.
 import { createHash } from "node:crypto";
 import { DeveloperTaskActionRequestSchema, INDEX_EXPIRY_ATTRIBUTE, agentXError, change, when, type OrgRole, type TransactItem } from "@agentx/contracts";
+import { roleMay } from "../../developer/role-may.js";
 import { recordAudit, stageAudit } from "./admission.js";
 import { taskNotFound } from "./access.js";
 import { cancelTask } from "./cancel.js";
@@ -64,7 +65,7 @@ export type StopAuthority = "owner" | "company-admin";
 /** What a stop answered: the task as it is after it, whether this request ran the stop (false for a repeat), and the stop's own answer when it ran. */
 export interface StopResult { task: TaskRecord; repeated: boolean; nothingRunning?: boolean; authority: StopAuthority }
 
-const isCompanyAdmin = (role: unknown): boolean => role === "owner" || role === "admin";
+const isCompanyAdmin = (role: unknown): boolean => roleMay(role, "task.stop");
 
 /** Who this caller is to the task, with the owner's live access fence (steps for the stop's claim) when they are its owner. */
 export interface StopStanding { authority: StopAuthority | "reader"; fence: readonly TransactItem[] }
