@@ -1,4 +1,5 @@
 // Wiki W0, through the real session: a wiki build's model asks for a `.env` with the file tools it really has (read, grep, find, ls), on a laptop's local tools. What comes back to the model never holds the secret.
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type Context } from "@earendil-works/pi-ai";
@@ -8,6 +9,9 @@ import { createFixtureDirectory } from "../fixtures/index.js";
 import { FAUX_MODEL, fauxModelRuntime } from "../support/faux-model.js";
 
 /** The text of the latest tool result the model was shown. */
+/** Pi's grep tool needs ripgrep; a CI runner without it answers "not available", which still must not leak. */
+const hasRipgrep = (() => { try { execFileSync("rg", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } })();
+
 const lastToolResult = (context: Context): string => {
   const results = context.messages.filter((message) => (message as { role?: string }).role === "toolResult") as Array<{ content: Array<{ text?: string }> }>;
   return (results[results.length - 1]?.content ?? []).map((part) => part.text ?? "").join("");
@@ -38,7 +42,7 @@ describe("the wiki writer's session cannot read a secret-shaped file", () => {
     try { await handle.prompt("write the page"); } finally { handle.dispose(); }
     expect(afterRead).toMatch(/not found/iu);
     for (const seen of [afterRead, afterSearch, afterList]) expect(seen).not.toContain("CANARY-ENV-VALUE");
-    expect(afterSearch).toContain("src/app.ts");
+    if (hasRipgrep) expect(afterSearch).toContain("src/app.ts");
     expect(afterSearch).not.toContain(".env");
     expect(afterList).toContain("src/");
     expect(afterList).not.toContain(".env");
