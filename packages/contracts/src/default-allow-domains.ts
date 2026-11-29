@@ -50,6 +50,8 @@ const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   // Docker Hub's layer storage for anonymous and Personal-plan pulls (Docker's allowlist page; found live on staging).
   // The exact bucket host only: a *.r2.cloudflarestorage.com wildcard would allow uploads to anyone's bucket.
   "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+  // Docker Hub layer store, S3 form (exact bucket host): the worker boot pulls the pinned node verifier image and Docker Hub may redirect its layers here (seen on prod 2026-11-29).
+  "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
   // Dev container base images and the toolchains their common features download (ruling R40)
   "mcr.microsoft.com", "*.data.mcr.microsoft.com", "nodejs.org",
   // AI providers (model proxy, ChatGPT plans)
