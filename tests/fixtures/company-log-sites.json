@@ -42,6 +42,7 @@
   "packages/broker/src/aws/turns.ts": 1,
   "packages/broker/src/aws/worker-machines/core-dispatch-host.ts": 1,
   "packages/broker/src/aws/worker-machines/dispatcher-core.ts": 1,
+  "packages/broker/src/aws/worker-machines/machine-size-pick.ts": 1,
   "packages/broker/src/chatgpt/task-model.ts": 1,
   "packages/broker/src/connections/store.ts": 2,
   "packages/broker/src/context-sources/install.ts": 1,
