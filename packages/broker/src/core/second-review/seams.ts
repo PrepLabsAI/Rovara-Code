@@ -19,6 +19,8 @@ export interface SecondReviewRoute {
 }
 
 export interface SecondReviewSeams {
+  /** Whether this model is served on the company's OWN credential (the gateway's reviewer row says so): its call is then checked after it runs (AdmissionRequest.ownKey). Absent or false: Rovara pays. */
+  ownKey?(model: ModelIdentifier): boolean;
   /** The models the install can serve for this project right now (its connected providers). Empty: not known, and the project's approved list stands in. */
   sources(project: string): Promise<readonly ModelIdentifier[]>;
   /** How `model` is reached: undefined when no usable route serves it (the model is left out of the plan). Never a person's own plan (the second reviewer is called by the install's key). */

@@ -173,6 +173,8 @@ export interface OperationRecord extends Operation {
   stopReason?: string;
   /** W-STOP: the spending limit that stopped the run (`stop.limit` of its result, or the cap the broker stopped it at), kept beside `stopReason`. The handlers of the end read this, never the error's words. */
   stopLimit?: string;
+  /** By how much a call on the customer's own key passed that limit (micro-dollars), when the gateway said so: the words say "went $X over". */
+  stopOverMicros?: number;
   stopRequestedAt?: string;
   /** The run ended without its usage reaching the broker (its worker did not answer a stop in time, or was lost): it owes a figure, settled from the model gateway's record of its calls on the next read of the task's spend. */
   usageUnflushed?: true;

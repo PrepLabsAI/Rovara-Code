@@ -69,6 +69,11 @@ export interface AdmissionRequest {
   subject?: PolicySubject;
   /** What the caller expects it to use. */
   estimate?: { tokens?: number; cost?: Cost };
+  /**
+   * The model call runs on the customer's OWN credential (their key, their Bedrock, their endpoint), not Rovara's: it is checked AFTER it runs (OPENROUTER-LIVE), so the allowance holds one micro and the call is refused only when
+   * a limit is already used up. Absent or false: Rovara pays, and the call's whole estimate must fit under the limit before it starts. Only a caller that KNOWS the source says it; Code's own allow-all ignores it.
+   */
+  ownKey?: true;
   /** Set on `task.start` only: the path and the flow options of the task about to start. Optional and additive; an adapter that does not read it behaves as before. */
   taskStart?: AdmissionTaskStart;
 }

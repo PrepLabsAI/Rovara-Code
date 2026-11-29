@@ -918,7 +918,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
    * The limit a spending stop blocked this step at (`StopLimit`: `task`, `project_task`, `company_day`, ...), beside `blockReason` (whose words are unchanged), so a client names the limit without reading the words. Only while the step is
    * BLOCKED by that stop: any other block drops it (`blockWorkflow`) and the broker's commit drops it when the workflow leaves BLOCKED. A string, read tolerantly: a limit a newer Code adds still reads.
    */
-  stop: z.object({ limit: z.string().min(1).max(40) }).optional(),
+  stop: z.object({ limit: z.string().min(1).max(40), overMicros: z.number().int().min(0).max(1_000_000_000_000).optional() }).optional(),
   /**
    * Review only: the tests (labels or commands, worker output, untrusted) AgentX's rerun found passed before this change
    * and fail now. Kept through a send-back so the coder hears of them; the next block or verification replaces them.

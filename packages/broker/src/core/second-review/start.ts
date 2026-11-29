@@ -39,6 +39,8 @@ const REASON_OF: Record<Extract<SecondReviewPlan, { run: false }>["reason"], Sec
 /** The stored opinion the previous review of this task left, when it was a default's (the plan then says whether the default moved on). */
 const previousOpinionOf = (task: { secondOpinion?: unknown }): StoredSecondOpinion | undefined => (task.secondOpinion ?? undefined) as StoredSecondOpinion | undefined;
 
+/** The admission request says the model runs on the company's own credential only when the seam knows it (the gateway's reviewer row says so). */
+const ownKeyOf = (seams: SecondReviewDeps["seams"], model: Parameters<NonNullable<SecondReviewDeps["seams"]["ownKey"]>>[0]): { ownKey?: true } => (seams.ownKey?.(model) === true ? { ownKey: true } : {});
 export async function prepareSecondReview(deps: SecondReviewDeps, input: SecondReviewStartInput): Promise<SecondReviewStart> {
   if (!isSecondReviewEnabled(deps)) return {};
   const candidate = input.task?.workflow?.candidate;
@@ -89,7 +91,7 @@ export async function prepareSecondReview(deps: SecondReviewDeps, input: SecondR
     const priceOf = deps.seams.price?.(plan.model);
     const estimateUsd = priceOf === undefined ? 0 : estimateSecondReviewUsd(priceOf, { input: SECOND_REVIEW_TYPICAL_REVIEW_TOKENS.input, maxOutput: SECOND_REVIEW_TYPICAL_REVIEW_TOKENS.output });
     const decision = await deps.admission.admit({
-      companyId: deps.companyId, idempotencyKey: `second-review:${input.task.taskId}:${randomUUID()}`, action: "model.call", projectName: input.task.project,
+      companyId: deps.companyId, idempotencyKey: `second-review:${input.task.taskId}:${randomUUID()}`, action: "model.call", projectName: input.task.project, ...ownKeyOf(deps.seams, plan.model),
       subject: { type: "task", id: input.task.taskId }, estimate: { cost: { micros: Math.round(estimateUsd * 1_000_000), currency: "USD" } },
     });
     if (!decision.allowed) return notRun("budget");
