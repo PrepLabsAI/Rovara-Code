@@ -56,6 +56,7 @@ import { registerRecordCommands, type RecordCommandContext } from "./record/regi
 import { registerSessionCommands } from "./session/register.js";
 import { registerCompanyCommands } from "./company/commands.js";
 import { registerProjectSettingsCommand } from "./project/settings.js";
+import { registerProjectSetupLimitsCommands } from "./project/setup-limits.js";
 import { loadDeploymentSettings, type DeploymentSettings } from "./deployment.js";
 import { installMcp, MCP_CLIENTS, runCommand, type McpClientKind, type McpInstallDeps } from "./mcp/install.js";
 import { runMcpServer, type McpServeDeps } from "./mcp/serve.js";
@@ -1375,6 +1376,8 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
   registerCompanyCommands(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text), tell: (line) => { services.stderr.write(`${line}\n`); }, confirmer: changeConfirmer });
   // #1699: `project settings <project>`.
   registerProjectSettingsCommand(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text) });
+  // #1700, #1701: `project setup-limits` and `project setup-limits set`.
+  registerProjectSetupLimitsCommands(program, { developerSession, developerEnv, globalOptions, write: (text) => services.stdout.write(text), tell: (line) => { services.stderr.write(`${line}\n`); }, confirmer: changeConfirmer });
 
   // SM5: `record sagemaker`. Runs on the customer's own computer against their own endpoint; no sign-in.
   registerRecordCommands(program, { write: (text) => services.stdout.write(text), json: (command) => globalOptions(command).json, version: CLI_VERSION, ...(dependencies.record ?? {}) });
