@@ -7,6 +7,8 @@ import type { DeveloperSessionDeps } from "../developer/session.js";
 import { formatSuccess } from "../output.js";
 import { appRequest, result, str, type AppResult, type Body } from "../session/app-request.js";
 import { companyInvite, companyInviteResend, companyInviteWithdraw, companyInvites, inviteHours } from "./invites.js";
+import { companyModel, companyModelSet, modelOrDefault } from "./engine-model.js";
+import { companyStepModelClear, companyStepModelSet, companyStepModels, stageOf, thinkingOf } from "./step-models.js";
 
 const ROLE_WORDS: Record<string, string> = { owner: "owner", admin: "administrator", member: "member" };
 
@@ -47,7 +49,7 @@ export interface CompanyCommandContext {
 
 export function registerCompanyCommands(program: Command, context: CompanyCommandContext): void {
   const print = (command: Command, answer: AppResult) => context.write(context.globalOptions(command).json ? formatSuccess({ env: answer.env, url: answer.url, ...answer.data }, true) : answer.text);
-  const company = program.command("company").description("your company on this Rovara: its name, ID, your role, how many members it has, and inviting teammates");
+  const company = program.command("company").description("your company on this Rovara: its name, ID, your role, its members and invites, and the AI models its tasks run on");
   company
     .command("show")
     .description("show your company's name, ID, your role in it and how many members it has")
@@ -81,6 +83,7 @@ export function registerCompanyCommands(program: Command, context: CompanyComman
     .option("--expires-in-hours <hours>", "how long the new link works, 1 to 720 hours (default 168, one week)")
     .action(async (email: string, options: { expiresInHours?: string }, command: Command) => print(command, await companyInviteResend(context.developerSession(), context.developerEnv(command), email, inviteHours(options.expiresInHours))));
   registerPeopleCommands(company, context, print);
+  registerModelCommands(company, context, print);
 }
 
 /** #1648: members, roles and removal (a company owner or administrator; the server checks the rules again). */
@@ -106,4 +109,51 @@ function registerPeopleCommands(company: Command, context: CompanyCommandContext
     .option("--to <member>", "the member who takes over their agents, chains, projects and open tasks (default: you)")
     .option("--yes", "make the change without asking", false)
     .action(async (member: string, options: { to?: string; yes: boolean }, command: Command) => print(command, await companyRemove(session(), context.developerEnv(command), member, options.to === undefined ? {} : { to: options.to }, io(options.yes))));
+}
+
+/** #1692, #1693, #1696-#1698: the company's model and each step's model (any member reads; a company owner or administrator changes; the server checks the rules again). */
+function registerModelCommands(company: Command, context: CompanyCommandContext, print: (command: Command, answer: AppResult) => void): void {
+  const io = (yes: boolean): ChangeIo => ({ tell: context.tell, confirm: context.confirmer(yes) });
+  const session = () => context.developerSession();
+  const model = company
+    .command("model")
+    .description("the AI model your company's tasks run on, where it comes from, and the models offered to your company now")
+    .action(async (_options: unknown, command: Command) => print(command, await companyModel(session(), context.developerEnv(command))));
+  model
+    .command("set")
+    .description("change the model your company's tasks run on, or go back to the install's default (a company owner or administrator); shows the change and asks first")
+    .argument("[model-id]", "a model offered to your company (rovara company model lists them)")
+    .option("--default", "go back to the install's default model", false)
+    .option("--yes", "make the change without asking", false)
+    .action(async (id: string | undefined, options: { default: boolean; yes: boolean }, command: Command) => {
+      const chosen = modelOrDefault(id, options.default);
+      print(command, await companyModelSet(session(), context.developerEnv(command), chosen, io(options.yes)));
+    });
+  const models = company
+    .command("models")
+    .description("the model each step of your company's tasks runs on (understand, plan, plan_check, build, code_review, security_review, pull_request), why, and its price")
+    .action(async (_options: unknown, command: Command) => print(command, await companyStepModels(session(), context.developerEnv(command))));
+  models
+    .command("set")
+    .description("set the model one step runs on (a company owner or administrator); steps that share a setting change together; shows the change and asks first")
+    .argument("<step>", "understand, plan, plan_check, build, code_review, security_review or pull_request")
+    .argument("<model-id>", "a model offered to your company (rovara company models lists them)")
+    .option("--thinking <level>", "the thinking level: off, minimal, low, medium or high")
+    .option("--fallback <model-id>", "a backup model offered to your company, used when the first cannot be")
+    .option("--yes", "make the change without asking", false)
+    .action(async (step: string, id: string, options: { thinking?: string; fallback?: string; yes: boolean }, command: Command) => {
+      const stage = stageOf(step);
+      const thinking = thinkingOf(options.thinking);
+      const flags = { ...(thinking === undefined ? {} : { thinking }), ...(options.fallback === undefined ? {} : { fallback: options.fallback }) };
+      print(command, await companyStepModelSet(session(), context.developerEnv(command), stage, id, flags, io(options.yes)));
+    });
+  models
+    .command("clear")
+    .description("clear the model set for one step, so it follows your company's model again (a company owner or administrator); shows the change and asks first")
+    .argument("<step>", "understand, plan, plan_check, build, code_review, security_review or pull_request")
+    .option("--yes", "make the change without asking", false)
+    .action(async (step: string, options: { yes: boolean }, command: Command) => {
+      const stage = stageOf(step);
+      print(command, await companyStepModelClear(session(), context.developerEnv(command), stage, io(options.yes)));
+    });
 }

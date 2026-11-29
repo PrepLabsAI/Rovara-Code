@@ -124,6 +124,22 @@ Use the project lifecycle API to preview an archive or restore before confirming
 Any company member can read the company's AI model. An owner or admin can choose a model from the offered list. If the company does not choose one, Rovara uses the default for the installation. If a chosen model is no longer offered, new tasks are refused until an owner or admin chooses another.
 <!-- Source: packages/broker/src/company-engine-model-routes.ts; PrepLabsAI/Rovara-Code#835. -->
 
+Each step of a task (understand, plan, plan check, build, code review, security review, pull request) can also run on its own model. A step with no model of its own follows the company's model. Understand and plan share one setting, and so do code review and security review: changing one changes both.
+
+From the command line:
+
+```
+rovara company model                                 # the company's model, where it comes from, and the models offered now
+rovara company model set claude-sonnet-5-5           # owner or admin; shows the change and asks first
+rovara company model set --default                   # back to the installation's default
+rovara company models                                # each step's model, why, and its price
+rovara company models set code_review claude-opus-5-5 [--thinking high] [--fallback <model-id>]
+rovara company models clear code_review              # the step follows the company's model again
+```
+
+A model must be on the list offered to your company now. `--yes` skips the question. If someone else changed the step models after the command read them, nothing changes: run it again.
+<!-- Source: packages/cli/src/company/engine-model.ts; packages/cli/src/company/step-models.ts; packages/broker/src/core-host/agent-model-routes.ts; PrepLabsAI/Rovara-Code#1692; PrepLabsAI/Rovara-Code#1696. -->
+
 An owner or admin can also choose the Claude model the company's lessons learn with, from the Claude models offered to the company. If the company does not choose one, Rovara uses the installation's learning model, Claude Haiku 5.5 by default. Lessons never learn with the company's task model. They learn on the company's own Anthropic account, within its limits.
 <!-- Source: packages/broker/src/aws/company-learning-model-routes.ts; DEC 254zzz63. -->
 
