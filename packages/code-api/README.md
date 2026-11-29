@@ -22,6 +22,12 @@ This folder's `package.json` is `private` on purpose, so a hand `npm publish` he
 
 The package ships compiled JavaScript and TypeScript types only (`dist/`), this README and the licence files. It holds the contracts, not the engine: it imports nothing but `zod` and its own files, and none of the broker's or worker's code.
 
+## The event formats (`src/events/`)
+
+`AuditEventV2` (an entry of the audit trail) and `UsageEventV1` (a charge: an AI call or machine time, revised from an estimate to a final amount under one id) are the formats of the shared event log.
+Each has a strict schema for a writer and a tolerant reader for a client (an unknown action, kind or purpose stays a string; an unknown member is dropped; a sensitive change never shows a value). `CODE_AUDIT_ACTIONS` lists only the
+actions Code itself emits; it is not the hosted product's catalog. **The formats are unfrozen**: nothing writes or collects them yet (a collector is a later step), so a field may still change until one exists. The latest revision of a charge wins, and its `time` is the time of the charge in every revision. Formats only: no store, no writer.
+
 ## Skew
 
 ```
