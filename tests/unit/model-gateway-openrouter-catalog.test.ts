@@ -147,6 +147,40 @@ describe("a bad list never replaces a good one", () => {
   });
 });
 
+describe("a price that vanishes or hides a fee", () => {
+  it("holds a known price for one run when the new row says 'price unknown' (a garbled feed cannot drop every max_price at once), and takes it once the next run says the same", () => {
+    const previous = snapshot(1, NOW - DAY, listOf([model("vendor/steady")]));
+    const garbled = [model("vendor/steady", { pricing: { prompt: "-1", completion: "-1" } })];
+    const first = built(garbled, previous);
+    expect(first.ok && first.entries.find((e) => e.id === "vendor/steady")).toMatchObject({ priceKnown: true, pricing: { prompt: "0.000001", completion: "0.000005" } });
+    if (!first.ok) throw new Error("refused");
+    expect(first.held).toBe(1);
+    const second = built(garbled, { ...previous, version: 2, entries: first.entries });
+    expect(second.ok && second.entries.find((e) => e.id === "vendor/steady")).toMatchObject({ priceKnown: false });
+  });
+
+  it("refuses the whole list when more than a fifth of the models that had a price lost it", () => {
+    const rows = (lost: number) => Array.from({ length: 100 }, (_, i) => model(`v/m-${String(i)}`, i < lost ? { pricing: { prompt: "-1", completion: "-1" } } : {}));
+    const previous = snapshot(1, NOW - DAY, rows(0));
+    expect(catalogFromModels(rows(20), NOW, { previous: previous.entries }).ok).toBe(true);
+    expect(catalogFromModels(rows(21), NOW, { previous: previous.entries })).toEqual({ ok: false, reason: "prices lost" });
+    // A model that was already "price unknown" going on being unknown is not a loss.
+    const routers = snapshot(1, NOW - DAY, rows(100));
+    expect(catalogFromModels(rows(100), NOW, { previous: routers.entries }).ok).toBe(true);
+  });
+
+  it("is free only when every price is zero, in every condition: a request fee or a reasoning fee is not free", () => {
+    const map = entries([
+      model("vendor/a:free", { pricing: { prompt: "0", completion: "0" } }),
+      model("vendor/b", { pricing: { prompt: "0", completion: "0", request: "0.01" } }),
+      model("vendor/c", { pricing: { prompt: "0", completion: "0", internal_reasoning: "0.000002" } }),
+      model("vendor/d", { pricing: { prompt: "0", completion: "0", overrides: [{ min_prompt_tokens: 100000, prompt: "0.000001" }] } }),
+    ]);
+    expect(map.get("vendor/a:free")).toMatchObject({ isFree: true });
+    for (const id of ["vendor/b", "vendor/c", "vendor/d"]) expect(map.get(id), id).toMatchObject({ priceKnown: true, isFree: false });
+  });
+});
+
 describe("the fetch", () => {
   const body = (rows: Json[]) => Buffer.from(JSON.stringify({ data: rows }));
   const fetchOf = (answer: () => Response): typeof fetch => async (input) => {

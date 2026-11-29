@@ -125,6 +125,8 @@ function pricesOf(table: Record<string, unknown> | undefined): { pricing: OpenRo
   }
   return { pricing: textOf(listed, false), worstCase: textOf(worst, true) };
 }
+/** Free means every held price is zero, in every condition: a request or reasoning fee is not free. */
+const allZero = (prices: OpenRouterListPrices): boolean => prices.prompt !== undefined && prices.completion !== undefined && Object.values(prices).every((amount) => amount === "0");
 const cleanName = (name: unknown, fallback: string): string => typeof name === "string" ? [...name].filter((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127).join("").slice(0, 200) : fallback;
 /** The row's id and `supported_parameters` when an agent can use the model (a name Rovara can offer, a text answer, tool calls), else undefined. */
 function usableModel(r: Record<string, unknown>): { id: string; supported: unknown[] } | undefined {
@@ -149,15 +151,20 @@ function rowOf(raw: unknown, now: number): Row | undefined {
   const priced = prices === "unknown" ? {} : prices;
   return {
     id: usable.id, ...slug, name: cleanName(r.name, usable.id),
-    priceKnown: prices !== "unknown", isFree: prices !== "unknown" && prices.pricing.prompt === "0" && prices.pricing.completion === "0", ...priced,
+    priceKnown: prices !== "unknown", isFree: prices !== "unknown" && allZero(prices.worstCase), ...priced,
     contextLength: window, maxCompletion: whole(longest) && longest >= 1 && longest <= 10_000_000 ? longest : null,
     supportsReasoning: usable.supported.includes("reasoning"), expirationDate,
   };
 }
 
-/** A prompt or completion price that moved 100 times or more, or between zero and not zero. */
+/**
+ * A prompt or completion price that moved 100 times or more, between zero and not zero, or from a known price to none (a garbled feed must not drop every price at once). Only the
+ * prompt and completion prices are compared: the condition prices, `request` and `internal_reasoning` can move unheld, which cannot overspend because the call's price cap is sent at the worst
+ * case (a rise makes OpenRouter refuse the call, a fall only lowers the hold).
+ */
 function drifted(next: OpenRouterListPrices | undefined, last: OpenRouterListPrices | undefined): boolean {
-  if (next === undefined || last === undefined) return false;
+  if (last === undefined) return false;
+  if (next === undefined) return true;
   for (const key of ["prompt", "completion"] as const) {
     const a = parseUsd(next[key]) ?? 0n; const b = parseUsd(last[key]) ?? 0n;
     if (a === b) continue;
@@ -178,6 +185,12 @@ function heldRow(row: Row, last: OpenRouterCatalogEntry | undefined): OpenRouter
     contextLength: row.contextLength, maxCompletion: row.maxCompletion, supportsReasoning: row.supportsReasoning, expirationDate: row.expirationDate,
   }, candidate);
 }
+/** Why a list is not believed, or undefined: too few models, a fifth of the last list gone, or a fifth of the priced models arriving with no price. */
+function listRefused(n: { size: number; min: number; before: number; priced: number; lost: number }): string | undefined {
+  if (n.size < n.min) return "too few models";
+  if (n.size < n.before * SHRINK_FLOOR) return "list shrank";
+  return n.lost * 5 > n.priced ? "prices lost" : undefined;
+}
 /** OpenRouter's rows from its answer (the whole answer or its `data`), or undefined. */
 const rowsOf = (data: unknown): unknown[] | undefined => Array.isArray(data) ? data : Array.isArray(record(data)?.data) ? record(data)!.data as unknown[] : undefined;
 /**
@@ -188,16 +201,19 @@ export function catalogFromModels(data: unknown, now: number, options: { previou
   const rows = rowsOf(data);
   if (rows === undefined || rows.length > MAX_ENTRIES_PER_SOURCE || !whole(now)) return { ok: false, reason: "invalid source" };
   const previous = new Map((options.previous ?? []).map((entry) => [entry.id, entry]));
-  const byId = new Map<string, OpenRouterCatalogEntry>(); let skipped = 0; let held = 0;
+  const byId = new Map<string, OpenRouterCatalogEntry>(); let skipped = 0; let held = 0; let lost = 0;
+  // More than a fifth of the models that had a price arriving with none (counted on the rows as OpenRouter sent them, before any one-run hold) means the feed is not believed.
+  const priced = [...previous.values()].filter((entry) => entry.priceKnown).length;
   for (const raw of rows) {
     const row = rowOf(raw, now);
     if (row === undefined || byId.has(row.id)) { skipped++; continue; }
+    if (!row.priceKnown && previous.get(row.id)?.priceKnown === true) lost++;
     const kept = heldRow(row, previous.get(row.id));
     if (kept !== undefined) held++;
     byId.set(row.id, kept ?? seal(row));
   }
-  if (byId.size < (options.minModels ?? MIN_OPENROUTER_MODELS)) return { ok: false, reason: "too few models" };
-  if (byId.size < previous.size * SHRINK_FLOOR) return { ok: false, reason: "list shrank" };
+  const refused = listRefused({ size: byId.size, min: options.minModels ?? MIN_OPENROUTER_MODELS, before: previous.size, priced, lost });
+  if (refused !== undefined) return { ok: false, reason: refused };
   return { ok: true, entries: [...byId.values()].sort((a, b) => a.id < b.id ? -1 : 1), skipped, held };
 }
 
