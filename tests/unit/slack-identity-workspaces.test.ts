@@ -1,7 +1,8 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as identity from "../../packages/broker/src/aws/developer-identity.js";
-import { SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
-import { identityHarness } from "../support/developer-fakes.js";
+import { createSlackWorkspaceBindings, listSlackWorkspaceScopes, SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
+import { BOT_TOKEN, identityHarness, TEAM } from "../support/developer-fakes.js";
+import { person, sharedSignInWorld, X } from "../support/company-shared-signin-world.js";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 const A = { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0AAAAAAA" };
 const B = { companyId: "org_bbbbbbbbbbbbbbbbbbbb", teamId: "T0BBBBBBB" };
@@ -61,25 +62,89 @@ it("slackTeamCompanyFromWorkspaces returns the bound company and turns SlackWork
   expect(await resolve("T0UNBOUND")).toBeUndefined();
 });
 
-it("createCompanySlackDirectory looks up emails only through a company's single bound Slack workspace", async () => {
-  const lookups: Array<{ workspace: unknown; email: string }> = [];
+it("createCompanySlackDirectory tries the company's workspaces in order: the first found wins, else unavailable if any could not answer, else none (#1680)", async () => {
+  const answers: Record<string, { userId: string } | "none" | "unavailable" | Error> = {};
+  const asked: string[] = [];
+  const lists: Record<string, () => Promise<Array<typeof A>>> = {
+    [A.companyId]: async () => ["T0AAAAAA1", "T0AAAAAA2", "T0AAAAAA3"].map((teamId) => ({ companyId: A.companyId, teamId })),
+    [B.companyId]: async () => [],
+    "org_cccccccccccccccccccc": async () => { throw new SlackWorkspaceRefused(); },
+  };
   const companyDirectory = identity.createCompanySlackDirectory({
-    listWorkspaces: async (companyId) => {
-      if (companyId === A.companyId) return [A];
-      if (companyId === B.companyId) return [B, { companyId: B.companyId, teamId: "T0BBBBBB2" }];
-      if (companyId === "org_cccccccccccccccccccc") throw new SlackWorkspaceRefused();
-      return [];
+    listWorkspaces: (companyId) => lists[companyId]!(),
+    directoryForWorkspace: async (workspace) => {
+      const { teamId } = workspace as typeof A;
+      const answer = answers[teamId]!;
+      if (answer instanceof Error) throw answer;
+      return { lookupByEmail: async () => { asked.push(teamId); return answer; } };
     },
-    directoryForWorkspace: async (workspace) => ({
-      lookupByEmail: async (email) => {
-        lookups.push({ workspace, email });
-        return { userId: USER };
-      },
-    }),
   });
-  expect(await companyDirectory(A.companyId).lookupByEmail("ada@acme.test")).toEqual({ userId: USER });
-  expect(lookups).toEqual([{ workspace: A, email: "ada@acme.test" }]);
-  expect(await companyDirectory(B.companyId).lookupByEmail("ada@beta.test")).toBe("none");
-  expect(await companyDirectory("org_dddddddddddddddddddd").lookupByEmail("ada@none.test")).toBe("none");
-  expect(await companyDirectory("org_cccccccccccccccccccc").lookupByEmail("ada@err.test")).toBe("unavailable");
+  const lookup = (companyId: string) => companyDirectory(companyId).lookupByEmail("ada@acme.test");
+  Object.assign(answers, { T0AAAAAA1: "unavailable", T0AAAAAA2: { userId: "U0FOUND01" }, T0AAAAAA3: { userId: "U0LATER01" } });
+  expect(await lookup(A.companyId)).toEqual({ userId: "U0FOUND01" });
+  expect(asked).toEqual(["T0AAAAAA1", "T0AAAAAA2"]);
+  // A workspace whose directory is refused (its binding moved) could not answer.
+  Object.assign(answers, { T0AAAAAA2: new SlackWorkspaceRefused(), T0AAAAAA3: "none" });
+  expect(await lookup(A.companyId)).toBe("unavailable");
+  Object.assign(answers, { T0AAAAAA1: "none", T0AAAAAA2: "none" });
+  expect(await lookup(A.companyId)).toBe("none");
+  // No workspace: none, and no workspace is asked. A list that cannot be read: unavailable.
+  asked.length = 0;
+  expect(await lookup(B.companyId)).toBe("none");
+  expect(await lookup("org_cccccccccccccccccccc")).toBe("unavailable");
+  expect(asked).toEqual([]);
+});
+
+// #1680: a sign-in into a named company looks the person's verified email up in that company's own Slack workspaces (as production wires it: developer-identity.ts).
+describe("sign-in email lookup in the company's Slack workspaces (#1680)", () => {
+  const OWNER_SLACK = { userId: "U0OWNER01", name: "Owner", email: "owner@example.test" };
+  async function signInWorld(teams: string[], token: (teamId: string) => string = () => BOT_TOKEN) {
+    const w = sharedSignInWorld({ slackUsers: [OWNER_SLACK] });
+    await w.setup();
+    const bindings = createSlackWorkspaceBindings({ client: w.db, tableName: "state", now: w.now });
+    for (const team of teams) await bindings.bind(X, team, "operator");
+    const directoryForWorkspace = identity.createWorkspaceSlackDirectory({ workspaces: { requireCompany: (team) => bindings.requireCompany(team), tokenForCompany: async (_company, team) => token(team) }, fetch: w.fetch, now: w.now });
+    w.deps.companyDirectory = identity.createCompanySlackDirectory({ directoryForWorkspace, listWorkspaces: (companyId) => listSlackWorkspaceScopes({ client: w.db, tableName: "state", now: w.now }, companyId) });
+    const lookups = () => w.fetch.calls.filter((call) => call.endsWith("/api/users.lookupByEmail")).length;
+    const signIn = async () => {
+      const before = lookups();
+      const signed = await w.signIn("owner", { company: X });
+      return { signed, lookups: lookups() - before, record: w.db.get(`DEVELOPER#${person("owner")}`, "META") };
+    };
+    return { signIn };
+  }
+
+  it("an OIDC sign-in into a company with one bound workspace links the Slack user found by email", async () => {
+    const { signIn } = await signInWorld([TEAM]);
+    const { signed, lookups, record } = await signIn();
+    expect(signed.refused).toBeUndefined();
+    expect(lookups).toBe(1);
+    expect(record).toMatchObject({ slackUserId: OWNER_SLACK.userId });
+  });
+
+  it("with two workspaces, the second finds them when the first does not", async () => {
+    // The first workspace (sort order) answers, but the person is not in it.
+    const { signIn } = await signInWorld(["T0AAAAAA1", TEAM]);
+    const { signed, lookups, record } = await signIn();
+    expect(signed.refused).toBeUndefined();
+    expect(lookups).toBe(2);
+    expect(record).toMatchObject({ slackUserId: OWNER_SLACK.userId });
+  });
+
+  it("a workspace that cannot answer leaves no link and the sign-in still succeeds", async () => {
+    // Slack refuses the workspace's token (invalid_auth): "unavailable".
+    const { signIn } = await signInWorld([TEAM], () => "xoxb-1111-2222-revokedtoken");
+    const { signed, lookups, record } = await signIn();
+    expect(signed.refused).toBeUndefined();
+    expect(lookups).toBe(1);
+    expect(record).not.toHaveProperty("slackUserId");
+  });
+
+  it("a company with no Slack workspace does no lookup", async () => {
+    const { signIn } = await signInWorld([]);
+    const { signed, lookups, record } = await signIn();
+    expect(signed.refused).toBeUndefined();
+    expect(lookups).toBe(0);
+    expect(record).not.toHaveProperty("slackUserId");
+  });
 });

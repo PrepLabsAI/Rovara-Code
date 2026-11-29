@@ -844,10 +844,12 @@ export function createDeveloperIdentityHandler(deps: DeveloperIdentityDependenci
     // workspace (DEC 254e: no install or company directory speaks for their workspace).
     const foreignSlack = method === "slack" && identity.slackTeam !== undefined && identity.slackUserId === undefined;
     // DEC 254h: a GitHub email is never used to link a Slack user (GitHub verified it once; the Slack link grants task access by channel).
-    const directory = companyless || foreignSlack || method === "github" ? undefined : companyId === undefined || companyId === IMPLICIT_COMPANY_ID ? deps.directory : deps.companyDirectory?.(companyId);
-    if (slackUserId === undefined && identity.email !== undefined && directory !== undefined) {
-      const link = await directory.lookupByEmail(identity.email);
-      slackUserId = link === "unavailable" ? (companyId === undefined || companyId === IMPLICIT_COMPANY_ID ? existing?.slackUserId : undefined) : link === "none" ? undefined : link.userId;
+    // #1680: a directory (and so a named company's workspace list) only when an email lookup will happen; the install's directory only with no company layer.
+    const email = slackUserId === undefined && !companyless && !foreignSlack && method !== "github" ? identity.email : undefined;
+    const directory = email === undefined ? undefined : companyId === undefined ? deps.directory : deps.companyDirectory?.(companyId);
+    if (email !== undefined && directory !== undefined) {
+      const link = await directory.lookupByEmail(email);
+      slackUserId = link === "unavailable" ? (companyId === undefined ? existing?.slackUserId : undefined) : link === "none" ? undefined : link.userId;
     }
     // DEC 254w: a Slack user the person connected stays their Slack link whatever this sign-in's method or lookup says.
     if (existing?.linkedSlackUserId !== undefined) slackUserId = existing.linkedSlackUserId;
