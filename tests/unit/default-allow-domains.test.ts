@@ -22,6 +22,7 @@ const EXACT_LIST = [
   "dl-cdn.alpinelinux.org",
   "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com",
   "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+  "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
   "mcr.microsoft.com", "*.data.mcr.microsoft.com", "nodejs.org",
   "api.anthropic.com", "api.openai.com", "chatgpt.com", "auth.openai.com", "openrouter.ai",
   "slack.com", "*.slack.com", "api.linear.app", "mcp.linear.app", "*.atlassian.net", "app.asana.com",
@@ -55,7 +56,8 @@ describe("the default allow-list", () => {
     const forbidden = ["*.amazonaws.com", "*.aws", "amazonaws.com", "*.github.com", "*.githubusercontent.com", "*.s3.amazonaws.com", "*.r2.cloudflarestorage.com", "*.googleapis.com", "*.google.com", "googleapis.com", "*-aiplatform.googleapis.com", "*.aiplatform.googleapis.com", "*.storage.googleapis.com"];
     for (const entry of forbidden) expect(DEFAULT_AGENT_ALLOW_DOMAINS, entry).not.toContain(entry);
     for (const entry of DEFAULT_AGENT_ALLOW_DOMAINS) {
-      expect(entry.endsWith("amazonaws.com") || entry.endsWith(".aws"), entry).toBe(false);
+      // AWS: no name at all, except Docker Hub's one S3 layer-store bucket host (exact name; the sandbox deny list refuses it too).
+      expect((entry.endsWith("amazonaws.com") && entry !== "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com") || entry.endsWith(".aws"), entry).toBe(false);
       // GitHub: only the git host, the image registry's blob host, the four read-only download hosts and GitHub Packages' npm host and its tarball host, each by exact name.
       if (entry.endsWith("githubusercontent.com")) expect(["pkg-containers.githubusercontent.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pkg-npm.githubusercontent.com"]).toContain(entry);
       if (entry.endsWith("github.com")) expect(["github.com", "codeload.github.com", "npm.pkg.github.com"]).toContain(entry);
