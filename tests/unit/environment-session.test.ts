@@ -33,19 +33,24 @@ async function world(options: { scan?: unknown; starts?: string[] } = {}) {
   const started: Array<{ requestId: string }> = [];
   const heads = new Map([["api", COMMIT_API], ["web", COMMIT_WEB]]);
   let scans = 0;
+  const byRequest = new Map<string, string>();
   const deps: EnvironmentSessionDeps = {
     store, companyId: ORG, now: () => NOW,
     latest: async () => ({ revision: 3, definition: { revision: 3, repositories: [{ name: "api", url: "https://github.com/acme/api", path: "repo/api" }, { name: "web", url: "https://github.com/acme/web", path: "repo/web" }] } as never }),
     heads: async () => heads,
+    earlier: async (requestId) => byRequest.get(requestId),
     scan: async () => { scans += 1; return options.scan === undefined ? scanOf(COMMIT_API) as never : options.scan as never; },
     starter: {
       async start(request) {
         started.push({ requestId: request.requestId });
+        const known = byRequest.get(request.requestId);
+        if (known !== undefined) return { taskId: known, duplicate: true };
         const existing = await store.get(setupAgentKey(ORG, PROJECT));
         if (existing?.["requestId"] === request.requestId) return { taskId: existing["taskId"] as string, duplicate: true };
         const taskId = `task-${started.length}`;
         await store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: ORG, taskId, project: PROJECT, purpose: "setup_agent", workspaceId: `w-${taskId}`, environmentRun: request.environment, createdAt: new Date(NOW).toISOString() } });
         await store.put({ item: { ...setupAgentKey(ORG, PROJECT), entityType: "SETUP_AGENT", orgId: ORG, project: PROJECT, taskId, requestId: request.requestId, requestedBy: "p1", basedOnRevision: 3, startedAt: new Date(NOW).toISOString(), limits: {} } });
+        byRequest.set(request.requestId, taskId);
         return { taskId, duplicate: false };
       },
       async cancel(request) { cancelled.push(request.taskId); },
@@ -74,6 +79,16 @@ describe("pressing Get ready", () => {
     const again = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
     expect([again.status, again.started.taskId]).toEqual([200, first.started.taskId]);
     await expect(startEnvironmentSession(w.deps, PROJECT, { requestId: "7f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e11" })).rejects.toMatchObject({ code: "WORKSPACE_BUSY" });
+  });
+  it("a repeat of an OLD request id after a newer run started still answers 200 with the first run (never busy, never a second start)", async () => {
+    const w = await world();
+    const first = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
+    await w.store.put({ item: { ...taskKey(first.started.taskId), ...(await w.store.get(taskKey(first.started.taskId)))!, closedAt: new Date(NOW).toISOString() } });
+    const second = await startEnvironmentSession(w.deps, PROJECT, { requestId: "7f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e11" });
+    expect(second.status).toBe(202);
+    const again = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
+    expect([again.status, again.started.taskId]).toEqual([200, first.started.taskId]);
+    expect(w.started).toHaveLength(2);
   });
   it("covers only the repositories asked for, and refuses a name the project does not have", async () => {
     const w = await world();
@@ -123,6 +138,20 @@ describe("a repository's row", () => {
     await expect(record(report("web", COMMIT_API))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     await expect(record(report("web", COMMIT_WEB, { outcome: "needs_you", asks: [{ kind: "token", name: "ghp" + "_0123456789abcdef0123456789abcdef0123" }] }))).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     expect(taskId).toBeTruthy();
+  });
+  it("a repeated row answers before anything is scanned, and a worker scan that was not `read` is never followed by a scan of the broker's", async () => {
+    const { w, record } = await running();
+    await record(report("api", COMMIT_API));
+    const scansAfterFirst = w.scans();
+    await record(report("api", COMMIT_API));
+    expect(w.scans()).toBe(scansAfterFirst);
+    await record(report("web", COMMIT_WEB, { startedFrom: "none" }));
+    expect(w.scans()).toBe(scansAfterFirst);
+  });
+  it("reports the true AI spend of a repository, not one clamped to its cap", async () => {
+    const { w, taskId, record } = await running();
+    await record(report("api", COMMIT_API, { aiCents: 150 }));
+    expect((await readEnvironmentSession(w.deps, PROJECT, taskId)).repos[0]!.aiCents).toBe(150);
   });
   it("shows an open ask as needs you even when the install otherwise passed, and keeps the name only", async () => {
     const { w, taskId, record } = await running();

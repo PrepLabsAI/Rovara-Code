@@ -12,6 +12,9 @@ import { startTask } from "../core/task-flow/start.js";
 import { cancelTask } from "../core/task-flow/cancel.js";
 import { readSetupJournal } from "../core/setup-agent/journal.js";
 import { listHostAsks } from "../core/setup-agent/host-ask.js";
+import { EnvironmentSessionStopRequestSchema } from "@preplabsai/rovara-code-api";
+import { startIdempotencyKey } from "../core/task-flow/keys.js";
+import { developerIdOf } from "../core/sessions/create.js";
 import { readEnvironmentSession, startEnvironmentSession, stopEnvironmentSession, SESSION_LIMITS, type EnvironmentSessionDeps } from "../core/environment/session.js";
 import type { SessionRepositories } from "../aws/environment-session-wiring.js";
 import { sessionHeads } from "../aws/environment-session-wiring.js";
@@ -66,6 +69,7 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
       store: flow.store, companyId, now: input.now,
       async latest(name) { const found = await flow.projects.latest(name); return found === undefined ? undefined : { revision: found.definition.revision, definition: found.definition }; },
       async requireNewWork(name) { if ((await flow.projects.latest(name))?.archived === true) throw agentXError("PROJECT_ARCHIVED", "This project is archived. Restore it to start new work."); },
+      earlier: async (requestId) => { const found = await flow.store.get(startIdempotencyKey(developerIdOf(input.principal), requestId)); return typeof found?.["taskId"] === "string" ? found["taskId"] : undefined; },
       heads: (name) => sessionHeads(input.session.repositories, companyId, name),
       stopperName: async (by) => input.wiring.displayName?.(by),
       starter: {
@@ -97,7 +101,7 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
     };
     if (tail === undefined && input.request.method === "POST") { const started = await startEnvironmentSession(deps, project, bodyOf(input.request)); return json(started.status, started.started); }
     if (tail === undefined) return json(200, await readEnvironmentSession(deps, project, taskParam(input.request)));
-    if (tail === "stop") { const stopped = await stopEnvironmentSession(deps, project, bodyOf(input.request), input.principal.personId); return json(stopped.status, stopped.view); }
+    if (tail === "stop") { await auditStop(input, setupInput, project, basis); const stopped = await stopEnvironmentSession(deps, project, bodyOf(input.request), input.principal.personId); return json(stopped.status, stopped.view); }
     return json(200, await journalOf(input, deps, project));
   } catch (error) {
     if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
@@ -122,4 +126,12 @@ async function journalOf(input: HostedSessionInput, deps: EnvironmentSessionDeps
   const entries = await readSetupJournal({ store: input.flow.store }, scope, after);
   const asks = (await listHostAsks({ store: input.flow.store, now: input.now }, input.companyId, project, ["open", "approved", "refused"])).filter((ask) => ask.taskId === run.taskId).slice(0, 20);
   return { entries, hosts: asks.map((ask) => ({ host: ask.host, state: ask.state })) };
+}
+
+/** Stop is audited first, as the old route's was: nothing is stopped when the record cannot be written. */
+async function auditStop(input: HostedSessionInput, setupInput: HostedSetupRunInput, project: string, basis: SetupRunBasis): Promise<void> {
+  const body = EnvironmentSessionStopRequestSchema.safeParse(bodyOf(input.request));
+  if (!body.success) return;
+  const event = auditEvent(setupInput, "setup_run.stop_requested", `setup_run.stop:${input.companyId}:${project}:${input.principal.personId}:${body.data.requestId}`, project, basis, { requestId: body.data.requestId });
+  try { await input.audit.record(event); } catch { throw agentXError("AUDIT_UNAVAILABLE", "The record of this change could not be written, so nothing was done. Try again."); }
 }

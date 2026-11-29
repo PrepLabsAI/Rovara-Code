@@ -48,6 +48,8 @@ export interface EnvironmentSessionDeps extends SetupAgentReadDeps {
   heads(project: string): Promise<ReadonlyMap<string, string>>;
   /** The scan of one repository through SCAN's memo (undefined when it cannot be read: lines then read as `agent`). */
   scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
+  /** The task a request id already started for this person (the start's idempotency record), if any. */
+  earlier?: ((requestId: string) => Promise<string | undefined>) | undefined;
 }
 
 const bodyError = (error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> }) => {
@@ -67,11 +69,10 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
   if (latest === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist`);
   const before = await readState(deps, project, latest.revision);
   const text = SESSION_REQUEST_TEXT(project);
-  // A repeat of a request already made answers from the run's own record.
-  if (before.pointer?.requestId === requestId) {
-    const again = await deps.starter.start({ requestId, project, text, seenTaskId: undefined, environment: { reason: "first", repos: [] } });
-    return { status: 200, started: await startedOf(deps, project, again.taskId) };
-  }
+  // A repeat of a request already made (the idempotency record, whichever run is current now) answers 200 with that run, whatever has started since.
+  const earlier = await deps.earlier?.(requestId);
+  const first = earlier === undefined ? undefined : await startedOf(deps, project, earlier);
+  if (first !== undefined) return { status: 200, started: first };
   await deps.requireNewWork?.(project);
   if (before.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
   const repos = await pinnedRepos(deps, project, latest.definition.repositories, parsed.data.repos);
@@ -84,7 +85,7 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
     if (error instanceof Error && "code" in error && (error as { code?: unknown }).code === "WORKSPACE_BUSY") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
     throw error;
   }
-  return { status: 202, started: await startedOf(deps, project, taskId) };
+  return { status: 202, started: (await startedOf(deps, project, taskId))! };
 }
 
 /** The repositories the run covers (all code repositories, or the ones named), each pinned at its head now and marked by where it starts from. */
@@ -104,12 +105,11 @@ async function pinnedRepos(deps: EnvironmentSessionDeps, project: string, stored
   return pinned;
 }
 
-async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: string): Promise<EnvironmentSessionStarted> {
+/** The run a task is, as the start answers it; undefined for a task that is not a session of this project (a request id used for something else is the start's own conflict). */
+async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: string): Promise<EnvironmentSessionStarted | undefined> {
   const task = await readTaskRecord(deps, taskId);
-  return {
-    sessionId: typeof task?.sessionId === "string" ? task.sessionId : taskId, taskId,
-    repos: (task?.environmentRun?.repos ?? []).map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })),
-  };
+  if (task?.environmentRun === undefined || task.project !== project) return undefined;
+  return { sessionId: typeof task.sessionId === "string" ? task.sessionId : taskId, taskId, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })) };
 }
 
 // ---- read
@@ -279,14 +279,18 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   const task = (await deps.store.get(taskKey(run.taskId))) as (StoredDocument & Partial<TaskRecord>) | undefined;
   const pinned = task?.environmentRun?.repos.find((entry) => entry.repo === body.repo);
   if (pinned === undefined || pinned.commit !== body.commit) throw agentXError("CONFIG_INVALID", "the repository result is not for a repository this run was pinned to");
-  const { install, checks, notes, refused } = assignSources(await scanOfRow(deps, run, body), body, `repo/${body.repo}`);
+  // The first row stands: a repeat is answered before anything is scanned (a scan that is not `read` is not remembered, so a repeat would pay the host calls again).
+  if (await deps.store.get(environmentRepoRowKey(run, body.repo)) !== undefined) return { stored: false, repeated: true };
+  // A worker whose own scan was not `read` started from nothing: its lines are the agent's, and no scan is read for them.
+  const scan = body.startedFrom === "scan" ? await scanOfRow(deps, run, body) : undefined;
+  const { install, checks, notes, refused } = assignSources(scan, body, `repo/${body.repo}`);
   // A line the scan reported is plain by construction; the worker's own lines are checked again here.
   const verified = body.verified && !refused;
   const row = {
     repo: body.repo, commit: body.commit, startedFrom: pinned.startedFrom === "record" ? "record" : body.startedFrom, outcome: refused && body.outcome === "ok" ? "limits" : body.outcome,
     ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at: new Date(deps.now()).toISOString(), looked: body.noAutomatedTests.looked } }),
-    verified, asks: body.asks, aiCents: Math.min(body.aiCents, SESSION_BUDGET_CENTS.repo), notes, at: new Date(deps.now()).toISOString(),
+    verified, asks: body.asks, aiCents: body.aiCents, notes, at: new Date(deps.now()).toISOString(),
   };
   const written = await deps.store.put({
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
