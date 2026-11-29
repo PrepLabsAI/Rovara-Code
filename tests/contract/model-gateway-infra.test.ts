@@ -117,7 +117,7 @@ describe("model gateway infrastructure (plan v3.2 7.4, 7.5)", () => {
 
   it("keeps money rows with no expiry, expires only markers, all kept and recoverable", () => {
     const tables = ofType("AWS::DynamoDB::GlobalTable");
-    expect(tables.map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["Ledger", "Markers", "Meter", "Prices"]);
+    expect(tables.map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["CompanyRecords", "Ledger", "Markers", "Meter", "Prices"]);
     for (const [id, each] of tables) {
       expect(each.Properties.KeySchema).toEqual([{ AttributeName: GATEWAY_TABLE_KEYS.partitionKey, KeyType: "HASH" }, { AttributeName: GATEWAY_TABLE_KEYS.sortKey, KeyType: "RANGE" }]);
       expect(each.DeletionPolicy).toBe("Retain");
@@ -141,9 +141,13 @@ describe("model gateway infrastructure (plan v3.2 7.4, 7.5)", () => {
     const companyKeys = { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [`${GATEWAY_COMPANY_KEY_PREFIX}*`] }, Null: { "dynamodb:LeadingKeys": "false" } };
     expect(bySid.MeterAndLedgerCompanyKeys).toMatchObject({ Condition: companyKeys, Resource: [{ "Fn::GetAtt": [tableId("Meter"), "Arn"] }, { "Fn::GetAtt": [tableId("Ledger"), "Arn"] }] });
     expect(actions(bySid.MeterAndLedgerCompanyKeys!).sort()).toEqual(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
+    // COMPANY-MOVE: the company's own records table: company keys only, the same five actions as the meter, and no DeleteItem (a removed limit is kept as a removed item).
+    expect(bySid.CompanyRecordsCompanyKeys).toMatchObject({ Condition: companyKeys, Resource: { "Fn::GetAtt": [tableId("CompanyRecords"), "Arn"] } });
+    expect(actions(bySid.CompanyRecordsCompanyKeys!).sort()).toEqual(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
+    expect(bySid.ReadInstallRovaraAiRecord).toMatchObject({ Action: "dynamodb:GetItem", Resource: { "Fn::GetAtt": [tableId("CompanyRecords"), "Arn"] }, Condition: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["INSTALL#ROVARA_AI"] } } });
     expect(bySid.MarkersCompanyKeys).toMatchObject({ Condition: companyKeys, Resource: { "Fn::GetAtt": [tableId("Markers"), "Arn"] } });
     expect(bySid.ReadPrices).toMatchObject({ Action: ["dynamodb:GetItem", "dynamodb:Query"], Resource: { "Fn::GetAtt": [tableId("Prices"), "Arn"] } });
-    expect(Object.keys(bySid).sort()).toEqual(["DecryptProviderKeys", "MarkersCompanyKeys", "MeterAndLedgerCompanyKeys", "QueryOpenHolds", "QueryPendingCorrections", "ReadCompanyBudgets", "ReadInstallRovaraAi", "ReadPrices", "ReadProviderKeys"]);
+    expect(Object.keys(bySid).sort()).toEqual(["CompanyRecordsCompanyKeys", "DecryptProviderKeys", "MarkersCompanyKeys", "MeterAndLedgerCompanyKeys", "QueryOpenHolds", "QueryPendingCorrections", "ReadCompanyBudgets", "ReadInstallRovaraAi", "ReadInstallRovaraAiRecord", "ReadPrices", "ReadProviderKeys"]);
     expect(bySid.QueryOpenHolds).toMatchObject({ Action: "dynamodb:Query", Resource: { "Fn::Join": ["", [{ "Fn::GetAtt": [tableId("Meter"), "Arn"] }, `/index/${GATEWAY_METER_INDEXES.openHolds.name}`]] } });
     // Budgets: GetItem only, the named Companies table only, the backend's COMPANY# keys only.
     expect(bySid.ReadCompanyBudgets).toMatchObject({

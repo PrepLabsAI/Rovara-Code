@@ -1383,8 +1383,17 @@ function buildClientDeveloperCaller(
   };
 }
 
-/** The caller of a developer route: the Rovara CLI's token, or a sign-in client's with the route's scope (or full access). Exported for its tests. */
+/**
+ * The caller of a developer route: the Rovara CLI's token, or a sign-in client's with the route's scope (or full access). A row the route table marks `webAppOnly` is for the Rovara web app's own sign-in client
+ * only: the CLI's token, a scoped client and another full-access client are refused here, for every row, so no handler can forget it. Exported for its tests.
+ */
 export async function authenticateCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true } = {}): Promise<DeveloperCaller> {
+  const caller = await authenticateAnyCaller(deps, authorization, route, options);
+  if (route.webAppOnly === true && caller.webApp !== true) throw agentXError("FORBIDDEN", "This is changed on the Rovara website, not from a tool.");
+  return caller;
+}
+
+async function authenticateAnyCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true }): Promise<DeveloperCaller> {
   const azp = unverifiedBearerAzp(authorization);
   // A client with neither a scope nor full access is refused as before: its tokens are never Rovara's (401).
   const client = typeof azp !== "string" || azp === AGENTX_CLI_CLIENT_ID ? undefined : await signInClientOf(deps, azp);

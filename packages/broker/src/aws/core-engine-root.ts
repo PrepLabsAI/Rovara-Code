@@ -188,6 +188,7 @@ import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment }
 import { companyEngineModelRoute, companyEngineModelStartCheck, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
+import { companyRecordsGatewayFromEnvironment } from "../core-host/company-records-gateway.js";
 import { createCompanyModelChoices, type OfferedModelsReader } from "../core-host/gateway-model-selection.js";
 import { RepositoryGrantService } from "../repository-access.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -828,6 +829,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, inputs.taskTokens);
   // LOST-RUN-ACTUAL-SPEND: the gateway's own record of a run's calls, the actual figure of a run whose usage never arrived (none where the gateway or the task key is not set up: the settler then counts without it).
   const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
+  const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, inputs.taskTokens);
   const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens);
   const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime() });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
@@ -1290,6 +1292,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // PRIVATE-PACKAGES P1b: the company's package tokens (write only: the status line is read, no route answers a value). Through the company-tagged session of the CompanySecrets role; an install
           // without that role has no wiring and the path says "not on the core yet". The exchange's company store is wired in the task flow's options (REGISTRY-WIRE), not here.
           ...(companySecrets === undefined ? {} : { packageRegistries: { env: companySecrets.env, secrets: companySecrets.secrets } }),
+          // COMPANY-MOVE part A: the model gateway's records of the company (limits, AI choice, lessons switch); without the gateway origin or the task-key signer those routes say they are not reachable.
+          ...(companyRecordsGateway === undefined ? {} : { companyRecordsGateway }),
           // Lead 4 W2: the project wiki's reads. Any live role on the project reads (the setup run's standing); the project must be in the company's catalog.
           wiki: {
             standing: setupRunStanding,

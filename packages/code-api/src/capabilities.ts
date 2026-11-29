@@ -57,6 +57,9 @@ const ROWS = {
   "task.people_view": { company: OWNER_ADMIN, task: ["owner", "commenter", "viewer", "reader"], words: "See a task's people" },
   // The task's owner (and only while they can still work in the project), a project admin or a company admin may let a held draft through.
   "task.mark_ready_anyway": { company: OWNER_ADMIN, project: ["project_admin"], task: ["owner"], taskWith: ["contributor"], words: "Mark a held pull request ready anyway" },
+  // The company's own limits, rules, AI choice and lessons switch (COMPANY-MOVE): read and changed by a live company owner or admin, as Cloud's pages are today.
+  "company.records.read": { company: OWNER_ADMIN, words: "See the company's limits, rules, AI choice and lessons switch" },
+  "company.records.set": { company: OWNER_ADMIN, words: "Change the company's limits, rules, AI choice and lessons switch" },
   "project.saved_env": { project: ["project_admin"], words: "Reset or switch the project's saved environment" },
   // Setup candidates: low and medium risk by anyone who maintains the project; high risk, and any website, by a company owner or admin; any maintainer may reject at any risk.
   "project.setup.approve_low": { company: OWNER_ADMIN, project: ["project_admin"], words: "Approve a low or medium risk setup change" },

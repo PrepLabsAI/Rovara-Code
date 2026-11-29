@@ -34,6 +34,8 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "task.stop":                           "YY. .... YYYY ...",
   "task.people_view":                    "YY. .... YYYY YYY",
   "task.mark_ready_anyway":              "YY. Y... Y... ...",
+  "company.records.read":                "YY. .... .... ...",
+  "company.records.set":                 "YY. .... .... ...",
   "project.saved_env":                   "... Y... .... ...",
   "project.setup.approve_low":           "YY. Y... .... ...",
   "project.setup.approve_high":          "YY. .... .... ...",

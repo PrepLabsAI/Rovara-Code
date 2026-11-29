@@ -8,6 +8,7 @@
       "Markers641E0E25": "AWS::DynamoDB::GlobalTable",
       "PricesEF2AB66A": "AWS::DynamoDB::GlobalTable",
       "ProductKeys518BAD1E": "AWS::DynamoDB::GlobalTable",
+      "CompanyRecords64A9CADA": "AWS::DynamoDB::GlobalTable",
       "ProductMeterD13BFAA7": "AWS::DynamoDB::GlobalTable",
       "ProductLedgerE242E3E7": "AWS::DynamoDB::GlobalTable",
       "ProductMarkersE6119A3F": "AWS::DynamoDB::GlobalTable",
