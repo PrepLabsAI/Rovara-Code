@@ -9,7 +9,7 @@ import {
   agentXError, assertCompanyRulesWithinBudget, orgSettingsKey, when,
   type AuditSink, type DocumentStore, type OrgId, type TransactItem,
 } from "@agentx/contracts";
-import { COMPANY_RECORDS_WORDS, CompanyRulesSaveRequestSchema, COMPANY_RULE_LIMITS, foldInstruction, type CompanyRulesView } from "@preplabsai/rovara-code-api";
+import { COMPANY_RECORDS_WORDS, CompanyRulesSaveRequestSchema, COMPANY_RULE_LIMITS, foldInstruction, type CompanyRulesSaveRequest, type CompanyRulesView } from "@preplabsai/rovara-code-api";
 
 export const COMPANY_RULES_ENTITY = "COMPANY_RULES";
 export const COMPANY_RULES_UNREADABLE = "the company's rules could not be read";
@@ -39,11 +39,15 @@ export async function readCompanyRules(store: Pick<DocumentStore, "get">, orgId:
 
 export interface SaveCompanyRulesDeps { store: DocumentStore; now(): number; audit?: AuditSink | undefined }
 
+function parseRulesRequest(body: unknown): CompanyRulesSaveRequest {
+  const parsed = CompanyRulesSaveRequestSchema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  throw agentXError("CONFIG_INVALID", `${parsed.error.issues[0]?.path.join(".") || "rules"}: ${parsed.error.issues[0]?.message ?? COMPANY_RECORDS_WORDS.invalid}`);
+}
+
 /** A person's save. Refuses (CONFIG_INVALID) a body that is not the contract or is over the size limits; (CHANGE_STALE) a save made from another version. */
-export async function saveCompanyRules(deps: SaveCompanyRulesDeps, input: { orgId: OrgId; by: string; basis: string; body: unknown; /** The operator copy only: the first row starts at the version the rules had before the move, so a task pinned before and after never shows one version number for two texts. */ firstVersion?: number }): Promise<CompanyRulesView> {
-  const parsed = CompanyRulesSaveRequestSchema.safeParse(input.body);
-  if (!parsed.success) throw agentXError("CONFIG_INVALID", `${parsed.error.issues[0]?.path.join(".") || "rules"}: ${parsed.error.issues[0]?.message ?? COMPANY_RECORDS_WORDS.invalid}`);
-  const request = parsed.data;
+export async function saveCompanyRules(deps: SaveCompanyRulesDeps, input: { orgId: OrgId; by: string; basis: string; body: unknown; /** The operator copy only: the first row starts at the version the rules had before the move, so a task pinned before and after never shows one version number for two texts. */ firstVersion?: number; /** The operator's copy is a system, not a person. */ actorType?: "person" | "system" }): Promise<CompanyRulesView> {
+  const request = parseRulesRequest(input.body);
   const rules = request.rules.map((rule) => ({ text: foldInstruction(rule.text), priority: rule.priority }));
   assertCompanyRulesWithinBudget(rules);
   const current = await readCompanyRules(deps.store, input.orgId);
@@ -56,7 +60,7 @@ export async function saveCompanyRules(deps: SaveCompanyRulesDeps, input: { orgI
   const items: TransactItem[] = [
     { kind: "put", item: row, condition: stored === 0 ? when.absent() : when.eq("version", stored) },
     ...(deps.audit?.stage({
-      eventId: `company.rules_set:${input.orgId}:${request.requestId}`, companyId: input.orgId, at, actor: { type: "person", id: input.by }, action: "company.rules_set",
+      eventId: `company.rules_set:${input.orgId}:${request.requestId}`, companyId: input.orgId, at, actor: { type: input.actorType ?? "person", id: input.by }, action: "company.rules_set",
       subject: { type: "company", id: input.orgId }, details: { basis: input.basis, outcome: "applied", version, rules: rules.length, previousVersion: stored },
     }) ?? []),
   ];

@@ -27,7 +27,7 @@ export interface AttributeRule {
   /** Only a removal passes: a changed value fails. */ onlyRemoval?: boolean;
 }
 
-const CLOUD_KINDS = ["CLOUD_SETTINGS", "CLOUD_PROFILE", "CLOUD_AGENT_AI", "CLOUD_TRIAL", "CLOUD_GITHUB_TRIAL", "CLOUD_SPEND_LIMIT", "CLOUD_INSTALL_PAUSE", "CLOUD_INSTALL_PAUSE_ABSENT"] as const;
+const CLOUD_KINDS = ["CLOUD_SETTINGS", "CLOUD_PROFILE", "CLOUD_AGENT_AI", "CLOUD_TRIAL", "CLOUD_GITHUB_TRIAL", "CLOUD_SPEND_LIMIT", "CLOUD_INSTALL_PAUSE", "CLOUD_LEFT_OUT"] as const;
 const rulesFor = (attrs: readonly string[], kinds: readonly string[] | undefined, as: "moves" | "person"): AttributeRule[] => attrs.map((attr): AttributeRule => ({ attr, ...(kinds === undefined ? {} : { kinds }), as }));
 
 export const ATTRIBUTE_RULES: readonly AttributeRule[] = [
@@ -65,6 +65,10 @@ export const ATTRIBUTE_RULES: readonly AttributeRule[] = [
   // A company's own AI-key record is edited by its admins (a connection added, rotated or removed) but never loses an attribute; a key row only changes stage when a key is rotated or removed. A
   // sealed key, its fingerprint and its creation time never change on an existing row, so they are not listed.
   { attr: "*", kinds: ["PRODUCT_KEY_DOC"], as: "person", failsOnRemoval: true },
+  // The company's own limits, AI choice and lessons switch (COMPANY-MOVE) are saved by its admins and never lose an attribute (a removed limit keeps its item); the install pause is changed by the operator.
+  { attr: "*", kinds: ["COMPANY_LIMIT", "COMPANY_AI_SOURCE", "COMPANY_LEARNING_SWITCH", "COMPANY_RECORD_OTHER"], as: "person", failsOnRemoval: true },
+  // The pause is present or absent as a fact; either way it is the operator's to change, and a change is the person's, never a loss.
+  { attr: "*", kinds: ["COMPANY_RECORDS_PAUSE"], as: "person" },
   ...rulesFor(["v", "expiresAt", "f_stage", "f_purgeAfter"], ["PRODUCT_KEY"], "person"),
 ];
 
@@ -211,6 +215,7 @@ export function compareSnapshots(before: Snapshot, after: Snapshot): Result {
   compareRows("signin", before.signIn, after.signIn, result);
   compareRows("companies", before.companies, after.companies, result);
   compareRows("product-keys", before.productKeys, after.productKeys, result);
+  compareRows("company-records", before.companyRecords, after.companyRecords, result);
   const keys = new Map(after.kms.map((row) => [row.name, row] as const));
   for (const key of before.kms) compareKmsKey(key, keys.get(key.name), result);
   const current = new Map(after.secrets.map((row) => [row.name, row] as const));
@@ -235,14 +240,16 @@ export type StoredExport = Snapshot & { options?: StoredOptions };
 
 export function loadExport(directory: string): StoredExport {
   const read = (file: string): string => readFileSync(resolve(directory, file), "utf8");
-  for (const file of Object.values(FILES)) if (!existsSync(resolve(directory, file))) throw new Error(`${directory} has no ${file}`);
+  for (const file of Object.values(FILES).filter((name) => name !== FILES.companyRecords)) if (!existsSync(resolve(directory, file))) throw new Error(`${directory} has no ${file}`);
   const manifest = JSON.parse(read(FILES.manifest)) as Manifest;
   const snapshot: StoredExport = {
     state: parseLines<Row>(read(FILES.state)), signIn: parseLines<Row>(read(FILES.signIn)), companies: parseLines<Row>(read(FILES.companies)), productKeys: parseLines<Row>(read(FILES.productKeys)),
+    // A baseline taken before the company records existed has no such file: it holds none.
+    companyRecords: existsSync(resolve(directory, FILES.companyRecords)) ? parseLines<Row>(read(FILES.companyRecords)) : [],
     secrets: parseLines<SecretRow>(read(FILES.secrets)), kms: parseLines<SecretRow>(read(FILES.kms)), warnings: [], ...(manifest.options === undefined ? {} : { options: manifest.options }),
   };
   const stored = new Map(manifest.rows.map((row) => [`${row.table}\u0000${row.pk}\u0000${row.sk}`, row.sha256] as const));
-  const rows = [...snapshot.state.map((row) => ["state", row] as const), ...snapshot.signIn.map((row) => ["signin", row] as const), ...snapshot.companies.map((row) => ["companies", row] as const), ...snapshot.productKeys.map((row) => ["product-keys", row] as const)];
+  const rows = [...snapshot.state.map((row) => ["state", row] as const), ...snapshot.signIn.map((row) => ["signin", row] as const), ...snapshot.companies.map((row) => ["companies", row] as const), ...snapshot.productKeys.map((row) => ["product-keys", row] as const), ...snapshot.companyRecords.map((row) => ["company-records", row] as const)];
   const matches = rows.length === manifest.rows.length && rows.every(([table, row]) => stored.get(`${table}\u0000${row.pk}\u0000${row.sk}`) === rowSha256(row));
   const hashed = (rows: readonly SecretRow[], stored: Manifest["kms"]): boolean => rows.length === stored.length && rows.every((row, index) => stored[index]?.sha256 === rowSha256(row));
   if (!matches || !hashed(snapshot.secrets, manifest.secrets) || !hashed(snapshot.kms, manifest.kms)) throw new Error("the stored export does not match its manifest");
@@ -259,9 +266,9 @@ export function withStoredOptions(options: Options, stored: StoredOptions | unde
   if (stored === undefined) return options;
   if (stored.company !== options.company) throw new Error("the baseline is of another company");
   if (stored.region !== undefined && stored.region !== options.region) throw new Error(`the baseline was taken in region ${stored.region}; run the check with --region ${stored.region}`);
-  const missing = <K extends "env" | "table" | "signInTable" | "companiesTable" | "productKeysTable" | "productKeysIssuer">(key: K): Partial<Pick<Options, K>> => (options[key] === undefined && stored[key] !== undefined ? { [key]: stored[key] } as Partial<Pick<Options, K>> : {});
+  const missing = <K extends "env" | "table" | "signInTable" | "companiesTable" | "productKeysTable" | "productKeysIssuer" | "companyRecordsTable" | "companyRecordsIssuer">(key: K): Partial<Pick<Options, K>> => (options[key] === undefined && stored[key] !== undefined ? { [key]: stored[key] } as Partial<Pick<Options, K>> : {});
   return {
-    ...options, ...missing("env"), ...missing("table"), ...missing("signInTable"), ...missing("companiesTable"), ...missing("productKeysTable"), ...missing("productKeysIssuer"),
+    ...options, ...missing("env"), ...missing("table"), ...missing("signInTable"), ...missing("companiesTable"), ...missing("productKeysTable"), ...missing("productKeysIssuer"), ...missing("companyRecordsTable"), ...missing("companyRecordsIssuer"),
     stack: options.stack === DEFAULT_STACK && stored.stack !== undefined ? stored.stack : options.stack,
     connectorPrefix: options.connectorPrefix === CONNECTOR_SECRET_PREFIX ? stored.connectorPrefix : options.connectorPrefix,
     extraSecrets: union(options.extraSecrets, stored.extraSecrets), workspaceIds: union(options.workspaceIds, stored.workspaceIds), kmsKeyIds: union(options.kmsKeyIds.map(keyIdOf), stored.kmsKeyIds),

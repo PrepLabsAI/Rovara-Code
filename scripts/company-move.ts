@@ -1,8 +1,9 @@
 // COMPANY-MOVE part A, the operator's one-time copy of a company's settings from Cloud into Code's records, and the check that it is right. Reads a KEEP-GUARD export (never Cloud's table); writes nothing unless `--apply`.
 //
-//   npx tsx scripts/company-move.ts copy   --export <dir>... [--apply --profile <p> --region <r> --records-table <t> --state-table <t> --issuer <iss> [--side-limit-reset-go <ref>]]
-//   npx tsx scripts/company-move.ts verify --export <dir>...   --profile <p> --region <r> --records-table <t> --state-table <t> --issuer <iss>
-//   npx tsx scripts/company-move.ts pause  stop|resume         --profile <p> --region <r> --records-table <t>
+//   npx tsx scripts/company-move.ts copy   --export <dir>... [--apply --profile <p> --region <r> --gateway-stack <s> [--control-stack <s>] [--side-limit-reset-go <ref>]]
+//   npx tsx scripts/company-move.ts verify --export <dir>...   --profile <p> --region <r> --gateway-stack <s> [--control-stack <s>] [--cloud-companies-table <t>]
+//   npx tsx scripts/company-move.ts pause  stop|resume         --profile <p> --region <r> --gateway-stack <s>
+// The issuer and the two table names are read from the deployed stacks (a value also typed must equal the stack's), never taken from the command line alone.
 //
 // `copy` (dry run by default) prints, per company, which records would be written and from which exported row, which Cloud values are NOT copied (the three side limits are reset to their defaults: it says whether
 // each is at, below or above its default, and zero, without amounts), and which companies it will not copy because something the old reader would have refused does not read (named, never dropped). `--apply`
@@ -16,9 +17,11 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { fromIni } from "@aws-sdk/credential-provider-ini";
+import type { AuditSink } from "@agentx/contracts";
 import { COMPANY_RULE_LIMITS, foldInstruction } from "@preplabsai/rovara-code-api";
 import { DynamoDocumentStore } from "../packages/aws-adapters/src/dynamodb/document-store.js";
 import { DocumentAuditSink } from "../packages/broker/src/plugins/audit-sink/document/sink.js";
+import { companyRecordsCopiedEvent } from "../packages/broker/src/core/company-records/copy-audit.js";
 import { readCompanyRules, saveCompanyRules } from "../packages/broker/src/core/company-records/rules.js";
 import { aiChoiceOf } from "../packages/model-gateway/src/agent-ai.js";
 import { ANSWERS_DEFAULT_MONTH_MICROS } from "../packages/model-gateway/src/answers-route.js";
@@ -29,7 +32,10 @@ import { Dynamo } from "../packages/model-gateway/src/dynamo.js";
 import { LEARNING_DEFAULT_MONTH_MICROS } from "../packages/model-gateway/src/learning-route.js";
 import { COMPANY, PERSON, PROJECT, record, whole } from "../packages/model-gateway/src/model-gateway-token.js";
 import { UPKEEP_DEFAULT_MONTH_MICROS } from "../packages/model-gateway/src/upkeep-cap.js";
-import { FILES, parseLines, type Item, type Row } from "./keep-guard/rows.js";
+import { awsCli, type CliRunner } from "./keep-guard/export.js";
+import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { ROVARA_AI_SETTING } from "../packages/model-gateway/src/rovara-ai-stop.js";
+import { FILES, dynamoReader, parseLines, type Item, type Row } from "./keep-guard/rows.js";
 
 export const COPY_BY = "copy:company-move";
 export type SideLimitState = "zero" | "below_default" | "at_or_above_default";
@@ -73,11 +79,13 @@ export function mapCompanyRows(rows: readonly Row[], company: string): Plan {
 
   for (const row of rows.filter((candidate) => candidate.kind === "CLOUD_SPEND_LIMIT" && candidate.pk === pk)) mapOverride(plan, row, company, refuse);
 
+  // A Cloud row that names another company was left out of the export (key only): the old gateway refused the calls it governed, so this company is refused too, never read as "no limit".
+  for (const row of rows.filter((candidate) => candidate.kind === "CLOUD_LEFT_OUT" && candidate.pk === pk)) refuse(`a Cloud row (${String(row.attrs["was"])}) names another company`);
   const pause = rows.find((row) => row.kind === "CLOUD_INSTALL_PAUSE");
-  if (pause !== undefined) {
-    if (typeof pause.attrs["enabled"] === "boolean") plan.pause = { enabled: pause.attrs["enabled"] };
-    else refuse("the install pause does not read");
-  } else if (!rows.some((row) => row.kind === "CLOUD_INSTALL_PAUSE_ABSENT")) refuse("the export says nothing about the install pause; take a fresh export");
+  if (pause === undefined) refuse("the export says nothing about the install pause; take a fresh export");
+  else if (pause.attrs["absent"] === true) plan.pause = "absent";
+  else if (typeof pause.attrs["enabled"] === "boolean") plan.pause = { enabled: pause.attrs["enabled"] };
+  else refuse("the install pause does not read");
   plan.limits.sort((a, b) => limitSortKey(a.target).localeCompare(limitSortKey(b.target)));
   return plan;
 }
@@ -165,7 +173,7 @@ export interface CopyDeps {
   records: CompanyRecords;
   /** The company's rules: the State table's store and the audit sink the broker writes with. */
   rules: { store: Parameters<typeof saveCompanyRules>[0]["store"]; audit: Parameters<typeof saveCompanyRules>[0]["audit"] };
-  audit: { record(event: { eventId: string; companyId: string; at: string; actor: { type: "system"; id: string }; action: string; subject: { type: "company"; id: string }; details: Record<string, string | number | boolean> }): Promise<void> };
+  audit: Pick<AuditSink, "record">;
   issuer: string;
   now(): number;
 }
@@ -176,9 +184,7 @@ const copyOwned = (updatedBy: unknown): boolean => typeof updatedBy === "string"
 export async function copyCompany(deps: CopyDeps, plan: Plan, runId: string): Promise<CopyReport> {
   const report: CopyReport = { written: [], unchanged: [], refused: [] };
   const { company } = plan;
-  const audited = async (what: string, version: number, from: string): Promise<void> => {
-    await deps.audit.record({ eventId: `company.records_copied:${company}:${what}:${String(version)}`, companyId: company, at: new Date(deps.now()).toISOString(), actor: { type: "system", id: "operator:company-move" }, action: "company.records_copied", subject: { type: "company", id: company }, details: { record: what, version, source: from } });
-  };
+  const audited = async (what: string, version: number, from: string): Promise<void> => { await deps.audit.record(companyRecordsCopiedEvent({ company, record: what, version, source: from, at: new Date(deps.now()).toISOString() })); };
   await copyLimits(deps, plan, runId, report, audited);
   await copyRecord(deps, plan, runId, report, audited, GATEWAY_COMPANY_RECORDS.aiSource);
   await copyRecord(deps, plan, runId, report, audited, GATEWAY_COMPANY_RECORDS.learningSwitch);
@@ -255,7 +261,7 @@ async function copyRules(deps: CopyDeps, plan: Plan, runId: string, report: Copy
   if (JSON.stringify(current?.rules ?? []) === JSON.stringify(wanted)) { report.unchanged.push("COMPANY_RULES"); return; }
   if (current !== undefined && !copyOwned(current.updatedBy)) { report.refused.push("COMPANY_RULES was changed through the routes"); return; }
   await saveCompanyRules({ store: deps.rules.store, now: () => deps.now(), audit: deps.rules.audit }, {
-    orgId: plan.company, by: COPY_BY, basis: "operator", firstVersion: plan.rules?.version ?? 1,
+    orgId: plan.company, by: COPY_BY, basis: "operator", actorType: "system", firstVersion: plan.rules?.version ?? 1,
     body: { requestId: `copy-${runId}-rules`, expectedVersion: current?.version ?? 0, rules: wanted },
   });
   report.written.push("COMPANY_RULES");
@@ -273,7 +279,8 @@ async function copyPause(deps: CopyDeps, plan: Plan, report: CopyReport): Promis
 
 // ---- verify
 
-type VerifyDeps = Pick<CopyDeps, "records" | "rules" | "issuer">;
+/** `cloudPause`: Cloud's pause row read LIVE, right before the gateway deploy (a pause made in Cloud since the export would otherwise not be seen). */
+type VerifyDeps = Pick<CopyDeps, "records" | "rules" | "issuer"> & { cloudPause?: () => Promise<Item | undefined> };
 
 async function verifyLimits(deps: VerifyDeps, plan: Plan): Promise<string[]> {
   const problems: string[] = [];
@@ -312,6 +319,10 @@ async function verifyRulesAndPause(deps: VerifyDeps, plan: Plan): Promise<string
   const paused = pause !== undefined && pause["enabled"] === false;
   const shouldBePaused = plan.pause !== "absent" && !plan.pause.enabled;
   if (paused !== shouldBePaused) problems.push("INSTALL#ROVARA_AI differs");
+  if (deps.cloudPause !== undefined) {
+    const live = await deps.cloudPause();
+    if ((live !== undefined && live["enabled"] === false) !== paused) problems.push("Cloud's pause row (read now) differs from Code's");
+  }
   return problems;
 }
 
@@ -340,25 +351,49 @@ function flags(argv: readonly string[]): { values: Record<string, string[]>; app
   return { values, apply };
 }
 
-function connect(values: Record<string, string[]>, need: readonly string[]): { dynamo: Dynamo; records: CompanyRecords; stateStore?: DynamoDocumentStore; issuer: string } {
-  for (const flag of ["--profile", "--region", ...need]) if (values[flag]?.[0] === undefined) throw new Error(`${flag} is required`);
+export interface Targets { issuer: string; recordsTable: string; stateTable: string }
+const outputsOf = (run: CliRunner, stack: string, profile: string, region: string): Record<string, string> => {
+  const answer = run(["cloudformation", "describe-stacks", "--stack-name", stack, "--output", "json", "--region", region, "--profile", profile]) as { Stacks?: Array<{ Outputs?: Array<{ OutputKey?: string; OutputValue?: string }> }> };
+  return Object.fromEntries((answer.Stacks?.[0]?.Outputs ?? []).flatMap((output) => (typeof output.OutputKey === "string" && typeof output.OutputValue === "string" ? [[output.OutputKey, output.OutputValue] as const] : [])));
+};
+
+/**
+ * The install's issuer and the two table names, READ FROM THE DEPLOYED STACKS (the gateway stack's `Issuer` and `CompanyRecordsTableName`, the control plane's `StateTableName`), never typed. A value the operator also gives must equal
+ * the stack's: an issuer one character off would write the records into a partition the gateway never reads, and a wrong State table would read as "no rules".
+ */
+export function resolveTargets(values: Record<string, string[]>, run: CliRunner): Targets {
+  for (const flag of ["--profile", "--region", "--gateway-stack"]) if (values[flag]?.[0] === undefined) throw new Error(`${flag} is required`);
+  const profile = values["--profile"]![0]!, region = values["--region"]![0]!;
+  const gateway = outputsOf(run, values["--gateway-stack"]![0]!, profile, region);
+  const control = outputsOf(run, values["--control-stack"]?.[0] ?? "AgentXControlPlane", profile, region);
+  const found = { issuer: gateway["Issuer"], recordsTable: gateway["CompanyRecordsTableName"], stateTable: control["StateTableName"] };
+  if (found.issuer === undefined || found.recordsTable === undefined || found.stateTable === undefined) throw new Error("the stacks do not name the issuer, the company records table and the State table (is the gateway released with the company records?)");
+  for (const [flag, value] of [["--issuer", found.issuer], ["--records-table", found.recordsTable], ["--state-table", found.stateTable]] as const) {
+    const given = values[flag]?.[0];
+    if (given !== undefined && given !== value) throw new Error(`${flag} ${given} is not the stack's ${value}`);
+  }
+  return { issuer: found.issuer, recordsTable: found.recordsTable, stateTable: found.stateTable };
+}
+
+function connect(values: Record<string, string[]>, run: CliRunner = awsCli): { dynamo: Dynamo; records: CompanyRecords; stateStore: DynamoDocumentStore; issuer: string; profile: string; region: string } {
+  const targets = resolveTargets(values, run);
   const profile = values["--profile"]![0]!, region = values["--region"]![0]!;
   const provider = fromIni({ profile });
   const dynamo = new Dynamo({ region, credentials: async () => { const c = await provider(); return { accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey, ...(c.sessionToken === undefined ? {} : { sessionToken: c.sessionToken }) }; } });
-  const state = values["--state-table"]?.[0];
-  return { dynamo, records: new CompanyRecords(dynamo, values["--records-table"]![0]!), issuer: values["--issuer"]?.[0] ?? "", ...(state === undefined ? {} : { stateStore: new DynamoDocumentStore({ client: new DynamoDBClient({ region, credentials: provider }), tableName: state }) }) };
+  const stateStore = new DynamoDocumentStore({ client: new DynamoDBClient({ region, credentials: provider }), tableName: targets.stateTable });
+  return { dynamo, records: new CompanyRecords(dynamo, targets.recordsTable), stateStore, issuer: targets.issuer, profile, region };
 }
 
 async function runPause(rest: readonly string[], out: (line: string) => void): Promise<number> {
   const [what, ...more] = rest;
   if (what !== "stop" && what !== "resume") throw new Error("pause takes stop or resume");
-  const { records } = connect(flags(more).values, ["--records-table"]);
+  const { records } = connect(flags(more).values);
   out(`install pause written, version ${String(await records.writePause({ enabled: what === "resume", by: "operator:pause" }))}`);
   return 0;
 }
 
 /** One company's turn of `copy --apply` or `verify`: whether it failed. */
-async function runOne(command: "copy" | "verify", deps: CopyDeps, plan: Plan, runId: string, out: (line: string) => void): Promise<boolean> {
+async function runOne(command: "copy" | "verify", deps: CopyDeps & VerifyDeps, plan: Plan, runId: string, out: (line: string) => void): Promise<boolean> {
   if (command === "verify") {
     const problems = plan.refusals.length > 0 ? plan.refusals.map((why) => `not copied: ${why}`) : await verifyCompany(deps, plan);
     out(`${problems.length === 0 ? "PASS" : "FAIL"} ${plan.company}`);
@@ -372,6 +407,22 @@ async function runOne(command: "copy" | "verify", deps: CopyDeps, plan: Plan, ru
   return report.refused.length > 0;
 }
 
+/** Cloud's pause row read live (`--cloud-companies-table`): Cloud's table is read here for this one item only, and never written. */
+function cloudPauseReader(values: Record<string, string[]>): (() => Promise<Item | undefined>) | undefined {
+  const table = values["--cloud-companies-table"]?.[0];
+  if (table === undefined) return undefined;
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({ region: values["--region"]![0]!, credentials: fromIni({ profile: values["--profile"]![0]! }) }));
+  return () => dynamoReader(client, table).get({ ...ROVARA_AI_SETTING });
+}
+
+/** The live stores and the audit sink of a run that writes or compares (the stacks name them; see `resolveTargets`). */
+function liveDeps(values: Record<string, string[]>): CopyDeps & VerifyDeps {
+  const { records, stateStore, issuer } = connect(values);
+  const rules = { store: stateStore, audit: new DocumentAuditSink({ store: () => stateStore }) };
+  const cloudPause = cloudPauseReader(values);
+  return { records, rules, audit: rules.audit, issuer, now: Date.now, ...(cloudPause === undefined ? {} : { cloudPause }) };
+}
+
 async function runCopyOrVerify(command: "copy" | "verify", rest: readonly string[], out: (line: string) => void): Promise<number> {
   const { values, apply } = flags(rest);
   const exports = (values["--export"] ?? []).map(loadExport);
@@ -380,9 +431,7 @@ async function runCopyOrVerify(command: "copy" | "verify", rest: readonly string
   if (command === "copy") for (const plan of plans) for (const line of renderPlan(plan)) out(line);
   if (command === "copy" && !apply) { out("dry run: nothing written"); return 0; }
   if (apply && plans.some(sideLimitRisk) && values["--side-limit-reset-go"]?.[0] === undefined) { out("REFUSED: a side limit is below its default or zero; give --side-limit-reset-go <ref> once the owner has seen the list above"); return 2; }
-  const { records, stateStore, issuer } = connect(values, ["--records-table", "--state-table", "--issuer"]);
-  const rules = { store: stateStore!, audit: new DocumentAuditSink({ store: () => stateStore! }) };
-  const deps: CopyDeps = { records, rules, audit: rules.audit, issuer, now: Date.now };
+  const deps = liveDeps(values);
   const runId = createHash("sha256").update(String(Date.now())).digest("hex").slice(0, 12);
   let failed = false;
   for (const plan of plans) failed = await runOne(command, deps, plan, runId, out) || failed;
