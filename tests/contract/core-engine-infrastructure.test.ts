@@ -660,7 +660,7 @@ describe("L1a broker environment derivation", () => {
     const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutInstallCompanyJoinGrant(structuredClone(legacy.toJSON()))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     const relayless = () => withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless())));
-    const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall()))));
+    const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));
     expect(beforeFirstGateway.Outputs.ModelRunPriceVersion).toEqual({ Value: "1", Description: "Broker signs task run-price ceilings; deploy gateway before broker before workers" });
     delete beforeFirstGateway.Outputs.ModelRunPriceVersion;
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 20bd0691...
@@ -699,7 +699,7 @@ describe("L1a broker environment derivation", () => {
     // #1680 (re-pin): moved for exactly the attribute limit on the developer identity function's Slack workspace list query; the old value was 2eb9c7e3...
     // CoreAgentModelChoice default on (re-pin): moved for exactly CoreAgentModelChoice Default off -> on and its Description; the old value was 9cf144a9...
     // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was 1a24ea12...
-    expect(digest(withoutLinearWebhookRoute(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false })), stuckStoppingInstall()))))).toBe("fbe9c6d3fffc9f2c97a9ccab497ccb7dfc4cfd1416e1a374dbf8080b4b21b02c");
+    expect(digest(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false })), stuckStoppingInstall())))))).toBe("fbe9c6d3fffc9f2c97a9ccab497ccb7dfc4cfd1416e1a374dbf8080b4b21b02c");
     // RETAIN (Rule D, arch ruling 2026-11-24): every pin above was taken with the nine policies put back (withoutRetainPolicies, innermost); the same template with them in (Retain on the five keys, the channel table and
     // the adapter secret) has its own pin.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 16951d4c...
@@ -709,13 +709,13 @@ describe("L1a broker environment derivation", () => {
     // #1680 (re-pin): moved for exactly the attribute limit on the developer identity function's Slack workspace list query; the old value was e8ec7be6...
     // CoreAgentModelChoice default on (re-pin): moved for exactly CoreAgentModelChoice Default off -> on and its Description; the old value was b03c9aae...
     // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was 87d29c52...
-    expect(digest(withoutLinearWebhookRoute(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(relayless()), { named: false })), stuckStoppingInstall()))))).toBe("f88b9c1cd6cfe8bd4701eaf2cef20310b6af853b606898dad8576b2038b40f9c");
+    expect(digest(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(relayless()), { named: false })), stuckStoppingInstall())))))).toBe("f88b9c1cd6cfe8bd4701eaf2cef20310b6af853b606898dad8576b2038b40f9c");
     // CODE-PUBLIC-URL (Rule D, 2026-11-24): the same template with exactly the PublicApiUrl additions in (and the RETAIN policies in) has its own pin; with them taken out the pin above holds.
     // LINEAR-WEBHOOKS + guard (Rule D, rebased onto the public-URL pin): the same template with the Linear route, its throttle and its alarm in has its own pin; with exactly those taken out the pin after it (3175a57d...) holds.
     // CORE-RUN-STOP-RELAY (G1, 2026-11-25): the same template with the packed `rl=on` on the broker and the dispatcher in has its own pin; Rule D: with exactly that taken out (withoutCoreOutboxStreamRelay) the pin after it (6694babb...) holds.
     // F1 L1a-1 (2026-11-25): that full-template pin is re-pinned for exactly the deletion of the two dead invitation parameters and their two packed broker settings (tu, tv). Rule D: with exactly those put back
     // (withTaskPeopleInvitationSwitches) the pin recorded before holds (the first line below), and with the relay taken out too the pin after it (6694babb...) holds.
-    const withRelay = withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutCanarySession(machineless()))), stuckStoppingInstall()));
+    const withRelay = withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(withoutCanarySession(machineless()))), stuckStoppingInstall())));
     // D1-2 (declared change set, D1-PLAN section 8, rebased onto train 90): every pin below moved for exactly the removal of the three recovery Schedules, the two Scheduler roles and their policies (and, in the named template, the PlanEvidence function, its log group, role and policy); the removed resources were in every older state these pins describe.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was a94e8d0f...
     // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 4acfc225...
@@ -748,7 +748,7 @@ describe("L1a broker environment derivation", () => {
     // #1680 (re-pin): moved for exactly the attribute limit on the developer identity function's Slack workspace list query; the old value was 51cde320...
     // CoreAgentModelChoice default on (re-pin): moved for exactly CoreAgentModelChoice Default off -> on and its Description; the old value was d6719711...
     // CoreAgentModelChoice removal (re-pin): moved for exactly the removal of CoreAgentModelChoice and packed mx; the old value was e99b7c64...
-    expect(digest(withoutLinearWebhookRoute(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(relayless())), stuckStoppingInstall()))))).toBe("95a588e9d262a9f99049da9e89b8b7da3f43d85e347c31ff8609c3dd91fdc0be");
+    expect(digest(withoutLinearWebhookRoute(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutDispatcherLessonsPeople(relayless())), stuckStoppingInstall())))))).toBe("95a588e9d262a9f99049da9e89b8b7da3f43d85e347c31ff8609c3dd91fdc0be");
   });
 });
 import { createHash } from "node:crypto";
@@ -760,6 +760,7 @@ import { withoutRetainPolicies } from "../support/retain-policies-template.js";
 import { withoutPublicApiUrl } from "../support/public-api-url-template.js";
 import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitations-template.js";
 import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-template.js";
+import { withoutEventLog } from "../support/event-log-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
 
 

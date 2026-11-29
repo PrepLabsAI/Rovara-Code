@@ -64,6 +64,7 @@ export * from "./environments.js";
 export * from "./api-address.js";
 export * from "./canary-session-placement.js";
 export * from "./core-engine-infra.js";
+export * from "./event-log-infra.js";
 export * from "./dispatch-timing.js";
 export * from "./broker-environment.js";
 export * from "./public-api-url.js";

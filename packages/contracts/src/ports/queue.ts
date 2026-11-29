@@ -151,6 +151,8 @@ export interface OutboxRelayReport {
   failed: number;
   /** Messages that failed too many times and were set aside; look at them (`status: "DEAD"`). */
   dead: number;
+  /** Event-queue messages (the event log's rows) that could not be handed over this time. They are never set aside; they stay pending and are NOT in `failed`, so a stuck one cannot fail a stream batch that carries other records. The one-minute backstop retries them. */
+  eventsFailed?: number;
 }
 
 export interface TransactionalOutbox {
@@ -166,5 +168,5 @@ export interface TransactionalOutbox {
    * call from a timer, from a change-feed consumer, or in a loop; calls may overlap. It serves one company. `ids` limits the call to
    * those messages. Messages of one ordered group are relayed in the order they were staged only if one relay runs at a time.
    */
-  relay(options: { companyId: string; limit?: number; ids?: readonly string[] }): Promise<OutboxRelayReport>;
+  relay(options: { companyId: string; limit?: number; ids?: readonly string[]; /** Most event-queue rows this call sends (default: `limit`). */ eventLimit?: number }): Promise<OutboxRelayReport>;
 }

@@ -39,7 +39,7 @@ describe("retained resources in a named environment", () => {
         // RETAIN (arch ruling 2026-11-24, tests/contract/retain-stateful-resources.test.ts): the five KMS keys (ChatGptConnectionKey seals every ChatGPT and Linear token), the channel API state table and the adapter signing secret.
         "Artifacts AWS::S3::Bucket", "CallbackSigningKeySecret AWS::SecretsManager::Secret", "ChannelApiSlackAdapterSecret AWS::SecretsManager::Secret", "ChannelApiState AWS::DynamoDB::Table",
         "ChatGptConnectionKey AWS::KMS::Key", "DeveloperSignInPolicyHookKey AWS::KMS::Key", "DeveloperSignInTable AWS::DynamoDB::Table", "DeveloperSignInTaskTokenKey AWS::KMS::Key",
-        "DeveloperSignInTokenKey AWS::KMS::Key", "GithubWebhookSecret AWS::SecretsManager::Secret", "InvokeSigningKey AWS::KMS::Key", "SlackSecret AWS::SecretsManager::Secret",
+        "DeveloperSignInTokenKey AWS::KMS::Key", "EventLogTable AWS::DynamoDB::Table", "GithubWebhookSecret AWS::SecretsManager::Secret", "InvokeSigningKey AWS::KMS::Key", "SlackSecret AWS::SecretsManager::Secret",
         "SlackThreadSessions AWS::S3::Bucket", "SlackThreads AWS::DynamoDB::Table", "State AWS::DynamoDB::Table", "TurnRecords AWS::DynamoDB::Table",
       ],
       // Batch 13 (#906, DEC 254zm): the five test-service starter copy repositories, kept so a pinned copy outlives a replacement (their names are checked below).
@@ -110,7 +110,8 @@ describe("retained resources in a named environment", () => {
       "AgentXProductionFoundation VpcFlowLogs AWS::Logs::LogGroup", "AgentXProductionFoundation WorkspaceKey AWS::KMS::Key",
       "AgentXReleasePipeline Artifacts AWS::S3::Bucket",
     ]);
-    for (const resources of Object.values(legacy)) expect(kept(resources, "RetainExceptOnCreate")).toEqual([]);
+    // EVENTS-2: the events table is new and has a fixed name, so even here a failed first create removes it (RetainExceptOnCreate; kept on update and delete): a plain Retain would leave an orphan that blocks every retry.
+    for (const [stackName, resources] of Object.entries(legacy)) expect(kept(resources, "RetainExceptOnCreate"), stackName).toEqual(stackName === "AgentXControlPlane" ? ["EventLogTable AWS::DynamoDB::Table"] : []);
     const callbackSecrets = Object.entries(legacy.AgentXControlPlane!).filter(([id]) => id.startsWith("CallbackSigningKeySecret") && !id.includes("Policy"));
     expect(callbackSecrets.map(([, resource]) => resource.Properties?.Name)).toEqual(["agentx/production/callback-key"]);
   }, 300_000);
