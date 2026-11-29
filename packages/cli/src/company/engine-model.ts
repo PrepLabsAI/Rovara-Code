@@ -5,7 +5,7 @@
 // A change prints what it will do on stderr and asks first, unless --yes. A refusal is printed in the server's own words.
 import { CompanyEngineModelViewSchema, agentXError, type CompanyEngineModelView } from "@agentx/contracts";
 import type { DeveloperSessionDeps } from "../developer/session.js";
-import { appRequest, result, terminalSafe, type AppResult } from "../session/app-request.js";
+import { appRequest, result, terminalSafe, type AppResult, type Body } from "../session/app-request.js";
 import type { ChangeIo } from "./people.js";
 
 const ENGINE_MODEL_PATH = "/v1/dev/company/engine-model";
@@ -15,8 +15,11 @@ async function readView(deps: DeveloperSessionDeps, env: string | undefined): Pr
   return { env: answer.env, url: answer.url, view: parsedView(answer.body) };
 }
 
-function parsedView(body: unknown): CompanyEngineModelView {
-  const view = CompanyEngineModelViewSchema.safeParse(body);
+/** #1708: the broker adds its request's id to every answer; the view's schema is strict and holds only the route's own fields. */
+function parsedView(body: Body): CompanyEngineModelView {
+  const { requestId: _requestId, ...fields } = body;
+  void _requestId;
+  const view = CompanyEngineModelViewSchema.safeParse(fields);
   if (!view.success) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara answered the company model with something unexpected; try again, or upgrade the CLI");
   return view.data;
 }
