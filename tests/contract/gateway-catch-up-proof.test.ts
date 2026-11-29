@@ -91,13 +91,19 @@ describe("gateway catch-up proof", () => {
   });
 
   it("an adapted file may differ only in its declared replacements", async () => {
+    const adapted = "tests/contract/model-gateway-rovara-ai-infra.test.ts";
     const outside = plantTree();
-    edit(outside, "infra/lib/model-gateway.ts", (text) => text.replace("const bedrockByo = product === undefined", "const bedrockByo = product !== undefined"));
-    expect(await failures(outside)).toEqual(["adapted: infra/lib/model-gateway.ts differs from Cloud outside its declared replacements"]);
+    edit(outside, adapted, (text) => text.replace("const synth = (context", "const synthesized = (context"));
+    expect(await failures(outside)).toEqual([`adapted: ${adapted} differs from Cloud outside its declared replacements`]);
 
     const inside = plantTree();
-    edit(inside, "infra/lib/model-gateway.ts", (text) => text.replace('from "./model-gateway-boundary.js"', 'from "./model-gateway-boundary2.js"'));
-    expect(await failures(inside)).toContain("adapted: infra/lib/model-gateway.ts no longer holds its declared replacement at line 25");
+    edit(inside, adapted, (text) => text.replace('from "../../infra/lib/model-gateway-app.js"', 'from "../../infra/lib/model-gateway-app2.js"'));
+    expect(await failures(inside)).toContain(`adapted: ${adapted} no longer holds its declared replacement at line 10`);
+
+    // #1685: a deliberately diverged adapted file (the one gateway stack's file) is held to its recorded blob, byte for byte.
+    const diverged = plantTree();
+    edit(diverged, "infra/lib/model-gateway.ts", (text) => text.replace("const bedrockByo = product === undefined", "const bedrockByo = product !== undefined"));
+    expect(await failures(diverged)).toEqual(["adapted: infra/lib/model-gateway.ts differs from the pinned adapted file"]);
 
     const helper = plantTree();
     edit(helper, "infra/lib/model-gateway-boundary.ts", (text) => `${text}// more\n`);

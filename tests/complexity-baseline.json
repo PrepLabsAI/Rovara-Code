@@ -824,7 +824,7 @@
     "packages/model-gateway/src/price-sanity.ts": 137,
     "packages/model-gateway/src/price-snapshot.ts": 116,
     "packages/model-gateway/src/price-sources.ts": 168,
-    "packages/model-gateway/src/process.ts": 252,
+    "packages/model-gateway/src/process.ts": 237,
     "packages/model-gateway/src/product-bedrock.ts": 53,
     "packages/model-gateway/src/product-eval.ts": 75,
     "packages/model-gateway/src/product-gemini.ts": 108,

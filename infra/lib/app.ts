@@ -21,7 +21,7 @@ import { BetaDomainStack } from "./beta-domain.js";
 import { BetaReleaseAccessStack } from "./beta-release-access.js";
 import { WorkerSettingsStack } from "./worker-settings.js";
 import { maybeModelGateway } from "./model-gateway-app.js";
-import { SelfHostedModelGatewayStack } from "./self-hosted-model-gateway.js";
+import { ModelGatewayStack } from "./model-gateway.js";
 
 /** The context the App will go on to use, with CDK's own precedence (moved out of buildAgentXApp unchanged, to keep its complexity under the ratchet). */
 function mergedAppContext(context: Record<string, unknown>): Record<string, unknown> {
@@ -149,9 +149,9 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
       env: { region: deploymentRegion ?? "us-east-1" },
     });
   }
-  // The self-hosted Model Gateway runs inside foundation's existing VPC for named environments
-  // (issue #1554). The legacy deployment brings its own external gateway.
-  maybeSelfHostedGatewayStack(app, naming, deploymentRegion);
+  // The one model gateway stack runs inside foundation's existing VPC for named environments, with every route's tables
+  // (#1554, #1685). The legacy deployment's gateway is the release pipeline's (rovara-cloud-<env>-gateway).
+  maybeModelGatewayStack(app, naming, deploymentRegion);
   // The runtime stack holds EC2 worker settings.
   new WorkerSettingsStack(app, "AgentXProductionRuntime", {
     description: "AgentX worker image and model settings for EC2 workers",
@@ -228,10 +228,10 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
   return app;
 }
 
-function maybeSelfHostedGatewayStack(app: App, naming: AgentXNaming, deploymentRegion: string | undefined): void {
+function maybeModelGatewayStack(app: App, naming: AgentXNaming, deploymentRegion: string | undefined): void {
   if (naming.env === undefined) return;
-  new SelfHostedModelGatewayStack(app, "AgentXModelGateway", {
-    description: "Self-hosted Model Gateway for a named environment: ECS Fargate service, DynamoDB meter/prices, internal ALB and HTTPS entry point",
+  new ModelGatewayStack(app, "AgentXModelGateway", {
+    description: "Model Gateway for a named environment: ECS Fargate service, every route's DynamoDB meter and price tables, internal ALB and HTTPS entry point",
     stackName: naming.stackName("gateway"),
     terminationProtection: true,
     naming,

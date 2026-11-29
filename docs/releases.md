@@ -20,7 +20,7 @@ A release directory looks like this:
 - `packages/<assetId>.zip`: the Lambda code each template references, one zip per package, named
   by the hash of its contents so the same code always produces the same file. Code packages are
   shared across every region a release covers, because asset hashes don't depend on region.
-- Three container images (the worker, the Slack listener and the self-hosted model gateway, built from
+- Three container images (the worker, the Slack listener and the model gateway, built from
   `environments/model-gateway/Dockerfile`), pushed to ECR Public and referenced
   only by digest (a fixed fingerprint), never by a tag that could later point at something else.
   The Slack listener and the gateway are built for `arm64` only, the chip the installer's runtime uses. The worker
