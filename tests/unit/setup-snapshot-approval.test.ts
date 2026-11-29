@@ -2,7 +2,7 @@
 // content ids only; a host that cannot be read never fails or delays an approval; a rejection saves nothing; another company's snapshot is never read.
 import { describe, expect, it } from "vitest";
 import {
-  IMPLICIT_COMPANY_ID, WORKER_INVOCATION_FEATURES, SetupSnapshotSchema, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type JsonValue, type OrgId, type Principal, type ProjectDefinition, type TransactItem,
+  WORKER_INVOCATION_FEATURES, SetupSnapshotSchema, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type JsonValue, type OrgId, type Principal, type ProjectDefinition, type TransactItem,
 } from "@agentx/contracts";
 import { SETUP_APPLY_KIND, createSetupProposalSubject, setupApplyDigest, setupApplyKey, type SetupApplyRow } from "../../packages/broker/src/core/setup-agent/apply.js";
 import { buildSetupCheck, relayCheck } from "../../packages/broker/src/core/setup-agent/check.js";
@@ -11,7 +11,7 @@ import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-ma
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
 const URL_ = "https://examplehost.test/acme/app";
@@ -56,8 +56,8 @@ async function finish(h: Harness, workspaceId: string): Promise<void> {
   throw new Error("never delivered");
 }
 
-const owner = (companyId: OrgId = IMPLICIT_COMPANY_ID): Principal => localOwnerPrincipal({ companyId });
-const attempt = (digest: string, outcome: "approve" | "reject") => ({ companyId: IMPLICIT_COMPANY_ID, kind: SETUP_APPLY_KIND, subjectId: "payments", requestId: newRequestId(), outcome, seen: { revision: 2, artifactDigest: digest }, credentials: [] });
+const owner = (companyId: OrgId = TEST_COMPANY): Principal => testOwnerPrincipal({ companyId });
+const attempt = (digest: string, outcome: "approve" | "reject") => ({ companyId: TEST_COMPANY, kind: SETUP_APPLY_KIND, subjectId: "payments", requestId: newRequestId(), outcome, seen: { revision: 2, artifactDigest: digest }, credentials: [] });
 
 async function approve(w: Awaited<ReturnType<typeof waiting>>, approval?: Parameters<typeof createSetupProposalSubject>[0]["approval"]) {
   const subject = createSetupProposalSubject({ flow: w.h.deps, ...(approval === undefined ? {} : { approval }) });

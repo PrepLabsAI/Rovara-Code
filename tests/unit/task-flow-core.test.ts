@@ -9,6 +9,7 @@ import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-
 import { queryAll } from "@agentx/contracts";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { COMPANY, SIGNING_KEY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 async function operationsOf(h: Harness, workspaceId: string): Promise<OperationRecord[]> {
   const items = await queryAll(h.store, { pk: workspaceKey(T1_COMPANY, workspaceId).pk, sk: { op: "beginsWith", prefix: "OPERATION#" } });
@@ -205,7 +206,7 @@ describe("the flow built from the plug-in registry", () => {
     const h = createHarness();
     await h.registerProject();
     const registry = createAdapterRegistry();
-    registerCodeDefaults(registry, { companyId: COMPANY, priceTable: { currency: "USD", models: {} } });
+    registerCodeDefaults(registry, { owner: testOwnerPrincipal({ companyId: COMPANY }), priceTable: { currency: "USD", models: {} } });
     const store = new MemoryDocumentStore({ indexes: TASK_FLOW_INDEXES });
     registry.register("storage", "memory", store);
     registry.register("queue", "memory", new MemoryQueueService());

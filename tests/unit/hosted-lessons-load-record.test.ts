@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LEARNED_CONTEXT_FEATURE, companyScoped, loadManifestKey, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime } from "../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../packages/broker/src/core-host/lessons.js";
 import type { HostedLessonPeople } from "../../packages/broker/src/lessons/hosted-people.js";
@@ -50,7 +50,7 @@ async function setup() {
     const runtime = createCoreRuntime({ registry, companyId, callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined });
     const lessons = createCoreLessons({ flow: runtime.flow, registry, companyId, lessonsSwitch, people: people(), hostFor: async () => undefined, now: () => world.clock.now })!;
     lessons.attach();
-    const principal = localOwnerPrincipal({ companyId });
+    const principal = testOwnerPrincipal({ companyId });
     const { task } = await runtime.flow.start({ principal, client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint\nreturn 200 and wrap network calls in withRetry", workflow: true, workflowPath: "QUICK" });
     // The dispatcher's reader of THIS company: its own raw client over the same table.
     const send = async (command: { input: { Key: { pk: string; sk: string } } }) => ({ Item: await world.store.get(command.input.Key) });

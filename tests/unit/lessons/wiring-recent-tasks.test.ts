@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE } from "../../../packages/broker/src/core-host/lessons.js";
 import type { HostedLessonPeople } from "../../../packages/broker/src/lessons/hosted-people.js";
@@ -232,7 +232,7 @@ describe("wired for a company's lessons (the weekly extras the digest route read
       repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(fake.clock.now), log: () => undefined,
     });
     const lessons = createCoreLessons({ flow: runtime.flow, registry, companyId: FAKE, lessonsSwitch: readCoreLessonsSwitch(env).value, people, hostFor: async () => undefined, now: () => fake.clock.now })!;
-    const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId: FAKE }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
+    const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId: FAKE }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     return { fake, lessons, taskId: task.taskId };
   }
 

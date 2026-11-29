@@ -11,7 +11,8 @@ import type { TaskTokenOperation } from "../../packages/broker/src/core/model-ga
 import { HOSTED_MODEL_WORDS, createAgentModelChoice } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, companyEngineModelRoute } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
-import { createLocalOwnerApprovers, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createHarness, newRequestId, type Harness, type HarnessOptions } from "../support/task-flow-harness.js";
 import { createFakeOfferedModels, type FakeOfferedModels } from "../support/offered-models-fake.js";
 
@@ -31,7 +32,7 @@ async function world(companyId?: OrgId, shared?: { backend: HarnessOptions["back
   // The broker's wiring (core-engine-root.ts modelFlowOptions): the step rule's default is the company's engine model route, which falls back to the install's.
   const modelAccess = companyEngineModelRoute({ store: h.store, companyId: company, install: installRoute });
   const choice = createAgentModelChoice({
-    store: h.store, companyId: company, audit: h.deps.audit, approvers: createLocalOwnerApprovers({ now: () => new Date(h.clock.now) }), reader, now: () => h.clock.now,
+    store: h.store, companyId: company, audit: h.deps.audit, approvers: createLocalOwnerApprovers({ owner: testOwnerPrincipal({ companyId: company }), now: () => new Date(h.clock.now) }), reader, now: () => h.clock.now,
     defaultModel: async () => (await modelAccess.route())!.alias,
   });
   h.deps.modelAccess = modelAccess;
@@ -44,7 +45,7 @@ async function world(companyId?: OrgId, shared?: { backend: HarnessOptions["back
   const tk = taskKey(started.task.taskId);
   await h.store.put({ item: { ...(await h.store.get(tk))!, origin: "app" } });
   const scope: TaskTokenOperation = { workspaceId, operationId, fence: 1 };
-  const owner: Principal = { ...localOwnerPrincipal({ companyId: company }), authTime: new Date(h.clock.now).toISOString() };
+  const owner: Principal = { ...testOwnerPrincipal({ companyId: company }), authTime: new Date(h.clock.now).toISOString() };
   return { h, reader, choice, company, key, scope, owner, describer: createTaskTokenDescriber(h.deps), shared: { backend: (() => ({ store: h.store, queues: h.queues })) as HarnessOptions["backend"], reader } };
 }
 type World = Awaited<ReturnType<typeof world>>;

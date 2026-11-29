@@ -9,7 +9,7 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { evidencePackKey } from "../../packages/broker/src/core/proof/evidence-keep.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -75,7 +75,7 @@ async function world() {
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(`${caller.principal.personId}|${caller.principal.companyId}`));
   const person = (personId: string, companyId: string, role: CompanyMembership["role"] = "member"): DeployedCaller => {
     members.set(`${personId}|${companyId}`, { companyId, role });
-    return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
   };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const blobs = (await app.registry()).require("object-storage");
@@ -145,7 +145,7 @@ describe("GET /v1/dev/tasks/{id}/evidence on a core task", () => {
     expect(await w.read(ownerA, taskB)).toEqual(await w.read(ownerA, randomUUID()));
     expect((await w.read(ownerB, taskA))?.statusCode).toBe(404);
     // The same person, a member of A, whose token names B: refused before any task is read.
-    const crossed: DeployedCaller = { principal: localOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), client: "cli" };
+    const crossed: DeployedCaller = { principal: testOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), client: "cli" };
     expect((await w.read(crossed, taskA))?.statusCode).not.toBe(200);
   });
 

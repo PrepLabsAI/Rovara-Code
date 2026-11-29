@@ -17,7 +17,7 @@ import { openPullRequest } from "../../packages/broker/src/core/build-step/publi
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createScriptToken, readScriptToken } from "../../packages/broker/src/core/script-tokens/index.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { createCoreHostApp, coreTaskMarkKey, coreTaskMarkOf, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -50,7 +50,7 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
 const get = (path: string, headers: Record<string, string> = {}) => ({ method: "GET", path, headers, body: "" });
 const post = (path: string, body: unknown = {}) => ({ method: "POST", path, headers: {}, body: JSON.stringify(body) });
 // Owner DEC 254zzz91: the Rovara website's own client by default (making a script token and allowing automatic runs are its acts alone); `cliOf` is the CLI's or an AI tool's token.
-const callerOf = (companyId: string): DeployedCaller => ({ principal: localOwnerPrincipal({ companyId: companyId }), client: "web", webApp: true });
+const callerOf = (companyId: string): DeployedCaller => ({ principal: testOwnerPrincipal({ companyId: companyId }), client: "web", webApp: true });
 const cliOf = (caller: DeployedCaller): DeployedCaller => { const { webApp: _web, ...rest } = caller; void _web; return { ...rest, client: "cli" }; };
 const WIRED: CoreDevWiring = { origin: () => "https://api.example", scriptTokens: { enabled: () => true } };
 

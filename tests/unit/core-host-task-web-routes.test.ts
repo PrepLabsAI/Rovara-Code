@@ -8,7 +8,7 @@ import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../../packages/broker/src/core/task-flow/security-accept.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -53,7 +53,7 @@ async function started(options: Setup = {}) {
   const member = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => member.get(caller.principal.personId + caller.principal.companyId));
   const remember = (companyId: string, role: CompanyMembership["role"] = "owner", personId?: string): DeployedCaller => {
-    const base: DeployedCaller = { principal: localOwnerPrincipal({ companyId }), client: "cloud-web" };
+    const base: DeployedCaller = { principal: testOwnerPrincipal({ companyId }), client: "cloud-web" };
     const caller = personId === undefined ? base : { ...base, principal: { ...base.principal, personId } };
     member.set(caller.principal.personId + companyId, { companyId, role });
     return caller;
@@ -164,7 +164,7 @@ describe("the task list's readable check for a core task (Understand's round on 
     expect(await routes.taskReadable(own, "not-a-task")).toBe(false);
     expect(await routes.taskReadable(own, randomUUID())).toBe(false);
     // A caller with no member company at all.
-    expect(await routes.taskReadable({ principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-nobody-000000000009" }), client: "cli" }, taskId)).toBe(false);
+    expect(await routes.taskReadable({ principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-nobody-000000000009" }), client: "cli" }, taskId)).toBe(false);
     // The company's read rule (the People list's viewers): a reader who may read but not act reads it, exactly as the task read says.
     const readers = await started({ access: { ...ownerRule(), canRead: async (principal) => principal.personId === "person-reader-000000000005" } });
     const reader = readers.remember(FAKE_COMPANY, "member", "person-reader-000000000005");

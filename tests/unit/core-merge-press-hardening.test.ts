@@ -3,7 +3,7 @@
 // proof cases: a proof from another company, a replayed comment proof.)
 import { describe, expect, it } from "vitest";
 import { MERGE_NOT_READY_MESSAGES as M, type Approvers, type CodeHost } from "../../packages/contracts/src/index.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
 import { prepareMerge } from "../../packages/broker/src/core/merge/index.js";
 import { TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, wrapStore, type MergeWorld } from "../support/merge-world.js";
@@ -168,7 +168,7 @@ describe("the press under pressure", () => {
 describe("what the approver adapter requires is enforced by the press", () => {
   const stub = (requirement: { methods: string[]; minApprovers: number }, calls: { verify: number }): Approvers => ({
     requirement: async () => ({ ...requirement, selfApprovalAllowed: true }),
-    verify: async (_request, proof) => { calls.verify += 1; return { approved: true, approver: localOwnerPrincipal(), method: proof.method, proofId: proof.proofId }; },
+    verify: async (_request, proof) => { calls.verify += 1; return { approved: true, approver: testOwnerPrincipal(), method: proof.method, proofId: proof.proofId }; },
   });
 
   it("refuses when the adapter needs more than one approver, which cannot be collected yet", async () => {

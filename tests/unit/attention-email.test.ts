@@ -7,10 +7,10 @@ import { describe, expect, it, vi } from "vitest";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { InvokeCommand } from "@aws-sdk/client-lambda";
 import { SendEmailCommand } from "@aws-sdk/client-sesv2";
-import { AgentXError, ATTENTION_EMAIL_FUNCTION_VARIABLE, EmailError, IMPLICIT_COMPANY_ID, SLACK_OIDC_ISSUER, type OrgId } from "@agentx/contracts";
+import { AgentXError, ATTENTION_EMAIL_FUNCTION_VARIABLE, EmailError, SLACK_OIDC_ISSUER, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import { attentionEmail, readNotifyPrefs, writeNotifyPrefs, mintUnsubscribeToken, unsubscribeKeyOf, verifyUnsubscribeToken, UNSUBSCRIBE_LINK_DAYS } from "../../packages/broker/src/core/notify/index.js";
 import { attentionPersonKey, attentionPersonOf, rememberAttentionOwner } from "../../packages/broker/src/core/notify/person-index.js";
@@ -25,10 +25,10 @@ import {
 } from "../../packages/broker/src/aws/attention-email.js";
 import { ATTENTION_EMAIL_LINK_PLACEHOLDER as PLACEHOLDER, attentionEmailSenderHandler, checkedAttentionEmailRequest } from "../../packages/broker/src/aws/attention-email-sender.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
+const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_attnemailother000001" as OrgId;
 const NOW = Date.parse("2026-11-09T12:00:00.000Z");
-const OWNER = localOwnerPrincipal();
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const DANA_ID = "d".repeat(64);
 const KEY = unsubscribeKeyOf("callback-signing-key-for-tests");

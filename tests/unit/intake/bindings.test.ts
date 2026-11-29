@@ -1,12 +1,12 @@
 // The session's binding to its ticket, on the document store: one surface follows one session and a session follows one ticket; a repeat is the same; an ended session refuses; another company's session is not found.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, agentSessionKey, change, type SessionBinding, type SessionId } from "@agentx/contracts";
+import { agentSessionKey, change, type SessionBinding, type SessionId } from "@agentx/contracts";
 import { bindSessionSurface, sessionBindingsOf, sessionForSurface, unbindSessionSurface } from "../../../packages/broker/src/core/sessions/bindings.js";
 import { createTaskSessionItems, taskSessionId } from "../../../packages/broker/src/core/sessions/create.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../../support/test-owner.js";
 import { RecordingStore } from "../../support/intake-world.js";
 
-const ORG = IMPLICIT_COMPANY_ID;
+const ORG = TEST_COMPANY;
 const NOW = "2026-11-10T10:00:00.000Z";
 const TASK_A = "11111111-1111-4111-8111-111111111111";
 const TASK_B = "22222222-2222-4222-8222-222222222222";
@@ -15,7 +15,7 @@ const deps = (store: RecordingStore) => ({ store, now: () => Date.parse(NOW) });
 
 async function session(store: RecordingStore, taskId: string): Promise<SessionId> {
   const sessionId = taskSessionId(taskId);
-  const result = await store.transact(createTaskSessionItems({ orgId: ORG, sessionId, taskId, project: "web", agent: { agentId: "rovara-code", name: "Rovara Code", version: "draft" }, title: "A task", owner: localOwnerPrincipal(), origin: "app", payer: { kind: "member", developerId: "a".repeat(64) }, now: NOW }));
+  const result = await store.transact(createTaskSessionItems({ orgId: ORG, sessionId, taskId, project: "web", agent: { agentId: "rovara-code", name: "Rovara Code", version: "draft" }, title: "A task", owner: testOwnerPrincipal(), origin: "app", payer: { kind: "member", developerId: "a".repeat(64) }, now: NOW }));
   expect(result.applied).toBe(true);
   return sessionId;
 }

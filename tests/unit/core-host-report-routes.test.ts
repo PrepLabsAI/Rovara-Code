@@ -7,7 +7,7 @@ import {
   type JsonValue, type ProjectDefinition, type ReportTasksResponse,
 } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
@@ -51,14 +51,14 @@ async function setup(standings: Record<string, SetupRunStanding["access"]> = {})
   const wiring: CoreDevWiring = { origin: () => "https://api.example", report: { standing } };
   const routes = createCoreDevRoutes({ app, companyOf: async (caller: DeployedCaller) => members.get(caller.principal.personId + caller.principal.companyId), wiring: () => wiring });
   const as = (companyId: string, role: CompanyMembership["role"], personId: string): DeployedCaller => {
-    const base: DeployedCaller = { principal: { ...localOwnerPrincipal({ companyId, personId }), roles: [] }, client: "app" };
+    const base: DeployedCaller = { principal: { ...testOwnerPrincipal({ companyId, personId }), roles: [] }, client: "app" };
     members.set(personId + companyId, { companyId, role });
     return base;
   };
   /** Starts a task as `personId` (an owner of the install, as the laptop rule needs) and answers its id. */
   const start = async (companyId: string, personId: string, name = "payments", title = "Add a health endpoint"): Promise<string> => {
     const runtime = await app.runtimeFor(companyId);
-    const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId, personId }), origin: "app", client: "test" }, { requestId: randomUUID(), project: name, instructions: title, title, workflow: true, workflowPath: "QUICK" });
+    const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId, personId }), origin: "app", client: "test" }, { requestId: randomUUID(), project: name, instructions: title, title, workflow: true, workflowPath: "QUICK" });
     return task.taskId;
   };
   return { world, app, routes, as, start, standing };

@@ -1,8 +1,8 @@
 // The lighter flow's record is written without moving the revision. A writer that holds a whole older workflow must neither wipe the record nor be refused for it: it sets only the keys it changed.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, change, createWorkflowSnapshot, submitWorkflowArtifact, when, type JsonValue, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, createWorkflowSnapshot, submitWorkflowArtifact, when, type JsonValue, type WorkflowFlow, type WorkflowSnapshot } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { flowIs, workflowWriteOps } from "../../packages/broker/src/core/task-flow/flow-guard.js";
 import { recordTier, tierFromDiff } from "../../packages/broker/src/core/decisions/change-tier.js";
@@ -22,7 +22,7 @@ function waiting(): WorkflowSnapshot {
 const flowWith = (head: string): WorkflowFlow => recordTier(undefined, tierFromDiff({ files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b" }], complete: true }, { headSha: head.repeat(40), at: AT })).flow;
 async function storeWith(workflow: WorkflowSnapshot): Promise<MemoryDocumentStore> {
   const store = new MemoryDocumentStore();
-  await store.put({ item: { ...KEY, orgId: IMPLICIT_COMPANY_ID, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
+  await store.put({ item: { ...KEY, orgId: TEST_COMPANY, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
   return store;
 }
 const storedFlow = async (store: MemoryDocumentStore): Promise<unknown> => ((await store.get(KEY))!["workflow"] as { flow?: unknown }).flow;
@@ -47,12 +47,12 @@ describe("a whole-workflow writer that read the task before the record was writt
   it("the plan decision (workflow-subject): the approval is written and the stored record is kept", async () => {
     const store = await storeWith(waiting());
     const subject = createWorkflowDocumentSubject({ store, riskOf: () => "low" });
-    const loaded = (await subject.load(IMPLICIT_COMPANY_ID, TASK))!;
+    const loaded = (await subject.load(TEST_COMPANY, TASK))!;
     // The record is written after the subject loaded the task.
     const recorded = flowWith("e");
     await store.update({ key: KEY, ops: [change.set(["workflow", "flow"], JSON.parse(JSON.stringify(recorded)) as never)], condition: when.eq(["workflow", "revision"], waiting().revision) });
-    const attempt = { companyId: IMPLICIT_COMPANY_ID, kind: subject.kind, subjectId: TASK, requestId: "11111111-1111-4111-8111-111111111111", outcome: "approve" as const, seen: { revision: waiting().revision, artifactDigest: PLAN }, credentials: [], details: {} };
-    const applied = await subject.apply(loaded, attempt, [localOwnerPrincipal({ companyId: IMPLICIT_COMPANY_ID })], "2026-11-09T10:05:00.000Z");
+    const attempt = { companyId: TEST_COMPANY, kind: subject.kind, subjectId: TASK, requestId: "11111111-1111-4111-8111-111111111111", outcome: "approve" as const, seen: { revision: waiting().revision, artifactDigest: PLAN }, credentials: [], details: {} };
+    const applied = await subject.apply(loaded, attempt, [testOwnerPrincipal({ companyId: TEST_COMPANY })], "2026-11-09T10:05:00.000Z");
     const result = await store.update({ key: KEY, ops: applied.ops, condition: loaded.guard });
     expect(result.applied).toBe(true);
     expect(((await store.get(KEY))!["workflow"] as { decisions: unknown[] }).decisions.length).toBeGreaterThan(0);

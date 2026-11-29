@@ -11,7 +11,7 @@ import {
 } from "../../packages/broker/src/core-host/agent-directory-routes.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -182,7 +182,7 @@ async function over() {
   });
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ origin: () => "https://api.example" }) });
   const person = (companyId: string, role: OrgRole, personId = "owner"): DeployedCaller => {
-    const caller: DeployedCaller = { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    const caller: DeployedCaller = { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
     roles.set(personId + companyId, role);
     return caller;
   };
@@ -194,7 +194,7 @@ const bodyOf = (answer: { body: string } | undefined) => JSON.parse(answer!.body
 describe("through the dev routes", () => {
   it("an owner and an admin read 200; a member is refused 403; the role is read live for each request (a demotion takes effect at once)", async () => {
     const h = await over();
-    await h.agents(FAKE_COMPANY).create({ orgId: FAKE_COMPANY, name: "Mine", by: developerIdOf(localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "ada" })) });
+    await h.agents(FAKE_COMPANY).create({ orgId: FAKE_COMPANY, name: "Mine", by: developerIdOf(testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "ada" })) });
     const owner = h.person(FAKE_COMPANY, "owner", "owner"), admin = h.person(FAKE_COMPANY, "admin", "ada"), member = h.person(FAKE_COMPANY, "member", "bo");
     expect((await h.routes.route(get(AGENTS_PATH), owner))?.statusCode).toBe(200);
     expect((await h.routes.route(get(`${AGENTS_PATH}?scope=all`), admin))?.statusCode).toBe(200);

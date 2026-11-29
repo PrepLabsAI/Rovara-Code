@@ -7,13 +7,14 @@ import { POLICY_HOOK_ADAPTER_NAME, PolicyHookSetupError, applyPolicyHook } from 
 import { applyHostedPolicyHook } from "../../packages/broker/src/core/policy-hook/hosted.js";
 import { policyHookKeyThumbprint } from "../../packages/contracts/src/policy-hook.js";
 import { COMPANY, ISSUER, fakeService, makeKey, settingsFor, signerOf } from "./policy-hook-fixture.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 const install = makeKey("install-key-1");
 const hookKey = makeKey("hook-key-1");
 
 function registry() {
   const r = createAdapterRegistry();
-  registerCodeDefaults(r, { priceTable: { currency: "USD", models: {} } });
+  registerCodeDefaults(r, { owner: testOwnerPrincipal(), priceTable: { currency: "USD", models: {} } });
   return r;
 }
 

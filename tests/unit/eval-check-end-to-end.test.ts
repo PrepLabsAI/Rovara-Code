@@ -3,14 +3,14 @@
 // project's confirmation never reaches this one. The merge side (what the line says, advisory only) is tests/unit/eval-ci-result.test.ts.
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { EVAL_CI_LABEL, GITHUB_ACTIONS_APP_ID, IMPLICIT_COMPANY_ID, createCandidateManifest, type Check, type CheckRunner } from "@agentx/contracts";
+import { EVAL_CI_LABEL, GITHUB_ACTIONS_APP_ID, createCandidateManifest, type Check, type CheckRunner } from "@agentx/contracts";
 import { registerMergeActionDecider, trackTask, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/merge-tracking.js";
 import { installCiFixDecider, uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-fix.js";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { evalCheckEvidencePort } from "../../packages/broker/src/core/ci-evidence/eval-check-setting.js";
 import { routeHostedEvalCheck } from "../../packages/broker/src/core-host/eval-check-routes.js";
 import type { CiDefinitionReader } from "../../packages/broker/src/rovara-code/ci-checks.js";
-import { CLOCK, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
+import { CLOCK, ORG, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
 
 type Card = (request: Parameters<typeof routeHostedEvalCheck>[0]["request"]) => ReturnType<typeof routeHostedEvalCheck>;
 const MIN = 60_000;
@@ -45,7 +45,7 @@ async function world(withPort = true): Promise<{ w: MergeWorld; deps: MergeTrack
     latestCheck: async () => undefined, reportFiles: async () => ({ kind: "none" }),
   };
   const asked: unknown[] = [];
-  const port = evalCheckEvidencePort({ store: w.store, companyId: IMPLICIT_COMPANY_ID });
+  const port = evalCheckEvidencePort({ store: w.store, companyId: ORG });
   const deps: MergeTrackingDependencies = {
     ...w.tracking, autonomy: () => "run",
     ...(withPort ? { ciEvidence: (task: Parameters<typeof port>[0]) => { asked.push(task); return port(task); } } : {}),
@@ -53,7 +53,7 @@ async function world(withPort = true): Promise<{ w: MergeWorld; deps: MergeTrack
   };
   const flow = { store: w.store, projects: { latest: async (name: string) => (name === "web" ? { definition: { repositories: [{ name: "app", url: "https://github.com/acme/app", defaultBranch: "main" }] } } : undefined) } } as never;
   const card: Card = async (request) => routeHostedEvalCheck({
-    request, path: request.path, principal: { companyId: IMPLICIT_COMPANY_ID, personId: "owner-1", displayName: "o", roles: [], provider: "test" }, companyId: IMPLICIT_COMPANY_ID, flow,
+    request, path: request.path, principal: { companyId: ORG, personId: "owner-1", displayName: "o", roles: [], provider: "test" }, companyId: ORG, flow,
     wiring: { standing: async () => ({ access: "manage", basis: "company-owner" }), readerFor: async () => reader }, audit: { stage: () => [], record: async () => undefined }, now: () => CLOCK,
   });
   return { w, deps, card, asked };

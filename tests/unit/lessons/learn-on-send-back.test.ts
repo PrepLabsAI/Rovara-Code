@@ -7,7 +7,7 @@ import { WORKFLOW_AGENTX_ACTOR_ID, orgProjectCatalogKey, projectRevisionKey, typ
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
 import { ownerNoteItem } from "../../../packages/broker/src/core/task-flow/owner-note.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime, type CoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../../packages/broker/src/core-host/lessons.js";
 import type { HostedLessonPeople } from "../../../packages/broker/src/lessons/hosted-people.js";
@@ -60,7 +60,7 @@ async function world(env: NodeJS.ProcessEnv): Promise<{ world: FakeWorld; compan
     const lessons = createCoreLessons({ flow: runtime.flow, registry, companyId, lessonsSwitch, people: nobody(), hostFor: async (id) => hosts.get(id)?.host, now: () => fake.clock.now, log: (entry) => { logs.push(String(entry["event"])); } });
     lessons?.attach();
     if (lessons !== undefined) hosts.set(companyId, lessons);
-    const principal = localOwnerPrincipal({ companyId });
+    const principal = testOwnerPrincipal({ companyId });
     const { task } = await runtime.flow.start({ principal, client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
     companies.set(companyId, { runtime, lessons, taskId: task.taskId });
   }

@@ -3,12 +3,13 @@
 // seams (milestones, timeline, bindings, the audit sink). Nothing here reads a clock or the network.
 import { randomUUID } from "node:crypto";
 import {
-  IMPLICIT_COMPANY_ID, change, codeMilestoneKey, companyScoped, mergeTrackingDecisionDigest, mergeTrackingKey, when,
+  change, codeMilestoneKey, companyScoped, mergeTrackingDecisionDigest, mergeTrackingKey, when,
   type AuditEvent, type AuditSink, type CodeHost, type CodeMilestone, type MergeTrackingItem, type TransactItem, type WorkflowSnapshot,
 } from "../../packages/contracts/src/index.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createLocalOwnerApprovers, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "./test-owner.js";
 import { FakeCodeHost, FakeHostModel } from "@agentx/broker/fakes";
 import {
   fixedCodeSettings, plain, prepareMerge, pressMergeAsPerson, soleOwnerPeople, storeLinkedChangeRequests, taskRecordKey,
@@ -16,7 +17,7 @@ import {
 } from "../../packages/broker/src/core/merge/index.js";
 import { linkedChangeRequestStep } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 
-export const ORG = IMPLICIT_COMPANY_ID;
+export const ORG = TEST_COMPANY;
 export const TASK_ID = "11111111-1111-4111-8111-111111111111";
 export const SESSION_ID = "ses_22222222222222222222";
 export const OWNER_SESSION = ["owner", "session", "for", "tests"].join("-");
@@ -94,7 +95,7 @@ export interface MergeWorld {
 }
 
 /** The person who presses Merge in these tests: the world's one owner. */
-export const OWNER_PERSON_ID = localOwnerPrincipal().personId;
+export const OWNER_PERSON_ID = testOwnerPrincipal().personId;
 
 /** The owner presses Merge on a prepared request (`pressMergeAsPerson`: every gate of the merge, no approver proof), on the given dependencies (the world's own by default). */
 export function pressAsOwner(deps: MergeDependencies, prepared: PreparedMerge, extra: Partial<Parameters<typeof pressMergeAsPerson>[1]> = {}): Promise<MergePressResult> {
@@ -164,7 +165,7 @@ export async function mergeWorld(options: MergeWorldOptions = {}): Promise<Merge
   const milestones = new MemoryMilestones();
   const timeline = new MemoryTimeline();
   const audit = new CapturingAudit();
-  const owner = localOwnerPrincipal();
+  const owner = testOwnerPrincipal();
   const approvers = createLocalOwnerApprovers({ owner, verifySession: (token) => token === OWNER_SESSION, now: () => new Date(now.value) });
   const settings = fixedCodeSettings({ allowSelfApproval: options.allowSelfApproval ?? true, mergeMethod: options.mergeMethod ?? "squash", codeReviewers: [], revision: 1 });
   const links = storeLinkedChangeRequests(store);

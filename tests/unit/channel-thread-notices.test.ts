@@ -2,11 +2,12 @@
 // store (the work seam that hands a press to the gate is a small one in this file); the chat adapter is a fake and no chat tool is named. A decision pressed in the chat goes through the same gate as the web app's.
 import { describe, expect, it, vi } from "vitest";
 import {
-  IMPLICIT_COMPANY_ID, change, createWorkflowSnapshot, submitWorkflowArtifact, type ActorRef, type ChannelDecision, type ChannelEvent, type CodeMilestone, type ConversationRef, type DecisionRisk, type JsonValue, type OrgId, type WorkflowSnapshot,
+  change, createWorkflowSnapshot, submitWorkflowArtifact, type ActorRef, type ChannelDecision, type ChannelEvent, type CodeMilestone, type ConversationRef, type DecisionRisk, type JsonValue, type OrgId, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import {
@@ -19,7 +20,7 @@ import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/ses
 import { CHAT_METHOD_PREFIX } from "../../packages/broker/src/core/decisions/strong-methods.js";
 import { createFeatureStore } from "../../packages/broker/src/core/report/feature-store.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
+const ORG = TEST_COMPANY as OrgId;
 const OTHER = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);
@@ -27,7 +28,7 @@ const DIGEST = "b".repeat(64);
 const DIGEST_2 = "c".repeat(64);
 const clock = { ms: Date.parse("2026-11-12T10:00:00.000Z") };
 const now = (): number => clock.ms;
-const owner = localOwnerPrincipal();
+const owner = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(owner);
 const STRANGER_ID = "d".repeat(64);
 const ACTOR: ActorRef = { channel: "examplechat", tenant: "team1", userId: "user1" };

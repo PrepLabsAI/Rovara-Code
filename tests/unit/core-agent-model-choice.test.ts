@@ -13,13 +13,13 @@ import {
   OFFERED_MODELS_TTL_MS, OFFERED_MODELS_UNAVAILABLE, agentModelChoiceFromRegistry, createAgentModelChoice, createCompanyModelChoices, gatewayModelSelectionSeams, createOfferedModelsView, gatewayRouteOf,
 } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { GATEWAY_OFFERED_MODELS, createFakeOfferedModels, offeredAnswer } from "../support/offered-models-fake.js";
 
 const ORG_A = "org_agentmodels0000000a" as OrgId;
 const ORG_B = "org_agentmodels0000000b" as OrgId;
 const DEFAULT = "claude-sonnet-5-5";
-const owner = (companyId: OrgId): Principal => localOwnerPrincipal({ companyId });
+const owner = (companyId: OrgId): Principal => testOwnerPrincipal({ companyId });
 
 function world(options: { approvers?: Approvers } = {}) {
   const store = new MemoryDocumentStore();

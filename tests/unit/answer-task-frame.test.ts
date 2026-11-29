@@ -5,7 +5,7 @@ import { answerTaskFrame } from "../../packages/broker/src/core/answers/task-con
 import { createTaskSessionItems, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { SessionStore } from "../../packages/broker/src/core/sessions/store.js";
 import type { TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { A, B, T0 } from "../support/answer-world.js";
 
@@ -19,7 +19,7 @@ const frame = (store: MemoryDocumentStore, row: TaskRecord) => answerTaskFrame(s
 async function sessionWorld(companyId: OrgId = A, subjectTask = TASK) {
   const store = new MemoryDocumentStore();
   const sessionId = taskSessionId(TASK);
-  await store.transact(createTaskSessionItems({ orgId: companyId, sessionId, taskId: subjectTask, project: "alpha", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Repair checkout", payer: { kind: "member", developerId: "a".repeat(64) } as never, owner: localOwnerPrincipal({ companyId }), origin: "app", now: at }));
+  await store.transact(createTaskSessionItems({ orgId: companyId, sessionId, taskId: subjectTask, project: "alpha", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Repair checkout", payer: { kind: "member", developerId: "a".repeat(64) } as never, owner: testOwnerPrincipal({ companyId }), origin: "app", now: at }));
   const sessions = new SessionStore(store);
   for (let n = 0; n < 55; n++) await sessions.appendEvent(companyId, sessionId, { eventId: `evt_${String(n).padStart(24, "0")}`, at: new Date(T0 + n * 1_000).toISOString(), type: "status", text: `VISIBLE-EVENT-${String(n).padStart(2, "0")}` });
   return { store, sessionId, task: task({ sessionId }) };

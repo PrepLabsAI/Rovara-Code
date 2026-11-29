@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createPullRequestVerdictSource } from "../../packages/broker/src/core/build-step/pull-request-verdict.js";
 import { VERIFIED_FILES_KEPT_MAX, descriptionInputsOf, verifiedFilesKey } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { prepareMerge, pressMergeAsPerson, mergeViewOf, readMergeTracking } from "../../packages/broker/src/core/merge/index.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import type { MergeDependencies, MergeTask, PreparedMerge } from "../../packages/broker/src/core/merge/index.js";
 import { startReview } from "../../packages/broker/src/core/build-step/start.js";
@@ -19,7 +19,7 @@ import { COMPANY, TASK_ID, WORKSPACE_ID, closeWithRunHold, endReview, failAccept
 
 /** The owner presses Merge on a prepared request: `pressMergeAsPerson`, every gate of the merge and no approver proof (the same helper shape as `pressAsOwner` in merge-world). */
 const pressAsOwner = (deps: MergeDependencies, prepared: PreparedMerge) =>
-  pressMergeAsPerson(deps, { taskId: MERGE_TASK, requestId: prepared.request.requestId, presserPersonId: localOwnerPrincipal().personId });
+  pressMergeAsPerson(deps, { taskId: MERGE_TASK, requestId: prepared.request.requestId, presserPersonId: testOwnerPrincipal().personId });
 
 const boom = (name: string) => Object.assign(new Error(`${name} detail that must stay out of logs`), { name });
 

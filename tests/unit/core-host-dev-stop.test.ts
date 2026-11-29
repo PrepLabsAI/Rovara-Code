@@ -11,7 +11,7 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { hashJson } from "../../packages/broker/src/core/task-flow/support.js";
 import { LEGACY_CLOSED_TASK, STOP_NOT_YOURS, STOP_REQUEST_REUSED, stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -69,7 +69,7 @@ async function running(options: { access?: "hosted" | "laptop" } = {}) {
   /** A caller whose principal carries the `owner` role whatever membership says (the route must read membership's role, never this). */
   const person = (personId: string, companyId: string, role: CompanyMembership["role"] | null): DeployedCaller => {
     if (role !== null) members.set(`${personId}|${companyId}`, { companyId, role });
-    return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
   };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const owner = person(OWNER_ID, FAKE_COMPANY, "member");
@@ -168,14 +168,14 @@ describe("POST /v1/dev/tasks/{id}/cancel on a core task", () => {
     const deps = runtime.flow.deps;
     const body = () => ({ requestId: randomUUID() });
     await expect(stopTaskOnRequest(deps, { principal: owner.principal, scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa", name: "t", permissions: ["read", "start"], projects: ["payments"] }, companyRole: "owner" }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
-    await expect(stopTaskOnRequest(deps, { principal: localOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), companyRole: "owner" }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    await expect(stopTaskOnRequest(deps, { principal: testOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), companyRole: "owner" }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     // A runtime of company B (its own deps) never stops company A's task, even for B's owner: the task's company is checked, not only the caller's.
     const other = await runtime.flow.deps.store.get(taskKey(task.taskId));
     expect(other?.["companyId"]).toBe(FAKE_COMPANY);
     const bDeps = { ...deps, companyId: OTHER };
-    await expect(stopTaskOnRequest(bDeps, { principal: localOwnerPrincipal({ companyId: OTHER, personId: "person-b-owner-00000001" }), companyRole: "owner" }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    await expect(stopTaskOnRequest(bDeps, { principal: testOwnerPrincipal({ companyId: OTHER, personId: "person-b-owner-00000001" }), companyRole: "owner" }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     // No role read (undefined) is no admin authority.
-    await expect(stopTaskOnRequest(deps, { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-colleague-000001" }) }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    await expect(stopTaskOnRequest(deps, { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-colleague-000001" }) }, task.taskId, body)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     expect(await operationStatus()).not.toBe("CANCELLED");
   });
 

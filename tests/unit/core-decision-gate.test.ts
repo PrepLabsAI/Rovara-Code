@@ -4,18 +4,19 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  IMPLICIT_COMPANY_ID, createWorkflowSnapshot, submitWorkflowArtifact, when,
+  createWorkflowSnapshot, submitWorkflowArtifact, when,
   type ApprovalProof, type ApprovalRequest, type ApprovalRequirement, type ApprovalVerdict, type Approvers, type AuditSink, type ExternalAccountRef, type Principal, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { CODE_HOST_COMMENT_METHOD, LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { CODE_HOST_COMMENT_METHOD, LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { approvalRecordKey, createDecisionGate, type DecisionAttempt } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, workflowTaskKey, waitingDocumentDigest } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { commentReads, freshComment } from "../support/comment-fakes.js";
 import type { FetchedComment } from "../../packages/broker/src/core/pr-commands/comment-checks.js";
 
-const COMPANY = IMPLICIT_COMPANY_ID;
-const OWNER = localOwnerPrincipal();
+const COMPANY = TEST_COMPANY;
+const OWNER = testOwnerPrincipal();
 const TASK_ID = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const OWNER_HEX = "a".repeat(64);
 // Tokens are built at run time: nothing in this file looks like a key.

@@ -15,7 +15,7 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { PLAN_RETENTION, planDocumentPrefix, structuredArtifactOf } from "../../packages/broker/src/core/plan/store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { specOf } from "../../packages/broker/src/core/task-view/spec.js";
@@ -77,7 +77,7 @@ async function world(options: { canRead?: TaskFlowDeps["access"]["canRead"]; pro
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(`${caller.principal.personId}|${caller.principal.companyId}`));
   const person = (personId: string, companyId: string): DeployedCaller => {
     members.set(`${personId}|${companyId}`, { companyId, role: "member" });
-    return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
   };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const blobs = (await app.registry()).require("object-storage");

@@ -21,7 +21,8 @@ import {
   BASE, SESSION, answerRound, approve, choose, design, finish, makeGate, mintKeys, nextJob, planned, plannedStructured, sha, taskOf, toDesignPhase, toRound, world, type World,
 } from "../support/design-review-flow-world.js";
 import { DESIGN_REVIEW_INFO_STRING } from "@agentx/contracts";
-import { createLocalOwnerApprovers, localOwnerPrincipal, LOCAL_SESSION_METHOD } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createLocalOwnerApprovers, LOCAL_SESSION_METHOD } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { designChoiceDigest } from "../../packages/broker/src/core/design-review/choice-subject.js";
 import { DESIGN_CHOICE_KIND } from "../../packages/broker/src/core/design-review/choice-subject.js";
 
@@ -277,7 +278,7 @@ describe("the design's approval carries the task on", () => {
     expect(body).toContain(proofContext!.design!.line);
     expect(workflowPullRequestBody(done, done.workflow, undefined, undefined, { lessonsUsed: NO_LESSONS_USED })).not.toContain("Design review: coverage");
     expect(sha("x")).toHaveLength(64);
-    void createLocalOwnerApprovers; void localOwnerPrincipal; void approve; void toDesignPhase; void DESIGN_REVIEW_INFO_STRING; void planned;
+    void createLocalOwnerApprovers; void testOwnerPrincipal; void approve; void toDesignPhase; void DESIGN_REVIEW_INFO_STRING; void planned;
   });
 });
 
@@ -349,7 +350,7 @@ describe("what a cost choice leaves behind", () => {
       credentials: [{ method: LOCAL_SESSION_METHOD, token: SESSION }], details: { choice: "skip" },
     });
     expect(decided).toMatchObject({ status: "decided" });
-    const developerId = localOwnerPrincipal({ companyId: COMPANY }).personId;
+    const developerId = testOwnerPrincipal({ companyId: COMPANY }).personId;
     expect(await w.h.store.get({ pk: `DECISION#${COMPANY}#${developerId}`, sk: `DECIDED#${requestId}` })).toMatchObject({
       entityType: "DECISION_RECORD", cardId: `approve_spend:${w.taskId}`, kind: "approve_spend", outcome: "approved", reason: "skip", requestId,
     });

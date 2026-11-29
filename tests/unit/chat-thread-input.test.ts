@@ -15,7 +15,7 @@ import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-m
 import { readTaskNotes, notesPromptSection, promptTagId } from "../../packages/broker/src/core/sessions/notes.js";
 import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { recordTaskThread } from "../../packages/broker/src/core/channel/threads.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import type { DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { MESSAGE_RATE_LIMITED, MESSAGES_PER_HOUR } from "../../packages/broker/src/core-host/app/host.js";
@@ -84,7 +84,7 @@ async function world(options: { state?: "questions" | "plan_review" | "running";
   const app = appWith(w, hostedRule(w, people));
   const runtime = await app.runtimeFor(A);
   const deps = runtime.flow.deps;
-  const person = (personId: string, companyId: string = A): DeployedCaller => ({ principal: localOwnerPrincipal({ companyId, personId }), client: "slack" });
+  const person = (personId: string, companyId: string = A): DeployedCaller => ({ principal: testOwnerPrincipal({ companyId, personId }), client: "slack" });
   const owner = person(OWNER_ID);
   const { task } = await runtime.flow.start({ principal: owner.principal, client: "slack", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true });
   const iso = () => new Date(w.clock.now).toISOString();

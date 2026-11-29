@@ -4,6 +4,7 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { registerCodeDefaults } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createFakeCloudAccountWorld } from "../../packages/testing/src/fakes/cloud-account.js";
 import { runCloudAccountConformance } from "../../packages/testing/src/ports/cloud-account-conformance.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 runCloudAccountConformance("offline fake", createFakeCloudAccountWorld);
 
@@ -12,7 +13,7 @@ describe("cloud-account registry", () => {
     expect(PluginPointSchema.parse("cloud-account")).toBe("cloud-account");
     expect(PLUGIN_POINT_CARDINALITY["cloud-account"]).toBe("one");
     const registry = createAdapterRegistry();
-    registerCodeDefaults(registry, { priceTable: { currency: "USD", models: {} } });
+    registerCodeDefaults(registry, { owner: testOwnerPrincipal(), priceTable: { currency: "USD", models: {} } });
     const unavailable = registry.require("cloud-account");
     const ref = { provider: "aws", tenant: "", accountId: "account" };
     await expect(unavailable.credentialsFor("org_aaaaaaaaaaaaaaaaaaaa", ref, "invoke_only_endpoint")).rejects.toThrow(CloudAccountRefusedError);

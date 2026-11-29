@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { companyScoped, orgProjectCatalogKey, projectRevisionKey, type ChannelAdapter, type ChannelEvent, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { prefsKey } from "../../../packages/broker/src/core/notify/prefs.js";
 import { buildCoreRegistry, createCoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, erasePersonLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../../packages/broker/src/core-host/lessons.js";
@@ -61,7 +61,7 @@ async function setUp(setup: { env?: NodeJS.ProcessEnv; chat?: ChannelAdapter; di
     });
     const built = createCoreLessons({ flow: runtime.flow, registry, companyId, lessonsSwitch: readCoreLessonsSwitch(env).value, people: people(), hostFor: async (id) => lessons.get(id)?.host, now: () => world.clock.now, ...(setup.digestPilot === undefined ? {} : { digestPilot: setup.digestPilot }), channelCompanyOf: async ({ tenant }) => (tenant === "TA" ? A : tenant === "TB" ? B : undefined) });
     if (built !== undefined) lessons.set(companyId, built);
-    await runtime.flow.start({ principal: localOwnerPrincipal({ companyId }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "x", workflow: true, workflowPath: "QUICK" });
+    await runtime.flow.start({ principal: testOwnerPrincipal({ companyId }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "x", workflow: true, workflowPath: "QUICK" });
   }
   return { world, lessons };
 }

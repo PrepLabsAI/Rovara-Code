@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ANSWER_WORDS, AgentXError, AnswerResponseSchema, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { isAnswersPath, routeHostedAnswers, type HostedAnswersWiring } from "../../packages/broker/src/core-host/answer-routes.js";
@@ -205,7 +205,7 @@ describe("the answer route through the deployed API's guards", () => {
     });
     const member = new Map<string, CompanyMembership>();
     const companyOf = vi.fn(async (caller: DeployedCaller) => member.get(caller.principal.personId + caller.principal.companyId));
-    const caller = { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "cli" } as DeployedCaller;
+    const caller = { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "cli" } as DeployedCaller;
     member.set(caller.principal.personId + FAKE_COMPANY, { companyId: FAKE_COMPANY, role: "owner" });
     return { app, companyOf, caller, fake };
   }
@@ -237,7 +237,7 @@ describe("the answer route through the deployed API's guards", () => {
 it("mounted Answers and history use task-page read authority and recheck it", async () => {
   const fake = createFakeWorld();
   const readable = { value: true, failed: false, shared: false };
-  const person = localOwnerPrincipal({ companyId: FAKE_COMPANY });
+  const person = testOwnerPrincipal({ companyId: FAKE_COMPANY });
   const app = createCoreHostApp({ modules: fake.modules, context: () => fake.context(), nowMs: () => fake.clock.now,
     runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: { ...createOwnerTaskAccess(), canRead: async () => { if (readable.failed) throw new Error("unavailable authority"); return readable.value; } }, repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(fake.clock.now), log: () => undefined,
       services: () => ({ "merge-tracking": { pass: async () => ({}) }, "session-sweep": { pass: async () => ({}) }, "notify-deliver": { pass: async () => ({}) }, "admission-hold-sweep": { pass: async () => ({}) } }), ciReporting: { honest: true as const, ciMode: () => "their_ci_fix" as const } }),

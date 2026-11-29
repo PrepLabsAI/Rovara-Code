@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { EmailError, PLUGIN_POINTS, PLUGIN_POINT_CARDINALITY, emailRefusal, isPlainEmailAddress } from "@agentx/contracts";
 import { createAdapterRegistry, createFakeEmailSender, createUnavailableEmailSender, registerCodeDefaults } from "../../packages/broker/src/ports/index.js";
 import { runEmailConformance } from "../support/ports/email-conformance.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 
 runEmailConformance("the in-memory fake", {
   async create() {
@@ -23,7 +24,7 @@ describe("the email point", () => {
     expect(PLUGIN_POINTS).toContain("email");
     expect(PLUGIN_POINT_CARDINALITY.email).toBe("one");
     const registry = createAdapterRegistry();
-    registerCodeDefaults(registry, { priceTable: { currency: "USD", models: {} } });
+    registerCodeDefaults(registry, { owner: testOwnerPrincipal(), priceTable: { currency: "USD", models: {} } });
     expect(registry.names("email")).toEqual(["none"]);
     const none = createUnavailableEmailSender();
     expect(none.capabilities.available).toBe(false);

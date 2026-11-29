@@ -15,7 +15,8 @@ import { change, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type 
 import { RepositoryGrantService } from "../../packages/broker/src/repository-access.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
-import { createAllowAllAdmission, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createAllowAllAdmission, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createTransactionalOutbox } from "../../packages/broker/src/ports/transactional-outbox.js";
 import { createStoreProjectSource } from "../../packages/broker/src/core/task-flow/project-source.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -95,7 +96,7 @@ async function createWorld(options: { enabled?: boolean; /** L4-SQS: the deps of
     return messages.map((message) => ({ messageId: randomUUID(), receiptHandle: `rh-${randomUUID()}`, body: JSON.stringify(message.body), eventSource: "aws:sqs", eventSourceARN: CORE_QUEUE_ARN, attributes: { ApproximateReceiveCount: "1" } }));
   };
   const again = (record: SqsRecord): SqsRecord => ({ ...record, receiptHandle: `rh-${randomUUID()}`, attributes: { ApproximateReceiveCount: String(Number(record.attributes.ApproximateReceiveCount) + 1) } });
-  const start = async (company: OrgId) => (await flows.get(company)!.start({ principal: localOwnerPrincipal({ companyId: company }), client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint" })).task;
+  const start = async (company: OrgId) => (await flows.get(company)!.start({ principal: testOwnerPrincipal({ companyId: company }), client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint" })).task;
   return { depsOf, machinesWorld, fleet, store, flows, host, handler, today, serves, deliverEc2, markDispatching, changeVisibility, depsFor, staged, again, start };
 }
 
@@ -576,8 +577,8 @@ describe("the core on the dispatcher", () => {
     await expect((refusingCodeHost() as unknown as { getPullRequestStatus(): Promise<unknown> }).getPullRequestStatus()).rejects.toThrow(NO_CODE_HOST_HERE);
     expect((refusingCodeHost() as unknown as { then?: unknown }).then).toBeUndefined();
     const access = refusingTaskAccess();
-    expect(await access.checkStart(localOwnerPrincipal({ companyId: COMPANY_A }), "payments")).toEqual({ allowed: false, code: "RUNTIME_UNAVAILABLE", message: NO_PEOPLE_HERE });
-    expect(await access.canAct(localOwnerPrincipal({ companyId: COMPANY_A }), { developerId: "d", project: "payments" })).toBe(false);
+    expect(await access.checkStart(testOwnerPrincipal({ companyId: COMPANY_A }), "payments")).toEqual({ allowed: false, code: "RUNTIME_UNAVAILABLE", message: NO_PEOPLE_HERE });
+    expect(await access.canAct(testOwnerPrincipal({ companyId: COMPANY_A }), { developerId: "d", project: "payments" })).toBe(false);
     expect(await access.checkStep({ taskId: "t", developerId: "d", project: "payments" })).toEqual({ allowed: false, message: NO_PEOPLE_HERE });
     expect(await dispatcherStopInstance("i-0123456789abcdef0")).toEqual({ gone: false });
     // The grant key is the broker's derivation: a grant the dispatcher issues is one the broker verifies.

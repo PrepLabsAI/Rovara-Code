@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, type CommitIdentity, type IdentityProvider, type JsonValue, type OrgId, type Principal, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime, type CoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../../packages/broker/src/core-host/lessons.js";
 import type { HumanEditPush } from "../../../packages/broker/src/core/merge/seams.js";
@@ -48,7 +48,7 @@ const careless: Pick<IdentityProvider, "resolveExternalAccount"> = {
 };
 const people = (over: { roster?: readonly string[]; erased?: readonly string[] } = {}): HostedLessonPeople => ({
   async approvers() { return { complete: true, membershipVersion: 1, ownerIds: [], eligibleIds: [], lastEligibleLossAtMs: null }; },
-  async onProjectRoster(company, _project, personId) { return personId === localOwnerPrincipal({ companyId: company }).personId || (over.roster ?? ["member-rae"]).includes(personId); },
+  async onProjectRoster(company, _project, personId) { return personId === testOwnerPrincipal({ companyId: company }).personId || (over.roster ?? ["member-rae"]).includes(personId); },
   async linkedAccounts() { return []; }, async displayName() { return undefined; }, async isErased(_company, personId) { return (over.erased ?? []).includes(personId); },
 });
 
@@ -79,7 +79,7 @@ async function setup(over: { learning?: boolean; people?: { roster?: readonly st
     })!;
     lessons.attach();
     hosts.set(companyId, lessons);
-    const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Make the retries use the helper", workflow: true, workflowPath: "QUICK" });
+    const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId }), client: "test", origin: "app" as const }, { requestId: randomUUID(), project: "payments", instructions: "Make the retries use the helper", workflow: true, workflowPath: "QUICK" });
     companies.set(companyId, { runtime, lessons, taskId: task.taskId });
   }
   // One pull request on the fake host (both companies' tasks name the same repository address; only A's task links it), Rovara's own head first.

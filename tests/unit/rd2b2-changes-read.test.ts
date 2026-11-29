@@ -19,7 +19,7 @@ import {
 } from "../../packages/broker/src/core/task-view/changes.js";
 import { DIFF_ROUTE_PATCH_TOO_LONG } from "../../packages/broker/src/core-host/task-changes-routes.js";
 import { DIFF_PATCH_TOO_LONG, type TaskDiffResponse } from "../../packages/broker/src/developer/task-code-routes.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCompanyArtifactReader } from "../../packages/broker/src/core-host/company-artifact-reader.js";
 import { pageCacheKey, readTaskChangesWith } from "../../packages/broker/src/core-host/task-changes-routes.js";
@@ -345,14 +345,14 @@ async function host(wiring: Partial<CoreDevWiring> = {}) {
   const app = appOver(world);
   const members = new Map<string, CompanyMembership>();
   const callerOf = (companyId: string, personId: string, role: CompanyMembership["role"] = "member", roles: string[] = []): DeployedCaller => {
-    const base = localOwnerPrincipal({ companyId, personId });
+    const base = testOwnerPrincipal({ companyId, personId });
     members.set(personId + companyId, { companyId, role });
     return { principal: { ...base, roles }, client: "web", webApp: true };
   };
   const routes = createCoreDevRoutes({ app, companyOf: async (caller) => members.get(caller.principal.personId + caller.principal.companyId), wiring: () => ({ origin: () => "https://api.example", canReadProject: async () => true, ...wiring }) });
   const owner = callerOf(FAKE_COMPANY, "owner-person");
   const runtime = await app.runtimeFor(FAKE_COMPANY);
-  const { task } = await runtime.flow.start({ principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "owner-person" }), origin: "app", client: "test" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
+  const { task } = await runtime.flow.start({ principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "owner-person" }), origin: "app", client: "test" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   const stored = (await world.store.get(taskKey(task.taskId)))!;
   const setWorkflow = async (patch: Record<string, unknown>) => {
     await world.store.update({ key: taskKey(task.taskId), ops: [{ op: "set", path: ["workflow"], value: JSON.parse(JSON.stringify({ ...(stored["workflow"] as object), ...patch })) as JsonValue }] });
@@ -483,7 +483,7 @@ describe("the changes route on the core host", () => {
     await h.world.store.put({ item: { ...verifiedFilesKey(location.workspaceKey, digest), entityType: "VERIFIED_FILES", candidateDigest: digest, complete: true, verifiedAt: "2026-11-15T10:00:00.000Z", files: [{ repository: "demo", path: "src/checked.ts", added: 3, removed: 1 }] } });
     const record = (await readTask(h.runtime.flow.deps, h.task.taskId))!;
     const decisionOf = (sourceCode: boolean): TaskReadDecision => ({ task: record, mode: "owner", money: false, sourceCode, codeDetails: sourceCode, decidedByReadRule: true });
-    const contextOf = (sourceCode: boolean) => ({ flow: h.runtime.flow, blobs: h.objects, caller: { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "owner-person" }) }, taskId: h.task.taskId, request: get(`/v1/dev/tasks/${h.task.taskId}/changes`), taskRules: rules, decision: decisionOf(sourceCode), authorize: async () => decisionOf(sourceCode) });
+    const contextOf = (sourceCode: boolean) => ({ flow: h.runtime.flow, blobs: h.objects, caller: { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "owner-person" }) }, taskId: h.task.taskId, request: get(`/v1/dev/tasks/${h.task.taskId}/changes`), taskRules: rules, decision: decisionOf(sourceCode), authorize: async () => decisionOf(sourceCode) });
     const cache = createPageCache({ ttlMs: 1000, max: 5 });
     // The same cache is shared: the reader who may read source fills it, and the one who may not is never handed what it holds (the decision is asked per request, before the cache).
     const open = await readTaskChangesWith(contextOf(true), { cache });
@@ -507,7 +507,7 @@ describe("the changes route on the core host", () => {
     const decision: TaskReadDecision = { task: record, mode: "owner", money: false, sourceCode: true, codeDetails: true, decidedByReadRule: true };
     const asked: string[] = [];
     const contextOf = (diff: "admit" | "refuse" | "fail") => ({
-      flow: h.runtime.flow, blobs: h.objects, caller: { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "owner-person" }) }, taskId: h.task.taskId, request: get(`/v1/dev/tasks/${h.task.taskId}/changes`), taskRules: rules, decision,
+      flow: h.runtime.flow, blobs: h.objects, caller: { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "owner-person" }) }, taskId: h.task.taskId, request: get(`/v1/dev/tasks/${h.task.taskId}/changes`), taskRules: rules, decision,
       authorize: async (read: string) => { asked.push(read); if (read === "diff" && diff === "refuse") throw agentXError("TASK_NOT_FOUND", "no such task"); if (read === "diff" && diff === "fail") throw new Error("people store down"); return decision; },
     });
     const cache = createPageCache({ ttlMs: 1000, max: 5 });

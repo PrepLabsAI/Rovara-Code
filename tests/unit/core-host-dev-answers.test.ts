@@ -10,7 +10,7 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { ANSWERS_BODY_INVALID, ANSWER_NOT_YOURS, ANSWER_REQUEST_REUSED, answerTaskOnRequest } from "../../packages/broker/src/core/task-flow/answer-request.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -76,7 +76,7 @@ async function waiting(options: { access?: "hosted" | "laptop"; questions?: bool
   /** A caller whose principal carries the `owner` role whatever membership says (the route must never take that role for an owner of the task). */
   const person = (personId: string, companyId: string, role: CompanyMembership["role"] | null): DeployedCaller => {
     if (role !== null) members.set(`${personId}|${companyId}`, { companyId, role });
-    return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
   };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const owner = person(OWNER_ID, FAKE_COMPANY, "member");
@@ -248,7 +248,7 @@ describe("POST /v1/app/sessions/{id}/answers needs the owner's level", () => {
     const sessionMembers: SessionMembers = { companyRole: (person) => (person.companyId === FAKE_COMPANY ? "member" : undefined), projectGrant: (person) => grants.get(person.developerId) };
     const companyOf = async (caller: DeployedCaller) => (caller.principal.companyId === FAKE_COMPANY ? { companyId: FAKE_COMPANY, role: "member" as const } : undefined);
     const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, members: sessionMembers }) });
-    const caller = (personId: string): DeployedCaller => ({ principal: { ...localOwnerPrincipal({ companyId: FAKE_COMPANY, personId }), roles: ["member"] }, client: "cli" });
+    const caller = (personId: string): DeployedCaller => ({ principal: { ...testOwnerPrincipal({ companyId: FAKE_COMPANY, personId }), roles: ["member"] }, client: "cli" });
     const owner = caller(OWNER_ID);
     grants.set(developerIdOf(owner.principal), "contributor"); // the task's owner is a member who holds the project (a live grant is re-checked; a person off the project owns nothing)
     const runtime = await app.runtimeFor(FAKE_COMPANY);

@@ -42,7 +42,7 @@ export interface SessionMembers {
 
 /**
  * A Code install's members: the local owner (a principal with the `owner` role of the install's company) is the company's owner and a maintainer of every project; nobody else is a member. The `owner` role is
- * trusted because on a Code install only the Identity seam's `localOwnerPrincipal` carries it (a code-host approver's principal carries `collaborator`), and a follower's re-check, which has no principal, finds no one.
+ * read from the principal the install's identity adapter vouched for (#1650 removed the built-in local owner), and a follower's re-check, which has no principal, finds no one.
  */
 export function localOwnerMembers(): SessionMembers {
   const isOwner = (person: SessionPerson): boolean => person.principal !== undefined && person.principal.companyId === person.companyId && person.principal.roles.includes("owner");

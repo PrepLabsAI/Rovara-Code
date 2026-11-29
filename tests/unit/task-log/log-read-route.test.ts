@@ -1,17 +1,17 @@
 // L4-B5: `GET /v1/app/sessions/<session>/log`. The task's log is read by who may read the task's session (owner, co-owners, people with view on the task, as the session levels say), as the company's own rows
 // of that one task, drawn through the write-time safety once more. Everyone else, another company, another project's people and an unknown session get the same missing-session answer.
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, TaskLogViewSchema, agentSessionKey, taskLogKey, type OrgId, type Principal } from "@agentx/contracts";
+import { TaskLogViewSchema, agentSessionKey, taskLogKey, type OrgId, type Principal } from "@agentx/contracts";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../../packages/broker/src/core/sessions/index.js";
 import type { SessionCompanyRole, SessionMembers, SessionProjectRole } from "../../../packages/broker/src/core/sessions/access.js";
 import { answerEntriesOf, appendTaskLog, approvalEntryOf, planSummaryEntryOf, pullRequestEntryOf, questionEntriesOf, statusEntryOf } from "../../../packages/broker/src/core/task-log/index.js";
 import { createSessionRoutes } from "../../../packages/broker/src/core-host/app/session-routes.js";
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../../support/test-owner.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
+const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_zzzzzzzzzzzzzzzzzzzz" as OrgId;
-const OWNER = localOwnerPrincipal();
+const OWNER = testOwnerPrincipal();
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const TASK_2 = "9c68ac5c-fbb8-4cf3-98cd-7eb97ca7d7f7";
 const SESSION = taskSessionId(TASK);

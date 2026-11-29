@@ -23,7 +23,7 @@ import { PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { NOW, TASK_ID, blockedReview, code, plain, report, seed, seedPlain, taskOf, type Seeded } from "../support/task-actions-world.js";
 import { orgProjectCatalogKey, projectRevisionKey, type ProjectDefinition } from "@agentx/contracts";
@@ -148,7 +148,7 @@ async function hosted() {
   });
   const member = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => member.get(caller.principal.personId + caller.principal.companyId));
-  const own: DeployedCaller = { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "web", webApp: true };
+  const own: DeployedCaller = { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY }), client: "web", webApp: true };
   const admin = (displayName: string): DeployedCaller => {
     const caller: DeployedCaller = { ...own, principal: { ...own.principal, personId: "an-admin-person", displayName } };
     member.set(caller.principal.personId + FAKE_COMPANY, { companyId: FAKE_COMPANY, role: "admin" });

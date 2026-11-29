@@ -2,17 +2,17 @@
 // reaches the owner's chat as one notice ("<name> stopped your task"), is not sent twice, is told to nobody but the owner, and is dropped when the session ended. (The writing side, and the owner's own stop telling nobody, are in
 // `f2b-serve-standing.test.ts`.)
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, NOTICE_WORDS, type ConversationRef, type OrgId } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, NOTICE_WORDS, type ConversationRef, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { deliverAttention, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
 import { STOPPED_BY_ADMIN, pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const SESSION = taskSessionId(TASK);

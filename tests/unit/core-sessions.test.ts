@@ -3,17 +3,18 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- vitest's expect.* matchers are typed any */
 import { describe, expect, it } from "vitest";
 import {
-  IMPLICIT_COMPANY_ID, agentSessionKey, agentXError, change, openAgentSessionKey, sessionTaskStatus, type AgentSessionRecord, type AuditSink, type DocumentChange, type OrgId, type Principal, type SessionId,
+  agentSessionKey, agentXError, change, openAgentSessionKey, sessionTaskStatus, type AgentSessionRecord, type AuditSink, type DocumentChange, type OrgId, type Principal, type SessionId,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { createLocalOwnerIdentity, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerIdentity, testOwnerPrincipal } from "../support/test-owner.js";
 import {
   SessionStore, computeTaskState, createSessionControl, createTaskSessionItems, developerIdOf, listSessions, projectChanges, readSessionEvents, refreshSessionSummary, sessionSnapshot, sessionTargetsOf,
   sweepOpenSessions, taskSessionId, type SessionChange, type SessionControlHost, type SessionTaskFacts, type SummaryDependencies,
 } from "../../packages/broker/src/core/sessions/index.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const OWNER_ID = developerIdOf(OWNER);
 const TASK = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const TASK2 = "11111111-2222-4333-8444-555555555555";
@@ -215,7 +216,7 @@ describe("stop, retry and tell", () => {
   it("acting with a raw credential is authenticated by the Identity seam; a made-up one reads a missing session", async () => {
     const w = world();
     await w.create();
-    const identity = createLocalOwnerIdentity({ isValidSession: (value) => value === "owner-session-for-tests" });
+    const identity = testOwnerIdentity({ isValidSession: (value) => value === "owner-session-for-tests" });
     const control = createSessionControl({ store: w.store, audit: createNoopAuditSink(), identity, host: { cancelTask: async () => undefined, retryWorkflow: async () => undefined, deliverMessage: async () => ({ state: "queued" }) }, now: () => clock.now });
     expect(await control.stop({ credential: { scheme: "local-session", value: "owner-session-for-tests" } }, ORG, SESSION, { requestId: REQ(1) })).toMatchObject({ status: "done" });
     expect(await control.stop({ credential: { scheme: "local-session", value: "guessed" } }, ORG, SESSION, { requestId: REQ(2) })).toMatchObject({ reason: "not_found" });

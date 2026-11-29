@@ -13,7 +13,7 @@ import { evidencePackKey } from "../../packages/broker/src/core/proof/evidence-k
 import { evidenceArtifactKey } from "../../packages/broker/src/core/proof/evidence-artifacts.js";
 import { evidenceViewOf } from "../../packages/broker/src/core/proof/evidence-pack.js";
 import { CHECKS_VIEW_LIMITS, CHECKS_WORDS, PLAN_UNREADABLE_WORDS, REVIEW_ONLY_WORDS, checksViewOf, plainText, rowStateOf, scenarioWords, unavailableChecksView, type ChecksView } from "../../packages/broker/src/core/task-view/checks.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -436,7 +436,7 @@ async function world() {
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(`${caller.principal.personId}|${caller.principal.companyId}`));
   const person = (personId: string, companyId: string, role: CompanyMembership["role"] = "member"): DeployedCaller => {
     members.set(`${personId}|${companyId}`, { companyId, role });
-    return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
   };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const laptop = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED_LAPTOP });
@@ -592,7 +592,7 @@ describe("GET /v1/dev/tasks/{id}/checks on a core task", () => {
     // Named as a reader, the colleague reads it; the person's own company only (the same person with a token of the other company is refused first).
     w.readers.add(COLLEAGUE_ID);
     expect((await w.read(colleague, taskId))?.statusCode).toBe(200);
-    const crossed: DeployedCaller = { principal: localOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), client: "cli" };
+    const crossed: DeployedCaller = { principal: testOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), client: "cli" };
     expect((await w.read(crossed, taskId))?.statusCode).not.toBe(200);
   });
 

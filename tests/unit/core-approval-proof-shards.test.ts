@@ -4,19 +4,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  IMPLICIT_COMPANY_ID, approvalProofKey, createWorkflowSnapshot, submitWorkflowArtifact,
+  approvalProofKey, createWorkflowSnapshot, submitWorkflowArtifact,
   type ExternalAccountRef, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import {
   APPROVAL_PROOF_SHARDS, approvalBindingId, approvalProofMarkerKey, approvalProofMarkerKeys, createDecisionGate, legacyApprovalProofMarkerKey, type DecisionAttempt, type DecisionSubject,
 } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createWorkflowDocumentSubject, waitingDocumentDigest, workflowTaskKey } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { commentReads, freshComment } from "../support/comment-fakes.js";
 
-const COMPANY = IMPLICIT_COMPANY_ID;
-const OWNER = localOwnerPrincipal();
+const COMPANY = TEST_COMPANY;
+const OWNER = testOwnerPrincipal();
 const TASK_ID = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6";
 const OWNER_HEX = "a".repeat(64);
 const SESSION = ["shard", "session", "secret", "for", "tests"].join("-");

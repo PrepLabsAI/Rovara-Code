@@ -13,7 +13,7 @@ import { createLocalIntake } from "../../packages/broker/src/core-host/app/intak
 import { createLocalMilestones } from "../../packages/broker/src/core-host/app/tracking.js";
 import { createSessionStartExtras } from "../../packages/broker/src/core-host/app/session-start.js";
 import { readIntakeItem } from "../../packages/broker/src/core/intake/store.js";
-import { createLocalOwnerIdentity, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerIdentity, testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_TRACKER_KIND, FakeTracker } from "../../packages/broker/src/plugins/fake/tracker.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { SETUP_REPAIR_WORDS, driftTaskKey, plainSetupLink, recheckRowKey, setupAdminNoticeWords, setupBrokenTaskWords, SETUP_NEEDS_REPAIR_WARNING, setupRepairCardOf, setupEvidenceOf, setupMayBeOutOfDateWords, setupNotRecheckedWords, setupBrokenWarningMessage, setupPullRequestLineOf, setupStillWorksWords, setupTrustLineOf, type RecheckRow, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
@@ -196,9 +196,9 @@ async function intakeWorld() {
   const h = createHarness({ understandFirst: true });
   h.deps.startExtras = createSessionStartExtras(COMPANY);
   await h.registerProject();
-  const owner = localOwnerPrincipal({ companyId: COMPANY });
+  const owner = testOwnerPrincipal({ companyId: COMPANY });
   const registry = createAdapterRegistry();
-  registry.register("identity", "local-owner", createLocalOwnerIdentity({ linkedAccounts: [{ provider: FAKE_TRACKER_KIND, tenant: "", accountId: "u-owner" }] }));
+  registry.register("identity", "local-owner", testOwnerIdentity({ companyId: COMPANY, linkedAccounts: [{ provider: FAKE_TRACKER_KIND, tenant: "", accountId: "u-owner" }] }));
   const tracker = new FakeTracker();
   registry.register("tracker", FAKE_TRACKER_KIND, tracker);
   const milestones = createLocalMilestones({ store: h.store, now: () => h.clock.now });

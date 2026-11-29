@@ -10,7 +10,7 @@ import { orgProjectCatalogKey, projectRevisionKey, type JsonValue, type ProjectD
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { appendTaskLog } from "../../packages/broker/src/core/task-log/store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { createCoreHostApp, coreTaskMarkKey, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
@@ -70,7 +70,7 @@ async function ruleWorld(options: { rules?: boolean } = {}) {
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
   const app = appOver(world);
-  const principalOf = (who: Developer, companyId: string) => localOwnerPrincipal({ companyId, personId: who.developerId });
+  const principalOf = (who: Developer, companyId: string) => testOwnerPrincipal({ companyId, personId: who.developerId });
   const owner = principalOf(MAYA, FAKE_COMPANY);
   const { task } = await (await app.runtimeFor(FAKE_COMPANY)).flow.start({ principal: owner, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   const principals = new Map<string, DeployedCaller>([

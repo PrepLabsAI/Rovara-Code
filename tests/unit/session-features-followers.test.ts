@@ -1,15 +1,15 @@
 // following a session and who is looking now. The owner follows without an item; another person (a members adapter's, through the `level` seam) follows with one item and a count in the same transaction.
  
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, PRESENCE_TTL_SECONDS, SESSION_FOLLOWERS_MAX, agentSessionKey, livePresenceKey, type OrgId, type Principal } from "@agentx/contracts";
+import { PRESENCE_TTL_SECONDS, SESSION_FOLLOWERS_MAX, agentSessionKey, livePresenceKey, type OrgId, type Principal } from "@agentx/contracts";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { followSession, presenceIsFresh, recordPresence, removeFollower, unfollowSession, viewingNow } from "../../packages/broker/src/core/sessions/followers.js";
 import { SessionStore } from "../../packages/broker/src/core/sessions/store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
-const ORG = IMPLICIT_COMPANY_ID as OrgId;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY as OrgId;
+const OWNER = testOwnerPrincipal();
 const SESSION = taskSessionId("8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6");
 const clock = { ms: Date.parse("2026-11-10T10:00:00.000Z") };
 const person = (id: string, name: string): Principal => ({ companyId: ORG, personId: id, displayName: name, roles: [], provider: "local-owner" });

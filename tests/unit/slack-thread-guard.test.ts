@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { AgentXError, errorStatus, orgProjectCatalogKey, projectRevisionKey, sharedTaskKey, type JsonValue, type OrgId, type Principal, type ProjectDefinition, type SlackThread } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { startIdempotencyKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import type { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { buildCoreRegistry, createCoreRuntime, type CoreRuntime } from "../../packages/broker/src/core-host/index.js";
 import type { CoreEntryCaller, CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
@@ -55,7 +55,7 @@ async function world() {
       registry, companyId, callbackSigningKey: Buffer.alloc(32, 7), access: createOwnerTaskAccess(), repositoryGrantKey: Buffer.alloc(32, 5),
       repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(fake.clock.now), log: () => undefined,
     });
-    const principal = localOwnerPrincipal({ companyId, personId });
+    const principal = testOwnerPrincipal({ companyId, personId });
     companies[companyId] = { runtime, principal, entry: entryOf(runtime, principal) };
   }
   const caller = (personId: string): CoreEntryCaller => ({ developerId: personId, sessionId: "s-slack", name: "Rovara member" });
@@ -126,7 +126,7 @@ describe("other threads and other companies are not touched", () => {
 
   it("a person the readers could not read (an id that is not a 64-character hex id) is refused in fixed words: no row they would fail closed on, no task", async () => {
     const w = await world();
-    const odd = localOwnerPrincipal({ companyId: A, personId: "local-owner" });
+    const odd = testOwnerPrincipal({ companyId: A, personId: "local-owner" });
     const entry = entryOf(w.companies[A]!.runtime, odd);
     await expect(startSlackWorkflowOnCore(entry, { caller: w.caller("local-owner"), companyId: A, thread: THREAD, userId: USER, requestId: randomUUID(), project: "payments", instructions: "x", workflowPath: "QUICK" }))
       .rejects.toThrow(/could not be recorded/u);
@@ -140,9 +140,9 @@ describe("the guard's own rules", () => {
   const input = { thread: THREAD, companyId: A, requestId: randomUUID() };
 
   it("the person's name is capped and never empty (the readers' own limits)", () => {
-    const long = slackThreadGuardItem(input, extras({ ...localOwnerPrincipal({ companyId: A, personId: PERSON_A }), displayName: `  ${"n".repeat(500)}  ` }));
+    const long = slackThreadGuardItem(input, extras({ ...testOwnerPrincipal({ companyId: A, personId: PERSON_A }), displayName: `  ${"n".repeat(500)}  ` }));
     expect((long as unknown as { item: { developerName: string } }).item.developerName).toHaveLength(200);
-    const blank = slackThreadGuardItem(input, extras({ ...localOwnerPrincipal({ companyId: A, personId: PERSON_A }), displayName: "   " }));
+    const blank = slackThreadGuardItem(input, extras({ ...testOwnerPrincipal({ companyId: A, personId: PERSON_A }), displayName: "   " }));
     expect((blank as unknown as { item: { developerName: string } }).item.developerName).toBe("Rovara member");
   });
 

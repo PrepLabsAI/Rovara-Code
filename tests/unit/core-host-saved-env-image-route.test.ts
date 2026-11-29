@@ -8,7 +8,7 @@ import { MEMBERSHIP_READ_FAILED_WORDS, membershipReadFailed } from "../../packag
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { documentSavedEnvStore } from "../../packages/broker/src/core/test-env/saved-env-store.js";
 import type { SavedEnvState } from "../../packages/broker/src/core/test-env/saved-env.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, SAVED_ENV_OFF, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -43,7 +43,7 @@ async function setup(enabled = true) {
   const members = new Map<string, CompanyMembership>();
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(caller.principal.personId + caller.principal.companyId));
   const callerOf = (companyId: string, role: CompanyMembership["role"] = "owner"): DeployedCaller => {
-    const caller: DeployedCaller = { principal: localOwnerPrincipal({ companyId }), client: "cli" };
+    const caller: DeployedCaller = { principal: testOwnerPrincipal({ companyId }), client: "cli" };
     members.set(caller.principal.personId + companyId, { companyId, role });
     return caller;
   };
@@ -137,7 +137,7 @@ describe("the panel read on the deployed API", () => {
     const token = await h.routes.route(get(PATH), { ...caller, scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa" } });
     expect(token?.statusCode).toBe(403);
     expect(bodyOf(token).error?.message).toBe(NOT_FOR_SCRIPT_TOKENS);
-    const stranger: DeployedCaller = { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "nobody" }), client: "cli" };
+    const stranger: DeployedCaller = { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "nobody" }), client: "cli" };
     expect((await h.routes.route(get(PATH), stranger))?.statusCode).toBe(401);
     for (const method of ["POST", "PUT", "DELETE"]) expect(await h.routes.route({ ...get(PATH), method }, caller), method).toBeUndefined();
     expect(await h.routes.route(get(`${PATH}/setting`), caller)).toBeUndefined();

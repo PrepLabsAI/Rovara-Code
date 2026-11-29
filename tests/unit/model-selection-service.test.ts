@@ -12,10 +12,10 @@ import { MODEL_USABILITY_KEY, createUsableModels, withoutUnusable } from "../../
 import { learnModelNotEnabled, modelsNotEnabled } from "../../packages/broker/src/core/model-selection/learn-not-enabled.js";
 import { readModelSelectionPolicy } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 
-const ORG = "org_00000000000000000000" as OrgId;
-const owner: Principal = localOwnerPrincipal({ companyId: ORG });
+const ORG = TEST_COMPANY as OrgId;
+const owner: Principal = testOwnerPrincipal({ companyId: ORG });
 const m = (provider: string, modelId: string): ModelIdentifier => ({ provider, modelId });
 const SONNET = m("anthropic", "claude-sonnet-4-5");
 const OPUS = m("anthropic", "claude-opus-4-5");

@@ -5,7 +5,7 @@ import { deflateRawSync } from "node:zlib";
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  CI_EVIDENCE_ASK_PREFIX, CI_EVIDENCE_ENVIRONMENT_PREFIX, DEFAULT_CI_EVIDENCE_SETTINGS, GITHUB_ACTIONS_APP_ID, IMPLICIT_COMPANY_ID, createCandidateManifest,
+  CI_EVIDENCE_ASK_PREFIX, CI_EVIDENCE_ENVIRONMENT_PREFIX, DEFAULT_CI_EVIDENCE_SETTINGS, GITHUB_ACTIONS_APP_ID, createCandidateManifest,
   type Check, type CheckRunner, type CiEvidenceSettings, type LatestCheck,
 } from "@agentx/contracts";
 import { parsePipelineReport } from "../../packages/worker/src/verification/pipeline-report-parser.js";
@@ -13,7 +13,7 @@ import { ARTIFACT_ZIP_BYTES_MAX, ZIP_REPORT_FILES_MAX, zipReports } from "../../
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { registerMergeActionDecider, trackTask, type MergeTrackingDependencies } from "../../packages/broker/src/core/merge/merge-tracking.js";
 import { installCiFixDecider, readCiEvidence, uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-fix.js";
-import { CLOCK, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
+import { CLOCK, ORG as MERGE_ORG, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
 
 /** A zip of the given files (stored or deflated), with optional damage for the refusal cases. */
 function zip(files: Array<{ name: string; text: string | Buffer; method?: 0 | 8; flags?: number; size?: number }>): Buffer {
@@ -119,7 +119,7 @@ describe("the client's artifact read", () => {
   const list = (artifacts: unknown[]) => () => new Response(JSON.stringify({ total_count: artifacts.length, artifacts }), { status: 200 });
   const oneJob = () => new Response(JSON.stringify({ total_count: 1, jobs: [] }), { status: 200 });
   const redirect = (to: string) => () => new Response(null, { status: 302, headers: { location: to } });
-  const ORG = { orgId: IMPLICIT_COMPANY_ID };
+  const ORG = { orgId: MERGE_ORG };
   it("reads only test-result artifacts, through GitHub's storage, with no credentials", async () => {
     const { provider, asked } = client({
       [`${API}/actions/runs/9/jobs`]: oneJob,
@@ -222,7 +222,7 @@ describe("per-test reports in a tracking pass", () => {
     await trackTask(deps, TASK_ID);
     const workflow = (await w.task()).workflow;
     expect(workflow.stage).toBe("IMPLEMENT");
-    const block = await readCiEvidence(w.store, TASK_ID, IMPLICIT_COMPANY_ID, workflow.revision);
+    const block = await readCiEvidence(w.store, TASK_ID, MERGE_ORG, workflow.revision);
     expect(block).toContain("suite::bad: expected 1 to be 2");
     expect(block).not.toContain("a log that must never be read");
   });

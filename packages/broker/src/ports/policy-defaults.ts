@@ -9,7 +9,6 @@ import { createInProcessRealtime } from "./realtime.js";
 import { costMicrosOf, type ModelPrices } from "../core/cost/price-table.js";
 import { checkCommentProof, type CommentRequestContext, type FetchedComment } from "../core/pr-commands/comment-checks.js";
 import {
-  IMPLICIT_COMPANY_ID,
   type Admission,
   type AdapterRegistry,
   type ApprovalProof,
@@ -19,10 +18,8 @@ import {
   type Approvers,
   approvalProofKey,
   type AuditSink,
-  type AuthResult,
   type Cost,
   type ExternalAccountRef,
-  type IdentityProvider,
   type MeterEntry,
   type MeterResult,
   type Metering,
@@ -31,7 +28,6 @@ import {
   type ModelUsage,
   type Principal,
   type PriceTable,
-  type PresentedCredential,
 } from "@agentx/contracts";
 
 /** Admission that lets everything through and holds nothing back. */
@@ -59,58 +55,8 @@ export function createNoopAuditSink(): AuditSink {
   };
 }
 
+/** The provider whose `owner` principal `workflow-subject.ts` reads as the task owner by default. */
 export const LOCAL_OWNER_PROVIDER = "local-owner";
-export const LOCAL_SESSION_SCHEME = "local-session";
-
-export interface LocalOwnerOptions {
-  companyId?: string;
-  personId?: string;
-  displayName?: string;
-}
-
-export function localOwnerPrincipal(options: LocalOwnerOptions = {}): Principal {
-  return {
-    companyId: options.companyId ?? IMPLICIT_COMPANY_ID,
-    personId: options.personId ?? "local-owner",
-    displayName: options.displayName ?? "Local owner",
-    roles: ["owner"],
-    provider: LOCAL_OWNER_PROVIDER,
-  };
-}
-
-export interface LocalOwnerIdentityOptions extends LocalOwnerOptions {
-  /** Checks the secret of a local session (the one `rovara up` mints and puts in a cookie). Absent: no session is accepted. This signs the owner IN; it is never an approval proof (see `registerCodeDefaults`). */
-  isValidSession?: (value: string, remoteAddress: string | undefined) => boolean | Promise<boolean>;
-  /** Outside accounts the owner linked in the config (decision: "only tracker accounts the owner linked"). Anyone else is unlinked. */
-  linkedAccounts?: readonly ExternalAccountRef[];
-}
-
-/** Identity for one developer on one machine: the local owner, and any outside account the owner linked in config. */
-export function createLocalOwnerIdentity(options: LocalOwnerIdentityOptions = {}): IdentityProvider {
-  const owner = localOwnerPrincipal(options);
-  const linked = options.linkedAccounts ?? [];
-  return {
-    capabilities: { interactiveSignIn: false, externalAccounts: linked.length > 0, members: true, companySignIn: false },
-    async authenticate(credential: PresentedCredential): Promise<AuthResult> {
-      if (credential.scheme !== LOCAL_SESSION_SCHEME || options.isValidSession === undefined) return { ok: false, reason: "refused" };
-      return (await options.isValidSession(credential.value, credential.remoteAddress)) ? { ok: true, principal: owner } : { ok: false, reason: "unknown" };
-    },
-    async resolveExternalAccount(companyId: string, account: ExternalAccountRef) {
-      if (companyId !== owner.companyId) return undefined;
-      return linked.some((entry) => entry.provider === account.provider && entry.tenant === account.tenant && entry.accountId === account.accountId) ? owner : undefined;
-    },
-    async getPrincipal(companyId: string, personId: string) {
-      return companyId === owner.companyId && personId === owner.personId ? owner : undefined;
-    },
-    // Lane P3 (item I1): one company, one member. There is no sign-in flow (`interactiveSignIn` is off): the owner's session is minted by `rovara up`.
-    async listMembers(companyId: string) {
-      return { members: companyId === owner.companyId ? [owner] : [] };
-    },
-    async accountsOf(companyId: string, personId: string) {
-      return companyId === owner.companyId && personId === owner.personId ? linked.map((entry) => ({ ...entry })) : [];
-    },
-  };
-}
 
 export const LOCAL_SESSION_METHOD = "local-session";
 export const CODE_HOST_COMMENT_METHOD = "code-host-comment";
@@ -126,8 +72,8 @@ export interface LocalOwnerChatOptions {
 }
 
 export interface LocalOwnerApproversOptions {
-  /** The local owner, for the `local-session` proof. */
-  owner?: Principal;
+  /** The owner, for the `local-session` proof. Required since #1650 removed the built-in local owner and its placeholder company. */
+  owner: Principal;
   /** Checks a `local-session` proof token against the request it is for. The local review pages issue tokens signed over one request, revision and digest (`LocalPageSessions.verifyProof`); wire that here. Absent: `local-session` proofs are refused. */
   verifySession?: (token: string, request: ApprovalRequest) => boolean | Promise<boolean>;
   /**
@@ -164,8 +110,8 @@ function rememberProof(used: Set<string>, request: ApprovalRequest, proof: Appro
  * is already enough), never claims a part of a proof (no `claimId`, no `commitClaim`/`releaseClaim`; `parts` are ignored, never a stand-in for the token), and binds proofs by request, revision and digest, not by
  * `card`.
  */
-export function createLocalOwnerApprovers(options: LocalOwnerApproversOptions = {}): Approvers {
-  const owner = options.owner ?? localOwnerPrincipal();
+export function createLocalOwnerApprovers(options: LocalOwnerApproversOptions): Approvers {
+  const { owner } = options;
   const now = options.now ?? (() => new Date());
   const used = new Set<string>();
   return {
@@ -256,11 +202,13 @@ export function createPriceTableMetering(table: PriceTable, onRecord?: (entry: M
   };
 }
 
-export interface CodeDefaultsOptions extends LocalOwnerIdentityOptions {
+export interface CodeDefaultsOptions {
+  /** The owner the default approvers answer for. */
+  owner: Principal;
   priceTable: PriceTable;
   /** The layered price lookup (the providers' own tables, then the catalog). Absent: only `priceTable`. */
   prices?: ModelPrices;
-  approvers?: LocalOwnerApproversOptions;
+  approvers?: Omit<LocalOwnerApproversOptions, "owner">;
   onMeter?: (entry: MeterEntry, result: MeterResult) => void | Promise<void>;
   /** Code's model keys (environment, file). Absent: none is registered and the caller must configure one. */
   modelKeys?: ModelKeyStore;
@@ -272,15 +220,12 @@ export interface CodeDefaultsOptions extends LocalOwnerIdentityOptions {
 
 /** Registers Code's policy defaults. Config-named adapters replace them. */
 export function registerCodeDefaults(registry: AdapterRegistry, options: CodeDefaultsOptions): void {
-  const owner = localOwnerPrincipal(options);
   registry.register("admission", "allow-all", createAllowAllAdmission(), { isDefault: true });
   if (options.auditSink === undefined) registry.register("audit-sink", "none", createNoopAuditSink(), { isDefault: true });
   else registry.register("audit-sink", options.auditSink.name, options.auditSink.sink, { isDefault: true });
-  // The identity adapter's `isValidSession` is the owner's SIGN-IN (the `rovara up` cookie). It is never an approval proof: a raw session secret would approve any request. Approval proofs come only from a verifier
-  // bound to one request, revision and digest (`options.approvers.verifySession`, for example `localSessionProofVerifier` over the local pages' sessions). Absent: `local-session` proofs are refused.
-  const verifySession = options.approvers?.verifySession;
-  registry.register("approvers", "local-owner", createLocalOwnerApprovers({ ...options.approvers, owner, ...(verifySession === undefined ? {} : { verifySession }) }), { isDefault: true });
-  registry.register("identity", LOCAL_OWNER_PROVIDER, createLocalOwnerIdentity(options), { isDefault: true });
+  // Approval proofs come only from a verifier bound to one request, revision and digest (`options.approvers.verifySession`). Absent: `local-session` proofs are refused. No identity is registered: #1650 removed the
+  // built-in local owner, so an install names its own.
+  registry.register("approvers", "local-owner", createLocalOwnerApprovers({ ...options.approvers, owner: options.owner }), { isDefault: true });
   registry.register("metering", "price-table", createPriceTableMetering(options.priceTable, options.onMeter, options.prices), { isDefault: true });
   if (options.modelKeys !== undefined) registry.register("model-keys", "local", options.modelKeys, { isDefault: true });
   if (options.secrets !== undefined) registry.register("secrets", "local", options.secrets, { isDefault: true });

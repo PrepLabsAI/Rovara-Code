@@ -11,7 +11,7 @@ import { taskKey, workspacePartition } from "../../packages/broker/src/core/task
 import { WORKSPACE_NOT_FOUND, stopWorkspaceAsAdministrator } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, coreTaskMarkKey, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { coreTaskEntryFrom, stopCoreTaskAs, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
@@ -70,15 +70,15 @@ async function coreWorld(options: { adminStop?: boolean; adminCompanies?: Map<st
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
     runtime: () => ({ callbackSigningKey: Buffer.alloc(32, 7), access: ownerRule(), repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI }),
   });
-  const owner = localOwnerPrincipal({ companyId: FAKE_COMPANY });
+  const owner = testOwnerPrincipal({ companyId: FAKE_COMPANY });
   const runtime = await app.runtimeFor(FAKE_COMPANY);
   const { task } = await runtime.flow.start({ principal: owner, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   // The Slack person -> the principal the core knows (the deployment's caller mapping) and their live membership.
   const people = new Map<string, { principal: DeployedCaller["principal"]; membership: CompanyMembership }>([
     [developerIdForSlackUser(SLACK.owner), { principal: owner, membership: { companyId: FAKE_COMPANY, role: "member" } }],
-    [developerIdForSlackUser(SLACK.colleague), { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-colleague-01" }), membership: { companyId: FAKE_COMPANY, role: "member" } }],
-    [developerIdForSlackUser(SLACK.admin), { principal: localOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-admin-000001" }), membership: { companyId: FAKE_COMPANY, role: "admin" } }],
-    [developerIdForSlackUser(SLACK.foreign), { principal: localOwnerPrincipal({ companyId: OTHER, personId: "person-foreign-0001" }), membership: { companyId: OTHER, role: "owner" } }],
+    [developerIdForSlackUser(SLACK.colleague), { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-colleague-01" }), membership: { companyId: FAKE_COMPANY, role: "member" } }],
+    [developerIdForSlackUser(SLACK.admin), { principal: testOwnerPrincipal({ companyId: FAKE_COMPANY, personId: "person-admin-000001" }), membership: { companyId: FAKE_COMPANY, role: "admin" } }],
+    [developerIdForSlackUser(SLACK.foreign), { principal: testOwnerPrincipal({ companyId: OTHER, personId: "person-foreign-0001" }), membership: { companyId: OTHER, role: "owner" } }],
   ]);
   const byPerson = new Map([...people.values()].map((entry) => [`${entry.principal.personId}|${entry.principal.companyId}`, entry.membership]));
   const routes = createCoreDevRoutes({ app, companyOf: async (caller) => byPerson.get(`${caller.principal.personId}|${caller.principal.companyId}`), wiring: () => ({ origin: () => "https://api.example" }) });

@@ -2,16 +2,17 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- vitest's expect.* matchers are typed any */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, TestEnvironmentBodySchema, projectMetaKey, testEnvDigest, type Approvers, type TestEnvironmentBody } from "@agentx/contracts";
+import { TestEnvironmentBodySchema, projectMetaKey, testEnvDigest, type Approvers, type TestEnvironmentBody } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { LOCAL_SESSION_METHOD, createLocalOwnerApprovers, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createDecisionGate, type DecisionAttempt } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { TEST_ENVIRONMENT_KIND, TEST_ENV_PROPOSAL_TTL_MS, createTestEnvironmentSubject, proposeTestEnvironment, readApprovedTestEnvironment, recordTestEnvProveReport, testEnvRevisionKey, testEnvironmentSubjectId } from "../../packages/broker/src/core/test-env/environment.js";
 import { documentOf, type TestEnvDeps } from "../../packages/broker/src/core/test-env/deps.js";
 import { testEnvProposalKey } from "../../packages/broker/src/core/test-env/environment.js";
 
-const ORG = IMPLICIT_COMPANY_ID;
-const OWNER = localOwnerPrincipal();
+const ORG = TEST_COMPANY;
+const OWNER = testOwnerPrincipal();
 const PROJECT = "partner-service";
 const SESSION = ["local", "session", "secret", "for", "tests"].join("-");
 const sha = (letter: string) => letter.repeat(64);

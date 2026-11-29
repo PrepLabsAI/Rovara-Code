@@ -20,7 +20,8 @@ import { RepositoryGrantService } from "../../packages/broker/src/repository-acc
 import { FakeWorkerMachines, type FakeWorkerMachinesOptions } from "../../packages/broker/src/ports/fake-worker-machines.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
-import { createAllowAllAdmission, createNoopAuditSink, localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { createAllowAllAdmission, createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "./test-owner.js";
 import { createTransactionalOutbox } from "../../packages/broker/src/ports/transactional-outbox.js";
 import { createStoreProjectSource } from "../../packages/broker/src/core/task-flow/project-source.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -106,7 +107,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   };
   // The project source is the store reader a deployment wires.
   deps.projects = createStoreProjectSource(store, companyId);
-  const owner: TaskStartCaller = { principal: localOwnerPrincipal({ companyId }), client: "test", origin: "app" };
+  const owner: TaskStartCaller = { principal: testOwnerPrincipal({ companyId }), client: "test", origin: "app" };
   const guestPrincipal: Principal = { companyId, personId: "guest", displayName: "Guest", roles: [], provider: "local-owner" };
   return {
     flow: createTaskFlow(deps), deps, store, queues, machines, clock, owner, guest: { principal: guestPrincipal, origin: "app" }, audit, grants,

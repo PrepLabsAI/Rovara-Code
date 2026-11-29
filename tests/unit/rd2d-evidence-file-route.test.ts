@@ -13,7 +13,7 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { evidencePackKey } from "../../packages/broker/src/core/proof/evidence-keep.js";
 import { evidenceArtifactKey } from "../../packages/broker/src/core/proof/evidence-artifacts.js";
 import { evidenceHref, evidenceViewOf } from "../../packages/broker/src/core/proof/evidence-pack.js";
-import { localOwnerPrincipal } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { EVIDENCE_FILE_WORDS, EVIDENCE_READ_AUDIT, readTaskEvidenceFile, taskEvidenceFileRoute } from "../../packages/broker/src/core-host/task-evidence-file-routes.js";
@@ -84,7 +84,7 @@ async function world() {
   const companyOf = vi.fn(async (caller: DeployedCaller) => members.get(`${caller.principal.personId}|${caller.principal.companyId}`));
   const person = (personId: string, companyId: string, role: CompanyMembership["role"] = "member"): DeployedCaller => {
     members.set(`${personId}|${companyId}`, { companyId, role });
-    return { principal: localOwnerPrincipal({ companyId, personId }), client: "cli" };
+    return { principal: testOwnerPrincipal({ companyId, personId }), client: "cli" };
   };
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const laptop = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED_LAPTOP });
@@ -210,7 +210,7 @@ describe("the task read's own rule first: every one who may not read the task ge
     // Named as a reader, the colleague reads the file; the same person with a token of the other company is refused before anything is read.
     w.readers.add(COLLEAGUE_ID);
     expect((await w.read(colleague, taskId, tail.sha256))?.statusCode).toBe(200);
-    const crossed: DeployedCaller = { principal: localOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), client: "cli" };
+    const crossed: DeployedCaller = { principal: testOwnerPrincipal({ companyId: OTHER, personId: OWNER_ID }), client: "cli" };
     expect((await w.read(crossed, taskId, tail.sha256))?.statusCode).not.toBe(200);
     expect(w.fake.audit.filter((event) => event.action === EVIDENCE_READ_AUDIT).map((event) => event.actor.id)).toEqual([COLLEAGUE_ID]);
   });

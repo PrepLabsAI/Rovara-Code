@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { AgentXError, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../../packages/broker/src/core/task-flow/access.js";
-import { localOwnerPrincipal } from "../../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../../support/test-owner.js";
 import { buildCoreRegistry, createCoreRuntime } from "../../../packages/broker/src/core-host/index.js";
 import { createCoreLessons, setCoreLessonsGate, CORE_LESSONS_VARIABLE, type CoreLessons } from "../../../packages/broker/src/core-host/lessons.js";
 import { createKnowledgeServer, type KnowledgeCall } from "../../../packages/broker/src/lessons/knowledge-serve.js";
@@ -42,7 +42,7 @@ export async function hostedKnowledgeWorld() {
   const lessonsSwitch: { mode: "on" | "off" } = { mode: "on" };
   const core: CoreLessons = createCoreLessons({ flow: runtime.flow, registry, companyId: COMPANY, lessonsSwitch, people, hostFor: async () => undefined, now: () => fake.clock.now })!;
   core.attach();
-  const caller = { principal: localOwnerPrincipal({ companyId: COMPANY, personId: OWNER }), client: "test", origin: "app" as const };
+  const caller = { principal: testOwnerPrincipal({ companyId: COMPANY, personId: OWNER }), client: "test", origin: "app" as const };
   const start = async (instructions: string) => (await runtime.flow.start(caller, { requestId: randomUUID(), project: "payments", instructions, workflow: true, workflowPath: "QUICK" })).task;
   const task = await start("Add a /health endpoint\nreturn 200");
   const { limits, counter } = knowledgeReadStores(fake.store, () => fake.clock.now);

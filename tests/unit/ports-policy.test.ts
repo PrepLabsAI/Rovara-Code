@@ -7,20 +7,18 @@ import type { MeterEntry, ModelUsage, PriceTable } from "@agentx/contracts";
 import {
   CODE_HOST_COMMENT_METHOD,
   LOCAL_SESSION_METHOD,
-  LOCAL_SESSION_SCHEME,
   createAllowAllAdmission,
   createLocalOwnerApprovers,
-  createLocalOwnerIdentity,
   createNoopAuditSink,
   createPriceTableMetering,
-  localOwnerPrincipal,
 } from "../../packages/broker/src/ports/policy-defaults.js";
+import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_ONE_TIME_PART, FAKE_SESSION_METHOD, createFakeApprovers } from "../../packages/broker/src/ports/fake-approvers.js";
 import { createEnvironmentModelKeyStore, createFileModelKeyStore, createLayeredModelKeyStore, createMemoryModelKeyStore, environmentVariableFor } from "../../packages/broker/src/ports/model-key-stores.js";
-import { runAdmissionConformance, runApproversConformance, runAuditSinkConformance, runIdentityConformance, runMeteringConformance, runModelKeyStoreConformance } from "../support/ports/policy-conformance.js";
+import { runAdmissionConformance, runApproversConformance, runAuditSinkConformance, runMeteringConformance, runModelKeyStoreConformance } from "../support/ports/policy-conformance.js";
 import { commentReads, freshComment } from "../support/comment-fakes.js";
 
-const owner = localOwnerPrincipal();
+const owner = testOwnerPrincipal();
 
 runAdmissionConformance("Code default (allow all)", {
   create: async () => createAllowAllAdmission(),
@@ -85,12 +83,6 @@ runApproversConformance("fake approvers (step-up with a one-time part, bound to 
   cardBound: { request: STEP_UP_REQUEST, proof: fakeProof("fake-step-up", { [FAKE_ONE_TIME_PART]: FAKE_ONCE }) },
 });
 
-runIdentityConformance("Code default (local owner)", {
-  create: async () => createLocalOwnerIdentity({ isValidSession: (value) => value === SESSION_TOKEN, linkedAccounts: [{ provider: "any-tracker", tenant: "ws", accountId: "owner-account" }] }),
-  valid: { credential: { scheme: LOCAL_SESSION_SCHEME, value: SESSION_TOKEN }, principal: { companyId: owner.companyId, personId: owner.personId } },
-  linkedAccount: { provider: "any-tracker", tenant: "ws", accountId: "owner-account" },
-});
-
 const table: PriceTable = { currency: "USD", models: { "anthropic/model-a": { inputMicrosPerMillionTokens: 3_000_000, outputMicrosPerMillionTokens: 15_000_000, cacheReadMicrosPerMillionTokens: 300_000 } } };
 const known: ModelUsage = { provider: "anthropic", modelId: "model-a", tokens: { input: 1_000, output: 500, cacheRead: 2_000, cacheWrite: 0 } };
 const entryOf = (usage: ModelUsage): MeterEntry => ({ companyId: owner.companyId, entryId: "e1", at: "2026-11-09T10:00:00.000Z", usage, taskId: "t1" });
@@ -146,10 +138,6 @@ describe("Code defaults", () => {
     expect(await lookup("read").verify(REQUEST, proof)).toEqual({ approved: false, reason: "not_a_collaborator" });
     expect(await lookup("write", false).verify(REQUEST, { ...proof, proofId: "q" })).toEqual({ approved: false, reason: "no_approving_comment" });
     expect(await lookup("write").verify(REQUEST, { ...proof, proofId: "r", claimedAccount: { ...COLLABORATOR, accountId: "someone-else" } })).toEqual({ approved: false, reason: "account_mismatch" });
-  });
-
-  it("refuses a local session when no session check is configured", async () => {
-    expect((await createLocalOwnerIdentity().authenticate({ scheme: LOCAL_SESSION_SCHEME, value: SESSION_TOKEN })).ok).toBe(false);
   });
 });
 
