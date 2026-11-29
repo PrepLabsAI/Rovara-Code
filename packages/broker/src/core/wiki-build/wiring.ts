@@ -22,12 +22,18 @@ export interface ProjectRepositoryRecord { name: string; url: string; host?: { k
 export function projectCitationReader(options: {
   projects: { latest(project: string): Promise<{ definition: { repositories: readonly ProjectRepositoryRecord[] } } | undefined> };
   fileAt(repository: ProjectRepositoryRecord, path: string, commit: string, read: { untilLine?: number; timeoutMs: number; maxBytes: number }): Promise<string | undefined>;
+  /**
+   * What the path is at the commit, when the host can say. A symbolic link is read as a file that is not there: the host's contents read follows a link inside the repository, so a citation of `src/config.txt -> ../.env` would
+   * re-read the `.env`. A host that cannot say (no seam) leaves the name rule alone; one that throws makes the read "could not read".
+   */
+  kindOf?: ((repository: ProjectRepositoryRecord, path: string, commit: string, read: { timeoutMs: number }) => Promise<"file" | "dir" | "symlink" | "none">) | undefined;
   maxBytes?: number;
 }, project: string): CitationFileReader {
   return async (repository, path, commit, read) => {
     const latest = await options.projects.latest(project);
     const record = latest?.definition.repositories.find((entry) => entry.name === repository);
     if (record === undefined) throw agentXError("CONFIG_INVALID", "that repository is not in this project");
+    if ((await options.kindOf?.(record, path, commit, { timeoutMs: read.timeoutMs })) === "symlink") return undefined;
     return await options.fileAt(record, path, commit, { ...(read.untilLine === undefined ? {} : { untilLine: read.untilLine }), timeoutMs: read.timeoutMs, maxBytes: options.maxBytes ?? 262_144 });
   };
 }

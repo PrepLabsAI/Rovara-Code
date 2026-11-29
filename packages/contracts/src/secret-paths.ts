@@ -24,3 +24,7 @@ export function secretShapedSegments(segments: readonly string[]): boolean {
 
 /** The same for a `/`-separated path (a backslash is a separator too, so `a\.env` is refused as `a/.env` is). */
 export const secretShapedName = (path: string): boolean => secretShapedSegments(path.split(/[\\/]/u));
+
+const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/u;
+/** Whether a file's text holds a private key block (a file with a harmless name that is a key is still refused). */
+export const holdsPrivateKeyBlock = (text: string): boolean => PRIVATE_KEY_BLOCK.test(text);

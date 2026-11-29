@@ -961,7 +961,7 @@ export function executionRoleBedrockProvider(): ReturnType<typeof amazonBedrockP
  * container and on a laptop alike, so what the writer reads can never put a `.env` on a page.
  */
 function sessionFileTools(input: { mode: PiWorkflowMode; cwd: string; tools: readonly string[]; fileTools: FileOpsTarget | undefined; devcontainerPaths: DevcontainerPaths | undefined; customFileTools: boolean }): ToolDefinition[] {
-  const sandboxed = input.fileTools === undefined ? undefined : sandboxFileTools({ target: input.fileTools, cwd: input.cwd, names: input.tools });
+  const sandboxed = input.fileTools === undefined ? undefined : sandboxFileTools({ target: input.fileTools, cwd: input.cwd, names: input.tools, ...(input.mode === "WIKI" ? { refuseSecretNames: true as const } : {}) });
   if (input.mode === "WIKI") {
     const local = [createReadToolDefinition(input.cwd), createGrepToolDefinition(input.cwd), createFindToolDefinition(input.cwd), createLsToolDefinition(input.cwd)] as unknown as ToolDefinition[];
     return secretSafeFileTools(sandboxed ?? local.filter((tool) => input.tools.includes(tool.name)), input.cwd);

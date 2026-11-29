@@ -196,7 +196,6 @@ export const WIKI_BUILD_WORDS = {
   nothingToContinue: "There is no stopped wiki build to continue.",
   raiseCap: "This wiki build used its own spending limit, and that limit cannot be changed from this page yet. The pages it finished are kept and can be read. Refresh now writes the pages that are missing.",
   built: "Wiki built.",
-  builtWithGaps: "Wiki built, but some pages could not be written. The report lists them. Refresh now tries them again.",
   budget_used: "The wiki build reached its spending limit. It kept the pages it finished.",
   pages_used: "The wiki build reached its page limit. It kept the pages it finished.",
   time_used: "The wiki build ran out of time. It kept the pages it finished.",

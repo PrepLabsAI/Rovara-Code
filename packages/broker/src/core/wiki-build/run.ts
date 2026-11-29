@@ -215,8 +215,9 @@ export async function wikiBuildState(deps: WikiBuildReadDeps, project: string): 
   if (word === undefined) return { status: "running", ...base };
   const stoppedBy = word === "stopped_by_person" && pointer.stop !== undefined
     ? { stoppedBy: { name: oneLineText(await deps.displayName?.(pointer.stop.by).catch(() => undefined), 100) || "Unknown", at: pointer.stop.at } } : {};
+  // The message stays the one every Cloud already reads; pages finished without a page are carried in `notWritten` (a field an older Cloud ignores), never in a new sentence.
   const gaps = pointer.notWritten?.length ?? 0;
-  if (word === "built") return { status: "built", ...base, stop: word, message: gaps > 0 ? WIKI_BUILD_WORDS.builtWithGaps : WIKI_BUILD_WORDS.built, ...(gaps > 0 ? { notWritten: gaps } : {}) };
+  if (word === "built") return { status: "built", ...base, stop: word, message: WIKI_BUILD_WORDS.built, ...(gaps > 0 ? { notWritten: gaps } : {}) };
   return { status: "stopped", ...base, stop: word, message: wikiEndWords(word, pointer.end?.limit), ...(await continueOf(deps, pointer, project)), ...(gaps > 0 ? { notWritten: gaps } : {}), ...stoppedBy };
 }
 
@@ -657,7 +658,7 @@ async function ended(deps: WikiPageLoopDeps, scope: WikiRunScope, word: WikiBuil
   await recordBuild(deps, scope);
   const after = await readWikiBuildPointer(deps.store, deps.companyId, scope.project);
   // The first good build gives the wiki to agents (never over a person's own choice). A page that cannot be given is only a missed default: the build's own end stands.
-  if (after?.end?.word === "built" && after.taskId === scope.taskId && after.pagesWritten + after.keptFromEarlier.length - (after.notWritten?.length ?? 0) > 0) {
+  if (after?.end?.word === "built" && after.taskId === scope.taskId && (after.pagesWritten > 0 || after.keptFromEarlier.some((id) => !(after.notWritten ?? []).some((gap) => gap.pageId === id)))) {
     await giveWikiToAgentsAfterBuild({ store: deps.store, companyId: deps.companyId, now: deps.now }, scope.project).catch(() => undefined);
   }
   return { kind: "end", word: after?.end?.word ?? word };

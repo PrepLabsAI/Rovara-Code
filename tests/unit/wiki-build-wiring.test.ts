@@ -32,6 +32,20 @@ describe("the project's citation reader", () => {
   });
 });
 
+describe("the citation reader and symbolic links", () => {
+  it("reads a path the host says is a link as a file that is not there, without reading it; a regular file reads; a host that cannot say is left to the name rule; a host that fails is a failed read", async () => {
+    const read: string[] = [];
+    const kinds: Record<string, "file" | "dir" | "symlink" | "none"> = { "src/a.ts": "file", "src/config.txt": "symlink" };
+    const base = { projects: { latest: async (name: string) => PROJECTS[name] }, fileAt: async (_repository: unknown, path: string) => { read.push(path); return "text"; } };
+    const guarded = projectCitationReader({ ...base, kindOf: async (_repository, path) => kinds[path] ?? "none" }, "alpha");
+    expect(await guarded("api", "src/a.ts", API_SHA, { timeoutMs: 1000 })).toBe("text");
+    expect(await guarded("api", "src/config.txt", API_SHA, { timeoutMs: 1000 })).toBeUndefined();
+    expect(read).toEqual(["src/a.ts"]);
+    expect(await projectCitationReader(base, "alpha")("api", "src/config.txt", API_SHA, { timeoutMs: 1000 })).toBe("text");
+    await expect(projectCitationReader({ ...base, kindOf: async () => { throw new Error("host down"); } }, "alpha")("api", "src/a.ts", API_SHA, { timeoutMs: 1000 })).rejects.toThrow("host down");
+  });
+});
+
 describe("the callback's page sink and build record writer", () => {
   it("write into this company's own store for the named project only", async () => {
     const store = new MemoryDocumentStore();

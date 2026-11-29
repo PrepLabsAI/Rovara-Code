@@ -1609,6 +1609,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             readFor: (project) => projectCitationReader({
               projects: runtime.flow.deps.projects,
               fileAt: (repository, path, commit, read) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }).fileAtRevision({ url: repository.url }, path, commit, { orgId: companyId }, read),
+              kindOf: async (repository, path, commit, read) => (await codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }).pathKind?.({ url: repository.url }, path, commit, { orgId: companyId }, read)) ?? "file",
             }, project),
           }),
         });

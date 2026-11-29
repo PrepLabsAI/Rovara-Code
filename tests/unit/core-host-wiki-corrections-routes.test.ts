@@ -216,6 +216,27 @@ describe("the disputed list", () => {
   });
 });
 
+describe("reading never deletes: a short or changed repository list on a GET hides pages and removes nothing", () => {
+  it("the corrections and disputed reads leave the pages of a repository that left the project in the store, and show nothing of them; a write clears them", async () => {
+    const projects: Record<string, Record<string, string[]>> = { [A]: { alpha: ["web"] } };
+    const w = world(ROLES, { projects });
+    await w.a.writePage("alpha", page("A-alpha"));
+    await w.a.addFlag("alpha", { pageId: "overview", claimId: "c0001", by: { kind: "person", personId: "ada" } });
+    projects[A]!["alpha"] = ["api"];
+    const corrections = await w.call(A, "maya", "GET", `${PAGE}/corrections`);
+    expect(corrections.status).toBe(404);
+    expect(corrections.body["error"]).toEqual({ code: "NOT_FOUND", message: WIKI_PAGE_NOT_FOUND });
+    const disputed = await w.call(A, "maya", "GET", "/v1/app/projects/alpha/wiki/disputed");
+    expect(disputed.status).toBe(200);
+    expect(disputed.body["items"]).toEqual([]);
+    expect((await w.call(A, "maya", "GET", "/v1/app/projects/alpha/wiki/gaps")).status).toBe(200);
+    expect(await w.a.readPage("alpha", "overview", "person")).toBeDefined();
+    // A write (here an approve of a note that does not exist) is where the cleanup happens.
+    await w.call(A, "maya", "POST", `${PAGE}/notes/wn_none/approve`, {});
+    expect(await w.a.readPage("alpha", "overview", "person")).toBeUndefined();
+  });
+});
+
 describe("the disputed list is bounded", () => {
   it("holds at most WIKI_DISPUTED_MAX marks and says it was cut; each person is looked up once", async () => {
     const asked: string[] = [];

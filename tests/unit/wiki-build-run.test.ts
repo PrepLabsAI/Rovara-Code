@@ -240,7 +240,7 @@ describe("W0: a stopped build is never a dead end, and a page that was lost is s
     expect((await continueWikiBuild(w.deps, ADMIN, "beacon", { requestId: randomUUID() })).status).toBe(202);
   });
 
-  it("a page whose answer could not be read is listed, not silently done: the build says it is built with gaps, and the report names the page", async () => {
+  it("a page whose answer could not be read is listed, not silently done: the view counts it in notWritten (the message stays the one every Cloud reads), and the report names the page", async () => {
     const w = world({ fileMap: async () => fileMap([repoEntry("api", [])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }] });
     const { taskId } = await started(w);
     const scope = scopeOf(w, taskId);
@@ -249,7 +249,7 @@ describe("W0: a stopped build is never a dead end, and a page that was lost is s
     expect(pageOf(await nextWikiPage(w.loop, scope, { spentCents: 0 })).id).toBe("repo-api");
     await submitWikiPage(w.loop, scope, { pageId: "repo-api", spentCents: 0, draft: goodDraft("repo-api") });
     expect(await nextWikiPage(w.loop, scope, { spentCents: 0 })).toEqual({ kind: "end", word: "built" });
-    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.builtWithGaps, notWritten: 1, summary: { pagesWritten: 1 } });
+    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.built, notWritten: 1, summary: { pagesWritten: 1 } });
     const record = w.records[w.records.length - 1]!;
     expect(record).toMatchObject({ state: "done", dropped: [{ pageId: "overview", reason: "unreadable" }] });
   });
@@ -297,6 +297,14 @@ describe("W0: agents get the wiki once a first good build is done (no default-of
     await finish(decided, [goodDraft, goodDraft]);
     expect((await wikiBuildState(decided.deps, "beacon")).status).toBe("built");
     expect(await wikiAgentSwitchIsOn(agents(decided), "beacon")).toBe(false);
+  });
+
+  it("more pages lost than written is still a build that wrote pages: 5 written and 6 not written turns it on", async () => {
+    const areas = Array.from({ length: 9 }, (_, index) => area(`mod${String(index)}`, { rank: index + 1 }));
+    const w = world({ fileMap: async () => fileMap([repoEntry("api", areas)]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }], limitSetting: async () => ({ budgetCents: 10_000, pageReserveCents: 100 }) });
+    await finish(w, [...Array.from({ length: 6 }, () => "unreadable"), ...Array.from({ length: 5 }, () => goodDraft)]);
+    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", notWritten: 6, summary: { pagesWritten: 5 } });
+    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(true);
   });
 
   it("a stopped build, and a build that wrote no page, leave it off", async () => {

@@ -41,7 +41,11 @@ export const MATCH_DEADLINE_ENVIRONMENT = "AGENTX_FILE_OPS_DEADLINE_MS";
 
 export type FileOpsErrorCode = "ENOENT" | "EISDIR" | "ENOTDIR" | "OUTSIDE" | "EACCES" | "TOO_LARGE" | "INVALID" | "PATTERN_TOO_SLOW";
 
-export type SandboxFileRequest = { root: string } & (
+/**
+ * `refuseSecretNames` (the wiki builder's session only): the helper answers "does not exist" for any path, once the links on it are resolved here, whose name below its repository is secret-shaped (a `.env`, a key, a `secrets`
+ * folder), and leaves such entries out of a listing, a glob and a search. The names are judged where the kernel path is known, so a link to a `.env` is the `.env`.
+ */
+export type SandboxFileRequest = { root: string; refuseSecretNames?: true } & (
   | { op: "readFile"; path: string; /** Read only this many leading bytes (an image check); absent: the whole file. */ head?: number }
   | { op: "access"; path: string; write?: boolean }
   | { op: "stat"; path: string }
@@ -79,6 +83,27 @@ export class FileOpsError extends Error {
     this.name = "FileOpsError";
     this.code = code;
   }
+}
+
+// The secret-name rules of `secretShapedSegments` in packages/contracts/src/secret-paths.ts, copied because this file imports nothing outside Node's standard library (tests/unit/wiki-secret-tools.test.ts holds the two equal).
+const SECRET_DIRS = /^(?:\.?secrets?|\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.git|\.?credentials?|\.env|private[-_]?keys?|keys|certs?|certificates)$/iu;
+const SECRET_FILE = new RegExp([
+  String.raw`^\.env(?:\..*)?$`, String.raw`^.*\.env$`,
+  String.raw`^.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|p8|ppk|tfstate|tfvars|gpg|asc)$`,
+  String.raw`^id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?$`,
+  String.raw`^\.(?:npmrc|netrc|pypirc|htpasswd|git-credentials|dockercfg|pgpass|envrc|vault-token)$`, String.raw`^.*\.tfstate(?:\..*)?$`, String.raw`^.*\.keytab$`,
+  String.raw`^credentials?(?:\..*)?$`, String.raw`^kubeconfig(?:\..*)?$`,
+  String.raw`^service[-_]?account.*\.json$`,
+].join("|"), "iu");
+const SECRET_WORD = /(?:^|[^a-z])secrets?(?:[^a-z]|$)/iu;
+
+/** Whether the names of a path below the workspace root (`repo/<name>/...` is judged from the repository's own root) name a secret. */
+export function secretNamed(names: readonly string[]): boolean {
+  const own = (names[0] === "repo" ? names.slice(2) : names).filter((name) => name !== "");
+  const last = own[own.length - 1];
+  if (last === undefined) return false;
+  for (const folder of own.slice(0, -1)) if (SECRET_DIRS.test(folder) || SECRET_WORD.test(folder) || SECRET_FILE.test(folder)) return true;
+  return SECRET_FILE.test(last) || SECRET_WORD.test(last) || SECRET_DIRS.test(last);
 }
 
 const READ_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
@@ -136,14 +161,23 @@ export class RootWalker {
   readonly root: string;
   private readonly rootHandle: FileHandle;
   private readonly opened: FileHandle[] = [];
+  /** True for the wiki builder: a path that resolves to a secret-shaped name is "does not exist". */
+  readonly refuseSecretNames: boolean;
+  /** The resolved names (links followed) of the directory the last `locate` ended in, below the root. */
+  lastNames: string[] = [];
 
-  private constructor(root: string, rootHandle: FileHandle) {
+  private constructor(root: string, rootHandle: FileHandle, refuseSecretNames: boolean) {
     this.root = root;
     this.rootHandle = rootHandle;
+    this.refuseSecretNames = refuseSecretNames;
+  }
+
+  private refuse(names: readonly string[], path: string): void {
+    if (this.refuseSecretNames && secretNamed(names)) throw new FileOpsError("ENOENT", `${show(path)} does not exist`);
   }
 
   /** Opens `root` with O_DIRECTORY | O_NOFOLLOW and requires that `/proc/self/fd/<fd>` is `root`, so `root` has no link in it. */
-  static async open(root: string): Promise<RootWalker> {
+  static async open(root: string, refuseSecretNames = false): Promise<RootWalker> {
     if (typeof root !== "string" || !root.startsWith("/") || root.includes("\0") || (root.length > 1 && root.endsWith("/"))) {
       throw new FileOpsError("INVALID", "the root must be an absolute path");
     }
@@ -162,7 +196,7 @@ export class RootWalker {
       await handle.close().catch(() => undefined);
       throw fromKernel(error, root);
     }
-    return new RootWalker(root, handle);
+    return new RootWalker(root, handle, refuseSecretNames);
   }
 
   async close(): Promise<void> {
@@ -181,6 +215,8 @@ export class RootWalker {
   async locate(path: string, options: { directory?: boolean; create?: boolean } = {}): Promise<Located> {
     let queue = componentsBelow(this.root, path);
     const stack: FileHandle[] = [this.rootHandle];
+    // The resolved names of the directories on the stack (a followed link is replaced by what it names), for the secret-name refusal.
+    const names: string[] = [];
     let links = 0;
     const followLink = (target: string, closeTo: () => void): void => {
       links += 1;
@@ -193,6 +229,7 @@ export class RootWalker {
       }
     };
     const closeToRoot = (): void => {
+      names.length = 0;
       while (stack.length > 1) {
         const handle = stack.pop()!;
         const index = this.opened.indexOf(handle);
@@ -206,6 +243,7 @@ export class RootWalker {
       if (component === "" || component === ".") continue;
       if (component === "..") {
         if (stack.length === 1) throw new FileOpsError("OUTSIDE", `${path} is outside the workspace`);
+        names.pop();
         const handle = stack.pop()!;
         const index = this.opened.indexOf(handle);
         if (index >= 0) this.opened.splice(index, 1);
@@ -244,6 +282,8 @@ export class RootWalker {
         }
         this.opened.push(child);
         stack.push(child);
+        names.push(component);
+        this.refuse(names, path);
         continue;
       }
       let stat: Stats | undefined;
@@ -261,8 +301,11 @@ export class RootWalker {
         followLink(target, closeToRoot);
         continue;
       }
+      this.refuse([...names, component], path);
+      this.lastNames = [...names, component];
       return { entry: { parent, name: component, stat } };
     }
+    this.lastNames = names;
     return { directory: stack[stack.length - 1]! };
   }
 
@@ -509,7 +552,7 @@ async function readdirOp(walker: RootWalker, request: Extract<SandboxFileRequest
   }
   const base = request.path.endsWith("/") ? request.path : `${request.path}/`;
   const entries: Array<{ name: string; kind: DirectoryEntryKind }> = [];
-  for (const dirent of listed) {
+  for (const dirent of visibleDirents(walker, listed)) {
     if (dirent.name.startsWith(FILE_OPS_TEMP_PREFIX)) continue;
     if (dirent.isDirectory()) { entries.push({ name: dirent.name, kind: "dir" }); continue; }
     if (!dirent.isSymbolicLink()) { entries.push({ name: dirent.name, kind: "file" }); continue; }
@@ -648,16 +691,28 @@ async function globOp(walker: RootWalker, request: Extract<SandboxFileRequest, {
   const matcher = globToRegExp(hasSlash && !pattern.startsWith("/") && !pattern.startsWith("**/") && pattern !== "**" ? `**/${pattern}` : pattern);
   const ignored = (request.ignore ?? []).map((entry) => globToRegExp(entry));
   const found: string[] = [];
-  await walkTree(start, async (entry) => {
+  await walkTree(start, hiding(walker, async (entry) => {
     if (ignored.some((expression) => expression.test(entry.relative))) return "skip";
     if (matcher.test(hasSlash ? entry.relative : entry.name)) {
       found.push(`${entry.relative}${entry.kind === "dir" ? "/" : ""}`);
       if (found.length >= limit) return "stop";
     }
     return undefined;
-  });
+  }));
   const base = absoluteOfPath(walker.root, request.cwd);
   return { paths: found.map((relative) => `${base === "/" ? "" : base}/${relative}`) };
+}
+
+/** The listing without the entries a wiki session may not see (a secret-shaped name below the directory `walker` last located). */
+function visibleDirents(walker: RootWalker, listed: readonly Dirent[]): Dirent[] {
+  const here = walker.lastNames;
+  return walker.refuseSecretNames ? listed.filter((dirent) => !secretNamed([...here, dirent.name])) : [...listed];
+}
+
+/** A tree walk's visitor that leaves a secret-shaped entry (and, for a folder, everything under it) out when the walker refuses secret names. */
+function hiding(walker: RootWalker, visit: (entry: TreeEntry) => Promise<"skip" | "stop" | undefined>): (entry: TreeEntry) => Promise<"skip" | "stop" | undefined> {
+  const here = walker.lastNames;
+  return async (entry) => (walker.refuseSecretNames && secretNamed([...here, ...entry.relative.split("/")]) ? "skip" : await visit(entry));
 }
 
 /** The absolute, link-free path of a request path that is already known to be below the root (a lexical join). */
@@ -719,7 +774,7 @@ async function grepOp(walker: RootWalker, request: Extract<SandboxFileRequest, {
   }
   const start = located.entry === undefined ? located.directory! : await walker.openEntryDirectory(located.entry, show(request.path));
   const base = absoluteOfPath(walker.root, request.path);
-  await walkTree(start, async (entry) => {
+  await walkTree(start, hiding(walker, async (entry) => {
     if (limitReached) return "stop";
     if (entry.kind === "dir") return SKIPPED_DIRECTORIES.has(entry.name) ? "skip" : undefined;
     if (entry.kind !== "file") return undefined;
@@ -727,7 +782,7 @@ async function grepOp(walker: RootWalker, request: Extract<SandboxFileRequest, {
     if (filter !== undefined && filter.test(filterByName ? entry.name : entry.relative) === exclude) return undefined;
     await searchFile(entry.parent, entry.name, `${base === "/" ? "" : base}/${entry.relative}`);
     return limitReached ? "stop" : undefined;
-  });
+  }));
   return { searchIsDirectory: true, blocks, limitReached };
 }
 
@@ -738,7 +793,7 @@ export async function runFileOp(request: SandboxFileRequest, input?: AsyncIterab
     if (typeof request !== "object" || request === null || typeof request.root !== "string" || typeof request.op !== "string") {
       throw new FileOpsError("INVALID", "the request is malformed");
     }
-    walker = await RootWalker.open(request.root);
+    walker = await RootWalker.open(request.root, request.refuseSecretNames === true);
     let result: SandboxFileResult;
     switch (request.op) {
       case "readFile": result = await readFileOp(walker, request); break;
