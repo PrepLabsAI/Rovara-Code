@@ -1,8 +1,9 @@
-// Spec 061 slice 2: who may do what on a task page. Every check goes through resolveTaskAccess and the one role-to-action
-// table below, so roles (slice 3) change only these two places; callers never decide roles themselves.
+// Spec 061 slice 2: who may do what on a task page. Every check goes through resolveTaskAccess and the capability table
+// (packages/code-api/src/capabilities.ts; `ACTION_ROW` below says which row an action is), so roles change only these two places; callers never decide roles themselves.
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { agentXError } from "@agentx/contracts";
+import { CAPABILITIES, can as canDo, standingOf, type Capability, type CapabilityId } from "@preplabsai/rovara-code-api";
 import type { DeveloperCaller } from "../aws/developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "../aws/developer-tasks.js";
 import { resolveTaskPeopleAccess, taskListBinding, type TaskRole } from "./task-people.js";
@@ -13,24 +14,20 @@ import { isCoreTaskThatExists } from "../aws/engine-boundary.js";
 export type { TaskRole } from "./task-people.js";
 export type TaskAction = "read" | "peopleRead" | "comment" | "suggest" | "decide" | "ask" | "peopleManage" | "takeOwnership" | "retry" | "publish" | "feedback" | "close" | "control";
 
-export const TASK_ACTION_ROLES: Record<TaskAction, readonly TaskRole[]> = {
-  read: ["owner", "commenter", "viewer"],
-  peopleRead: ["owner", "commenter", "viewer"],
-  comment: ["owner", "commenter"],
-  suggest: ["commenter"],
-  decide: ["owner"],
-  ask: ["owner", "commenter"],
-  peopleManage: ["owner"],
-  takeOwnership: ["owner", "commenter", "viewer"],
-  retry: ["owner"],
-  publish: ["owner"],
-  feedback: ["owner"],
-  close: ["owner"],
-  control: ["owner"],
+/** Which row of the capability table an action is: the table (packages/code-api/src/capabilities.ts) says who may take it. */
+const ACTION_ROW: Readonly<Record<TaskAction, CapabilityId>> = {
+  read: "task.read", peopleRead: "task.people_read", comment: "task.comment", suggest: "task.suggest", decide: "task.act", ask: "task.ask", peopleManage: "task.act",
+  takeOwnership: "task.take_ownership", retry: "task.act", publish: "task.act", feedback: "task.act", close: "task.act", control: "task.act",
 };
 
+/** The task roles that may take each action, read from the capability table (a view of it, not a second list). */
+export const TASK_ACTION_ROLES: Record<TaskAction, readonly TaskRole[]> = Object.fromEntries(
+  (Object.keys(ACTION_ROW) as TaskAction[]).map((action) => [action, Object.freeze([...((CAPABILITIES[ACTION_ROW[action]] as Capability).task ?? [])])]),
+) as Record<TaskAction, readonly TaskRole[]>;
+
+/** Whether a person with this role on the task may take this action. The caller has already established a live company membership. */
 export function can(role: TaskRole, action: TaskAction): boolean {
-  return TASK_ACTION_ROLES[action].includes(role);
+  return canDo(standingOf({ companyRole: "member", taskRelation: role, scriptToken: null }), ACTION_ROW[action]).allowed;
 }
 
 /** A reader's access to one task, including the exact PEOPLE revision later writes must fence. */

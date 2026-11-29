@@ -1,0 +1,169 @@
+// ROLES (Code PR 1): the one table of who may do what (`@preplabsai/rovara-code-api`, `capabilities.ts`). The grid below is the SPEC of the TABLE, written by hand from what the six tables it replaced allowed (canDecide's
+// mark_ready_anyway, projectAllows edit_settings, TASK_ACTION_ROLES, the task-action `who` rules, the setup risk approver and the test-environment approver), BEFORE the table was written. The table reads the words every source
+// uses (administrator, developer, granted, channel ...); a SITE keeps the words its own readers have always given it (markReadyAnyway: maintainer, contributor, viewer; tests/unit/core-merge-proof-hold.test.ts). Y = may, . = may not.
+// Nothing about a person is read here from a store: `standingOf` takes the facts a site just read, and `can` answers yes or no for one row.
+import { describe, expect, it } from "vitest";
+import { CAPABILITIES, can, standingOf, type CapabilityId, type StandingFacts } from "@preplabsai/rovara-code-api";
+
+const person = (over: Partial<StandingFacts> = {}): StandingFacts => ({ companyId: "co-1", companyRole: "member", scriptToken: null, ...over });
+const COLUMNS: ReadonlyArray<readonly [string, StandingFacts]> = [
+  ["owner", person({ companyRole: "owner" })],
+  ["admin", person({ companyRole: "admin" })],
+  ["member", person()],
+  ["projectAdmin", person({ project: { name: "web", role: "administrator" } })],
+  ["contributor", person({ project: { name: "web", role: "developer" } })],
+  ["collaborator", person({ project: { name: "web", role: "collaborator" } })],
+  ["viewer", person({ project: { name: "web", role: "viewer" } })],
+  ["taskOwner", person({ project: { name: "web", role: "contributor" }, taskRelation: "owner" })],
+  ["taskOwnerViewer", person({ project: { name: "web", role: "viewer" }, taskRelation: "owner" })],
+  ["taskOwnerCollab", person({ project: { name: "web", role: "collaborator" }, taskRelation: "owner" })],
+  ["taskOwnerNoRole", person({ taskRelation: "owner" })],
+  ["commenter", person({ taskRelation: "commenter" })],
+  ["taskViewer", person({ taskRelation: "viewer" })],
+  ["reader", person({ taskRelation: "reader" })],
+];
+//                                       own adm mem pad con col vwr tow towV towC towN com tvw rdr
+const GRID: Readonly<Record<CapabilityId, string>> = {
+  "task.read":                           "... .... YYYY YY.",
+  "task.people_read":                    "... .... YYYY YY.",
+  "task.comment":                        "... .... YYYY Y..",
+  "task.suggest":                        "... .... .... Y..",
+  "task.ask":                            "... .... YYYY Y..",
+  "task.take_ownership":                 "... .... YYYY YY.",
+  "task.act":                            "... .... YYYY ...",
+  "task.stop":                           "YY. .... YYYY ...",
+  "task.people_view":                    "YY. .... YYYY YYY",
+  "task.mark_ready_anyway":              "YY. Y... Y... ...",
+  "project.saved_env":                   "... Y... .... ...",
+  "project.setup.approve_low":           "YY. Y... .... ...",
+  "project.setup.approve_high":          "YY. .... .... ...",
+  "project.setup.reject":                "YY. Y... .... ...",
+  "project.setup.website":               "YY. .... .... ...",
+  "project.test_env.approve_low":        "YY. Y... .... ...",
+  "project.test_env.approve_high":       "YY. .... .... ...",
+};
+const cells = (row: string) => [...row.replaceAll(" ", "")];
+
+describe("who can do what: the table", () => {
+  it("has a grid row for every capability and no other", () => {
+    expect(Object.keys(GRID).sort()).toEqual(Object.keys(CAPABILITIES).sort());
+    for (const row of Object.values(GRID)) expect(cells(row)).toHaveLength(COLUMNS.length);
+  });
+
+  for (const id of Object.keys(GRID) as CapabilityId[]) {
+    it(`${id}: ${GRID[id].replaceAll(" ", "")} across ${COLUMNS.map(([name]) => name).join(", ")}`, () => {
+      const answers = COLUMNS.map(([, facts]) => (can(standingOf(facts), id, { companyId: "co-1", project: "web" }).allowed ? "Y" : "."));
+      expect(answers).toEqual(cells(GRID[id]));
+    });
+  }
+
+  it("gives a person who is both admin and project admin the union (a project admin's rows and an admin's rows)", () => {
+    const both = standingOf(person({ companyRole: "admin", project: { name: "web", role: "administrator" } }));
+    for (const id of ["project.setup.approve_high", "project.saved_env", "project.setup.reject"] as const) expect(can(both, id, { project: "web" }).allowed).toBe(true);
+  });
+
+  it("refuses a project role held on another project, and a task owner whose project role is for another project", () => {
+    const elsewhere = standingOf(person({ project: { name: "other", role: "administrator" } }));
+    expect(can(elsewhere, "project.saved_env", { project: "web" })).toEqual({ allowed: false, reason: "not_allowed" });
+    const ownerElsewhere = standingOf(person({ project: { name: "other", role: "contributor" }, taskRelation: "owner" }));
+    expect(can(ownerElsewhere, "task.mark_ready_anyway", { project: "web" }).allowed).toBe(false);
+  });
+
+  it("refuses another company's person, whatever the role", () => {
+    expect(can(standingOf(person({ companyRole: "owner", companyId: "co-2" })), "project.setup.website", { companyId: "co-1" })).toEqual({ allowed: false, reason: "other_company" });
+  });
+
+  it("refuses another company's task owner too (a task row)", () => {
+    const owner = standingOf(person({ companyId: "co-2", taskRelation: "owner", project: { name: "web", role: "contributor" } }));
+    expect(can(owner, "task.mark_ready_anyway", { companyId: "co-1", project: "web" })).toEqual({ allowed: false, reason: "other_company" });
+    expect(can(owner, "task.act", { companyId: "co-1" })).toEqual({ allowed: false, reason: "other_company" });
+  });
+
+  // Two adapters (task-access `can`, the saved-environment panel) know only a task relation or a project role and pin the company role to "member". That is safe only while the rows they use name no company role
+  // and, for the task rows, no project role. A change that gives one of these rows a holder in the missing list must move the adapter to real facts in the same change; this fails until it does.
+  it("keeps the rows the member-pinned adapters use free of the lists the adapter cannot fill", () => {
+    for (const id of ["task.read", "task.people_read", "task.comment", "task.suggest", "task.ask", "task.take_ownership", "task.act"] as const) {
+      expect(Object.keys(CAPABILITIES[id]).filter((field) => ["company", "project", "taskWith"].includes(field)), id).toEqual([]);
+    }
+    expect(Object.keys(CAPABILITIES["project.saved_env"]).filter((field) => ["company", "task", "taskWith"].includes(field))).toEqual([]);
+  });
+
+  it("cannot be changed at run time: the rows and their lists are frozen", () => {
+    expect(Object.isFrozen(CAPABILITIES)).toBe(true);
+    for (const row of Object.values(CAPABILITIES)) {
+      expect(Object.isFrozen(row)).toBe(true);
+      for (const list of Object.values(row)) if (Array.isArray(list)) expect(Object.isFrozen(list)).toBe(true);
+    }
+  });
+});
+
+describe("who can do what: words the table does not know hold nothing", () => {
+  it("refuses everything to a person whose company role is missing or does not parse, even with a project grant or a task relation", () => {
+    for (const companyRole of [undefined, "auditor", "superuser", "constructor", "__proto__", 7, null, {}]) {
+      const who = standingOf(person({ companyRole, project: { name: "web", role: "administrator" }, taskRelation: "owner" }));
+      for (const id of Object.keys(GRID) as CapabilityId[]) expect(can(who, id, { project: "web" }).allowed, `${JSON.stringify(companyRole) ?? "undefined"} ${id}`).toBe(false);
+    }
+  });
+
+  it("gives a project word or a task word it does not know no power, including names every object has", () => {
+    for (const word of ["root", "constructor", "toString", "__proto__", "", 1, undefined]) {
+      const who = standingOf(person({ project: { name: "web", role: word }, taskRelation: word }));
+      for (const id of Object.keys(GRID) as CapabilityId[]) expect(can(who, id, { project: "web" }).allowed, `${JSON.stringify(word) ?? "undefined"} ${id}`).toBe(false);
+    }
+  });
+
+  it("reads the words the sources use: administrator and maintainer are project admins, developer and contributor contribute, and Code's served `granted` and `channel` contribute", () => {
+    for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.saved_env", { project: "web" }).allowed).toBe(true);
+    for (const word of ["developer", "contributor", "granted", "channel", "collaborator", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.saved_env", { project: "web" }).allowed).toBe(false);
+    for (const word of ["developer", "contributor", "granted", "channel"]) expect(can(standingOf(person({ project: { name: "web", role: word }, taskRelation: "owner" })), "task.mark_ready_anyway", { project: "web" }).allowed).toBe(true);
+  });
+
+  it("refuses an unknown row, a hostile standing and hostile facts without throwing", () => {
+    const who = standingOf(person({ companyRole: "owner" }));
+    expect(can(who, "no.such.row")).toEqual({ allowed: false, reason: "unknown_capability" });
+    expect(can(who, "constructor")).toEqual({ allowed: false, reason: "unknown_capability" });
+    const hostile = { get company(): never { throw new Error("boom"); } };
+    expect(can(hostile as never, "task.act").allowed).toBe(false);
+    for (const junk of [undefined, null, "owner", 7, []]) {
+      expect(can(junk as never, "task.act").allowed).toBe(false);
+      expect(can(standingOf(junk as never), "project.setup.website").allowed).toBe(false);
+    }
+  });
+});
+
+describe("who can do what: the no-company Code install", () => {
+  it("its single owner reaches the company rows and is never refused for a company id; it holds no task relation", () => {
+    const install = standingOf({ installOwner: true, scriptToken: null });
+    expect(can(install, "project.setup.approve_high", { companyId: "anything", project: "web" }).allowed).toBe(true);
+    expect(can(install, "task.act").allowed).toBe(false);
+  });
+});
+
+describe("who can do what: a key acts as its creator", () => {
+  const key = (over: { permissions?: string[]; projects?: string[] } = {}) => ({ permissions: ["read"], projects: ["web"], ...over });
+  const creator = { project: { name: "web", role: "developer" }, taskRelation: "owner" } as const;
+
+  it("reaches a row that names the token's permission, on a project in the token's list, with the creator's own answer", () => {
+    expect(can(standingOf(person({ ...creator, scriptToken: key() })), "task.read", { project: "web" })).toEqual({ allowed: true, reason: "ok" });
+    expect(can(standingOf(person({ taskRelation: "reader", scriptToken: key() })), "task.read", { project: "web" })).toEqual({ allowed: false, reason: "not_allowed" });
+  });
+
+  it("is refused a row that names no key permission, even when its creator holds the row", () => {
+    expect(can(standingOf(person({ ...creator, scriptToken: key() })), "task.act", { project: "web" })).toEqual({ allowed: false, reason: "key_not_allowed" });
+    expect(can(standingOf(person({ companyRole: "owner", scriptToken: key() })), "project.setup.website", { project: "web" })).toEqual({ allowed: false, reason: "key_not_allowed" });
+  });
+
+  it("is refused when the token lacks the permission, names no project, or the project is not in its list", () => {
+    expect(can(standingOf(person({ ...creator, scriptToken: key({ permissions: ["start", "wiki"] }) })), "task.read", { project: "web" }).reason).toBe("key_not_allowed");
+    expect(can(standingOf(person({ ...creator, scriptToken: key() })), "task.read", { project: "other" }).reason).toBe("key_not_allowed");
+    expect(can(standingOf(person({ ...creator, scriptToken: key() })), "task.read").reason).toBe("key_not_allowed");
+  });
+
+  it("is never taken for a person: a missing or malformed token input is a key with no power", () => {
+    for (const scriptToken of [undefined, "yes", 7, {}, { permissions: "read", projects: ["web"] }]) {
+      const who = standingOf({ ...person({ ...creator }), scriptToken: scriptToken as never });
+      expect(can(who, "task.read", { project: "web" }).allowed).toBe(false);
+      expect(can(who, "task.act", { project: "web" }).allowed).toBe(false);
+    }
+  });
+});

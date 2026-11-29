@@ -55,7 +55,7 @@ import { developerIdOf } from "../core/sessions/create.js";
 import { SetupAgentStartBodySchema, SetupAgentStopBodySchema, getSetupAgent, readState, startSetupAgent, stopSetupAgent, type SetupAgentDeps } from "../core/setup-agent/agent.js";
 import type { SetupApplyDeps } from "../core/setup-agent/apply.js";
 import { SETUP_APPLY_KIND, SetupConfirmBodySchema, confirmSetupAgent, discardSetupApply, readSetupApply, setupCandidateRisk, waitingSetupApply } from "../core/setup-agent/apply.js";
-import { SETUP_RISK_APPROVER, setupApproverAllows, setupHostApproverAllows, type SetupRisk } from "../core/setup-agent/setup-risk.js";
+import { setupApproverWord, setupApproverAllows, setupHostApproverAllows, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import { dismissSetupUpdate, markSetupUpdateApplied, prepareSetupUpdate, readSetupUpdates } from "../core/setup-agent/plan-update.js";
 import type { GateResult } from "../core/decisions/approval-gate.js";
 import { readRepairView } from "../core/setup-agent/repair-draft.js";
@@ -272,7 +272,7 @@ async function applyView(input: HostedSetupRunInput, deps: SetupApplyDeps, proje
     check: { status: apply.checkState.status, ...(apply.checkState.failedStep === undefined ? {} : { failedStep: apply.checkState.failedStep }) },
     // The commands used with no file evidence behind them (a row ticked although it did not match, or one that could not be checked against a file): the card marks them. Absent when none, or on a candidate made before this was kept.
     ...(apply.usedWithoutMatch === undefined || apply.usedWithoutMatch.length === 0 ? {} : { usedWithoutMatch: apply.usedWithoutMatch.slice(0, 64) }),
-    risk, changes, approver: SETUP_RISK_APPROVER[risk],
+    risk, changes, approver: setupApproverWord(risk),
     // L4-RD: the candidate was drafted by Rovara's automatic repair (its check ran as the project's system owner); a person still decides it, by the same rule.
     ...(isSystemOwnerId(apply.by) ? { draftedByRovara: true } : {}),
     canApprove: ready && setupApproverAllows(who, risk, "approve"), canReject: ready && setupApproverAllows(who, risk, "reject"),

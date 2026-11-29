@@ -13,6 +13,7 @@
 // What is bound: the project, the proposal's digest, the revision approving it makes, and the request id the person saw. A proposal that changed, was not proved, or is not the one shown is refused
 // before any proof is issued. Answers are fixed words; nothing from the request is echoed.
 import type { ApprovalCardRef, DecisionRisk, OrgId, OrgRole } from "@agentx/contracts";
+import { can, standingOf } from "@preplabsai/rovara-code-api";
 import type { DecisionGate, GateResult } from "../core/decisions/approval-gate.js";
 import type { TestEnvDeps } from "../core/test-env/deps.js";
 import { TEST_ENVIRONMENT_KIND, testEnvironmentSubjectId } from "../core/test-env/environment.js";
@@ -36,10 +37,8 @@ export const testEnvironmentCardOf = (project: string, artifactDigest: string): 
 
 /** Whether a person with these live roles may approve a proposal of this risk (see the file comment). Pure. */
 export function mayApproveTestEnvironment(input: { companyRole: OrgRole | undefined; projectRole: "developer" | "administrator" | undefined; risk: DecisionRisk }): boolean {
-  if (input.companyRole === undefined) return false;
-  const companyAdmin = input.companyRole === "owner" || input.companyRole === "admin";
-  if (input.risk === "low" || input.risk === "medium") return companyAdmin || input.projectRole === "administrator";
-  return companyAdmin;
+  const row = input.risk === "low" || input.risk === "medium" ? "project.test_env.approve_low" : "project.test_env.approve_high";
+  return can(standingOf({ companyRole: input.companyRole, project: input.projectRole === undefined ? undefined : { role: input.projectRole }, scriptToken: null }), row).allowed;
 }
 
 export type HostedTestEnvironmentDecision =

@@ -10,14 +10,18 @@
 // Who approves (DEC 254z b): low and medium, anyone who maintains the project (a company owner or admin, or the project's administrator); high, a company owner or admin. A rejection
 // applies nothing (the candidate is removed), so anyone who maintains the project may reject at any risk.
 import { canonicalJson, inlineEnvEntries, shellLineOf } from "@agentx/contracts";
+import { CAPABILITIES, can, standingOf, type CapabilityId } from "@preplabsai/rovara-code-api";
 
 export type SetupRisk = "low" | "medium" | "high";
 export type SetupChangeArea = "setup_commands" | "test_commands" | "test_mocks" | "prompt_locations" | "websites" | "registries" | "integrations" | "dev_container" | "other";
 export interface SetupChange { area: SetupChangeArea; risk: SetupRisk }
 export interface SetupChangeRisk { risk: SetupRisk; changes: SetupChange[] }
 
-/** Who approves at each risk: a project maintainer, or a company admin (or owner). */
-export const SETUP_RISK_APPROVER: Readonly<Record<SetupRisk, "maintainer" | "admin">> = Object.freeze({ low: "maintainer", medium: "maintainer", high: "admin" });
+/** The capability-table row that decides an approval at each risk (the table says who: packages/code-api/src/capabilities.ts). */
+const APPROVE_ROW: Readonly<Record<SetupRisk, CapabilityId>> = { low: "project.setup.approve_low", medium: "project.setup.approve_low", high: "project.setup.approve_high" };
+
+/** The word the page shows for who approves at this risk: a project maintainer (anyone who maintains the project may), or a company admin (owner or admin only). */
+export const setupApproverWord = (risk: SetupRisk): "maintainer" | "admin" => (Object.hasOwn(APPROVE_ROW, risk) && (CAPABILITIES[APPROVE_ROW[risk]] as { project?: readonly string[] }).project !== undefined ? "maintainer" : "admin");
 
 const RANK: Readonly<Record<SetupRisk, number>> = { low: 0, medium: 1, high: 2 };
 /** Fields that never change risk: the revision number and the origins bookkeeping. */
@@ -90,14 +94,14 @@ export function classifySetupChange(base: unknown, candidate: unknown): SetupCha
 /** A person's live standing as the approver rule reads it: their company role and their grant on the project. */
 export interface SetupApproverStanding { companyRole: "owner" | "admin" | "member"; projectGrant?: "administrator" | "developer" | undefined }
 
+const standingFor = (standing: SetupApproverStanding) => standingOf({ companyRole: standing.companyRole, project: standing.projectGrant === undefined ? undefined : { role: standing.projectGrant }, scriptToken: null });
+
 /** Whether this person may give this answer on a setup candidate of this risk (see the file comment). Anything it does not know is a no. */
 export function setupApproverAllows(standing: SetupApproverStanding | undefined, risk: SetupRisk, outcome: "approve" | "reject"): boolean {
   if (!isRecord(standing) || !Object.hasOwn(RANK, risk)) return false;
-  const admin = standing.companyRole === "owner" || standing.companyRole === "admin";
-  const maintainer = admin || (standing.companyRole === "member" && standing.projectGrant === "administrator");
-  if (outcome === "reject") return maintainer;
+  if (outcome === "reject") return can(standingFor(standing), "project.setup.reject").allowed;
   if (outcome !== "approve") return false;
-  return SETUP_RISK_APPROVER[risk] === "admin" ? admin : maintainer;
+  return can(standingFor(standing), APPROVE_ROW[risk]).allowed;
 }
 
 /**
@@ -105,5 +109,5 @@ export function setupApproverAllows(standing: SetupApproverStanding | undefined,
  * owner or admin. A project maintainer who is not one may not decide it (a refusal keeps the website out for a week, for everyone). Anything it does not know is a no.
  */
 export function setupHostApproverAllows(standing: SetupApproverStanding | undefined): boolean {
-  return isRecord(standing) && (standing.companyRole === "owner" || standing.companyRole === "admin");
+  return isRecord(standing) && can(standingFor(standing), "project.setup.website").allowed;
 }
