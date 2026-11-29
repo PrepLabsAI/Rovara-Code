@@ -26,6 +26,8 @@ export const TaskPlanReadSchema = loose({
       lines: z.array(z.string()).optional(),
       findingSentences: z.array(z.string()).optional(),
       selfCheckLines: z.array(z.string()).optional(),
+      /** Why Rovara sent the planner's first answer back before showing this plan; absent when it did not. */
+      revisedFor: z.array(z.string()).optional(),
     }).optional(),
   }).optional(),
 });

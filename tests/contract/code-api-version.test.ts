@@ -27,6 +27,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.9": "9afc866142d19be49a728da76d455298990bc880a9e507c59ba4fc20984ab4f5",
   // 1.10 (SESSION-1): the rows `environment.session.start`, `.read`, `.stop` and `.journal` (the Get ready session: start with {requestId, repos?}, ONE read of a run with its to-dos, per-repository draft and readiness, stop, and the commands it ran), all under /v1/dev/projects/{project}/environment/session; additive.
   "1.10": "7c0d277452d77c08d9b04ea8567aaa786680ecabb553c95b015f7308c4377d89",
+  // 1.11 (WRONG-CHECK-FIX): the row `tasks.plan` summary also names `revisedFor` (why Rovara sent the planner's first answer back before showing this plan), optional and read tolerantly. Code first: an older client ignores it.
+  "1.11": "af062aef1cdffe0b0ba347a01c20ac62d7e961898c1e107081bd95527662d10c",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

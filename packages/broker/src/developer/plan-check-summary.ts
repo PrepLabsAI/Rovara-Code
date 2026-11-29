@@ -142,6 +142,8 @@ export interface PlanCheckSummary {
    * line "Not checked by AgentX's plan check." when there is no usable record. Empty only when the check ran and found nothing to say.
    */
   selfCheckLines: string[];
+  /** Why Rovara sent the planner's first answer back before showing this plan (the findings' fixed sentences); present only when it did. */
+  revisedFor?: string[];
 }
 
 export interface PlanCheckSummaryInput {
@@ -253,6 +255,7 @@ export function planCheckSummary(plan: PlanDocument, input: PlanCheckSummaryInpu
     lines: [...scenarios.map((scenario) => scenario.line), ...checks.map((check) => check.line)],
     findingSentences: (input.findings ?? []).map((finding) => finding.ownerSentence),
     selfCheckLines: input.selfCheck === undefined || !input.selfCheck.checked ? [NOT_CHECKED_SENTENCE] : [...input.selfCheck.sentences],
+    ...(input.selfCheck?.revisedFor === undefined ? {} : { revisedFor: [...input.selfCheck.revisedFor] }),
   };
 }
 
