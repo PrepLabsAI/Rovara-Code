@@ -66,7 +66,7 @@ env:
 jobs:
   images:
     if: vars.AGENTX_ENABLE_RELEASE_TEST == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       worker: ${{ steps.push.outputs.worker }}
       slack: ${{ steps.push.outputs.slack }}
@@ -88,7 +88,7 @@ jobs:
           for image in worker slack; do
             dockerfile=environments/base/Dockerfile; [ "$image" = slack ] && dockerfile=environments/slack/Dockerfile
             repo="$REGISTRY/agentx-release-test/$image"
-            docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$TAG" --push --metadata-file "$RUNNER_TEMP/$image.json" .
+            docker buildx build --platform linux/amd64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$TAG" --push --metadata-file "$RUNNER_TEMP/$image.json" .
             echo "$image=$repo@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$image.json")" >> "$GITHUB_OUTPUT"
           done
 
