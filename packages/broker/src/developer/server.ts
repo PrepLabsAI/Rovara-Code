@@ -106,7 +106,7 @@ export interface DeveloperIdentityDependencies {
   /** DEC 254b (b): an operator's import of the install's old company layout, and its undo, with Code's company layer on or off. */
   companyImport?: CompanyImportStore;
   companyIssuer?: (companyId: string) => Promise<SelectedCompanyIssuer | undefined>;
-  companyDirectory?: (companyId: string) => SlackDirectory | undefined;
+  companyDirectory?: (companyId: string) => Pick<SlackDirectory, "lookupByEmail"> | undefined;
   slackTeamCompany?: (teamId: string) => string | undefined | Promise<string | undefined>;
   /** Guided onboarding PR 4: the broker's "slack-install" invokes (aws/slack-install-identity.ts). Absent: refused as not set up. */
   slackInstall?: (event: unknown) => Promise<Record<string, unknown>>;

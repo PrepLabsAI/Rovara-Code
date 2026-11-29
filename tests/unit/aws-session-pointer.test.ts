@@ -76,13 +76,12 @@ describe("AWS lifecycle follows workspace discovery", () => {
     expect(ec2Calls).toContain("DeleteVolumeCommand");
     expect(ec2Calls).not.toContain("CreateTagsCommand");
   });
-  it("fails and releases a core workspace operation, leaving its pointer thin", async () => {
+  it("leaves a company-scoped core workspace operation for run-watch instead of marking it terminal directly", async () => {
     const operationId = randomUUID(); const { workspaceId, pk } = seed({ status: "BUSY", activeOperationId: operationId });
     db.set({ pk, sk: `OPERATION#${operationId}`, kind: "task", status: "RUNNING", fence: 1, companyId });
-    expect(await failActiveOperation(db, "state", workspaceId, "lost")).toBe(operationId);
-    expect(db.get(pk, `OPERATION#${operationId}`)).toMatchObject({ status: "FAILED", error: "lost" });
-    expect(db.get(pk, "META")).toMatchObject({ status: "READY" });
-    expect(db.get(pk, "META")).not.toHaveProperty("activeOperationId");
+    expect(await failActiveOperation(db, "state", workspaceId, "lost")).toBeUndefined();
+    expect(db.get(pk, `OPERATION#${operationId}`)).toMatchObject({ status: "RUNNING" });
+    expect(db.get(pk, "META")).toMatchObject({ status: "BUSY", activeOperationId: operationId });
     expect(db.get(`WORKSPACE#${workspaceId}`, "META")).not.toHaveProperty("status");
   });
   it("reads the scoped workspace project for turn exports; the old engine's name-only runtime binding read gives none (#1650)", async () => {

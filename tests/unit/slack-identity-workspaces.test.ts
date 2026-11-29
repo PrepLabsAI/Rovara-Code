@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import * as identity from "../../packages/broker/src/aws/developer-identity.js";
+import { SlackWorkspaceRefused } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { identityHarness } from "../support/developer-fakes.js";
 import { slackTokens } from "../../packages/testing/src/channel/slack-world.js";
 const A = { companyId: "org_aaaaaaaaaaaaaaaaaaaa", teamId: "T0AAAAAAA" };
@@ -47,4 +48,38 @@ it("company identity mode refuses internal directory calls when workspace depend
       .toEqual({ ok: false, error: "slack_unavailable" });
   }
   expect(h.fetch.calls).toHaveLength(0);
+});
+
+it("slackTeamCompanyFromWorkspaces returns the bound company and turns SlackWorkspaceRefused into undefined", async () => {
+  const resolve = identity.slackTeamCompanyFromWorkspaces({
+    requireCompany: async (teamId) => {
+      if (teamId === A.teamId) return A.companyId;
+      throw new SlackWorkspaceRefused();
+    },
+  });
+  expect(await resolve(A.teamId)).toBe(A.companyId);
+  expect(await resolve("T0UNBOUND")).toBeUndefined();
+});
+
+it("createCompanySlackDirectory looks up emails only through a company's single bound Slack workspace", async () => {
+  const lookups: Array<{ workspace: unknown; email: string }> = [];
+  const companyDirectory = identity.createCompanySlackDirectory({
+    listWorkspaces: async (companyId) => {
+      if (companyId === A.companyId) return [A];
+      if (companyId === B.companyId) return [B, { companyId: B.companyId, teamId: "T0BBBBBB2" }];
+      if (companyId === "org_cccccccccccccccccccc") throw new SlackWorkspaceRefused();
+      return [];
+    },
+    directoryForWorkspace: async (workspace) => ({
+      lookupByEmail: async (email) => {
+        lookups.push({ workspace, email });
+        return { userId: USER };
+      },
+    }),
+  });
+  expect(await companyDirectory(A.companyId).lookupByEmail("ada@acme.test")).toEqual({ userId: USER });
+  expect(lookups).toEqual([{ workspace: A, email: "ada@acme.test" }]);
+  expect(await companyDirectory(B.companyId).lookupByEmail("ada@beta.test")).toBe("none");
+  expect(await companyDirectory("org_dddddddddddddddddddd").lookupByEmail("ada@none.test")).toBe("none");
+  expect(await companyDirectory("org_cccccccccccccccccccc").lookupByEmail("ada@err.test")).toBe("unavailable");
 });

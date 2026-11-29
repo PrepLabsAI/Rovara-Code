@@ -1,8 +1,8 @@
-import { SlackWorkspaceScopeSchema } from "@agentx/contracts";
+import { SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
 import { slackCallerToken, type SlackCallerWorkspaces } from "./slack-workspace-tokens.js";
 import { handleSlackInstallRequest, slackInstallSecretsFromSecretsManager } from "./slack-install-identity.js";
-import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
+import { SlackWorkspaceRefused, listSlackWorkspaceScopes } from "./slack-workspace-binding.js";
 // packages/broker/src/aws/developer-identity.ts
 // The DeveloperIdentity Lambda (spec 025 phase 25a): wires the sign-in server to AWS. The only
 // new role that reads the Slack secret (R2); it never logs a secret, and never repeats a secret's
@@ -15,7 +15,7 @@ import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
 import type { ChannelByNameRequest, ChannelInfoRequest, ChannelMembersRequest, DeveloperSignInMethod, EndDeveloperSessionsRequest, ListSignInClientsRequest, PutSignInClientRequest, RemoveSignInClientRequest, SlackAuthCheckRequest, SlackUserByEmailRequest, TaskChannelPeopleRequest, TaskPersonProofRequest } from "@agentx/contracts";
 import { ProviderNotConfiguredError, githubSignInProvider, oidcSignInProvider, slackSignInProvider, type SignInProvider } from "../developer/providers.js";
 import { createDeveloperIdentityHandler, type DeveloperIdentityConfig, type SlackInstallInvoke } from "../developer/server.js";
-import { slackDirectory } from "../developer/slack-directory.js";
+import { slackDirectory, type SlackDirectory } from "../developer/slack-directory.js";
 import { slackDirectoryCallFromEnvironment } from "./slack-directory-channel.js";
 import { DeveloperSignInStore, methodSince } from "../developer/store.js";
 import { CompanySignInStore } from "../developer/company-membership.js";
@@ -259,12 +259,14 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
   if (config.oidcProblem !== undefined) log({ event: "signin.not_configured", method: "oidc", detail: config.oidcProblem });
   const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(region), { marshallOptions: { removeUndefinedValues: true } });
   const tableName = required(env, "DEVELOPER_SIGNIN_TABLE_NAME");
+  const stateTableName = required(env, "STATE_TABLE_NAME");
   // #1614: company mode is the only mode.
   const company = new CompanySignInStore({ documentClient, tableName, now });
   const readCompanySecret = companySecretReader(secrets);
   const companyJwksFor = remoteJwksCache(undefined, 50);
   const directory = slackDirectory({ teamId: config.slack.teamId, botToken: async () => (await slackSecret()).botToken, fetch, now, ...directoryCall(secrets),
     report: (problem) => log({ event: "signin.slack_problem", ...problem }) });
+  const directoryForWorkspace = workspaces === undefined ? undefined : createWorkspaceSlackDirectory({ workspaces, fetch, now });
   return createDeveloperIdentityHandler({
     config,
     store: new DeveloperSignInStore({
@@ -274,7 +276,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
     }),
     company, companyIssuer: companyIssuerProvider({ store: company, env: config.env, readSecret: readCompanySecret, fetch, jwksFor: companyJwksFor, now }),
       // The State table: the company sign-in audit write.
-      signInAudit: createCompanySignInAuditWriter({ documentClient, tableName: required(env, "STATE_TABLE_NAME"), now }),
+      signInAudit: createCompanySignInAuditWriter({ documentClient, tableName: stateTableName, now }),
       // DEC 254a, 253z: invite codes and self-serve create; the stored self-serve setting decides (#1614: no stack switch).
       companyInvites: new CompanyInviteStore({ documentClient, tableName, now, company, selfServeAllowed: true }),
       // #1612: the install's own company, made or adopted once by the operator (init and upgrade).
@@ -290,7 +292,14 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
       ...(github === undefined ? {} : { github }),
     },
     directory,
-    ...(workspaces === undefined ? {} : { directoryForWorkspace: createWorkspaceSlackDirectory({ workspaces, fetch, now }) }),
+    ...(workspaces === undefined || directoryForWorkspace === undefined ? {} : {
+      directoryForWorkspace,
+      slackTeamCompany: slackTeamCompanyFromWorkspaces(workspaces),
+      companyDirectory: createCompanySlackDirectory({
+        directoryForWorkspace,
+        listWorkspaces: (companyId) => listSlackWorkspaceScopes({ client: documentClient, tableName: stateTableName, now }, companyId),
+      }),
+    }),
     now,
     log,
     // Guided onboarding PR 4: Add to Slack's Slack side, beside the Slack app's client secret.
@@ -333,6 +342,34 @@ export function createWorkspaceSlackDirectory(options: {
       return directory;
     } catch { throw new SlackWorkspaceRefused(); }
   };
+}
+
+/** Resolves the company bound to a Slack workspace, or undefined when unbound or refused. */
+export function slackTeamCompanyFromWorkspaces(workspaces: Pick<SlackCallerWorkspaces, "requireCompany">): (teamId: string) => Promise<string | undefined> {
+  return async (teamId) => {
+    try { return await workspaces.requireCompany(teamId); }
+    catch (error) { if (error instanceof SlackWorkspaceRefused) return undefined; throw error; }
+  };
+}
+
+/**
+ * Resolves a company's Slack directory for OIDC email->Slack linking during sign-in (server.ts).
+ * Uses the company's single bound Slack workspace; 0 or >1 workspaces answer "none", lookup faults answer "unavailable".
+ */
+export function createCompanySlackDirectory(options: {
+  directoryForWorkspace: (workspace: unknown) => Promise<Pick<SlackDirectory, "lookupByEmail">>;
+  listWorkspaces: (companyId: string) => Promise<SlackWorkspaceScope[]>;
+}): (companyId: string) => Pick<SlackDirectory, "lookupByEmail"> {
+  return (companyId) => ({
+    async lookupByEmail(email) {
+      let scopes: SlackWorkspaceScope[];
+      try { scopes = await options.listWorkspaces(companyId); }
+      catch { return "unavailable"; }
+      if (scopes.length !== 1) return "none";
+      try { return await (await options.directoryForWorkspace(scopes[0])).lookupByEmail(email); }
+      catch { return "unavailable"; }
+    },
+  });
 }
 
 /** L2-2 PR 18c: the company directory for every Slack workspace (slack-company-wiring.ts); with no wiring, none. */

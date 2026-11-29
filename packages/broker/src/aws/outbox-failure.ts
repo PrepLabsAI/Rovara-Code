@@ -88,6 +88,10 @@ export async function failActiveOperation(
 ): Promise<string | undefined> {
   const resolved = await readWorkspaceMeta(documentClient, tableName, workspaceId);
   if (resolved === undefined) return undefined;
+  // Company-scoped core workspaces (`ORG#<company>#WORKSPACE#<id>`) are settled by core's own run-watch / prepare-watch
+  // through `recordOperationResult` (advancing/blocking the workflow, releasing workspace limits, and settling spend holds).
+  // Flipping a core operation terminal directly here causes `run-watch` to clear its watch row and wedge the task forever.
+  if (resolved.key.pk !== `WORKSPACE#${workspaceId}`) return undefined;
   const operationId = resolved.item["activeOperationId"];
   if (!isWantedOperation(operationId, onlyOperationId)) return undefined;
   const operation = (await documentClient.send(new GetCommand({
@@ -121,7 +125,7 @@ export async function failActiveOperation(
         ExpressionAttributeValues: { ":released": released, ":now": now, ":operation": operationId, ":fence": operation.fence },
       } },
     ] }));
-    if (resolved.key.pk === `WORKSPACE#${workspaceId}` && released === "PREPARATION_FAILED") await releaseFailedPreparation(documentClient, tableName, workspaceId);
+    if (released === "PREPARATION_FAILED") await releaseFailedPreparation(documentClient, tableName, workspaceId);
     return operationId;
   } catch (failure) {
     if (failure instanceof Error && failure.name === "TransactionCanceledException") return undefined;
