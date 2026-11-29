@@ -65,7 +65,6 @@ import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import type { DeveloperTaskActions } from "./developer-task-actions.js"; import type { ClientProjectNaming } from "./company-project-names.js";
 import { machineReasonWords } from "@agentx/contracts";
 import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
-import { testEnvironmentView } from "../core/test-env/local-view.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { environmentRoute } from "./environment-routes.js";

@@ -28,7 +28,7 @@ function world() {
     for (let i = 0; i < count; i += 1) db.set({ ...machineUseKey(companyId, project, `2026-11-29T0${String(i)}:00:00.000Z`, `op-${String(i)}`), entityType: "TEST_ENV_MACHINE_USE", orgId: companyId, project, operationId: `op-${String(i)}`, use: { peakMemoryMiB, wallMs: 60_000, ...extra } });
   };
   const pick = machineSizePicker({ documentClient: client, tableName: "state", now: () => NOW, log });
-  const store = new DynamoDocumentStore({ client: client as never, tableName: "state" });
+  const store = new DynamoDocumentStore({ client, tableName: "state" });
   return { db, log, workspace, choose, ran, pick, store };
 }
 

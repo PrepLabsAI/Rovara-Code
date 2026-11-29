@@ -15,7 +15,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 function world() {
   const h = companyRouteHarness();
   // The production port uses native Dynamo commands; translate their wire attributes into the document SDK double.
-  h.deps.documentClient = wireDocumentClient(h.db) as typeof h.deps.documentClient;
+  h.deps.documentClient = wireDocumentClient(h.db);
   h.deps.companies = companyMembershipFromDynamo(h.db, "SignIn");
   const membership = (companyId = A, role = "admin", revoked = false) => h.db.set({ pk: `COMPANY_MEMBER#${PERSON}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: PERSON, companyId, role, joinedAt: TIME, ...(revoked ? { revokedAt: TIME } : {}) });
   // DEC 254zzz80: a named company's grant lives in its own partition (`partition`); `companyId` is the company the row itself names (drift when it differs).
