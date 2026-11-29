@@ -33,6 +33,9 @@ COPY packages/verifier packages/verifier
 COPY packages/worker packages/worker
 RUN npx tsc -b packages/contracts packages/verifier packages/worker --pretty false
 RUN npm prune --omit=dev --workspaces
+# The CDK libraries belong to the infra workspace (the deployment code), which the worker never imports, and prune keeps them as that workspace's dependencies: about 165 MB of the image
+# (X86 design section 3.2 budget). Nothing under packages/ imports them (tests/contract/worker-image.test.ts keeps it so).
+RUN rm -rf node_modules/aws-cdk-lib node_modules/@aws-cdk node_modules/constructs node_modules/aws-cdk
 
 # Everything that is downloaded, in one stage, each by a pinned SHA-256 (vendor-published checksums, read 2026-11-29; none of these is older than two weeks except
 # where the vendor ships rarely). Docker publishes none for its static builds, so the Docker CLI and Compose values were computed from the downloads.
@@ -76,12 +79,13 @@ RUN set -eu; \
     curl -fsSL -o /tmp/mise "https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64"; \
     echo "32b6abe844efa43d37d7ac4ed21d2ec41e9479d66feb19b0db8d2c548cd6e36d  /tmp/mise" | sha256sum -c -; \
     install -D -m 0755 /tmp/mise /opt/rovara/bin/mise
-# Java 21 (Temurin) with Maven and Gradle; Kotlin compiles through Gradle.
+# Java 21 (Temurin) with Maven and Gradle; Kotlin compiles through Gradle. The JDK's own source archive (lib/src.zip, 54 MB, for an IDE) is dropped to stay inside the image size budget.
 RUN set -eu; \
     mkdir -p /opt/rovara/java /opt/rovara/maven /opt/rovara/gradle; \
     curl -fsSL -o /tmp/temurin.tgz "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13_9.tar.gz"; \
     echo "d7f5d5cf865a2902b70ff549b97586a7d3f234e016f041ab447ea740c7d66d1c  /tmp/temurin.tgz" | sha256sum -c -; \
     tar -xzf /tmp/temurin.tgz -C /opt/rovara/java --strip-components=1 --no-same-owner; \
+    rm -f /opt/rovara/java/lib/src.zip; \
     curl -fsSL -o /tmp/maven.tgz "https://archive.apache.org/dist/maven/maven-3/$MAVEN_VERSION/binaries/apache-maven-$MAVEN_VERSION-bin.tar.gz"; \
     echo "831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6  /tmp/maven.tgz" | sha512sum -c -; \
     tar -xzf /tmp/maven.tgz -C /opt/rovara/maven --strip-components=1 --no-same-owner; \
@@ -89,12 +93,15 @@ RUN set -eu; \
     echo "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228  /tmp/gradle.zip" | sha256sum -c -; \
     unzip -q /tmp/gradle.zip -d /tmp/gradle-unzipped; \
     cp -a "/tmp/gradle-unzipped/gradle-$GRADLE_VERSION/." /opt/rovara/gradle/
-# .NET SDK (one current LTS), unpacked in place; its checksum is the SHA-512 Microsoft publishes in the release metadata.
+# .NET SDK (one current LTS), unpacked in place; its checksum is the SHA-512 Microsoft publishes in the release metadata. The translated message assemblies (*.resources.dll, 96 MB) are
+# dropped: .NET falls back to the English messages built into each assembly, and the image stays inside its size budget.
 RUN set -eu; \
     mkdir -p /opt/rovara/dotnet; \
     curl -fsSL -o /tmp/dotnet.tgz "https://builds.dotnet.microsoft.com/dotnet/Sdk/$DOTNET_SDK_VERSION/dotnet-sdk-$DOTNET_SDK_VERSION-linux-x64.tar.gz"; \
     echo "577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50  /tmp/dotnet.tgz" | sha512sum -c -; \
-    tar -xzf /tmp/dotnet.tgz -C /opt/rovara/dotnet --no-same-owner
+    tar -xzf /tmp/dotnet.tgz -C /opt/rovara/dotnet --no-same-owner; \
+    find /opt/rovara/dotnet -name '*.resources.dll' -delete; \
+    find /opt/rovara/dotnet -type d -empty -delete
 # Rust: the minimal rustup profile (compiler, cargo, standard library). rustup-init is pinned by SHA-256; rustup checks every component against the hashes of the pinned
 # release's own manifest. Only the toolchain folder is kept: its binaries are linked into /usr/local/bin below, so no rustup proxy or CARGO_HOME is needed at run time.
 RUN set -eu; \
