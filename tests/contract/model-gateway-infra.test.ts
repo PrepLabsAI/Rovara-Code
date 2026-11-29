@@ -141,6 +141,8 @@ describe("model gateway infrastructure (plan v3.2 7.4, 7.5)", () => {
     const companyKeys = { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [`${GATEWAY_COMPANY_KEY_PREFIX}*`] }, Null: { "dynamodb:LeadingKeys": "false" } };
     expect(bySid.MeterAndLedgerCompanyKeys).toMatchObject({ Condition: companyKeys, Resource: [{ "Fn::GetAtt": [tableId("Meter"), "Arn"] }, { "Fn::GetAtt": [tableId("Ledger"), "Arn"] }] });
     expect(actions(bySid.MeterAndLedgerCompanyKeys!).sort()).toEqual(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]);
+    // The operator's company copy reads the records table's name (and the issuer) from the stack's outputs, never from what is typed.
+    expect(Object.keys((template.toJSON() as { Outputs?: Record<string, unknown> }).Outputs ?? {})).toEqual(expect.arrayContaining(["CompanyRecordsTableName", "Issuer"]));
     // COMPANY-MOVE: the company's own records table: company keys only, the same five actions as the meter, and no DeleteItem (a removed limit is kept as a removed item).
     expect(bySid.CompanyRecordsCompanyKeys).toMatchObject({ Condition: companyKeys, Resource: { "Fn::GetAtt": [tableId("CompanyRecords"), "Arn"] } });
     expect(actions(bySid.CompanyRecordsCompanyKeys!).sort()).toEqual(["dynamodb:ConditionCheckItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]);

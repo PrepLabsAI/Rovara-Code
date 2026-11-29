@@ -10,7 +10,7 @@ beforeAll(denyNetwork);
 import { CompanyRecords, limitSortKey } from "../../packages/model-gateway/src/company-records.js";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { COPY_BY, copyCompany, main, mapCompanyRows, renderPlan, sideLimitRisk, verifyCompany, type CopyDeps, type Plan } from "../../scripts/company-move.js";
+import { COPY_BY, copyCompany, main, mapCompanyRows, renderPlan, resolveTargets, sideLimitRisk, verifyCompany, type CopyDeps, type Plan } from "../../scripts/company-move.js";
 import type { Row } from "../../scripts/keep-guard/rows.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -26,7 +26,7 @@ const budgets = { companyMonthlyUsdMicros: 50_000_000, memberMonthlyUsdMicros: 1
 const settings = (overrides: { budgets?: Record<string, unknown>; instructions?: unknown; gates?: unknown; version?: unknown; companyId?: unknown } = {}) =>
   row("CLOUD_SETTINGS", PK, "SETTINGS", { companyId: overrides.companyId ?? CID, version: overrides.version ?? 7, settings: { budgets: overrides.budgets ?? budgets, instructions: overrides.instructions ?? [{ text: "Write tests first.", priority: "required" }], featureGates: overrides.gates ?? { lessons: true } } });
 const override = (prefix: string, kind: string, id: string, amount: unknown, extra: Record<string, unknown> = {}) => row("CLOUD_SPEND_LIMIT", PK, `${prefix}${id}`, { companyId: CID, kind, id, monthlyUsdMicros: amount, version: 1, updatedAt: "2026-11-01T00:00:00.000Z", updatedBy: "someone", ...extra });
-const absent = row("CLOUD_INSTALL_PAUSE_ABSENT", "INSTALL#ROVARA_AI", "SETTING", { absent: true });
+const absent = row("CLOUD_INSTALL_PAUSE", "INSTALL#ROVARA_AI", "SETTING", { absent: true });
 const pilot = (): Row[] => [settings(), absent,
   row("CLOUD_AGENT_AI", PK, "AGENT_AI", { companyId: CID, source: "bedrock_byo", fallback: ["rovara"], version: 2, updatedAt: "t", updatedBy: "admin" }),
   override("SPEND_LIMIT#PROJECT#", "project_month", "web", 5_000_000), override("SPEND_LIMIT#PERSON#", "person_month", PERSON, 1_000_000)];
@@ -87,6 +87,37 @@ describe("mapCompanyRows: read as the old readers read it", () => {
     expect(mapCompanyRows([settings()], CID).refusals).toEqual(["the export says nothing about the install pause; take a fresh export"]);
     expect(mapCompanyRows([settings(), row("CLOUD_INSTALL_PAUSE", "INSTALL#ROVARA_AI", "SETTING", { enabled: false })], CID).pause).toEqual({ enabled: false });
     expect(mapCompanyRows([settings(), row("CLOUD_INSTALL_PAUSE", "INSTALL#ROVARA_AI", "SETTING", { enabled: "no" })], CID).refusals).toEqual(["the install pause does not read"]);
+  });
+});
+
+describe("rows the export left out", () => {
+  it.each([["a spending-limit override", "SPEND_LIMIT#PROJECT#web", "CLOUD_SPEND_LIMIT"], ["the AI choice", "AGENT_AI", "CLOUD_AGENT_AI"], ["the settings", "SETTINGS", "CLOUD_SETTINGS"]])("%s that names another company is a refusal of this company, never 'no limit' (the old gateway refused the calls it governed)", (_name, sk, was) => {
+    const plan = mapCompanyRows([...pilot(), row("CLOUD_LEFT_OUT", PK, sk, { was })], CID);
+    expect(plan.refusals).toEqual([`a Cloud row (${was}) names another company`]);
+    expect(renderPlan(plan)[0]).toBe(`company ${CID}: NOT COPIED`);
+  });
+});
+
+describe("the issuer and the table names come from the deployed stacks", () => {
+  const stacks = (gateway: Record<string, string>, control: Record<string, string> = { StateTableName: "state-table" }): Parameters<typeof resolveTargets>[1] => (args) => {
+    const outputs = args[args.indexOf("--stack-name") + 1] === "gateway-stack" ? gateway : control;
+    return { Stacks: [{ Outputs: Object.entries(outputs).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) }] };
+  };
+  const given = { "--profile": ["p"], "--region": ["r"], "--gateway-stack": ["gateway-stack"] };
+  const good = { Issuer: ISS, CompanyRecordsTableName: "records-table" };
+
+  it("reads all three from the stacks, and a value typed beside them must equal the stack's (an issuer one character off would write a partition the gateway never reads)", () => {
+    expect(resolveTargets(given, stacks(good))).toEqual({ issuer: ISS, recordsTable: "records-table", stateTable: "state-table" });
+    expect(resolveTargets({ ...given, "--issuer": [ISS], "--records-table": ["records-table"], "--state-table": ["state-table"] }, stacks(good)).issuer).toBe(ISS);
+    expect(() => resolveTargets({ ...given, "--issuer": [`${ISS}/`] }, stacks(good))).toThrow(/--issuer .* is not the stack's/u);
+    expect(() => resolveTargets({ ...given, "--state-table": ["other"] }, stacks(good))).toThrow(/--state-table other is not the stack's state-table/u);
+    expect(() => resolveTargets({ ...given, "--records-table": ["other"] }, stacks(good))).toThrow(/--records-table/u);
+  });
+
+  it("refuses when a stack does not name them (a gateway released without the company records), or the gateway stack is not named", () => {
+    expect(() => resolveTargets(given, stacks({ Issuer: ISS }))).toThrow(/do not name/u);
+    expect(() => resolveTargets(given, stacks(good, {}))).toThrow(/do not name/u);
+    expect(() => resolveTargets({ "--profile": ["p"], "--region": ["r"] }, stacks(good))).toThrow("--gateway-stack is required");
   });
 });
 
@@ -189,6 +220,16 @@ describe("verifyCompany", () => {
     expect(await verifyCompany(w.deps, p)).toEqual(["LIMIT#o#project#web#month differs", "INSTALL#ROVARA_AI differs"]);
     const missing = world();
     expect(await verifyCompany(missing.deps, p)).toEqual(expect.arrayContaining(["LIMIT#d#company#month is missing", "AI_SOURCE differs", "LEARNING_SWITCH differs", "COMPANY_RULES differs"]));
+  });
+
+  it("a pause made in Cloud since the export is seen when Cloud's pause row is read live, and a Code pause the Cloud row does not have is named", async () => {
+    const w = world();
+    const p = plan();
+    await copyCompany(w.deps, p, "run1");
+    expect(await verifyCompany({ ...w.deps, cloudPause: async () => undefined }, p)).toEqual([]);
+    expect(await verifyCompany({ ...w.deps, cloudPause: async () => ({ pk: "INSTALL#ROVARA_AI", sk: "SETTING", enabled: false }) }, p)).toEqual(["Cloud's pause row (read now) differs from Code's"]);
+    await w.records.writePause({ enabled: false, by: "operator:pause" });
+    expect(await verifyCompany({ ...w.deps, cloudPause: async () => undefined }, p)).toContain("Cloud's pause row (read now) differs from Code's");
   });
 
   it("a copied record the export no longer has is named; the output never holds a value", async () => {

@@ -1,14 +1,14 @@
 // KEEP-GUARD export: a read-only copy of ONE company's keep-list records, written to a directory outside every repository.
 //
 //   npx tsx scripts/keep-guard/export.ts --company org_<id> --profile <p> --out <dir> [--env <name>] [--region <r>] [--stack <control-plane stack>] [--table <State table>] [--signin-table <sign-in table>]
-//        [--companies-table <Cloud Companies table>] [--product-keys-table <gateway table> --product-keys-issuer <issuer>] [--kms-key-id <id>]... [--connector-prefix <prefix>] [--secret-name <name>]... [--workspace-pointer <workspace id>]...
+//        [--companies-table <Cloud Companies table>] [--product-keys-table <gateway table> --product-keys-issuer <issuer>] [--company-records-table <gateway table> --company-records-issuer <issuer>] [--kms-key-id <id>]... [--connector-prefix <prefix>] [--secret-name <name>]... [--workspace-pointer <workspace id>]...
 //
 // Reads: `aws cloudformation describe-stacks` through the AWS CLI (the State and sign-in table names, from the stack outputs `StateTableName` and `DeveloperSignInTableName`, unless --table / --signin-table;
 // `list-stack-resources` only if the stack has no sign-in output), DynamoDB Query and GetItem (never Scan, never a write), and Secrets Manager
 // DescribeSecret (names and metadata only; never GetSecretValue), KMS describe-key and get-key-rotation-status through the CLI (never Encrypt or Decrypt). Minimum grants: dynamodb:Query and dynamodb:GetItem on the State and sign-in tables (and the Companies table), cloudformation:DescribeStacks,
 // secretsmanager:DescribeSecret on the connector secrets. Run it from an operator laptop after `aws login --profile <p>`; nothing runs from a deployed role.
 //
-// Files in --out: state-rows.jsonl, signin-rows.jsonl (the company record, members and sign-in records: the SIGN-IN table), companies-rows.jsonl, product-keys-rows.jsonl, kms.jsonl, secrets.jsonl (one canonical-JSON line per record, sorted by pk then sk), manifest.json (counts per record type, a SHA-256 per row,
+// Files in --out: state-rows.jsonl, signin-rows.jsonl (the company record, members and sign-in records: the SIGN-IN table), companies-rows.jsonl, product-keys-rows.jsonl, company-records-rows.jsonl, kms.jsonl, secrets.jsonl (one canonical-JSON line per record, sorted by pk then sk), manifest.json (counts per record type, a SHA-256 per row,
 // with its key) and hash-manifest.json (counts and digests only, no key or name: the one file that may leave the laptop). Sealed Linear tokens are never written, only their SHA-256.
 // The rows hold emails, names and person ids: keep --out private and never commit it (the script refuses an --out inside a git work tree).
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -27,11 +27,13 @@ export interface Options {
   connectorPrefix: string; extraSecrets: string[]; workspaceIds: string[];
   /** The gateway's product-keys table (the companies' own AI keys) and the issuer its `CO#[issuer, company]` partitions are keyed by. Both or neither. */
   productKeysTable?: string; productKeysIssuer?: string;
+  /** The gateway's company-records table (limits, AI choice, lessons switch: COMPANY-MOVE) and the issuer its `CO#[issuer, company]` partitions are keyed by. Both or neither. */
+  companyRecordsTable?: string; companyRecordsIssuer?: string;
   /** KMS keys whose metadata is recorded (the key that seals the Linear tokens). */
   kmsKeyIds: string[];
 }
 
-const VALUE_FLAGS = ["--company", "--profile", "--region", "--out", "--against", "--env", "--stack", "--table", "--signin-table", "--companies-table", "--connector-prefix", "--secret-name", "--workspace-pointer", "--product-keys-table", "--product-keys-issuer", "--kms-key-id"] as const;
+const VALUE_FLAGS = ["--company", "--profile", "--region", "--out", "--against", "--env", "--stack", "--table", "--signin-table", "--companies-table", "--connector-prefix", "--secret-name", "--workspace-pointer", "--product-keys-table", "--product-keys-issuer", "--company-records-table", "--company-records-issuer", "--kms-key-id"] as const;
 const CLI_VALUE_FLAGS: readonly string[] = ["--stack", "--kms-key-id", "--profile", "--region"];
 export const DEFAULT_STACK = "AgentXControlPlane";
 
@@ -39,6 +41,7 @@ export const DEFAULT_STACK = "AgentXControlPlane";
 function refusalOf(values: Record<string, string[]>): string | undefined {
   if ((values["--secret-name"] ?? []).some((name) => !name.startsWith("agentx/") || name.length > 512)) return "--secret-name must be a Secrets Manager name that starts with agentx/";
   if ((values["--product-keys-table"] === undefined) !== (values["--product-keys-issuer"] === undefined)) return "--product-keys-table and --product-keys-issuer go together (the partition is keyed by the issuer)";
+  if ((values["--company-records-table"] === undefined) !== (values["--company-records-issuer"] === undefined)) return "--company-records-table and --company-records-issuer go together (the partition is keyed by the issuer)";
   if ((values["--kms-key-id"] ?? []).some((id) => id.length > 2048 || /\s/u.test(id))) return "--kms-key-id must be a key id, key ARN or alias";
   return undefined;
 }
@@ -80,16 +83,18 @@ export function parseArguments(argv: readonly string[]): Options | string {
     company, profile, region, force, stack: one("--stack") ?? DEFAULT_STACK, connectorPrefix: one("--connector-prefix") ?? CONNECTOR_SECRET_PREFIX, extraSecrets, workspaceIds: values["--workspace-pointer"] ?? [], kmsKeyIds,
     ...optional("out", "--out"), ...optional("against", "--against"), ...optional("env", "--env"),
     ...optional("table", "--table"), ...optional("signInTable", "--signin-table"), ...optional("companiesTable", "--companies-table"), ...optional("productKeysTable", "--product-keys-table"), ...optional("productKeysIssuer", "--product-keys-issuer"),
+    ...optional("companyRecordsTable", "--company-records-table"), ...optional("companyRecordsIssuer", "--company-records-issuer"),
   };
 }
 
-export interface Connections { state: Reader; signIn: Reader; companies?: Reader; productKeys?: Reader; kms?: Describer; secrets: SecretDescriber }
+export interface Connections { state: Reader; signIn: Reader; companies?: Reader; productKeys?: Reader; companyRecords?: Reader; kms?: Describer; secrets: SecretDescriber }
 
 /** The snapshot of the company's keep-list, read through `connections`. */
 export function takeSnapshot(connections: Connections, options: Options, extraSecrets: readonly string[] = options.extraSecrets): Promise<Snapshot> {
   return snapshotOf({
     state: connections.state, signIn: connections.signIn, ...(connections.companies === undefined ? {} : { companies: connections.companies }), secrets: connections.secrets, company: options.company,
     ...(connections.productKeys === undefined || options.productKeysIssuer === undefined ? {} : { productKeys: { reader: connections.productKeys, issuer: options.productKeysIssuer } }),
+    ...(connections.companyRecords === undefined || options.companyRecordsIssuer === undefined ? {} : { companyRecords: { reader: connections.companyRecords, issuer: options.companyRecordsIssuer } }),
     ...(connections.kms === undefined ? {} : { kms: { describer: connections.kms, keyIds: options.kmsKeyIds } }),
     ...(options.env === undefined ? {} : { env: options.env }), connectorPrefix: options.connectorPrefix, extraSecrets, options: { workspaceIds: options.workspaceIds },
   });
@@ -103,6 +108,7 @@ export function storedOptionsOf(options: Options): StoredOptions {
     ...(options.env === undefined ? {} : { env: options.env }), ...(options.table === undefined ? {} : { table: options.table }), ...(options.signInTable === undefined ? {} : { signInTable: options.signInTable }),
     ...(options.companiesTable === undefined ? {} : { companiesTable: options.companiesTable }),
     ...(options.productKeysTable === undefined ? {} : { productKeysTable: options.productKeysTable }), ...(options.productKeysIssuer === undefined ? {} : { productKeysIssuer: options.productKeysIssuer }),
+    ...(options.companyRecordsTable === undefined ? {} : { companyRecordsTable: options.companyRecordsTable }), ...(options.companyRecordsIssuer === undefined ? {} : { companyRecordsIssuer: options.companyRecordsIssuer }),
   };
 }
 
@@ -130,6 +136,7 @@ export function awsConnections(options: Options): Connections {
     state: dynamoReader(documents, table), signIn: dynamoReader(documents, signIn),
     ...(options.companiesTable === undefined ? {} : { companies: dynamoReader(documents, options.companiesTable) }),
     ...(options.productKeysTable === undefined ? {} : { productKeys: dynamoReader(documents, options.productKeysTable) }),
+    ...(options.companyRecordsTable === undefined ? {} : { companyRecords: dynamoReader(documents, options.companyRecordsTable) }),
     ...(options.kmsKeyIds.length === 0 ? {} : { kms: kmsDescriber(awsCli, options) }),
     secrets: secretsDescriber(new SecretsManagerClient(config)),
   };
