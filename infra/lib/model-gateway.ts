@@ -201,6 +201,7 @@ export const MODEL_GATEWAY_ENV = {
   pricesTable: "GATEWAY_PRICES_TABLE",
   anthropicKeySecret: "GATEWAY_ANTHROPIC_KEY_SECRET",
   companyTable: "GATEWAY_COMPANY_TABLE",
+  companyRecordsTable: "GATEWAY_COMPANY_RECORDS_TABLE",
   productKeysTable: "GATEWAY_PRODUCT_KEYS_TABLE",
   productKeysKey: "GATEWAY_PRODUCT_KEYS_KEY",
   productMeterTable: "GATEWAY_PRODUCT_METER_TABLE",
@@ -410,6 +411,8 @@ export class CloudModelGatewayStack extends Stack {
     })));
     const markers = table(this, "Markers", true);
     const prices = table(this, "Prices", false);
+    // COMPANY-MOVE: the company's own records (limits, AI choice, lessons switch, the install pause). The gateway owns them; Code's broker writes them through the gateway's signed service route.
+    const companyRecords = table(this, "CompanyRecords", false);
 
     // Provider keys: one secret each, encrypted with a key whose policy grants decrypt of a stored value to the serving task's
     // role only (through Secrets Manager). Not a boundary against an account principal holding kms:PutKeyPolicy or
@@ -545,6 +548,12 @@ export class CloudModelGatewayStack extends Stack {
       resources: [`arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/${companyTableName.valueAsString}`],
       conditions: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["INSTALL#ROVARA_AI"] }, Null: { "dynamodb:LeadingKeys": "false" } },
     }));
+    // The company's records: its own keys only, and no DeleteItem (a removed limit is kept as a removed item). The install pause is the one item of a reserved partition: read only, as it always was.
+    serveRole.addToPolicy(new iam.PolicyStatement({ sid: "CompanyRecordsCompanyKeys", actions: moneyActions, resources: [companyRecords.tableArn], conditions: companyKeysOnly }));
+    serveRole.addToPolicy(new iam.PolicyStatement({
+      sid: "ReadInstallRovaraAiRecord", actions: ["dynamodb:GetItem"], resources: [companyRecords.tableArn],
+      conditions: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["INSTALL#ROVARA_AI"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+    }));
     serveRole.addToPolicy(new iam.PolicyStatement({ sid: "ReadPrices", actions: ["dynamodb:GetItem", "dynamodb:Query"], resources: [prices.tableArn] }));
     serveRole.addToPolicy(new iam.PolicyStatement({ sid: "ReadProviderKeys", actions: ["secretsmanager:GetSecretValue"], resources: secrets.map((secret) => secret.secretArn) }));
     serveRole.addToPolicy(new iam.PolicyStatement({
@@ -621,6 +630,7 @@ export class CloudModelGatewayStack extends Stack {
         [MODEL_GATEWAY_ENV.markersTable]: markers.tableName,
         [MODEL_GATEWAY_ENV.anthropicKeySecret]: anthropic.secretArn,
         [MODEL_GATEWAY_ENV.companyTable]: companyTableName.valueAsString,
+        [MODEL_GATEWAY_ENV.companyRecordsTable]: companyRecords.tableName,
         ...(product === undefined ? {} : product.environment),
         ...(rovaraAi === undefined ? {} : rovaraAi.environment),
         ...(bedrockByo === undefined ? {} : bedrockByo.environment),

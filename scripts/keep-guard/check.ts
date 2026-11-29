@@ -27,7 +27,7 @@ export interface AttributeRule {
   /** Only a removal passes: a changed value fails. */ onlyRemoval?: boolean;
 }
 
-const CLOUD_KINDS = ["CLOUD_SETTINGS", "CLOUD_PROFILE", "CLOUD_AGENT_AI", "CLOUD_TRIAL", "CLOUD_GITHUB_TRIAL", "CLOUD_SPEND_LIMIT"] as const;
+const CLOUD_KINDS = ["CLOUD_SETTINGS", "CLOUD_PROFILE", "CLOUD_AGENT_AI", "CLOUD_TRIAL", "CLOUD_GITHUB_TRIAL", "CLOUD_SPEND_LIMIT", "CLOUD_INSTALL_PAUSE", "CLOUD_INSTALL_PAUSE_ABSENT"] as const;
 const rulesFor = (attrs: readonly string[], kinds: readonly string[] | undefined, as: "moves" | "person"): AttributeRule[] => attrs.map((attr): AttributeRule => ({ attr, ...(kinds === undefined ? {} : { kinds }), as }));
 
 export const ATTRIBUTE_RULES: readonly AttributeRule[] = [
@@ -61,7 +61,7 @@ export const ATTRIBUTE_RULES: readonly AttributeRule[] = [
   ...rulesFor(["workspaceName", "urlKey"], ["LINEAR_CONNECTION"], "person"),
   ...rulesFor(["teamId", "teamKey", "teamName", "setBy", "setAt"], ["LINEAR_PROJECT_TEAM"], "person"),
   // Cloud's company rows (settings, AI choice, spend limits, profile, trial) are edited by company admins; the row must still exist.
-  { attr: "*", kinds: CLOUD_KINDS, as: "person" },
+  { attr: "*", kinds: [...CLOUD_KINDS, "COMPANY_RULES"], as: "person" },
   // A company's own AI-key record is edited by its admins (a connection added, rotated or removed) but never loses an attribute; a key row only changes stage when a key is rotated or removed. A
   // sealed key, its fingerprint and its creation time never change on an existing row, so they are not listed.
   { attr: "*", kinds: ["PRODUCT_KEY_DOC"], as: "person", failsOnRemoval: true },
