@@ -35,7 +35,8 @@ const OFFERED = { version: 1, models: [{ model: "claude-sonnet-5-5", price: { in
 type Call = { method: string; path: string; body: Record<string, unknown> | undefined };
 type Reply = { status?: number; body: Record<string, unknown> };
 
-/** The broker: the engine model and the step models always answer their reads; `script` answers everything else (or overrides those). */
+/** The broker: the engine model and the step models always answer their reads; `script` answers everything else (or overrides those).
+ *  Like the deployed broker, every answer carries its request's id (#1708). */
 async function cli(script: (call: Call, calls: Call[]) => Reply | undefined = () => undefined, answers: boolean[] = []) {
   const home = await mkdtemp(join(tmpdir(), "rovara-company-models-"));
   dirs.push(home);
@@ -52,7 +53,7 @@ async function cli(script: (call: Call, calls: Call[]) => Reply | undefined = ()
       ?? (call.method === "GET" && call.path === "/v1/dev/company/engine-model" ? { body: ENGINE_VIEW }
         : call.method === "GET" && call.path === "/v1/app/agent-models" ? { body: { state: STATE, offered: OFFERED } }
           : { status: 404, body: { error: { code: "NOT_FOUND", message: `unscripted ${call.method} ${call.path}` } } });
-    return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ ...reply.body, requestId: `req-${calls.length}` }), { status: reply.status ?? 200, headers: { "content-type": "application/json" } });
   };
   const confirm = async (question: string) => { asked.push(question); return answers.shift() ?? false; };
   const run = (argv: string[]) => executeCli(["--env", "laptop", ...argv], { fetchImplementation, tokenStore, environments: { home }, confirm, stdout: { write: (text: string) => out.push(text) }, stderr: { write: (text: string) => err.push(text) } });
