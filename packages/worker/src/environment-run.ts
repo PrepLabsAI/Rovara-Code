@@ -10,7 +10,7 @@
 //   - the AI spends at most the run's total and at most a per-repository cap (a cap, not a floor); a repository the run budget cannot reach ends `needs_you: run_budget_used`;
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
 import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { SETUP_AGENT_LIMITS_MAX, agentXError, type SetupAgentLimits } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { boundedReader, scanGuarded } from "@agentx/environment";
@@ -21,6 +21,7 @@ import { assertCommitsMatch, setupRepositoriesOf, type SetupCommits, type SetupM
 import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
+import type { PromptLocationItem } from "./environment-run-locations.js";
 import type { PiSessionHandle } from "./pi-session.js";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
@@ -39,6 +40,8 @@ export interface EnvironmentRunPorts {
   progress(message: string): Promise<void>;
   reportUsage?(payload: Record<string, unknown>): Promise<void>;
   register(control: { abort(): Promise<void>; steer(text: string): Promise<boolean | "held" | "full">; streaming(): boolean }): () => void;
+  /** The knowledge, rules and tool-server places the repositories' own files name (plain code, no AI). Absent: none are looked for. */
+  locations?: (repositories: ReadonlyArray<{ name: string; path: string }>) => Promise<ReadonlyArray<PromptLocationItem>>;
   /** The free scan of one repository's clone (`scanRepository` over its tracked files). */
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
   /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
@@ -111,6 +114,13 @@ async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgen
     ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }
+  await reportLocations(ctx, planned);
+}
+
+/** What the repositories' files name for every task's prompt, sent once and best effort, before any command ran. The run only FINDS them: nothing here writes them anywhere. */
+async function reportLocations(ctx: RunContext, planned: readonly SetupAgentRepository[]): Promise<void> {
+  const items = await ctx.input.ports.locations?.(planned.map((repository) => ({ name: repository.name, path: relative(ctx.input.rootPath, repository.directory) }))).catch(() => undefined);
+  if (items !== undefined && items.length > 0) await ctx.input.ports.callback({ kind: "locations", items }).catch(() => undefined);
 }
 
 /** Every repository in order, one row each, sent as it finishes (so a stopped run keeps the finished ones). */
@@ -121,6 +131,7 @@ async function runPlanned(ctx: RunContext, planned: readonly SetupAgentRepositor
     if (ctx.over()) break;
     await ctx.input.ports.progress(`Looking at ${repository.name}.`).catch(() => undefined);
     ctx.hostsOfRepo.length = 0;
+    ctx.state.repo = repository.name;
     const row = await runRepo(ctx, repository);
     // A repository that was running when a person pressed Stop is not finished: no row (it reads as not started).
     if (ctx.state.cancelled) break;

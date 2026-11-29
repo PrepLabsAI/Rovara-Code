@@ -26,6 +26,8 @@ export const AI_NOT_ALLOWED_NOTE = "The AI model is not allowed for this company
 export interface RunState {
   session?: PiSessionHandle | undefined;
   cancelled: boolean;
+  /** The repository the run is working on now: each command it journals says so. */
+  repo?: string | undefined;
   /** Set when the gateway or the model refused the AI (a company with no monthly limit, a spent limit): no further AI attempt in this run. */
   aiStop?: AiOff | undefined;
   /** Where the current repository's AI spend started, and whether its own cap stopped it (the next turn could have cost more than was left). */
@@ -99,7 +101,7 @@ export async function createRunContext(input: EnvironmentRunInput): Promise<RunC
   return {
     input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), notes: createRunNotes(input.environmentRun.note), spend, state, over, aiOff, refreshBlocked, runSpendCents,
     usage: createSetupUsageReporter({ report: ports.reportUsage?.bind(ports), cacheRetention: input.cacheRetention, ownUsd: () => spend?.bookedUsd ?? 0 }),
-    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), emit: (record) => { journal.add(journal.entryOf(record)); },
+    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
     delegatingOps: { exec: (command, cwd, options) => { if (state.currentOps === undefined) throw new Error("no sandbox"); return state.currentOps.exec(command, cwd, options); } },
   };
 }
@@ -117,12 +119,13 @@ function journalOf() {
       n += 1;
       pending.push(parsed.data);
     },
-    entryOf(record: SetupCommandRecord): Omit<SetupJournalEntry, "n"> {
+    entryOf(record: SetupCommandRecord, repo?: string): Omit<SetupJournalEntry, "n"> {
       const fresh = journal.blocked.filter((name) => !delivered.includes(name));
       delivered.push(...fresh);
       return {
         source: "agent", command: shellOneLine(redactText(record.command)).slice(0, 2_000) || "(empty command)", exitCode: record.exitCode === null ? null : Math.max(-1, Math.min(255, record.exitCode)),
         durationMs: Math.min(7_200_000, record.durationMs), timedOut: record.timedOut, flagged: record.flagged, blockedHosts: fresh.slice(0, 20), tail: record.tail, startedAt: new Date(record.startedAt).toISOString(),
+        ...(repo === undefined ? {} : { repo }),
       };
     },
   };

@@ -1,7 +1,7 @@
 // At the end of a Get ready run (SESSION-2): a message the run kept for the AI (it was not working when the message came) that no repository needed is NOT left saying `delivered`. The worker says how many such messages
 // were left over (the last ones: the AI takes every held message at its next prompt, so the ones left are the newest); the broker marks that many `not_used` (a state of the message's own, never shown on the wire) and writes
 // ONE fixed line in the session. A run that was stopped or failed sends no count, so its messages keep what they said: "kept for the next fix", which is true.
-import { RUN_MESSAGE_WORDS, agentSessionKey, change, sessionEventId, when, type DocumentStore, type SessionMessage } from "@agentx/contracts";
+import { RUN_MESSAGE_WORDS, agentSessionKey, change, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type SessionMessage } from "@agentx/contracts";
 import { SessionStore, sessionEventItem } from "../sessions/store.js";
 import { messageKey, messageOf } from "../sessions/steer.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -22,16 +22,7 @@ export async function settleUnusedMessages(deps: { store: DocumentStore; now: ()
     if (unused <= 0 || typeof task.sessionId !== "string") return 0;
     const session = await new SessionStore(deps.store).get(task.companyId, task.sessionId);
     if (session === undefined) return 0;
-    const kept: SessionMessage[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await deps.store.query({ pk: agentSessionKey(session.orgId, session.sessionId, "META").pk, sk: { op: "beginsWith", prefix: "MESSAGE#msg_" }, ...(cursor === undefined ? {} : { cursor }) });
-      for (const item of page.items) {
-        const message = messageOf(item, session);
-        if (message?.kind === "steer" && message.delivery?.state === "delivered" && KEPT_REASONS.has(message.delivery.reason ?? "") && item["deliveryObservation"] === undefined) kept.push(message);
-      }
-      cursor = page.cursor;
-    } while (cursor !== undefined);
+    const kept = await keptMessagesOf(deps.store, session);
     const left = kept.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-unused);
     if (left.length === 0) return 0;
     // The run's one line is written first: it is the record that this end was settled, so a repeat of the end marks nothing more.
@@ -47,4 +38,19 @@ export async function settleUnusedMessages(deps: { store: DocumentStore; now: ()
   } catch {
     return 0;
   }
+}
+
+/** The session's messages the run kept for the AI and nobody has yet said anything more about. */
+async function keptMessagesOf(store: DocumentStore, session: AgentSessionRecord): Promise<SessionMessage[]> {
+  const kept: SessionMessage[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await store.query({ pk: agentSessionKey(session.orgId, session.sessionId, "META").pk, sk: { op: "beginsWith", prefix: "MESSAGE#msg_" }, ...(cursor === undefined ? {} : { cursor }) });
+    for (const item of page.items) {
+      const message = messageOf(item, session);
+      if (message?.kind === "steer" && message.delivery?.state === "delivered" && KEPT_REASONS.has(message.delivery.reason ?? "") && item["deliveryObservation"] === undefined) kept.push(message);
+    }
+    cursor = page.cursor;
+  } while (cursor !== undefined);
+  return kept;
 }

@@ -6,6 +6,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // never named at all: a host ask is credited to the starter the broker recorded on the task (`requestHostAsk` reads it itself). The body is a strict union:
 //   journal       the commands the run ran, in order (at most 20 a call; the broker reads each again and keeps the first for a position);
 //   host          a website the run could not reach: the name only (and where it came from): the broker decides whether it is refused, already allowed, joined or a new ask. Nothing is granted;
+//   locations     SESSION-2: the knowledge, rules and tool-server places the run found in the clones, kept once for the run (found, not saved);
 //   lines         SESSION-2: the lines a repository of a Get ready run starts from (the pinned saved record's or the earlier run's row), never a source;
 //   alive         the worker is still here while the run ends (nothing is handed over or answered);
 //   poll          "anything for me?": the next command the owner typed (handed over once), and where each host this run asked for stands (open, approved, refused);
@@ -26,6 +27,7 @@ import { SETUP_JOURNAL_BATCH_MAX, appendSetupJournal } from "./journal.js";
 import { recordEvalDiscovery, type EvalDiscoveryLogEvent } from "./eval-discovery.js";
 import { recordEvalDependencyList, type EvalDependencyListLogEvent } from "./eval-dependency-list.js";
 import { recordRepoResult, startLinesFor } from "../environment/session.js";
+import { recordLocations } from "../environment/session-locations.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { createStandInDataStore } from "../test-env/standin-data-store.js";
 import { NO_PROD_DENY } from "../proof/evidence-guard.js";
@@ -79,6 +81,8 @@ export const SetupAgentCallbackBodySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("repo_result") }).passthrough(),
   /** SESSION-2: "the lines this repository starts from": the saved record's or the earlier run's, answered from the revision or row the run was pinned to. */
   z.object({ kind: z.literal("lines"), repo: z.string().min(1).max(200) }).strict(),
+  /** SESSION-2: the knowledge, rules and tool-server places the run found in the clones (found, not saved). Read strictly by `recordLocations`. */
+  z.object({ kind: z.literal("locations") }).passthrough(),
 ]);
 export type SetupAgentCallbackBody = z.infer<typeof SetupAgentCallbackBodySchema>;
 
@@ -145,6 +149,8 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
       return await recordEvalDependencyList({ ...table, ...(deps.log === undefined ? {} : { log: deps.log }) }, run, body.list);
     case "repo_result":
       return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
+    case "locations":
+      return await recordLocations({ store: deps.store, now: deps.now }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "lines":
       return await startLinesFor({ store: deps.store }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body.repo);
     case "stand_in_data": {
