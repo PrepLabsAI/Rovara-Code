@@ -1,4 +1,4 @@
-# The browser executor for Rovara's real-Chromium E2E checks (linux/arm64). It runs the pinned e2e
+# The browser executor for Rovara's real-Chromium E2E checks (linux/amd64). It runs the pinned e2e
 # runner (e2e@0.20.0, @e2e-dev/web@0.14.0) against an application that sits on the same internal
 # network; the entrypoint and the smoke check live in packages/verifier/src/executor.
 # It never holds credentials: the runtime starts it with every capability dropped and no AWS_*, AGENTX_*,

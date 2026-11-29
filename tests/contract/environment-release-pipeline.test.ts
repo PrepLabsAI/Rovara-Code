@@ -924,4 +924,5 @@ function regionPattern(): string {
 //   3. Wired ModelGatewayImage -> ModelGatewayDeploy -> ModelGatewayCheck before ReleaseBeta (Beta) and after ApproveProduction before ReleaseProduction (Production), added MODEL_GATEWAY_DIGEST variable, restored CODE_RELEASE default to run (skipping on CODE_RELEASE=skip or PIPELINE_MODE=adopt), and added model-gateway paths to the mainline push trigger.
 // REPO-RENAME (2026-11-27; pin before it: df1212323e4debfdaa5a5ef1aa49caba306fe23bba2b43c2fa398cc0c2783b8f): the repository is now PrepLabsAI/Rovara-Code. Only the GitHub source action's FullRepositoryId, the
 //   connection parameter's description and the two release-ci-proof --repository arguments changed; the template with the old name gives the old pin.
-const PRODUCTION_PIPELINE_TEMPLATE_SHA256 = "5b05c7f56bf04cf2ddd98889a44714025db9c2362a74194843a14d6ec769ab04";
+// X86-PR3 (2026-11-29; pin before it: 5b05c7f56bf04cf2ddd98889a44714025db9c2362a74194843a14d6ec769ab04): every CodeBuild project of the pipeline is x86 (LINUX_CONTAINER, amazonlinux-x86_64-standard:5.0) and the pinned tool downloads are the x64 builds (Node, AWS CLI, gitleaks with its x64 checksum, crane with its x86_64 checksum). Nothing else changed.
+const PRODUCTION_PIPELINE_TEMPLATE_SHA256 = "c698608a99a9ad453c2a6933f111292ae5ec76f26ad55b1811497a681f8dddba";

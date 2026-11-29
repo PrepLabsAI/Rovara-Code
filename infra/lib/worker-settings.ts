@@ -23,14 +23,14 @@ export class WorkerSettingsStack extends Stack {
     const imageUri = new CfnParameter(this, "WorkerImageUri", {
       type: "String",
       allowedPattern: "^.+@sha256:[a-f0-9]{64}$",
-      description: "Immutable private ECR linux/arm64 worker image URI",
+      description: "Immutable private ECR linux/amd64 worker image URI",
     });
     // Optional: a release before the web/API runtime has no executor, and an environment that never deploys one keeps "none".
     const executorImageUri = new CfnParameter(this, "ExecutorImageUri", {
       type: "String",
       default: "none",
       allowedPattern: "^(none|.+@sha256:[a-f0-9]{64})$",
-      description: "Immutable private ECR linux/arm64 browser executor image URI, or none",
+      description: "Immutable private ECR linux/amd64 browser executor image URI, or none",
     });
     const modelProvider = new CfnParameter(this, "ModelProvider", {
       type: "String",
