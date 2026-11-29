@@ -5,7 +5,7 @@
     {
       "path": "packages/broker/src/aws/channel-api-lambda.ts",
       "rule": "cloud-aws",
-      "blob": "c8b27dedb48d402fae9806d2ab8e0965554b4333",
+      "blob": "c74edd8c4fa4140ce60c101d71765aa32bfd62e0",
       "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
     },
     {
@@ -35,13 +35,13 @@
     {
       "path": "packages/broker/src/aws/slack-channel-presses.ts",
       "rule": "cloud-aws",
-      "blob": "b652d26f0be0c8fe6fc7b773c3368671eff695bd",
+      "blob": "27c2d787f6be2e60e0368815489c9527827936fb",
       "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
     },
     {
       "path": "packages/broker/src/aws/slack-channel-router.ts",
       "rule": "cloud-aws",
-      "blob": "41bb651545bb6369b671ab599a9b1bfc24f8bd27",
+      "blob": "74927e4f5ee17999b1d82046e3b1caaa1bee3d4c",
       "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
     },
     {
@@ -71,13 +71,13 @@
     {
       "path": "tests/contract/sign-in-access-check.test.ts",
       "rule": "secret",
-      "blob": "2530860d0d828fd43418779257bfd2524f1130e9",
+      "blob": "b2273085a7d0453705661b8cf04039a400b2bd7c",
       "reason": "mainline commit fcc0206a, fake test value"
     },
     {
       "path": "tests/contract/sign-in-client-flows.test.ts",
       "rule": "secret",
-      "blob": "8935a9c3d467ad3b73bba1f8a182f2951d6e23eb",
+      "blob": "1102194a5b90f91e0c4a401a5fae376121d3ab85",
       "reason": "mainline commit f435d777, fake test value"
     }
   ]
