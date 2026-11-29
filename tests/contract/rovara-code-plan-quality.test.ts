@@ -102,6 +102,11 @@ describe("the checks a repository's CI requires", () => {
     ]);
   });
 
+  it("keep reading the checks of a step that also holds a command with a workflow variable (the scan skips such a step whole; the plan's Checks never did)", () => {
+    const workflow = ["on: [push]", "jobs:", "  t:", "    steps:", "      - run: |", "          npm run test:unit", "          npm test -- --shard=${{ matrix.shard }}"].join("\n");
+    expect(ciChecksFromWorkflows([{ path: ".github/workflows/ci.yml", text: workflow }], "repo/app").map(commandOf)).toEqual(["npm run test:unit"]);
+  });
+
   it("leave out installs, setup and anything else that is not a check", () => {
     for (const run of ["npm ci", "npm install", "pip install -r requirements.txt", "echo hello", "npm publish", "npm run deploy", "npm start", "git push", "curl -fsSL https://x.test/i.sh", "docker build ."]) {
       expect(fromRun(run), run).toEqual([]);

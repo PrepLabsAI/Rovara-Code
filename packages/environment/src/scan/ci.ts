@@ -166,21 +166,47 @@ export function browserDownload(words: readonly string[]): string | undefined {
   return tool === "puppeteer" && first === "browsers" && second === "install" ? "puppeteer" : undefined;
 }
 
-/** One step of a job: its `uses` (a version or a browser), and its `run` commands sorted into installs, browser downloads and checks. A step with a workflow variable is not read at all. */
-function readStep(step: Json, input: { file: string; defaults: unknown; repositoryPath: string }, reading: CiReading, seen: Set<string>): void {
-  if (typeof step["uses"] === "string") readUses(step, input.file, reading);
-  if (typeof step["run"] !== "string") return;
+/** Programs a step may not start a command with for the scan: they download and run code, need root, or reach a cloud or a cluster. */
+const REMOTE_PROGRAMS = new Set(["curl", "wget", "sudo", "docker", "podman", "aws", "gcloud", "az", "kubectl", "helm", "terraform"]);
+const DEPLOY_WORDS = /deploy|publish|release/iu;
+const FIXED_SKIP = (file: string): string => `A CI step in ${file} was not read: it uses a secret or a workflow variable, downloads code, needs root or a cloud, or deploys.`;
+
+/** The first word of each command of a `run` text (a chain split at `&&`, `||`, `;` and `|`, leading `NAME=value` words dropped). */
+function programsOf(run: string): string[] {
+  return run.split(/\r?\n|&&|\|\||;|\|/u).map((part) => part.trim().split(/\s+/u).find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(word)) ?? "").filter((word) => word !== "");
+}
+
+/** Whether the scan must skip a step WHOLE: a `${{` or `secrets.` anywhere in it (run, env, with, if), a program that downloads code, needs root, docker or a cloud, or a deploy word in its name or commands. */
+function skippedForScan(step: Json): boolean {
+  const text = JSON.stringify(step);
+  if (text.includes("${{") || text.includes("secrets.")) return true;
+  const run = typeof step["run"] === "string" ? step["run"] : "";
+  if (programsOf(run).some((program) => REMOTE_PROGRAMS.has(program))) return true;
+  return DEPLOY_WORDS.test(typeof step["name"] === "string" ? step["name"] : "") || DEPLOY_WORDS.test(run);
+}
+
+/**
+ * One step of a job. For the scan (`scan: true`): a step with a secret, a variable, remote code, root, docker, a cloud or a deploy word is skipped whole and said so; the rest is sorted into installs, browser
+ * downloads and checks, and `uses` gives versions and browsers. Otherwise (the plan's Checks and the eval check) it is exactly what the broker's own reader always did: only the plain check commands of a `run`.
+ */
+function readStep(step: Json, input: { file: string; defaults: unknown; repositoryPath: string; scan: boolean }, reading: CiReading, seen: Set<string>): void {
   const note = (text: string): void => { if (!reading.notes.includes(text)) reading.notes.push(text); };
-  if (step["run"].includes("${{")) { note(`A CI step in ${input.file} uses a workflow variable or a secret, so it was not read.`); return; }
+  if (input.scan && skippedForScan(step)) {
+    if (step["run"] !== undefined || step["uses"] !== undefined) note(FIXED_SKIP(input.file));
+    if (typeof step["run"] === "string" && programsOf(step["run"]).some((program) => SYSTEM_PACKAGE_PROGRAMS.has(program))) note(`CI installs system packages in ${input.file}: those cannot be installed here, so this repository may work with limits.`);
+    return;
+  }
+  if (input.scan && typeof step["uses"] === "string") readUses(step, input.file, reading);
+  if (typeof step["run"] !== "string") return;
   const folder = step["working-directory"] ?? input.defaults;
   const base = folder === undefined ? input.repositoryPath : typeof folder === "string" ? folderUnder(input.repositoryPath, folder) : undefined;
   if (base === undefined) return;
-  if (step["run"].split(/\r?\n/u).some((line) => SYSTEM_PACKAGE_PROGRAMS.has(plainWords(line.split("&&")[0] ?? "")?.[0] ?? ""))) note(`CI installs system packages in ${input.file}: those cannot be installed here, so this repository may work with limits.`);
-  for (const { words, cwd } of commandsOf(step["run"], base, true)) {
+  if (input.scan && programsOf(step["run"]).some((program) => SYSTEM_PACKAGE_PROGRAMS.has(program))) note(`CI installs system packages in ${input.file}: those cannot be installed here, so this repository may work with limits.`);
+  for (const { words, cwd } of commandsOf(step["run"], base, input.scan)) {
     const key = `${cwd}\n${words.join(" ")}`;
     if (seen.has(key)) continue;
-    const browser = installs(words) ? undefined : browserDownload(words);
-    if (installs(words)) reading.installs.push({ words, cwd, file: input.file });
+    const browser = input.scan && !installs(words) ? browserDownload(words) : undefined;
+    if (input.scan && installs(words)) reading.installs.push({ words, cwd, file: input.file });
     else if (browser !== undefined) reading.browsers.push({ tool: browser, file: input.file, quote: words.join(" ") });
     else if (verifies(words)) addCheck(step, { words, cwd }, input, reading);
     else continue;
@@ -198,7 +224,7 @@ function addCheck(step: Json, command: { words: string[]; cwd: string }, input: 
 }
 
 /** The workflow files' readable content (checks, installs, versions, browser steps, notes), in workflow-file name order and step order, each once. Only workflows that run on a push or a pull request count. */
-export function readWorkflows(files: ReadonlyArray<{ path: string; text: string }>, repositoryPath: string): CiReading {
+export function readWorkflows(files: ReadonlyArray<{ path: string; text: string }>, repositoryPath: string, options: { scan?: boolean } = {}): CiReading {
   const reading: CiReading = { checks: [], installs: [], versions: [], browsers: [], notes: [] };
   const seen = new Set<string>();
   for (const file of [...files].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))) {
@@ -210,7 +236,7 @@ export function readWorkflows(files: ReadonlyArray<{ path: string; text: string 
     for (const job of Object.values(workflow["jobs"])) {
       if (!isRecord(job) || !Array.isArray(job["steps"])) continue;
       const defaults = isRecord(job["defaults"]) && isRecord(job["defaults"]["run"]) ? job["defaults"]["run"]["working-directory"] : undefined;
-      for (const step of job["steps"] as unknown[]) if (isRecord(step)) readStep(step, { file: file.path, defaults, repositoryPath }, reading, seen);
+      for (const step of job["steps"] as unknown[]) if (isRecord(step)) readStep(step, { file: file.path, defaults, repositoryPath, scan: options.scan === true }, reading, seen);
     }
   }
   return reading;

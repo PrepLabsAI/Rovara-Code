@@ -20,9 +20,14 @@ export interface RunInThreadOptions {
   /** Handed to the thread as `workerData` (the reader's path list is added). */
   data: Record<string, unknown>;
   reader: RepositoryReader;
+  /** The thread's own working time. When `wallMs` is given the clock stops while a file read is outstanding (the starting thread's host I/O is not the thread's work). */
   timeoutMs: number;
+  /** An overall cap on the whole call, host reads included. Absent: `timeoutMs` counts everything, as it always did for the worker. */
+  wallMs?: number;
   /** The thread's old-generation heap, in MB. */
   heapMb: number;
+  /** The thread's young-generation heap, in MB (default 64). */
+  youngMb?: number;
 }
 
 export function runInThread<T>(options: RunInThreadOptions): Promise<ThreadOutcome<T>> {
@@ -34,7 +39,7 @@ export function runInThread<T>(options: RunInThreadOptions): Promise<ThreadOutco
         workerData: { ...options.data, paths: [...reader.paths], truncated: reader.truncated === true },
         execArgv: entry.execArgv,
         env: {},
-        resourceLimits: { maxOldGenerationSizeMb: options.heapMb, maxYoungGenerationSizeMb: 64 },
+        resourceLimits: { maxOldGenerationSizeMb: options.heapMb, maxYoungGenerationSizeMb: options.youngMb ?? 64 },
       });
     } catch (error) {
       const code = codeOf(error);
@@ -43,20 +48,32 @@ export function runInThread<T>(options: RunInThreadOptions): Promise<ThreadOutco
     }
     let settled = false;
     let started = false;
+    // The thread's clock: stopped while a read of the starting thread is outstanding when an overall cap is given, so slow code-host reads never count as the thread's time.
+    const pausing = options.wallMs !== undefined;
+    let left = timeoutMs;
+    let armedAt = Date.now();
+    let outstanding = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (): void => { armedAt = Date.now(); timer = setTimeout(() => finish({ kind: "stopped" }), Math.max(left, 1)); };
+    const pause = (): void => { if (pausing && outstanding++ === 0) { clearTimeout(timer); left -= Date.now() - armedAt; } };
+    const resume = (): void => { if (pausing && --outstanding === 0 && !settled) arm(); };
+    const wall = options.wallMs === undefined ? undefined : setTimeout(() => finish({ kind: "stopped" }), options.wallMs);
     const finish = (value: ThreadOutcome<T>): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(wall);
       void worker.terminate().then(() => resolve(value), () => resolve(value));
     };
-    const timer = setTimeout(() => finish({ kind: "stopped" }), timeoutMs);
+    arm();
     worker.on("message", (message: { type: string; id?: number; path?: string; value?: T }) => {
       started = true;
       if (message.type === "read" && typeof message.path === "string") {
         const { id, path } = message;
+        pause();
         reader.read(path).then(
-          (text) => { if (!settled) worker.postMessage({ type: "text", id, text, exhausted: reader.budgetExhausted?.() === true }); },
-          () => { if (!settled) worker.postMessage({ type: "text", id, text: undefined, exhausted: false }); },
+          (text) => { resume(); if (!settled) worker.postMessage({ type: "text", id, text, exhausted: reader.budgetExhausted?.() === true }); },
+          () => { resume(); if (!settled) worker.postMessage({ type: "text", id, text: undefined, exhausted: false }); },
         );
       } else if (message.type === "done" && message.value !== undefined) finish({ kind: "done", value: message.value });
       else if (message.type === "failed") finish({ kind: "stopped" });

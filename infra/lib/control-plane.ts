@@ -1426,6 +1426,9 @@ export function brokerFunctionName(naming: AgentXNaming): string {
   return `${naming.resourcePrefix}-broker`;
 }
 
+/** How a second bundle beside a handler is built (`builtFiles`): the same options as the handler's own bundle (scripts/lambda-load-check.ts `LAMBDA_BUNDLE_OPTIONS`, which the test-deploy zip and the load check use; a contract test keeps the two equal). */
+export const BUILT_FILE_ESBUILD_FLAGS = ["--bundle", "--platform=node", "--target=node22", "--minify"] as const;
+
 export function packagedFunction(
   scope: Construct,
   id: string,
@@ -1462,7 +1465,7 @@ export function packagedFunction(
           afterBundling: (_inputDir: string, outputDir: string) => [
             ...extraFiles.map(([source, name]) => `cp "${source}" "${outputDir}/${name}"`),
             // The same options as the entry's own bundle (bundled, node 22, minified), so the file loads the way the load check proves.
-            ...builtFiles.map(([entry, name]) => `"${resolve(process.cwd(), "node_modules/.bin/esbuild")}" "${resolve(process.cwd(), entry)}" --bundle --platform=node --target=node22 --minify --outfile="${outputDir}/${name}"`),
+            ...builtFiles.map(([entry, name]) => `"${resolve(process.cwd(), "node_modules/.bin/esbuild")}" "${resolve(process.cwd(), entry)}" ${BUILT_FILE_ESBUILD_FLAGS.join(" ")} --outfile="${outputDir}/${name}"`),
           ],
         },
       }),

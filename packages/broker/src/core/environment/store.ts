@@ -20,6 +20,8 @@ const keyOf = (orgId: OrgId, project: string, sk: string): DocumentKey => ({ pk:
 export const environmentRevisionKey = (orgId: OrgId, project: string, repo: string, revision: number): DocumentKey => keyOf(orgId, project, `ENV#${repo}#REV#${String(revision).padStart(REVISION_WIDTH, "0")}`);
 /** The remembered scan of one repository at one commit (SCAN): `ENVSCAN#<hash of the address>#<commit>#<scanner version>`, in the project's partition. Written only by `scan.ts`, expires on its own (7 days). */
 export const environmentScanKey = (orgId: OrgId, project: string, urlHash: string, commit: string, scannerVersion: string): DocumentKey => keyOf(orgId, project, `ENVSCAN#${urlHash}#${commit}#${scannerVersion}`);
+/** The last answer for a repository that was NOT remembered (the host could not answer, or a limit ended the scan): repeated calls within a minute answer it again instead of reading the host again. One row per project and repository name. */
+export const environmentScanRecentKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENVSCANRECENT#${repo}`);
 export const environmentCurrentKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENV#${repo}#CURRENT`);
 
 /** The part of a project repository a record is bound to. */

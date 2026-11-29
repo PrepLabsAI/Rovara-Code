@@ -22,31 +22,39 @@ const NODE_PACKAGES: Readonly<Record<string, { tool: string; how: Browser["how"]
 };
 const PYTHON_PACKAGES: Readonly<Record<string, { tool: string; how: Browser["how"] }>> = { playwright: { tool: "playwright", how: "separate_step" }, pyppeteer: { tool: "puppeteer", how: "on_install" } };
 
-export async function readBrowsers(reader: RepositoryReader, folder: string): Promise<Browser[]> {
-  const at = (name: string): string => (folder === "." ? name : `${folder}/${name}`);
-  const found: Browser[] = [];
-  const add = (tool: string, how: Browser["how"], file: string, quote: string): void => {
-    if (!found.some((item) => item.tool === tool)) found.push({ tool, how, file, quote: quote.trim().slice(0, 200), hosts: [...browserHosts(tool)] });
-  };
-  if (reader.paths.includes(at("package.json"))) {
-    try {
-      const manifest = JSON.parse(await reader.read(at("package.json")) ?? "{}") as Record<string, unknown>;
-      for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
-        const deps = manifest[section];
-        if (deps === null || typeof deps !== "object" || Array.isArray(deps)) continue;
-        for (const name of Object.keys(deps)) {
-          const known = Object.hasOwn(NODE_PACKAGES, name) ? NODE_PACKAGES[name] : undefined;
-          if (known !== undefined) add(known.tool, known.how, at("package.json"), `"${name}"`);
-        }
-      }
-    } catch { /* unreadable manifest: said by the node detector */ }
+type Add = (tool: string, how: Browser["how"], file: string, quote: string) => void;
+
+async function fromPackageJson(reader: RepositoryReader, file: string, add: Add): Promise<void> {
+  if (!reader.paths.includes(file)) return;
+  let manifest: Record<string, unknown>;
+  try { manifest = JSON.parse(await reader.read(file) ?? "{}") as Record<string, unknown>; } catch { return; }
+  for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+    const deps = manifest[section];
+    const names = deps !== null && typeof deps === "object" && !Array.isArray(deps) ? Object.keys(deps) : [];
+    for (const name of names) {
+      const known = Object.hasOwn(NODE_PACKAGES, name) ? NODE_PACKAGES[name] : undefined;
+      if (known !== undefined) add(known.tool, known.how, file, `"${name}"`);
+    }
   }
-  for (const name of reader.paths.filter((path) => path.startsWith(folder === "." ? "" : `${folder}/`) && /(?:^|\/)requirements[^/]*\.txt$/u.test(path)).slice(0, 4)) {
+}
+
+async function fromRequirements(reader: RepositoryReader, folder: string, add: Add): Promise<void> {
+  const inFolder = (path: string): boolean => path.startsWith(folder === "." ? "" : `${folder}/`) && /(?:^|\/)requirements[^/]*\.txt$/u.test(path);
+  for (const name of reader.paths.filter(inFolder).slice(0, 4)) {
     for (const line of (await reader.read(name) ?? "").split("\n").slice(0, 500)) {
       const package_ = /^\s*([A-Za-z0-9_.-]+)/u.exec(line)?.[1]?.toLowerCase();
       const known = package_ !== undefined && Object.hasOwn(PYTHON_PACKAGES, package_) ? PYTHON_PACKAGES[package_] : undefined;
       if (known !== undefined) add(known.tool, known.how, name, line);
     }
   }
+}
+
+export async function readBrowsers(reader: RepositoryReader, folder: string): Promise<Browser[]> {
+  const found: Browser[] = [];
+  const add: Add = (tool, how, file, quote) => {
+    if (!found.some((item) => item.tool === tool)) found.push({ tool, how, file, quote: quote.trim().slice(0, 200), hosts: [...browserHosts(tool)] });
+  };
+  await fromPackageJson(reader, folder === "." ? "package.json" : `${folder}/package.json`, add);
+  await fromRequirements(reader, folder, add);
   return found;
 }

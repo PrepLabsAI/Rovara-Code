@@ -42,6 +42,11 @@ const NOT_READ_CI: ReadonlyArray<[string, string]> = [[".gitlab-ci.yml", "GitLab
 const LOCK_FILE = /(?:\.lock|lock\.json|lock\.yaml|\.sum)$/u;
 
 const safeRelative = (value: string | undefined): string | undefined => (value !== undefined && RELATIVE_PATH.test(value) && !value.startsWith("/") && !value.split("/").includes("..") ? value : undefined);
+/** Text fit to show every member: no control or format character (a bidirectional override or a zero-width one could change what a line seems to say), and nothing the redactor would change. */
+const shown = (text: string | undefined, max = 200): string | undefined => {
+  const cut = text?.trim().slice(0, max);
+  return cut !== undefined && cut !== "" && !/[\p{Cc}\p{Cf}]/u.test(cut) && redactText(cut) === cut ? cut : undefined;
+};
 const slug = (folder: string): string => folder.replace(/[^a-z0-9]+/giu, "-").replace(/^-|-$/gu, "").toLowerCase();
 
 /** A reader that sees one folder as if it were the repository's top (paths cut, reads forwarded). */
@@ -79,16 +84,39 @@ async function sourceOf(reader: RepositoryReader, folder: string, located: Detec
   let quote: string | undefined;
   if (!LOCK_FILE.test(located.path)) {
     const text = await reader.read(file);
-    const raw = text?.split("\n")[located.line - 1]?.trim().slice(0, 200);
-    quote = raw !== undefined && raw !== "" && redactText(raw) === raw ? raw : undefined;
+    quote = shown(text?.split("\n")[located.line - 1]);
   }
   return { kind: "scan", detector, file, ...(quote === undefined ? {} : { quote }) };
 }
 
 const lineText = (command: ProjectCommand, folder: string): string => (folder === "." ? formatCommandLine(command) : `cd ${folder} && ${formatCommandLine(command)}`);
 
+type Out = { install: Line[]; checks: Check[]; notes: string[] };
+type Detected = NonNullable<BuildDetection["checks"][number]["value"]>;
+
+/** A check id that is valid and unused: the detector's own, with the folder when it is not the top. */
+function freeCheckId(detected: string, folder: string, ids: Set<string>): string {
+  const base = (detected.toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^[^a-z]+/u, "") || "check").slice(0, 40);
+  let id = folder === "." ? base : `${base}-${slug(folder)}`.slice(0, 63);
+  for (let n = 2; ids.has(id); n += 1) id = `${base}-${String(n)}`.slice(0, 63);
+  ids.add(id);
+  return id;
+}
+
+/** The report, coverage and SARIF paths of a check, under its folder, each only when it is a safe relative path; and its test selection only for one program (never a shell line) with the placeholder exactly once. */
+function checkExtras(check: Detected, folder: string, text: string, kind: string): Partial<Check> {
+  const prefix = folder === "." ? "" : `${folder}/`;
+  const at = (path: string | undefined): string | undefined => safeRelative(path === undefined ? undefined : `${prefix}${path}`);
+  const [report, coverage, sarif] = [at(check.reportPath), at(check.coveragePath), at(check.sarifPath)];
+  const selectable = kind === "test" && !text.includes("&&") && check.selectArgs !== undefined && check.selectArgs.filter((arg) => arg === "{tests}").length === 1;
+  return {
+    ...(report === undefined ? {} : { reportPath: report }), ...(coverage === undefined ? {} : { coveragePath: coverage }), ...(sarif === undefined ? {} : { sarifPath: sarif }),
+    ...(selectable ? { selectArgs: [...check.selectArgs!] } : {}),
+  };
+}
+
 /** Everything one ecosystem detector found in one folder, as lines and checks. A line the Environment would refuse is left out, said in a note. */
-async function convert(reader: RepositoryReader, folder: string, detector: string, found: Partial<BuildDetection>, out: { install: Line[]; checks: Check[]; notes: string[] }, ids: Set<string>): Promise<void> {
+async function convert(reader: RepositoryReader, folder: string, detector: string, found: Partial<BuildDetection>, out: Out, ids: Set<string>): Promise<void> {
   for (const item of found.setupCommands ?? []) {
     const text = lineText(item.value, folder);
     if ("problem" in lineProblem(text, "repo", false)) { out.notes.push(`A ${detector} install line was left out because it is not a plain command.`); continue; }
@@ -98,24 +126,10 @@ async function convert(reader: RepositoryReader, folder: string, detector: strin
     const check = item.value;
     const text = lineText(check.command, folder);
     if ("problem" in lineProblem(text, "repo", false)) { out.notes.push(`A ${detector} check was left out because it is not a plain command.`); continue; }
-    const prefix = folder === "." ? "" : `${folder}/`;
-    const base = (check.id.toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^[^a-z]+/u, "") || "check").slice(0, 40);
-    let id = folder === "." ? base : `${base}-${slug(folder)}`.slice(0, 63);
-    for (let n = 2; ids.has(id); n += 1) id = `${base}-${String(n)}`.slice(0, 63);
-    ids.add(id);
     const kind = KINDS.has(check.kind) ? check.kind : "other";
-    const report = safeRelative(check.reportPath === undefined ? undefined : `${prefix}${check.reportPath}`);
-    const coverage = safeRelative(check.coveragePath === undefined ? undefined : `${prefix}${check.coveragePath}`);
-    const sarif = safeRelative(check.sarifPath === undefined ? undefined : `${prefix}${check.sarifPath}`);
-    // Test selection only for a test check that is one program and its arguments (never a shell line), with the placeholder exactly once.
-    const selectable = kind === "test" && !text.includes("&&") && check.selectArgs !== undefined && check.selectArgs.filter((arg) => arg === "{tests}").length === 1;
-    out.checks.push({
-      id, label: check.label.slice(0, 80), text, kind, source: await sourceOf(reader, folder, item.source, detector),
-      ...(report === undefined ? {} : { reportPath: report }), ...(coverage === undefined ? {} : { coveragePath: coverage }), ...(sarif === undefined ? {} : { sarifPath: sarif }),
-      ...(selectable ? { selectArgs: [...check.selectArgs!] } : {}),
-    });
+    out.checks.push({ id: freeCheckId(check.id, folder, ids), label: check.label.slice(0, 80), text, kind, source: await sourceOf(reader, folder, item.source, detector), ...checkExtras(check, folder, text, kind) });
   }
-  for (const note of found.notes ?? []) out.notes.push(note);
+  out.notes.push(...(found.notes ?? []));
 }
 
 const CI_KIND = (words: readonly string[]): "test" | "lint" | "typecheck" | "build" => {
@@ -128,106 +142,148 @@ const CI_KIND = (words: readonly string[]): "test" | "lint" | "typecheck" | "bui
 
 export interface ScanInput { repo: string; commit: string }
 
-/** The scan of one repository. Never throws on what a file holds. */
-export async function scanRepository(base: RepositoryReader, input: ScanInput): Promise<ScanRepo> {
-  let reads = 0;
-  let readLimitHit = false;
+/** What one scan collects as it goes. */
+interface Collected {
+  reader: RepositoryReader;
+  out: { install: Line[]; checks: Check[]; notes: string[] };
+  ecosystems: ScanRepo["ecosystems"];
+  versions: ScanRepo["versions"];
+  browsers: ScanRepo["browserDownloads"];
+  registries: ScanRepo["registries"];
+  ids: Set<string>;
+}
+
+/** The reader under the file cap, which counts DIFFERENT files: reading one manifest again for each of its lines costs the host nothing (the reader caches). */
+function limitedReader(base: RepositoryReader): { reader: RepositoryReader; hit: () => boolean } {
+  const readPaths = new Set<string>();
+  let hit = false;
   const reader: RepositoryReader = {
     paths: base.paths,
     ...(base.truncated === true ? { truncated: true } : {}),
-    budgetExhausted: () => readLimitHit || base.budgetExhausted?.() === true,
+    budgetExhausted: () => hit || base.budgetExhausted?.() === true,
     async read(path) {
-      if (reads >= SCAN_LIMITS.reads) { readLimitHit = true; return undefined; }
-      reads += 1;
+      if (!readPaths.has(path)) {
+        if (readPaths.size >= SCAN_LIMITS.reads) { hit = true; return undefined; }
+        readPaths.add(path);
+      }
       return base.read(path);
     },
   };
-  const out = { install: [] as Line[], checks: [] as Check[], notes: [] as string[] };
-  const ecosystems: ScanRepo["ecosystems"] = [];
-  const versions: ScanRepo["versions"] = [];
-  const browsers: ScanRepo["browserDownloads"] = [];
-  const registries: ScanRepo["registries"] = [];
-  const ids = new Set<string>();
-  const { folders, cut } = foldersOf(reader.paths);
-  if (cut) out.notes.push(`This repository has more than ${String(SCAN_LIMITS.folders)} package folders; only the first ${String(SCAN_LIMITS.folders)} were read.`);
-  const rootEcosystems = new Set<string>();
-  for (const folder of folders) {
-    const view = under(reader, folder);
-    for (const eco of ECOSYSTEMS) {
-      // A folder below the top gets its own install only when its ecosystem has no top-level setup, or it carries its own lockfile (one install at the top covers a workspace).
-      if (folder !== "." && rootEcosystems.has(eco.id) && !view.paths.some((path) => /^(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock|go\.mod|Cargo\.lock)$/u.test(path))) continue;
-      let found: Partial<BuildDetection>;
-      try { found = await eco.detect({ repo: view, cwd: folder }); } catch { out.notes.push(`The ${eco.id} reader could not finish.`); continue; }
-      if ((found.setupCommands?.length ?? 0) + (found.checks?.length ?? 0) === 0) { for (const note of found.notes ?? []) out.notes.push(note); continue; }
-      if (folder === ".") rootEcosystems.add(eco.id);
-      const manager = eco.id === "node" ? (view.paths.includes("pnpm-lock.yaml") ? "pnpm" : view.paths.includes("yarn.lock") ? "yarn" : "npm") : eco.id === "python" ? (view.paths.includes("uv.lock") ? "uv" : view.paths.includes("poetry.lock") ? "poetry" : "pip") : undefined;
-      ecosystems.push({ id: eco.id, folder, ...(manager === undefined ? {} : { manager }) });
-      await convert(reader, folder, eco.id, found, out, ids);
-    }
-    versions.push(...await readVersions(reader, folder));
-    browsers.push(...await readBrowsers(reader, folder));
-    registries.push(...await readRegistries(reader, folder));
-  }
-  // A Makefile `test` target counts only when no toolchain gave a test check.
-  if (!out.checks.some((check) => check.kind === "test")) {
-    const found = await detectMakeTest({ repo: reader, cwd: "." });
-    if ((found.checks?.length ?? 0) > 0) await convert(reader, ".", "make", found, out, ids);
-  }
+  return { reader, hit: () => hit };
+}
 
-  // CI: the workflow files of the top of the repository, through the ONE CI reader.
+const OWN_LOCK = /^(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock|go\.mod|Cargo\.lock)$/u;
+const managerOf = (id: string, paths: readonly string[]): string | undefined => {
+  if (id === "node") return paths.includes("pnpm-lock.yaml") ? "pnpm" : paths.includes("yarn.lock") ? "yarn" : "npm";
+  if (id === "python") return paths.includes("uv.lock") ? "uv" : paths.includes("poetry.lock") ? "poetry" : "pip";
+  return undefined;
+};
+
+/** Every ecosystem's detector in one folder. A folder below the top gets its own install only when its ecosystem has no top-level setup, or it carries its own lockfile (one install at the top covers a workspace). */
+async function scanFolder(state: Collected, folder: string, rootEcosystems: Set<string>): Promise<void> {
+  const view = under(state.reader, folder);
+  for (const eco of ECOSYSTEMS) {
+    if (folder !== "." && rootEcosystems.has(eco.id) && !view.paths.some((path) => OWN_LOCK.test(path))) continue;
+    let found: Partial<BuildDetection>;
+    try { found = await eco.detect({ repo: view, cwd: folder }); } catch { state.out.notes.push(`The ${eco.id} reader could not finish.`); continue; }
+    if ((found.setupCommands?.length ?? 0) + (found.checks?.length ?? 0) === 0) { state.out.notes.push(...(found.notes ?? [])); continue; }
+    if (folder === ".") rootEcosystems.add(eco.id);
+    const manager = managerOf(eco.id, view.paths);
+    state.ecosystems.push({ id: eco.id, folder, ...(manager === undefined ? {} : { manager }) });
+    await convert(state.reader, folder, eco.id, found, state.out, state.ids);
+  }
+  state.versions.push(...await readVersions(state.reader, folder));
+  state.browsers.push(...await readBrowsers(state.reader, folder));
+  state.registries.push(...await readRegistries(state.reader, folder));
+}
+
+/** The folder a CI command ran in, as a folder of this repository (in the listed tree, safe), or undefined. */
+function ciFolderOf(paths: readonly string[], cwd: string): string | undefined {
+  const rel = cwd === "repo" ? "." : cwd.startsWith("repo/") ? cwd.slice(5) : undefined;
+  return rel !== undefined && (rel === "." || (SAFE_FOLDER.test(rel) && paths.some((path) => path.startsWith(`${rel}/`)))) ? rel : undefined;
+}
+
+const withQuote = (quote: string | undefined): { quote?: string } => (quote === undefined ? {} : { quote });
+
+type Ci = ReturnType<typeof readWorkflows>;
+
+function addCiLines(state: Collected, ci: Ci): void {
+  const { out, reader, ids } = state;
+  for (const item of ci.installs) {
+    const folder = ciFolderOf(reader.paths, item.cwd);
+    if (folder === undefined) continue;
+    const [executable = "", ...args] = item.words;
+    const text = lineText({ cwd: folder, executable, args, timeoutSeconds: 1800 }, folder);
+    if ("problem" in lineProblem(text, "repo", false) || out.install.some((line) => line.text === text)) continue;
+    out.install.push({ text, source: { kind: "ci", file: item.file, ...withQuote(shown(item.words.join(" "))) } });
+  }
+  for (const [index, check] of ci.checks.entries()) {
+    const folder = ciFolderOf(reader.paths, check.cwd);
+    if (folder === undefined) continue;
+    const words = [check.executable, ...check.args];
+    const text = lineText({ cwd: folder, executable: check.executable, args: [...check.args], timeoutSeconds: 1800 }, folder);
+    if ("problem" in lineProblem(text, "repo", false) || out.checks.some((item) => item.text === text)) continue;
+    let id = `ci-${String(index + 1)}`;
+    for (let n = 2; ids.has(id); n += 1) id = `ci-${String(index + 1)}-${String(n)}`;
+    ids.add(id);
+    out.checks.push({ id, label: (shown(check.label, 80) ?? `CI: ${words.join(" ")}`).slice(0, 80), text, kind: CI_KIND(words), source: { kind: "ci", file: check.source, ...withQuote(shown(words.join(" "))) } });
+  }
+}
+
+/** What the workflow files add: install lines and checks the manifests did not give, versions, browsers and notes. A CI line sits beside a manifest line with the same text only once. */
+function addCi(state: Collected, ci: Ci): void {
+  const { out, reader } = state;
+  addCiLines(state, ci);
+  for (const item of ci.versions) state.versions.push({ tool: item.tool, spec: item.spec, folder: ".", source: { kind: "ci", file: item.file, ...withQuote(shown(item.quote)) } });
+  for (const item of ci.browsers) {
+    const quote = shown(item.quote);
+    if (!state.browsers.some((existing) => existing.tool === item.tool)) state.browsers.push({ tool: item.tool, how: "separate_step", file: item.file, ...withQuote(quote), hosts: [...browserHosts(item.tool)] });
+    // The CI line adds a system-package flag the sandbox cannot use; the scan's own line is the browser alone, sourced as the scan's with the CI line as its quote.
+    if (item.tool === "playwright" && !out.install.some((line) => line.text.includes("playwright install"))) out.install.push({ text: "npx playwright install chromium", source: { kind: "scan", detector: "browsers", file: item.file, ...withQuote(quote) } });
+  }
+  out.notes.push(...ci.notes);
+  for (const [file, name] of NOT_READ_CI) if (reader.paths.includes(file)) out.notes.push(`CI file not read: ${name}.`);
+}
+
+/** The workflow files of the top of the repository (the first 20 of at most 64 KiB), through the ONE CI reader. */
+async function workflowsOf(reader: RepositoryReader): Promise<Array<{ path: string; text: string }>> {
   const workflows: Array<{ path: string; text: string }> = [];
   for (const path of reader.paths.filter((item) => /^\.github\/workflows\/[^/]+\.ya?ml$/iu.test(item)).sort().slice(0, SCAN_LIMITS.workflowFiles)) {
     const text = await reader.read(path);
     if (text !== undefined && text.length <= SCAN_LIMITS.workflowBytes) workflows.push({ path, text });
   }
-  const ci = readWorkflows(workflows, "repo");
-  const folderOf = (cwd: string): string | undefined => {
-    const rel = cwd === "repo" ? "." : cwd.startsWith("repo/") ? cwd.slice(5) : undefined;
-    return rel !== undefined && (rel === "." || (SAFE_FOLDER.test(rel) && reader.paths.some((path) => path.startsWith(`${rel}/`)))) ? rel : undefined;
-  };
-  const quoteOf = (value: string): string | undefined => { const text = value.trim().slice(0, 200); return redactText(text) === text ? text : undefined; };
-  for (const item of ci.installs) {
-    const folder = folderOf(item.cwd);
-    if (folder === undefined) continue;
-    const [executable = "", ...args] = item.words;
-    const text = lineText({ cwd: folder, executable, args, timeoutSeconds: 1800 }, folder);
-    if ("problem" in lineProblem(text, "repo", false) || out.install.some((line) => line.text === text)) continue;
-    const quote = quoteOf(item.words.join(" "));
-    out.install.push({ text, source: { kind: "ci", file: item.file, ...(quote === undefined ? {} : { quote }) } });
-  }
-  for (const [index, check] of ci.checks.entries()) {
-    const folder = folderOf(check.cwd);
-    if (folder === undefined) continue;
-    const text = lineText({ cwd: folder, executable: check.executable, args: [...check.args], timeoutSeconds: 1800 }, folder);
-    if ("problem" in lineProblem(text, "repo", false) || out.checks.some((item) => item.text === text)) continue;
-    const quote = quoteOf([check.executable, ...check.args].join(" "));
-    let id = `ci-${String(index + 1)}`;
-    for (let n = 2; ids.has(id); n += 1) id = `ci-${String(index + 1)}-${String(n)}`;
-    ids.add(id);
-    out.checks.push({ id, label: (redactText(check.label) === check.label ? check.label : `CI: ${[check.executable, ...check.args].join(" ")}`).slice(0, 80), text, kind: CI_KIND([check.executable, ...check.args]), source: { kind: "ci", file: check.source, ...(quote === undefined ? {} : { quote }) } });
-  }
-  for (const item of ci.versions) { const quote = quoteOf(item.quote); versions.push({ tool: item.tool, spec: item.spec, folder: ".", source: { kind: "ci", file: item.file, ...(quote === undefined ? {} : { quote }) } }); }
-  for (const item of ci.browsers) {
-    const quote = quoteOf(item.quote);
-    if (!browsers.some((existing) => existing.tool === item.tool)) browsers.push({ tool: item.tool, how: "separate_step", file: item.file, ...(quote === undefined ? {} : { quote }), hosts: [...browserHosts(item.tool)] });
-    // The CI line adds a system-package flag the sandbox cannot use; the scan's own line is the browser alone, sourced as the scan's with the CI line as its quote.
-    if (item.tool === "playwright" && !out.install.some((line) => line.text.includes("playwright install"))) out.install.push({ text: "npx playwright install chromium", source: { kind: "scan", detector: "browsers", file: item.file, ...(quote === undefined ? {} : { quote }) } });
-  }
-  out.notes.push(...ci.notes);
-  for (const [file, name] of NOT_READ_CI) if (reader.paths.includes(file)) out.notes.push(`CI file not read: ${name}.`);
+  return workflows;
+}
 
-  // Quotes of manifest versions and browsers go through the redactor too.
-  for (const version of versions) if (version.source.quote !== undefined && redactText(version.source.quote) !== version.source.quote) delete version.source.quote;
-  for (const browser of browsers) if (browser.quote !== undefined && redactText(browser.quote) !== browser.quote) delete browser.quote;
+/** The scan of one repository. Never throws on what a file holds. */
+export async function scanRepository(base: RepositoryReader, input: ScanInput): Promise<ScanRepo> {
+  const { reader, hit } = limitedReader(base);
+  const state: Collected = { reader, out: { install: [], checks: [], notes: [] }, ecosystems: [], versions: [], browsers: [], registries: [], ids: new Set<string>() };
+  const { folders, cut } = foldersOf(reader.paths);
+  if (cut) state.out.notes.push(`This repository has more than ${String(SCAN_LIMITS.folders)} package folders; only the first ${String(SCAN_LIMITS.folders)} were read.`);
+  const rootEcosystems = new Set<string>();
+  for (const folder of folders) await scanFolder(state, folder, rootEcosystems);
+  // A Makefile `test` target counts only when no toolchain gave a test check.
+  if (!state.out.checks.some((check) => check.kind === "test")) {
+    const found = await detectMakeTest({ repo: reader, cwd: "." });
+    if ((found.checks?.length ?? 0) > 0) await convert(reader, ".", "make", found, state.out, state.ids);
+  }
+  addCi(state, readWorkflows(await workflowsOf(reader), "repo", { scan: true }));
+  // Quotes of manifest versions and browsers go through the same filter as every other quote.
+  for (const version of state.versions) if (version.source.quote !== undefined && shown(version.source.quote) !== version.source.quote) delete version.source.quote;
+  for (const browser of state.browsers) if (browser.quote !== undefined && shown(browser.quote) !== browser.quote) delete browser.quote;
+  return finished(state, input, base.truncated === true || base.budgetExhausted?.() === true || hit() || cut);
+}
 
-  const installCut = out.install.length > SCAN_LIMITS.install;
-  const checksCut = out.checks.length > SCAN_LIMITS.checks;
-  if (installCut || checksCut) out.notes.push("Rovara found more install lines or checks than one repository can hold, so only the first ones are kept.");
-  const partial = base.truncated === true || base.budgetExhausted?.() === true || readLimitHit || cut || installCut || checksCut;
+function finished(state: Collected, input: ScanInput, cutEarlier: boolean): ScanRepo {
+  const { out } = state;
+  const lineCut = out.install.length > SCAN_LIMITS.install || out.checks.length > SCAN_LIMITS.checks;
+  if (lineCut) out.notes.push("Rovara found more install lines or checks than one repository can hold, so only the first ones are kept.");
+  const partial = cutEarlier || lineCut;
   const body = {
-    repo: input.repo, commit: input.commit, scannerVersion: SCANNER_VERSION, ecosystems,
+    repo: input.repo, commit: input.commit, scannerVersion: SCANNER_VERSION, ecosystems: state.ecosystems,
     install: out.install.slice(0, SCAN_LIMITS.install), checks: out.checks.slice(0, SCAN_LIMITS.checks),
-    versions: versions.slice(0, 40), browserDownloads: browsers.slice(0, 20), registries: registries.slice(0, 64),
+    versions: state.versions.slice(0, 40), browserDownloads: state.browsers.slice(0, 20), registries: state.registries.slice(0, 64),
   };
   const digest = createHash("sha256").update(canonicalJson({ ...body, state: partial ? "partial" : "read" })).digest("hex");
   return { ...body, state: partial ? "partial" : "read", ...(partial ? { words: SCAN_WORDS.partial } : {}), digest, notes: [...new Set(out.notes)].slice(0, 40) };

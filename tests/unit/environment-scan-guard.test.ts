@@ -1,7 +1,12 @@
 // The scan under its guard (SCAN): a hostile file cannot hold the broker, and a thread that cannot be started never means an unguarded run.
 import { describe, expect, it } from "vitest";
 import { SCAN_WORDS } from "@preplabsai/rovara-code-api";
-import { boundedReader, scanGuarded, type ThreadEntry } from "@agentx/environment";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { boundedReader, resolveScanThreadEntry, scanGuarded, type ThreadEntry } from "@agentx/environment";
 
 const entry = (name: string): ThreadEntry => ({ url: new URL(name, import.meta.url), execArgv: ["--import", "tsx"] });
 const REAL = entry("../../packages/environment/src/scan/thread.ts");
@@ -22,11 +27,31 @@ describe("the scan thread", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
-  it("answers unavailable, and never runs unguarded, when no thread entry exists", async () => {
+  it("answers unavailable, and never runs unguarded, when the thread entry file does not exist", async () => {
     const missing = await scanGuarded(reader({ "go.mod": "module x\n" }), input, { entry: { url: new URL("../support/does-not-exist.js", import.meta.url), execArgv: [] } });
     expect(missing).toMatchObject({ state: "unavailable", words: SCAN_WORDS.noGuard, install: [] });
-    const nowhere = await scanGuarded(reader({ "go.mod": "module x\n" }), input, { entry: undefined, timeoutMs: 1_000 });
-    // With no entry given the broker looks for its own (a Lambda root, or the package's thread export); either way the answer is one of the two safe states, never an unguarded scan with a hung loop.
-    expect(["read", "unavailable"]).toContain(nowhere.state);
+  });
+
+  it("finds its entry beside the Lambda handler: none there is unavailable, the built bundle there reads", async () => {
+    const root = mkdtempSync(join(tmpdir(), "scan-lambda-"));
+    try {
+      expect(resolveScanThreadEntry({ LAMBDA_TASK_ROOT: root })).toBeUndefined();
+      expect(await scanGuarded(reader({ "go.mod": "module x\n" }), input, { environment: { LAMBDA_TASK_ROOT: root } })).toMatchObject({ state: "unavailable", words: SCAN_WORDS.noGuard });
+      await build({ entryPoints: [fileURLToPath(new URL("../../packages/environment/src/scan/thread.ts", import.meta.url))], bundle: true, platform: "node", target: "node22", outfile: join(root, "scan-thread.js"), logLevel: "silent" });
+      const found = resolveScanThreadEntry({ LAMBDA_TASK_ROOT: root });
+      expect(found).toBeDefined();
+      expect(await scanGuarded(reader({ "go.mod": "module x\n" }), input, { environment: { LAMBDA_TASK_ROOT: root }, timeoutMs: 30_000 })).toMatchObject({ state: "read" });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("does not count slow code-host reads as the thread's own time, and still ends at the overall cap", async () => {
+    const files: Record<string, string> = { "go.mod": "module x\n\ngo 1.22\n" };
+    for (let n = 0; n < 6; n += 1) files[`pkg${String(n)}/package.json`] = "{}";
+    const slow = () => boundedReader(Object.keys(files), async (path) => { await new Promise((done) => setTimeout(done, 300)); return files[path]; }).reader;
+    // About 8 reads at 300 ms, and a manifest read per folder again (3 s or more) is more than the 3 s of thread time (which also covers starting the thread under tsx), and well under the 20 s wall.
+    const result = await scanGuarded(slow(), input, { entry: REAL, timeoutMs: 1_800, wallMs: 20_000 });
+    expect(result.state).toBe("read");
+    const tooSlow = await scanGuarded(slow(), input, { entry: REAL, timeoutMs: 1_800, wallMs: 1_500 });
+    expect(tooSlow).toMatchObject({ state: "partial", words: SCAN_WORDS.tooSlow, install: [] });
   });
 });

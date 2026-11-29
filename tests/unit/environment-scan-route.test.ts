@@ -82,9 +82,15 @@ describe("the scan route", () => {
     const scan = JSON.parse((await cut.ask("/v1/dev/projects/demo/environment/scan?repo=api")).body) as { state: string; words: string };
     expect(scan.state).toBe("partial");
     expect(scan.words).toBeTruthy();
-    // A partial answer is not remembered as whole: the next call reads again.
+    // A cut tree is the same answer every time: it is remembered by commit, so the host is read once.
     await cut.ask("/v1/dev/projects/demo/environment/scan?repo=api");
-    expect(cut.calls.tree).toBe(2);
+    expect(cut.calls.tree).toBe(1);
+  });
+
+  it("holds an answer the host could not give for a minute: a loop of calls reads the host once, not once per call", async () => {
+    const down = world({ head: () => Promise.reject(new Error("host down")) });
+    for (let n = 0; n < 5; n += 1) await down.ask("/v1/dev/projects/demo/environment/scan?repo=api");
+    expect(down.calls.head).toBe(1);
   });
 
   it("never reads a symbolic link or a submodule", async () => {

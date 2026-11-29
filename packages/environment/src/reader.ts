@@ -76,7 +76,7 @@ export const ENV_DETECT_MAX_TOTAL_BYTES = 4 * 1_048_576;
  * undefined); it is the caller's, bound to the workspace.
  */
 export function boundedReader(paths: readonly string[], load: (path: string) => Promise<string | undefined>): { reader: RepositoryReader; truncated: boolean; bytesRead(): number } {
-  const kept = paths.filter((path) => path.length > 0 && path.length <= 512 && !path.startsWith("/") && !path.split("/").includes("..") && !path.includes("\\")).slice(0, ENV_DETECT_MAX_PATHS);
+  const kept = paths.filter((path) => path.length > 0 && path.length <= 512 && !path.startsWith("/") && !path.split("/").includes("..") && !path.includes("\\") && !/[\p{Cc}\p{Cf}]/u.test(path)).slice(0, ENV_DETECT_MAX_PATHS);
   const allowed = new Set(kept);
   let total = 0;
   let exhausted = false;
