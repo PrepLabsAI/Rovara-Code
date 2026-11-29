@@ -74,8 +74,10 @@ describe("release workflow", () => {
       expect(condition, name).not.toMatch(/\balways\(\)|\bsuccess\(\)|\bfailure\(\)/);
     }
     // The installer's upload waits for the CLI's publish (latest/ must never point at a CLI that is not on npm) and for its own pack job, each on its own result.
-    expect(wf.jobs.images?.needs).toEqual(["test", "executor-build"]);
-    expect(wf.jobs.images?.if).toMatch(/^!cancelled\(\) && needs\.test\.result == 'success' && vars\.AGENTX_PUBLISH_ENABLED == 'true'/);
+    expect(wf.jobs.images?.needs).toEqual(["test", "executor-build", "worker-build"]);
+    expect(wf.jobs.images?.if).toMatch(/^!cancelled\(\) && needs\.test\.result == 'success' && needs\.worker-build\.result == 'success' && vars\.AGENTX_PUBLISH_ENABLED == 'true'/);
+    // The worker image is built and smoke-tested by a job of its own (no id-token), like the executor's, and always: it is the image every install runs.
+    expect(wf.jobs["worker-build"]?.needs).toBe("test");
     expect(wf.jobs.installer?.needs).toEqual(["npm", "installer-pack"]);
     for (const name of ["installer", "installer-pack"]) {
       expect(wf.jobs[name]?.if, name).toContain("vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_INSTALLER_BUCKET != ''");
@@ -331,7 +333,7 @@ describe("release workflow", () => {
     // images: waits for the build job (or its deliberate skip while the executor is off), installs and builds nothing from the repository, and loads the image
     // before assuming the role.
     const images = wf.jobs.images!;
-    expect(images.needs).toEqual(["test", "executor-build"]);
+    expect(images.needs).toEqual(["test", "executor-build", "worker-build"]);
     expect(images.if).toContain("(needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))");
     expect(images.if).not.toMatch(/\balways\(\)|\bsuccess\(\)|\bfailure\(\)/);
     const steps = images.steps;
@@ -356,9 +358,11 @@ describe("release workflow", () => {
     // The executor branch of the push step tags and pushes the loaded image, only if it is still the tested image ID; it never builds the executor.
     const push = text(steps[pushIndex]!);
     expect(steps[pushIndex]!.env?.EXECUTOR_IMAGE_ID).toBe("${{ needs.executor-build.outputs.image_id }}");
-    const branch = push.slice(push.indexOf('if [ "$image" = executor ]; then'), push.indexOf("else\n"));
+    // The worker is pushed the same way (its own build job, PR-3b); the one prebuilt branch serves both, each against its own tested image ID.
+    const branch = push.slice(push.indexOf('if [ "$image" = executor ] || [ "$image" = worker ]; then'), push.indexOf("else\n"));
     expect(branch).not.toContain("docker buildx build");
-    expect(branch).toContain('"$EXECUTOR_IMAGE_ID"');
+    expect(branch).toContain('tested_id="$EXECUTOR_IMAGE_ID"');
+    expect(branch).toContain('tested_id="$WORKER_IMAGE_ID"');
     expect(branch.indexOf("docker image inspect")).toBeLessThan(branch.indexOf("docker tag"));
     expect(branch.indexOf("docker tag")).toBeLessThan(branch.indexOf('docker push "$repo:$VERSION"'));
     expect(branch).toContain("digest=$(docker push");

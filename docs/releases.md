@@ -83,10 +83,13 @@ directly for that environment name would have produced (FR-012).
      builds the executor image, smoke-tests it under its production sandbox and hands it to `images` as a file
      with its sha256 and image ID. It has no `id-token`, so the repository's and its dependencies' code runs
      with no way to assume the publish role.
-   - **images**: loads the smoke-tested executor image (it requires the file's sha256 and the loaded image ID the
-     build job reported, before the publish role is assumed), builds the other images, pushes them, then reads
-     back the digest the registry itself reports (not just what the build produced) before trusting it. It
-     installs and builds nothing from the repository.
+   - **worker-build**: builds the worker image for `linux/amd64`, runs the per-language smoke test
+     (`scripts/worker-toolchain-smoke.ts`, the same commands as CI's `worker-image` job) inside it and hands it to
+     `images` as a file with its sha256 and image ID. Like `executor-build` it has no `id-token`.
+   - **images**: loads the smoke-tested worker image and the executor image (it requires each file's sha256 and
+     the loaded image ID the build job reported, before the publish role is assumed), builds the other images,
+     pushes them, then reads back the digest and the platform the registry itself reports (not just what the
+     build produced) before trusting it. It installs and builds nothing from the repository.
    - **release-build** and **release**: `release-build` holds no write right (`contents: read`): it builds the
      release directory, verifies it, and hands over the tarball of the whole directory, `release.json` and a
      sha256 list. `release` is the only job with `contents: write`, and it runs no

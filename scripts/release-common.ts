@@ -260,6 +260,22 @@ export function assertImagePlatform(runner: Pick<Runner, "capture">, localImage:
   }
 }
 
+/**
+ * Throws unless this machine's Docker engine is x86_64, run BEFORE anything is built. The images are about 4 GB with nine toolchains; on an arm64 Docker (a Mac's colima, the
+ * shared prod-release profile) the forced linux/amd64 build would run under emulation, which is the path that failed for the old amd64 worker half (#1563) and would also hold
+ * the shared engine for a long time. The hosted release builds on x86 CodeBuild, a self-hosted release on the x86 runners of release.yml.
+ */
+export function assertNativeBuildHost(runner: Pick<Runner, "capture">): void {
+  const info = runner.capture("docker", ["info", "--format", "{{.Architecture}}"], true);
+  const architecture = info.status === 0 ? info.stdout.trim() : "";
+  if (architecture !== "x86_64") {
+    throw new Error(
+      `this Docker host is ${architecture === "" ? "of an architecture that could not be read" : architecture}, not x86_64: a ${IMAGE_PLATFORM} image would be built under emulation here, which is slow and has failed before. `
+      + "Nothing was built or pushed. Release through the x86 pipeline (CodeBuild), or load the worker image the CI `worker-image` job saved (its docker save artifact) and push it by hand.",
+    );
+  }
+}
+
 export interface ImageBuild {
   repository: string;
   repositoryUri: string;
@@ -323,6 +339,7 @@ export async function buildAndPushImage(
   const tag = image.tagPrefix === undefined ? release : `${image.tagPrefix}${release.slice("release-".length)}`;
   const localImage = `${image.localName}:${tag}`;
   const remoteImage = `${image.repositoryUri}:${tag}`;
+  assertNativeBuildHost(runner);
   runner.run("docker", [
     "buildx",
     "build",

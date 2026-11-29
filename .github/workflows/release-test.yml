@@ -89,7 +89,15 @@ jobs:
             dockerfile=environments/base/Dockerfile; [ "$image" = slack ] && dockerfile=environments/slack/Dockerfile
             repo="$REGISTRY/agentx-release-test/$image"
             docker buildx build --platform linux/amd64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$TAG" --push --metadata-file "$RUNNER_TEMP/$image.json" .
-            echo "$image=$repo@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$image.json")" >> "$GITHUB_OUTPUT"
+            digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$image.json")
+            # The rehearsal of the release's platform read-back (release.yml): the very same `imagetools inspect --format` line, run once against a real single-manifest push, so a
+            # template that does not resolve fails here, on the test registry, and not first on a tagged release.
+            served=$(docker buildx imagetools inspect "$repo@$digest" --format '{{.Image.OS}}/{{.Image.Architecture}}')
+            if [ "$served" != "linux/amd64" ]; then
+              echo "::error::the image $repo:$TAG is $served, not linux/amd64" >&2
+              exit 1
+            fi
+            echo "$image=$repo@$digest" >> "$GITHUB_OUTPUT"
           done
 
   lane:

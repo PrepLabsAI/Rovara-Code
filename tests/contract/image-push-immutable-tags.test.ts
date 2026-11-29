@@ -9,11 +9,16 @@ const options: ReleaseOptions = { region: "us-west-2", repository: "agentx-stagi
 const uri = "111122223333.dkr.ecr.us-west-2.amazonaws.com/agentx-staging/worker";
 
 type Answer = { status: number; stderr: string; stdout: string };
-function harness(answers: { mutability?: Answer; tag?: Answer; builtPlatform?: string }) {
+function harness(answers: { mutability?: Answer; tag?: Answer; builtPlatform?: string; hostArchitecture?: string }) {
   const calls: string[][] = [];
   const runner = {
     // `docker image inspect` of the image just built: the platform it was built for.
-    capture: (command: string, args: readonly string[]) => { calls.push([command, ...args]); return { status: 0, stderr: "", stdout: `${answers.builtPlatform ?? "linux/amd64"}\n` }; },
+    capture: (command: string, args: readonly string[]) => {
+      calls.push([command, ...args]);
+      // `docker info`: the engine's own architecture (an x86_64 build host by default).
+      if (args[0] === "info") return { status: answers.hostArchitecture === "" ? 1 : 0, stderr: "", stdout: `${answers.hostArchitecture ?? "x86_64"}\n` };
+      return { status: 0, stderr: "", stdout: `${answers.builtPlatform ?? "linux/amd64"}\n` };
+    },
     run: (command: string, args: readonly string[]) => { calls.push([command, ...args]); return ""; },
     aws: (args: readonly string[]) => {
       calls.push(["aws", ...args]);
@@ -44,6 +49,24 @@ describe("an image is pushed only if it is linux/amd64", () => {
       expect(pushed(calls)).toBe(false);
       expect(calls.some((call) => call.includes("get-login-password"))).toBe(false);
     }
+  });
+});
+
+describe("an image is never built under emulation on a Mac's Docker (F4)", () => {
+  it("refuses to build on a Docker host that is not x86_64, before building, logging in or pushing, and names the pipeline", async () => {
+    for (const hostArchitecture of ["aarch64", "arm64", ""]) {
+      const { calls, runner } = harness({ hostArchitecture });
+      await expect(build(runner), hostArchitecture).rejects.toThrow(/not x86_64.*emulation.*Nothing was built or pushed.*x86 pipeline/s);
+      expect(calls.some((call) => call[1] === "buildx"), hostArchitecture).toBe(false);
+      expect(calls.some((call) => call.includes("get-login-password")), hostArchitecture).toBe(false);
+      expect(pushed(calls)).toBe(false);
+    }
+  });
+
+  it("builds on an x86_64 host", async () => {
+    const { calls, runner } = harness({ hostArchitecture: "x86_64" });
+    await build(runner);
+    expect(calls.findIndex((call) => call[1] === "info")).toBeLessThan(calls.findIndex((call) => call[1] === "buildx"));
   });
 });
 
