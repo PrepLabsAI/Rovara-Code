@@ -1,7 +1,7 @@
 // DEC 254h: GitHub sign-in. An OAuth 2 provider adapter (no ID token), the `github` method value, the subject GitHub's stable numeric user id,
 // only the primary AND verified email, and the same membership rules as every method. All GitHub calls go to a fake through the provider seam.
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { companyScoped } from "@agentx/contracts";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { developerIdentityConfigFromEnvironment, parseGithubClientSecret } from "../../packages/broker/src/aws/developer-identity.js";
@@ -269,7 +269,11 @@ describe("GitHub sign-in (DEC 254h)", () => {
     expect(start.body).not.toContain("method=github");
     await w.setup();
     await w.operator({ kind: "company-preapprove", companyId: X, email: "octo@example.test", role: "member", expiresInHours: 24 });
+    // #1680: the company has a Slack directory that would find this email; a GitHub sign-in never asks it.
+    const lookupByEmail = vi.fn(async () => ({ userId: "U0OCTO001" }));
+    w.deps.companyDirectory = vi.fn(() => ({ lookupByEmail }));
     expect((await githubSignIn(w, "octo-verified", { company: X })).refused).toBeUndefined();
+    expect(lookupByEmail).not.toHaveBeenCalled();
     expect(w.fetch.calls.filter((call) => call.includes("lookupByEmail"))).toEqual([]);
     expect(w.db.get(`DEVELOPER#${gid(1001)}`, "META")).not.toHaveProperty("slackUserId");
   });

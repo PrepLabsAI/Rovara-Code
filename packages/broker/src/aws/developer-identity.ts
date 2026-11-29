@@ -353,8 +353,8 @@ export function slackTeamCompanyFromWorkspaces(workspaces: Pick<SlackCallerWorks
 }
 
 /**
- * Resolves a company's Slack directory for OIDC email->Slack linking during sign-in (server.ts).
- * Uses the company's single bound Slack workspace; 0 or >1 workspaces answer "none", lookup faults answer "unavailable".
+ * Resolves a company's Slack directory for OIDC email->Slack linking during sign-in (server.ts). The list is read only when a lookup happens.
+ * #1680: each of the company's workspaces in order; the first found wins. Else "unavailable" when any workspace (or the list) could not answer, else "none" (no workspace: no lookup).
  */
 export function createCompanySlackDirectory(options: {
   directoryForWorkspace: (workspace: unknown) => Promise<Pick<SlackDirectory, "lookupByEmail">>;
@@ -365,9 +365,15 @@ export function createCompanySlackDirectory(options: {
       let scopes: SlackWorkspaceScope[];
       try { scopes = await options.listWorkspaces(companyId); }
       catch { return "unavailable"; }
-      if (scopes.length !== 1) return "none";
-      try { return await (await options.directoryForWorkspace(scopes[0])).lookupByEmail(email); }
-      catch { return "unavailable"; }
+      let unavailable = false;
+      for (const scope of scopes) {
+        let answer: Awaited<ReturnType<SlackDirectory["lookupByEmail"]>>;
+        try { answer = await (await options.directoryForWorkspace(scope)).lookupByEmail(email); }
+        catch { answer = "unavailable"; }
+        if (typeof answer === "object") return answer;
+        if (answer === "unavailable") unavailable = true;
+      }
+      return unavailable ? "unavailable" : "none";
     },
   });
 }

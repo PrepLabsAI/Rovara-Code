@@ -11043,13 +11043,28 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
             {
               "Action": "dynamodb:Query",
               "Condition": {
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "entityType",
+                    "teamId",
+                    "companyId",
+                    "boundAt",
+                    "boundBy",
+                  ],
+                },
                 "ForAllValues:StringLike": {
                   "dynamodb:LeadingKeys": [
                     "ORG#org_????????????????????#SLACK_WORKSPACES",
                   ],
                 },
                 "Null": {
+                  "dynamodb:Attributes": "false",
                   "dynamodb:LeadingKeys": "false",
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:Select": "SPECIFIC_ATTRIBUTES",
                 },
               },
               "Effect": "Allow",

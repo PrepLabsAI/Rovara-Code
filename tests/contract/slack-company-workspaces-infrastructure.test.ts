@@ -193,7 +193,10 @@ describe("Slack company mode (18a; #1614: always on)", () => {
         Resource: state,
         Condition: {
           "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_WORKSPACES"] },
-          Null: { "dynamodb:LeadingKeys": "false" },
+          // #1680: the view's seven attributes only (listSlackWorkspaceScopes projects exactly these).
+          "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "entityType", "teamId", "companyId", "boundAt", "boundBy"] },
+          StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+          Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" },
         },
       },
     ]);

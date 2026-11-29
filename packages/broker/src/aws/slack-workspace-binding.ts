@@ -152,8 +152,10 @@ export async function listSlackWorkspaceScopes(deps: SlackBindingDependencies, c
     const seen = new Set<string>();
     do {
       if (++pages > 10 || now() - started > 3000) throw new SlackWorkspaceRefused();
+      // #1680: exactly the view's attributes (DeveloperIdentity's ReadCompanySlackWorkspaces grant names only these).
       const answer = await deps.client.send(new QueryCommand({ TableName: deps.tableName, ConsistentRead: true, Limit: 33 - items,
         KeyConditionExpression: "pk = :pk AND begins_with(sk, :team)", ExpressionAttributeValues: { ":pk": pk, ":team": "TEAM#" },
+        ProjectionExpression: "pk, sk, entityType, teamId, companyId, boundAt, boundBy",
         ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }) }));
       bytes += Buffer.byteLength(JSON.stringify(answer) ?? "");
       if (bytes > 65_536 || now() - started > 3000) throw new SlackWorkspaceRefused();

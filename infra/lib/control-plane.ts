@@ -1097,9 +1097,12 @@ export class ControlPlaneStack extends Stack {
             sid: "ReadCompanySlackWorkspaces",
             actions: ["dynamodb:Query"],
             resources: [state.tableArn],
+            // #1680: the view's seven attributes only (slack-workspace-binding.ts listSlackWorkspaceScopes projects exactly these).
             conditions: {
               "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_WORKSPACES"] },
-              Null: { "dynamodb:LeadingKeys": "false" },
+              "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "entityType", "teamId", "companyId", "boundAt", "boundBy"] },
+              StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" },
+              Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" },
             },
           }),
         ]);
