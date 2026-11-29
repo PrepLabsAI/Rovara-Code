@@ -40,6 +40,7 @@ import { askToApply, exportChanges, runCliChange } from "./admin/changes.js";
 import { describeCompanyInvite, inviteExpiryHours, listCompanyInvites } from "./admin/company-invites.js";
 import { describeSignInClient, listSignInClients, newClientSecret, signInClientId, signInClientRegistration, signInClientUpdate, type SignInClientAddOptions, type SignInClientUpdateOptions } from "./admin/sign-in-clients.js";
 import { exportTurns, parseSince } from "./admin/turns.js";
+import { fetchAdminUsage, formatUsageText, parseUsageGroupBy, resolveUsageWindow } from "./admin/usage.js";
 import { loginWithPkce, openSystemBrowser, tokenStoreKey } from "./auth.js";
 import { loadProjectConfig } from "./config.js";
 import { developerLogout, fetchDeveloperProjects, logoutText, whoamiText } from "./developer/commands.js";
@@ -1013,6 +1014,28 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
       }, services.fetchImplementation);
       // stdout carries only the records, so the count goes to stderr.
       services.stderr.write(`${result.exported} change record${result.exported === 1 ? "" : "s"} since ${result.since}\n`);
+    });
+
+  // Issue #1705: usage per project, requester, origin or day, from GET /v1/admin/usage.
+  admin
+    .command("usage")
+    .description("show usage per project, requester, origin or day (kept 30 days; last 7 days by default)")
+    .option("--group-by <dimension>", "group by project, requester, origin or day", "project")
+    .option("--since <time>", "start time: ISO 8601 time or relative duration such as 24h or 7d (at most 30 days ago)")
+    .option("--until <time>", "end time: ISO 8601 time or relative duration such as 24h or 7d (default: now)")
+    .action(async (options: { groupBy: string; since?: string; until?: string }, command: Command) => {
+      const globals = globalOptions(command);
+      const groupBy = parseUsageGroupBy(options.groupBy);
+      const window = resolveUsageWindow(options);
+      const { settings, accessToken } = await authenticate(globals, services.tokenStore);
+      const { usage, raw } = await fetchAdminUsage({
+        controlPlaneUrl: settings.controlPlaneUrl,
+        accessToken,
+        groupBy,
+        since: window.since,
+        until: window.until,
+      }, services.fetchImplementation);
+      services.stdout.write(globals.json ? formatSuccess(raw, true) : formatUsageText(usage));
     });
 
   registerSetupCommands(program, dependencies.setup ?? realSetupContext({
