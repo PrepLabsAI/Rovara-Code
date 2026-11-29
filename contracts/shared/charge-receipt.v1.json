@@ -678,6 +678,10 @@
     "neverConfirmed": {
       "const": true,
       "description": "Missing usage settled conservatively after 24 hours; still estimated, never final."
+    },
+    "priceUnknown": {
+      "const": true,
+      "description": "OpenRouter listed no price for the model. Only on a customer-paid call (billing external_provider). The amount is the cost the provider reported (final, reported_cost), or zero when it reported nothing (estimated, missing_usage, amount 0)."
     }
   },
   "$comment": "Semantic reader additionally enforces revision predecessor, accounting periods, finality/evidence and provisional reservation invariants.",

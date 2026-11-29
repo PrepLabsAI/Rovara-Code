@@ -7,6 +7,8 @@ export interface ChargeReceiptV1 {
   version: 1; issuer: string; companyId: string; project: string; taskId: string; operationId: string; callId: string;
   providerRequestId: ChargeField<string>; revision: number; replacesRevision: number | null;
   neverConfirmed?: true;
+  /** OpenRouter listed no price for the model (a router, an unreadable price): the amount is what the provider reported, or zero when it reported nothing. Only on a customer-paid call. */
+  priceUnknown?: true;
   status: ChargeStatus; reason: ChargeReason; currency: "USD";
   amountMicros: ChargeField<number>; originalReservationMicros: ChargeField<number>;
   usage: ChargeField<ChargeUsageV1>; usageComplete: boolean;
@@ -30,10 +32,20 @@ const field = (v: unknown, valid: (v: unknown) => boolean): boolean => {
   return f.state === "available" ? keys(f, "state value") && valid(f.value) : keys(f, "state reason") && f.state === "unavailable" && ["not_measured", "missing_price", "unreadable", "restricted", "legacy_data", "not_applicable"].includes(f.reason as string);
 };
 export const chargeValue = <T>(f: ChargeField<T>): T | undefined => f.state === "available" ? f.value : undefined;
+/** The two flags a receipt may add: `neverConfirmed` and `priceUnknown` are each only `true`, and `priceUnknown` only on a customer-paid call. */
+function flagShapes(r: Record<string, unknown>): boolean {
+  return (r.neverConfirmed === undefined || r.neverConfirmed === true) && (r.priceUnknown === undefined || (r.priceUnknown === true && r.billing === "external_provider"));
+}
+const flagged = (receipt: ChargeReceiptV1): boolean => receipt.neverConfirmed === true || receipt.priceUnknown === true;
+/** What each flag allows: a never-confirmed estimate is a bounded missing-usage estimate; an unknown-price receipt is final, or an estimate of exactly zero (nothing was reported). */
+function flagsRefused(receipt: ChargeReceiptV1, amount: number | undefined, reservation: number | undefined): boolean {
+  if (receipt.neverConfirmed === true && (receipt.status !== "estimated" || receipt.reason !== "missing_usage" || receipt.usageComplete || amount === undefined || reservation === undefined || amount > reservation)) return true;
+  return receipt.priceUnknown === true && receipt.status !== "final" && (receipt.status !== "estimated" || receipt.reason !== "missing_usage" || amount !== 0);
+}
 /** Strict bounded reader; legacy estimated:false is deliberately not a receipt. */
 export function parseChargeReceiptV1(value: unknown): ChargeReceiptV1 | undefined {
   const r = object(value);
-  if (r === undefined || !keys(Object.fromEntries(Object.entries(r).filter(([key]) => key !== "neverConfirmed")), "version issuer companyId project taskId operationId callId providerRequestId revision replacesRevision status reason currency amountMicros originalReservationMicros usage usageComplete price model source payer requesterId billing billableMicros providerCostMicros occurredAt accountingDay accountingMonth recordedAt")) return undefined;
+  if (r === undefined || !keys(Object.fromEntries(Object.entries(r).filter(([key]) => key !== "neverConfirmed" && key !== "priceUnknown")), "version issuer companyId project taskId operationId callId providerRequestId revision replacesRevision status reason currency amountMicros originalReservationMicros usage usageComplete price model source payer requesterId billing billableMicros providerCostMicros occurredAt accountingDay accountingMonth recordedAt")) return undefined;
   if (r.version !== 1 || r.currency !== "USD" || !["issuer", "companyId", "project", "taskId", "operationId", "callId"].every(k => text(r[k])) || !natural(r.revision) || r.revision < 1 || (r.revision === 1 ? r.replacesRevision !== null : r.replacesRevision !== r.revision - 1)) return undefined;
   if (!["final", "estimated", "awaiting_usage"].includes(r.status as string) || !["reported_cost", "rated_usage", "derived_rate", "missing_usage", "confirmed_not_sent", "legacy_unknown"].includes(r.reason as string) || !["customer", "exempt", "external_provider"].includes(r.billing as string) || typeof r.usageComplete !== "boolean") return undefined;
   if (!iso(r.occurredAt) || !iso(r.recordedAt) || r.accountingDay !== r.occurredAt.slice(0, 10) || r.accountingMonth !== r.accountingDay.slice(0, 7)) return undefined;
@@ -42,13 +54,13 @@ export function parseChargeReceiptV1(value: unknown): ChargeReceiptV1 | undefine
   if (!field(r.price, v => { const p = object(v); return p !== undefined && keys(p, "authority version hash fetchedAt") && ["gateway", "local_provider"].includes(p.authority as string) && text(p.version) && text(p.hash) && iso(p.fetchedAt); })) return undefined;
   const m = object(r.model), s = object(r.source), p = object(r.payer);
   if (m === undefined || !keys(m, "provider modelId") || !Object.values(m).every(text) || s === undefined || !keys(s, "kind id name provider connectionRevision") || !["rovara_ai", "company_key"].includes(s.kind as string) || !Object.values(s).every(text) || p === undefined || !text(p.name) || (p.kind === "mixed" ? !keys(p, "kind name") : !keys(p, "kind id name") || !["member", "project", "agent", "chain"].includes(p.kind as string) || !text(p.id))) return undefined;
-  if (r.neverConfirmed !== undefined && r.neverConfirmed !== true) return undefined;
+  if (!flagShapes(r)) return undefined;
   const receipt = r as unknown as ChargeReceiptV1;
   const amount = chargeValue(receipt.amountMicros), reservation = chargeValue(receipt.originalReservationMicros), billable = chargeValue(receipt.billableMicros);
   if (receipt.usageComplete && receipt.usage.state !== "available") return undefined;
   if (receipt.status === "awaiting_usage" && (receipt.reason !== "missing_usage" || amount !== reservation || (receipt.billing === "customer" && billable !== undefined))) return undefined;
-  if (receipt.status === "estimated" && !["derived_rate", "legacy_unknown"].includes(receipt.reason) && !(receipt.reason === "missing_usage" && receipt.neverConfirmed === true)) return undefined;
-  if (receipt.neverConfirmed === true && (receipt.status !== "estimated" || receipt.reason !== "missing_usage" || receipt.usageComplete || amount === undefined || reservation === undefined || amount > reservation)) return undefined;
+  if (receipt.status === "estimated" && !["derived_rate", "legacy_unknown"].includes(receipt.reason) && !(receipt.reason === "missing_usage" && flagged(receipt))) return undefined;
+  if (flagsRefused(receipt, amount, reservation)) return undefined;
   if (receipt.status === "final" && (amount === undefined || !["reported_cost", "rated_usage", "confirmed_not_sent"].includes(receipt.reason))) return undefined;
   if (receipt.reason === "confirmed_not_sent" && (receipt.status !== "final" || amount !== 0)) return undefined;
   if (receipt.reason === "rated_usage" && (!receipt.usageComplete || receipt.price.state !== "available")) return undefined;
