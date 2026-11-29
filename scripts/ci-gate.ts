@@ -19,17 +19,23 @@ const REUSED_RUN = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/ac
 const SCOPES = ["all", "changed", "none"];
 const BOOLEANS = ["true", "false"];
 
+/** What each job must have done, or the reason the plan is not trusted. */
+type Expected = { expected: Record<string, "success" | "skipped"> } | { problem: string };
+
+// #1262: a merge-queue run of byte-identical code stands on the pull request's own pass: nothing but the plan and this gate runs, and the plan names that run.
+function reuseResults(plan: PlanOutputs, event: string | undefined): Expected {
+  const { docs_only: docsOnly, tests, lint, linux, release, worker_image: workerImage } = plan;
+  if (event !== "merge_group") return { problem: `the plan says reuse, but only a merge-queue run may reuse (this is ${JSON.stringify(event ?? "")})` };
+  if (!(tests === "none" && lint === "none" && linux === "false" && release === "false" && workerImage === "false" && docsOnly === "false")) return { problem: `the plan says reuse but still runs part of the suite (tests ${tests}, lint ${lint}, linux ${linux}, release ${release}, worker_image ${workerImage}, docs_only ${docsOnly})` };
+  if (plan.reuse_run === undefined || !REUSED_RUN.test(plan.reuse_run)) return { problem: `the plan says reuse but names no run (${JSON.stringify(plan.reuse_run)})` };
+  return { expected: Object.fromEntries(GATED_JOBS.map((job) => [job, "skipped" as const])) };
+}
+
 /** What each job's result must be, from the plan: "success" when the plan needs the job, "skipped" when it skipped the job by design. Or a reason the plan itself is not trusted. */
-export function expectedResults(plan: PlanOutputs, event?: string): { expected: Record<string, "success" | "skipped"> } | { problem: string } {
+export function expectedResults(plan: PlanOutputs, event?: string): Expected {
   const { mode, docs_only: docsOnly, tests, lint, linux, release, worker_image: workerImage } = plan;
   if (mode === undefined || !MODES.includes(mode)) return { problem: `the plan's mode is ${JSON.stringify(mode)}, not full, affected or reuse` };
-  // #1262: a merge-queue run of byte-identical code stands on the pull request's own pass: nothing but the plan and this gate runs, and the plan names that run.
-  if (mode === "reuse") {
-    if (event !== "merge_group") return { problem: `the plan says reuse, but only a merge-queue run may reuse (this is ${JSON.stringify(event ?? "")})` };
-    if (!(tests === "none" && lint === "none" && linux === "false" && release === "false" && workerImage === "false" && docsOnly === "false")) return { problem: `the plan says reuse but still runs part of the suite (tests ${tests}, lint ${lint}, linux ${linux}, release ${release}, worker_image ${workerImage}, docs_only ${docsOnly})` };
-    if (plan.reuse_run === undefined || !REUSED_RUN.test(plan.reuse_run)) return { problem: `the plan says reuse but names no run (${JSON.stringify(plan.reuse_run)})` };
-    return { expected: Object.fromEntries(GATED_JOBS.map((job) => [job, "skipped" as const])) };
-  }
+  if (mode === "reuse") return reuseResults(plan, event);
   if (tests === undefined || !SCOPES.includes(tests)) return { problem: `the plan's tests is ${JSON.stringify(tests)}, not all, changed or none` };
   if (lint === undefined || !SCOPES.includes(lint)) return { problem: `the plan's lint is ${JSON.stringify(lint)}, not all, changed or none` };
   for (const [name, value] of [["docs_only", docsOnly], ["linux", linux], ["release", release], ["worker_image", workerImage]] as const) {
