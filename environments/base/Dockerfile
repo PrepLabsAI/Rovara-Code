@@ -48,7 +48,7 @@ ARG GRADLE_VERSION=9.9.1
 ARG DOTNET_SDK_VERSION=10.0.404
 ARG RUSTUP_VERSION=1.29.2
 ARG RUST_VERSION=1.100.0
-# xz-utils: mise unpacks Node's .tar.xz with it (the slim base has none); unzip: Gradle's distribution is a zip.
+# xz-utils: Node's archives are .tar.xz (the slim base has no xz); unzip: Gradle's distribution is a zip.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -70,7 +70,7 @@ RUN set -eu; \
     tar -xzf /tmp/uv.tgz -C /tmp; \
     install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv; \
     install -m 0755 /tmp/uv-x86_64-unknown-linux-gnu/uvx /usr/local/bin/uvx
-# mise: the installer of the default Node, Python and Go below, and (PR-5) of the versions a repository asks for at getting-ready. The binary lives under /opt/rovara/bin,
+# mise: (PR-5) the installer of the versions a repository asks for at getting-ready; the default Node, Python and Go are NOT installed through it (see below). The binary lives under /opt/rovara/bin,
 # which is on no PATH: a mise shim reads the repository's own version files when it runs, so tasks never go through mise (X86 design section 3.3).
 RUN set -eu; \
     curl -fsSL -o /tmp/mise "https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64"; \
@@ -103,17 +103,34 @@ RUN set -eu; \
     chmod +x /tmp/rustup-init; \
     RUSTUP_HOME=/opt/rovara/rust CARGO_HOME=/tmp/cargo-home /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"; \
     test -x "/opt/rovara/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/bin/cargo"
-# The most volatile layer of this stage last: a change to mise.toml reinstalls only the mise-managed tools.
-# The default versions, from the ONE file that names them. TODO(mise.lock): once `mise lock --platform linux-x64` has been run and environments/base/mise.lock committed,
-# copy it beside mise.toml and set MISE_LOCKED=1 on the install below, so every archive is also pinned by checksum in this repository. Until then mise's core backends
-# check each archive against the upstream project's own published checksum file.
-WORKDIR /opt/mise-src
-COPY environments/base/mise.toml ./mise.toml
+# The default Node 20 and 24, Python 3.12 and Go: unpacked from vendor archives pinned by SHA-256 in this repository, into the folders mise would use
+# (/opt/mise/installs/<tool>/<version>), so nothing here asks a network origin to vouch for itself. The versions are the ones environments/base/mise.toml names (a
+# test keeps the two in step); mise stays in the image only for the resolver of PR-5, which will also own the lock file (`mise lock`, MISE_LOCKED=1). The Python archive
+# is python-build-standalone's `install_only_stripped` build, the one mise installs.
+ARG NODE20_VERSION=20.20.2
+ARG NODE24_VERSION=24.22.3
+ARG PYTHON_VERSION=3.12.16
+ARG PYTHON_BUILD_TAG=20261124
+ARG GO_VERSION=1.26.11
 RUN set -eu; \
-    export MISE_DATA_DIR=/opt/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_YES=1 MISE_TRUSTED_CONFIG_PATHS=/opt/mise-src; \
-    /opt/rovara/bin/mise install; \
-    rm -rf /tmp/mise-cache /opt/mise/downloads; \
-    for tool in node/20.*.*/bin/node node/24.*.*/bin/node python/3.12.*/bin/python3.12 go/*.*.*/bin/go; do ls /opt/mise/installs/$tool >/dev/null; done
+    install -d /opt/mise/installs/node /opt/mise/installs/python /opt/mise/installs/go; \
+    curl -fsSL -o /tmp/node20.txz "https://nodejs.org/dist/v$NODE20_VERSION/node-v$NODE20_VERSION-linux-x64.tar.xz"; \
+    echo "df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d  /tmp/node20.txz" | sha256sum -c -; \
+    mkdir "/opt/mise/installs/node/$NODE20_VERSION"; \
+    tar -xJf /tmp/node20.txz -C "/opt/mise/installs/node/$NODE20_VERSION" --strip-components=1 --no-same-owner; \
+    curl -fsSL -o /tmp/node24.txz "https://nodejs.org/dist/v$NODE24_VERSION/node-v$NODE24_VERSION-linux-x64.tar.xz"; \
+    echo "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb  /tmp/node24.txz" | sha256sum -c -; \
+    mkdir "/opt/mise/installs/node/$NODE24_VERSION"; \
+    tar -xJf /tmp/node24.txz -C "/opt/mise/installs/node/$NODE24_VERSION" --strip-components=1 --no-same-owner; \
+    curl -fsSL -o /tmp/python.tgz "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_BUILD_TAG/cpython-$PYTHON_VERSION%2B$PYTHON_BUILD_TAG-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; \
+    echo "7e1adaea26c959d13aa1120be1ae62a1ea1bb52adcb382679fffe9217e22adff  /tmp/python.tgz" | sha256sum -c -; \
+    mkdir "/opt/mise/installs/python/$PYTHON_VERSION"; \
+    tar -xzf /tmp/python.tgz -C "/opt/mise/installs/python/$PYTHON_VERSION" --strip-components=1 --no-same-owner; \
+    curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz"; \
+    echo "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec  /tmp/go.tgz" | sha256sum -c -; \
+    mkdir "/opt/mise/installs/go/$GO_VERSION"; \
+    tar -xzf /tmp/go.tgz -C "/opt/mise/installs/go/$GO_VERSION" --strip-components=1 --no-same-owner; \
+    for tool in node/$NODE20_VERSION/bin/node node/$NODE24_VERSION/bin/node python/$PYTHON_VERSION/bin/python3.12 go/$GO_VERSION/bin/go; do test -x "/opt/mise/installs/$tool"; done
 RUN chmod -R go-w /opt/rovara /opt/mise
 
 FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5

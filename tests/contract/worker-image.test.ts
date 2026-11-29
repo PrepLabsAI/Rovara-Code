@@ -61,8 +61,9 @@ describe("the worker image", () => {
     expect(dockerfile).not.toMatch(/TARGETARCH|arm64|aarch64/i);
   });
 
-  // Supply chain: every archive the image downloads is checked against a SHA-256 or SHA-512 in this repository before it is unpacked or run. (Node, Python and Go
-  // come through mise's own checksum-verifying backends, from the versions in mise.toml; Rust's components are checked by rustup against the pinned release.)
+  // Supply chain: every archive the image downloads is checked against a SHA-256 or SHA-512 in this repository before it is unpacked or run, Node 20 and 24, Python and Go
+  // included (they are not installed through mise: its core backends would take each checksum from the archive's own origin). Rust's components are checked by rustup
+  // against the pinned release.
   it("checks every downloaded file against a pinned checksum before it is unpacked or installed", () => {
     const downloads = [...toolsStage.matchAll(/curl -fsSL -o (\/tmp\/[\w.-]+) /g)].map((match) => match[1]!);
     expect(downloads.length).toBeGreaterThanOrEqual(10);
@@ -72,7 +73,7 @@ describe("the worker image", () => {
       expect(checked, `${file} has no checksum check`).not.toBeNull();
       expect(checked!.index, file).toBeGreaterThan(toolsStage.indexOf(`-o ${file} `));
       // Whatever uses the file comes after the check.
-      const use = toolsStage.search(new RegExp(`(tar -xz?f|unzip -q|install -[A-Za-z0-9 ]+|chmod \\+x|\\./)\\s*${file.replace(/\./g, "\\.")}`));
+      const use = toolsStage.search(new RegExp(`(tar -x[zJ]?f|unzip -q|install -[A-Za-z0-9 ]+|chmod \\+x|\\./)\\s*${file.replace(/\./g, "\\.")}`));
       if (use !== -1) expect(use, file).toBeGreaterThan(checked!.index);
     }
   });
@@ -88,11 +89,17 @@ describe("the worker image", () => {
     expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uvx /usr/local/bin/uvx");
   });
 
-  // X86: one file names the default versions mise installs, and mise itself is pinned.
-  it("installs the default Node, Python and Go from environments/base/mise.toml with a pinned mise, and keeps mise off every PATH", () => {
+  // X86: one file names the default versions, the Dockerfile unpacks exactly those from SHA-pinned archives, and mise itself is pinned (for PR-5) but never run at build.
+  it("unpacks the default Node 20 and 24, Python and Go from SHA-pinned archives at the versions environments/base/mise.toml names, with a pinned mise kept off every PATH", () => {
     expect(toolsStage).toContain("ARG MISE_VERSION=v2026.11.8");
-    expect(toolsStage).toContain("COPY environments/base/mise.toml ./mise.toml");
-    expect(toolsStage).toMatch(/\/opt\/rovara\/bin\/mise install/);
+    expect(toolsStage).not.toMatch(/bin\/mise install|MISE_DATA_DIR|COPY environments\/base\/mise.toml/);
+    expect(toolsStage).toContain(`ARG NODE20_VERSION=${mise.node![0]}`);
+    expect(toolsStage).toContain(`ARG NODE24_VERSION=${mise.node![1]}`);
+    expect(toolsStage).toContain(`ARG PYTHON_VERSION=${mise.python![0]}`);
+    expect(toolsStage).toContain(`ARG GO_VERSION=${mise.go![0]}`);
+    // Each of the four archives is checked by hash before it is unpacked (the generic check above covers the order); none comes from a mutable "latest" URL.
+    for (const file of ["/tmp/node20.txz", "/tmp/node24.txz", "/tmp/python.tgz", "/tmp/go.tgz"]) expect(toolsStage, file).toMatch(new RegExp(`echo "[0-9a-f]{64}  ${file.replace(/\./g, "\\.")}" \\| sha256sum -c -`));
+    expect(toolsStage).not.toMatch(/\/latest\/|latest-release/);
     expect(Object.keys(mise).sort()).toEqual(["go", "node", "python"]);
     for (const version of Object.values(mise).flat()) expect(version, "exact versions only").toMatch(/^\d+\.\d+\.\d+$/);
     // The mise binary is not linked into /usr/local/bin and no ENV puts it, its shims or any language on PATH.
