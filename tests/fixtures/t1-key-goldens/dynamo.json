@@ -108,6 +108,12 @@
           "ownerKey": "<hex64#2>",
           "conversationId": "10000000-0000-4000-8000-000000000003",
           "startingRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "charge": {
             "member": {
               "pk": "DEVELOPER_LIMIT#local-owner",
@@ -248,6 +254,12 @@
           "ownerKey": "<hex64#2>",
           "projectName": "payments",
           "projectRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "status": "PREPARING",
           "activeOperationId": "10000000-0000-4000-8000-000000000004",
           "fence": 1,
@@ -285,7 +297,7 @@
           }
         }
       ],
-      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"STARTING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"ACCEPTED\"}]}",
+      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"STARTING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"ACCEPTED\"}],\"environment\":[{\"repo\":\"demo\",\"state\":\"not_set_up\"}]}",
       "listTasksJson": "{\"tasks\":[{\"pk\":\"DEVELOPER#local-owner\",\"sk\":\"TASK#2026-11-09T10:00:00.000Z#10000000-0000-4000-8000-000000000001\",\"entityType\":\"DEVELOPER_TASK_INDEX\",\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"orgId\":\"org_00000000000000000000\",\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"client\":\"an AI tool\",\"status\":\"STARTING\",\"shared\":false,\"startingRevision\":1,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\"}]}",
       "workspaceOperationsJson": "[{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000004\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"ACCEPTED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"}}]",
       "workspaceOperationsWithoutKeysJson": "[{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"ACCEPTED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"}}]"
@@ -400,6 +412,12 @@
           "ownerKey": "<hex64#2>",
           "conversationId": "10000000-0000-4000-8000-000000000003",
           "startingRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "charge": {
             "member": {
               "pk": "DEVELOPER_LIMIT#local-owner",
@@ -552,6 +570,12 @@
           "ownerKey": "<hex64#2>",
           "projectName": "payments",
           "projectRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "status": "PREPARING",
           "activeOperationId": "10000000-0000-4000-8000-000000000004",
           "fence": 1,
@@ -596,7 +620,7 @@
           "deliveredAt": "2026-11-09T10:01:10.000Z"
         }
       ],
-      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"STARTING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"DISPATCHING\"}]}",
+      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"STARTING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"DISPATCHING\"}],\"environment\":[{\"repo\":\"demo\",\"state\":\"not_set_up\"}]}",
       "listTasksJson": "{\"tasks\":[{\"pk\":\"DEVELOPER#local-owner\",\"sk\":\"TASK#2026-11-09T10:00:00.000Z#10000000-0000-4000-8000-000000000001\",\"entityType\":\"DEVELOPER_TASK_INDEX\",\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"orgId\":\"org_00000000000000000000\",\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"client\":\"an AI tool\",\"status\":\"STARTING\",\"shared\":false,\"startingRevision\":1,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:00:00.000Z\"}]}",
       "workspaceOperationsJson": "[{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000004\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"DISPATCHING\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:01:10.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"}]",
       "workspaceOperationsWithoutKeysJson": "[{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"DISPATCHING\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:01:10.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"}]"
@@ -719,6 +743,12 @@
           "ownerKey": "<hex64#2>",
           "conversationId": "10000000-0000-4000-8000-000000000003",
           "startingRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "charge": {
             "member": {
               "pk": "DEVELOPER_LIMIT#local-owner",
@@ -886,6 +916,12 @@
           "ownerKey": "<hex64#2>",
           "projectName": "payments",
           "projectRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "status": "BUSY",
           "activeOperationId": "10000000-0000-4000-8000-000000000007",
           "fence": 2,
@@ -960,7 +996,7 @@
           }
         }
       ],
-      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"RUNNING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"ACCEPTED\"}]}",
+      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"RUNNING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"ACCEPTED\"}],\"environment\":[{\"repo\":\"demo\",\"state\":\"not_set_up\"}]}",
       "listTasksJson": "{\"tasks\":[{\"pk\":\"DEVELOPER#local-owner\",\"sk\":\"TASK#2026-11-09T10:00:00.000Z#10000000-0000-4000-8000-000000000001\",\"entityType\":\"DEVELOPER_TASK_INDEX\",\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"orgId\":\"org_00000000000000000000\",\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"client\":\"an AI tool\",\"status\":\"RUNNING\",\"shared\":false,\"startingRevision\":1,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\"}]}",
       "workspaceOperationsJson": "[{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000004\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000007\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"ACCEPTED\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"}}]",
       "workspaceOperationsWithoutKeysJson": "[{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"ACCEPTED\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"}}]"
@@ -1087,6 +1123,12 @@
           "ownerKey": "<hex64#2>",
           "conversationId": "10000000-0000-4000-8000-000000000003",
           "startingRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "charge": {
             "member": {
               "pk": "DEVELOPER_LIMIT#local-owner",
@@ -1266,6 +1308,12 @@
           "ownerKey": "<hex64#2>",
           "projectName": "payments",
           "projectRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "status": "BUSY",
           "activeOperationId": "10000000-0000-4000-8000-000000000007",
           "fence": 2,
@@ -1342,7 +1390,7 @@
           "deliveredAt": "2026-11-09T10:02:20.000Z"
         }
       ],
-      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"RUNNING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"DISPATCHING\"}]}",
+      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"RUNNING\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"DISPATCHING\"}],\"environment\":[{\"repo\":\"demo\",\"state\":\"not_set_up\"}]}",
       "listTasksJson": "{\"tasks\":[{\"pk\":\"DEVELOPER#local-owner\",\"sk\":\"TASK#2026-11-09T10:00:00.000Z#10000000-0000-4000-8000-000000000001\",\"entityType\":\"DEVELOPER_TASK_INDEX\",\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"orgId\":\"org_00000000000000000000\",\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"client\":\"an AI tool\",\"status\":\"RUNNING\",\"shared\":false,\"startingRevision\":1,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\"}]}",
       "workspaceOperationsJson": "[{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000004\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000007\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"DISPATCHING\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:02:20.000Z\"}]",
       "workspaceOperationsWithoutKeysJson": "[{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"DISPATCHING\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:02:20.000Z\"}]"
@@ -1465,6 +1513,12 @@
           "ownerKey": "<hex64#2>",
           "conversationId": "10000000-0000-4000-8000-000000000003",
           "startingRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "charge": {
             "member": {
               "pk": "DEVELOPER_LIMIT#local-owner",
@@ -1632,6 +1686,12 @@
           "ownerKey": "<hex64#2>",
           "projectName": "payments",
           "projectRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "status": "READY",
           "activeOperationId": null,
           "fence": 2,
@@ -1713,7 +1773,7 @@
           }
         }
       ],
-      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"SUCCEEDED\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"SUCCEEDED\"}]}",
+      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"SUCCEEDED\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"SUCCEEDED\"}],\"environment\":[{\"repo\":\"demo\",\"state\":\"not_set_up\"}]}",
       "listTasksJson": "{\"tasks\":[{\"pk\":\"DEVELOPER#local-owner\",\"sk\":\"TASK#2026-11-09T10:00:00.000Z#10000000-0000-4000-8000-000000000001\",\"entityType\":\"DEVELOPER_TASK_INDEX\",\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"orgId\":\"org_00000000000000000000\",\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"client\":\"an AI tool\",\"status\":\"SUCCEEDED\",\"shared\":false,\"startingRevision\":1,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\"}]}",
       "workspaceOperationsJson": "[{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000004\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000007\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"SUCCEEDED\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:02:20.000Z\",\"result\":{\"outcome\":{\"kind\":\"ended\"}}}]",
       "workspaceOperationsWithoutKeysJson": "[{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"SUCCEEDED\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:02:20.000Z\",\"result\":{\"outcome\":{\"kind\":\"ended\"}}}]"
@@ -1824,6 +1884,12 @@
           "ownerKey": "<hex64#2>",
           "conversationId": "10000000-0000-4000-8000-000000000003",
           "startingRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "charge": {
             "member": {
               "pk": "DEVELOPER_LIMIT#local-owner",
@@ -1994,6 +2060,12 @@
           "ownerKey": "<hex64#2>",
           "projectName": "payments",
           "projectRevision": 1,
+          "environmentPin": [
+            {
+              "repo": "demo",
+              "state": "not_set_up"
+            }
+          ],
           "status": "CLOSED",
           "activeOperationId": null,
           "fence": 3,
@@ -2076,7 +2148,7 @@
           }
         }
       ],
-      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"CLOSED\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\",\"closedAt\":\"2026-11-09T10:03:30.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"SUCCEEDED\"}]}",
+      "taskViewJson": "{\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"owner\":{\"developerId\":\"local-owner\",\"name\":\"Local owner\"},\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"status\":\"CLOSED\",\"closing\":false,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"startingRevision\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\",\"closedAt\":\"2026-11-09T10:03:30.000Z\",\"operations\":[{\"id\":\"10000000-0000-4000-8000-000000000004\",\"kind\":\"prepare\",\"status\":\"SUCCEEDED\"},{\"id\":\"10000000-0000-4000-8000-000000000007\",\"kind\":\"task\",\"status\":\"SUCCEEDED\"}],\"environment\":[{\"repo\":\"demo\",\"state\":\"not_set_up\"}]}",
       "listTasksJson": "{\"tasks\":[{\"pk\":\"DEVELOPER#local-owner\",\"sk\":\"TASK#2026-11-09T10:00:00.000Z#10000000-0000-4000-8000-000000000001\",\"entityType\":\"DEVELOPER_TASK_INDEX\",\"taskId\":\"10000000-0000-4000-8000-000000000001\",\"orgId\":\"org_00000000000000000000\",\"project\":\"payments\",\"title\":\"Add a health endpoint\",\"client\":\"an AI tool\",\"status\":\"CLOSED\",\"shared\":false,\"startingRevision\":1,\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\"}]}",
       "workspaceOperationsJson": "[{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000004\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"pk\":\"WORKSPACE#10000000-0000-4000-8000-000000000002\",\"sk\":\"OPERATION#10000000-0000-4000-8000-000000000007\",\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"SUCCEEDED\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:02:20.000Z\",\"result\":{\"outcome\":{\"kind\":\"ended\"}}}]",
       "workspaceOperationsWithoutKeysJson": "[{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000004\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"prepare\",\"requestId\":\"10000000-0000-4000-8000-000000000005\",\"payloadHash\":\"<hex64#4>\",\"status\":\"SUCCEEDED\",\"fence\":1,\"createdAt\":\"2026-11-09T10:00:00.000Z\",\"updatedAt\":\"2026-11-09T10:02:20.000Z\",\"dispatch\":{\"kind\":\"prepare\",\"projectRevision\":1,\"payload\":{\"setupMode\":\"best_effort\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:01:10.000Z\"},{\"entityType\":\"OPERATION\",\"companyId\":\"org_00000000000000000000\",\"eventSequence\":0,\"id\":\"10000000-0000-4000-8000-000000000007\",\"workspaceId\":\"10000000-0000-4000-8000-000000000002\",\"orgId\":\"org_00000000000000000000\",\"kind\":\"task\",\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"requestId\":\"10000000-0000-4000-8000-000000000006\",\"payloadHash\":\"<hex64#5>\",\"status\":\"SUCCEEDED\",\"fence\":2,\"createdAt\":\"2026-11-09T10:02:20.000Z\",\"updatedAt\":\"2026-11-09T10:03:30.000Z\",\"dispatch\":{\"kind\":\"task\",\"projectRevision\":1,\"payload\":{\"conversationId\":\"10000000-0000-4000-8000-000000000003\",\"prompt\":\"Add a health endpoint\"}},\"requester\":{\"personId\":\"local-owner\",\"provider\":\"local-owner\"},\"machineId\":\"m-00000000-0000-4000-8000-000000000004\",\"deliveredAt\":\"2026-11-09T10:02:20.000Z\",\"result\":{\"outcome\":{\"kind\":\"ended\"}}}]"
