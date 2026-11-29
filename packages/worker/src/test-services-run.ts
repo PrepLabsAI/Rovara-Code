@@ -1456,7 +1456,7 @@ export async function startPrepareTestServices(input: { options: PrepareTestServ
           try {
             await runners.freshServices?.(signal);
           } catch {
-            return { exitCode: -1, stdout: "", stderr: "AgentX did not run this check: the test services could not be put back as they were seeded." };
+            return { exitCode: -1, stdout: "", stderr: "Rovara did not run this check: the test services could not be put back as they were seeded." };
           }
           const result = await runners.runProjectCommand(command, signal);
           return { exitCode: result.exitCode ?? -1, timedOut: result.timedOut, stdout: result.stdout, stderr: result.stderr };

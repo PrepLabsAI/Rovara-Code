@@ -31,6 +31,15 @@ describe("the Code API package's inlined standing words equal Code's own", () =>
     expect(row.response!.parse({ task: { standing: "garbage" } })).toEqual({ task: {} });
     expect(TaskStandingWireSchema.safeParse(standing).success).toBe(true);
   });
+
+  it("the task read names the limit a spending stop stopped the task at (`workflow.stop`, `operations[].stopLimit`) and reads it tolerantly: a Code without them reads, a value that does not read is dropped, the words and other members pass", () => {
+    const row = ROUTES.find((route) => route.id === "tasks.read")!;
+    const stopped = { task: { workflow: { state: "BLOCKED", blockReason: "The words.", stop: { limit: "project_task" }, stage: "UNDERSTAND" }, operations: [{ id: "a", status: "CANCELLED", stopLimit: "project_task" }, { id: "b", status: "SUCCEEDED" }] } };
+    expect(row.response!.parse(stopped)).toMatchObject(stopped);
+    expect(row.response!.parse({ task: { workflow: { stop: { limit: "from-the-future" } } } })).toMatchObject({ task: { workflow: { stop: { limit: "from-the-future" } } } });
+    expect(row.response!.parse({ task: { workflow: { state: "RUNNING" }, taskId: "x" } })).toEqual({ task: { workflow: { state: "RUNNING" }, taskId: "x" } });
+    expect(row.response!.parse({ task: { workflow: { stop: "garbage" }, operations: [{ id: "a", stopLimit: 7 }] } })).toEqual({ task: { workflow: {}, operations: [{ id: "a" }] } });
+  });
 });
 
 // M1 STATUS (Code part): Cloud draws Code's words. The status states, their words and the one line that says them are the package's (a client builds against them); Code's contracts re-export them, so there is one implementation.

@@ -1,4 +1,4 @@
-import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, DESIGN_REVIEW_WORKER_FEATURE, ROVARA_SKILLS_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, WIKI_AGENT_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, TASK_FLAKY_RERUN_FEATURE, NIGHTLY_RUN_FEATURE, SECOND_REVIEWER_FEATURE, SETUP_AGENT_FEATURE, SETUP_CARRY_OVER_FEATURE, SETUP_RECIPES_FEATURE, STANDING_INSTRUCTIONS_FEATURE, WIKI_BUILD_FEATURE, TEST_ENV_BASELINE_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, type WorkerInvocationFeature } from "@agentx/contracts";
+import { CANCEL_REASON_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, DESIGN_REVIEW_WORKER_FEATURE, ROVARA_SKILLS_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, WIKI_AGENT_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, TASK_FLAKY_RERUN_FEATURE, NIGHTLY_RUN_FEATURE, SECOND_REVIEWER_FEATURE, SETUP_AGENT_FEATURE, SETUP_CARRY_OVER_FEATURE, SETUP_RECIPES_FEATURE, STANDING_INSTRUCTIONS_FEATURE, WIKI_BUILD_FEATURE, TEST_ENV_BASELINE_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, type WorkerInvocationFeature } from "@agentx/contracts";
 
 /**
  * The optional invocation fields this worker implements, listed by hand and advertised on /ping. WORKER_INVOCATION_FEATURES
@@ -126,5 +126,7 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   TEST_ENV_MULTI_REPO_FEATURE,
   // L4-EVP: the eval's changed-prompt classifier reads the project's confirmed prompt locations, region by region where it can (verification/eval-changed-prompt.ts).
   EVAL_PROMPT_LOCATIONS_FEATURE,
+  // A cancel for a run a spending limit stopped carries the limit's words (`payload.reason`), and the run's last line says them (run-task.ts `stoppedLine`).
+  CANCEL_REASON_FEATURE,
   // Test services (`task.testServices.v1`) is NOT listed here: it is advertised only by a worker that has a test-services configuration (test-services-run.ts `testServicesAdvertisedFeatures`, added in main.ts).
 ] as const satisfies readonly WorkerInvocationFeature[];

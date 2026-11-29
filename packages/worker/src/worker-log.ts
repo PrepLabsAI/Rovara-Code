@@ -203,6 +203,21 @@ export function logTerminalCallbackFailed(sink: WorkerLogSink, input: TerminalCa
   });
 }
 
+/**
+ * An operation's end that the journal could not take (a disk fault, or a result already written that this end could not replace): the worker goes on and reports the end it knows. The line carries ids, the kind, the end
+ * and the failure's code and class, never the message.
+ */
+export function logJournalEndNotRecorded(sink: WorkerLogSink, input: { invocation: WorkerInvocation; outcome: string; error: unknown }): void {
+  write(sink, "error", () => ({
+    component: "worker",
+    event: "journal.end_not_recorded",
+    kind: checked(input.invocation.kind, ENUM_VALUE) ?? "unknown",
+    invocationId: checked(input.invocation.operationId, ID),
+    outcome: input.outcome.toLowerCase(),
+    ...describeFailure(input.error),
+  }));
+}
+
 export interface WorkerFailureDescription {
   errorCode?: string;
   errorClass: WorkerErrorClass;

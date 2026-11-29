@@ -174,7 +174,7 @@ export function withMultiRepoChecks(input: MultiRepoChecks, base: CheckRunners, 
             },
             runProjectCommand: (command, stop, session) => base.runProjectCommand(mapped(command), stop, session),
             async runAgentCommand(replay, timeoutMs, stop) {
-              if (matchTestCommand(replay) !== replay) throw new CheckNotRunError("AgentX replays only a simple test command, and this is not one.");
+              if (matchTestCommand(replay) !== replay) throw new CheckNotRunError("Rovara replays only a simple test command, and this is not one.");
               const cd = /^cd (\S+) && (.+)$/s.exec(replay);
               const parsed = parseCommandLine(cd?.[2] ?? replay, cd?.[1] ?? ".", timeoutMs / 1_000);
               const words = [parsed.executable, ...parsed.args];

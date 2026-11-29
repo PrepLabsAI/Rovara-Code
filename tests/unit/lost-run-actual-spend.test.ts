@@ -123,6 +123,33 @@ describe("a lost run is counted at what the gateway says it actually spent", () 
     expect(await booking.bookOperationEvents(operation as never, [late as never])).toEqual({ booked: 0, unreadable: 0 });
     expect(await w.total()).toBe(1_000_000);
   });
+
+  // STOP-SHOW: a task stopped at a tiny limit showed twice the gateway's figure after its worker crashed and the run-lost sweep ended the run. What a person is shown must be the run's spend once.
+  it("a run stopped at its limit whose worker crashed counts what it spent once: its three checkpoints and the gateway's record are the same calls, and a late end report adds nothing", async () => {
+    const w = await world({ hold: 5_000_000, reader: async () => charges({ actualMicros: 16_966, calls: 3 }) });
+    const id = await w.addRun({ status: "CANCELLED", lost: false });
+    for (const [label, micros] of [["cp1", 4_634], ["cp2", 4_635], ["cp3", 7_697]] as const) await w.book(id, micros, label);
+    expect(await w.total(), "what the checkpoints booked").toBe(16_966);
+    // The sweep's end: the run is marked unflushed (nothing is booked), and the spend read settles it at the gateway's figure.
+    await endUnflushed({ store: w.store, companyId: A, moneyStop: w.moneyStop, log: undefined } as never, (await w.store.get(operationKey(A, w.workspaceId, id)))! as never);
+    expect(await w.total(), "the sweep's end books nothing").toBe(16_966);
+    expect(await w.read()).toBe(0.016966);
+    expect(await w.read()).toBe(0.016966);
+    expect(await w.total()).toBe(16_966);
+    const booking = createUsageBooking({ store: w.store, metering: exactMeter, now: w.now });
+    const late = { type: "usage", timestamp: new Date(START).toISOString(), payload: { schemaVersion: 1, outcome: "CANCELLED", provider: "anthropic", modelId: "m", cacheRetention: "short", tokens: { input: 16_966, output: 0, cacheRead: 0, cacheWrite: 0, total: 16_966 }, cacheReadRatio: 0, costUsd: null, final: true } };
+    expect(await booking.bookOperationEvents({ id, workspaceId: w.workspaceId, companyId: A }, [late as never])).toEqual({ booked: 0, unreadable: 0 });
+    expect(await w.total()).toBe(16_966);
+  });
+
+  it("with no gateway figure to ask, a stopped run's checkpoints are part of what is counted for it (the hold's room), never counted on top of it", async () => {
+    const w = await world({ hold: 3_000_000 });
+    const id = await w.addRun({ status: "CANCELLED", lost: false });
+    await w.book(id, 16_966, "cp1");
+    await endUnflushed({ store: w.store, companyId: A, moneyStop: w.moneyStop, log: undefined } as never, (await w.store.get(operationKey(A, w.workspaceId, id)))! as never);
+    expect(await w.read()).toBe(3);
+    expect(await w.total()).toBe(3_000_000);
+  });
 });
 
 describe("a task closed with a lost run (S1: unknown, not a marked $0) is reconciled by the settler", () => {

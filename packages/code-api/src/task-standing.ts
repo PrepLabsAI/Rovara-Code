@@ -88,3 +88,14 @@ export const TaskListRowStatusSchema = z.object({
   statusView: TaskStatusReaderSchema.optional().catch(undefined),
 }).passthrough();
 export type TaskListRowStatus = z.infer<typeof TaskListRowStatusSchema>;
+
+/**
+ * The limit a spending stop stopped a task at, as the task read says it (`GET /v1/dev/tasks/{taskId}`), beside the words that are unchanged: `workflow.stop` (the blocked step's limit, present only while the step is blocked by that stop) and,
+ * on each `operations` entry the answer carries, `stopLimit` (the limit that stopped that run). `limit` is a plain string a client reads against the limits it knows (`task`, `project_task`, `company_day`, `org`, `member`, `project`, `upkeep`, `other`):
+ * a limit a newer Code adds still reads. Tolerant like the rest of the read: a value that does not read is absent, never a parse failure, and every other member passes through.
+ */
+export const TaskStopReadSchema = z.object({
+  workflow: z.object({ stop: z.object({ limit: z.string().min(1).max(40) }).passthrough().optional().catch(undefined) }).passthrough().optional().catch(undefined),
+  operations: z.array(z.object({ stopLimit: z.string().min(1).max(40).optional().catch(undefined) }).passthrough()).optional().catch(undefined),
+}).passthrough();
+export type TaskStopRead = z.infer<typeof TaskStopReadSchema>;

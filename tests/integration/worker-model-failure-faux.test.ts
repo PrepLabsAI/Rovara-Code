@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, type FauxResponseStep } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
+import { budgetExhaustedWords } from "@agentx/contracts";
 import { WorkerCancellationController, WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { createDefaultPiSessionAdapter, createWorkerResources } from "../../packages/worker/src/pi-session.js";
@@ -126,11 +127,25 @@ describe("a planning run on the real Pi loop whose model call fails", () => {
     await waitUntil(() => controller.isRegistered(operationId) && faux.state.callCount === 1, "the run to register and start its model call");
     await controller.cancel(operationId);
     // Whatever was buffered is already sent when the cancel call returns: the cancel's own result would make the operation terminal and refuse it.
-    expect(sent.some((event) => event.type === "progress" && (event.payload as { message?: string } | null)?.message === "AgentX stopped this run because it was cancelled.")).toBe(true);
+    expect(sent.some((event) => event.type === "progress" && (event.payload as { message?: string } | null)?.message === "Rovara stopped this run.")).toBe(true);
+    expect(JSON.stringify(sent)).not.toContain("AgentX");
     expect(notes(sent).map((note) => note.outcome)).toContain("stopped");
     const result = await settled;
     expect((result as { error: unknown }).error).toBeInstanceOf(WorkerOperationCancelledError);
     expect(faux.state.callCount).toBe(1);
+  }, 30_000);
+
+  it("a cancel that carries a reason (a spending limit) says it on the run's last line, after the neutral words", async () => {
+    const controller = new WorkerCancellationController();
+    const operationId = randomUUID();
+    const { faux, sent, settled } = await plan([hangsUntilAborted, fauxAssistantMessage(PLAN)], controller, operationId);
+    await waitUntil(() => controller.isRegistered(operationId) && faux.state.callCount === 1, "the run to register and start its model call");
+    const reason = budgetExhaustedWords("project_task");
+    await controller.cancel(operationId, undefined, reason);
+    const lines = sent.filter((event) => event.type === "progress").map((event) => (event.payload as { message?: string } | null)?.message);
+    expect(lines).toContain(`Rovara stopped this run. ${reason}`);
+    expect(lines).not.toContain("Rovara stopped this run.");
+    await settled;
   }, 30_000);
 
   it("a cancel during the retry wait ends the run CANCELLED and makes no second request", async () => {

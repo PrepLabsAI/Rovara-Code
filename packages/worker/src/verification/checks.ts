@@ -210,7 +210,7 @@ export async function runChecks(
     let expired = false;
     const timer = setTimeout(() => { expired = true; stop.abort(); }, remainingMs());
     let completed: CheckRound | undefined;
-    const budgetResult = (): CheckRound => ({ entries: (completed?.entries ?? plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run" as const, class: classifyCheck(check.before, "not_run"), output: "", durationMs: 0 }))).map((entry) => entry.after !== "not_run" ? entry : { ...entry, output: "AgentX did not run this check: the time budget for checks ran out." }), stopped: options.signal.aborted });
+    const budgetResult = (): CheckRound => ({ entries: (completed?.entries ?? plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run" as const, class: classifyCheck(check.before, "not_run"), output: "", durationMs: 0 }))).map((entry) => entry.after !== "not_run" ? entry : { ...entry, output: "Rovara did not run this check: the time budget for checks ran out." }), stopped: options.signal.aborted });
     try {
       const running = runners.scopeRound(plan, stop.signal, async (scoped) => {
         completed = await runChecks(plan, scoped, { ...options, signal: stop.signal, budgetMs: remainingMs() });
@@ -272,14 +272,14 @@ async function runChecksRoundIn(
   if (runners.freshServices !== undefined && !signal.aborted) {
     const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, unlessUnconfirmed);
     if (!fresh) {
-      const note = signal.aborted ? "AgentX stopped before this check ran." : "AgentX did not run this check: the test services could not be put back as they were seeded.";
+      const note = signal.aborted ? "Rovara stopped before this check ran." : "Rovara did not run this check: the test services could not be put back as they were seeded.";
       return { entries: plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run", class: classifyCheck(check.before, "not_run"), output: note, durationMs: 0 })), stopped: signal.aborted };
     }
   }
   if (runners.prepareRound !== undefined && !signal.aborted) {
     const prepare = async () => { await runners.prepareRound?.(signal); };
     const ready = await untilAborted(Promise.resolve().then(() => runners.scopeSetup === undefined ? prepare() : runners.scopeSetup(prepare)), signal, joinMs, runners.kind ?? "local").then(() => true, unlessUnconfirmed);
-    if (!ready) return { entries: plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run", class: classifyCheck(check.before, "not_run"), output: signal.aborted ? "AgentX stopped before this check ran." : "AgentX did not run this check: multi-repository setup failed.", durationMs: 0 })), stopped: signal.aborted };
+    if (!ready) return { entries: plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run", class: classifyCheck(check.before, "not_run"), output: signal.aborted ? "Rovara stopped before this check ran." : "Rovara did not run this check: multi-repository setup failed.", durationMs: 0 })), stopped: signal.aborted };
   }
   let resetFailed = false;
   let first = true;
@@ -296,25 +296,25 @@ async function runChecksRoundIn(
       ...(exitCode === undefined ? {} : { exitCode }),
     });
     if (signal.aborted) {
-      entries.push(entry("not_run", "AgentX stopped before this check ran."));
+      entries.push(entry("not_run", "Rovara stopped before this check ran."));
       continue;
     }
     if (resetFailed) {
-      entries.push(entry("not_run", "AgentX did not run this check: the test services could not be put back between the checks."));
+      entries.push(entry("not_run", "Rovara did not run this check: the test services could not be put back between the checks."));
       continue;
     }
     if (!first && runners.resetBetweenChecks !== undefined) {
       const reset = await untilAborted(Promise.resolve().then(() => runners.resetBetweenChecks?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, unlessUnconfirmed);
       if (!reset) {
         resetFailed = true;
-        entries.push(entry("not_run", signal.aborted ? "AgentX stopped before this check ran." : "AgentX did not run this check: the test services could not be put back between the checks."));
+        entries.push(entry("not_run", signal.aborted ? "Rovara stopped before this check ran." : "Rovara did not run this check: the test services could not be put back between the checks."));
         continue;
       }
     }
     first = false;
     const remaining = options.budgetMs - (now() - startedAt);
     if (remaining < MIN_CHECK_START_MS) {
-      entries.push(entry("not_run", "AgentX did not run this check: the time budget for checks ran out."));
+      entries.push(entry("not_run", "Rovara did not run this check: the time budget for checks ran out."));
       continue;
     }
     const capped = remaining < check.ownTimeoutMs;
@@ -326,7 +326,7 @@ async function runChecksRoundIn(
       const duration = now() - began;
       if (result.timedOut) {
         entries.push(capped
-          ? entry("not_run", `AgentX stopped this check when the time budget for checks ran out.\n${result.output}`, duration)
+          ? entry("not_run", `Rovara stopped this check when the time budget for checks ran out.\n${result.output}`, duration)
           : entry("timed_out", result.output, duration));
       } else {
         entries.push(entry(result.exitCode === 0 ? "passed" : "failed", result.output, duration, result.exitCode));
@@ -336,7 +336,7 @@ async function runChecksRoundIn(
       if (error instanceof RunnerKillUnconfirmedError) throw error;
       const duration = now() - began;
       const message = error instanceof Error ? error.message : String(error);
-      if (signal.aborted) entries.push(entry("not_run", "AgentX stopped this check.", duration));
+      if (signal.aborted) entries.push(entry("not_run", "Rovara stopped this check.", duration));
       else if (error instanceof CheckNotRunError) entries.push(entry("not_run", message, duration));
       // It could not run (its directory is gone, the container has no bash): a failure, as readiness counts it.
       else entries.push(entry("failed", message, duration));
@@ -509,7 +509,7 @@ export function createCheckRunners(options: CheckRunnerOptions): CheckRunners {
     async runAgentCommand(replay, timeoutMs, signal) {
       if (signal.aborted) throw new Error("aborted");
       // Defence in depth: only what the matcher would replay, exactly (P-6).
-      if (matchTestCommand(replay) !== replay) throw new CheckNotRunError("AgentX replays only a simple test command, and this is not one.");
+      if (matchTestCommand(replay) !== replay) throw new CheckNotRunError("Rovara replays only a simple test command, and this is not one.");
       const root = await canonicalRoot;
       const cd = /^cd (\S+) && (.+)$/s.exec(replay);
       const command = cd === null ? replay : cd[2]!;
@@ -545,13 +545,13 @@ export async function containedDirectory(root: string, path: string, inContainer
     target = await realpath(resolve(root, path));
   } catch {
     // In a container, a link the host cannot follow may be valid there (M-3): no result rather than a false failure.
-    if (inContainer) throw new CheckNotRunError(`AgentX did not replay this command: the worker could not resolve ${path}.`);
+    if (inContainer) throw new CheckNotRunError(`Rovara did not replay this command: the worker could not resolve ${path}.`);
     throw new Error(`cd: ${path}: no such directory in this workspace`);
   }
   // Containment first (M-13): a link out of the workspace is refused, whatever it points at.
   const fromRoot = relative(root, target);
   if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
-    throw new CheckNotRunError(`AgentX did not replay this command: ${path} leads outside the workspace.`);
+    throw new CheckNotRunError(`Rovara did not replay this command: ${path} leads outside the workspace.`);
   }
   if (!(await stat(target)).isDirectory()) throw new Error(`cd: ${path}: not a directory`);
   return target;

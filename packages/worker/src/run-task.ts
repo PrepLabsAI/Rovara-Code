@@ -262,6 +262,9 @@ export interface TaskInvocationDependencies {
   fixtureSet?: FixtureSetCallback;
 }
 
+/** The last line of a stopped run: neutral (a person's Stop, a close and a spending limit all end here), with the cancel's reason after it when the cancel carried one (the words of the limit that stopped it). */
+export const stoppedLine = (reason?: string): string => (reason === undefined || reason.trim() === "" ? "Rovara stopped this run." : `Rovara stopped this run. ${reason.trim()}`);
+
 export async function runTaskInvocation(
   untrustedInvocation: WorkerInvocation,
   dependencies: TaskInvocationDependencies,
@@ -887,7 +890,7 @@ async function runTask(
   const unregisterCancellation = dependencies.cancellationController?.register(invocation.operationId, {
     // Live steer (steer-invocation.ts): a person's message for the running Understand, Plan or Implement session; no other step (reviews, the plan check, setup drafts) takes one.
     ...(understanding || payloadMode === "PLAN" || payloadMode === "IMPLEMENT" ? { steer: (text: string) => steerStreaming(liveTargets(), text), streaming: () => liveTargets().some((target) => target.isStreaming?.() === true) } : {}),
-    abort: async () => {
+    abort: async (reason?: string) => {
       monitor.stop();
       verificationStop.abort();
       await Promise.all([...partSessions].map((partSession) => within(abortConfirmMs, async () => { await partSession.abort(); })));
@@ -898,7 +901,7 @@ async function runTask(
       for (const part of partCheckpoints.values()) part.checkpointNow();
       // The cancel's own result ends the operation and refuses any later output, so what is buffered is sent first.
       await within(CANCEL_FLUSH_MAX_MS, async () => {
-        await emit("progress", { message: "AgentX stopped this run because it was cancelled." }, { urgent: true });
+        await emit("progress", { message: stoppedLine(reason) }, { urgent: true });
         await flushEvents();
       });
     },
@@ -959,7 +962,7 @@ async function runTask(
     if (loopStop !== undefined) return;
     const action = loopGuard.observe(event);
     if (action.kind === "warn") {
-      void events.append("progress", { message: "The agent repeated a failing call; AgentX told it to change approach." }).catch(() => undefined);
+      void events.append("progress", { message: "The agent repeated a failing call; Rovara told it to change approach." }).catch(() => undefined);
       void session.steer?.(action.message).catch(() => undefined);
     } else if (action.kind === "stop") {
       stopForLoop(action.error);
@@ -2111,7 +2114,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
         // The dry run is informational and never fails the planning run, except for a stop that could not be confirmed: that command may still be running.
         if (isWorkspaceUnsafe(error)) throw error;
       }
-      if (dryRun !== undefined) await emit("progress", { message: "AgentX tried the proposed checks on the code as the task started.", planDryRun: dryRun });
+      if (dryRun !== undefined) await emit("progress", { message: "Rovara tried the proposed checks on the code as the task started.", planDryRun: dryRun });
     }
   }
   // T7a PLANGROUNDING: when the broker asked, the unchanged code is exported for the plan's must-not-change scenarios, to be run on the current app before the owner is asked. Only a plan with

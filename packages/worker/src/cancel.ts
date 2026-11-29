@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { agentXError } from "@agentx/contracts";
 
 export interface AbortablePiSession {
-  abort(): Promise<void>;
+  /** `reason`: the words of why the operation is stopped, when the cancel carried them (a spending limit); a session that does not use them ignores them. */
+  abort(reason?: string): Promise<void>;
   /**
    * Live steer: queues a message for the step's running session(s) (pi delivers it after the current tool calls, before the next model call). Answers whether a session took it (false: none is
    * streaming now). Absent for a step that takes none.
@@ -100,7 +101,7 @@ export class WorkerCancellationController {
     return child;
   }
 
-  async cancel(operationId: string, graceMilliseconds = 1_000): Promise<{
+  async cancel(operationId: string, graceMilliseconds = 1_000, reason?: string): Promise<{
     status: "CANCELLED" | "INTERRUPTED";
     remainingProcesses: number;
   }> {
@@ -109,7 +110,7 @@ export class WorkerCancellationController {
     // Marked first: an abort can end the task's prompt normally, and the task must already see
     // that it was cancelled when it checks (#136).
     this.cancelled.add(operationId);
-    await operation.session?.abort();
+    await operation.session?.abort(reason);
     for (const child of operation.processes) signalProcess(child, "SIGTERM");
     if (operation.processes.size > 0) await delay(graceMilliseconds);
     for (const child of operation.processes) signalProcess(child, "SIGKILL");

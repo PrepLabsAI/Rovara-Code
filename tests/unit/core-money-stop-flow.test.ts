@@ -2,7 +2,7 @@
 // usage never comes is marked `usageUnflushed` and books nothing (its actual figure is settled from the gateway's record on the next spend read), a run past a cap is stopped with a fixed reason, and each model run is admitted before it is handed to a worker that
 // reports usage while it runs. Without `moneyStop` (the laptop) every one of these paths is as before.
 import { describe, expect, it } from "vitest";
-import { USAGE_CHECKPOINTS_FEATURE, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
+import { CANCEL_REASON_FEATURE, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { RUN_START_ACTION, SPEND_UNKNOWN_STOP_REASON, spendStopReason, USAGE_FLUSH_WAIT_MS, requestSpendStop, type MoneyStop } from "../../packages/broker/src/core/task-flow/money-stop.js";
@@ -234,5 +234,87 @@ describe("dispatching a model run on a deployed install", () => {
     for (let round = 0; round < 12; round += 1) { if ((await h.flow.dispatchOnce({ maxMessages: 10 })).received === 0) break; h.clock.advance(70); }
     expect(h.machines.delivered(workspace.machine!.machineId).filter((invocation) => invocation.kind === "task")).toEqual([]);
     expect((await h.flow.get(h.owner, started.task.taskId)).workflow?.blockReason).toContain("this worker is too old to run this step; upgrade it");
+  });
+});
+
+describe("a run stopped for money says which limit, wherever the task is read", () => {
+  const eventLines = async (h: Harness, run: { workspaceId: string; operationId: string }): Promise<string[]> => {
+    const rows = await h.store.query({ pk: workspaceKey(h.deps.companyId, run.workspaceId).pk, sk: { op: "beginsWith", prefix: `EVENT#${run.operationId}#` } });
+    return rows.items.flatMap((row) => { const message = (row["payload"] as { message?: unknown } | null | undefined)?.message; return typeof message === "string" ? [message] : []; });
+  };
+
+  it("the stop's words are on the task's own activity, and the task carries the limit beside the unchanged words", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "project_task_cap");
+    // The worker's end says nothing of why (as the backstop's does not).
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    const words = budgetExhaustedWords("project_task");
+    expect(await eventLines(h, run)).toEqual([words]);
+    const view = await h.flow.get(h.owner, run.taskId);
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "project_task" } });
+    expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ status: "CANCELLED", stopLimit: "project_task" });
+  });
+
+  it("a worker's own last line that already says the words is not repeated, and a repeat of the end adds nothing", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "task_cap");
+    const words = budgetExhaustedWords("task");
+    await h.store.put({ item: { ...workspaceKey(h.deps.companyId, run.workspaceId), sk: `EVENT#${run.operationId}#0000000001`, entityType: "OPERATION_EVENT", operationId: run.operationId, sequence: 1, type: "progress", timestamp: new Date(h.clock.now).toISOString(), payload: { message: `Rovara stopped this run. ${words}` } } });
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    expect(await eventLines(h, run)).toEqual([`Rovara stopped this run. ${words}`]);
+  });
+
+  it("the backstop's end of a worker that never answered shows the same", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "company_day_cap");
+    h.clock.advance(USAGE_FLUSH_WAIT_MS / 1_000 + 1);
+    await h.flow.sweepRunsOnce();
+    expect(await eventLines(h, run)).toEqual([budgetExhaustedWords("company_day")]);
+    expect((await h.flow.get(h.owner, run.taskId)).workflow).toMatchObject({ state: "BLOCKED", stop: { limit: "company_day" } });
+  });
+
+  it("spend that could not be read is no limit: its words are shown, and no limit is named", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "spend_unknown");
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    expect(await eventLines(h, run)).toEqual([SPEND_UNKNOWN_STOP_REASON]);
+    const view = await h.flow.get(h.owner, run.taskId);
+    expect(view.workflow).not.toHaveProperty("stop");
+    expect(view.operations.find((operation) => operation.id === run.operationId)).not.toHaveProperty("stopLimit");
+  });
+
+  it("a person's Stop names no limit", async () => {
+    const { h, onWait } = world();
+    const run = await runningPlan(h);
+    onWait.run = async () => { await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" }); };
+    await cancelTask(h.deps, run.taskId);
+    const view = await h.flow.get(h.owner, run.taskId);
+    expect(view.workflow).not.toHaveProperty("stop");
+    expect(await eventLines(h, run)).toEqual([]);
+  });
+
+  it("the cancel of a spend stop carries the limit's words to a worker that lists the feature, and to no other; a person's Stop carries none", async () => {
+    const withFeature = world({ features: [...FEATURES, CANCEL_REASON_FEATURE] });
+    const first = await runningPlan(withFeature.h);
+    await requestSpendStop(withFeature.h.deps, await operationOf(withFeature.h, first), "project_task_cap");
+    await withFeature.h.flow.dispatchOnce({ maxMessages: 10 });
+    expect(cancelsTo(withFeature, first)[0]).toMatchObject({ payload: { targetOperationId: first.operationId, reason: budgetExhaustedWords("project_task") } });
+
+    const older = world();
+    const second = await runningPlan(older.h);
+    await requestSpendStop(older.h.deps, await operationOf(older.h, second), "project_task_cap");
+    await older.h.flow.dispatchOnce({ maxMessages: 10 });
+    expect(cancelsTo(older, second)).toHaveLength(1);
+    expect(cancelsTo(older, second)[0]!.payload).toEqual({ targetOperationId: second.operationId });
+
+    const stopped = world({ features: [...FEATURES, CANCEL_REASON_FEATURE] });
+    const third = await runningPlan(stopped.h);
+    await cancelTask(stopped.h.deps, third.taskId);
+    expect(cancelsTo(stopped, third)[0]!.payload).toEqual({ targetOperationId: third.operationId });
   });
 });

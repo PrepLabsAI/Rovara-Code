@@ -49,7 +49,7 @@ export async function executeWorkerCancelInvocation(
       throw agentXError("OPERATION_INTERRUPTED", "the operation is still starting; it will stop as soon as it begins");
     }
   }
-  const result = await cancellationController.cancel(target);
+  const result = await cancellationController.cancel(target, undefined, invocation.payload.reason);
   await journal.transition(
     target,
     result.status,
