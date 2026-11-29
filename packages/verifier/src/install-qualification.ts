@@ -234,7 +234,7 @@ export async function qualifyInstalledWebApiRuntime(input: Readonly<{
   if (challenge.profileId !== WEB_API_RUNTIME_PROFILE_ID) throw new Error("runtime installation challenge profile is not the web/API runtime profile");
   // Each step below that can fail with free text is a named stage: a failure report carries the stage, never the message.
   await qualificationStage("host-mismatch", () => {
-    if (environment.platform !== "linux" || environment.arch !== "arm64") throw new Error("runtime installation challenge profile does not match this actual host");
+    if (environment.platform !== "linux" || environment.arch !== "x64") throw new Error("runtime installation challenge profile does not match this actual host");
     if (environment.nodeVersion !== "v22.23.2") throw new Error("runtime qualification requires the exact installed Node v22.23.2 toolchain");
   });
   await qualificationStage("host-identity-mismatch", () => environment.assertHostIdentity(challenge));

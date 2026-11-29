@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 /** The one built-in host entry of M1.1: the executor's CLI host, serving both the web-Chromium and the API-HTTP target. */
-export const E2E_EXECUTOR_HOST_PROFILE_ID = "linux-arm64-web-api-v1" as const;
+export const E2E_EXECUTOR_HOST_PROFILE_ID = "linux-x64-web-api-v1" as const;
 export const E2E_EXECUTOR_HOST_ENTRY_POINT_ID = "rovara-e2e-executor-host/v1" as const;
 export const E2E_EXECUTOR_HOST_MODULE_PATH = "dist/executor/host-entry.js" as const;
 /**

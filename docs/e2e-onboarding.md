@@ -31,7 +31,7 @@ A mock can support a local check of an isolated behavior. Approving that substit
 
 If optional E2E discovery is unavailable or malformed, project onboarding can still complete; AgentX marks E2E discovery unavailable and keeps setup unresolved for a later retry. It does not turn partial discovery into an approved setup or runtime pass. A registered runtime catalog row is also not enough by itself: admission checks its scope, expiry, environment, installed manifest, and current worker readiness before execution.
 
-Standard setup and feature runtime catalogs require a separate administrator-issued challenge and Linux host qualification (today an ARM64 host). Deployment provisions the pinned worker image and runtime prerequisites, but it does not run that qualification or register the catalogs. See [standard runtime qualification](runtime-installation.md) for the complete administrator/host/administrator procedure and its current limits.
+Standard setup and feature runtime catalogs require a separate administrator-issued challenge and Linux host qualification (an x86_64 host: every Rovara machine is x86). Deployment provisions the pinned worker image and runtime prerequisites, but it does not run that qualification or register the catalogs. See [standard runtime qualification](runtime-installation.md) for the complete administrator/host/administrator procedure and its current limits.
 
 ## Evidence status
 

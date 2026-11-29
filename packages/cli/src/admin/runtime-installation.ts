@@ -19,7 +19,7 @@ async function post(auth: Auth, path: string, body: unknown, fetchImplementation
 /** Requests a short-lived one-use challenge through the current administrator session. */
 export async function requestRuntimeInstallChallenge(input: Auth & {
   bindingFile: string; endpoint: string; generation: number; transportCorrelationId: string;
-  profileId: "linux-arm64-docker-v1" | "linux-x64-docker-v1" | "darwin-arm64-colima-v1" | "linux-arm64-web-api-v1" | "linux-x64-web-api-v1"; outputFile: string;
+  profileId: "linux-x64-docker-v1" | "darwin-arm64-colima-v1" | "linux-x64-web-api-v1"; outputFile: string;
   /** The EC2 instance at `endpoint` (`i-...`). Required for the standard profile, whose registration becomes the project setup runtime: the dispatcher asks EC2 about this instance before every setup run is sent to it. */
   instanceId?: string;
 }, fetchImplementation: Fetcher = fetch): Promise<{ challengeId: string; outputFile: string; expiresAt: string }> {

@@ -18,21 +18,21 @@ describe("worker application runtime configuration", () => {
 
   it("L4-NETG2: a gateway-mode worker's build commands are given the gateway's network and name server; any other worker is given none; a gateway-mode worker that lost them refuses", () => {
     const gateway = { EXECUTOR_IMAGE: image, AGENTX_RUNTIME: "ec2", AGENTX_SANDBOX_EGRESS: "gateway", AGENTX_SANDBOX_NETWORK: "rovara-snet", AGENTX_SANDBOX_DNS: "172.28.250.2" };
-    expect(workflowE2EApplicationRuntimeConfig(gateway, "linux", "arm64")).toEqual({ executorImage: image, buildImage: WEB_API_BUILD_IMAGE, runRoot: "/mnt/agentx-runtime/candidates/web-api-runs", buildEgress: { network: "rovara-snet", dns: "172.28.250.2" } });
+    expect(workflowE2EApplicationRuntimeConfig(gateway, "linux", "x64")).toEqual({ executorImage: image, buildImage: WEB_API_BUILD_IMAGE, runRoot: "/mnt/agentx-runtime/candidates/web-api-runs", buildEgress: { network: "rovara-snet", dns: "172.28.250.2" } });
     // Bridge mode (no AGENTX_SANDBOX_EGRESS), a laptop (no AGENTX_RUNTIME=ec2) and an unknown value give no build egress.
     for (const environment of [{ EXECUTOR_IMAGE: image, AGENTX_RUNTIME: "ec2" }, { EXECUTOR_IMAGE: image, AGENTX_RUNTIME: "ec2", AGENTX_SANDBOX_EGRESS: "bridge" }, { ...gateway, AGENTX_RUNTIME: "local" }]) {
-      expect(workflowE2EApplicationRuntimeConfig(environment, "linux", "arm64")).not.toHaveProperty("buildEgress");
+      expect(workflowE2EApplicationRuntimeConfig(environment, "linux", "x64")).not.toHaveProperty("buildEgress");
     }
     for (const lost of [{ AGENTX_SANDBOX_NETWORK: "" }, { AGENTX_SANDBOX_DNS: "" }, { AGENTX_SANDBOX_DNS: "not-an-ip" }]) {
-      expect(() => workflowE2EApplicationRuntimeConfig({ ...gateway, ...lost }, "linux", "arm64")).toThrow();
+      expect(() => workflowE2EApplicationRuntimeConfig({ ...gateway, ...lost }, "linux", "x64")).toThrow();
     }
-    const deps = workflowE2EApplicationHostDeps(workflowE2EApplicationRuntimeConfig(gateway, "linux", "arm64"), new FakeDockerCli(), () => 0, { admission: {}, groupId: "g", candidateSourceDir: "/x" } as never);
+    const deps = workflowE2EApplicationHostDeps(workflowE2EApplicationRuntimeConfig(gateway, "linux", "x64"), new FakeDockerCli(), () => 0, { admission: {}, groupId: "g", candidateSourceDir: "/x" } as never);
     expect(deps.buildEgress).toEqual({ network: "rovara-snet", dns: "172.28.250.2" });
   });
 
   it("leaves the model socket path of a production run within the unix socket limit (a deeper run root fails here, not in a run)", () => {
-    // The EC2 runner is linux/arm64; group run ids are UUIDs (contracts/e2e.ts), the longest the host's run id pattern allows being 64 characters.
-    const { runRoot } = workflowE2EApplicationRuntimeConfig({ EXECUTOR_IMAGE: image }, "linux", "arm64");
+    // The EC2 runner is linux/x64; group run ids are UUIDs (contracts/e2e.ts), the longest the host's run id pattern allows being 64 characters.
+    const { runRoot } = workflowE2EApplicationRuntimeConfig({ EXECUTOR_IMAGE: image }, "linux", "x64");
     const uuid = "11111111-1111-4111-8111-111111111111";
     expect(Buffer.byteLength(e2eModelSocketPath(runRoot, uuid))).toBeLessThanOrEqual(MODEL_SOCKET_PATH_MAX_BYTES);
     // The layout is the one the host binds: <runRoot>/<runId>/model/model.sock.
@@ -46,7 +46,7 @@ describe("worker application runtime configuration", () => {
     await writeFile(join(source, "package.json"), "{}");
     const fixture = createOrdersExecutorPlan({ probe: "web-csv-positive-v1" });
     const docker = new FakeDockerCli();
-    const runtime = createWorkflowE2EApplicationRuntime({ EXECUTOR_IMAGE: image }, { platform: "linux", arch: "arm64", docker });
+    const runtime = createWorkflowE2EApplicationRuntime({ EXECUTOR_IMAGE: image }, { platform: "linux", arch: "x64", docker });
     expect(runtime.runRoot).toBe("/mnt/agentx-runtime/candidates/web-api-runs");
     const first = runtime.createHost({ admission: fixture.plan.admission, groupId: fixture.plan.groupId, candidateSourceDir: source });
     const second = runtime.createHost({ admission: fixture.plan.admission, groupId: fixture.plan.groupId, candidateSourceDir: source });
@@ -62,15 +62,15 @@ describe("whether this worker can run application rounds at all", () => {
   const docker = (code: number) => ({ run: vi.fn<(args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>>(async () => ({ code, stdout: "", stderr: "" })) });
 
   it("is unavailable when the host does not hold the image, or docker cannot be asked", async () => {
-    await expect(workflowE2EApplicationChecksAvailability({ EXECUTOR_IMAGE: image }, { platform: "linux", arch: "arm64", docker: docker(1) }))
+    await expect(workflowE2EApplicationChecksAvailability({ EXECUTOR_IMAGE: image }, { platform: "linux", arch: "x64", docker: docker(1) }))
       .resolves.toEqual({ status: "unavailable", reason: "executor-image-not-on-host" });
     const broken = { run: vi.fn(async () => { throw new Error("docker.sock: no such file"); }) };
-    await expect(workflowE2EApplicationChecksAvailability({ EXECUTOR_IMAGE: image }, { platform: "linux", arch: "arm64", docker: broken }))
+    await expect(workflowE2EApplicationChecksAvailability({ EXECUTOR_IMAGE: image }, { platform: "linux", arch: "x64", docker: broken }))
       .resolves.toEqual({ status: "unavailable", reason: "executor-image-not-on-host" });
   });
 
   it("is unavailable on a host with no shared runtime directory", async () => {
-    await expect(workflowE2EApplicationChecksAvailability({ EXECUTOR_IMAGE: image }, { platform: "darwin", arch: "arm64", docker: docker(0) }))
+    await expect(workflowE2EApplicationChecksAvailability({ EXECUTOR_IMAGE: image }, { platform: "darwin", arch: "x64", docker: docker(0) }))
       .resolves.toEqual({ status: "unavailable", reason: "no-shared-runtime-directory" });
   });
 });
@@ -93,7 +93,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     try {
       let code = 0;
       const docker = { run: vi.fn(async () => ({ code, stdout: "", stderr: "" })) };
-      const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "arm64", docker, intervalMs: 30_000 });
+      const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker, intervalMs: 30_000 });
       monitor.start();
       await vi.advanceTimersByTimeAsync(0);
       expect(monitor.current()).toEqual({ status: "ready" });
@@ -114,7 +114,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     const BASELINE = "task.workflowE2EBaselineChecks";
     const V2 = "task.workflowE2EApplicationChecks.v2";
     const docker = { run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })) };
-    const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "arm64", docker, intervalMs: 60_000 });
+    const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker, intervalMs: 60_000 });
     const REPLAY = "task.workflowE2EReplayChecks.v1";
     // T6: trying a plan's proposed checks runs them in a container of the executor image, so it is listed, and withheld, with the application CHECKS feature.
     const DRY_RUN = "task.workflowPlanDryRun.v1";
@@ -143,7 +143,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     expect(ready.body.invocationFeatures).toEqual(expect.arrayContaining([FEATURE, V2, BASELINE, REPLAY, DRY_RUN, BROWSER, BROWSER_VIDEO]));
     monitor.stop();
     const missing = { run: vi.fn(async () => ({ code: 1, stdout: "", stderr: "" })) };
-    const without = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "arm64", docker: missing, intervalMs: 60_000 });
+    const without = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: missing, intervalMs: 60_000 });
     without.start();
     await vi.waitFor(() => expect(without.current()).toMatchObject({ status: "unavailable" }));
     const lacking = await pingOf(without);
@@ -165,7 +165,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     vi.useFakeTimers();
     try {
       const docker = { run: vi.fn(() => new Promise<Result>(() => undefined)) };
-      const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "arm64", docker, intervalMs: 1_000 });
+      const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker, intervalMs: 1_000 });
       monitor.start();
       await vi.advanceTimersByTimeAsync(10_000);
       // One look at the image for application CHECKS and one for browser evidence (TE-H1), and no second round while the first still waits.
@@ -200,7 +200,7 @@ describe("the agent step feature as /ping reports it (Task 4.3a: withheld, with 
     return await (await handleWorkerRequest(new Request("http://worker/ping"), state)).json() as Ping;
   };
   async function monitorFor(options: { environment: NodeJS.ProcessEnv; docker?: ReturnType<typeof readyDocker>; sharedConfigCheck?: () => void }) {
-    const monitor = createApplicationChecksFeatureMonitor({ environment: options.environment, platform: "linux", arch: "arm64", docker: options.docker ?? readyDocker(), intervalMs: 60_000,
+    const monitor = createApplicationChecksFeatureMonitor({ environment: options.environment, platform: "linux", arch: "x64", docker: options.docker ?? readyDocker(), intervalMs: 60_000,
       sharedConfigCheck: options.sharedConfigCheck ?? quiet });
     monitor.start();
     // The first check has answered once the availability is no longer the starting value.
@@ -222,7 +222,7 @@ describe("the agent step feature as /ping reports it (Task 4.3a: withheld, with 
 
   it("is withheld because the application checks are unavailable, with that reason (not yet checked, no executor image)", async () => {
     clean();
-    const before = createApplicationChecksFeatureMonitor({ environment: bedrockEnvironment, platform: "linux", arch: "arm64", docker: readyDocker(), intervalMs: 60_000, sharedConfigCheck: quiet });
+    const before = createApplicationChecksFeatureMonitor({ environment: bedrockEnvironment, platform: "linux", arch: "x64", docker: readyDocker(), intervalMs: 60_000, sharedConfigCheck: quiet });
     const ping = await pingOf(before);
     expect(ping.invocationFeatures).not.toContain(AGENT);
     expect(ping.invocationFeatureDiagnostics).toMatchObject({ [AGENT]: { status: "unavailable", reason: "agent-checks-unavailable", detail: "not-yet-checked" } });

@@ -44,7 +44,7 @@ describe("runtime installation broker registration", () => {
   it("fails closed when a Linux challenge does not match actual boot workspace and generation", () => {
     const localIpv4 = Object.values(networkInterfaces()).flatMap((items) => (items ?? []).filter((item) => !item.internal && item.family === "IPv4").map((item) => item.address))[0] ?? "192.168.1.2";
     const challenge = { schemaVersion: "runtime-install-challenge/v1" as const, challengeId: randomUUID(), challengeSecret: randomBytes(32).toString("base64"), issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      issuedByOwnerKey: "admin", issuedBySubject: "admin", binding: { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" as const }, setupCatalogId: "configured-setup", featureCatalogId: "configured-feature", profileId: "linux-arm64-docker-v1" as const, endpoint: `http://${localIpv4}:8080`, generation: 3, transportCorrelationId: randomUUID(), probeCorrelations: { sourceInterface: randomUUID(), featurePositive: randomUUID(), featureNegative: randomUUID() } };
+      issuedByOwnerKey: "admin", issuedBySubject: "admin", binding: { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" as const }, setupCatalogId: "configured-setup", featureCatalogId: "configured-feature", profileId: "linux-x64-docker-v1" as const, endpoint: `http://${localIpv4}:8080`, generation: 3, transportCorrelationId: randomUUID(), probeCorrelations: { sourceInterface: randomUUID(), featurePositive: randomUUID(), featureNegative: randomUUID() } };
     expect(() => assertRuntimeInstallationHostIdentity(challenge.profileId, challenge, {})).toThrow(/boot-injected workspace identity/);
     expect(() => assertRuntimeInstallationHostIdentity(challenge.profileId, challenge, { AGENTX_WORKSPACE_ID: randomUUID(), AGENTX_SESSION_GENERATION: "3" })).toThrow(/boot-injected workspace identity/);
     expect(() => assertRuntimeInstallationHostIdentity(challenge.profileId, challenge, { AGENTX_WORKSPACE_ID: challenge.transportCorrelationId, AGENTX_SESSION_GENERATION: "2" })).toThrow(/boot-injected workspace identity/);
@@ -119,7 +119,7 @@ describe("runtime installation broker registration", () => {
   // WORKER-DELIVERY-IDENTITY (WDI-SETUP): the instance an administrator names on a challenge reaches the setup catalog row, and only there.
   describe("the setup runtime's instance id", () => {
     const INSTANCE = "i-0123456789abcdef0";
-    const baseRequest = { binding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" }, endpoint: "http://10.0.2.15:8080", generation: 3, transportCorrelationId: randomUUID(), profileId: "linux-arm64-docker-v1" };
+    const baseRequest = { binding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" }, endpoint: "http://10.0.2.15:8080", generation: 3, transportCorrelationId: randomUUID(), profileId: "linux-x64-docker-v1" };
     const depsFor = (documentClient: unknown) => ({ documentClient, s3: { send: async () => { throw new Error("unused"); } }, tableName: "state", artifactBucketName: "artifacts", setupCatalogId: "configured-setup", featureCatalogId: "configured-feature" }) as unknown as RuntimeInstallationDependencies;
 
     it("holds the x64 standard profile to the same rules: an instance id to be issued, and the boot-injected identity to be qualified", async () => {
@@ -140,7 +140,7 @@ describe("runtime installation broker registration", () => {
       // The standard profile (the one that becomes the setup runtime) is never issued without one; another profile may be.
       await expect(issueRuntimeInstallChallenge(depsFor(documentClient), admin, baseRequest)).rejects.toThrow(/EC2 instance/);
       const itemsBefore = items.size;
-      const plain = await issueRuntimeInstallChallenge(depsFor(documentClient), admin, { ...baseRequest, profileId: "linux-arm64-web-api-v1" });
+      const plain = await issueRuntimeInstallChallenge(depsFor(documentClient), admin, { ...baseRequest, profileId: "linux-x64-web-api-v1" });
       expect(items.size).toBe(itemsBefore + 1);
       expect(items.get(`RUNTIME_INSTALL_CHALLENGE#${plain.challengeId}|CHALLENGE`)).not.toHaveProperty("runnerInstanceId");
     });

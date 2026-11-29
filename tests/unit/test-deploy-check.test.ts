@@ -79,7 +79,7 @@ const GOOD_RUNNER: RunnerFacts = {
   invocationFeatures: READY_FEATURES,
 };
 const rows = (overrides: Partial<CatalogRowFact>[] = [{}, {}]): CatalogRowFact[] =>
-  (["web", "api"] as const).map((kind, index) => ({ sk: `PROFILE#linux-arm64-web-api-v1#${kind}`, state: "READY", expiresAt: hoursFromNow(24 * 30), ...overrides[index] }));
+  (["web", "api"] as const).map((kind, index) => ({ sk: `PROFILE#linux-x64-web-api-v1#${kind}`, state: "READY", expiresAt: hoursFromNow(24 * 30), ...overrides[index] }));
 
 function input(overrides: Partial<CheckInput> = {}): CheckInput {
   return {
@@ -100,7 +100,7 @@ describe("evaluateTestDeployCheck", () => {
   it("flags a catalog row that expires within 24 hours, and not one that expires after", () => {
     const soon = evaluateTestDeployCheck(input({ catalogRows: rows([{ expiresAt: hoursFromNow(23) }, {}]) }));
     expect(soon.ok).toBe(false);
-    expect(soon.findings.map((finding) => [finding.kind, finding.subject])).toEqual([["catalog-expiring", "PROFILE#linux-arm64-web-api-v1#web"]]);
+    expect(soon.findings.map((finding) => [finding.kind, finding.subject])).toEqual([["catalog-expiring", "PROFILE#linux-x64-web-api-v1#web"]]);
     expect(evaluateTestDeployCheck(input({ catalogRows: rows([{ expiresAt: hoursFromNow(25) }, {}]) })).ok).toBe(true);
     // Already expired is expiring too.
     expect(kinds(evaluateTestDeployCheck(input({ catalogRows: rows([{}, { expiresAt: hoursFromNow(-2) }]) })).findings)).toEqual(["catalog-expiring"]);
@@ -651,8 +651,8 @@ describe("gatherCheckFacts", () => {
         }
         if (args[0] === "dynamodb" && args[1] === "query") {
           return ok({ Items: overrides.catalogItems ?? [
-            { sk: { S: "PROFILE#linux-arm64-web-api-v1#api" }, state: { S: "READY" }, expiresAt: { S: "2027-01-01T00:00:00.000Z" }, endpoint: { S: "http://10.0.1.5:8080" } },
-            { sk: { S: "PROFILE#linux-arm64-web-api-v1#web" }, state: { S: "READY" }, expiresAt: { S: "2027-01-01T00:00:00.000Z" }, endpoint: { S: "http://10.0.1.5:8080" } },
+            { sk: { S: "PROFILE#linux-x64-web-api-v1#api" }, state: { S: "READY" }, expiresAt: { S: "2027-01-01T00:00:00.000Z" }, endpoint: { S: "http://10.0.1.5:8080" } },
+            { sk: { S: "PROFILE#linux-x64-web-api-v1#web" }, state: { S: "READY" }, expiresAt: { S: "2027-01-01T00:00:00.000Z" }, endpoint: { S: "http://10.0.1.5:8080" } },
           ] });
         }
         if (args[0] === "ec2" && args[1] === "describe-instances" && args.includes("--instance-ids")) return ok(overrides.launchTimes ?? ["2026-10-01T00:00:00+00:00"]);
@@ -801,8 +801,8 @@ describe("gatherCheckFacts", () => {
     }
 
     describe("the daily schedule (ARGUARD)", () => {
-      const KEYS = { lock: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1|LOCK", hold: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1|HOLD", marker: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1|SCHEDULE_ENABLED", pointer: "E2E_MODEL_ROUTES|E2E_MODEL_CHECK_RUNNER#linux-arm64-web-api-v1" };
-      const enabledRow = row({ pk: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", sk: "SCHEDULE_ENABLED", entityType: "RUNTIME_REQUALIFY_SCHEDULE_ENABLED", at: "2026-10-20T06:00:00.000Z" });
+      const KEYS = { lock: "RUNTIME_REQUALIFY#linux-x64-web-api-v1|LOCK", hold: "RUNTIME_REQUALIFY#linux-x64-web-api-v1|HOLD", marker: "RUNTIME_REQUALIFY#linux-x64-web-api-v1|SCHEDULE_ENABLED", pointer: "E2E_MODEL_ROUTES|E2E_MODEL_CHECK_RUNNER#linux-x64-web-api-v1" };
+      const enabledRow = row({ pk: "RUNTIME_REQUALIFY#linux-x64-web-api-v1", sk: "SCHEDULE_ENABLED", entityType: "RUNTIME_REQUALIFY_SCHEDULE_ENABLED", at: "2026-10-20T06:00:00.000Z" });
       const gatherWith = async (fake: ReturnType<typeof fakeAws>) => {
         const heads: unknown[] = [];
         const result = await gatherCheckFacts({
@@ -825,7 +825,7 @@ describe("gatherCheckFacts", () => {
     });
 
     it("adds the automatic-renewal note to an expiry finding only where the renewal is installed (M3)", () => {
-      const base = { headTemplate: {}, deployedTemplate: {}, lambdaCodeShas: {}, builtZipShas: {}, runnerFacts: undefined, now: NOW, catalogRows: [{ sk: "PROFILE#linux-arm64-web-api-v1#web", state: "READY", expiresAt: hoursFromNow(30) }] };
+      const base = { headTemplate: {}, deployedTemplate: {}, lambdaCodeShas: {}, builtZipShas: {}, runnerFacts: undefined, now: NOW, catalogRows: [{ sk: "PROFILE#linux-x64-web-api-v1#web", state: "READY", expiresAt: hoursFromNow(30) }] };
       const expiring = (requalify?: Parameters<typeof evaluateTestDeployCheck>[0]["requalify"]) =>
         evaluateTestDeployCheck({ ...base, ...(requalify === undefined ? {} : { requalify }) }).findings.find((finding) => finding.kind === "catalog-expiring")!.message;
       expect(expiring()).not.toContain("RuntimeRequalify");

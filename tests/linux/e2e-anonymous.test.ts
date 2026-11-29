@@ -29,7 +29,7 @@ const NOTHING = { containers: "", networks: "", volumes: "" };
 
 // Task 3.3 (Ruling AZ) on real Docker, the real executor image and a real Chromium: an application with no `agentx.e2e` project contract, whose launch recipe discovery infers (`npm ci`
 // in the build container, then `npm start` with the host's PORT=4317), run for signed-out scenarios only. There is no account, no seed and no data volume; the executor opens no session
-// (a fresh browser context with no cookie), and the cases carry no account binding. It runs only in the CI `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1,
+// (a fresh browser context with no cookie), and the cases carry no account binding. It runs only in the CI `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1,
 // ROVARA_EXECUTOR_IMAGE); everywhere else it skips.
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("anonymous scenarios against an app with an inferred launch recipe", () => {
   afterAll(async () => { await removeInferredDirs(); await removeProbeDirs(); }, 120_000);

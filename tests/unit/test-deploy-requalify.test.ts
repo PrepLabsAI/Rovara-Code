@@ -113,20 +113,20 @@ const dynamo = (value: unknown): unknown => {
 };
 const item = (fields: Record<string, unknown>): Row => (dynamo(fields) as { M: Row }).M;
 
-const LOCK_KEY = "RUNTIME_REQUALIFY#linux-arm64-web-api-v1|LOCK";
-const HOLD_KEY = "RUNTIME_REQUALIFY#linux-arm64-web-api-v1|HOLD";
-const POINTER_KEY = "E2E_MODEL_ROUTES|E2E_MODEL_CHECK_RUNNER#linux-arm64-web-api-v1";
+const LOCK_KEY = "RUNTIME_REQUALIFY#linux-x64-web-api-v1|LOCK";
+const HOLD_KEY = "RUNTIME_REQUALIFY#linux-x64-web-api-v1|HOLD";
+const POINTER_KEY = "E2E_MODEL_ROUTES|E2E_MODEL_CHECK_RUNNER#linux-x64-web-api-v1";
 const RUN_KEY = `RUNTIME_REQUALIFY_RUN#${RUN_ID}|RECORD`;
 const NEW_RUNNER = { instanceId: "i-0fcff78d50c71bc57", roleId: "AROAEXAMPLEROLE1234", transportCorrelationId: "6f9c0d3a-2b7e-4c41-8e0a-5d1f3b2a4c6d" };
 const OLD_RUNNER = { instanceId: "i-0c77bc514b2508cad", roleId: "AROAEXAMPLEROLE1234", transportCorrelationId: "1e8d7c6b-5a49-4382-9a1b-0c2d3e4f5a6b" };
 const runRecord = (overrides: Record<string, unknown> = {}): Row => item({
-  pk: `RUNTIME_REQUALIFY_RUN#${RUN_ID}`, sk: "RECORD", schemaVersion: 1, entityType: "RUNTIME_REQUALIFY_RUN", runId: RUN_ID, environment: ENV, profileId: "linux-arm64-web-api-v1",
+  pk: `RUNTIME_REQUALIFY_RUN#${RUN_ID}`, sk: "RECORD", schemaVersion: 1, entityType: "RUNTIME_REQUALIFY_RUN", runId: RUN_ID, environment: ENV, profileId: "linux-x64-web-api-v1",
   requestedBySubject: `runtime-requalifier/${ENV}`, switchedAt: "2026-10-26T06:30:00.000Z", generation: 3, featureRevisions: { web: 4, api: 4 }, proposalSha256: "a".repeat(64),
   challengeId: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", newRunner: NEW_RUNNER, previousRunner: OLD_RUNNER, amiId: "ami-0123456789abcdef0",
   images: { worker: "123456789012.dkr.ecr.us-east-1.amazonaws.com/worker@sha256:" + "b".repeat(64), executor: null }, ...overrides,
 });
-const pointerRow = (fields: Record<string, unknown> = {}): Row => item({ pk: "E2E_MODEL_ROUTES", sk: "E2E_MODEL_CHECK_RUNNER#linux-arm64-web-api-v1", instanceId: NEW_RUNNER.instanceId, requalifyRunId: RUN_ID, ...fields });
-const lockRow = (expiresAt: string): Row => item({ pk: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", sk: "LOCK", entityType: "RUNTIME_REQUALIFY_LOCK", runId: RUN_ID, acquiredAt: "2026-10-27T11:00:00.000Z", expiresAt });
+const pointerRow = (fields: Record<string, unknown> = {}): Row => item({ pk: "E2E_MODEL_ROUTES", sk: "E2E_MODEL_CHECK_RUNNER#linux-x64-web-api-v1", instanceId: NEW_RUNNER.instanceId, requalifyRunId: RUN_ID, ...fields });
+const lockRow = (expiresAt: string): Row => item({ pk: "RUNTIME_REQUALIFY#linux-x64-web-api-v1", sk: "LOCK", entityType: "RUNTIME_REQUALIFY_LOCK", runId: RUN_ID, acquiredAt: "2026-10-27T11:00:00.000Z", expiresAt });
 const input = { table: "state-table", region: "us-east-1" };
 
 describe("plainItem", () => {
@@ -138,10 +138,10 @@ describe("plainItem", () => {
 describe("readRow", () => {
   it("is a consistent query by the exact key, and tells absent, found and unreadable apart", () => {
     const { reader, calls } = fakeReader({ [LOCK_KEY]: lockRow("2030-01-01T00:00:00.000Z"), [HOLD_KEY]: "DENIED", [POINTER_KEY]: "NOT-JSON" });
-    expect(readRow(reader, { ...input, key: { pk: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", sk: "LOCK" } })).toMatchObject({ state: "found", item: { runId: RUN_ID } });
-    expect(readRow(reader, { ...input, key: { pk: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", sk: "HOLD" } })).toMatchObject({ state: "unreadable" });
-    expect(JSON.stringify(readRow(reader, { ...input, key: { pk: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", sk: "HOLD" } }))).toContain("AccessDeniedException");
-    expect(readRow(reader, { ...input, key: { pk: "E2E_MODEL_ROUTES", sk: "E2E_MODEL_CHECK_RUNNER#linux-arm64-web-api-v1" } })).toEqual({ state: "unreadable", reason: "the answer was not JSON" });
+    expect(readRow(reader, { ...input, key: { pk: "RUNTIME_REQUALIFY#linux-x64-web-api-v1", sk: "LOCK" } })).toMatchObject({ state: "found", item: { runId: RUN_ID } });
+    expect(readRow(reader, { ...input, key: { pk: "RUNTIME_REQUALIFY#linux-x64-web-api-v1", sk: "HOLD" } })).toMatchObject({ state: "unreadable" });
+    expect(JSON.stringify(readRow(reader, { ...input, key: { pk: "RUNTIME_REQUALIFY#linux-x64-web-api-v1", sk: "HOLD" } }))).toContain("AccessDeniedException");
+    expect(readRow(reader, { ...input, key: { pk: "E2E_MODEL_ROUTES", sk: "E2E_MODEL_CHECK_RUNNER#linux-x64-web-api-v1" } })).toEqual({ state: "unreadable", reason: "the answer was not JSON" });
     expect(readRow(reader, { ...input, key: { pk: "nothing", sk: "here" } })).toEqual({ state: "absent" });
     for (const call of calls) {
       expect(call.slice(0, 2)).toEqual(["dynamodb", "query"]);
@@ -153,11 +153,11 @@ describe("readRow", () => {
 
 describe("readInstalledFacts", () => {
   it("reads the lock, the hold and the last renewal, and nothing else", () => {
-    const { reader, calls } = fakeReader({ [LOCK_KEY]: lockRow(iso(NOW.getTime() + 60_000)), [HOLD_KEY]: item({ pk: "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", sk: "HOLD" }), [POINTER_KEY]: pointerRow(), [RUN_KEY]: runRecord() });
+    const { reader, calls } = fakeReader({ [LOCK_KEY]: lockRow(iso(NOW.getTime() + 60_000)), [HOLD_KEY]: item({ pk: "RUNTIME_REQUALIFY#linux-x64-web-api-v1", sk: "HOLD" }), [POINTER_KEY]: pointerRow(), [RUN_KEY]: runRecord() });
     const facts = readInstalledFacts(reader, { ...input, now: NOW });
     expect(facts).toMatchObject({ state: "installed", lock: { state: "held", runId: RUN_ID }, hold: "present", lastRun: { state: "found", generation: 3 } });
     expect(calls.map((call) => call[call.indexOf("--expression-attribute-values") + 1]).map((text) => (JSON.parse(text ?? "{}") as { ":pk": { S: string } })[":pk"].S).sort())
-      .toEqual(["E2E_MODEL_ROUTES", "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", "RUNTIME_REQUALIFY#linux-arm64-web-api-v1", `RUNTIME_REQUALIFY_RUN#${RUN_ID}`].sort());
+      .toEqual(["E2E_MODEL_ROUTES", "RUNTIME_REQUALIFY#linux-x64-web-api-v1", "RUNTIME_REQUALIFY#linux-x64-web-api-v1", `RUNTIME_REQUALIFY_RUN#${RUN_ID}`].sort());
     const quiet = readInstalledFacts(fakeReader({}).reader, { ...input, now: NOW });
     expect(quiet).toEqual({ state: "installed", lock: { state: "free" }, hold: "none", lastRun: { state: "none" } });
     expect(readInstalledFacts(fakeReader({ [HOLD_KEY]: "DENIED" }).reader, { ...input, now: NOW }).hold).toBe("unreadable");

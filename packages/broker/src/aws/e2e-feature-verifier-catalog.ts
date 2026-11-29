@@ -83,7 +83,7 @@ const sha = (value: unknown) => createHash("sha256").update(canonicalJson(value)
  */
 export function webApiRuntimeCapabilities(kind: "web" | "api", runtimeManifestDigest: string, options: Readonly<{ agent?: boolean }> = {}): E2ERuntimeCapabilityDescriptor {
   if (options.agent === true && kind !== "web") throw new Error("only the web runtime can list the AI navigation step");
-  const common = { schemaVersion: "e2e-runtime-capabilities/v1", profileId: WEB_API_RUNTIME_PROFILE_ID, kind, host: { os: "linux", arch: "arm64" },
+  const common = { schemaVersion: "e2e-runtime-capabilities/v1", profileId: WEB_API_RUNTIME_PROFILE_ID, kind, host: { os: "linux", arch: "x64" },
     runtimeManifestDigest, evidenceScopes: ["runtime"], networkPolicyDigest: WEB_API_NETWORK_POLICY_DIGEST,
     // The host serves an approved source-backed API fixture to the app as an in-network mock of its declared origin, and records every call no mock matched.
     mocks: ["source-backed-api-fixtures/v1"] };

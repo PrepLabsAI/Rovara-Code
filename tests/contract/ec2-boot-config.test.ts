@@ -283,7 +283,7 @@ const executorImage = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx/execu
 const runId = "0b6e6f0e-5d3b-4f0e-9d3a-2f1c4b7a8e90";
 const roleId = "AROAEXAMPLEROLEID123";
 const instanceId = "i-0123456789abcdef0";
-const qualification = { bucket: "agentx-agentxlivetest123-control-artifacts82dd59a1-syx0unxsewcf", roleId, profile: "linux-arm64-web-api-v1" } as const;
+const qualification = { bucket: "agentx-agentxlivetest123-control-artifacts82dd59a1-syx0unxsewcf", roleId, profile: "linux-x64-web-api-v1" } as const;
 /** The key prefix the instance role's `${aws:userid}` grant allows: <role unique id>:<instance id>. */
 const qualificationPrefix = `e2e-runtime/${roleId}:${instanceId}/`;
 
@@ -359,7 +359,7 @@ describe("the opt-in TEST qualification hook", () => {
     expect(rendered).toContain(`export AGENTX_E2E_QUALIFICATION_ROLE_ID='${roleId}'`);
     // The prefix is no longer a user-data value: the instance builds it from its own ID.
     expect(rendered).not.toContain("AGENTX_E2E_QUALIFICATION_PREFIX");
-    expect(rendered).toContain("export AGENTX_E2E_QUALIFICATION_PROFILE='linux-arm64-web-api-v1'");
+    expect(rendered).toContain("export AGENTX_E2E_QUALIFICATION_PROFILE='linux-x64-web-api-v1'");
     expect(rendered).toContain(`export AGENTX_E2E_QUALIFICATION_BUCKET='${qualification.bucket}'`);
     // The boot script itself carries no bucket name: it comes from this configuration.
     expect(bootScript).not.toMatch(/control-artifacts|agentxlivetest/);
@@ -374,7 +374,7 @@ describe("the opt-in TEST qualification hook", () => {
       { ...qualification, roleId: "aroaexampleroleid123" },
       { ...qualification, roleId: "AROAEXAMPLEROLEID123'; touch /tmp/bad" },
       { ...qualification, prefix: `e2e-runtime/${runId}/` },
-      { ...qualification, profile: "linux-arm64-docker-v1" },
+      { ...qualification, profile: "linux-x64-docker-v1" },
       { ...qualification, bucket: "Bucket'; touch /tmp/bad" },
     ]) expect(() => ec2WorkerBootScript({ ...config, e2eQualification: bad } as Ec2WorkerBootConfig, bootScript), JSON.stringify(bad)).toThrow();
   });
@@ -511,7 +511,7 @@ exec /bin/dd "\${a[@]}"`);
     expect(called.find((call) => call.startsWith("chown"))).toContain("1000:1000");
     const exec = called.find((call) => call.startsWith("docker exec")) ?? "";
     expect(exec).toContain("--user node agentx-worker /usr/local/bin/node /opt/agentx/packages/verifier/dist/install-qualification-cli.js");
-    expect(exec).toContain("--profile linux-arm64-web-api-v1");
+    expect(exec).toContain("--profile linux-x64-web-api-v1");
     expect(exec).toContain("--challenge-file /mnt/agentx-runtime/evidence/runtime-install-challenge.json");
     expect(exec).toContain("--evidence-root /mnt/agentx-runtime/evidence");
     expect(exec).toContain("--out /mnt/agentx-runtime/evidence/runtime-install-proposal.json");
@@ -574,7 +574,7 @@ exec /bin/dd "\${a[@]}"`);
       withArg(3, `${instanceId}/../`),
       withArg(3, `${instanceId} x`),
       withArg(3, `${instanceId}*`),
-      withArg(4, "linux-arm64-docker-v1"),
+      withArg(4, "linux-x64-docker-v1"),
       withArg(1, "Bad Bucket"),
       withArg(1, ""),
       withArg(0, "us east"),

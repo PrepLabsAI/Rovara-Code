@@ -240,8 +240,8 @@ describe("the reserved anonymous account profile (Ruling AZ)", () => {
     expect(() => E2EApplicationProjectContractSchema.parse(projectWith(() => undefined))).not.toThrow();
   });
 
-  const baseWeb = { targetId: "web-1", applicationId: application, runtimeProfileId: "linux-arm64-web-api-v1", accountProfileId: "synthetic", kind: "web" as const, browser: "chromium" as const, viewport: { width: 1280, height: 720 } };
-  const baseApi = { targetId: "api-2", applicationId: application, runtimeProfileId: "linux-arm64-web-api-v1", accountProfileId: "synthetic", kind: "api" as const, protocol: "http" as const, originRef: "app-origin" };
+  const baseWeb = { targetId: "web-1", applicationId: application, runtimeProfileId: "linux-x64-web-api-v1", accountProfileId: "synthetic", kind: "web" as const, browser: "chromium" as const, viewport: { width: 1280, height: 720 } };
+  const baseApi = { targetId: "api-2", applicationId: application, runtimeProfileId: "linux-x64-web-api-v1", accountProfileId: "synthetic", kind: "api" as const, protocol: "http" as const, originRef: "app-origin" };
   const inferredSnapshot = (scripts: Record<string, string>, withLock = true) => {
     const manifest = Buffer.from(JSON.stringify({ name: "shop-web", scripts }));
     const commitSha = "c".repeat(40); const treeSha = "d".repeat(40);

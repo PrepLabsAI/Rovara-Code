@@ -110,7 +110,7 @@ function harness(options: { installation?: E2EAgentInstallation; runner?: boolea
   const gets: string[] = [];
   let now = Date.parse("2026-10-23T10:00:00Z");
   let ids = 0;
-  if (options.runner !== false) db.set({ ...e2eModelCheckRunnerKey("linux-arm64-web-api-v1"), entityType: "E2E_MODEL_CHECK_RUNNER", roleId: ROLE_ID, instanceId: INSTANCE, transportCorrelationId: CORRELATION });
+  if (options.runner !== false) db.set({ ...e2eModelCheckRunnerKey("linux-x64-web-api-v1"), entityType: "E2E_MODEL_CHECK_RUNNER", roleId: ROLE_ID, instanceId: INSTANCE, transportCorrelationId: CORRELATION });
   const deps: ModelCheckDependencies = {
     documentClient: { send: db.send } as unknown as DynamoDBDocumentClient, tableName: "state", now: () => now,
     putObject: async (key, body) => { puts.push(key); objects.set(key, body); },
@@ -128,18 +128,18 @@ describe("POST: starting a check", () => {
   it("refuses a body that is not a drive or a discover, and a modelId that is not an id", async () => {
     const h = harness();
     for (const body of [{}, { kind: "other" }, { kind: "drive", extra: 1 }, { kind: "drive", modelId: "a b;c" }, null]) {
-      await expect(startModelCheck(h.deps, body, "linux-arm64-web-api-v1")).rejects.toMatchObject({ status: 400 });
+      await expect(startModelCheck(h.deps, body, "linux-x64-web-api-v1")).rejects.toMatchObject({ status: 400 });
     }
     expect(h.puts).toEqual([]);
   });
 
   it("needs a READY runtime and a runner recorded for that registration", async () => {
-    await expect(startModelCheck(harness({ runtimeReady: false }).deps, { kind: "discover" }, "linux-arm64-web-api-v1")).rejects.toMatchObject({ status: 409, code: "no-ready-runtime" });
-    await expect(startModelCheck(harness({ runner: false }).deps, { kind: "discover" }, "linux-arm64-web-api-v1")).rejects.toMatchObject({ status: 409, code: "no-model-check-runner" });
+    await expect(startModelCheck(harness({ runtimeReady: false }).deps, { kind: "discover" }, "linux-x64-web-api-v1")).rejects.toMatchObject({ status: 409, code: "no-ready-runtime" });
+    await expect(startModelCheck(harness({ runner: false }).deps, { kind: "discover" }, "linux-x64-web-api-v1")).rejects.toMatchObject({ status: 409, code: "no-model-check-runner" });
     // A runner recorded for another registration is not this one's.
     const other = harness();
-    other.db.set({ ...e2eModelCheckRunnerKey("linux-arm64-web-api-v1"), roleId: ROLE_ID, instanceId: INSTANCE, transportCorrelationId: "33333333-3333-4333-8333-333333333333" });
-    await expect(startModelCheck(other.deps, { kind: "discover" }, "linux-arm64-web-api-v1")).rejects.toMatchObject({ code: "no-model-check-runner" });
+    other.db.set({ ...e2eModelCheckRunnerKey("linux-x64-web-api-v1"), roleId: ROLE_ID, instanceId: INSTANCE, transportCorrelationId: "33333333-3333-4333-8333-333333333333" });
+    await expect(startModelCheck(other.deps, { kind: "discover" }, "linux-x64-web-api-v1")).rejects.toMatchObject({ code: "no-model-check-runner" });
   });
 
   it("a POST whose own request put failed can be retried at once", async () => {
@@ -147,22 +147,22 @@ describe("POST: starting a check", () => {
     const original = h.deps.putObject;
     let fail = true;
     h.deps.putObject = async (key, body) => { if (fail) { fail = false; throw new Error("S3 down"); } await original(key, body); };
-    await expect(startModelCheck(h.deps, { kind: "discover" }, "linux-arm64-web-api-v1")).rejects.toThrow("S3 down");
-    const retried = await startModelCheck(h.deps, { kind: "discover" }, "linux-arm64-web-api-v1");
+    await expect(startModelCheck(h.deps, { kind: "discover" }, "linux-x64-web-api-v1")).rejects.toThrow("S3 down");
+    const retried = await startModelCheck(h.deps, { kind: "discover" }, "linux-x64-web-api-v1");
     expect((JSON.parse(h.objects.get(`${PREFIX}canary-request.json`)!) as { checkId: string }).checkId).toBe(retried.checkId);
   });
 
   it("uses the stored shape for the route it asks about", async () => {
     const h = harness();
     h.db.set({ ...e2eModelRouteShapeKey(route.routeId, MODEL), entityType: "E2E_MODEL_ROUTE_SHAPE", payloadShape: "minimal", testedAt: "2026-10-22T10:00:00.000Z" });
-    await startModelCheck(h.deps, { kind: "drive", modelId: MODEL }, "linux-arm64-web-api-v1");
+    await startModelCheck(h.deps, { kind: "drive", modelId: MODEL }, "linux-x64-web-api-v1");
     expect((JSON.parse([...h.objects.values()][0]!) as { definitionDigest: string }).definitionDigest).toBe(e2eAgentRouteDefinitionDigest(definitions.minimal));
   });
 });
 
 describe("GET: reading a check", () => {
   async function started(h: ReturnType<typeof harness>, kind: "drive" | "discover" = "drive") {
-    const { checkId } = await startModelCheck(h.deps, kind === "drive" ? { kind, modelId: MODEL } : { kind }, "linux-arm64-web-api-v1");
+    const { checkId } = await startModelCheck(h.deps, kind === "drive" ? { kind, modelId: MODEL } : { kind }, "linux-x64-web-api-v1");
     return checkId;
   }
   const answer = (h: ReturnType<typeof harness>, result: unknown) => h.objects.set(`${PREFIX}canary-result.json`, JSON.stringify(result));
@@ -270,7 +270,7 @@ describe("the sentence a proposal shows for an untested route (review M-9)", () 
 describe("what was approved is exactly what was tested (test 35)", () => {
   it("after a minimal-shape pass, the planned route's digest is the gating row's", async () => {
     const h = harness();
-    const { checkId } = await startModelCheck(h.deps, { kind: "drive", modelId: MODEL }, "linux-arm64-web-api-v1");
+    const { checkId } = await startModelCheck(h.deps, { kind: "drive", modelId: MODEL }, "linux-x64-web-api-v1");
     const first = receipt({ runId: checkId, outcome: "provider-error", responseSha256: null, inputTokens: 0, outputTokens: 0, failure: { class: "request-rejected", signal: "ValidationException" } });
     const retry = receipt({ runId: checkId, shape: "minimal", callIndex: 1 });
     const result = drive({ payloadShape: "minimal" }, [first, retry, nav(0, { shape: "minimal", runId: checkId }), nav(1, { shape: "minimal", runId: checkId })]);

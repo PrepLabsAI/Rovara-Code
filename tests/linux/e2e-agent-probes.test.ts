@@ -20,7 +20,7 @@ import { webApiChallenge } from "../support/web-api-qualification.js";
 
 // M1.4 Task 4.5 on a real Docker host: the three agent qualification probes through the production probe runner, the Docker host and the real collector, with the worker's real model
 // proxy answering from the scripted double (route `rovara-scripted/v1`: no provider, no spend); and the isolation guard itself, run in the container network a run gives its app.
-// It runs only in the CI `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE, with the container firewall from boot.sh applied); elsewhere it skips.
+// It runs only in the CI `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE, with the container firewall from boot.sh applied); elsewhere it skips.
 const [SCRIPTED, WRONG_ACTION, ISOLATION] = WEB_API_AGENT_PROBE_IDS as readonly [string, string, string];
 
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("the agent qualification probes on a real Docker host", () => {
