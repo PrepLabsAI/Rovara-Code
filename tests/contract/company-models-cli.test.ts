@@ -84,6 +84,15 @@ describe("rovara company model", () => {
     expect(h.text()).toContain("isn't offered to your company now, so tasks won't start");
   });
 
+  it("says why a model other than the install default is in use when the company's sources can't run the default", async () => {
+    const h = await cli((call) => call.method === "GET" && call.path === "/v1/dev/company/engine-model"
+      ? { body: { ...ENGINE_VIEW, model: "zai.glm-5", source: "install", defaultNotOffered: "claude-haiku-5-5" } } : undefined);
+    expect(await h.run(["company", "model"]), h.errors()).toBe(0);
+    expect(h.text()).toContain("zai.glm-5 (the install's default)");
+    expect(h.text()).toContain("Rovara is using this model because your AI sources can't run its default, claude-haiku-5-5");
+    expect(h.text()).not.toContain("tasks won't start");
+  });
+
   it("--json gives the route's answer", async () => {
     const h = await cli();
     expect(await h.run(["--json", "company", "model"]), h.errors()).toBe(0);

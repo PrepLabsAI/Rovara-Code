@@ -19,14 +19,17 @@ export type CompanyEngineModelBody = z.infer<typeof CompanyEngineModelBodySchema
 
 /**
  * What the read (and a successful change) answers:
- *   model      the model the company's tasks resolve to now: its own when set, else the install default (null where the install has none);
+ *   model      the model the company's tasks resolve to now: its own when set, else the install default (null where the install has none); when the company chose none and its sources do not offer the
+ *              install default, the BEST offered model instead (resolved on every read, never saved);
  *   source     "company" when the company set its own, "install" otherwise;
+ *   defaultNotOffered  only then: the install default the sources cannot run, which `model` replaces (the page says "Rovara is using <model> because your sources can't run <default>");
  *   offered    the model ids the gateway offers THIS company now, in the gateway's order;
  *   preselect  what a picker preselects: `model` when it is offered, else the BEST offered model, which is the gateway's first (the gateway lists its preferred model first).
  */
 export const CompanyEngineModelViewSchema = z.object({
   model: z.string().regex(AGENT_MODEL_NAME).nullable(),
   source: z.enum(["company", "install"]),
+  defaultNotOffered: z.string().regex(AGENT_MODEL_NAME).optional(),
   offered: z.array(z.string().regex(AGENT_MODEL_NAME)).min(1),
   preselect: z.string().regex(AGENT_MODEL_NAME),
 }).strict();

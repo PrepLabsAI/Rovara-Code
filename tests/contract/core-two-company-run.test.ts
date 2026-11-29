@@ -55,7 +55,7 @@ async function world(options: { noSigner?: boolean; offeredModels?: OfferedModel
     const companyId = [A, B].find(id => url.pathname === `/v1/service/companies/${id}/rate-quote`);
     const model = url.searchParams.get("model");
     if (url.origin !== gateway || companyId === undefined || url.searchParams.get("runPrice") !== "1"
-      || (model !== MODEL && model !== "zai.glm-5")) return Response.json({}, { status: 404 });
+      || (model !== MODEL && model !== "zai.glm-5" && model !== "gpt-5")) return Response.json({}, { status: 404 });
     if (options.priceState === "unavailable") throw new Error("gateway transport unavailable");
     if (options.priceState === "missing") return Response.json({});
     return Response.json({ runPrice: { ...runPriceFor(model, w.clock.now), companyId, catalogModel: model,
@@ -174,11 +174,11 @@ it.each(["missing", "unavailable"] as const)("refuses unauthorized hosted starts
 // (an operator sentence, wrong cause). The person must hear that the company's model is not available; a gateway that is really down stays RUNTIME_UNAVAILABLE.
 const companyModel = (h: Awaited<ReturnType<typeof world>>) => h.w.store.put({ item: { ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: new Date(h.w.clock.now).toISOString(), updatedBy: personA } });
 const NOT_AVAILABLE = "This company's AI model isn't available. Pick another model in Company settings, AI and spending.";
-it.each(["the company's own model", "the install's model (the company chose none)"] as const)("the model in use, %s, that no source in the saved order serves is MODEL_NOT_ALLOWED with the company words, refused before any task, machine or spend", async (which) => {
+it("the company's own model that no source in the saved order serves is MODEL_NOT_ALLOWED with the company words, refused before any task, machine or spend, and never rewritten", async () => {
   const offered = createFakeOfferedModels();
   offered.set(A, ["gpt-5", "gpt-5-mini", "gpt-5-codex"]);
   const h = await world({ priceState: "missing", offeredModels: offered });
-  if (which.startsWith("the company")) await companyModel(h);
+  await companyModel(h);
   const flow = (await h.root.app.runtimeFor(A)).flow;
   const writes = [vi.spyOn(h.w.store, "put"), vi.spyOn(h.w.store, "update"), vi.spyOn(h.w.store, "delete")];
   // The refusal's own audit event is the one write: an outbox row staged by one transaction.
@@ -194,6 +194,31 @@ it.each(["the company's own model", "the install's model (the company chose none
   expect((await flow.list({ principal: { companyId: A, personId: personA, displayName: "Member", roles: ["member"], provider: "hosted" }, origin: "app" })).tasks).toEqual([]);
   expect(h.w.spend).toEqual([]);
   expect(await (await h.w.queues.queue("task-dispatch")).receive()).toEqual([]);
+  expect(await h.w.store.get(companyEngineModelKey(A))).toMatchObject({ model: "zai.glm-5" });
+});
+
+it("a company that chose no model, whose sources do not offer the install default, starts on the best offered model; the company's own setting is not written", async () => {
+  const offered = createFakeOfferedModels();
+  offered.set(A, ["gpt-5", "gpt-5-mini", "gpt-5-codex"]);
+  const h = await world({ offeredModels: offered });
+  const broker = await createAdminBroker({ core: h.root });
+  const answer = await h.start(personA);
+  expect(answer?.statusCode, answer?.body).toBe(200);
+  const { task: { taskId } } = z.object({ task: z.object({ taskId: z.string() }) }).parse(JSON.parse(answer!.body));
+  const workspaceId = z.string().parse((await h.w.store.get(taskKey(taskId)))!["workspaceId"]);
+  expect((await h.dispatchOnce()).failures).toEqual([]);
+  let job = await h.invocation(A, workspaceId);
+  expect((await h.callback(job, "result", { status: "SUCCEEDED" }))?.statusCode).toBe(200);
+  h.w.machines.finish(((await h.w.store.get(workspaceKey(A, workspaceId)))!["machine"] as { machineId: string }).machineId, job.operationId);
+  expect((await h.dispatchOnce()).failures).toEqual([]);
+  job = await h.invocation(A, workspaceId);
+  if (job.kind !== "task") throw new Error("expected a task invocation");
+  expect(job.payload.modelRoute).toMatchObject({ alias: "gpt-5" });
+  const access = await broker.handler({ version: "2.0", routeKey: "GET /v1/internal/model-access", rawPath: "/v1/internal/model-access", rawQueryString: "", headers: { "x-agentx-callback-capability": job.callbackCapability }, requestContext: { requestId: randomUUID(), http: { method: "GET" } } });
+  expect(access.statusCode, access.body).toBe(200);
+  const body = z.object({ apiKey: z.string() }).parse(JSON.parse(access.body));
+  expect(JSON.parse(Buffer.from(body.apiKey.split(".")[1]!, "base64url").toString())).toMatchObject({ cid: A, mdl: ["gpt-5"] });
+  expect(await h.w.store.get(companyEngineModelKey(A))).toBeUndefined();
 });
 
 it("a gateway that is really not ready stays RUNTIME_UNAVAILABLE: the model in use IS offered and the gateway still has no price, or the install's model has no list to check against", async () => {
@@ -416,8 +441,8 @@ it("DEC 254n (1): A's own engine model is A's step route and A's task token mode
     const body = z.object({ apiKey: z.string() }).parse(JSON.parse(access.body));
     expect(JSON.parse(Buffer.from(body.apiKey.split(".")[1]!, "base64url").toString())).toMatchObject({ cid: companyId, mdl: [model], runPrice: { companyId, model, catalogModel: model } });
   }
-  // With CoreAgentModelChoice on by default, each company's model in use is checked at start (A's own, B's install default) and both refresh offered models once for step choice.
-  expect(offered.asked).toEqual([A, A, B, B]);
+  // Per-company model choice is always on (#1714): each company's model in use is checked at start (A's own, B's install default, which B's route also reads to see that it is offered) and both refresh offered models once for step choice.
+  expect(offered.asked).toEqual([A, A, B, B, B]);
   // The gateway no longer offers A's model: A's next start is refused before anything is written or queued; B still starts.
   offered.set(A, [MODEL]);
   const tasksBefore = (await h.w.store.query({ pk: `ORG#${A}#TASKS` })).items.length;

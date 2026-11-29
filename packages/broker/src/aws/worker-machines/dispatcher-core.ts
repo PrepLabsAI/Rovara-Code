@@ -42,7 +42,7 @@ import type { MoneyStop } from "../../core/task-flow/money-stop.js";
 import { gatewayModelAccessFromEnvironment, gatewayModelRoute, readGatewayUrl } from "../../core-host/gateway-model-access.js";
 import { companyEngineModelRoute } from "../../core-host/company-engine-model.js";
 import { hostedSystemRunsFor, readSystemRunsSwitch } from "../../core-host/system-runs.js";
-import { dispatcherStoredAgentModelChoice } from "../../core-host/stored-agent-model-choice.js";
+import { dispatcherStoredAgentModelChoice, storedOfferedList } from "../../core-host/stored-agent-model-choice.js";
 import { createCompanyTaskSpend } from "../../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../../core-host/unreported-run-settle.js";
 import { createTaskTestEnvironment } from "../../core/test-env/seam.js";
@@ -307,7 +307,7 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
       if (flow === undefined || flow === null || DISPATCHER_FLOW_DECLARATIONS.some((name) => !Object.hasOwn(flow, name) || flow[name] === undefined)) throw Object.assign(new Error(DISPATCHER_FLOW_NOT_DECLARED), { name: "DispatcherFlowNotDeclared" });
       const { standingInstructions, learned } = flow;
       // DEC 254n (1): each step's route is the company's own engine model when it set one, else the install's (the same answer as before); an unreadable setting dispatches nothing.
-      const modelAccess = flow.modelAccess === null || flow.modelAccess === undefined ? flow.modelAccess : companyEngineModelRoute({ store: registry.require("storage"), companyId, install: flow.modelAccess });
+      const modelAccess = flow.modelAccess === null || flow.modelAccess === undefined ? flow.modelAccess : companyEngineModelRoute({ store: registry.require("storage"), companyId, install: flow.modelAccess, defaultList: storedOfferedList({ store: registry.require("storage"), companyId }), now: () => now().getTime() });
       const flowOptions: Partial<RegistryTaskFlowOptions> = {
         deliveryAccess: inputs.deliveryAccess ?? (async () => { throw agentXError("RUNTIME_UNAVAILABLE", "final delivery authority is unavailable"); }),
         ...(standingInstructions === null || standingInstructions === undefined ? {} : { standingInstructions }),

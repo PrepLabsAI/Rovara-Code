@@ -30,7 +30,8 @@ const offered = (view: CompanyEngineModelView, model: string | null) => model !=
 
 function viewLines(view: CompanyEngineModelView): string[] {
   const lines = [`Your company's tasks run on: ${modelWords(view)} (${sourceWords(view)})`];
-  if (view.model === null) lines.push("  The install has no default model; choose one: rovara company model set <model-id>");
+  if (view.defaultNotOffered !== undefined) lines.push(`  Rovara is using this model because your AI sources can't run its default, ${terminalSafe(view.defaultNotOffered)}. To choose your own: rovara company model set <model-id>`);
+  else if (view.model === null) lines.push("  The install has no default model; choose one: rovara company model set <model-id>");
   else if (!offered(view, view.model)) lines.push("  This model isn't offered to your company now, so tasks won't start until another is chosen: rovara company model set <model-id>");
   lines.push("Models offered to your company now:");
   for (const model of view.offered) lines.push(`  ${model === view.model ? "*" : " "} ${terminalSafe(model)}`);
