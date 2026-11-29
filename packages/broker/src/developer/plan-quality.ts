@@ -345,7 +345,7 @@ function gapFindings(plan: PlanDocument, context: PlanQualityContext, needs: Pla
 }
 
 /** The ID and every ancestor of a claim ID: `1.2.3` is also `1.2` and `1`; a Not changing reference stands alone. */
-function withAncestors(id: string): string[] {
+export function withAncestors(id: string): string[] {
   if (!/^[1-9][0-9]*(\.[1-9][0-9]*)*$/u.test(id)) return [id];
   const parts = id.split(".");
   return parts.map((_, index) => parts.slice(0, index + 1).join("."));
