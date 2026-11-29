@@ -365,6 +365,21 @@ describe("what the registry answers decides the outcome, with no retry on the pr
     }
   });
 
+  // Owner principle (2026-11-29): a missing token or a failed private install never blocks the task. The step answers, the repository is recorded as not installed with a plain sentence, and the preparation goes on.
+  it("a missing or unobtainable token, or an install that fails, never throws: each is a recorded outcome with a plain sentence for the task and the pull request", async () => {
+    const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
+    const cases: Array<[string, Awaited<ReturnType<typeof harness>>, string, string]> = [
+      ["no token set", await harness(root), "untested_missing", "web: the company has no package token for this registry"],
+      ["the exchange refuses", await harness(root, { tokenError: true }), "failed_token_unavailable", "web: Rovara could not get the company's package token for this run"],
+      ["the install fails", await harness(root, { onRun: async () => ({ exitCode: 1, stdout: "", stderr: "npm error something unexpected" }) }), "failed_unknown", "web: the install failed"],
+    ];
+    for (const [label, h, outcome, sentence] of cases) {
+      const result = label === "no token set" ? await h.run({ registries: [] }) : await h.run();
+      expect(result.privateInstall?.map((entry) => entry.outcome), label).toEqual([outcome]);
+      expect(h.diagnostics, label).toEqual([sentence]);
+    }
+  });
+
   it("an expired token is refused", async () => {
     const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
     const h = await harness(root);

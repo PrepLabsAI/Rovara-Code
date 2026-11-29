@@ -199,6 +199,7 @@ describe("root 2: the hosted broker (createBrokerCoreRoot): the input variants t
     const runtime = await root.app.runtimeFor(A);
     expect(runtime.flow.deps.secondReview).toBeDefined();
   });
+  it("company-secrets role set (COMPANY_SECRETS_ROLE_ARN): the company's package token store is wired into the task flow", async () => { await built("company-secrets", rootWith({ COMPANY_SECRETS_ROLE_ARN: "arn:aws:iam::111122223333:role/agentx-staging-company-secrets" })); });
   it("everything on at once", async () => { await built("everything", rootWith({ ROVARA_CORE_LESSONS: "on", [SYSTEM_RUNS_VARIABLE]: "on", ...gateway }, { ...tokens, ...lessonsPeople(), linearIntake, chatThreads, offeredModels: createFakeOfferedModels() })); });
 });
 

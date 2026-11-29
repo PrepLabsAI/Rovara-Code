@@ -15,6 +15,8 @@ const EXACT_LIST = [
   "proxy.golang.org", "sum.golang.org",
   "repo.maven.apache.org", "repo1.maven.org",
   "rubygems.org", "*.rubygems.org",
+  "npm.pkg.github.com", "pkg-npm.githubusercontent.com",
+  "releases.astral.sh",
   "deb.debian.org", "security.debian.org",
   "archive.ubuntu.com", "ports.ubuntu.com", "security.ubuntu.com",
   "dl-cdn.alpinelinux.org",
@@ -54,9 +56,9 @@ describe("the default allow-list", () => {
     for (const entry of forbidden) expect(DEFAULT_AGENT_ALLOW_DOMAINS, entry).not.toContain(entry);
     for (const entry of DEFAULT_AGENT_ALLOW_DOMAINS) {
       expect(entry.endsWith("amazonaws.com") || entry.endsWith(".aws"), entry).toBe(false);
-      // GitHub: only the git host, the image registry's blob host and the four read-only download hosts, each by exact name.
-      if (entry.endsWith("githubusercontent.com")) expect(["pkg-containers.githubusercontent.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]).toContain(entry);
-      if (entry.endsWith("github.com")) expect(["github.com", "codeload.github.com"]).toContain(entry);
+      // GitHub: only the git host, the image registry's blob host, the four read-only download hosts and GitHub Packages' npm host and its tarball host, each by exact name.
+      if (entry.endsWith("githubusercontent.com")) expect(["pkg-containers.githubusercontent.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pkg-npm.githubusercontent.com"]).toContain(entry);
+      if (entry.endsWith("github.com")) expect(["github.com", "codeload.github.com", "npm.pkg.github.com"]).toContain(entry);
     }
     for (const entry of DEFAULT_AGENT_ALLOW_DOMAINS.filter((name) => !name.endsWith(".internal") && !name.endsWith(".in-addr.arpa"))) expect(isAllowedDomain(entry), entry).toBe(true);
   });
