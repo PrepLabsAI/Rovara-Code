@@ -174,7 +174,7 @@ describe("web/API runtime qualification", () => {
     const runner = fakeProbeRunner();
     const evidenceRoot = await privateEvidenceRoot();
     const base = { evidenceRoot, runProbe: runner.runProbe };
-    await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now, { profileId: "linux-arm64-docker-v1" }), environment: fakeLinuxEnvironment(now) })).rejects.toThrow(/not the web\/API runtime profile/);
+    await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now, { profileId: "linux-x64-docker-v1" }), environment: fakeLinuxEnvironment(now) })).rejects.toThrow(/not the web\/API runtime profile/);
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { platform: "darwin" }) })).rejects.toThrow(/does not match this actual host/);
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { arch: "x64" }) })).rejects.toThrow(/does not match this actual host/);
     await expect(qualifyInstalledWebApiRuntime({ ...base, challenge: webApiChallenge(now), environment: fakeLinuxEnvironment(now, { nodeVersion: "v22.23.1" }) })).rejects.toThrow(/Node v22.23.2/);
@@ -369,11 +369,11 @@ describe("install qualification CLI", () => {
     return { dir, args: ["--challenge-file", join(dir, "challenge.json"), "--evidence-root", dir, "--out", join(dir, "proposal.json")] };
   }
 
-  it("fails closed with --profile linux-arm64-web-api-v1 when the worker has no executor image configured", async () => {
-    const { dir, args } = await challengeFile("linux-arm64-web-api-v1");
+  it("fails closed with --profile linux-x64-web-api-v1 when the worker has no executor image configured", async () => {
+    const { dir, args } = await challengeFile("linux-x64-web-api-v1");
     try {
       for (const environment of [{}, { EXECUTOR_IMAGE: "" }, { EXECUTOR_IMAGE: "  " }, { EXECUTOR_IMAGE: "--privileged" }, { EXECUTOR_IMAGE: "two words" }]) {
-        await expect(qualificationCli([...args, "--profile", "linux-arm64-web-api-v1"], { environment })).rejects.toThrow(/EXECUTOR_IMAGE/);
+        await expect(qualificationCli([...args, "--profile", "linux-x64-web-api-v1"], { environment })).rejects.toThrow(/EXECUTOR_IMAGE/);
       }
       await expect(stat(join(dir, "proposal.json"))).rejects.toThrow();
     } finally { await rm(dir, { recursive: true, force: true }); }
@@ -381,19 +381,19 @@ describe("install qualification CLI", () => {
 
   it("takes the executor image from EXECUTOR_IMAGE, the build image from the pin, and the run root from the worker's runtime directory", () => {
     const image = `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-e2e-executor@sha256:${"d".repeat(64)}`;
-    expect(webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "linux", "arm64")).toEqual({ executorImage: image, buildImage: WEB_API_BUILD_IMAGE, runRoot: "/mnt/agentx-runtime/candidates/web-api-probes" });
+    expect(webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "linux", "x64")).toEqual({ executorImage: image, buildImage: WEB_API_BUILD_IMAGE, runRoot: "/mnt/agentx-runtime/candidates/web-api-probes" });
     expect(WEB_API_BUILD_IMAGE).toBe("public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5");
     expect(() => webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "win32", "x64")).toThrow(/runtime directory/);
     // L4-NETG2: a gateway-mode worker's qualification builds (trusted fixtures) keep their bridge and take the host resolvers as --dns (read from the worker container's resolv.conf: tests/unit/e2e-model-check.test.ts); any other worker has none.
     const gateway = { EXECUTOR_IMAGE: image, AGENTX_RUNTIME: "ec2", AGENTX_SANDBOX_EGRESS: "gateway", AGENTX_SANDBOX_NETWORK: "rovara-snet", AGENTX_SANDBOX_DNS: "172.28.250.2" };
     const resolvers = () => "nameserver 127.0.0.53\nnameserver 10.42.0.2\n";
-    expect(webApiProbeRunnerConfig(gateway, "linux", "arm64", resolvers).buildDns).toEqual(["10.42.0.2"]);
-    expect(webApiProbeRunnerConfig({ ...gateway, AGENTX_SANDBOX_EGRESS: "" }, "linux", "arm64", resolvers)).not.toHaveProperty("buildDns");
+    expect(webApiProbeRunnerConfig(gateway, "linux", "x64", resolvers).buildDns).toEqual(["10.42.0.2"]);
+    expect(webApiProbeRunnerConfig({ ...gateway, AGENTX_SANDBOX_EGRESS: "" }, "linux", "x64", resolvers)).not.toHaveProperty("buildDns");
   });
 
   it("leaves the agent probes' model socket under the worker's run root a path a unix socket can bind (103 bytes)", () => {
     const image = `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-e2e-executor@sha256:${"d".repeat(64)}`;
-    const { runRoot } = webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "linux", "arm64");
+    const { runRoot } = webApiProbeRunnerConfig({ EXECUTOR_IMAGE: image }, "linux", "x64");
     for (const probeId of WEB_API_AGENT_PROBE_IDS) {
       const socket = e2eModelSocketPath(runRoot, webApiProbeRunId(webApiChallenge(now), probeId));
       expect(Buffer.byteLength(socket), socket).toBeLessThanOrEqual(MODEL_SOCKET_PATH_MAX_BYTES);
@@ -401,10 +401,10 @@ describe("install qualification CLI", () => {
   });
 
   it("builds the production runner from the challenge and evidence root before qualifying, and writes no proposal when qualification stops", async () => {
-    const { dir, args } = await challengeFile("linux-arm64-web-api-v1");
+    const { dir, args } = await challengeFile("linux-x64-web-api-v1");
     try {
       const seen: unknown[] = [];
-      await expect(qualificationCli([...args, "--profile", "linux-arm64-web-api-v1"], { environment: { EXECUTOR_IMAGE: "executor:test" }, host: { platform: "linux", arch: "arm64" },
+      await expect(qualificationCli([...args, "--profile", "linux-x64-web-api-v1"], { environment: { EXECUTOR_IMAGE: "executor:test" }, host: { platform: "linux", arch: "x64" },
         createProbeRunner: (config) => { seen.push(config); return async () => { throw new Error("stop here"); }; } })).rejects.toThrow(/actual host|exact installed Node|boot-injected workspace identity/);
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({ executorImage: "executor:test", buildImage: WEB_API_BUILD_IMAGE, evidenceRoot: dir });
@@ -412,15 +412,15 @@ describe("install qualification CLI", () => {
   });
 
   it("refuses a profile that is not the challenge's, and an unknown profile", async () => {
-    const { dir, args } = await challengeFile("linux-arm64-docker-v1");
+    const { dir, args } = await challengeFile("linux-x64-docker-v1");
     try {
-      await expect(qualificationCli([...args, "--profile", "linux-arm64-web-api-v1"])).rejects.toThrow(/challenge is for profile linux-arm64-docker-v1/);
+      await expect(qualificationCli([...args, "--profile", "linux-x64-web-api-v1"])).rejects.toThrow(/challenge is for profile linux-x64-docker-v1/);
       await expect(qualificationCli([...args, "--profile", "darwin-arm64-colima-v1"])).rejects.toThrow(/unsupported runtime qualification profile/);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
   it("without --profile still runs the standard P0 qualification, which refuses a web/API challenge", async () => {
-    const { dir, args } = await challengeFile("linux-arm64-web-api-v1");
+    const { dir, args } = await challengeFile("linux-x64-web-api-v1");
     try {
       await expect(qualificationCli(args)).rejects.toThrow(/challenge profile does not match this actual host/);
     } finally { await rm(dir, { recursive: true, force: true }); }

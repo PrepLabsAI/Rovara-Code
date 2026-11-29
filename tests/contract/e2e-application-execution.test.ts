@@ -47,8 +47,8 @@ describe("runtime bindings keyed by profile and kind (Task 3.4)", () => {
   const api = webApiRow("api");
 
   it("names a row by its profile and kind, the same suffix as the catalog row's sort key", () => {
-    expect(e2eRuntimeBindingKey("linux-arm64-web-api-v1", "web")).toBe("linux-arm64-web-api-v1#web");
-    expect(e2eRuntimeBindingKey("linux-arm64-web-api-v1", "api")).toBe("linux-arm64-web-api-v1#api");
+    expect(e2eRuntimeBindingKey("linux-x64-web-api-v1", "web")).toBe("linux-x64-web-api-v1#web");
+    expect(e2eRuntimeBindingKey("linux-x64-web-api-v1", "api")).toBe("linux-x64-web-api-v1#api");
   });
 
   it("finds the row of the asked kind under a kind key, and never the other kind's row of the same profile", () => {

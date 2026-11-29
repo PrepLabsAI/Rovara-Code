@@ -5,7 +5,7 @@ import { resolve, join } from "node:path";
 export const CONTAINED_IMAGE = "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9";
 
 export type ContainedRuntimeProfile = Readonly<{
-  id: "darwin-arm64-colima-v1" | "linux-arm64-docker-v1" | "linux-x64-docker-v1";
+  id: "darwin-arm64-colima-v1" | "linux-x64-docker-v1";
   platform: "darwin" | "linux";
   arch: "arm64" | "x64";
   /** What `docker image inspect` reports for the pulled image on this host (`--platform=linux/<this>` on create). */
@@ -24,13 +24,13 @@ export type ContainedRuntimeProfile = Readonly<{
   evidenceRoot?: string;
 }>;
 
-/** The EC2 worker's fixed Docker host layout; the two Linux architectures differ only in what they say about themselves. */
-function linuxDockerProfile(id: "linux-arm64-docker-v1" | "linux-x64-docker-v1", arch: "arm64" | "x64", imageArchitecture: "arm64" | "amd64"): ContainedRuntimeProfile {
+/** The EC2 worker's fixed Docker host layout. Every Rovara machine is x86, so this is the only Linux profile; a Linux arm64 host has none. */
+function linuxDockerProfile(): ContainedRuntimeProfile {
   return Object.freeze({
-    id,
+    id: "linux-x64-docker-v1",
     platform: "linux",
-    arch,
-    imageArchitecture,
+    arch: "x64",
+    imageArchitecture: "amd64",
     dockerPath: "/usr/local/bin/docker",
     commandPath: "/usr/local/bin:/usr/bin:/bin",
     dockerHost: "unix:///var/run/docker.sock",
@@ -62,8 +62,7 @@ export function containedRuntimeProfileForHost(platform: string, arch: string): 
       installedRuntimeRoot: resolve(process.cwd()),
     });
   }
-  if (platform === "linux" && arch === "arm64") return linuxDockerProfile("linux-arm64-docker-v1", "arm64", "arm64");
-  if (platform === "linux" && arch === "x64") return linuxDockerProfile("linux-x64-docker-v1", "x64", "amd64");
+  if (platform === "linux" && arch === "x64") return linuxDockerProfile();
   return undefined;
 }
 

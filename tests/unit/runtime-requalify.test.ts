@@ -27,10 +27,10 @@ const NEW_ID = "i-0123456789abcdef0";
 const OLD_ID = "i-0fedcba9876543210";
 const NEW_IP = "10.0.3.7";
 const binding = webApiChallenge(at).binding;
-const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "web");
-const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "api");
-const lockKey = requalifyLockKey("linux-arm64-web-api-v1");
-const pointerKey = e2eModelCheckRunnerKey("linux-arm64-web-api-v1");
+const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "web");
+const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "api");
+const lockKey = requalifyLockKey("linux-x64-web-api-v1");
+const pointerKey = e2eModelCheckRunnerKey("linux-x64-web-api-v1");
 const itemKey = (key: { pk: string; sk: string }) => `${key.pk}|${key.sk}`;
 const managedTags = (runId = RUN): Record<string, string> => ({ DeploymentMode: "e2e-qualification", Environment: ENV, "agentx:requalify-managed": "true", "agentx:qualification-run": runId });
 
@@ -182,7 +182,7 @@ describe("AUTOREQUALIFY switch: one transaction", () => {
   it("refuses a proposal for any other profile", async () => {
     const w = world(); w.hold(); evidence.bypass = true;
     const t = await issuedProposal(w);
-    const other = { ...t.proposal, challenge: { ...t.challenge, profileId: "linux-arm64-docker-v1" } };
+    const other = { ...t.proposal, challenge: { ...t.challenge, profileId: "linux-x64-docker-v1" } };
     const before = w.snapshot();
     // The proposal's schema judges the profile before its digest is ever compared, so the refusal is the profile's.
     await expect(registerRequalifiedRuntime(w.deps, { ...t.request, proposal: other, proposalSha256: "a".repeat(64) })).rejects.toThrow(/challenge profile must be the web\/API runtime profile/);
@@ -209,7 +209,7 @@ describe("the service identity has no human or HTTP authority", () => {
   it("is checked by the exported seams themselves: a non-admin identity cannot issue or register through them", async () => {
     const w = world(); w.hold();
     const jwtUser = { issuer: "https://idp.example", subject: "someone", ownerKey: "someone", isAdministrator: false, claims: {} };
-    const request = { binding, endpoint: "http://10.0.3.7:8080", generation: 1, transportCorrelationId: randomUUID(), profileId: "linux-arm64-web-api-v1" };
+    const request = { binding, endpoint: "http://10.0.3.7:8080", generation: 1, transportCorrelationId: randomUUID(), profileId: "linux-x64-web-api-v1" };
     await expect(issueChallengeAs(w.deps, jwtUser, request)).rejects.toThrow(/administrator|authority/);
     // The service identity may use the seam only with the narrowing extras the wrapper adds.
     await expect(issueChallengeAs(w.deps, requalifierIdentity(ENV), request)).rejects.toThrow(/administrator|authority/);

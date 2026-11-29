@@ -20,7 +20,7 @@ const challenge = {
   binding: { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" as const },
   setupCatalogId: "agentx-test-setup",
   featureCatalogId: "agentx-test-feature",
-  profileId: "linux-arm64-docker-v1" as const,
+  profileId: "linux-x64-docker-v1" as const,
   endpoint: "http://10.0.2.15:8080",
   generation: 3,
   transportCorrelationId: "22222222-2222-4222-8222-222222222222",
@@ -65,7 +65,7 @@ const probe = (probeId: "source-interface-positive/v1" | "process-response-posit
   observedOutcome: outcome,
   candidateExitCode: 0,
   cleanup: { candidateContainers: 0, bridgeListening: false, scratchRemoved: true, sentinelRemoved: true },
-  containmentReceipt: evidence(JSON.stringify({ profileId: "linux-arm64-docker-v1", receipt, capture: { requestBytes: requestBytes.length, requestSha256: sha(requestBytes.toString("binary")), stdoutBytes: stdoutBytes.length, stdoutSha256: sha(stdoutBytes.toString("binary")), stderrBytes: stderrBytes.length, stderrSha256: sha(stderrBytes.toString("binary")) } })),
+  containmentReceipt: evidence(JSON.stringify({ profileId: "linux-x64-docker-v1", receipt, capture: { requestBytes: requestBytes.length, requestSha256: sha(requestBytes.toString("binary")), stdoutBytes: stdoutBytes.length, stdoutSha256: sha(stdoutBytes.toString("binary")), stderrBytes: stderrBytes.length, stderrSha256: sha(stderrBytes.toString("binary")) } })),
   assertionReceipt: evidence(JSON.stringify({ caseId: expected.caseId, outcome: outcome === "PASS" ? "passed" : "failed", assertionIndex: 0, assertionDigest: expected.assertionDigest, responseSha256 })),
   captures: frames,
 }; };
@@ -74,7 +74,7 @@ const scenarios = ["runtime-source-interface", "runtime-feature-positive", "runt
 const reportCaseIds = ["case-a9eb53e1895372a6148bf5bb92aca811df9d7e7d72c6e4bf0e0341de7033e229", "case-e1a9e129a98030e665eb13a5dbbc2c643624b1bfb893d2611baaed6688b9b9a7", "case-e014583b1e51edfe14e5d0cb2df6bde986cd7583c6b51eb913e0891cfc2d0fbe"];
 const reportRows = scenarios.map((_scenario, index) => { const testId = `.agentx/e2e/generated-contract.test.ts::${reportCaseIds[index]}`; const targetId = "contract-web-1"; const agent = "default"; const status = ["passed", "passed", "failed"][index]; return { id: sha(canonicalJson({ testId, targetId, agent })), testId, titlePath: [reportCaseIds[index]], file: ".agentx/e2e/generated-contract.test.ts", source: { file: ".agentx/e2e/generated-contract.test.ts", line: index + 3, column: 1 }, declarationIndex: index, targetId, platform: targetId, agent, kind: "test", selected: true, repeat: 0, tags: [], status, attempts: [{ id: `66666666-6666-4666-8666-66666666666${index}`, index: 0, status, startedAt: `2026-10-14T12:01:0${index}.000Z`, durationMs: 1, cleanup: "complete", artifacts: [], steps: [], secondaryErrors: [], ...(status === "failed" ? { error: { category: "test", code: "ASSERTION_FAILED", message: "expected fixed negative case to fail", retryable: false, phase: "body", source: { file: "worker-bridge.mjs", line: 60, column: 35 } } } : {}) }] }; });
 const launchConfigDigest = "a".repeat(64);
-const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "arm64", runtime: "node v22.23.2" };
+const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" };
 const executionReport = { schemaVersion: "report-1", run: { id: "33333333-3333-7333-8333-333333333333", specVersion: "0.1", runner: { name: "e2e", version: "0.20.0" }, status: "failed", exitCode: 1, startedAt: "2026-10-14T12:01:00.000Z", finishedAt: "2026-10-14T12:01:30.000Z", project: { id: "rovara-contract-p0", configDigest: launchConfigDigest }, environment: runnerEnvironment, targets: [{ id: "contract-web-1", index: 0, platform: "contract-web-1", environment: "test", engine: { name: "none", version: "unversioned", spiVersion: 1 }, capabilities: [], artifactCapabilities: [], stateCapability: false }], errors: [], serialGroups: [], summary: { discovered: 3, selected: 3, executed: 3, passed: 2, failed: 1, interrupted: 0, flaky: 0, skipped: 0 }, limits: { maxAgentContextBytes: 16384, maxLedgerBytes: 8192, maxObservationBytes: 262144, maxEventsPerStep: 1000, maxModelTokensPerCall: 64000 }, usage: { discoveredResults: 3, maxAgentContextBytes: 0, maxLedgerBytes: 0, maxObservationBytes: 0, artifactBytes: 0, downloads: 0, events: 0, modelTokens: 0, maxModelCallsInStep: 0, maxActionStepsInStep: 0 }, results: reportRows } };
 const entries = [
   { path: "packages/verifier/assets/runtime-installation/probe-oracle.json", sha256: "b".repeat(64) },
@@ -87,7 +87,7 @@ const validProposal = {
   createdAt: "2026-10-14T12:02:00.000Z",
   manifest: { ...manifestBody, sha256: sha(canonicalJson(manifestBody)) },
   runnerEnvironment,
-  runnerToolchain: { execPath: "/usr/local/bin/node", version: "v22.23.2" as const, platform: "linux", arch: "arm64" },
+  runnerToolchain: { execPath: "/usr/local/bin/node", version: "v22.23.2" as const, platform: "linux", arch: "x64" },
     execution: { launchConfigDigest, list: { stdout: evidence(JSON.stringify({ pairs: reportRows.map((row) => ({ id: row.id, file: row.file, title: row.titlePath[0], titlePath: row.titlePath, kind: "test", tags: [], source: { ...row.source, line: 25 }, sessions: [], target: "contract-web-1", agent: "default", disposition: "run" })) })), stderr: evidence(""), exitCode: 0 as const }, run: { stdout: evidence(JSON.stringify(executionReport)), stderr: evidence(""), runStartCapture: evidence(JSON.stringify({ schemaVersion: "e2e-run-start-capture/v1", runId: executionReport.run.id, seq: 1, challenge: "55555555-5555-4555-8555-555555555555", at: "2026-10-14T12:01:00.000Z" }) + "\n"), launchId: "55555555-5555-4555-8555-555555555555", exitCode: 1 as const, signal: null, timedOut: false as const, aborted: false as const }, workerCleanup: { confirmed: true as const, serverListening: false as const, socketPresent: false as const, aliasEntryPresent: false as const, privateSentinelPresent: false as const } },
   probes: [probe("source-interface-positive/v1", "PASS"), probe("process-response-positive/v1", "PASS"), probe("process-response-negative/v1", "EXPECTED_FAILURE")],
 };
@@ -101,24 +101,21 @@ describe("runtime installation proposal contract", () => {
     expect(runtimeInstallationProposalSha256(validProposal)).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it("knows every fixed runtime profile, on both Linux architectures, and no other", () => {
-    for (const profileId of ["linux-arm64-docker-v1", "linux-x64-docker-v1", "linux-arm64-web-api-v1", "linux-x64-web-api-v1", "darwin-arm64-colima-v1"]) {
+  it("knows every fixed runtime profile and no other (the arm64 Linux ids are gone: every Rovara machine is x86)", () => {
+    for (const profileId of ["linux-x64-docker-v1", "linux-x64-web-api-v1", "darwin-arm64-colima-v1"]) {
       expect(RuntimeInstallChallengeSchema.safeParse({ ...challenge, profileId }).success, profileId).toBe(true);
     }
-    for (const profileId of ["linux-riscv64-docker-v1", "linux-x86-docker-v1", "darwin-x64-colima-v1"]) {
+    for (const profileId of ["linux-arm64-docker-v1", "linux-arm64-web-api-v1", "linux-riscv64-docker-v1", "linux-x86-docker-v1", "darwin-x64-colima-v1"]) {
       expect(RuntimeInstallChallengeSchema.safeParse({ ...challenge, profileId }).success, profileId).toBe(false);
     }
   });
 
-  it("pairs each Linux docker profile with the architecture it names, both ways", () => {
+  it("pairs the Linux docker profile with the architecture it names", () => {
     const issues = (proposal: unknown) => { const parsed = RuntimeInstallationProposalSchema.safeParse(proposal); return parsed.success ? "parsed" : JSON.stringify(parsed.error.issues); };
     const pairing = "runner toolchain must match the challenge's fixed runtime profile";
-    // An x64 runner under the ARM profile id, and an ARM runner under the x64 profile id, are both refused for the pairing.
-    expect(issues({ ...validProposal, runnerToolchain: { ...validProposal.runnerToolchain, arch: "x64" } })).toContain(pairing);
-    expect(issues({ ...validProposal, challenge: { ...challenge, profileId: "linux-x64-docker-v1" } })).toContain(pairing);
-    // The matching x64 pair passes the pairing rule (the rest of this ARM fixture's evidence is its own and refuses for its own reasons).
-    const x64 = { ...validProposal, challenge: { ...challenge, profileId: "linux-x64-docker-v1" }, runnerToolchain: { ...validProposal.runnerToolchain, arch: "x64" }, runnerEnvironment: { ...validProposal.runnerEnvironment, arch: "x64" } };
-    expect(issues(x64)).not.toContain(pairing);
+    // An ARM runner under the x64 profile id is refused for the pairing; the matching pair is not.
+    expect(issues({ ...validProposal, runnerToolchain: { ...validProposal.runnerToolchain, arch: "arm64" } })).toContain(pairing);
+    expect(issues(validProposal)).not.toContain(pairing);
   });
 
   it("rejects caller-selected readiness and extra proof fields", () => {

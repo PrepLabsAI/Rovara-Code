@@ -8,7 +8,7 @@ import { AGENT_GOAL } from "../support/orders-m14-agent.js";
 
 // Task 4.3b, test cases 5 to 10 on a real Docker host: the production host runs the m14 orders app (its export buttons are "Download orders", test id `download-orders`, and a decoy
 // "Download invoices") and the real executor image with real Chromium, and the worker's real model session answers from the scripted double. It runs only in CI's `linux-runtime` job
-// (ubuntu-24.04-arm, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE); everywhere else it skips. The same cases run on a developer's machine, without the containers, in
+// (ubuntu-24.04 x86, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE); everywhere else it skips. The same cases run on a developer's machine, without the containers, in
 // tests/unit/e2e-executor-agent-run.test.ts. What a case does to the verdict is Task 4.4's: the assertions here are about what the executor leaves.
 const outOf = (r: AgentProbeRun) => { if (r.outDir === null) throw new Error(`the run was unavailable: ${whyAgent(r)}`); return r.outDir; };
 const downloads = (out: string) => observations(out).filter((item) => item.kind === "download");

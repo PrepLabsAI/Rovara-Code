@@ -3,7 +3,7 @@ import { E2EAppRecipeSchema, E2ERepositoryInspectionSchema, E2ESetupProposalSche
 import { canonicalJson } from "./canonical-json.js";
 import { bindE2EApplicationAccountTargets, e2eAnonymousVariantOf, readE2EApplicationProjectContract, type E2EApplicationProjectContract } from "./e2e-application-accounts.js";
 import { verifyE2ESourceSnapshot, type E2ESourceSnapshot } from "./e2e-source.js";
-import { WEB_API_RUNTIME_PROFILE_ID } from "./e2e-web-api-qualification.js";
+import { WEB_API_LEGACY_ARM_PROFILE_ID, WEB_API_RUNTIME_PROFILE_ID } from "./e2e-web-api-qualification.js";
 import { e2ePackageManifests, e2eRunnerUnsafePath, parseE2EPackageManifest } from "./e2e-package-manifests.js";
 import type { CandidateManifest } from "./task-workflow-node.js";
 
@@ -201,8 +201,12 @@ function verifySnapshot(snapshot: VerifiedE2ESourceSnapshot, expectedCandidate: 
 
 /** A web or API runtime profile whose catalog row is READY for the installation (see admitE2ERegisteredRuntime). */
 export type E2EReadyRuntimeProfile = Readonly<{ kind: "web" | "api"; profileId: string }>;
-/** The runtime profile ids a setup proposal may name for web and API targets. */
-const QUALIFIED_RUNTIME_PROFILE_IDS: readonly string[] = [WEB_API_RUNTIME_PROFILE_ID];
+/**
+ * The runtime profile ids a setup proposal may name for web and API targets. The id from before the x86 flip is still READ, so an approval or a stored proposal
+ * written then keeps verifying and comparing equal to its source; nothing registers a runtime under it, so planning finds no ready runtime for it
+ * and says to propose the setup again, and a new proposal names the current profile (`readyProfileId`).
+ */
+const QUALIFIED_RUNTIME_PROFILE_IDS: readonly string[] = [WEB_API_RUNTIME_PROFILE_ID, WEB_API_LEGACY_ARM_PROFILE_ID];
 const unavailableRuntimeProfile = { web: "web-phase-unavailable", api: "api-phase-unavailable" } as const;
 
 /** Whether a runtime profile id is the placeholder discovery assigns (or the empty device choice), not an approved profile. */
