@@ -35,6 +35,7 @@ import type { WikiBuildStarterInput } from "../core/wiki-build/starter.js";
 import { ensureCoreInUse } from "./core-task-mark.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
 import { hostOf, wikiMapServiceOf, type HostedWikiMapWiring } from "./wiki-map-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export type { WikiBuildStarterInput };
 
@@ -96,7 +97,7 @@ function bodyOf(request: BrokerRequest): unknown {
 }
 
 const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStanding, { access: "manage" }> =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
+  standingMay(standing, "project.manage");
 
 /** The file map as the build plans from it: the kept one (what the person saw), or a new one; `fresh` makes a new one (Refresh now reads the branches again). */
 function mapReader(input: HostedWikiBuildInput, repositories: ReadonlyArray<{ name: string; url: string; defaultBranch: string; host?: { kind: PluginKind } | undefined }>, fresh: () => boolean) {

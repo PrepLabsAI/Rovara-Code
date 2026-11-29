@@ -291,11 +291,6 @@ export interface TaskFlowDeps {
    * nothing twice for one re-check. Absent: nobody is told here (the setup page's card and the task's pause still say it).
    */
   setupBroken?: (input: { project: string; recheckKey: string }) => Promise<void>;
-  /**
-   * L4-SR2b: whole cents of a project's monthly upkeep cap still free, as the model gateway says NOW (core/upkeep/cap.ts `upkeepRoomCentsOf`: company, project and month checked, nothing cached). The model token of an
-   * AUTOMATIC repair draft is minted only while it answers a number above zero (read at every mint); absent, undefined, a throw, zero or less: no token. A hosted install fills it with the repair draft's wiring only.
-   */
-  upkeepRoomCents?: (project: string) => Promise<number | undefined>;
   /** Issues the short-lived repository grant a prepare carries. Called when the invocation is built, so a retried delivery gets a fresh one. */
   repositoryGrants: Pick<RepositoryGrantService, "issue">;
   /** Signs the callback capability (HMAC-SHA256, the format the callback API checks). At least 32 bytes. */
@@ -325,11 +320,6 @@ export interface TaskFlowDeps {
   taskEnded?: (event: { orgId: OrgId; taskId: string }) => Promise<void | "pending">;
   /** How long (seconds) a worker machine may be lost or unhealthy before the operation running on it is ended INTERRUPTED (`sweepLostRuns`). Default `RUN_LOST_GRACE_SECONDS`. */
   runLostGraceSeconds?: number;
-  /**
-   * L4-RD: told, best effort, right after a free setup re-check settled as "setup broken" (once per failure, from `advanceRecheck`). The host wires the automatic repair draft here (`core/setup-agent/repair-draft.ts`):
-   * it starts one only when upkeep is on with cap room. Never decides anything itself; a fault is logged by its kind and never reaches the caller.
-   */
-  afterSetupBroken?: (project: string, recheckKey: string) => Promise<void>;
   now?: () => Date;
   newId?: () => string;
   log?: (entry: Record<string, unknown>) => void;
@@ -435,6 +425,8 @@ export interface TaskFlowDeps {
    * A thrown readiness fault writes nothing; a returned refusal uses the existing refusal audit. Undefined lets the start go on. Absent: no check, exactly as before.
    */
   startModelCheck?: () => Promise<AgentXError | undefined>;
+  /** Marks the company as holding core tasks (what `startModelCheck` also does when it passes). A Get ready session whose model check is refused still starts, so it calls this itself. Absent: nothing to mark. */
+  markInUse?: () => Promise<void>;
   /**
    * The install's per-step model rule: the model each workflow step runs on, chosen as the step is handed to a worker and kept on the operation. Absent: every step runs on `modelAccess`'s one model, as before.
    * Where it answers, its route replaces `modelAccess.route()` for that step (the worker is told that route, and the model proxy's grant names it).

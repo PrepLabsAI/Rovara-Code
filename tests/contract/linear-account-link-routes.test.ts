@@ -1,6 +1,8 @@
 // R1 + L1 (6.1): "Connect your Linear account" (a member links their own Linear account to themselves) and the admin's list of links, through the real developer dispatcher, the real connection store
 // over the DynamoDB double, the real link store (memory document store), a real AES-GCM sealer and a fake Linear behind the fetch seam. Two companies throughout. The person is the caller's live
 // membership; the account is what Linear says for the code; every refusal before the Linear check is one answer; a link counts only in the workspace the company is connected to.
+import { OUTBOX_PENDING_INDEX } from "@agentx/contracts";
+import { pendingEvents } from "../support/staged-events.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { companyRouteHarness, TIME } from "../support/company-route-harness.js";
@@ -13,7 +15,7 @@ import {
 import { DISCONNECT_UNAVAILABLE } from "../../packages/broker/src/aws/linear-connect-routes.js";
 import { LINEAR_NOT_CONNECTED } from "../../packages/broker/src/aws/linear-connections.js";
 import { linearAccountResolver, linearCommentAuthorResolver, linearLinkResolver } from "../../packages/broker/src/aws/linear-account-links.js";
-import { accountLinkAuditPk, accountLinkOf, linkAccount, personAccountLink } from "../../packages/broker/src/core/people/account-links.js";
+import { accountLinkOf, linkAccount, personAccountLink } from "../../packages/broker/src/core/people/account-links.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { COMPANY_A_ID as A, COMPANY_B_ID as B } from "../../packages/testing/src/isolation/two-company.js";
 import { sessionBindingOf } from "../../packages/broker/src/developer/session-binding.js";
@@ -35,7 +37,7 @@ function world() {
   const logs: Array<Record<string, unknown>> = [];
   let app: LinearAppSettings | undefined = { ...LINEAR_APP };
   const settings = async () => app;
-  const links = new MemoryDocumentStore();
+  const links = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
   const connections = new LinearConnections({ documentClient: h.db, tableName: "State", sealer, fetch: linear.fetch, now: () => now, app: settings, log: (e) => logs.push(e) });
   h.deps.companies = companyMembershipFromDynamo(h.db, "SignIn");
   h.deps.developer.linearConnect = { connections, app: settings, fetch: linear.fetch, log: (e) => logs.push(e), links };
@@ -144,8 +146,8 @@ describe("claim", () => {
     expect(await accountOf(w, A, WORKSPACE_A, MAYA)).toMatchObject({ personId: ADA, tenant: WORKSPACE_A.id, accountId: MAYA.id, display: "Maya Lee", via: "self" });
     expect(await personAccountLink(w.links, A, ADA, "linear")).toMatchObject({ accountId: MAYA.id });
     // The audit row names the person and the provider, never the Linear id or name; the ledger row is in the same transaction as the link.
-    const audit = (await w.links.query({ pk: accountLinkAuditPk(A) })).items;
-    expect(audit.map((row) => [row["action"], row["provider"], row["personId"], row["by"]])).toEqual([["tracker.account_linked", "linear", ADA, "self"]]);
+    const audit = await pendingEvents(w.links, A);
+    expect(audit.map((event) => [event.action, event.changes?.find((one) => one.key === "provider")?.after, event.targets?.[0]?.id, event.changes?.find((one) => one.key === "by")?.after])).toEqual([["tracker.account_linked", "linear", ADA, "self"]]);
     expect(JSON.stringify(audit)).not.toContain(MAYA.id);
     expect(JSON.stringify(audit)).not.toContain("Maya");
     const everything = JSON.stringify([w.links, [...w.db.items.values()], w.logs, answer.body]);
@@ -206,7 +208,7 @@ describe("claim", () => {
     expect(answer).toMatchObject({ status: 409, body: { error: { code: "EXTERNAL_ACCOUNT_OTHER_WORKSPACE", message: LINK_OTHER_WORKSPACE } } });
     expect(await accountOf(w, A, WORKSPACE_B, MAYA)).toBeUndefined();
     expect(await accountOf(w, A, WORKSPACE_A, MAYA)).toBeUndefined();
-    expect((await w.links.query({ pk: accountLinkAuditPk(A) })).items).toEqual([]);
+    expect(await pendingEvents(w.links, A)).toEqual([]);
     // A company that is not connected at claim time: the connection's own refusal, nothing stored.
     const started = await w.start();
     w.as(ROOT, A, "owner"); expect((await w.call("DELETE", BASE)).status).toBe(200);
@@ -283,7 +285,7 @@ describe("read and unlink (the person's own)", () => {
     expect((await w.call("DELETE", ME, { personId: BEA })).status).toBe(400);
     expect((await w.call("DELETE", ME)).body).toMatchObject({ unlinked: true });
     expect(await accountOf(w, A, WORKSPACE_A, MAYA)).toBeUndefined();
-    expect((await w.links.query({ pk: accountLinkAuditPk(A) })).items.map((row) => [row["action"], row["personId"], row["actor"], row["by"]])).toEqual([
+    expect((await pendingEvents(w.links, A)).map((event) => [event.action, event.targets?.[0]?.id, event.actor.id, event.changes?.find((one) => one.key === "by")?.after]).sort()).toEqual([
       ["tracker.account_linked", ADA, ADA, "self"], ["tracker.account_unlinked", ADA, ADA, "self"],
     ]);
     expect(w.logs).toContainEqual({ companyId: A, event: "tracker.account_unlinked", provider: "linear", by: "self", actor: ADA });
@@ -336,8 +338,8 @@ describe("the admin's list and removal", () => {
     expect((await w.call("DELETE", `${BASE}/people/${ADA}`)).body).toMatchObject({ unlinked: true });
     expect(await accountOf(w, A, WORKSPACE_A, MAYA)).toBeUndefined();
     expect((await w.call("DELETE", `${BASE}/people/${ADA}`)).body).toMatchObject({ unlinked: false });
-    const audit = (await w.links.query({ pk: accountLinkAuditPk(A) })).items;
-    expect(audit.map((row) => [row["action"], row["personId"], row["actor"], row["by"]])).toContainEqual(["tracker.account_unlinked", ADA, CAL, "admin"]);
+    const audit = await pendingEvents(w.links, A);
+    expect(audit.map((event) => [event.action, event.targets?.[0]?.id, event.actor.id, event.changes?.find((one) => one.key === "by")?.after])).toContainEqual(["tracker.account_unlinked", ADA, CAL, "admin"]);
     // Company B's admin cannot remove company A's link by naming the person.
     w.as(ADA, A, "member"); expect((await w.link(WORKSPACE_A, MAYA)).status).toBe(200);
     w.as(DEE, B, "owner");

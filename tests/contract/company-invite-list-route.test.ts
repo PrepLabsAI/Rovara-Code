@@ -1,4 +1,5 @@
 // #1647: `GET /v1/dev/company/preapprovals`, the company's invites for a live owner or admin, through the real in-process sign-in service.
+import { eventsOf } from "../support/staged-events.js";
 import { expect, it } from "vitest";
 import { COMPANY_INVITE_LINK_PREFIX, CompanyPreapprovalListSchema, companyInviteEmailHash } from "@agentx/contracts";
 import { inviteCompanyWorld } from "../support/signin-company-world.js";
@@ -45,7 +46,7 @@ it("an admin lists the company's invites: the email's hash, role, status and tim
   for (const secretish of [String(stored.inviteHash), COMPANY_INVITE_LINK_PREFIX, String(stored.createdBy), email]) expect(text).not.toContain(secretish);
   // Only the caller's live company is asked for, and the read is in that company's log.
   expect(h.forwarded.at(-1)).toEqual({ kind: "company-preapprovals-list", companyId: A });
-  expect(h.identity.db.find((row) => row.entityType === "COMPANY_LOG" && row.companyId === A && row.event === "company-preapprovals-list")).toHaveLength(1);
+  expect(eventsOf(h.identity.db, "company.preapprovals_listed").filter((event) => event.company === A)).toHaveLength(1);
 });
 
 it("shows an invite that ran out as expired, and a withdrawn one as withdrawn", async () => {

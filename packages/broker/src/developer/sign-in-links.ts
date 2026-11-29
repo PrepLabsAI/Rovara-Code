@@ -25,13 +25,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import {
-  IMPLICIT_COMPANY_ID, OrgIdSchema, SIGN_IN_LINK_SECONDS, SIGN_IN_LINK_TEXT, isLoopbackRedirectUri,
-  SignInLinkFinishRequestSchema, SignInLinkStartRequestSchema, SignInLinksListRequestSchema, SignInUnlinkRequestSchema, companyScoped,
-  type ConnectedSignIn, type DeveloperSignInMethod, type LinkableSignInMethod, type SignInClientRecord, type SignInLinkFinishResponse,
-  type SignInLinkRefusal, type SignInLinkStartResponse, type SignInLinksListResponse, type SignInUnlinkResponse,
-} from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, OrgIdSchema, SIGN_IN_LINK_SECONDS, SIGN_IN_LINK_TEXT, isLoopbackRedirectUri, SignInLinkFinishRequestSchema, SignInLinkStartRequestSchema, SignInLinksListRequestSchema, SignInUnlinkRequestSchema, type ConnectedSignIn, type DeveloperSignInMethod, type LinkableSignInMethod, type SignInClientRecord, type SignInLinkFinishResponse, type SignInLinkRefusal, type SignInLinkStartResponse, type SignInLinksListResponse, type SignInUnlinkResponse } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
+import { change } from "../events/company-events.js";
 import { ownerKeyForSubject } from "../aws/lambda.js";
 import { isUnreadableMembershipRow, type CompanySignInStore } from "./company-membership.js";
 import type { SignInProvider } from "./providers.js";
@@ -165,8 +161,8 @@ function adoptWrite(tableName: string, linkedId: string, personId: string, adopt
 
 /** What stands in the way of an identity being linked: nothing (a new record is written), a kept unlinked record (linked again), an unused company-less record (adopted), or someone else's (taken). */
 type Claim = { kind: "new" } | { kind: "relink"; relink: { unlinkedAt: string; unlinkedFrom: string; unlinkedCompany?: string } } | { kind: "adopt"; adopt: AdoptableRecord } | { kind: "taken" };
-/** The marks the company log row of a link carries for a relink (the person it was unlinked from) or an adoption (the adopted record's own opaque id, its owner key: the connected-method row that names it goes on an unlink). */
-const claimMarks = (claim: Claim, linkedId: string) => (claim.kind === "relink" ? { relink: true, previousPersonId: claim.relink.unlinkedFrom } : claim.kind === "adopt" ? { adopted: true, adoptedId: linkedId } : {});
+/** The facts the audit event of a link carries for a relink (the person it was unlinked from) or an adoption (the adopted record's own opaque id, its owner key: the connected-method row that names it goes on an unlink). */
+const claimChanges = (claim: Claim, linkedId: string) => (claim.kind === "relink" ? [...change("relink", true), ...change("previous_person_id", claim.relink.unlinkedFrom)] : claim.kind === "adopt" ? [...change("adopted", true), ...change("adopted_id", linkedId)] : []);
 /** The write of the linked identity's own record for each kind of claim (a new record, the kept one linked again, or the unused one adopted). */
 function identityWrite(tableName: string, claim: Claim, linkedId: string, personId: string, companyId: string, identity: Proved, at: string): Write {
   if (claim.kind === "adopt") return adoptWrite(tableName, linkedId, personId, claim.adopt, identity, at);
@@ -381,11 +377,8 @@ export function createSignInLinks(options: SignInLinkOptions) {
         { ConditionCheck: { TableName: tableName, Key: membershipKey(linkedId), ConditionExpression: "attribute_not_exists(pk)" } },
         { ConditionCheck: { TableName: tableName, Key: { pk: `SESSION#${sessionId}`, sk: "META" }, ConditionExpression: "developerId = :dev AND attribute_not_exists(revokedAt) AND endsAt > :now",
           ExpressionAttributeValues: { ":dev": developerId, ":now": seconds() } } },
-        { Put: { TableName: tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
-          pk: companyScoped(OrgIdSchema.parse(member.companyId), "COMPANY_LOG"), sk: `${at}#${randomBytes(16).toString("hex")}`, entityType: "COMPANY_LOG", event: "company-signin-link",
-          companyId: member.companyId, personId: developerId, createdBy: developerId, createdAt: at, method: link.method,
-          ...claimMarks(claim, linkedId),
-        } } },
+        // The audit event of the link (an outbox row in the State table, in this same transaction).
+        company.eventStep({ action: "company.signin_linked", company: member.companyId, at, actor: developerId, people: [developerId], changes: [...change("method", link.method), ...claimChanges(claim, linkedId)] }),
       ];
       try { await documentClient.send(new TransactWriteCommand({ TransactItems: writes })); }
       catch (error) {
@@ -456,10 +449,8 @@ export function createSignInLinks(options: SignInLinkOptions) {
           UpdateExpression: `SET sessionsEndedAt = :at${slack === undefined ? "" : ` REMOVE linkedSlackUserId${clearsSlack ? ", slackUserId" : ""}`}`,
           ConditionExpression: `attribute_exists(pk)${slack === undefined ? "" : " AND linkedSlackUserId = :su"}`,
           ExpressionAttributeValues: { ":at": at, ...(slack === undefined ? {} : { ":su": slack }) } } },
-        { Put: { TableName: tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
-          pk: companyScoped(OrgIdSchema.parse(membership.companyId), "COMPANY_LOG"), sk: `${at}#${randomBytes(16).toString("hex")}`, entityType: "COMPANY_LOG", event: "company-signin-unlink",
-          companyId: membership.companyId, personId: personDeveloperId, createdBy: developerId, createdAt: at, method,
-        } } },
+        // The audit event of the unlink (an outbox row in the State table, in this same transaction).
+        company.eventStep({ action: "company.signin_unlinked", company: membership.companyId, at, actor: developerId, people: [personDeveloperId], changes: change("method", method) }),
       ];
       try { await documentClient.send(new TransactWriteCommand({ TransactItems: writes })); }
       catch (error) {

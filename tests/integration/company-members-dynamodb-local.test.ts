@@ -77,7 +77,7 @@ it.skipIf(!endpointIsLoopback)("DynamoDB transaction permits only one of two con
       });
     },
   };
-  const localStore = new CompanySignInStore({ documentClient: gatedDocumentClient, tableName, now: () => Date.parse("2026-11-19T12:00:00.000Z") });
+  const localStore = new CompanySignInStore({ documentClient: gatedDocumentClient, tableName, stateTableName: "State", now: () => Date.parse("2026-11-19T12:00:00.000Z") });
   const outcomes = await Promise.allSettled([
     localStore.setRole(companyId, ownerA, "admin", ownerA),
     localStore.setRole(companyId, ownerB, "admin", ownerB),

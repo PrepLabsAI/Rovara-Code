@@ -6,18 +6,19 @@
 //     member per company; a second member never takes it over.
 //   - by person:  `ORG#<company>#ACCOUNT_OF` / `PERSON#<person>#<provider>` -> the account. Written only where none exists: a person links at most one account per provider (unlink first to change it).
 // Kept: the account id (the provider's stable subject), the tenant (the provider's workspace or site, never empty), the display text the provider showed (text only, never matched on) and when. Never an
-// email, a token or a code. The audit rows (`ACCOUNT_LINK_AUDIT`) carry person ids and the provider only, never the account id or its display text.
+// email, a token or a code. The audit events carry person ids and the provider only, never the account id or its display text.
 //
 // Reads are always under the asking company, and a row counts only when it names that company, provider, tenant, account and person; a copied or malformed row is nobody. The person is read live
 // afterwards by the identity point (`getPrincipal`), so a removed member, or one now in another company, is nobody. The link's `linkedAt` is returned so a reader can refuse an act older than the
 // link (a past act is not consent now).
 //
 // How a person proves the account is theirs is the writer's business (aws/linear-account-link-routes.ts: the provider's own sign-in, never a body or a header); nothing here proves anything.
+import { createHash } from "node:crypto";
+import { change, companyEventStage } from "../../events/company-events.js";
 import { OrgIdSchema, orgScoped, queryAll, when, type DocumentKey, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 
 export const ACCOUNT_LINK = "ACCOUNT_LINK";
 export const ACCOUNT_OF = "ACCOUNT_OF";
-export const ACCOUNT_LINK_AUDIT = "ACCOUNT_LINK_AUDIT";
 
 /** The provider ids of the outside accounts a company's members can link (the identity port's `ExternalAccountRef.provider`). */
 const PROVIDER = /^[a-z][a-z0-9_.:-]{0,63}$/u;
@@ -45,7 +46,6 @@ export interface AccountLink extends LinkedAccountRef { personId: string; displa
 
 export const accountLinksPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_LINK);
 export const accountOfPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_OF);
-export const accountLinkAuditPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_LINK_AUDIT);
 
 export function accountLinkKey(companyId: string, account: LinkedAccountRef): DocumentKey {
   if (!isLinkProvider(account.provider) || !isLinkKeyPart(account.tenant) || !isLinkKeyPart(account.accountId)) throw new Error("the account link is not valid");
@@ -58,10 +58,9 @@ export function accountOfKey(companyId: string, personId: string, provider: stri
 
 /** Who did it and how, for the audit record of a link or an unlink: the actor's person id (never the outside account). `by: admin` is a company owner or admin removing someone else's link. */
 export interface AccountLinkAudit { at: string; actor: string; by: "self" | "admin" }
-function auditItem(companyId: string, action: "tracker.account_linked" | "tracker.account_unlinked", provider: string, personId: string, audit: AccountLinkAudit): StoredDocument {
-  return {
-    pk: accountLinkAuditPk(companyId), sk: `${audit.at}#${action}#${provider}#${personId}`, entityType: ACCOUNT_LINK_AUDIT, companyId, action, provider, personId, actor: audit.actor, by: audit.by, at: audit.at,
-  };
+function auditItem(companyId: string, action: "tracker.account_linked" | "tracker.account_unlinked", provider: string, personId: string, audit: AccountLinkAudit): ReturnType<typeof companyEventStage> {
+  // The audit event of the link or unlink (an outbox row in the transaction of the change). Person ids and the provider only: never the outside account's id or its display text.
+  return companyEventStage({ action, id: `company_${createHash("sha256").update(`${action}\0${companyId}\0${personId}\0${provider}\0${audit.at}`).digest("hex").slice(0, 40)}`, company: companyId, at: audit.at, actor: audit.actor, people: [personId], changes: [...change("provider", provider), ...change("by", audit.by)] });
 }
 
 /** A stored row as a link: every field plain and the row's own key the one its fields give (`keyOf`), else nobody. */
@@ -111,7 +110,7 @@ export async function linkAccount(store: Pick<DocumentStore, "get" | "transact">
   const written = await store.transact([
     { kind: "put", item: { ...accountKey, entityType: ACCOUNT_LINK, ...fields }, condition: when.absent() },
     { kind: "put", item: { ...personKey, entityType: ACCOUNT_OF, ...fields }, condition: when.absent() },
-    ...(input.audit === undefined ? [] : [{ kind: "put" as const, item: auditItem(companyId, "tracker.account_linked", input.provider, input.personId, input.audit) }]),
+    ...(input.audit === undefined ? [] : [auditItem(companyId, "tracker.account_linked", input.provider, input.personId, input.audit)]),
   ]);
   if (written.applied) return "linked";
   const holder = await accountLinkOf(store, companyId, input);
@@ -142,7 +141,7 @@ export async function unlinkAccount(store: Pick<DocumentStore, "get" | "delete" 
     { kind: "delete" as const, key: personKey, condition: when.eq("accountId", accountText) },
   ];
   if (options.audit !== undefined) {
-    const removed = await store.transact([...removals, { kind: "put", item: auditItem(company, "tracker.account_unlinked", provider, personId, options.audit) }]);
+    const removed = await store.transact([...removals, auditItem(company, "tracker.account_unlinked", provider, personId, options.audit)]);
     if (!removed.applied) throw new Error("the account link could not be removed");
     return true;
   }

@@ -1,3 +1,4 @@
+import { eventsOf } from "../support/staged-events.js";
 import { expect, it } from "vitest";
 import { companyScoped } from "@agentx/contracts";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
@@ -13,7 +14,7 @@ const unavailable = { ok: false, error: "unavailable" };
 const mirrorKey = (companyId: string, personId: string) => ({ pk: companyScoped(companyId, "MEMBERS"), sk: `MEMBER#${personId}` });
 function world() {
   const db = new FakeDynamoDb(); let time = Date.parse(at);
-  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => time });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => time });
   const logs: Record<string, unknown>[] = [];
   const invoke = (event: unknown) => companyOperator({ store, now: () => time, log: (entry) => logs.push(entry) }, event);
   const seed = (personId = p, role: "member" | "admin" | "owner" = "owner", companyId = A, extra = {}) => {
@@ -23,6 +24,7 @@ function world() {
   };
   return { db, store, invoke, logs, seed, tick: (ms: number) => { time += ms; } };
 }
+const ACTION = { "company-member-role-set": "member.role_changed", "company-member-revoke": "member.revoked", "company-member-restore": "member.restored" } as const;
 const roleSet = (personId = p, role = "member", companyId = A) => ({ kind: "company-member-role-set" as const, companyId, personId, role });
 const revoke = (personId = p) => ({ kind: "company-member-revoke" as const, companyId: A, personId });
 const list = (companyId = A, extra = {}) => ({ kind: "company-member-list", companyId, ...extra });
@@ -156,7 +158,7 @@ it.each(["company-member-role-set", "company-member-revoke", "company-member-res
       return send(command);
     };
     expect((await h.invoke({ kind, companyId: A, personId: p, ...(kind === "company-member-role-set" ? { role: "member" } : {}), createdBy: actorId })).ok).toBe(false);
-    expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([]);
+    expect(eventsOf(h.db)).toEqual([]);
     expect(h.db.refusals).toEqual([]);
   }
 });
@@ -210,7 +212,7 @@ it.each(["member", "revoked"])("self actor changed between actor and target read
     return result;
   };
   expect(await h.invoke({ ...revoke(), createdBy: p })).toEqual(unavailable);
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([]);
+  expect(eventsOf(h.db)).toEqual([]);
 });
 
 const onlyOwner = { ok: false, error: "unavailable", message: "only an owner can change or remove an owner" };
@@ -224,7 +226,7 @@ it.each(["admin", "owner"] as const)("DEC 254zzz73: a live owner demotes and rem
   for (const event of [roleSet(), revoke()]) {
     const h = world(); h.seed(p, role); h.seed(actor, "owner");
     expect(await h.invoke({ ...event, createdBy: actor })).toEqual({ ok: true });
-    expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([expect.objectContaining({ event: event.kind, personId: p, createdBy: actor, fromRole: role })]);
+    expect(eventsOf(h.db)).toEqual([expect.objectContaining({ action: ACTION[event.kind], targets: [{ type: "person", id: p }], actor: { type: "person", id: actor }, changes: [{ key: "role", before: role, after: event.kind === "company-member-role-set" ? event.role : role }] })]);
     assertMirror(h, p);
   }
 });
@@ -253,7 +255,7 @@ it.each([actor, q, p])("FIX-2 concurrent owner actor demotion fails atomically: 
       return send(command);
     };
     expect((await h.invoke({ ...event, createdBy })).ok).toBe(false);
-    expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([]);
+    expect(eventsOf(h.db)).toEqual([]);
     expect(h.db.refusals).toEqual([]);
   }
 });
@@ -276,7 +278,7 @@ it.each(["admin", "owner"])("FIX-2 a member promoted to %s meanwhile cannot be r
   };
   expect(await h.invoke({ ...revoke(), createdBy: actor })).toEqual(unavailable);
   expect(await h.store.membership(p)).toMatchObject({ role });
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([]);
+  expect(eventsOf(h.db)).toEqual([]);
 });
 it.each([roleSet(), roleSet(p, "admin"), revoke()])("FIX-3 operator overrides an owner and audits it: %s", async (event) => {
   const h = world(); h.seed(); h.seed(q);
@@ -284,12 +286,8 @@ it.each([roleSet(), roleSet(p, "admin"), revoke()])("FIX-3 operator overrides an
   assertMirror(h, p);
   const member = await h.store.membership(p);
   expect(member).toMatchObject(event.kind === "company-member-revoke" ? { role: "owner", revokedBy: "operator", revokedAt: at } : { role: event.role, updatedBy: "operator", updatedAt: at });
-  const audits = h.db.find((row) => row.entityType === "COMPANY_LOG");
-  expect(audits).toEqual([{
-    pk: companyScoped(A, "COMPANY_LOG"), sk: expect.any(String) as unknown, entityType: "COMPANY_LOG",
-    event: event.kind, companyId: A, personId: p, createdBy: "operator", createdAt: at,
-    fromRole: "owner", toRole: event.kind === "company-member-revoke" ? "owner" : event.role, ownerOverride: true,
-  }]);
+  // Done by the operator with no person: the event's actor is the operator (a system actor), the person is its target, and an owner change without an actor says so.
+  expect(eventsOf(h.db)).toEqual([expect.objectContaining({ action: ACTION[event.kind], company: A, actor: { type: "system", id: "operator" }, targets: [{ type: "person", id: p }], changes: [{ key: "role", before: "owner", after: event.kind === "company-member-revoke" ? "owner" : event.role }, { key: "owner_override", after: true }] })]);
   expect(h.db.refusals).toEqual([]);
 });
 it.each([roleSet(), revoke()])("FIX-3 operator cannot remove the last active owner: %s", async (event) => {
@@ -308,7 +306,7 @@ it.each([roleSet(), revoke()])("FIX-3 operator witness is checked transactionall
   expect(await h.invoke(event)).toEqual(lastOwner);
   expect(await h.store.membership(p)).toMatchObject({ role: "owner" });
   expect((await h.store.membership(p))?.revokedAt).toBeUndefined();
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([]);
+  expect(eventsOf(h.db)).toEqual([]);
 });
 it.each([null, "", "operator", 0, false])("FIX-3 only omitted createdBy selects operator authority: %s", async (createdBy) => {
   for (const event of [roleSet(), revoke()]) {
@@ -331,10 +329,7 @@ it.each(["member", "admin"] as const)("FIX-4 live owner promotes %s and keeps pe
   expect(await h.invoke({ ...roleSet(p, "owner"), createdBy: actor })).toEqual({ ok: true });
   expect(await h.store.membership(p)).toMatchObject({ role: "owner", updatedBy: actor });
   assertMirror(h, p);
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([expect.objectContaining({
-    event: "company-member-role-set", companyId: A, personId: p, fromRole: role, toRole: "owner", createdBy: actor,
-  })]);
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")[0]).not.toHaveProperty("ownerOverride");
+  expect(eventsOf(h.db)).toEqual([expect.objectContaining({ action: "member.role_changed", company: A, targets: [{ type: "person", id: p }], actor: { type: "person", id: actor }, changes: [{ key: "role", before: role, after: "owner" }] })]);
   expect(h.db.refusals).toEqual([]);
 });
 it.each(["member", "admin"] as const)("FIX-4 operator promotes %s without step-up and audits owner override", async (role) => {
@@ -342,9 +337,7 @@ it.each(["member", "admin"] as const)("FIX-4 operator promotes %s without step-u
   expect(await h.invoke(roleSet(p, "owner"))).toEqual({ ok: true });
   expect(await h.store.membership(p)).toMatchObject({ role: "owner", updatedBy: "operator" });
   assertMirror(h, p);
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([expect.objectContaining({
-    event: "company-member-role-set", companyId: A, personId: p, fromRole: role, toRole: "owner", createdBy: "operator", ownerOverride: true,
-  })]);
+  expect(eventsOf(h.db)).toEqual([expect.objectContaining({ action: "member.role_changed", company: A, targets: [{ type: "person", id: p }], actor: { type: "system", id: "operator" }, changes: [{ key: "role", before: role, after: "owner" }, { key: "owner_override", after: true }] })]);
   expect(h.db.refusals).toEqual([]);
 });
 it.each(["demoted", "revoked", "foreign"])("FIX-4 promotion fails atomically when owner actor becomes %s before commit", async (damage) => {
@@ -359,6 +352,6 @@ it.each(["demoted", "revoked", "foreign"])("FIX-4 promotion fails atomically whe
   expect(await h.invoke({ ...roleSet(p, "owner"), createdBy: actor })).toEqual(unavailable);
   expect(h.db.get(membershipKey(p).pk, "COMPANY")).toEqual(target);
   expect(h.db.get(mirrorKey(A, p).pk, mirrorKey(A, p).sk)).toEqual(mirror);
-  expect(h.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([]);
+  expect(eventsOf(h.db)).toEqual([]);
   expect(h.logs).toEqual([]); expect(h.db.refusals).toEqual([]);
 });

@@ -8,7 +8,7 @@
 //      releases the reservation.
 // Nothing here decides anything for a person: an unattended run never carries an approval, never answers a question and never merges. A plan, a design or a merge it reaches waits for the owner, as for any task.
 import { admissionRefusal } from "../task-flow/admission.js";
-import { INDEX_EXPIRY_ATTRIBUTE, agentXError, change, orgScoped, queryAll, when, type Admission, type AgentId, type AuditSink, type DocumentKey, type DocumentStore, type RunInput, type SetupAgentLimits } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, agentXError, change, orgScoped, queryAll, when, type Admission, type AgentId, type AuditSink, type DocumentKey, type DocumentStore, type RunInput } from "@agentx/contracts";
 import { iso, text } from "./kit.js";
 import { automationIsOn, type AutomationSwitch } from "./switch.js";
 
@@ -37,12 +37,6 @@ export interface AutomatedRunRequest {
   /** An automatic job's mark (the nightly run, an image rebuild): the run is model-free and the starter hands it no model key. */
   automatic?: { job: string; purpose: string; approvedBy?: string | undefined } | undefined;
   limits: AutomatedRunLimits;
-  /**
-   * L4-RD: this run is the setup agent's repair draft for a broken setup, not an agent's job. The host's starter starts the project's setup run (a task with the setup purpose and these limits, the pointer written in its
-   * own start) as the project's system owner, with the origin above. A starter that does not know it must REFUSE the request, never start an ordinary task from its text (`createTaskFlowRunStarter` refuses). It spends
-   * model money, so it is never an `automatic` (model-free) job and needs an enforced cap like any run.
-   */
-  setupRepair?: { limits: SetupAgentLimits; seenTaskId: string | undefined } | undefined;
   /** The digest of the recipe the run is frozen with (narrowed by the guardrails and the project's rules). A starter that runs an agent reads the frozen recipe by this digest and never re-resolves a wider one. */
   recipeDigest?: string | undefined;
 }
@@ -55,11 +49,6 @@ export interface AutomatedRunResult {
 
 /** What the host fills in: how a run is actually started on this install (the task flow, a worker machine). */
 export interface AutomatedRunStarter {
-  /**
-   * L4-SR2 (closes #927 REVIEW-1 L2): a starter that really starts the setup agent's repair draft says so, here and nowhere else. A request that carries `setupRepair` is refused by the door (`startUnattendedRun`) before
-   * anything is held unless the starter declares this, so a starter written for agents or jobs can never start an ordinary task from a repair request's text. Absent or any other value: it is not one.
-   */
-  readonly startsSetupRepair?: true | undefined;
   start(request: AutomatedRunRequest): Promise<AutomatedRunResult>;
   /** The run an earlier start with this request id made, or undefined. */
   read(requestId: string): Promise<{ taskId: string } | undefined>;
@@ -101,9 +90,6 @@ export const UNATTENDED_EVENT_TEXT = "Do your job for this event.";
 /** What the owner is told when a run is refused for want of a cap. */
 export const NO_CAP_MESSAGE = "This install has no dollar cap for work that starts with no one present (its admission does not declare that it enforces a cost limit), so nothing is started on its own. Install an admission adapter that holds a limit and declares `enforcesCost: true`, then try again.";
 
-/** What the door says when the host's starter does not start a setup repair draft. Fixed words. */
-export const SETUP_REPAIR_NOT_STARTED = "This install does not start setup repair drafts on its own.";
-
 const OPEN_RUN_PARTITION = "UNATTENDED_RUN_OPEN";
 const RUN_ROW_DAYS = 62;
 const openRunKey = (companyId: string, requestId: string): DocumentKey => ({ pk: orgScoped(companyId, OPEN_RUN_PARTITION), sk: requestId });
@@ -127,8 +113,6 @@ export function capProblem(enforces: { dollars: boolean }, request: Pick<Automat
  */
 export async function startUnattendedRun(deps: UnattendedStartDeps, request: AutomatedRunRequest): Promise<AutomatedRunResult> {
   if (!(await automationIsOn(deps.automation))) throw agentXError("NOT_AVAILABLE_HERE", "automation is not switched on");
-  // A repair draft is started only by a starter that declares it (L4-SR2): every other starter refuses the request before it reads or holds anything.
-  if (request.setupRepair !== undefined && deps.starter.startsSetupRepair !== true) throw agentXError("NOT_AVAILABLE_HERE", SETUP_REPAIR_NOT_STARTED);
   const earlier = await deps.starter.read(request.requestId);
   if (earlier !== undefined) return { taskId: earlier.taskId, duplicate: true };
   const uncapped = capProblem(deps.enforces, request);

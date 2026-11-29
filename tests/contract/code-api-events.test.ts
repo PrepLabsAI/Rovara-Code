@@ -280,8 +280,7 @@ describe("the action list", () => {
   });
 
   it("names only what Code itself emits (tests/contract/code-api-events-write-sites.test.ts reads the write sites against it)", () => {
-    expect(CODE_AUDIT_ACTIONS.filter((action) => action.startsWith("lesson."))).toEqual([]);
-    for (const action of ["task.started", "task.closed", "pull_request.opened", "pull_request.merged", "session.stopped", "member.removed"]) expect(CODE_AUDIT_ACTIONS).toContain(action);
+    for (const action of ["task.started", "task.closed", "pull_request.opened", "pull_request.merged", "session.stopped", "member.removed", "lesson.promoted", "signin.succeeded"]) expect(CODE_AUDIT_ACTIONS).toContain(action);
   });
 });
 

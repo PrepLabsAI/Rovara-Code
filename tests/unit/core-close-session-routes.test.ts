@@ -63,8 +63,8 @@ describe("P3 session and developer close transport", () => {
         const before = await w.snapshot(), writes = w.writes();
         expect(before.filter((r) => r.entityType === "AGENT_SESSION_REQUEST")).toHaveLength(1);
         expect(before.filter((r) => r.entityType === "AGENT_SESSION_EVENT" && r.text === "Local owner requested close.")).toHaveLength(1);
-        expect(before.filter((r) => r.entityType === "AUDIT" && r.action === "session.close_requested")).toHaveLength(1);
-        expect(before.filter((r) => r.entityType === "AUDIT" && r.action === "session.closed")).toHaveLength(0);
+        expect(before.filter((r) => r.entityType === "OUTBOX" && r.queue === "events-audit" && (r.body as { action?: string }).action === "session.close_requested")).toHaveLength(1);
+        expect(before.filter((r) => r.entityType === "OUTBOX" && r.queue === "events-audit" && (r.body as { action?: string }).action === "session.closed")).toHaveLength(0);
         expect((await w[surface]())?.status).toBe(200); expect(await w.snapshot()).toEqual(before); expect(w.writes()).toBe(writes);
         for (const changed of [{ expectedPreviewDigest: "b".repeat(64) }, { discard_unpublished: !discard }]) {
           expect(await w[surface]({ ...w.input, ...changed })).toMatchObject({ status: 409, body: { error: { code: "IDEMPOTENCY_CONFLICT" } } });

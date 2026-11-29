@@ -17,8 +17,10 @@ import { rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { roleMay } from "./role-may.js";
 
 export interface CompanyReadsConfiguration {
-  /** The company's rows. Only `query` is used: nothing here writes. */
+  /** The company's rows (the State table: work events, and the audit rows written before the event log). Only `query` is used: nothing here writes. */
   store: Pick<DocumentStore, "query">;
+  /** The event log's table, where the audit events are. Absent: `store` holds them too. */
+  events?: Pick<DocumentStore, "query">;
   /** The company the caller belongs to, from membership. Absent: the install is one company (the implicit one). Undefined or a throw: the caller is refused. */
   companyOf?: (developerId: string) => Promise<string | undefined>;
   /** The display name of a person, for the audit list; absent, a failure or an unusable answer shows the person's id. */
@@ -105,5 +107,5 @@ export async function routeCompanyReads(config: CompanyReadsConfiguration, calle
   if (!audit && url.pathname !== COMPANY_EVENTS_PATH) throw routeNotServed();
   const company = await readableCompany(config, caller);
   const query = queryOf(url, audit ? AUDIT_KEYS : EVENT_KEYS);
-  return audit ? withNames(config, company, await readCompanyAudit(config.store, company, query)) : readCompanyEvents(config.store, company, query, now);
+  return audit ? withNames(config, company, await readCompanyAudit(config.store, company, query, config.events === undefined ? {} : { events: config.events })) : readCompanyEvents(config.store, company, query, now);
 }

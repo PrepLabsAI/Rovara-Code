@@ -100,6 +100,7 @@ import { z } from "zod";
 import { isReportPath, routeHostedReport, type HostedReportWiring } from "./report-routes.js";
 import { isWikiBuildPath, routeHostedWikiBuild, type HostedWikiBuildWiring } from "./wiki-build-routes.js";
 import { isEnvironmentScanPath, routeHostedEnvironmentScan } from "./environment-scan-routes.js";
+import { isEnvironmentSessionPath, routeHostedEnvironmentSession, type HostedSessionWiring } from "./environment-session-routes.js";
 import { hostedAnswerService, isAnswersPath, routeHostedAnswers, type HostedAnswersWiring } from "./answer-routes.js";
 import { isStartSuggestPath, routeHostedStartSuggest, type HostedStartSuggestWiring } from "./start-suggest-routes.js";
 import { isUpkeepPath, routeHostedUpkeep, type HostedUpkeepWiring } from "./upkeep-routes.js";
@@ -256,6 +257,8 @@ export interface CoreDevWiring {
   startSuggest?: HostedStartSuggestWiring;
   /** Lead 4 J1: the smart Just answer route (`POST /v1/app/projects/<p>/answers`, answer-routes.ts). Absent: that path says "not on the core yet". */
   answers?: HostedAnswersWiring;
+  /** SESSION-1: the Get ready session's routes (`/v1/dev/projects/<p>/environment/session...`, environment-session-routes.ts): the project's code repositories (the pins). Absent: those paths say "not on the core yet". */
+  environmentSession?: HostedSessionWiring;
   /** Lead 4 N1: the nightly upkeep switch (`/v1/app/projects/<p>/upkeep`, upkeep-routes.ts). Absent: that path says "not on the core yet". */
   upkeep?: HostedUpkeepWiring;
   /**
@@ -336,7 +339,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
+  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -452,7 +455,7 @@ async function projectExistsIn(target: Mounted, companyId: string, project: stri
  * a person the company lets read that project (the grant). A grant read that fails is "no". Reads only: nothing that writes, decides or makes a credential uses this.
  */
 async function mayReadProject(target: Mounted, caller: DeployedCaller, membership: CompanyMembership, project: string): Promise<boolean> {
-  if ((membership.role === "owner" || membership.role === "admin") && await projectExistsIn(target, membership.companyId, project)) return true;
+  if (roleMay(membership.role, "project.read") && await projectExistsIn(target, membership.companyId, project)) return true;
   try {
     return await target.wiring.canReadProject!(caller.principal.personId, project);
   } catch {
@@ -1006,6 +1009,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
       tasks: answerTasks(ctx.target, ctx.caller, ctx.membership.role),
     });
   }
+  if (isEnvironmentSessionPath(ctx.path, ctx.request.method)) {
+    // SESSION-1: the Get ready session. The run is a setup-agent task, so it starts under the setup run's own standing and audit; the project's code repositories are the answers' own.
+    return await routeHostedEnvironmentSession({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, client: ctx.caller.client, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps,
+      wiring: requireWired(ctx.target.wiring.setupRun), session: requireWired(ctx.target.wiring.environmentSession), audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log,
+    });
+  }
   if (isEnvironmentScanPath(ctx.path, ctx.request.method)) {
     // SCAN: one repository's free scan; the caller's live standing on the project is read inside (any project role). The code host wiring is the answers read's own.
     return await routeHostedEnvironmentScan({
@@ -1054,7 +1064,7 @@ async function handleTestEnvironmentApprove(ctx: RouteContext, project: string):
   const canRead = requireWired(ctx.target.wiring.canReadProject);
   // A live company owner or admin (the risk rule's top approvers, who need no grant on the project), or a person the company lets read the project; anyone else gets the words of a missing project
   // and nothing is decided for them. A project that does not exist is the decision's own "not found" for an owner or admin.
-  if (ctx.membership.role !== "owner" && ctx.membership.role !== "admin" && !(await canRead(ctx.caller.principal.personId, project).catch(orIfNotMembershipFailure(false)))) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
+  if (!roleMay(ctx.membership.role, "project.read") && !(await canRead(ctx.caller.principal.personId, project).catch(orIfNotMembershipFailure(false)))) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
   const parsedBody = ApproveTestEnvironmentBodySchema.safeParse(jsonBodyOf(ctx.request));
   if (!parsedBody.success) throw agentXError("CONFIG_INVALID", `${parsedBody.error.issues[0]?.path.join(".") || "body"}: invalid`);
   const result = await approval.approve({ personId: ctx.caller.principal.personId, project, approval: parsedBody.data });

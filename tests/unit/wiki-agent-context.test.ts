@@ -2,7 +2,7 @@
 // The golden hop here is page -> agent: what the store's agent view drops (pending notes, flagged and not-found claims, flagged pages) never reaches the payload; and a task in project A never gets
 // project B's pages (two-project) nor another company's (two-company).
 import { describe, expect, it } from "vitest";
-import { WIKI_AGENT_LIMITS, wikiUsePartition, type OrgId, type WikiPageWrite, type WikiReadReport } from "@agentx/contracts";
+import { WIKI_AGENT_LIMITS, wikiAgentSwitchKey, wikiUsePartition, type OrgId, type WikiPageWrite, type WikiReadReport } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
 import { WIKI_INVOCATION_MARGIN_BYTES, invocationTooBigForWiki } from "../../packages/broker/src/core/task-flow/wiki-step.js";
@@ -47,6 +47,30 @@ describe("wiki for agents: the switch", () => {
     await setWikiAgentSwitch(w.opts(A), "alpha", true);
     const broken = { ...w.opts(A), store: { ...w.store, get: async () => { throw new Error("boom"); } } as never };
     expect(await wikiAgentSwitchIsOn(broken, "alpha")).toBe(false);
+  });
+});
+
+describe("wiki for agents: a switch the old automatic default wrote", () => {
+  const autoRow = (project: string) => ({ ...wikiAgentSwitchKey(A, project), entityType: "WIKI_AGENT_SWITCH", companyId: A, project, on: true, changedAt: "2026-11-20T00:00:00.000Z", by: "first_build" });
+
+  it("reads as off, so agents are not given the wiki, until a person turns it on", async () => {
+    const w = world();
+    await w.wiki(A).writePage("alpha", page("A-alpha"));
+    await w.store.put({ item: autoRow("alpha") });
+    expect(await wikiAgentSwitchIsOn(w.opts(A), "alpha")).toBe(false);
+    expect(await buildWikiContext(w.opts(A), { project: "alpha", repositories: REPOS })).toBeUndefined();
+    await setWikiAgentSwitch(w.opts(A), "alpha", true);
+    expect(await wikiAgentSwitchIsOn(w.opts(A), "alpha")).toBe(true);
+    expect(await buildWikiContext(w.opts(A), { project: "alpha", repositories: REPOS })).toBeDefined();
+  });
+
+  it("a person's own on stays on, and a person's turn-off of an automatic row stays off", async () => {
+    const w = world();
+    await setWikiAgentSwitch(w.opts(A), "alpha", true);
+    expect(await wikiAgentSwitchIsOn(w.opts(A), "alpha")).toBe(true);
+    await w.store.put({ item: autoRow("beta") });
+    await setWikiAgentSwitch(w.opts(A), "beta", false);
+    expect(await wikiAgentSwitchIsOn(w.opts(A), "beta")).toBe(false);
   });
 });
 

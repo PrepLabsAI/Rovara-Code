@@ -53,7 +53,7 @@ describe("the staging foundation keeps the live DNS firewall and egress alarms",
     }
   });
 
-  it("adds only the Google Vertex AI group to the allow list: the live domains in the live order, with exactly these exact hosts in one block after the default list's own names", () => {
+  it("adds only the Google Vertex AI group and the three private-package hosts to the allow list: the live domains in the live order, with exactly these exact hosts in one block after the default list's own names", () => {
     const withPublicApiHost = withoutMetadata(stagingStacks.foundation.Resources[allowListId]!);
     // CODE-PUBLIC-URL (rev 9.2): the one entry the public API host adds (Fn::If on HasPublicApiUrl, NoValue while empty) is asserted and taken out, as every older claim here was recorded without it
     // (tests/contract/public-api-url-infrastructure.test.ts pins it).
@@ -65,7 +65,10 @@ describe("the staging foundation keeps the live DNS firewall and egress alarms",
     const start = domains.indexOf(vertexHosts[0]!);
     expect(start).toBeGreaterThan(0);
     expect(domains.slice(start, start + vertexHosts.length)).toEqual(vertexHosts);
-    const without = [...domains.slice(0, start), ...domains.slice(start + vertexHosts.length)];
+    // REGISTRY-WIRE (owner 2026-11-29): GitHub Packages' npm host, its tarball host and uv's toolchain host joined the default list after the live record was taken; everything else is the live record.
+    const privatePackageHosts = ["npm.pkg.github.com", "pkg-npm.githubusercontent.com", "releases.astral.sh"];
+    for (const host of privatePackageHosts) expect(domains.filter((domain) => domain === host), host).toHaveLength(1);
+    const without = [...domains.slice(0, start), ...domains.slice(start + vertexHosts.length)].filter((domain) => !privatePackageHosts.includes(domain));
     expect({ ...synthesized, Properties: { ...synthesized.Properties, Domains: without } }).toStrictEqual(liveFirewall[allowListId]);
     // The block is the end of Code's default list; nothing broad came with it.
     expect(domains.slice(0, start + vertexHosts.length)).toEqual([...DEFAULT_AGENT_ALLOW_DOMAINS]);

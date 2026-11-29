@@ -15,6 +15,7 @@ import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { unregisteredHost, type FileMapHost, type FileMapRepository } from "../core/wiki/file-map.js";
 import { createWikiMapService, repositoryKeyOf, type WikiMapService } from "../core/wiki/map-service.js";
 import type { SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export const WIKI_MAP_UNREADABLE = "The project could not be read just now. Try again.";
 
@@ -74,7 +75,7 @@ export async function routeHostedWikiMap(input: HostedWikiMapInput): Promise<Bro
     let standing: SetupRunStanding;
     try { standing = await input.wiring.standing(input.principal.personId, input.companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_MAP_UNREADABLE); }
     // Anything but the two answers is no answer: read as none (never as manage).
-    const access = standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin") ? "manage" : standing?.access === "view" ? "view" : "none";
+    const access = standingMay(standing, "project.manage") ? "manage" : standing?.access === "view" ? "view" : "none";
     if (access === "none") throw notFound();
     // The project is read in the caller's company only.
     let latest;

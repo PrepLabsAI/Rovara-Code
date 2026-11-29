@@ -2,9 +2,11 @@
 // both rows must agree to count; the tenant is part of the key and is never empty; an audit row names people and the provider only.
 import { describe, expect, it } from "vitest";
 import type { OrgId } from "@agentx/contracts";
+import { OUTBOX_PENDING_INDEX } from "@agentx/contracts";
+import { pendingEvents } from "../support/staged-events.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
-  accountLinkAuditPk, accountLinkKey, accountLinkOf, accountLinksPk, accountOfKey, cleanDisplay, linkAccount, listAccountLinks, personAccountLink, unlinkAccount, unlinkPersonEverywhere, unlinkProviderForCompany,
+  accountLinkKey, accountLinkOf, accountLinksPk, accountOfKey, cleanDisplay, linkAccount, listAccountLinks, personAccountLink, unlinkAccount, unlinkPersonEverywhere, unlinkProviderForCompany,
 } from "../../packages/broker/src/core/people/account-links.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
@@ -19,7 +21,7 @@ const ref = (over: Partial<{ provider: string; tenant: string; accountId: string
 
 describe("linking", () => {
   it("first link wins: another person gets 'taken' and nothing changes; the same person again is 'same'; a different account for the same person is refused", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     expect(await linkAccount(store, input())).toBe("linked");
     expect(await linkAccount(store, input())).toBe("same");
     expect(await linkAccount(store, input({ personId: "dev_bo" }))).toBe("taken");
@@ -31,7 +33,7 @@ describe("linking", () => {
   });
 
   it("the same account id in another workspace is another account; another provider is another link", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     await linkAccount(store, input());
     expect(await accountLinkOf(store, A, ref({ tenant: W2 }))).toBeUndefined();
     // The same person, another provider: its own link.
@@ -41,7 +43,7 @@ describe("linking", () => {
   });
 
   it("refuses a provider, tenant, account or person that is not plain (and an EMPTY tenant), writing nothing", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     for (const bad of [{ tenant: "" }, { tenant: "a#b" }, { tenant: "a b" }, { accountId: "" }, { accountId: "a#b" }, { accountId: "x".repeat(101) }, { provider: "" }, { provider: "Linear" }, { provider: "a#b" }, { personId: "a#b" }, { personId: "" }, { companyId: "nope" }]) {
       await expect(linkAccount(store, input(bad))).rejects.toThrow();
     }
@@ -50,15 +52,15 @@ describe("linking", () => {
   });
 
   it("keeps the display text bounded and free of control characters; an audit row names the people and the provider, never the account id or the display text", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     expect(cleanDisplay("  Ada\u0000\n  Lovelace  ")).toBe("Ada Lovelace");
     expect(cleanDisplay("x".repeat(500))).toHaveLength(100);
     expect(cleanDisplay(42)).toBe("");
     await linkAccount(store, input({ display: "Ada\u0007 L", audit: { at: AT, actor: "dev_ada", by: "self" } }));
     expect((await personAccountLink(store, A, "dev_ada", "linear"))?.display).toBe("Ada L");
-    const audit = (await store.query({ pk: accountLinkAuditPk(A) })).items;
+    const audit = await pendingEvents(store, A);
     expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({ action: "tracker.account_linked", provider: "linear", personId: "dev_ada", actor: "dev_ada", by: "self", at: AT });
+    expect(audit[0]).toMatchObject({ action: "tracker.account_linked", actor: { type: "person", id: "dev_ada" }, targets: [{ type: "person", id: "dev_ada" }], changes: [{ key: "provider", after: "linear" }, { key: "by", after: "self" }], time: AT });
     expect(JSON.stringify(audit)).not.toContain("user-ada");
     expect(JSON.stringify(audit)).not.toContain("Ada L");
   });
@@ -66,7 +68,7 @@ describe("linking", () => {
 
 describe("reading", () => {
   it("a row counts only when it names this company, provider, tenant, account and person: copied and malformed rows are nobody", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     const key = accountLinkKey(A, ref());
     const base = { ...key, entityType: "ACCOUNT_LINK", companyId: A, provider: "linear", tenant: W1, accountId: "user-ada", personId: "dev_ada", display: "Ada", via: "self", linkedAt: AT };
     const variants: Array<[string, Record<string, string | number>]> = [
@@ -87,7 +89,7 @@ describe("reading", () => {
   });
 
   it("a row copied under another company's key (its companyId still A) is nobody there", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     await linkAccount(store, input());
     const row = await store.get(accountLinkKey(A, ref()));
     await store.put({ item: { ...row!, ...accountLinkKey(B, ref()) } });
@@ -95,7 +97,7 @@ describe("reading", () => {
   });
 
   it("a person row alone (the account row names someone else, says another time, or is gone) is no link", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     await linkAccount(store, input());
     const accountKey = accountLinkKey(A, ref());
     const row = await store.get(accountKey);
@@ -108,7 +110,7 @@ describe("reading", () => {
   });
 
   it("lists one provider's links of the company, newest first, leaving out rows that do not check out", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     await linkAccount(store, input());
     await linkAccount(store, input({ personId: "dev_bo", accountId: "user-bo", linkedAt: "2026-11-18T10:00:00.000Z" }));
     await linkAccount(store, input({ companyId: B, personId: "dev_cy", accountId: "user-cy" }));
@@ -123,13 +125,13 @@ describe("reading", () => {
 
 describe("unlinking", () => {
   it("removes both rows; with nothing linked it says so; the account row of someone else is left; an audit row is written in the same transaction", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     expect(await unlinkAccount(store, A, "dev_ada", "linear")).toBe(false);
     await linkAccount(store, input());
     expect(await unlinkAccount(store, A, "dev_ada", "linear", { audit: { at: AT, actor: "dev_root", by: "admin" } })).toBe(true);
     expect(await store.get(accountLinkKey(A, ref()))).toBeUndefined();
     expect(await store.get(accountOfKey(A, "dev_ada", "linear"))).toBeUndefined();
-    expect((await store.query({ pk: accountLinkAuditPk(A) })).items.map((item) => [item["action"], item["actor"], item["by"], item["personId"]])).toEqual([["tracker.account_unlinked", "dev_root", "admin", "dev_ada"]]);
+    expect((await pendingEvents(store, A)).map((event) => [event.action, event.actor.id, event.changes?.find((one) => one.key === "by")?.after, event.targets?.[0]?.id])).toEqual([["tracker.account_unlinked", "dev_root", "admin", "dev_ada"]]);
     // Someone else holds the account row now: unlinking the first person leaves it.
     await linkAccount(store, input());
     await store.put({ item: { ...accountLinkKey(A, ref()), entityType: "ACCOUNT_LINK", companyId: A, provider: "linear", tenant: W1, accountId: "user-ada", personId: "dev_bo", display: "", via: "self", linkedAt: AT } });
@@ -138,7 +140,7 @@ describe("unlinking", () => {
   });
 
   it("a person's removal and erase take every provider's link; another person's and another company's stay", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     await linkAccount(store, input());
     await linkAccount(store, input({ provider: "jira", tenant: "acme.example.net", accountId: "5b10" }));
     await linkAccount(store, input({ personId: "dev_bo", accountId: "user-bo" }));
@@ -157,7 +159,7 @@ describe("unlinking", () => {
   });
 
   it("a company's disconnect removes every link of that provider, only that company's, and rows that do not check out", async () => {
-    const store = new MemoryDocumentStore();
+    const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
     await linkAccount(store, input());
     await linkAccount(store, input({ personId: "dev_bo", accountId: "user-bo" }));
     await linkAccount(store, input({ provider: "jira", tenant: "acme.example.net", personId: "dev_di", accountId: "5b10" }));

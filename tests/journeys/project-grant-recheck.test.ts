@@ -222,7 +222,7 @@ describe("a person who started a task (no People list) and is then removed", () 
   it("(b2) removed from the COMPANY by a full member removal (membership ended, sessions ended, non-admin grants dropped): nothing shows or moves, and her sign-in is refused", async () => {
     const { w, taskId, companyId } = await startedByMaya();
     const at = new Date(Date.now() + 1_000).toISOString();
-    expect(await new CompanySignInStore({ documentClient: w.harness.db, tableName: "signin", now: Date.now }).setRevoked(companyId, MAYA.developerId, true)).toBe(true);
+    expect(await new CompanySignInStore({ documentClient: w.harness.db, tableName: "signin", stateTableName: "signin", now: Date.now }).setRevoked(companyId, MAYA.developerId, true)).toBe(true);
     expect(await new DeveloperSignInStore({ documentClient: w.harness.db, tableName: "signin", now: Date.now }).endSessions(MAYA.developerId, at)).toBe("ended");
     expect(await revokeProjectAccess({ documentClient: w.harness.db, tableName: "state" }, "payments", MAYA.developerId, companyId)).toEqual({ revoked: true });
     await new Promise((resolve) => setTimeout(resolve, 1_100));

@@ -1,3 +1,4 @@
+import { eventsOf } from "../support/staged-events.js";
 import { CLIENT_SCOPES, PEOPLE_CHANGE_CLIENTS_MESSAGE } from "@agentx/contracts";
 import { expect, it, vi } from "vitest";
 import { stubCallbackSigningKeySecret } from "../support/callback-key.js";
@@ -35,7 +36,7 @@ it("resends only a live pending invite for the live admin's company and replaces
   expect(h.forwarded[1]).toMatchObject({ kind: "company-preapproval-resend", companyId: A, emailHash: hash, expiresInHours: 48, createdBy: PERSON, inviteHash: expect.stringMatching(/^[a-f0-9]{64}$/) as unknown });
   const oldHash = (h.forwarded[0] as { inviteHash: string }).inviteHash;
   expect(h.identity.db.find((row) => row.entityType === "COMPANY_INVITE_LINK" && row.pk === `ORG#${A}#INVITE_LINK` && row.sk === `SECRET#${oldHash}`)[0]).toMatchObject({ status: "withdrawn", emailHash: hash });
-  expect(h.identity.db.find((row) => row.entityType === "COMPANY_LOG" && row.event === "company-preapproval-resend")).toHaveLength(1);
+  expect(eventsOf(h.identity.db, "company.preapproval_resent")).toHaveLength(1);
 });
 
 it.each(["both", "preapproval", "link"] as const)("refuses resend after the clock passes expiry (%s expired), without writes or a resend audit", async (expired) => {
@@ -55,7 +56,7 @@ it.each(["both", "preapproval", "link"] as const)("refuses resend after the cloc
   expect(JSON.parse(answer.body)).toMatchObject({ error: { code: "NOT_FOUND" } });
   expect(h.forwarded[1]).toMatchObject({ kind: "company-preapproval-resend", companyId: A, emailHash: hash });
   expect([...h.identity.db.items.values()]).toEqual(before);
-  expect(h.identity.db.find((row) => row.entityType === "COMPANY_LOG" && row.event === "company-preapproval-resend")).toHaveLength(0);
+  expect(eventsOf(h.identity.db, "company.preapproval_resent")).toHaveLength(0);
 });
 
 it("refuses resend for members, another company's admins, and non-pending invites", async () => {
@@ -93,7 +94,7 @@ it("refuses resend for members, another company's admins, and non-pending invite
   await expect(stale.identity.company.resend(A, hash, 24, PERSON, "d".repeat(64))).rejects.toThrow();
   expectNotFound(await stale.send("POST", `${path}/${hash}/resend`, { expiresInHours: 24 }));
   expect(stale.forwarded).toHaveLength(2);
-  expect(stale.identity.db.find((row) => row.entityType === "COMPANY_LOG" && row.event === "company-preapproval-resend")).toHaveLength(0);
+  expect(eventsOf(stale.identity.db, "company.preapproval_resent")).toHaveLength(0);
 });
 
 it("refuses resend from a full-access client that is neither the website's nor the CLI's, and rejects malformed expiry input", async () => {

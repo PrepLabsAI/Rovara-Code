@@ -4,6 +4,7 @@
 // Ask, diagnosis and lesson audits work this way today). DEC 254zzz202 is the narrow exception: Code's DeveloperIdentity Lambda
 // writes sign-in outcomes only as AUDIT rows in the existing company-audit store. Code writes no other audit event through this
 // exception. The port is only this interface: the ledger, its verifier and its outbox stay in Cloud (decision 41).
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import type { JsonObject } from "./json.js";
 import type { PolicySubject } from "./policy.js";
 import type { TransactItem } from "./document-store.js";
@@ -20,8 +21,8 @@ export interface AuditEvent {
   companyId: string;
   at: string;
   actor: AuditActor;
-  /** Dotted lower-case words, such as `task.approved` or `lessons.read`. */
-  action: string;
+  /** One of Code's audit actions (the closed list in the Code API package): a name that is not in it does not compile, so no change can be refused at run time for a missing name. */
+  action: CodeAuditAction;
   subject?: PolicySubject;
   /** Facts for a reader of the ledger. Never a secret, a token or a key. */
   details?: JsonObject;

@@ -168,7 +168,7 @@ export const SAMPLE_AUDIT_EVENT: AuditEvent = {
   companyId: "org_00000000000000000000",
   at: "2026-11-09T10:00:00.000Z",
   actor: { type: "person", id: "person-1" },
-  action: "task.approved",
+  action: "task.started",
   subject: { type: "task", id: "task-1" },
   details: { revision: 3 },
 };

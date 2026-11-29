@@ -101,7 +101,7 @@ describe("joinedByInvite in the access answer (DEC 254b f)", () => {
 
   it("two racing joins by one person spend the invite once: only the winner reports it", async () => {
     const db = new FakeDynamoDb();
-    const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => Date.parse("2026-11-17T00:00:00Z") });
+    const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => Date.parse("2026-11-17T00:00:00Z") });
     db.set({ pk: `ORG#${X}#COMPANY`, sk: "META", entityType: "COMPANY", companyId: X, name: "Acme", status: "active", createdAt: "2026-11-16T00:00:00.000Z", createdBy: "operator" });
     await store.preapprove(X, "carol@example.test", "member", 24);
     const id = person("carol");

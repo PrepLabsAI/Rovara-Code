@@ -12,6 +12,7 @@ import { createWikiBuildStarter } from "../core/wiki-build/starter.js";
 import { ensureCoreInUse } from "../core-host/core-task-mark.js";
 import type { SetupRunStanding } from "../core-host/setup-run-routes.js";
 import { hostOf, wikiMapServiceOf, type HostedWikiMapWiring } from "../core-host/wiki-map-routes.js";
+import { standingMay } from "../core-host/setup-run-standing.js";
 
 export interface HostedWikiResnapshotInputs {
   flow: TaskFlowDeps;
@@ -25,7 +26,7 @@ export interface HostedWikiResnapshotInputs {
 }
 
 const manages = (standing: SetupRunStanding): boolean =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
+  standingMay(standing, "project.manage");
 
 export function hostedWikiResnapshot(inputs: HostedWikiResnapshotInputs): NonNullable<TaskFlowDeps["wikiBuildResnapshot"]> {
   const { flow, companyId } = inputs;

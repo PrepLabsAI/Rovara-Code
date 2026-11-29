@@ -560,7 +560,7 @@ describe("L4-E12: the free dry run of the drafted eval goes through the same cal
 });
 
 // L4-SR2: the gateway's upkeep pause under an unattended repair draft. The worker reads the gateway's fixed sentence (as the wiki build's worker does), ends the run `infrastructure` and puts the reason in the summary; a plain
-// model refusal, a spent budget and any other fault carry none. The broker takes the word only from an unattended draft (tests/unit/setup-repair-draft.test.ts).
+// model refusal, a spent budget and any other fault carry none. (The broker's automatic repair draft that read this word is deleted; the worker still sets it.)
 describe("L4-SR2: the gateway's upkeep pause", () => {
   const errored = (message: string) => async ({ emit }: { emit: (event: unknown) => void }) => { emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: message, content: [], usage: { input: 10 } } }); };
   it.each(Object.entries(UPKEEP_PAUSE_MESSAGES))("a turn that failed with the %s sentence ends the run `infrastructure` with that reason in the summary (mutant: the pause is not read)", async (reason, sentence) => {

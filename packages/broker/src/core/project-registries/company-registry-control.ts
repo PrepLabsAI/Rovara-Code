@@ -8,6 +8,7 @@
 //      WITH the 7 day recovery window, so a wrong delete can be undone by hand.
 //   7. the settings row, written with a fence on the revision it read. The row never holds the token.
 // No function here returns the token or anything made from it. The token is read from the request body once, handed to the secret store and the GitHub probe, and dropped.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import {
   COMPANY_REGISTRY_AUDIT, COMPANY_REGISTRY_WORDS, CompanyRegistryDeleteBodySchema, CompanyRegistryPutBodySchema, PRIVATE_REGISTRY_HOSTS, AgentXError, agentXError, companyRegistrySecretName, isPrivateRegistryHost, when,
   type CompanyRegistryStatus, type DocumentStore, type JsonObject, type OrgId, type OrgRole, type PrivateRegistryHost, type StoredDocument,
@@ -37,7 +38,7 @@ export interface RegistryControlDeps {
   personId: string;
   role: OrgRole;
   /** One audit record; throws when it could not be written. `requestId` names the event (a replay records once). */
-  record(action: string, requestId: string, details: JsonObject): Promise<void>;
+  record(action: CodeAuditAction, requestId: string, details: JsonObject): Promise<void>;
 }
 
 const W = COMPANY_REGISTRY_WORDS;
@@ -60,7 +61,7 @@ async function readRow(deps: RegistryControlDeps, host: PrivateRegistryHost): Pr
   return { raw, row };
 }
 
-async function recordOrRefuse(deps: RegistryControlDeps, action: string, requestId: string, details: JsonObject): Promise<void> {
+async function recordOrRefuse(deps: RegistryControlDeps, action: CodeAuditAction, requestId: string, details: JsonObject): Promise<void> {
   try { await deps.record(action, requestId, details); } catch { throw agentXError("AUDIT_UNAVAILABLE", W.auditUnavailable); }
 }
 

@@ -35,7 +35,7 @@ export async function runInstallCompanyStep(deps: InstallCompanyStepDependencies
   if (stateTable === undefined || stateTable === "" || signInTable === undefined || signInTable === "") return { status: "skipped", reason: "the control plane names no sign-in table yet; upgrade it first" };
   const team = SlackTeamIdSchema.safeParse(input.parameters["SlackTeamId"]);
   const teamId = team.success ? team.data : undefined;
-  const company = new CompanySignInStore({ documentClient: deps.documentClient, tableName: signInTable, now: deps.now });
+  const company = new CompanySignInStore({ documentClient: deps.documentClient, tableName: signInTable, stateTableName: stateTable, now: deps.now });
   const install = new InstallCompanyStore({ company, documentClient: deps.documentClient, tableName: signInTable, now: deps.now });
 
   const { companyId, outcome } = await ensureCompany(deps, install, stateTable, teamId, input);

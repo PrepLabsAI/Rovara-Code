@@ -28,6 +28,7 @@ import { setupHostApproverAllows } from "../core/setup-agent/setup-risk.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { setupCardOf, setupDecisionRequestId, type HostedSetupApproval } from "./setup-approval.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedBrowserTestingWiring {
   /** The person's standing on the project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the route then refuses in fixed words. */
@@ -83,7 +84,7 @@ const DecisionBodySchema = z.object({
  * testing (it lets the sandbox run candidate code with the company's budget), so it is never read as manage here.
  */
 export const isCompanyAdminStanding = (standing: SetupRunStanding): standing is { access: "manage"; basis: "company-owner" | "company-admin" } =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin");
+  standingMay(standing, "project.browser_testing");
 
 function gateRefusal(result: Extract<GateResult, { status: "refused" }>): AgentXError {
   switch (result.reason) {
@@ -126,7 +127,7 @@ export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput
     if (!admin) throw agentXError("FORBIDDEN", BROWSER_TESTING_WORDS.notAllowed);
     const basis: SetupRunBasis = adminBasis;
     const raw = bodyOf(input.request);
-    const record = async (name: string, requestId: string): Promise<void> => {
+    const record = async (name: "refresh" | "choices" | "check" | "discard" | "pause" | "resume", requestId: string): Promise<void> => {
       const event: AuditEvent = {
         eventId: `browser_testing.${name}:${companyId}:${project}:${personId}:${requestId}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId },
         action: `browser_testing.${name}`, subject: { type: "project", id: project }, details: { project, basis, requestId },
@@ -143,7 +144,7 @@ export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput
 }
 
 /** One of the changes that is not the decision: the audit record first, then the change. */
-async function applyChange(deps: BrowserTestingDeps, input: { personId: string; project: string; action: string | undefined; raw: unknown; record: (name: string, requestId: string) => Promise<void> }): Promise<void> {
+async function applyChange(deps: BrowserTestingDeps, input: { personId: string; project: string; action: string | undefined; raw: unknown; record: (name: "refresh" | "choices" | "check" | "discard" | "pause" | "resume", requestId: string) => Promise<void> }): Promise<void> {
   const { personId, project, raw, record } = input;
   switch (input.action) {
     case "refresh": { const body = parseBody(RefreshBodySchema, raw); await record("refresh", body.requestId); return await refreshDraft(deps, project, personId, body); }

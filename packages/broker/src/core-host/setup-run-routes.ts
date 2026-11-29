@@ -1,7 +1,7 @@
 // Guided onboarding L2-3 (DEC 254o c, DEC 254n 3): the hosted setup run. The core setup agent (core/setup-agent/*), which the laptop serves to its install owner only
 // (local/app/setup-agent.ts), served on the deployed developer API for a company on the core engine, AS the signed-in person:
 //
-//   GET  /v1/app/projects/{project}/setup-agent            where the project's setup run stands (the core's SetupAgentView) plus `canManage`, the waiting candidate (`apply`, with `draftedByRovara` when Rovara's automatic repair drafted it) and, for managers, the broken-setup card (`repair`, L4-RD)
+//   GET  /v1/app/projects/{project}/setup-agent            where the project's setup run stands (the core's SetupAgentView) plus `canManage`, the waiting candidate (`apply`)
 //   POST /v1/app/projects/{project}/setup-agent            start a run, or RE-RUN one that ended ({ requestId }); 202 started, 200 a repeat of the same request id
 //   POST /v1/app/projects/{project}/setup-agent/stop       stop the running run ({ requestId })
 //   GET  /v1/app/projects/{project}/setup-agent/journal    the run's journal (`?after=<n>`) and the websites it asked for
@@ -38,7 +38,8 @@
 //     transaction; the others' before the act, so nothing is done when the record cannot be written.
 //   - A start needs the company on the core for NEW tasks and the install's model gateway (which meters the run); otherwise a fixed 503 and nothing is written.
 //   - Bodies are the core's strict schemas (a request id and nothing else for start and stop: limits, payer and goal never come from the client).
-import { routeNotServed, errorBody, AgentXError, SetupHostSchema, agentXError, isSystemOwnerId, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
+import { routeNotServed, errorBody, AgentXError, SetupHostSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { startTask } from "../core/task-flow/start.js";
@@ -58,7 +59,6 @@ import { SETUP_APPLY_KIND, SetupConfirmBodySchema, confirmSetupAgent, discardSet
 import { setupApproverWord, setupApproverAllows, setupHostApproverAllows, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import { dismissSetupUpdate, markSetupUpdateApplied, prepareSetupUpdate, readSetupUpdates } from "../core/setup-agent/plan-update.js";
 import type { GateResult } from "../core/decisions/approval-gate.js";
-import { readRepairView } from "../core/setup-agent/repair-draft.js";
 import { SETUP_HOST_NEEDS_ADMIN, evalSpendCardOf, setupApproverRefusal, setupCardOf, setupDecisionRequestId, setupHostCardOf, type HostedSetupApproval } from "./setup-approval.js";
 import { z } from "zod";
 import { readSetupJournal } from "../core/setup-agent/journal.js";
@@ -72,6 +72,7 @@ import { log as logTaskFlow } from "../core/task-flow/support.js";
 import { setupRepairViewOf } from "../core/setup-agent/repair-view.js";
 import { SETUP_NEEDS_REPAIR_WARNING, readSetupRepairCard } from "../core/setup-agent/recheck.js";
 import { putSetupLimits, readSetupLimits, setupLimitSettingReader } from "../core/setup-agent/limits.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export const SETUP_RUN_PROJECT_NOT_FOUND = "project not found";
 export const SETUP_RUN_NOT_ALLOWED = "Only company owners and admins, or this project's admins, can run the project's setup.";
@@ -214,11 +215,11 @@ function parsed<T>(schema: z.ZodType<T>, raw: unknown): T {
   throw agentXError("CONFIG_INVALID", `${issue?.path.join(".") || "body"}: ${issue?.message ?? "invalid"}`);
 }
 
-async function standingOf(input: HostedSetupRunInput, project: string): Promise<SetupRunStanding> {
+export async function standingOf(input: HostedSetupRunInput, project: string): Promise<SetupRunStanding> {
   let standing: SetupRunStanding;
   try { standing = await input.wiring.standing(input.principal.personId, input.companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
   // Anything but the three answers is no answer: read as none (never as manage).
-  if (standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin")) return standing;
+  if (standingMay(standing, "project.manage")) return standing;
   if (standing?.access === "view") return { access: "view" };
   return { access: "none" };
 }
@@ -241,7 +242,7 @@ export function confirmAuditDetails(body: { useAnyway?: readonly string[] | unde
 }
 
 /** The audit record of one act, naming the person and why they were allowed. */
-function auditEvent(input: HostedSetupRunInput, action: string, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
+export function auditEvent(input: HostedSetupRunInput, action: CodeAuditAction, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
   return {
     eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId }, action,
     subject: { type: "project", id: project }, details: { project, basis, ...details },
@@ -273,8 +274,6 @@ async function applyView(input: HostedSetupRunInput, deps: SetupApplyDeps, proje
     // The commands used with no file evidence behind them (a row ticked although it did not match, or one that could not be checked against a file): the card marks them. Absent when none, or on a candidate made before this was kept.
     ...(apply.usedWithoutMatch === undefined || apply.usedWithoutMatch.length === 0 ? {} : { usedWithoutMatch: apply.usedWithoutMatch.slice(0, 64) }),
     risk, changes, approver: setupApproverWord(risk),
-    // L4-RD: the candidate was drafted by Rovara's automatic repair (its check ran as the project's system owner); a person still decides it, by the same rule.
-    ...(isSystemOwnerId(apply.by) ? { draftedByRovara: true } : {}),
     canApprove: ready && setupApproverAllows(who, risk, "approve"), canReject: ready && setupApproverAllows(who, risk, "reject"),
     // The decision is offered only once the candidate's check passed.
     ...(ready ? { approval: { requestId: setupDecisionRequestId(apply.digest, apply.candidateRevision), revision: apply.candidateRevision, artifactDigest: apply.digest, kind: "setup", risk } } : {}),
@@ -500,10 +499,8 @@ export async function routeHostedSetupRun(input: HostedSetupRunInput): Promise<B
     }
     if (input.request.method === "GET" && tail === undefined) {
       const apply = input.wiring.approval === undefined ? undefined : await applyView(input, deps, project);
-      // L4-RD: the admin card of a broken setup ("Approve new setup" / "Fix setup"), for the people who manage the project's setup only. Absent while the setup is not broken.
-      const repair = standing.access === "manage" ? await readRepairView(deps, project) : undefined;
       // DEC 254zzz447 (don't block work): while the setup is broken EVERY reader gets the plain warning (work continues; nothing is paused or refused), not only the people who manage it.
-      return json(200, { ...(await getSetupAgent(deps, project)), canManage: standing.access === "manage", ...(apply === undefined ? {} : { apply }), ...(repair === undefined ? {} : { repair }), ...(await setupWarningFields(deps.flow, project)) });
+      return json(200, { ...(await getSetupAgent(deps, project)), canManage: standing.access === "manage", ...(apply === undefined ? {} : { apply }), ...(await setupWarningFields(deps.flow, project)) });
     }
     if (input.request.method === "GET" && tail === "updates") {
       // The offers are for the people who manage the project's setup (and only where a candidate can be approved); a reader sees none, and no other company's or project's.

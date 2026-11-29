@@ -14,6 +14,9 @@ export interface RunScope { orgId: OrgId; project: string; taskId: string }
 export const setupPartition = (orgId: OrgId, project: string): string => setupDraftKey(orgId, project).pk;
 export const setupAgentKey = (orgId: OrgId, project: string): DocumentKey => ({ pk: setupPartition(orgId, project), sk: "AGENT" });
 export const journalKey = (scope: RunScope, n: number): DocumentKey => ({ pk: setupPartition(scope.orgId, scope.project), sk: `JOURNAL#${scope.taskId}#${String(n).padStart(4, "0")}` });
+/** SESSION-1: one repository's row of a Get ready session. Sort key `REPO#<task>#<repo>`, in the project's setup partition. */
+export const environmentRepoRowKey = (scope: RunScope, repo: string): DocumentKey => ({ pk: setupPartition(scope.orgId, scope.project), sk: `REPO#${scope.taskId}#${repo}` });
+export const environmentRepoRowPrefix = (taskId: string): string => `REPO#${taskId}#`;
 export const hostAskKey = (orgId: OrgId, project: string, host: string): DocumentKey => ({ pk: projectPk(orgId, project), sk: `SETUP_HOST_ASK#${host}` });
 export const HOST_ASK_SK_PREFIX = "SETUP_HOST_ASK#";
 export const hostRefusedCountKey = (orgId: OrgId, project: string, taskId: string, kind: string): DocumentKey => ({ pk: projectPk(orgId, project), sk: `SETUP_HOST_REFUSED#${taskId}#${kind}` });

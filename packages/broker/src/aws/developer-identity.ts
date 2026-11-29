@@ -261,7 +261,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
   const tableName = required(env, "DEVELOPER_SIGNIN_TABLE_NAME");
   const stateTableName = required(env, "STATE_TABLE_NAME");
   // #1614: company mode is the only mode.
-  const company = new CompanySignInStore({ documentClient, tableName, now });
+  const company = new CompanySignInStore({ documentClient, tableName, stateTableName, now });
   const readCompanySecret = companySecretReader(secrets);
   const companyJwksFor = remoteJwksCache(undefined, 50);
   const directory = slackDirectory({ teamId: config.slack.teamId, botToken: async () => (await slackSecret()).botToken, fetch, now, ...directoryCall(secrets),
@@ -282,7 +282,7 @@ export function createAwsDeveloperIdentityHandler(env: NodeJS.ProcessEnv, worksp
       // #1612: the install's own company, made or adopted once by the operator (init and upgrade).
       installCompany: new InstallCompanyStore({ company, documentClient, tableName, now }),
     // DEC 254b (b): the operator's company import.
-    companyImport: new CompanyImportStore({ documentClient, tableName, now }),
+    companyImport: new CompanyImportStore({ documentClient, tableName, stateTableName, now }),
     signer: kmsTokenSigner({ kms: new KMSClient(region), keyId: required(env, "DEVELOPER_TOKEN_KEY_ARN") }),
     extraPublicKeys: extraPublicKeysFromEnvironment(env, new KMSClient(region)),
     providers: {

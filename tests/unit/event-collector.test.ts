@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AUDIT_KEEP_DAYS, EVENTS_AUDIT_QUEUE, OUTBOX_PENDING_INDEX, USAGE_CHARGE_KEEP_DAYS } from "@agentx/contracts";
 import { createCollectorHandler } from "../../packages/broker/src/aws/event-collector.js";
 import { EventRejected, auditPartition, collectAudit, collectUsage, headPartition, seqKeyPart, usagePartition } from "../../packages/broker/src/events/collect.js";
+import { factsDigestV1 } from "../../packages/broker/src/events/digest.js";
 import { stageAuditEvent } from "../../packages/broker/src/events/stage.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
@@ -43,6 +44,27 @@ describe("audit events", () => {
     const rows = await facts(store);
     expect(rows.map((row) => row.sk)).toEqual(Array.from({ length: 3 }, (_, index) => seqKeyPart(index + 1)));
     expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+  });
+
+  it("takes the same facts at a later moment for the same event (a retry, a resend, a redrive), and still refuses other facts", async () => {
+    const { store, deps } = make();
+    await collectAudit(deps, audit("e-1"));
+    expect(await collectAudit(deps, audit("e-1", { time: "2026-11-29T11:30:00.000Z" }))).toBe("duplicate");
+    await expect(collectAudit(deps, audit("e-1", { time: "2026-11-29T11:30:00.000Z", action: "task.closed" }))).rejects.toBeInstanceOf(EventRejected);
+    expect(await facts(store)).toHaveLength(1);
+  });
+
+  it("still knows an event stored before the digest left out the time (a receipt without `digestV`): a redelivery is a duplicate, never an id reused", async () => {
+    const { store, deps } = make();
+    const first = audit("e-old");
+    await collectAudit(deps, first);
+    // The receipt EVENTS-2 wrote: the digest of the event WITH its time, and no version.
+    const receiptKey = { pk: auditPartition(A), sk: "ID#e-old" };
+    const rest = { ...(await store.get(receiptKey))! };
+    delete rest["digest"]; delete rest["digestV"];
+    await store.put({ item: { ...rest, digest: factsDigestV1(first as never) } });
+    expect(await collectAudit(deps, first)).toBe("duplicate");
+    await expect(collectAudit(deps, { ...first, time: "2026-11-29T11:00:00.000Z" })).rejects.toBeInstanceOf(EventRejected);
   });
 
   it("refuses an id reused for other facts instead of merging them", async () => {

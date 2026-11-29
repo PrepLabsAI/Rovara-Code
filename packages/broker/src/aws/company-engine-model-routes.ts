@@ -9,10 +9,11 @@
 //     Code holds no list. A list that cannot be read changes nothing and says so in fixed words (never a guess).
 //   - The setting is written under the company's own key (ORG#<company>#SETTINGS / ENGINE_MODEL) in one transaction with an audit row naming the person, plus a company log line.
 //   - Every refusal is fixed words: no model id, company id or cause is echoed.
-import { randomUUID } from "node:crypto";
+import { change, companyEventStep } from "../events/company-events.js";
+
 import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgScoped, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -20,7 +21,6 @@ import { COMPANY_ENGINE_MODEL_ENTITY, companyEngineModelKey, offeredEngineModels
 import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_ENGINE_MODEL_PATH = "/v1/dev/company/engine-model";
-export const COMPANY_ENGINE_MODEL_AUDIT_ENTITY = "COMPANY_ENGINE_MODEL_AUDIT";
 export const ENGINE_MODEL_ADMIN_ONLY = "Only a company owner or admin can change the company's AI model.";
 export const ENGINE_MODEL_BODY_INVALID = "Send the model to use, as { \"model\": \"<model id>\" }, or { \"model\": null } to use this Rovara's default.";
 export const ENGINE_MODEL_NOT_OFFERED_TO_COMPANY = "That model isn't offered to this company now. Pick one from the list.";
@@ -104,15 +104,13 @@ export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, ca
 
   const at = new Date(ctx.now()).toISOString();
   const key = companyEngineModelKey(company);
-  const audit = {
-    pk: orgScoped(company, "ENGINE_MODEL_AUDIT"), sk: `${at}#${randomUUID()}`, entityType: COMPANY_ENGINE_MODEL_AUDIT_ENTITY, orgId: company,
-    action: chosen === null ? "clear" : "set", model: chosen, previousModel: previous ?? null, personId: caller.developerId, at,
-  };
+  // The audit event of the change (an outbox row in this table, in this same transaction): the model before and after, and who.
+  const audit = companyEventStep(ctx.tableName, { action: chosen === null ? "company.engine_model_cleared" : "company.engine_model_set", company, at, actor: caller.developerId, changes: change("model", chosen, previous ?? null) });
   const setting = chosen === null
     ? { Delete: { TableName: ctx.tableName, Key: key } }
     : { Put: { TableName: ctx.tableName, Item: { ...key, entityType: COMPANY_ENGINE_MODEL_ENTITY, orgId: company, version: 1, model: chosen, updatedAt: at, updatedBy: caller.developerId } } };
   try {
-    await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [setting, { Put: { TableName: ctx.tableName, Item: audit, ConditionExpression: "attribute_not_exists(pk)" } }] }));
+    await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [setting, audit] }));
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_SETTING_UNAVAILABLE); }
   // The per-step model choice (DEC 243c) keeps a short-lived validation on the company's policy row whose default model was this setting; drop it so no step runs on the previous
   // model for its remaining lifetime (the broker writes a fresh one before its next dispatch). Only an existing row is touched; a failure leaves it to expire (at most 60 s), and is logged.

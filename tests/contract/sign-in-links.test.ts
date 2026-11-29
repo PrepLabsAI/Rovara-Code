@@ -1,6 +1,7 @@
 // DEC 254w: account linking. A signed-in person connects a second sign-in method (Slack or GitHub) to their OWN person record inside their live
 // session; the second method then signs in as the same person (one person, one member record, one role). Real sign-in server, real broker routes,
 // fake Slack and GitHub, two companies over one wire-level table.
+import { eventsOf } from "../support/staged-events.js";
 import { createHash } from "node:crypto";
 import { decodeJwt } from "jose";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
@@ -104,7 +105,8 @@ function world() {
   };
   const redeem = (code: string) => w.exchange(code, { client_id: "web-app", client_secret: SECRET, redirect_uri: WEB });
   const linkRows = () => w.db.find((row) => row.entityType === "SIGNIN_LINK_ROW");
-  const companyLog = (event: string) => w.db.find((row) => row.entityType === "COMPANY_LOG" && row.event === event);
+  /** The audit events a link or unlink staged (an outbox row in the State table, in the change's own transaction). */
+  const companyLog = (event: "company-signin-link" | "company-signin-unlink") => eventsOf(w.db, event === "company-signin-link" ? "company.signin_linked" : "company.signin_unlinked");
   return Object.assign(w, { slackCode, redeem, gh, api, githubSignIn, start, atProvider, finish, link, githubMember, linkRows, companyLog });
 }
 skipLambdaBundling();
@@ -137,7 +139,7 @@ describe("connecting a second sign-in (DEC 254w)", () => {
     expect(w.db.get(`DEVELOPER#${sid("U0LINKME1")}`, "META")).toMatchObject({ provider: "slack", mergedInto: P, revoked: false, linkedBy: P });
     expect(w.db.get(`DEVELOPER#${sid("U0LINKME1")}`, "META")).not.toHaveProperty("email");
     expect(w.db.get(`DEVELOPER#${P}`, "META")).toMatchObject({ provider: "github", slackUserId: "U0LINKME1", linkedSlackUserId: "U0LINKME1" });
-    expect(w.companyLog("company-signin-link")).toEqual([expect.objectContaining({ companyId: X, personId: P, createdBy: P, method: "slack" })]);
+    expect(w.companyLog("company-signin-link")).toEqual([expect.objectContaining({ company: X, actor: { type: "person", id: P }, targets: [{ type: "person", id: P }], changes: [{ key: "method", after: "slack" }] })]);
     expect((await w.api("GET", "/v1/dev/me/sign-ins", github)).body).toEqual({ signIns: [{ method: "github", primary: true }, { method: "slack", primary: false, linkedAt: expect.any(String) as unknown }] });
 
     // Slack now signs in as P: the same person, company and role; no second person, membership or session owner.
@@ -476,7 +478,7 @@ describe("unlinking (DEC 254w)", () => {
     expect(record).not.toHaveProperty("slackUserId");
     expect(record).not.toHaveProperty("linkedSlackUserId");
     expect(record.sessionsEndedAt).toEqual(expect.any(String));
-    expect(w.companyLog("company-signin-unlink")).toEqual([expect.objectContaining({ companyId: X, personId: P, createdBy: P, method: "slack" })]);
+    expect(w.companyLog("company-signin-unlink")).toEqual([expect.objectContaining({ company: X, actor: { type: "person", id: P }, targets: [{ type: "person", id: P }], changes: [{ key: "method", after: "slack" }] })]);
     expect((await w.api("GET", "/v1/dev/me/sign-ins", p)).status).toBe(401);
     // Slack is a stranger again: it signs in as nobody's person (no company), never as P.
     const slack = await w.signIn("U0LINKME1", { slackTeam: TEAM });
@@ -538,7 +540,7 @@ describe("unlinking (DEC 254w)", () => {
     expect((await w.api("DELETE", `/v1/dev/company/members/${P}/sign-ins/slack`, carol)).status).toBe(403);
     const owner = (await w.signIn("owner")).access!;
     expect((await w.api("DELETE", `/v1/dev/company/members/${P}/sign-ins/slack`, owner)).status).toBe(200);
-    expect(w.companyLog("company-signin-unlink")).toEqual([expect.objectContaining({ personId: P, createdBy: person("owner") })]);
+    expect(w.companyLog("company-signin-unlink")).toEqual([expect.objectContaining({ targets: [{ type: "person", id: P }], actor: { type: "person", id: person("owner") } })]);
   });
 });
 
@@ -606,7 +608,7 @@ describe("re-linking an unlinked sign-in (DEC 254zzz39)", () => {
     // Every link is audited: the first link and the re-link (marked, with the person it was unlinked from).
     const links = w.companyLog("company-signin-link");
     expect(links).toHaveLength(2);
-    expect(links.find((row) => row.relink === true)).toMatchObject({ companyId: X, personId: P, createdBy: P, method: "slack", previousPersonId: P });
+    expect(links.find((event) => event.changes?.some((one) => one.key === "relink"))).toMatchObject({ company: X, actor: { type: "person", id: P }, targets: [{ type: "person", id: P }], changes: expect.arrayContaining([{ key: "method", after: "slack" }, { key: "previous_person_id", after: P }]) as unknown });
     const slack = await w.signIn("U0LINKME1", { slackTeam: TEAM });
     expect(decodeJwt(slack.access!).sub).toBe(P);
     expect((await w.access(slack.access)).body).toMatchObject({ developerId: P, companyId: X });
@@ -648,7 +650,7 @@ describe("re-linking an unlinked sign-in (DEC 254zzz39)", () => {
     const carol = await memberOfX(w, "carol");
     expect(await w.link(carol, "slack", { slack: "U0LINKME1", team: TEAM })).toEqual({ status: 200, body: { method: "slack" } });
     expect(kept(w)).toMatchObject({ mergedInto: person("carol"), linkedBy: person("carol") });
-    expect(w.companyLog("company-signin-link").find((row) => row.relink === true)).toMatchObject({ companyId: X, personId: person("carol"), previousPersonId: P });
+    expect(w.companyLog("company-signin-link").find((event) => event.changes?.some((one) => one.key === "relink"))).toMatchObject({ company: X, targets: [{ type: "person", id: person("carol") }], changes: expect.arrayContaining([{ key: "previous_person_id", after: P }]) as unknown });
     expect(decodeJwt((await w.signIn("U0LINKME1", { slackTeam: TEAM })).access!).sub).toBe(person("carol"));
   });
 
@@ -793,7 +795,7 @@ describe("adopting an unused company-less record (SLACK-LINK-L2)", () => {
     expect(w.db.find((row) => row.pk === `DEVELOPER#${SLACK()}`)).toHaveLength(1);
     expect(w.linkRows()).toEqual([expect.objectContaining({ personId: P, method: "slack", linkedId: SLACK() })]);
     expect(w.db.get(`DEVELOPER#${P}`, "META")).toMatchObject({ slackUserId: "U0LINKME1", linkedSlackUserId: "U0LINKME1" });
-    expect(w.companyLog("company-signin-link")).toEqual([expect.objectContaining({ companyId: X, personId: P, createdBy: P, method: "slack", adopted: true, adoptedId: SLACK() })]);
+    expect(w.companyLog("company-signin-link")).toEqual([expect.objectContaining({ company: X, actor: { type: "person", id: P }, changes: expect.arrayContaining([{ key: "adopted", after: true }, { key: "adopted_id", after: SLACK() }]) as unknown })]);
     expect(JSON.stringify(w.companyLog("company-signin-link"))).not.toContain("U0LINKME1");
     expect(w.logs).toContainEqual(expect.objectContaining({ event: "signin.linked", developerId: P, method: "slack", adopted: true }));
     // The adopted record's own earlier session ends; no membership was ever written for it; Slack now signs in as P.

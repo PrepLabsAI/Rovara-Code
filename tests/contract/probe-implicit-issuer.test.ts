@@ -16,7 +16,7 @@ function stray(h: ReturnType<typeof identityHarness>) {
 /** #1650: a person whose only membership is the built-in placeholder, with a stray issuer row under the placeholder. */
 async function implicit() {
   const h = identityHarness({ oidc: {}, oidcUsers: [{ sub: "person", email: "shared@example.test", email_verified: true }] });
-  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   h.deps.company = company;
   h.deps.companyIssuer = companyIssuerProvider({ store: company, env: "test", now: h.now, fetch: h.fetch, jwksFor: () => h.oidc.jwks, readSecret: async () => "unused" });
   const person = ownerKeyForSubject(OIDC_ISSUER, "person");

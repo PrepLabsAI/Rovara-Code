@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { companyScoped } from "@agentx/contracts";
 import type { HttpResult } from "../../packages/broker/src/developer/server.js";
 import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
+import { eventsOfRows } from "../support/staged-events.js";
 import { createCompanySignInAuditWriter } from "../../packages/broker/src/developer/company-signin-audit.js";
 import { GITHUB_ISSUER, githubSignInProvider, oidcSignInProvider } from "../../packages/broker/src/developer/providers.js";
 import { authorizeQuery, httpEvent, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_ISSUER } from "../support/developer-fakes.js";
@@ -37,7 +38,8 @@ async function world(path: Path = "web") {
     query.company = X;
     subject = "carol"; developerId = person(subject);
   }
-  const rows = () => w.db.find((row) => row.entityType === "AUDIT");
+  /** The sign-in events staged in the State table for the relay (an outbox row each). */
+  const rows = () => eventsOfRows(w.db.find((row) => row.entityType === "OUTBOX")).filter((event) => event.action.startsWith("signin."));
   w.deps.signInAudit = createCompanySignInAuditWriter({ tableName: "state", documentClient: w.db, now: w.now });
   const start = async () => {
     const first = await w.http(httpEvent("GET", path === "browser"
@@ -74,7 +76,7 @@ it.each(paths)("%s records success only after the credential is persisted", asyn
   };
   const response = await finish();
   expect(path === "browser" ? response.cookies?.some((cookie) => cookie.startsWith("__Host-agentx_review_session=")) : new URL(response.headers.location!).searchParams.has("code")).toBe(true);
-  expect(rows()).toEqual([expect.objectContaining({ companyId: X, actor: { type: "person", id: developerId }, action: "signin.succeeded", details: { method: path === "browser" ? "web" : path } })]);
+  expect(rows()).toEqual([expect.objectContaining({ company: X, actor: { type: "person", id: developerId }, action: "signin.succeeded", outcome: { result: "success" }, client: expect.objectContaining({ via: path === "browser" ? "web" : path }) as unknown })]);
   scan(rows());
 });
 
@@ -83,7 +85,7 @@ it.each(paths)("%s profile persistence failure records exactly one fixed-cause r
   const finish = await start();
   vi.spyOn(w.deps.store, "upsertDeveloper").mockRejectedValueOnce(new Error(canary));
   noCredentials(await finish());
-  expect(rows()).toEqual([expect.objectContaining({ companyId: X, actor: { type: "person", id: developerId }, action: "signin.refused", details: { method: path === "browser" ? "web" : path, cause: "sign_in_failed" } })]);
+  expect(rows()).toEqual([expect.objectContaining({ company: X, actor: { type: "person", id: developerId }, action: "signin.refused", outcome: { result: "denied", reason: "sign_in_failed" }, client: expect.objectContaining({ via: path === "browser" ? "web" : path }) as unknown })]);
   scan(rows());
 });
 
@@ -93,7 +95,7 @@ it.each(["web", "browser"] as const)("%s durable credential failure never record
   if (path === "browser") vi.spyOn(w.deps.store, "createBrowserSession").mockRejectedValueOnce(new Error(canary));
   else vi.spyOn(w.deps.store, "issueCode").mockRejectedValueOnce(new Error(canary));
   noCredentials(await finish());
-  expect(rows()).toEqual([expect.objectContaining({ action: "signin.refused", details: { method: "web", cause: "sign_in_failed" } })]);
+  expect(rows()).toEqual([expect.objectContaining({ action: "signin.refused", outcome: { result: "denied", reason: "sign_in_failed" }, client: expect.objectContaining({ via: "web" }) as unknown })]);
   scan(rows());
 });
 
@@ -106,7 +108,7 @@ it.each(["directory", "client", "join", "developer", "issuer"] as const)("%s int
   if (fault === "developer") vi.spyOn(w.deps.store, "getDeveloper").mockRejectedValueOnce(new Error(canary));
   if (fault === "issuer") vi.spyOn(w.company, "hasOwnIssuer").mockRejectedValueOnce(new Error(canary));
   noCredentials(await finish());
-  expect(rows()).toEqual([expect.objectContaining({ companyId: X, action: "signin.refused", details: { method: "web", cause: fault === "issuer" ? "not_invited" : "sign_in_failed" } })]);
+  expect(rows()).toEqual([expect.objectContaining({ company: X, action: "signin.refused", outcome: { result: "denied", reason: fault === "issuer" ? "not_invited" : "sign_in_failed" }, client: expect.objectContaining({ via: "web" }) as unknown })]);
   scan(rows());
 });
 
@@ -142,7 +144,7 @@ it("records a verified OIDC policy refusal against the verified member", async (
     fetch: w.fetch, jwksFor: () => w.oidc.jwks, now: w.now });
   const finish = await start();
   noCredentials(await finish());
-  expect(rows()).toEqual([expect.objectContaining({ companyId: X, actor: { type: "person", id: developerId }, action: "signin.refused", details: { method: "web", cause: "sign_in_failed" } })]);
+  expect(rows()).toEqual([expect.objectContaining({ company: X, actor: { type: "person", id: developerId }, action: "signin.refused", outcome: { result: "denied", reason: "sign_in_failed" }, client: expect.objectContaining({ via: "web" }) as unknown })]);
   scan(rows());
 });
 
@@ -169,7 +171,7 @@ it("a browser mint refusal after a successful join records exactly one failure",
     return profile;
   });
   noCredentials(await finish());
-  expect(rows()).toEqual([expect.objectContaining({ companyId: X, action: "signin.refused", details: { method: "web", cause: "sign_in_failed" } })]);
+  expect(rows()).toEqual([expect.objectContaining({ company: X, action: "signin.refused", outcome: { result: "denied", reason: "sign_in_failed" }, client: expect.objectContaining({ via: "web" }) as unknown })]);
 });
 
 it.each([
@@ -187,6 +189,6 @@ it.each([
     w.db.set({ ...member, revokedAt: new Date(w.now()).toISOString() });
   }
   noCredentials(await finish());
-  expect(rows()).toEqual([expect.objectContaining({ companyId: X, action: "signin.refused", details: { method: "web", cause } })]);
+  expect(rows()).toEqual([expect.objectContaining({ company: X, action: "signin.refused", outcome: { result: "denied", reason: cause }, client: expect.objectContaining({ via: "web" }) as unknown })]);
   scan(rows());
 });

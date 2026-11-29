@@ -80,7 +80,8 @@
   "packages/broker/src/e2e/requalify-hold.ts": 1,
   "packages/broker/src/lessons/document-store.ts": 1,
   "packages/broker/src/lessons/task-end.ts": 1,
+  "packages/broker/src/plugins/audit-sink/document/sink.ts": 1,
   "packages/broker/src/plugins/channel/slack/plugin.ts": 1,
-  "packages/broker/src/ports/transactional-outbox.ts": 2,
+  "packages/broker/src/ports/transactional-outbox.ts": 3,
   "packages/broker/src/services/merge-tracking.ts": 1
 }

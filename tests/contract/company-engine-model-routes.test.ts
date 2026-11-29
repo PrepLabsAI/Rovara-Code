@@ -1,5 +1,6 @@
 // Guided onboarding PR 14 (DEC 254n item 1): GET/PUT /v1/dev/company/engine-model through the real developer dispatcher, the real membership reader and the SDK double.
 // Two companies throughout: the company is always the caller's live membership; the list is the gateway's for THAT company; refusals are fixed words with no echo.
+import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it, vi } from "vitest";
 import { CompanyEngineModelViewSchema, type OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
@@ -38,7 +39,8 @@ function world(options: { lists?: Record<string, string[] | "fail" | "malformed"
     const answer = await h.read(path, { method, ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Answer, raw: answer.body };
   };
-  const audits = () => h.db.find((item) => item["entityType"] === "COMPANY_ENGINE_MODEL_AUDIT");
+  /** The audit events of the model setting (an outbox row each, in the setting's own transaction). */
+  const audits = () => eventsOf(h.db).filter((event) => event.action.startsWith("company.engine_model_"));
   const settingOf = (companyId: string) => readCompanyEngineModel({ get: async (key) => h.db.get(key.pk, key.sk) }, companyId);
   return { h, as, call, offered, logs, audits, settingOf };
 }
@@ -154,8 +156,8 @@ describe("two companies", () => {
     expect(sneaky.body).not.toContain("haiku");
     // Every gateway read named the caller's own company.
     expect(w.offered.mock.calls.map(([company]) => company)).toEqual([A, B, B, A, A]);
-    expect(w.audits().map((row) => row["orgId"])).toEqual(expect.arrayContaining([A, B]));
-    expect(w.audits().every((row) => row["pk"] === `ORG#${row["orgId"] as string}#ENGINE_MODEL_AUDIT`)).toBe(true);
+    expect(w.audits().map((event) => event.company)).toEqual(expect.arrayContaining([A, B]));
+    expect(w.audits().every((event) => event.action === "company.engine_model_set" || event.action === "company.engine_model_cleared")).toBe(true);
   });
 });
 

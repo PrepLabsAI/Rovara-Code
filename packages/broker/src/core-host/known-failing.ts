@@ -9,6 +9,7 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { DeployedPeople } from "./deployed-decisions.js";
 import { liveGrant, liveMemberRole } from "./deployed-decisions.js";
+import { roleMay } from "../developer/role-may.js";
 
 /** One company's live role rule and evidence reader, reused by cards and the project read/Undo route. */
 export function hostedKnownFailing(input: { flow: TaskFlowDeps; blobs: ObjectStorage; people: DeployedPeople; env?: NodeJS.ProcessEnv }) {
@@ -16,7 +17,8 @@ export function hostedKnownFailing(input: { flow: TaskFlowDeps; blobs: ObjectSto
   return createKnownFailing({ store: flow.store, audit: flow.audit, now: () => (flow.now?.() ?? new Date()).getTime(), env: input.env ?? process.env,
     mayMaintain: async (principal, project) => {
       const role = await liveMemberRole(people, flow.companyId, principal.personId);
-      return role === "owner" || role === "admin" || (role === "member" && await liveGrant(people, principal.personId, project) === "administrator");
+      if (role === undefined) return false;
+      return roleMay(role, "project.known_failing") || roleMay(role, "project.known_failing", { name: project, role: await liveGrant(people, principal.personId, project) });
     },
     workflowOf: async (company, project, taskId) => {
       const task = await readTask(flow, taskId);

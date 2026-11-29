@@ -73,6 +73,10 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
     | { status: "failed"; stop: SetupRunEndWord; failure: string; proposal?: SetupProposal; summary?: SetupRunSummary };
   /** A setup run: what re-reading the proposal's citations from the code host found, kept once every verdict was final. */
   setupAgentVerification?: { at: string; items: Record<string, SetupVerification>; unmatched?: Record<string, string> };
+  /** SESSION-1: a Get ready session's descriptor (which repositories, the commit each was pinned at, where each started from). Set once at the start. */
+  environmentRun?: { reason: "first" | "again"; repos: Array<{ repo: string; commit: string; startedFrom: "record" | "scan" | "none" }>; /** Set when the company's model check refused at the start: the run finishes the repositories that need no AI and uses none. */ ai?: "off" };
+  /** SESSION-1: how a Get ready session ended (the fixed sentence for a failure). Written once with `agentRunEnd`. */
+  environmentRunEnd?: { status: "done" | "stopped" | "failed"; stop?: string; failure?: string; at: string };
   /** The end of a setup run, written once with its result. */
   agentRunEnd?: { state: string; at: string };
 };

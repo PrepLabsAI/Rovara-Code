@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { AgentXError, PEOPLE_CHANGE_CLIENTS_MESSAGE, errorBody, agentDirectoryKey, agentKey, chainDirectoryKey, chainKey } from "@agentx/contracts";
-import { auditEventOfRow } from "@agentx/contracts";
+import { eventsOfRows } from "../support/staged-events.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyMemberActionsThroughLambda } from "../../packages/broker/src/aws/company-member-forwarding.js";
@@ -38,7 +38,7 @@ function world(options: { tasks?: boolean } = {}) {
   };
   for (const id of Object.keys(NAMES)) db.set({ pk: `DEVELOPER#${id}`, sk: "META", developerId: id, provider: "slack", displayName: NAMES[id], revoked: false });
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(LEAVER, A, "member"); join(PEER, A, "member"); join(OTHER, B, "admin");
-  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const forwarded: Array<Record<string, unknown>> = [];
   const invoke = async (payload: Uint8Array) => {
     const event = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>; forwarded.push(event);
@@ -102,7 +102,8 @@ function world(options: { tasks?: boolean } = {}) {
   const ownerOf = (key: { pk: string; sk: string }) => ((db.get(key.pk, key.sk) as { owner?: { developerId?: string } } | undefined)?.owner?.developerId);
   const people = (taskId: string) => db.get(`DEVTASK#${taskId}`, "PEOPLE") as { revision: number; orphaned: boolean; people: Array<{ developerId: string; role: string }> } | undefined;
   const record = (companyId: string, removalId: string) => { const key = memberRemovalKey(companyId, removalId); return db.get(key.pk, key.sk) as Record<string, unknown> | undefined; };
-  const audits = (companyId: string) => db.find((item) => item.pk === `ORG#${companyId}#AUDIT`);
+  /** The audit events the hand-over staged for the company (an outbox row beside the finish, in the same transaction). */
+  const audits = (companyId: string) => eventsOfRows(db.find((item) => item.companyId === companyId)).filter((event) => event.action === "member.removed");
   const finish = (id: string, body: Record<string, unknown>) => call("POST", `${MEMBERS}/${id}/handover`, body);
   const pending = () => call("GET", `${MEMBERS}/handovers`);
   return { db, ctx, as, fromTool, finish, pending, call, remove, preview, revoked, join, forwarded, agent, chain, task, ownerOf, people, record, audits, canOwn, registered };
@@ -114,7 +115,12 @@ describe("the hand-over moves what the person owned, in one transaction, with th
     h.agent(A, "agt_one", LEAVER); h.agent(A, "agt_peer", PEER); h.chain(A, "chn_one", LEAVER);
     h.task(TASK1); h.task(TASK2, {}, [[LEAVER, "owner"], [OWNER, "commenter"]]);
     const requestId = randomUUID();
+    // The audit event is an outbox row the relay reads from the State table: staged into any other table, it would never be sent.
+    const sent = vi.spyOn(h.db, "send");
     const answer = await h.remove(LEAVER, { requestId, expectedRole: "member", successorId: PEER });
+    const outboxPuts = sent.mock.calls.flatMap(([command]) => ((command as { input?: { TransactItems?: Array<{ Put?: { TableName: string; Item: Record<string, unknown> } }> } }).input?.TransactItems ?? []).flatMap((step) => (step.Put?.Item["entityType"] === "OUTBOX" ? [step.Put.TableName] : [])));
+    // The membership revoke's own event and the removal's, both staged in the State table.
+    expect(outboxPuts).toEqual(["State", "State"]);
     expect(answer).toEqual({ status: 200, body: { removalId: requestId, state: "DONE", successorId: PEER, moved: { agents: 1, chains: 1, projects: 0, tasks: 2, tasksLeft: 0 } } });
     expect(h.revoked(LEAVER)).toBe(true);
     expect(h.ownerOf(agentKey(A, "agt_one", "META"))).toBe(PEER);
@@ -133,8 +139,8 @@ describe("the hand-over moves what the person owned, in one transaction, with th
     expect(h.record(A, requestId)).toMatchObject({ state: "DONE", leaverId: LEAVER, successorId: PEER, by: ADMIN, expectedRole: "member", moved: { agents: 1, chains: 1, projects: 0, tasks: 2, tasksLeft: 0 } });
     const audit = h.audits(A);
     expect(audit).toHaveLength(1);
-    expect(auditEventOfRow(audit[0] as never)).toMatchObject({ action: "member.removed", actor: { type: "person", id: ADMIN }, subject: { type: "person", id: LEAVER },
-      details: { successor: PEER, role: "member", agents: 1, chains: 1, tasks: 2, tasksLeft: 0 } });
+    expect(audit[0]).toMatchObject({ action: "member.removed", actor: { type: "person", id: ADMIN }, targets: [{ type: "person", id: LEAVER }] });
+    expect(audit[0]!.changes).toEqual(expect.arrayContaining([{ key: "successor", after: PEER }, { key: "role", after: "member" }, { key: "agents", after: 1 }, { key: "chains", after: 1 }, { key: "tasks", after: 2 }, { key: "tasks_left", after: 0 }]));
     expect(h.forwarded).toEqual([{ kind: "company-member-revoke", companyId: A, personId: LEAVER, expectedRole: "member", successorId: PEER, createdBy: ADMIN }]);
   });
 
@@ -234,7 +240,7 @@ describe("the last owner and the fences", () => {
 
   it("the store's own transaction fences the successor: removed after its read, before its write, nothing changes", async () => {
     const h = world();
-    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", now: () => NOW });
+    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
     const send = h.db.send.bind(h.db);
     h.db.send = (async (command: { constructor: { name: string } }) => {
       if (command.constructor.name === "TransactWriteCommand") h.join(PEER, A, "member", { revokedAt: TIME });
@@ -349,7 +355,8 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
     expect(h.ownerOf(agentKey(A, "agt_one", "META"))).toBe(ADMIN);
     expect(h.people(TASK1)!.people.find((p) => p.developerId === ADMIN)?.role).toBe("owner");
     expect(h.record(A, removal.requestId)).toMatchObject({ state: "DONE", successorId: PEER, handedTo: ADMIN, finishedBy: OWNER, finishRequestId: requestId });
-    expect(auditEventOfRow(h.audits(A)[0] as never)).toMatchObject({ actor: { type: "person", id: OWNER }, details: { successor: ADMIN, removedBy: ADMIN, finishedBy: OWNER } });
+    expect(h.audits(A)[0]).toMatchObject({ actor: { type: "person", id: OWNER } });
+    expect(h.audits(A)[0]!.changes).toEqual(expect.arrayContaining([{ key: "successor", after: ADMIN }, { key: "removed_by", after: ADMIN }, { key: "finished_by", after: OWNER }]));
     expect((await h.pending()).body["handovers"]).toEqual([]);
     // The finish request repeated answers the same; the same id for another successor is refused; the first remover's own retry now answers DONE too.
     expect(await h.finish(LEAVER, { requestId, successorId: ADMIN })).toEqual(answer);
@@ -414,7 +421,7 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
 
   it("a second removal racing the first never re-stamps an ended membership", async () => {
     const h = world();
-    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", now: () => NOW });
+    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
     expect(await store.setRevoked(A, LEAVER, true, ADMIN, { expectedRole: "member", successorId: ADMIN })).toBe(true);
     const before = h.db.get(membershipKey(LEAVER).pk, "COMPANY");
     await expect(store.setRevoked(A, LEAVER, true, OWNER, { expectedRole: "member", successorId: OWNER })).rejects.toMatchObject({ response: { message: MEMBER_REVOKED } });

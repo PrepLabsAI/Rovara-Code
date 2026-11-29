@@ -127,7 +127,7 @@ describe("the access check names the person's company from live membership", () 
 
   it("a company created through the sign-in store is read by the same key", async () => {
     const w = world();
-    const store = new CompanySignInStore({ documentClient: w.db, tableName: "SignIn", now: () => NOW });
+    const store = new CompanySignInStore({ documentClient: w.db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
     const C = "org_cccccccccccccccccccc";
     await store.create(C, "Gamma Co", "carol@example.test", 24);
     w.join(CAROL, C, "admin");

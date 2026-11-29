@@ -12,6 +12,7 @@ import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/c
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
+import { pendingEvents } from "../support/staged-events.js";
 
 const HONEST_CI = { honest: true as const, ciMode: () => "their_ci_fix" as const };
 const OTHER = "org_corehost00000000000b";
@@ -156,7 +157,7 @@ describe("features: the routes", () => {
     expect(((body(await routes.route(get("/v1/app/org/report/features"), admin)) as { features: unknown[] }).features)).toHaveLength(2);
     // the audit records, with the person who did each
     // (the refused duplicate make staged an event too, but its transaction failed: only the committed ones are in the store)
-    const committed = (await world.store.query({ pk: `ORG#${FAKE_COMPANY}#AUDIT_OUTBOX`, limit: 100 })).items.filter((row) => typeof row["action"] === "string" && row["action"].startsWith("report.")).map((row) => row["action"]).sort();
+    const committed = (await pendingEvents(world.store, FAKE_COMPANY)).map((event) => event.action).filter((action) => action.startsWith("report.")).sort();
     expect(committed).toEqual(["report.feature_created", "report.feature_created", "report.feature_created", "report.feature_merged", "report.feature_renamed", "report.feature_state_changed"]);
     expect(world.audit.filter((event) => event.action.startsWith("report.")).every((event) => event.actor.id === "admin-1" && event.actor.type === "person")).toBe(true);
     // another company sees none of it and its admin cannot touch it

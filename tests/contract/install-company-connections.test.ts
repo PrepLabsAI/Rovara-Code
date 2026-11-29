@@ -20,7 +20,7 @@ const installations = [1, 2, 3, 4].map((id) => ({ installationId: id, accountLog
 
 async function world() {
   const db = new FakeDynamoDb();
-  const install = new InstallCompanyStore({ company: new CompanySignInStore({ documentClient: db, tableName: "signin", now }), documentClient: db, tableName: "signin", now, newCompanyId: () => INSTALL });
+  const install = new InstallCompanyStore({ company: new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now }), documentClient: db, tableName: "signin", now, newCompanyId: () => INSTALL });
   await install.ensure({ name: "Acme" });
   db.set(binding(1, IMPLICIT_COMPANY_ID));   // #1650: the built-in placeholder's is no binding: claimed
   // 2: no binding yet: claimed for the install's company

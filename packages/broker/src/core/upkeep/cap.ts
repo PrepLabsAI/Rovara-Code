@@ -20,7 +20,7 @@ const UNKNOWN: UpkeepCapState = { state: "unknown" };
 
 /**
  * The gateway's answer for one project now, exactly as the contract has it, or undefined for every doubt (no reader, a throw, a late or invalid answer, an answer for another company, project or month). The one place the
- * answer is checked: the night's cap state and the repair draft's room both read it here. Nothing is kept: every call asks the reader again.
+ * answer is checked: the night's cap state reads it here. Nothing is kept: every call asks the reader again.
  */
 async function readCapAnswer(reader: UpkeepCapReader | undefined, project: string, nowMs: number, companyId: string): Promise<UpkeepCapRead | undefined> {
   if (reader === undefined) return undefined;
@@ -40,19 +40,4 @@ export async function readUpkeepCap(reader: UpkeepCapReader | undefined, project
   const { limitMicros, spentMicros, month } = read;
   const pause: UpkeepPauseReason | undefined = limitMicros === 0 ? "no_budget" : spentMicros >= limitMicros ? "monthly_limit" : undefined;
   return { state: "enforced", limitUsd: limitMicros / 1_000_000, spentUsd: spentMicros / 1_000_000, month, ...(pause === undefined ? {} : { pause }) };
-}
-
-/** One US cent in the gateway's micro-dollars. */
-const MICROS_PER_CENT = 10_000;
-
-/**
- * L4-SR2b: the whole cents of the project's monthly upkeep cap that are still free, `floor((limitMicros - spentMicros) / 10_000)`, from the SAME gateway read as the night's (fresh each call, settled spend, no cache;
- * the company, project and month are checked). undefined for every doubt: the automatic repair draft then has no room and starts nothing (the manual "Fix setup" is unchanged). A cap that is used up or over is 0 or negative,
- * which is never room (the caller treats anything below what it needs as no room).
- */
-export async function upkeepRoomCentsOf(reader: UpkeepCapReader | undefined, project: string, nowMs: number, companyId: string): Promise<number | undefined> {
-  const read = await readCapAnswer(reader, project, nowMs, companyId);
-  if (read === undefined) return undefined;
-  const room = Math.floor((read.limitMicros - read.spentMicros) / MICROS_PER_CENT);
-  return Number.isSafeInteger(room) ? room : undefined;
 }

@@ -2,6 +2,7 @@
 // Ported from the monolith's host-root fake world, over Code's own ports and fakes only.
 import { WORKER_INVOCATION_FEATURES, type Admission, type AuditEvent, type AuditSink, type DocumentStore, type ObjectStorage, type QueueService, type SecretStore, type TransactItem } from "@agentx/contracts";
 import { MemoryObjectStorage } from "./memory-object-storage.js";
+import { DocumentAuditSink } from "../../packages/broker/src/plugins/audit-sink/document/sink.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
 import { FakeWorkerMachines, type FakeWorkerMachinesOptions } from "../../packages/broker/src/ports/fake-worker-machines.js";
@@ -43,12 +44,13 @@ function recordingAdmission(inner: Admission, spend: string[]): Admission {
   } as Admission;
 }
 
-/** An audit sink that stages a simple outbox row in the caller's transaction and records the event. */
-function recordingAudit(events: AuditEvent[]): AuditSink {
+/** Code's own audit sink over the world's store, recording the events it was given too: a change then leaves what it really leaves, an event staged in the event log beside it. */
+function recordingAudit(events: AuditEvent[], store: DocumentStore): AuditSink {
+  const real = new DocumentAuditSink({ store: () => store, log: () => undefined });
   return {
-    stage(event): TransactItem[] {
+    stage(event): readonly TransactItem[] {
       events.push(event);
-      return [{ kind: "put", item: { pk: `ORG#${event.companyId}#AUDIT_OUTBOX`, sk: `EVENT#${event.eventId}`, entityType: "AUDIT_OUTBOX", action: event.action, at: event.at }, condition: { op: "notExists", path: ["pk"] } }];
+      return real.stage(event);
     },
     async record(event) { events.push(event); },
   };
@@ -94,7 +96,7 @@ export function createFakeWorld(options: FakeWorldOptions = {}): FakeWorld {
     coreAdapter({ point: "worker-machines", name: "ec2", owner: "fake", create: () => machines }),
     coreAdapter({ point: "admission", name: "deployed", owner: "fake", create: () => options.admission ?? recordingAdmission(createAllowAllAdmission(), spend) }),
     coreAdapter({ point: "metering", name: "deployed", owner: "fake", create: () => createPriceTableMetering({ currency: "USD", models: {} }) }),
-    coreAdapter({ point: "audit-sink", name: "deployed", owner: "fake", create: () => recordingAudit(audit) }),
+    coreAdapter({ point: "audit-sink", name: "deployed", owner: "fake", create: () => recordingAudit(audit, store) }),
     coreAdapter({ point: "approvers", name: "deployed", owner: "fake", create: () => createLocalOwnerApprovers({ owner: testOwnerPrincipal(), now }) }),
     coreAdapter({ point: "identity", name: "deployed", owner: "fake", create: () => testOwnerIdentity() }),
     coreAdapter({ point: "object-storage", name: "s3", owner: "fake", create: () => options.objects ?? memoryObjects() }),

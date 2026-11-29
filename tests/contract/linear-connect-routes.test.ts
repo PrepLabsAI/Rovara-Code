@@ -1,5 +1,6 @@
 // Guided onboarding PR 7: Linear by OAuth as the app. The routes through the real developer dispatcher, the real connection store over the DynamoDB double, a real AES-GCM
 // sealer (the encryption context is its additional data) and a fake Linear behind the fetch seam. Two companies throughout.
+import { eventsOf } from "../support/staged-events.js";
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
@@ -137,8 +138,7 @@ describe("complete", () => {
     const grant = w.linear.grants[0]!;
     expect(w.stored()).not.toContain(grant.current);
     for (const access of grant.access) { expect(w.stored()).not.toContain(access); expect(answer.raw).not.toContain(access); }
-    const audits = [...w.db.items.values()].filter((item) => (item as { entityType?: string }).entityType === "LINEAR_CONNECTION_AUDIT");
-    expect(audits).toEqual([expect.objectContaining({ companyId: A, action: "connect", actor: PERSON, organizationId: WORKSPACE_A.id })]);
+    expect(eventsOf(w.db)).toEqual([expect.objectContaining({ company: A, action: "linear.connected", actor: { type: "person", id: PERSON }, changes: [{ key: "organization_id", after: WORKSPACE_A.id }] })]);
     expect(w.logs).toContainEqual(expect.objectContaining({ companyId: A, event: "linear.connection_bound", actor: PERSON }));
     const status = await w.call("GET", BASE);
     expect(Object.keys(status.body).sort()).toEqual(["connectedAt", "connectedBy", "requestId", "status", "statusAt", "workspace"]);
@@ -322,7 +322,7 @@ describe("refresh", () => {
     const row = w.db.get(linearConnectionKey(A).pk, "META") as Record<string, unknown>;
     expect(row).toMatchObject({ status: "needs_reconnect" });
     expect(row.sealedAccess).toBeUndefined(); expect(row.sealedRefresh).toBeUndefined();
-    expect([...w.db.items.values()]).toContainEqual(expect.objectContaining({ entityType: "LINEAR_CONNECTION_AUDIT", action: "needs_reconnect", actor: "linear" }));
+    expect(eventsOf(w.db)).toContainEqual(expect.objectContaining({ action: "linear.needs_reconnect", actor: { type: "system", id: "linear" } }));
     expect((await w.call("GET", BASE)).body.status).toBe("needs_reconnect");
     expect(refused(await w.call("GET", `${BASE}/projects/alpha`))).toEqual({ status: 409, error: { code: "LINEAR_NOT_CONNECTED", message: LINEAR_NEEDS_RECONNECT } });
     const again = await w.connect(WORKSPACE_A);
@@ -391,7 +391,7 @@ describe("team pick", () => {
     expect(refused(await w.call("GET", `${BASE}/projects/other`))).toEqual({ status: 404, error: { code: "NOT_FOUND", message: PROJECT_NOT_FOUND } });
     expect((await w.call("PUT", `${BASE}/projects/gamma`, { teamId: "team-a-ops" })).status).toBe(200);
     expect((await w.call("DELETE", `${BASE}/projects/gamma`)).body).toMatchObject({ project: "gamma", team: null, cleared: true });
-    expect([...w.db.items.values()]).toContainEqual(expect.objectContaining({ entityType: "LINEAR_CONNECTION_AUDIT", action: "team_set", actor: PERSON_C, project: "alpha" }));
+    expect(eventsOf(w.db)).toContainEqual(expect.objectContaining({ action: "linear.team_set", actor: { type: "person", id: PERSON_C }, changes: expect.arrayContaining([{ key: "project", after: "alpha" }]) as unknown }));
   });
   it("is refused without a connection", async () => {
     const w = world(); w.as(PERSON, A); w.projectOf("alpha", A);
@@ -427,7 +427,7 @@ describe("disconnect", () => {
     expect(w.db.get(linearConnectionKey(A).pk, "META")).toBeUndefined();
     expect(w.db.get(linearWorkspaceKey(WORKSPACE_A.id).pk, "BINDING")).toBeUndefined();
     expect(w.db.get(linearTeamKey(A, "alpha").pk, "PROJECT#alpha")).toBeUndefined();
-    expect([...w.db.items.values()]).toContainEqual(expect.objectContaining({ entityType: "LINEAR_CONNECTION_AUDIT", action: "disconnect", actor: PERSON }));
+    expect(eventsOf(w.db)).toContainEqual(expect.objectContaining({ action: "linear.disconnected", actor: { type: "person", id: PERSON } }));
     expect((await w.web("GET", BASE)).body).toMatchObject({ status: "disconnected" });
     expect(refused(await w.web("DELETE", BASE))).toEqual({ status: 409, error: { code: "LINEAR_NOT_CONNECTED", message: LINEAR_NOT_CONNECTED } });
     // The workspace is free again: another company may now bind it.
@@ -592,7 +592,7 @@ describe("app webhooks", () => {
     const row = w.db.get(linearConnectionKey(A).pk, "META") as Record<string, unknown>;
     expect(row).toMatchObject({ status: "disconnected" });
     expect(row.sealedAccess).toBeUndefined(); expect(row.sealedRefresh).toBeUndefined();
-    expect([...w.db.items.values()]).toContainEqual(expect.objectContaining({ entityType: "LINEAR_CONNECTION_AUDIT", action: "revoked", actor: "linear", companyId: A }));
+    expect(eventsOf(w.db)).toContainEqual(expect.objectContaining({ action: "linear.revoked", actor: { type: "system", id: "linear" }, company: A }));
     expect(w.db.get(linearConnectionKey(B).pk, "META")).toMatchObject({ status: "connected" });
     await deliver(issue(WORKSPACE_A.id, "team-a-eng"));
     expect(delivered).toEqual([]);

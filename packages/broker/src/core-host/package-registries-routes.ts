@@ -9,6 +9,7 @@
 //   - The company and the role are the caller's LIVE membership (the dev routes' `companyOf`, read for this request), never a header, query, body or token claim. A script token never reaches this route.
 //   - No route, in this file or anywhere, answers the stored token. The PUT body holds it once; nothing logs a body, an error says fixed words, and the answer is the status line.
 //   - The audit record names the person, the host and the scopes, never the value; it is written before the secret changes.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { routeNotServed, errorBody, AgentXError, COMPANY_PACKAGE_REGISTRIES_PATH, COMPANY_REGISTRY_WORDS, agentXError, type AuditEvent, type AuditSink, type JsonObject, type OrgId, type OrgRole } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
@@ -57,7 +58,7 @@ export async function routeHostedPackageRegistries(input: HostedPackageRegistrie
     const personId = principal.personId;
     const deps: RegistryControlDeps = {
       store: input.flow.store, companyId, env: input.wiring.env, secrets: input.wiring.secrets, probe: input.wiring.probe ?? githubScopeProbe(), now: input.now, personId, role: input.role,
-      record: async (action: string, requestId: string, details: JsonObject) => {
+      record: async (action: CodeAuditAction, requestId: string, details: JsonObject) => {
         const event: AuditEvent = {
           eventId: `${action}:${companyId}:${requestId}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId }, action,
           subject: { type: "company", id: companyId }, details,

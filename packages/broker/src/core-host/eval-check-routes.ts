@@ -19,6 +19,7 @@ import type { CiDefinitionReader } from "@agentx/environment";
 import { EVAL_CHECK_WORDS, evalCheckView, setEvalCheck, type EvalCheckCardDeps, type EvalCheckRepository } from "../core/ci-evidence/eval-check-card.js";
 import { EVAL_CHECK_PROJECT } from "../core/ci-evidence/eval-check-setting.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedEvalCheckWiring {
   /** The person's standing on the project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the route then refuses in fixed words. */
@@ -60,7 +61,7 @@ function bodyOf(request: BrokerRequest): unknown {
 const auditChoice = (check: { name: string; source?: string | undefined } | undefined): string => (check === undefined ? "none" : `check\u0000${check.name}\u0000${check.source ?? ""}`);
 
 const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStanding, { access: "manage" }> =>
-  standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
+  standingMay(standing, "project.manage");
 
 /** One request on the hosted eval-check path (`isEvalCheckPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise<BrokerResponse> {

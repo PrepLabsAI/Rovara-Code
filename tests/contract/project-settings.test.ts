@@ -1,3 +1,4 @@
+import { eventsOf } from "../support/staged-events.js";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { AgentXError, ON_THE_WEBSITE_MESSAGE, POLICY_FIELDS, POLICY_FIELD_SURFACES, policyFieldPageOnly, IMPLICIT_COMPANY_ID, orgProjectCatalogKey, projectRevisionKey } from "@agentx/contracts";
@@ -64,7 +65,7 @@ it("concurrent writes with the same revision have one winner and one audit", asy
   const results = await Promise.allSettled([w.call("PUT", { expectedRevision: 0, preset: "careful" }), w.call("PUT", { expectedRevision: 0, preset: "balanced" })]);
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { message: "settings revision conflict" } });
-  expect(w.db.find((r) => r.entityType === "COMPANY_LOG")).toHaveLength(1);
+  expect(eventsOf(w.db, "project.settings_changed")).toHaveLength(1);
   await expect(w.call("PUT", { expectedRevision: 0, preset: "lightweight" })).rejects.toThrow("settings revision conflict");
 });
 it("refuses crossings of minimums and limits with fixed field-only words", async () => {
@@ -203,11 +204,12 @@ it("a preset change a pinned preset_level override hides is named in the audit e
   await w.call("PUT", { expectedRevision: 0, preset: "careful", overrides: { preset_level: "balanced" } });
   await w.call("PUT", { expectedRevision: 1, preset: "lightweight" });
   await w.call("PUT", { expectedRevision: 2, overrides: {} });
-  const events = w.db.find((row) => row.entityType === "COMPANY_LOG").sort((a, b) => Number(a.revision) - Number(b.revision));
-  expect(events[0]).not.toHaveProperty("presetBefore");
-  expect(events[1]).toMatchObject({ presetBefore: "careful", presetAfter: "lightweight" });
+  const events = eventsOf(w.db, "project.settings_changed");
+  const preset = (event: (typeof events)[number]) => event.changes?.find((one) => one.key === "preset");
+  expect(preset(events[0]!)).toBeUndefined();
+  expect(preset(events[1]!)).toEqual({ key: "preset", before: "careful", after: "lightweight" });
   // Dropping the pin shows the preset in the values themselves, so no extra names.
-  expect(events[2]).not.toHaveProperty("presetBefore");
+  expect(preset(events[2]!)).toBeUndefined();
 });
 
 // ---- L2-5 (b): company owners and admins may change the project's per-task spending limit (DEC 254n's rule, as #839's lifecycleAccess); everything else stays with the project's admins. ----
@@ -222,7 +224,7 @@ function companyAdminWorld(role: string, extra: Record<string, unknown> = {}) {
 it.each(["owner"])("a company %s who is not a project admin changes the per-task limit (no step-up, DEC 254zzz73), and the audit names the basis", async (role) => {
   const w = companyAdminWorld(role);
   expect(await w.call("PUT", { expectedRevision: 0, overrides: { model_budget_usd: 4 } })).toMatchObject({ revision: 1, overrides: { model_budget_usd: 4 } });
-  expect(w.db.find((row) => row.entityType === "COMPANY_LOG")).toEqual([expect.objectContaining({ personId: person, basis: `company-${role}`, changes: [expect.objectContaining({ field: "model_budget_usd", after: 4 })] })]);
+  expect(eventsOf(w.db, "project.settings_changed")).toEqual([expect.objectContaining({ actor: { type: "person", id: person }, scope: { project: expect.any(String) as unknown }, changes: expect.arrayContaining([{ key: "model_budget_usd", before: null, after: 4 }, { key: "basis", after: `company-${role}` }]) as unknown })]);
   // Clearing it is a budget change too.
   expect(await w.call("PUT", { expectedRevision: 1, overrides: {} })).toMatchObject({ revision: 2, overrides: {} });
   expect(await w.call("PUT", { expectedRevision: 2, overrides: { model_budget_usd: 9 } })).toMatchObject({ revision: 3 });
@@ -237,7 +239,7 @@ it("a company admin may not change any other setting, not even beside the limit;
     { expectedRevision: 1, overrides: { extra_review: true, ci_fix_rounds: 1, model_budget_usd: 2 } }]) {
     await expect(w.call("PUT", body)).rejects.toMatchObject({ code: "FORBIDDEN", statusCode: 403, message: BUDGET_ONLY });
   }
-  expect(w.db.find((row) => row.entityType === "COMPANY_LOG")).toHaveLength(1);
+  expect(eventsOf(w.db, "project.settings_changed")).toHaveLength(1);
   expect(await w.call("PUT", { expectedRevision: 1, preset: "balanced", overrides: { extra_review: true, model_budget_usd: 2 } })).toMatchObject({ revision: 2, preset: "balanced", overrides: { extra_review: true, model_budget_usd: 2 } });
 });
 

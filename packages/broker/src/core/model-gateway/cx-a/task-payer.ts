@@ -1,12 +1,12 @@
 import { ROVARA_CODE_AGENT_ID, resolvePayer, agentXError, PAYER_UNRESOLVED, type WorkOrigin } from "@agentx/contracts";
 import type { TaskTokenRecords } from "../records.js";
 
-export function resolveTaskPayer({ workspace, task }: TaskTokenRecords, person: string | undefined, origin: WorkOrigin | undefined, repairDraft: boolean) {
+export function resolveTaskPayer({ workspace, task }: TaskTokenRecords, person: string | undefined, origin: WorkOrigin | undefined) {
   // No project AI setting means projectPays=false. Never infer payer facts from the session.
   let payer;
   try {
-    // The task record's purpose decides: wiki builds and repair drafts are paid by the project.
-    if (task.purpose === "wiki_build" || repairDraft) {
+    // The task record's purpose decides: wiki builds are paid by the project.
+    if (task.purpose === "wiki_build") {
       payer = { kind: "project" as const, project: workspace.projectName };
     } else if (origin === undefined) {
       // Old records have no origin. The checked starter pays; do not persist a start surface.

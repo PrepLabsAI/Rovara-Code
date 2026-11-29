@@ -10,6 +10,8 @@
 // by the identity point (`getPrincipal`), so a removed member, or one now in another company, is nobody.
 //
 // How a person proves the account is theirs is the writer's business (aws/github-account-link-routes.ts: a GitHub user authorization, never a body or a header); nothing here proves anything.
+import { createHash } from "node:crypto";
+import { companyEventStage } from "../../events/company-events.js";
 import { OrgIdSchema, orgScoped, when, type DocumentKey, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 
 /** The provider id GitHub accounts carry in the identity port (`ExternalAccountRef.provider`); the tenant is always empty text. */
@@ -71,10 +73,9 @@ export async function githubLinkOf(store: Pick<DocumentStore, "get">, companyId:
 
 /** Who did it and when, for the company's audit record of a link or an unlink: the person's id and the act only (never the GitHub id or login, so an erase leaves no GitHub identity behind). */
 export interface GithubLinkAudit { at: string; actor: string }
-export const GITHUB_LINK_AUDIT = "GITHUB_LINK_AUDIT";
-export const githubAuditPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), GITHUB_LINK_AUDIT);
-function auditItem(companyId: string, action: "linked" | "unlinked", audit: GithubLinkAudit, personId: string): StoredDocument {
-  return { pk: githubAuditPk(companyId), sk: `${audit.at}#${action}#${personId}`, entityType: GITHUB_LINK_AUDIT, companyId, action, personId, actor: audit.actor, at: audit.at };
+function auditItem(companyId: string, action: "linked" | "unlinked", audit: GithubLinkAudit, personId: string): ReturnType<typeof companyEventStage> {
+  // The audit event (an outbox row in the transaction of the change). The person's id and the act only.
+  return companyEventStage({ action: action === "linked" ? "github.account_linked" : "github.account_unlinked", id: `company_${createHash("sha256").update(`github\0${companyId}\0${personId}\0${action}\0${audit.at}`).digest("hex").slice(0, 40)}`, company: companyId, at: audit.at, actor: audit.actor, people: [personId] });
 }
 
 export type GithubLinkOutcome = "linked" | "same" | "taken" | "person_has_another";
@@ -93,7 +94,7 @@ export async function linkGithubAccount(store: Pick<DocumentStore, "get" | "tran
   const person: StoredDocument = { ...personKey, entityType: GITHUB_ACCOUNT_OF, companyId, personId: input.personId, githubUserId: input.githubUserId, login: input.login, linkedAt: input.linkedAt };
   const written = await store.transact([
     { kind: "put", item: account, condition: when.absent() }, { kind: "put", item: person, condition: when.absent() },
-    ...(input.audit === undefined ? [] : [{ kind: "put" as const, item: auditItem(companyId, "linked", input.audit, input.personId) }]),
+    ...(input.audit === undefined ? [] : [auditItem(companyId, "linked", input.audit, input.personId)]),
   ]);
   if (written.applied) return "linked";
   const holder = await linkedGithubPerson(store, companyId, input.githubUserId);
@@ -123,7 +124,7 @@ export async function unlinkGithubAccount(store: Pick<DocumentStore, "get" | "de
       // Each delete only while the row still names this person and account, so a racing second unlink never removes a row another member has written since.
       ...(heldId !== undefined ? [{ kind: "delete" as const, key: githubAccountKey(company, heldId), condition: when.eq("personId", personId) }] : []),
       { kind: "delete", key: personKey, condition: when.eq("githubUserId", accountText) },
-      { kind: "put", item: auditItem(company, "unlinked", options.audit, personId) },
+      auditItem(company, "unlinked", options.audit, personId),
     ]);
     if (!removed.applied) throw new Error("the GitHub account link could not be removed");
     return true;

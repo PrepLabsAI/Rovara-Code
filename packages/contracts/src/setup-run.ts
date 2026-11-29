@@ -287,6 +287,8 @@ export function isPinMovedError(error: unknown): boolean {
 
 /** A worker that lists this runs a setup run (`workflowMode: "SETUP_AGENT"`); the broker sends one only to such a worker. */
 export const SETUP_AGENT_FEATURE = "task.setupAgent.v1" as const;
+/** A worker that lists this runs the Get ready SESSION (`setupAgent.environmentRun`: per-repository install lines and checks, proved on a clean copy). The broker sends one only to such a worker; any other worker is never sent the step. */
+export const ENVIRONMENT_RUN_FEATURE = "task.environmentRun.v1" as const;
 
 // ---- the carry-over of a re-run (DEC 254zzz431)
 
@@ -345,5 +347,12 @@ export const SetupAgentWireSchema = z.object({
   commits: z.array(z.object({ repository: z.string().min(1).max(200), commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u) }).strict()).min(1).max(32).optional(),
   /** DEC 254zzz431: what the project's last ended run found, on a re-run. Optional both ways: absent, the run starts as it always did; an older worker is sent the run without it (`SETUP_CARRY_OVER_FEATURE`). */
   carryOver: SetupCarryOverSchema.optional(),
+  /** SESSION-1: the Get ready session. Which repositories it covers and where each starts from; the worker reads each repository's own files itself, at the commit the broker pinned (`commits`). Present only for a worker that lists `ENVIRONMENT_RUN_FEATURE`. */
+  environmentRun: z.object({
+    reason: z.enum(["first", "again"]),
+    /** `off`: the company's model check refused when the run started, so the run uses no AI (a repository that needs it ends `needs you`). */
+    ai: z.literal("off").optional(),
+    repos: z.array(z.object({ repo: z.string().min(1).max(200), startedFrom: z.enum(["record", "scan", "none"]) }).strict()).min(1).max(32),
+  }).strict().optional(),
 }).strict();
 export type SetupAgentWire = z.infer<typeof SetupAgentWireSchema>;

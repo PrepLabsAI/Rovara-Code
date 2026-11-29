@@ -9,6 +9,7 @@
 // features rewrites no history. A lower rule never replaces a higher one (`FEATURE_SOURCE_RANK`); only a person's own act (moved, chosen, confirmed at plan) may replace a rule of the same rank.
 // Every change is one transaction with its audit record (who and when are in the audit record; no row here names a person, so a person erase has nothing to scrub). Every write that depends on
 // what it read is conditional on the row's `version`; a lost race is a fixed conflict, never a silent overwrite.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { randomBytes } from "node:crypto";
 import {
   FEATURE_CANNOT_MERGE, FEATURE_CONFLICT, FEATURE_IS_DONE, FEATURE_LIMIT, FEATURE_NAME_MAX, FEATURE_NAME_TAKEN, FEATURE_NOT_FOUND, FEATURE_SOURCE_RANK, REPORT_UNAVAILABLE, FeatureIdSchema, FeatureSourceSchema,
@@ -155,7 +156,7 @@ export function createFeatureStore(deps: FeatureStoreDeps): FeatureStore {
   const companyId = OrgIdSchema.parse(deps.companyId);
   const partition = reportPartition(companyId);
   const newId = deps.newId ?? ((): string => `ft_${randomBytes(10).toString("hex")}`);
-  const audit = (actor: FeatureActor, action: string, subject: { type: string; id: string }, version: number, details: Record<string, string | number | null>): readonly TransactItem[] =>
+  const audit = (actor: FeatureActor, action: CodeAuditAction, subject: { type: string; id: string }, version: number, details: Record<string, string | number | null>): readonly TransactItem[] =>
     deps.audit.stage({ eventId: `${action}:${subject.id}:${String(version)}`, companyId, at: iso(deps), actor, action, subject: { type: subject.type, id: subject.id }, details });
 
   const loadAll = (): Promise<Map<string, FeatureRecord>> => loadFeatures(deps.store, companyId);

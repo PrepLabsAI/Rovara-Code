@@ -8,6 +8,7 @@
 //
 // What a message to the agent is: information for the model, never an instruction that can decide an approval, change a tool or a budget. It is stored as the session's message with its fate
 // (`queued`, `delivered`, `not_delivered`), and its text is in no log line and no event.
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { createHash } from "node:crypto";
 import {
   DocumentStoreError, agentXError, INDEX_EXPIRY_ATTRIBUTE, SESSION_ENDED_MESSAGE, SESSION_MESSAGE_MAX_CHARS, SessionMessageSchema, agentSessionKey, cleanSessionName, redactText, sessionEventId, when,
@@ -162,13 +163,13 @@ export function createSessionControl(deps: ControlDependencies) {
   }
 
   /** Records the request, its event and the audit in one transaction. A lost race (the request is there now) answers the stored request. */
-  async function commit(session: AgentSessionRecord, requestId: string, request: ControlRequest, extra: readonly TransactItem[], event: SessionEvent, audit: { action: string; person: Principal }): Promise<ControlRequest | undefined> {
+  async function commit(session: AgentSessionRecord, requestId: string, request: ControlRequest, extra: readonly TransactItem[], event: SessionEvent, audit: { action: CodeAuditAction; person: Principal }): Promise<ControlRequest | undefined> {
     const result = await commitOnce(session, requestId, request, extra, event, audit);
     return result.applied ? undefined : result.prior;
   }
 
   /** `commit`, saying whether it applied: a transaction that did not apply with no request stored lost a race on one of the `extra` items (a rate token, a note count), and the caller may plan again. */
-  async function commitOnce(session: AgentSessionRecord, requestId: string, request: ControlRequest, extra: readonly TransactItem[], event: SessionEvent, audit: { action: string; person: Principal }): Promise<{ applied: true } | { applied: false; prior: ControlRequest | undefined }> {
+  async function commitOnce(session: AgentSessionRecord, requestId: string, request: ControlRequest, extra: readonly TransactItem[], event: SessionEvent, audit: { action: CodeAuditAction; person: Principal }): Promise<{ applied: true } | { applied: false; prior: ControlRequest | undefined }> {
     const at = now();
     const items: TransactItem[] = [
       { kind: "put", item: { ...requestKey(session, requestId), entityType: "AGENT_SESSION_REQUEST", orgId: session.orgId, sessionId: session.sessionId, requestId, ...jsonOf(request), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(at.getTime() / 1000) + KEEP_SECONDS }, condition: when.absent() },

@@ -25,6 +25,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.8": "4f34e6f9fde7d6e96e3a7f2e92ebecdab982cf0971acdb75a4db0902487e434b",
   // 1.9 (SCAN): the row `environment.scan` (GET /v1/dev/projects/{project}/environment/scan?repo=: one repository's free scan of its own files and CI as Environment lines with sources, versions, browser downloads and private package source names). Code first: an older client never calls the row.
   "1.9": "9afc866142d19be49a728da76d455298990bc880a9e507c59ba4fc20984ab4f5",
+  // 1.10 (SESSION-1): the rows `environment.session.start`, `.read`, `.stop` and `.journal` (the Get ready session: start with {requestId, repos?}, ONE read of a run with its to-dos, per-repository draft and readiness, stop, and the commands it ran), all under /v1/dev/projects/{project}/environment/session; additive.
+  "1.10": "7c0d277452d77c08d9b04ea8567aaa786680ecabb553c95b015f7308c4377d89",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

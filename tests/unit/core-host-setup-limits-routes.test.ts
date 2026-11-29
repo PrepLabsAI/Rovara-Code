@@ -16,6 +16,7 @@ import { ON_THE_WEBSITE_MESSAGE, setupLimitsKey, setupLocksKey } from "@agentx/c
 import { SETUP_LIMITS_AUDIT_UNAVAILABLE, SETUP_LIMITS_STALE, SETUP_LIMITS_UNREADABLE } from "../../packages/broker/src/core/setup-agent/limits.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
+import { pendingEvents } from "../support/staged-events.js";
 
 const OTHER = "org_corehost00000000000b";
 const HONEST_CI = { honest: true as const, ciMode: () => "their_ci_fix" as const };
@@ -251,8 +252,8 @@ describe("the project's setup limits: revisions and repeats", () => {
     expect(raced.body).toMatchObject({ error: { code: "CHANGE_STALE" } });
     expect((await rowOf(h.world))?.["limits"]).toEqual({ commands: 10 });
     // The audit row is in the same transaction: the lost write left none (the fake sink notes every event it is asked to stage, so the outbox is what counts).
-    const outbox = await h.world.store.query({ pk: `ORG#${FAKE_COMPANY}#AUDIT_OUTBOX`, sk: { op: "beginsWith", prefix: "EVENT#setup.limits_changed" } } as never);
-    expect(outbox.items).toHaveLength(1);
+    const staged = (await pendingEvents(h.world.store, FAKE_COMPANY)).filter((event) => event.action === "setup.limits_changed");
+    expect(staged).toHaveLength(1);
   });
 
   it("answers a repeat of the same request as the first: one row change, one audit record, the same view", async () => {
@@ -303,8 +304,8 @@ describe("the project's setup limits: the audit record and a row that does not r
     expect(limitEvents(h.world).map((event) => event.details)).toMatchObject([
       { revision: 1, before: {}, after: { commands: 10, budgetCents: 100 } }, { revision: 2, before: { commands: 10, budgetCents: 100 }, after: { commands: 12 } },
     ]);
-    const outbox = await h.world.store.query({ pk: `ORG#${FAKE_COMPANY}#AUDIT_OUTBOX`, sk: { op: "beginsWith", prefix: "EVENT#setup.limits_changed" } } as never);
-    expect(outbox.items).toHaveLength(2);
+    const staged = (await pendingEvents(h.world.store, FAKE_COMPANY)).filter((event) => event.action === "setup.limits_changed");
+    expect(staged).toHaveLength(2);
   });
 
   it("never reads a row that names another company or project, whatever its key says", async () => {

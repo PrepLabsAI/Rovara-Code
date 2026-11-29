@@ -1885,7 +1885,6 @@
     "tests/unit/setup-proposal-verify-golden.test.ts": 0.022,
     "tests/unit/setup-prove-contract.test.ts": 2.122,
     "tests/unit/setup-recipe-contract.test.ts": 0.045,
-    "tests/unit/setup-repair-draft.test.ts": 0.943,
     "tests/unit/setup-repair-view.test.ts": 0.016,
     "tests/unit/setup-risk.test.ts": 0.007,
     "tests/unit/setup-run-heartbeat.test.ts": 0.015,

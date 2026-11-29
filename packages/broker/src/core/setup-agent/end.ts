@@ -9,6 +9,7 @@ import { readTask } from "../task-flow/reads.js";
 import { iso, log } from "../task-flow/support.js";
 import { taskKey } from "../task-flow/keys.js";
 import { recordSetupAgentEnd, type SetupRepositories } from "./agent.js";
+import { recordEnvironmentRunEnd } from "../environment/session-end.js";
 import { setupRunEndedLine } from "./end-summary.js";
 import { readSetupJournal } from "./journal.js";
 
@@ -33,7 +34,8 @@ export async function endSetupAgentTask(
   const fresh = (await readTask(deps, task.taskId)) ?? task;
   const repositories = (await setupRepositoriesOf(deps, fresh)) ?? { names: [], urls: {} };
   const result = ended.outcome?.kind === "setup-run" ? ended.outcome.result : undefined;
-  const recorded = await recordSetupAgentEnd(deps, fresh, operation, { status: ended.status, result, error: ended.error, stop: ended.stop, repositories }, now);
+  const outcome = { status: ended.status, result, error: ended.error, stop: ended.stop, repositories };
+  const recorded = fresh.environmentRun !== undefined ? await recordEnvironmentRunEnd(deps, fresh, operation, outcome, now) : await recordSetupAgentEnd(deps, fresh, operation, outcome, now);
   // N0 (DEC 254zzz495): one summary line for the run, written once (the first end; a repeat of the worker's result finds the result kept and writes nothing).
   if (recorded && fresh.agentRunEnd === undefined) await logSetupRunEnded(deps, fresh);
   // The run is over: its workspace, machine and slot go back. The record of what it learned stays.

@@ -41,7 +41,7 @@ function world(amr: "github" | "slack" = "github", options: { githubOn?: boolean
   }
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(MEMBER, A, "member"); join(TARGET, A, "member");
   join(OTHER, B, "owner"); join(OTHER_TARGET, B, "member");
-  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const forwarded: Array<Record<string, unknown>> = [];
   const invoke = async (payload: Uint8Array) => {
     const event = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>; forwarded.push(event);
@@ -121,7 +121,7 @@ describe("the member helper's caller methods", () => {
     const db = new FakeDynamoDb(); const forwarded: unknown[] = [];
     db.set({ ...membershipKey(ADMIN), entityType: "COMPANY_MEMBERSHIP", personId: ADMIN, role: "admin", companyId: A, joinedAt: TIME });
     db.set({ ...membershipKey(TARGET), entityType: "COMPANY_MEMBERSHIP", personId: TARGET, role: "member", companyId: A, joinedAt: TIME });
-    const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => NOW });
+    const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => NOW });
     const forward = companyMembersThroughLambda({ documentClient: db, tableName: "signin", invoke: async (payload) => {
       const event = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>; forwarded.push(event);
       return { Payload: Buffer.from(JSON.stringify(await companyOperator({ store, now: () => NOW, log: () => {} }, event))) };

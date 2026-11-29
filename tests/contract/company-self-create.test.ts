@@ -1,5 +1,6 @@
 // DEC 253z, 254a: a person with no company signs in to the web app with no company, sees "create your company" through the access check, and
 // makes their own company with an operator's invite code (POST /v1/dev/company). Real sign-in server, real broker routes, one wire-level table.
+import { eventsOf } from "../support/staged-events.js";
 import { createHash } from "node:crypto";
 import { decodeJwt } from "jose";
 import { describe, expect, it, vi } from "vitest";
@@ -27,7 +28,7 @@ type Answer = { status: number; body: Record<string, unknown> };
 function world(options: { webApp?: boolean; administrator?: boolean } = {}) {
   const users = ["new", "second", "legacy", "member"].map((sub) => ({ sub, email: `${sub}@example.test`, email_verified: true, name: `${sub} person`, groups: ["admins"] }));
   const h = identityHarness({ oidc: options.administrator === true ? { administrator: { claim: "groups", values: ["admins"] } } : {}, oidcUsers: users });
-  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   const ids = [X, Y]; let next = 0;
   const invites = new CompanyInviteStore({ documentClient: h.db, tableName: "signin", now: h.now, company, selfServeAllowed: true, newCompanyId: () => ids[next++]! });
   h.deps.company = company; h.deps.companyInvites = invites;
@@ -182,7 +183,7 @@ describe("POST /v1/dev/company (DEC 253z, 254a)", () => {
     expect(w.db.get(companyKey(X).pk, "META")).toMatchObject({ entityType: "COMPANY", companyId: X, name: "Acme Robotics", createdBy: "self-serve", selfServedBy: id });
     expect(w.db.get(membershipKey(id).pk, "COMPANY")).toMatchObject({ companyId: X, role: "owner", joinedVia: "self-serve" });
     expect(w.db.get(companyMemberKey(X, id).pk, companyMemberKey(X, id).sk)).toMatchObject({ entityType: "COMPANY_MEMBER_VIEW", role: "owner" });
-    expect(w.db.find((row) => row.pk === companyScoped(X, "COMPANY_LOG"))).toEqual([expect.objectContaining({ event: "company-self-create", personId: id })]);
+    expect(eventsOf(w.db, "company.self_created").filter((event) => event.company === X)).toEqual([expect.objectContaining({ actor: { type: "person", id }, targets: [{ type: "person", id }] })]);
     expect(w.db.find((row) => row.pk === INVITE_LOG_PK).map((row) => row.event)).toEqual(["company-invite-create", "company-invite-use"]);
     expect(w.codes()).toEqual([expect.objectContaining({ status: "used", usedBy: id, companyId: X })]);
     // The code is never stored or logged, and the broker forwards only its hash.

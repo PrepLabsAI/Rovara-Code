@@ -97,10 +97,10 @@ const viewOf = (record: FeatureRecord) => {
  * report never lists them): they read as missing tasks here too. A live company owner or admin (membership's role) manages every project; anyone else manages the project only by their live standing on it. The task's
  * starter may file it too. Anyone else gets the same 404.
  */
-async function mayFile(input: HostedReportInput, admin: boolean, taskId: string): Promise<{ task: NonNullable<Awaited<ReturnType<typeof readTask>>>; manager: boolean }> {
+async function mayFile(input: HostedReportInput, mayMove: boolean, taskId: string): Promise<{ task: NonNullable<Awaited<ReturnType<typeof readTask>>>; manager: boolean }> {
   const task = await readTask(input.flow, taskId).catch(() => { throw unavailable(); });
   if (task === undefined || task.companyId !== input.companyId || input.principal.companyId !== input.companyId || task.purpose !== undefined || task.origin === "test_run") throw agentXError("NOT_FOUND", TASK_FEATURE_NOT_FOUND);
-  let manager = admin;
+  let manager = mayMove;
   if (!manager) {
     try { manager = (await input.wiring.standing(input.principal.personId, input.companyId, task.project))?.access === "manage"; } catch { throw unavailable(); }
   }
@@ -113,7 +113,10 @@ async function mayFile(input: HostedReportInput, admin: boolean, taskId: string)
 export async function routeHostedReport(input: HostedReportInput): Promise<BrokerResponse> {
   try {
     const role = OrgRoleSchema.safeParse(input.role);
-    const admin = role.success && roleMay(role.data, "company.report");
+    const companyRole = role.success ? role.data : undefined;
+    const admin = roleMay(companyRole, "company.report");
+    // Whether the person may move any task to another feature (a company owner or admin; the project's administrator is read live by `mayFile`): its own row, not the report's.
+    const mayMove = roleMay(companyRole, "task.feature.move");
     const features = createFeatureStore({ store: input.flow.store, companyId: input.companyId, audit: input.audit, now: input.now });
     const actor: FeatureActor = { type: "person", id: input.principal.personId };
 
@@ -151,7 +154,7 @@ export async function routeHostedReport(input: HostedReportInput): Promise<Broke
     const choices = TASK_FEATURE_CHOICES_PATH_PATTERN.exec(input.path);
     if (choices !== null && input.request.method === "GET") {
       // The same gate as the filing (`mayFile`): a task of another company, a missing one and a person who may not file it all answer alike, and nothing is listed.
-      await mayFile(input, admin, choices[1]!);
+      await mayFile(input, mayMove, choices[1]!);
       const body: FeatureChoicesResponse = { features: await planFeatureChoices({ store: input.flow.store, companyId: input.companyId, now: input.now }), canCreate: admin };
       return json(200, body);
     }
@@ -160,7 +163,7 @@ export async function routeHostedReport(input: HostedReportInput): Promise<Broke
     if (move !== null) {
       const taskId = move[1]!;
       const { feature } = parsed(TaskFeatureBodySchema, bodyOf(input.request));
-      const { task, manager } = await mayFile(input, admin, taskId);
+      const { task, manager } = await mayFile(input, mayMove, taskId);
       const existing = await features.taskFeature(taskId);
       // A starter/plan approver may replace a suggestion, including one confirmed at plan approval.
       // A deliberate filing is moved by a manager; their `moved` source remains the highest rule.

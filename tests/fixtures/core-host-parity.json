@@ -4,7 +4,6 @@
     "access",
     "admission",
     "afterPlanStored",
-    "afterSetupBroken",
     "applicationE2E",
     "artifacts",
     "audit",
@@ -39,6 +38,7 @@
     "log",
     "machineEnvironment",
     "machines",
+    "markInUse",
     "mergeOrderLines",
     "milestones",
     "modelAccess",
@@ -79,7 +79,6 @@
     "tierReviewCall",
     "tierReviewMeter",
     "understandFirst",
-    "upkeepRoomCents",
     "usableModels",
     "wiki",
     "wikiBuildEnded",
@@ -110,6 +109,7 @@
         "companyId",
         "log",
         "machines",
+        "markInUse",
         "now",
         "outbox",
         "projects",
@@ -123,7 +123,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "artifacts",
         "autofix",
@@ -182,7 +181,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "wikiBuildEnded",
@@ -217,6 +215,7 @@
         "deliveryAccess",
         "log",
         "machines",
+        "markInUse",
         "now",
         "outbox",
         "projectRegistries",
@@ -236,7 +235,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "autofix",
         "autonomy",
@@ -288,7 +286,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wikiBuildResnapshot",
         "workflowDependenciesEnabled"
@@ -320,6 +317,7 @@
         "deliveryAccess",
         "log",
         "machines",
+        "markInUse",
         "now",
         "outbox",
         "projectRegistries",
@@ -340,7 +338,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "autofix",
         "autonomy",
@@ -391,7 +388,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wikiBuildResnapshot",
         "workflowDependenciesEnabled"
@@ -424,6 +420,7 @@
         "learned",
         "log",
         "machines",
+        "markInUse",
         "now",
         "outbox",
         "projectRegistries",
@@ -443,7 +440,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "autofix",
         "autonomy",
@@ -494,7 +490,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wikiBuildResnapshot",
         "workflowDependenciesEnabled"
@@ -527,6 +522,7 @@
         "evalGatewayUrl",
         "log",
         "machines",
+        "markInUse",
         "modelAccess",
         "now",
         "outbox",
@@ -547,7 +543,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "autofix",
         "autonomy",
@@ -597,7 +592,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wikiBuildResnapshot",
         "workflowDependenciesEnabled"
@@ -629,6 +623,7 @@
         "deliveryAccess",
         "log",
         "machines",
+        "markInUse",
         "moneyStop",
         "now",
         "outbox",
@@ -650,7 +645,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "autofix",
         "autonomy",
@@ -700,7 +694,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wikiBuildResnapshot",
         "workflowDependenciesEnabled"
@@ -732,6 +725,7 @@
         "deliveryAccess",
         "log",
         "machines",
+        "markInUse",
         "moneyStop",
         "now",
         "outbox",
@@ -754,7 +748,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "autofix",
         "autonomy",
@@ -803,7 +796,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wikiBuildResnapshot",
         "workflowDependenciesEnabled"
@@ -841,7 +833,6 @@
       ],
       "unset": [
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "artifacts",
         "autofix",
@@ -870,6 +861,7 @@
         "liveSteer",
         "log",
         "machineEnvironment",
+        "markInUse",
         "mergeOrderLines",
         "milestones",
         "modelAccess",
@@ -903,7 +895,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "wikiBuildEnded",
@@ -946,6 +937,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "moneyStop",
         "now",
         "onTaskClosed",
@@ -971,7 +963,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1009,7 +1000,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1050,6 +1040,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "milestones",
         "moneyStop",
         "now",
@@ -1076,7 +1067,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1113,7 +1103,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1154,6 +1143,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "moneyStop",
         "now",
         "onTaskClosed",
@@ -1180,7 +1170,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1217,7 +1206,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1241,7 +1229,6 @@
         "access",
         "admission",
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "artifacts",
         "audit",
@@ -1263,6 +1250,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "milestones",
         "modelAccess",
         "moneyStop",
@@ -1290,7 +1278,6 @@
         "tierReviewCall",
         "tierReviewMeter",
         "understandFirst",
-        "upkeepRoomCents",
         "wikiBuildEnded",
         "wikiBuildResnapshot",
         "workEvents"
@@ -1365,6 +1352,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "milestones",
         "moneyStop",
         "now",
@@ -1391,7 +1379,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1424,7 +1411,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1469,6 +1455,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "milestones",
         "moneyStop",
         "now",
@@ -1495,7 +1482,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1528,7 +1514,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1573,6 +1558,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "milestones",
         "moneyStop",
         "now",
@@ -1600,7 +1586,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1632,7 +1617,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1673,6 +1657,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "moneyStop",
         "now",
         "onTaskClosed",
@@ -1698,7 +1683,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1736,7 +1720,6 @@
         "taskSharing",
         "tierReviewCall",
         "tierReviewMeter",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1777,6 +1760,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "modelAccess",
         "moneyStop",
         "now",
@@ -1807,7 +1791,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1840,7 +1823,6 @@
         "stepNotes",
         "taskLog",
         "taskSharing",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1881,6 +1863,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "modelAccess",
         "moneyStop",
         "now",
@@ -1911,7 +1894,6 @@
         "workEvents"
       ],
       "unset": [
-        "afterSetupBroken",
         "autofix",
         "browserEvidence",
         "ciDefinitionReader",
@@ -1944,7 +1926,6 @@
         "stepNotes",
         "taskLog",
         "taskSharing",
-        "upkeepRoomCents",
         "usableModels",
         "wiki",
         "workflowDependenciesEnabled"
@@ -1968,7 +1949,6 @@
         "access",
         "admission",
         "afterPlanStored",
-        "afterSetupBroken",
         "applicationE2E",
         "artifacts",
         "audit",
@@ -1986,6 +1966,7 @@
         "limits",
         "log",
         "machines",
+        "markInUse",
         "moneyStop",
         "now",
         "onTaskClosed",
@@ -2006,7 +1987,6 @@
         "taskSpendUsd",
         "testEnvironment",
         "understandFirst",
-        "upkeepRoomCents",
         "wikiBuildEnded",
         "wikiBuildResnapshot",
         "workEvents"

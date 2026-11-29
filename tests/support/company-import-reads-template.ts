@@ -29,10 +29,12 @@ export function withoutCompanyImportReads<T>(input: T): T {
   expect(roles).toHaveLength(1);
   expect(policy.Properties.Roles).toEqual([{ Ref: roles[0]! }]);
   expect(Object.keys(policy.Properties).sort()).toEqual(["PolicyDocument", "PolicyName", "Roles"]);
+  // EVENTS-3 added one key (the install's company setting, for an admin change's audit event); tests that take the event log out first (withoutEventLog) see the recorded three.
+  const installKey = JSON.stringify(policy.Properties.PolicyDocument).includes('"INSTALL_COMPANY"') ? ["INSTALL_COMPANY"] : [];
   expect(policy.Properties.PolicyDocument).toEqual({
     Version: "2012-10-17",
     Statement: [
-      { Action: "dynamodb:GetItem", Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*"] }, Null: { "dynamodb:LeadingKeys": "false" } }, Effect: "Allow", Resource: resource },
+      { Action: "dynamodb:GetItem", Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*", ...installKey] }, Null: { "dynamodb:LeadingKeys": "false" } }, Effect: "Allow", Resource: resource },
       { Action: "dynamodb:Query", Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#MEMBERS"] }, Null: { "dynamodb:LeadingKeys": "false" } }, Effect: "Allow", Resource: resource },
     ],
   });

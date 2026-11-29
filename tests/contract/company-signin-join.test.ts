@@ -11,7 +11,7 @@ const personId = ownerKeyForSubject(OIDC_ISSUER, "person");
 const companyId = "org_" + "a".repeat(20);
 function world(verified = true) {
   const h = identityHarness({ oidc: {}, slackUsers: [{ userId: "U0SHARED", name: "Person", email }], oidcUsers: [{ sub: "person", email, email_verified: verified }, { sub: "other", email, email_verified: true }] });
-  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   const invoke = (event: unknown) => companyOperator({ store: company, now: h.now, log: h.deps.log, newCompanyId: () => companyId }, event);
   return { ...h, company, invoke };
 }

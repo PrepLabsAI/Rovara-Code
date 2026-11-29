@@ -1,6 +1,6 @@
 // Spec 025 phase 25a: the control plane as the developers' sign-in server. Spec 064: the legacy deployment has it too,
 // for account linking only (scope "linking"): no developer tasks, task people or AI-tool confirmations there.
-import { ArnFormat, CfnOutput, CfnParameter, Duration, RemovalPolicy, Stack, aws_apigatewayv2 as apigwv2, aws_dynamodb as dynamodb, aws_iam as iam, aws_kms as kms, type aws_lambda_nodejs as lambdaNodejs, type aws_secretsmanager as secretsmanager, type aws_sns as sns } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, CfnParameter, Duration, RemovalPolicy, Stack, aws_apigatewayv2 as apigwv2, aws_cloudwatch as cloudwatch, aws_cloudwatch_actions as cloudwatchActions, aws_dynamodb as dynamodb, aws_iam as iam, aws_kms as kms, aws_logs as logs, type aws_lambda_nodejs as lambdaNodejs, type aws_secretsmanager as secretsmanager, type aws_sns as sns } from "aws-cdk-lib";
 import { Construct } from "constructs";
 import { SIGN_IN_CLIENTS_PK } from "@agentx/contracts";
 import type { AgentXNaming } from "./naming.js";
@@ -105,7 +105,7 @@ export interface DeveloperSignInProps {
    * optional string, but Table's getter returns string | undefined, which this repo's
    * exactOptionalPropertyTypes rejects as an ITable. */
   turnRecords: dynamodb.Table;
-  /** State table containing Code's company-audit rows; sign-in has only the AUDIT-family PutItem below. */
+  /** The State table: a sign-in outcome is staged there as an audit event (an outbox row); sign-in has only the `signin_` outbox PutItem below. */
   stateTable: dynamodb.Table;
   /** The control plane's operator alerts topic (the legacy layout's canary session alarms send there). */
   alerts?: sns.ITopic;
@@ -373,11 +373,22 @@ export class DeveloperSignIn extends Construct {
         }),
       ],
     };
-    // DEC 254zzz202: the existing company-audit reader queries State; the sign-in role gets one PutItem on that exact key family only.
+    // EVENTS-3 (was DEC 254zzz202's one PutItem on the company's `AUDIT` rows, KEPT for one release): the old key stays so that during a deploy or a rollback, when the policy and the code change one after the other, the code of either
+    // side can still write its sign-in outcome (sign-in refuses when its audit write fails). DEFERRED: remove the `AUDIT` key one release after EVENTS-3 is on prod. a sign-in outcome is an audit event staged as an outbox row in State, which the broker's relay sends to the event log. The role may write only rows
+    // whose id starts `signin_` (a sign-in outcome) or `company_` (the audit event of a company, member or sign-in-link change made in a transaction of the sign-in table); the relay sends such a row only to the audit queue (ports/transactional-outbox.ts, OUTSIDE_WRITER_ID), because IAM limits the key and not the row's values.
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ["dynamodb:PutItem"], resources: [props.stateTable.tableArn],
-      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#AUDIT"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#AUDIT", "ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
     }));
+    // A sign-in outcome that could not be recorded (the sign-in is then refused: server.ts `signin.audit_failed`) is an operator's business: a store or queue fault the people signing in feel at once.
+    new logs.MetricFilter(this, "SignInAuditFailedFilter", { logGroup: fn.logGroup, metricNamespace: props.naming.metricsNamespace, metricName: "SignInAuditFailed", filterPattern: logs.FilterPattern.stringValue("$.event", "=", "signin.audit_failed"), metricValue: "1", defaultValue: 0 });
+    const signInAuditFailed = new cloudwatch.Alarm(this, "SignInAuditFailedAlarm", {
+      alarmName: props.naming.alarmName("SignInAuditFailed"),
+      alarmDescription: "A sign-in outcome could not be written to the audit trail, so the person was not signed in. Check the sign-in function's log for signin.audit_failed and the State table.",
+      metric: new cloudwatch.Metric({ namespace: props.naming.metricsNamespace, metricName: "SignInAuditFailed", statistic: "Sum", period: Duration.minutes(5) }),
+      threshold: 1, evaluationPeriods: 1, comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD, treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+    signInAuditFailed.addAlarmAction(...[props.alerts].flatMap((topic) => (topic === undefined ? [] : [new cloudwatchActions.SnsAction(topic)])));
     // Named: one policy, as deployed. #1129, the legacy deployment (production): the company sign-in grants (1)-(4) as their own policy (company-signin.ts, unconditional since
     // #1614), and the import undo (5).
     if (named) new iam.Policy(this, "SignInCompanyGrants", { roles: [fn.role!], statements: [...companyStatements.signIn.slice(0, 3), ...companyStatements.importUndo, ...companyStatements.signIn.slice(3)] });
@@ -502,7 +513,8 @@ export class DeveloperSignIn extends Construct {
             // request of a session in a company that is not the built-in one (developer-routes.ts companyOidcSession); without it that check was AccessDenied (401).
             // DEC 254zzz32: and the company's email index (ORG#<id>#EMAIL#<sha256>, store.ts emailIndexKey), which admin-actions.ts resolveDeveloper reads to name a
             // person by email in a company that is not the built-in one (project members, admin plans). Read-only, one company's index rows by key.
-            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*"] },
+            // EVENTS-3: and the install's own company setting (INSTALL_COMPANY), which an admin change's audit event is attributed to (aws/broker.ts installCompanyEvents); read-only, one row.
+            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*", "INSTALL_COMPANY"] },
             Null: { "dynamodb:LeadingKeys": "false" },
           },
         }),

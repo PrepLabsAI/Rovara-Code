@@ -2,6 +2,7 @@
 // the DynamoDB-stream publisher: the message is staged in the same transaction as the state change, then relayed.
 import { randomBytes } from "node:crypto";
 import {
+  EVENTS_AUDIT_QUEUE,
   EVENTS_PENDING_PREFIX,
   EVENT_ROW_MAX_BYTES,
   OUTBOX_PENDING_INDEX,
@@ -38,10 +39,16 @@ const text = (value: unknown): string => {
   return value;
 };
 
-const outboxKey = (companyId: string, id: string) => ({ pk: companyScoped(companyId, `OUTBOX#${id}`), sk: "OUTBOX" });
+/** The key of an outbox row (also how a write site that staged an event reads back whether its transaction committed). */
+export const outboxKey = (companyId: string, id: string) => ({ pk: companyScoped(companyId, `OUTBOX#${id}`), sk: "OUTBOX" });
 const pendingPartition = (companyId: string) => `PENDING#${companyId}`;
 /** The event log's rows wait in a partition of their own, so a relay older than the event log never reads (or dead-letters) one. */
 const eventPartition = (companyId: string) => `${EVENTS_PENDING_PREFIX}${companyId}`;
+/**
+ * Rows a role OUTSIDE the broker may write into the State table (the sign-in Lambda's `signin_<id>`, the identity and operator Lambdas' `company_<id>`; infra/lib/developer-signin.ts grants only those id prefixes). IAM limits the
+ * key, not the row's values, so the relay sends such a row only as what it may be: an audit event, waiting in the event partition. Any other queue is a forged dispatch message.
+ */
+export const OUTSIDE_WRITER_ID = /^(?:signin|company)_/u;
 const isEventRow = (item: StoredDocument): boolean => typeof item.queue === "string" && isEventQueue(item.queue);
 
 /**
@@ -110,13 +117,24 @@ export function createTransactionalOutbox(dependencies: TransactionalOutboxDepen
     return [...pending, ...events];
   };
 
+  /**
+   * A row that cannot or must not be sent. `invalid` (corrupt ownership, another company's key) stays pending and counts as a failed row. `refused` (not an event it may be) is logged once and set aside (DEAD, kept until its
+   * time-to-live), so it never takes a relay slot again, and is not a failure.
+   */
+  const setAside = async (item: StoredDocument, key: { pk: string; sk: string }, why: "invalid" | "refused", failed: () => void): Promise<void> => {
+    if (why === "invalid") { failed(); return; }
+    console.warn(JSON.stringify({ event: "outbox.relay_refused", companyId: item.companyId, outboxId: item.id }));
+    await recordRelayFailure(store, { key, ops: [change.set("status", "DEAD"), change.set(store.ttlAttribute ?? "expiresAt", Math.floor(now().getTime() / 1_000) + retainSeconds), ...leaveIndex], condition: when.eq("status", "PENDING") });
+  };
+
   /** Relays one row. A store error on the claim or the mark is thrown to the caller (the dispatch rows' own rule). */
   const relayRow = async (item: StoredDocument, companyId: string, report: OutboxRelayReport): Promise<void> => {
     const eventRow = isEventRow(item);
     const failed = (): void => countFailure(report, eventRow);
     const closeResume = durableCloseResume(item);
     const key = { pk: item.pk, sk: item.sk };
-    if (invalidRelayRow(item, companyId)) { failed(); return; }
+    const unsendable = unsendableRow(item, companyId);
+    if (unsendable !== undefined) { await setAside(item, key, unsendable, failed); return; }
     const owner = randomBytes(16).toString("hex");
     const owned = when.and(when.eq("status", "PENDING"), when.eq("relayOwner", owner));
     const at = now();
@@ -215,6 +233,28 @@ function queuedReceipt(closeResume: boolean, ttlAttribute: string | undefined, a
 async function recordRelayFailure(store: TransactionalOutboxDependencies["store"], request: Parameters<DocumentStore["update"]>[0]): Promise<boolean> {
   try { return (await store.update(request)).applied; }
   catch { return false; }
+}
+
+/** Why a row is not sent, if it is not: `invalid` (see `invalidRelayRow`) or `refused` (see `refusedRow`). */
+function unsendableRow(item: StoredDocument, companyId: string): "invalid" | "refused" | undefined {
+  if (invalidRelayRow(item, companyId)) return "invalid";
+  return refusedRow(item, companyId) ? "refused" : undefined;
+}
+
+/** The actions each outside writer's ids may carry: the sign-in function's outcomes, and the company, member, project and trail events of the identity and operator functions. */
+const OUTSIDE_WRITER_ACTIONS: ReadonlyArray<readonly [RegExp, RegExp]> = [[/^signin_/u, /^signin\.(?:succeeded|refused)$/u], [/^company_/u, /^(?:company|member|project|slack|linear|github|tracker)\./u]];
+
+/**
+ * A row the relay will not send. Every event row must carry its own company (the collector stores by the body's company, so a body naming another company would put an entry in that company's trail). A row an outside writer may write
+ * (`OUTSIDE_WRITER_ID`: IAM limits the key, not the values) must also be an audit event in the event partition, bound for the audit queue and grouped by its company, of an action its prefix may carry.
+ */
+function refusedRow(item: StoredDocument, companyId: string): boolean {
+  const body = item.body as { company?: unknown; action?: unknown } | null | undefined;
+  if (isEventRow(item) && body?.company !== companyId) return true;
+  if (typeof item.id !== "string" || !OUTSIDE_WRITER_ID.test(item.id)) return false;
+  const family = OUTSIDE_WRITER_ACTIONS.find(([prefix]) => prefix.test(item.id as string))?.[1];
+  return !(item.queue === EVENTS_AUDIT_QUEUE && item[OUTBOX_PENDING_INDEX.partitionAttribute] === eventPartition(companyId) && item.groupId === companyId
+    && typeof body?.action === "string" && family?.test(body.action) === true);
 }
 
 /** Validate before claiming or logging any row identity. Corrupt ownership stays pending. */

@@ -245,7 +245,7 @@ export interface AwsBrokerDependencies {
   /** Spec 025 phase 25d: the admin read routes' injected probes and clock; the defaults serve production. */
   adminReads?: Partial<Pick<AdminReadDependencies, "me" | "health" | "now" | "log">>;
   /** Spec 025 phase 25e: the admin changes' method switch, clock and metric; the defaults serve production. */
-  adminChanges?: { confirm?: { elicitation: boolean; slack: boolean }; now?: () => number; metric?: (outcome: AdminChangeOutcome) => void };
+  adminChanges?: { confirm?: { elicitation: boolean; slack: boolean }; now?: () => number; metric?: (outcome: AdminChangeOutcome) => void; events?: { stateTableName: string; company: () => Promise<string | undefined> } };
 }
 
 /**

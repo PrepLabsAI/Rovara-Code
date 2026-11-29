@@ -5,10 +5,9 @@
 // head and fact rows, and until then nothing may be called chained or sealed. A fact row is written once and never changed.
 //
 // Usage (one charge): the latest revision wins. One conditional put of the charge row, keyed by the charge's day and id; an equal or older revision is acknowledged and changes nothing. Totals are a later lane.
-import { createHash } from "node:crypto";
 import { AUDIT_KEEP_DAYS, USAGE_CHARGE_KEEP_DAYS, change, companyScoped, when, type DocumentStore, type JsonValue, type StoredDocument } from "@agentx/contracts";
-import { auditCanonicalV1 } from "@agentx/contracts/audit-record-v1";
 import { AuditEventShapeSchema, UsageEventV1Schema, type AuditEventShape } from "@preplabsai/rovara-code-api";
+import { DIGEST_VERSION, factsDigest, factsDigestV1, plain, withoutDisplayNames } from "./digest.js";
 
 export interface CollectDeps {
   store: Pick<DocumentStore, "get" | "put" | "transact">;
@@ -34,8 +33,6 @@ export const usagePartition = (company: string, day: string): string => companyS
 
 /** A row is kept at least this long after the later of the event's time and now (a late event is not born expired). */
 const expiryOf = (time: string, now: Date, days: number): number => Math.floor(Math.max(Date.parse(time), now.getTime()) / 1_000) + days * DAY_SECONDS;
-/** Plain JSON: no undefined member. */
-const plain = <T>(value: T): JsonValue => JSON.parse(JSON.stringify(value)) as JsonValue;
 
 function companyKey(company: string): string {
   try { return companyScoped(company, "EVT"); } catch { throw new EventRejected("the event's company is not usable"); }
@@ -62,20 +59,8 @@ function auditSteps(event: AuditEventShape, seq: number, digest: string, now: Da
     { kind: "update", key: { pk: headPartition(event.company), sk: "AUDIT" }, ops: [change.set("seq", seq), change.setIfAbsent("entityType", "EVENT_HEAD")], condition: seq === 1 ? when.notExists("seq") : when.eq("seq", seq - 1) },
     { kind: "put", item: { pk: auditPartition(event.company), sk, entityType: "EVENT_AUDIT", ...fact, seq, collectedAt: now.toISOString(), expiresAt }, condition: when.absent() },
     ...detail,
-    { kind: "put", item: { pk: auditPartition(event.company), sk: `ID#${event.id}`, entityType: "EVENT_AUDIT_RECEIPT", seq, digest, expiresAt }, condition: when.absent() },
+    { kind: "put", item: { pk: auditPartition(event.company), sk: `ID#${event.id}`, entityType: "EVENT_AUDIT_RECEIPT", seq, digest, digestV: DIGEST_VERSION, expiresAt }, condition: when.absent() },
   ];
-}
-
-const noDisplay = <T extends { type: string; id: string }>(ref: T): Pick<T, "type" | "id"> => ({ type: ref.type, id: ref.id });
-/** A display name is personal text that nothing can erase from the events table yet, so the collector keeps ids only whatever a writer sent (names are joined when the trail is read). */
-function withoutDisplayNames(event: AuditEventShape): AuditEventShape {
-  const { actor, onBehalfOf, approvedBy, targets, ...rest } = event;
-  return {
-    ...rest, actor: noDisplay(actor),
-    ...(onBehalfOf === undefined ? {} : { onBehalfOf: noDisplay(onBehalfOf) }),
-    ...(approvedBy === undefined ? {} : { approvedBy: approvedBy.map(noDisplay) }),
-    ...(targets === undefined ? {} : { targets: targets.map(noDisplay) }),
-  };
 }
 
 /** Stores one audit event. `stored`, or `duplicate` when this id is already stored with the same facts. */
@@ -85,13 +70,15 @@ export async function collectAudit(deps: CollectDeps, body: unknown): Promise<"s
   const event = withoutDisplayNames(parsed.data);
   companyKey(event.company);
   const now = (deps.now ?? (() => new Date()))();
-  const digest = createHash("sha256").update(auditCanonicalV1(plain(event))).digest("hex");
+  const digest = factsDigest(event);
   const receiptKey = { pk: auditPartition(event.company), sk: `ID#${event.id}` };
   const headKey = { pk: headPartition(event.company), sk: "AUDIT" };
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
     const receipt = await deps.store.get(receiptKey);
     if (receipt !== undefined) {
-      if (receipt["digest"] !== digest) throw new EventRejected("the event id is already used for other facts");
+      // A receipt written before `digestV` holds the digest with the event's time.
+      const expected = receipt["digestV"] === DIGEST_VERSION ? digest : factsDigestV1(event);
+      if (receipt["digest"] !== expected) throw new EventRejected("the event id is already used for other facts");
       return "duplicate";
     }
     const head = await deps.store.get(headKey);

@@ -10,6 +10,7 @@ import { DEV_ROUTES, devRouteOf, type DevRoute } from "../../packages/broker/src
 import { CLIENT_MEMBERS_NOT_ALLOWED, type DeveloperApiConfiguration, type DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
 import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
 import { isEnvironmentScanPath } from "../../packages/broker/src/core-host/environment-scan-routes.js";
+import { isEnvironmentSessionPath } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { taskScreenRoute } from "../../packages/broker/src/core-host/task-screen-routes.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { developerTokenVerifier } from "../../packages/broker/src/developer/verify-token.js";
@@ -25,7 +26,8 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
  * a task of a company that is not on the core has none of these reads. The mount's own matcher says which rows these are, so this list cannot drift from it.
  */
 const CORE_ONLY_ID = "11111111-1111-4111-8111-111111111111";
-const coreOnlyRow = (path: string): boolean => taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET");
+const coreOnlyRow = (path: string): boolean => taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET")
+  || (["GET", "POST"] as const).some((method) => isEnvironmentSessionPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method));
 const sample = (path: string) => path.replaceAll("{emailHash}", "a".repeat(64)).replaceAll("{inviteId}", "a".repeat(64)).replace(/\{[A-Za-z]+\}/g, "x1");
 
 // ---- The table ----
@@ -117,8 +119,8 @@ describe("every /v1/dev route the broker registers", () => {
     expect(found.size).toBeGreaterThan(30);
     expect([...found].filter((path) => !tablePaths.has(path)), "router paths with no table row").toEqual([]);
     expect([...tablePaths].filter((path) => !found.has(path) && !coreOnlyRow(path)), "table rows no router names").toEqual([]);
-    // The core-only rows are exactly the task page's new reads and the environment scan (core-host/environment-scan-routes.ts).
-    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/scan", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
+    // The core-only rows are exactly the task page's new reads, the environment scan and the Get ready session's four rows (core-host/environment-scan-routes.ts, environment-session-routes.ts).
+    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/scan", "/v1/dev/projects/{}/environment/session", "/v1/dev/projects/{}/environment/session/journal", "/v1/dev/projects/{}/environment/session/stop", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
   });
 
   // The task router, called directly: a method and path it serves touches its dependencies (here a trap); one it does
@@ -279,6 +281,20 @@ describe("the developer API with a scoped client's token (a named environment)",
     expect(await call("GET", "/v1/dev/projects", token)).toMatchObject({ status: 200, body: { projects: [{ name: "payments" }] } });
     expect((await call("GET", "/v1/dev/workspaces", token)).status).toBe(200);
     expect((await call("GET", "/v1/dev/tasks")).status).toBe(401);
+  });
+
+  // The guard for a row the core host alone serves: it must be forwarded to the core by the hosted router, not fall through to "route not found" (the environment scan and the Get ready session did, on BETA).
+  it("sends every core-only row through the hosted router to the core: none answers route not found", async () => {
+    const token = await cli();
+    // The task page's four reads are forwarded for a task the core owns (a task that does not exist here is the old router's, on purpose: tests/contract/aws-engine-boundary.test.ts); every other core-only row has no task to find.
+    const rows = gated.filter((row) => coreOnlyRow(row.path) && !row.path.startsWith("/v1/dev/tasks/"));
+    expect(rows.map((row) => `${row.method} ${row.path}`)).toHaveLength(5);
+    previewCore.mockClear();
+    for (const route of rows) {
+      const response = await call(route.method, sample(route.path), token);
+      expect((response.body.error as { reason?: string } | undefined)?.reason, `${route.method} ${route.path}`).not.toBe("route_not_served");
+      expect(response.body.error?.message ?? "", `${route.method} ${route.path}`).not.toMatch(/route not found/);
+    }
   });
 
   // #1673: `rovara admin project grant|revoke` change a project's members through these routes as the signed-in person.

@@ -135,7 +135,7 @@ describe("core accepted close preview races (P2)", () => {
     expect(await w.h.store.get(agentSessionKey(w.h.deps.companyId, w.sessionId, `REQUEST#${w.input.requestId}`))).toMatchObject({ action: "close", operationId: accepted.id, intentHash: accepted.payloadHash });
     const rows = await w.snapshot();
     expect(rows.some((r) => r.entityType === "AGENT_SESSION_EVENT" && typeof r.text === "string" && r.text.includes("requested"))).toBe(true);
-    expect(rows.some((r) => r.entityType === "AUDIT" && r.action === "session.close_requested")).toBe(true);
+    expect(rows.some((r) => r.entityType === "OUTBOX" && r.queue === "events-audit" && (r.body as { action?: string }).action === "session.close_requested")).toBe(true);
     expect(rows.find((r) => r.entityType === "OUTBOX" && r.id === accepted.id)).toMatchObject({ status: "PENDING", body: { resumeClose: true, operationId: accepted.id } });
     expect(w.effects).toEqual(noEffects);
   });

@@ -43,8 +43,8 @@ const CORE = [
 
 /** Webhook lane W3: the dedicated GitHub webhook secret's NAME, derived by the broker (nothing in its 4 KB variables); production's slot is agentx/production/github-webhook-secret. */
 const WEBHOOK = ["GITHUB_WEBHOOK_SECRET_ID"];
-/** EVENTS-2: the event log's four queue URLs, derived by the broker from the environment name (event-log-infra.ts). */
-const EVENTS = ["EVENTS_AUDIT_DEAD_LETTER_URL", "EVENTS_AUDIT_QUEUE_URL", "EVENTS_USAGE_DEAD_LETTER_URL", "EVENTS_USAGE_QUEUE_URL"];
+/** EVENTS-2/3: the event log's four queue URLs and the events table's name, derived by the broker from the environment name (event-log-infra.ts). */
+const EVENTS = ["EVENTS_AUDIT_DEAD_LETTER_URL", "EVENTS_AUDIT_QUEUE_URL", "EVENTS_TABLE_NAME", "EVENTS_USAGE_DEAD_LETTER_URL", "EVENTS_USAGE_QUEUE_URL"];
 
 // AWS's documentation placeholder account and API id (the port guard refuses real ones; the shapes are what is pinned).
 const REGION = "us-east-1", ACCOUNT = "123456789012";

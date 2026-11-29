@@ -23,7 +23,7 @@ const personId = "1".repeat(64);
 function world() {
   const db = new FakeDynamoDb();
   let time = at;
-  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => time });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => time });
   const logs: Record<string, unknown>[] = [];
   const invoke = (event: unknown) => companyOperator({ store, now: () => time, log: (entry) => logs.push(entry), newCompanyId: () => companyId }, event);
   return { db, store, logs, invoke, tick: (ms: number) => { time += ms; } };
@@ -75,6 +75,8 @@ const operatorOwners = new Set([
   "packages/broker/src/developer/server.ts", "packages/broker/src/developer/company-operator.ts",
   "packages/broker/src/developer/company-membership.ts", "packages/broker/src/developer/company-issuer.ts",
   "packages/broker/src/aws/developer-identity.ts", "packages/broker/src/developer/company-invites.ts",
+  // EVENTS-3: the audit trail names each operator kind (the table of what the kind is called there).
+  "packages/broker/src/events/company-events.ts",
 ]);
 // ANSWER-2: company-member-boundary.test.ts adds the all-source AST/provenance ratchet,
 // including these identity owners; this original operator-only check remains in force.
