@@ -9,7 +9,7 @@ import type { PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import { runSetupAgent, type SetupRunResult } from "./setup-agent-run.js";
 import { ENVIRONMENT_RUN_LIMITS, runEnvironmentSession, scanClone } from "./environment-run.js";
-import { cloneAtCommit, makeTrustedRoot, restoreTracked, trustGit, removeFolder } from "./environment-run-git.js";
+import { cloneAtCommit, makeTrustedRoot, restoreTracked, trustGit, trustPackageCache, removeFolder } from "./environment-run-git.js";
 import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
 import { createSetupSandbox } from "./setup-agent.js";
 import { assertSetupIsolation } from "./setup-isolation.js";
@@ -69,7 +69,7 @@ export interface SetupInvocationResult extends SetupRunResult { conversationId: 
 export async function runSetupAgentInvocation(
   invocation: Extract<WorkerInvocation, { kind: "task" }>,
   dependencies: SetupInvocationDependencies,
-  manifest: Pick<PreparationManifest, "repositories" | "meta">,
+  manifest: Pick<PreparationManifest, "repositories" | "meta" | "privateInstall">,
   canonicalRoot: string,
 ): Promise<SetupInvocationResult> {
   const setup = invocation.payload.setupAgent;
@@ -145,7 +145,7 @@ export async function runSetupAgentInvocation(
  * No credential is given to any container of the run.
  */
 export async function runEnvironmentInvocation(
-  invocation: Extract<WorkerInvocation, { kind: "task" }>, dependencies: SetupInvocationDependencies, manifest: Pick<PreparationManifest, "repositories" | "meta">, canonicalRoot: string,
+  invocation: Extract<WorkerInvocation, { kind: "task" }>, dependencies: SetupInvocationDependencies, manifest: Pick<PreparationManifest, "repositories" | "meta" | "privateInstall">, canonicalRoot: string,
   environmentRun: NonNullable<NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["environmentRun"]>, commits: NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["commits"],
   environment: NodeJS.ProcessEnv, image: string,
 ): Promise<SetupInvocationResult> {
@@ -158,7 +158,7 @@ export async function runEnvironmentInvocation(
   const price = metered && environmentRun.ai !== "off" ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
   const result = await runEnvironmentSession({
     rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
-    environmentRun, cacheRetention: dependencies.model.cacheRetention,
+    environmentRun, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall,
     ports: {
       startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
       createSandbox: (network, spec) => (sharedNetwork !== undefined
@@ -183,6 +183,7 @@ function trustedCopies() {
   let root: string | undefined;
   return {
     async make(directory: string, name: string): Promise<string> { root ??= await makeTrustedRoot(); return trustGit(directory, root, name); },
+    async cache(workspaceRoot: string): Promise<string | undefined> { root ??= await makeTrustedRoot(); return trustPackageCache(workspaceRoot, root); },
     async dispose(): Promise<void> { if (root !== undefined) await removeFolder(root); },
   };
 }

@@ -46,7 +46,7 @@ import { runWatchItem } from "./run-watch-rows.js";
 import { beforeMachine, savedEnvBuildFields } from "./saved-env-lease-step.js";
 import type { DispatchMessage } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
-import { registriesForPrepare } from "../project-registries/prepare.js";
+import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project-registries/prepare.js";
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
@@ -474,9 +474,11 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   if (unusable !== undefined) return unusable;
   const forWorker = toWorker(withEnvironmentCommands(definition, environment));
   if (typeof forWorker === "string") return forWorker;
-  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features,
-    // A task's own start (best-effort setup, sent only to a worker that takes it) goes on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
-    bestEffort: spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE),
+  // A Get ready session's clone-only preparation installs the company's private packages (its install lines then run offline from that cache); every other read-only preparation carries no registries.
+  const installs = prepareInstallsCompanyPackages(spec);
+  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true && !installs, companyOnly: installs, features,
+    // A task's own start (best-effort setup, sent only to a worker that takes it) and a Get ready session go on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
+    bestEffort: installs || (spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE)),
     onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });
   if (typeof registries === "string") return registries;
   // Saved project images: a rebuild's preparation is sent with its job's lease token, taken now and put in THIS invocation only (never in what is stored; nothing here logs the payload). A refusal is a sentence and the

@@ -58,6 +58,8 @@ export interface PrivateInstallOptions {
   secretsRoot?: string;
   /** A rebuild of the project's saved environment: the one read-only preparation that installs (an agent-step or review preparation never does). */
   savedEnvBuild?: boolean;
+  /** A Get ready session's clone-only preparation (read-only, pinned, no pull request head): its install lines run in the setup sandbox next, so the company's private packages are installed first, here. */
+  readOnlyInstall?: boolean;
   /** Tests only: replaces the tmpfs check. */
   assertTmpfs?: (root: string) => Promise<void>;
   hostCpus?: number;
@@ -95,8 +97,8 @@ export function splitRegistries(registries: readonly PrepareRegistry[] | undefin
   return { company, others };
 }
 
-/** Whether a preparation of this shape installs private packages: never a read-only one (a pull request head's lockfile could name any org package), except a saved-environment rebuild. */
-export const privateInstallApplies = (readOnly: boolean, options: PrivateInstallOptions | undefined): boolean => options !== undefined && (!readOnly || options.savedEnvBuild === true);
+/** Whether a preparation of this shape installs private packages: never a read-only one (a pull request head's lockfile could name any org package), except a saved-environment rebuild and a Get ready session's pinned one. */
+export const privateInstallApplies = (readOnly: boolean, options: PrivateInstallOptions | undefined): boolean => options !== undefined && (!readOnly || options.savedEnvBuild === true || options.readOnlyInstall === true);
 
 // ---- the plan: decided per repository BEFORE any token is fetched
 
@@ -358,9 +360,9 @@ export async function runPrivateInstallStep(input: PrivateInstallInput): Promise
 // ---- the worker's wiring
 
 /** The options main.ts gives a prepare invocation: the host Docker, the worker's own image, the broker's credential exchange. */
-export function privateInstallOptionsFor(input: { operationId: string; provider: RegistryCredentialProvider; savedEnvBuild: boolean; docker?: DockerCli; environment?: NodeJS.ProcessEnv }): PrivateInstallOptions {
+export function privateInstallOptionsFor(input: { operationId: string; provider: RegistryCredentialProvider; savedEnvBuild: boolean; readOnlyInstall?: boolean; docker?: DockerCli; environment?: NodeJS.ProcessEnv }): PrivateInstallOptions {
   const environment = input.environment ?? process.env;
-  return { docker: input.docker ?? createDockerCli(), image: environment["AGENTX_SANDBOX_IMAGE"], operationId: input.operationId, provider: input.provider, environment, ...(input.savedEnvBuild ? { savedEnvBuild: true } : {}) };
+  return { docker: input.docker ?? createDockerCli(), image: environment["AGENTX_SANDBOX_IMAGE"], operationId: input.operationId, provider: input.provider, environment, ...(input.savedEnvBuild ? { savedEnvBuild: true } : {}), ...(input.readOnlyInstall === true ? { readOnlyInstall: true } : {}) };
 }
 
 // ---- worker start, and the credential's memory
@@ -391,6 +393,11 @@ export function rememberRegistryTokens(provider: RegistryCredentialProvider): { 
     },
     values: () => [...seen],
   };
+}
+
+/** A Get ready session's preparation: read-only and pinned (never one that looks at a pull request's head), offered the company's registries (or told the settings could not be read) by a broker that wants them installed. */
+export function getReadyInstallOf(payload: { readOnly?: true | undefined; pins?: unknown; checkout?: unknown; registries?: readonly PrepareRegistry[] | undefined; registriesWithheld?: true | undefined }): boolean {
+  return payload.readOnly === true && payload.pins !== undefined && payload.checkout === undefined && (payload.registriesWithheld === true || splitRegistries(payload.registries).company.length > 0);
 }
 
 /** What a prepare payload's registry fields mean to the preparation: the registries (with the way to ask for their tokens), and whether the broker could not read the company's package settings. */
