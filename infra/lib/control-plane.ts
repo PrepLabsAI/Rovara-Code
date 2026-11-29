@@ -985,6 +985,8 @@ export class ControlPlaneStack extends Stack {
           conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [...COMPANY_PROJECT_REVISION_KEYS] }, "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "companyId", "candidate"] },
             StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" }, Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" } } })]);
       }
+      // Slack Stop buttons (slack-task-actions.ts -> isCoreTask) read the task's engine stamp (`TASK_ENGINE#<taskId>` / `STAMP`) by key.
+      slackCompany.grant("SlackIngressTaskEngine", slackIngress.role!, [slackCompany.stateReads(state, "ReadTaskEngineStamp", ["TASK_ENGINE#*"])]);
       // L2-2 PR 18c: the Slack Lambda's company factory needs the environment's name (the token path) and the install's team (whose token may be the install's, #1649); "" while off.
       slackIngress.addEnvironment("AGENTX_ENV", naming.env ?? "production");
       slackIngress.addEnvironment("SLACK_TEAM_ID", signInParameters.slackTeamId.valueAsString);
@@ -1088,8 +1090,19 @@ export class ControlPlaneStack extends Stack {
         slackCompany.grant("DeveloperTaskNotifier", notifier.function.role!, [slackCompany.tokenRead(),
           slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", [...SLACK_BINDING_READ_KEYS, "ORG#org_????????????????????#WORKSPACE#*"])]);
         notifier.function.addEnvironment("AGENTX_ENV", naming.env ?? "production");
-        // DeveloperIdentity already reads the token family (Add to Slack); its directory needs the team's binding, on the State table it otherwise never reads.
-        slackCompany.grant("DeveloperIdentity", developerSignIn.function.role!, [slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", SLACK_BINDING_READ_KEYS)]);
+        // DeveloperIdentity already reads the token family (Add to Slack); its directory needs the team's binding (GetItem) and the company's workspace view (Query, for OIDC email->Slack linking).
+        slackCompany.grant("DeveloperIdentity", developerSignIn.function.role!, [
+          slackCompany.stateReads(state, "ReadSlackWorkspaceBindings", SLACK_BINDING_READ_KEYS),
+          new iam.PolicyStatement({
+            sid: "ReadCompanySlackWorkspaces",
+            actions: ["dynamodb:Query"],
+            resources: [state.tableArn],
+            conditions: {
+              "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_WORKSPACES"] },
+              Null: { "dynamodb:LeadingKeys": "false" },
+            },
+          }),
+        ]);
         // STATE_TABLE_NAME is the sign-in function's own, always the real State table (developer-signin.ts: the company audit write needs it with CompanySignIn on, Slack company mode on or off). The Slack company switch is SLACK_COMPANY_WORKSPACES above, never this variable.
         // The Slack Lambda and the channel API resolve the linked person's company membership on the sign-in table (company-check.ts membershipKey), reads only.
         for (const [id, fn] of [["SlackIngressMembers", slackIngress], ["ChannelApiMembers", channelAdapters.ingress]] as const) {

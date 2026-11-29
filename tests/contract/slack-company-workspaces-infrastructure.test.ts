@@ -149,6 +149,18 @@ describe("Slack company mode (18a; #1614: always on)", () => {
     for (const [, resource] of legacyPolicies) expect(resource.Condition).toBeUndefined();
   });
 
+  it("gives the Slack Lambda GetItem on TASK_ENGINE#* so Slack Stop buttons can read core task marks", () => {
+    const state = tableArn(named, "State");
+    const resource = policy(named, "SlackIngressTaskEngine");
+    expect(roleOf(resource)).toEqual([roleOfFunction(named, "SlackIngress")]);
+    expect(resource.Condition).toBeUndefined();
+    expect(statementsOf(resource)).toStrictEqual([reads("ReadTaskEngineStamp", state, ["TASK_ENGINE#*"])]);
+    const legacyResource = policy(legacy, "SlackIngressTaskEngine");
+    expect(roleOf(legacyResource)).toEqual([roleOfFunction(legacy, "SlackIngress")]);
+    expect(legacyResource.Condition).toBeUndefined();
+    expect(statementsOf(legacyResource)).toStrictEqual([reads("ReadTaskEngineStamp", tableArn(legacy, "State"), ["TASK_ENGINE#*"])]);
+  });
+
   it("never lets the Slack Lambda write the State table (#126)", () => {
     const role = roleOfFunction(named, "SlackIngress");
     const stateId = byPrefix(named, "State", "AWS::DynamoDB::Table")[0];
@@ -172,7 +184,19 @@ describe("Slack company mode (18a; #1614: always on)", () => {
     expect(roleOf(policy(named, "DeveloperTaskNotifier"))).toEqual([roleOfFunction(named, "DeveloperTaskNotifierFunction")]);
     expect(statementsOf(policy(named, "DeveloperTaskNotifier"))).toStrictEqual([TOKENS, reads("ReadSlackWorkspaceBindings", state, [...BINDINGS, "ORG#org_????????????????????#WORKSPACE#*"])]);
     expect(roleOf(policy(named, "DeveloperIdentity"))).toEqual([roleOfFunction(named, "DeveloperSignInFunction")]);
-    expect(statementsOf(policy(named, "DeveloperIdentity"))).toStrictEqual([reads("ReadSlackWorkspaceBindings", state, BINDINGS)]);
+    expect(statementsOf(policy(named, "DeveloperIdentity"))).toStrictEqual([
+      reads("ReadSlackWorkspaceBindings", state, BINDINGS),
+      {
+        Sid: "ReadCompanySlackWorkspaces",
+        Effect: "Allow",
+        Action: "dynamodb:Query",
+        Resource: state,
+        Condition: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#SLACK_WORKSPACES"] },
+          Null: { "dynamodb:LeadingKeys": "false" },
+        },
+      },
+    ]);
     expect(roleOf(policy(named, "SessionReconciler"))).toEqual([roleOfFunction(named, "SessionsReconciler")]);
     expect(statementsOf(policy(named, "SessionReconciler"))).toStrictEqual([TOKENS]);
     expect(roleOf(policy(named, "SlackOrchestrator"))).toEqual([byPrefix(named, "SlackOrchestratorTaskRole", "AWS::IAM::Role")[0]]);

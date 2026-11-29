@@ -11040,6 +11040,27 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
               },
               "Sid": "ReadSlackWorkspaceBindings",
             },
+            {
+              "Action": "dynamodb:Query",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "ORG#org_????????????????????#SLACK_WORKSPACES",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "ReadCompanySlackWorkspaces",
+            },
           ],
           "Version": "2012-10-17",
         },
@@ -11334,6 +11355,43 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
           "Version": "2012-10-17",
         },
         "PolicyName": "slack-company-workspaces-slackingressmembers",
+        "Roles": [
+          {
+            "Ref": "SlackIngressServiceRole8DA92EC7",
+          },
+        ],
+      },
+      "Type": "AWS::IAM::Policy",
+    },
+    "SlackCompanyModeSlackIngressTaskEngine88B4B89C": {
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "dynamodb:GetItem",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "TASK_ENGINE#*",
+                  ],
+                },
+                "Null": {
+                  "dynamodb:LeadingKeys": "false",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "State1C20CC9A",
+                  "Arn",
+                ],
+              },
+              "Sid": "ReadTaskEngineStamp",
+            },
+          ],
+          "Version": "2012-10-17",
+        },
+        "PolicyName": "slack-company-workspaces-slackingresstaskengine",
         "Roles": [
           {
             "Ref": "SlackIngressServiceRole8DA92EC7",
