@@ -398,7 +398,7 @@ function operationsMarkdown(section: OperationsSection): string[] {
 
 function imagesMarkdown(section: ImageSummary[]): string[] {
   const out: string[] = [];
-    out.push("## Image sizes", "", ...table(["repository", "section", "newest MiB", "newest pushed", "newest digest", "largest MiB"], section.map((i) => [i.repository, String(i.section), cell(i.latest?.sizeMiB ?? null), i.latest?.pushedAt ?? "-", i.latest?.digest ?? "-", cell(i.largestMiB)])), "");
+    out.push("## Image sizes", "", ...table(["repository", "images", "newest MiB", "newest pushed", "newest digest", "largest MiB"], section.map((i) => [i.repository, String(i.images), cell(i.latest?.sizeMiB ?? null), i.latest?.pushedAt ?? "-", i.latest?.digest ?? "-", cell(i.largestMiB)])), "");
   
   return out;
 }

@@ -82,7 +82,7 @@ describe("classifyOutcome: the table", () => {
   });
 });
 
-const entry = (repo: string, result: SetupEvalEntry["result"], reason = "tests_failing", overrides: Partial<SetupEvalEntry> = {}): SetupEvalEntry =>
+const entry = (repo: string, result: SetupEvalEntry["result"], reason: SetupEvalEntry["reason"] = "tests_failing", overrides: Partial<SetupEvalEntry> = {}): SetupEvalEntry =>
   ({ repo, result, reason, stage: result === "ready" ? "done" : "setup_run", seconds: 60, usd: 1, ...overrides });
 const card = (entries: SetupEvalEntry[], overrides: Partial<SetupEvalScorecard> = {}): SetupEvalScorecard =>
   ({ version: 1, date: "2026-11-29", meaning: SCORECARD_MEANING, pass: "full", ceilingUsd: 45, entries, ...overrides });
@@ -146,7 +146,7 @@ describe("the scorecard file", () => {
   it.each([
     ["an unknown result", card([entry("a", "ready") as never]).entries.map((item) => ({ ...item, result: "green" }))],
     ["a negative cost", [entry("a", "failed", "run_failed", { usd: -1 })]],
-    ["a reason that is a sentence", [entry("a", "failed", "the install said: permission denied")]],
+    ["a reason that is a sentence", [entry("a", "failed", "the install said: permission denied" as never)]],
   ])("rejects %s", (_label, entries) => {
     expect(SetupEvalScorecardSchema.safeParse(card(entries as SetupEvalEntry[])).success).toBe(false);
   });

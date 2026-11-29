@@ -48,10 +48,21 @@ interface SourceManifest {
   peerDependencies?: Record<string, string>;
 }
 
-/** Every built .js and .d.ts of dist/ that has a source file in src/ (dist/index.js for src/index.ts), relative to dist/. A file left in dist/ by a deleted source, or a declaration map (src/ is not shipped) or the build-info file, is not listed. */
+/** Every path under `dir` (files only, folders walked), relative to `dir` with `/` separators, sorted. */
+async function walk(dir: string, prefix = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
+    const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) found.push(...(await walk(dir, relative)));
+    else found.push(relative);
+  }
+  return found.sort();
+}
+
+/** Every built .js and .d.ts of dist/ that has a source file in src/ (dist/index.js for src/index.ts, dist/events/index.js for src/events/index.ts), relative to dist/. A file left in dist/ by a deleted source, or a declaration map (src/ is not shipped) or the build-info file, is not listed. */
 async function builtFiles(packageDir: string): Promise<string[]> {
-  const names = new Set((await readdir(join(packageDir, "src"))).filter((file) => file.endsWith(".ts")).map((file) => file.slice(0, -".ts".length)));
-  return (await readdir(join(packageDir, "dist")))
+  const names = new Set((await walk(join(packageDir, "src"))).filter((file) => file.endsWith(".ts")).map((file) => file.slice(0, -".ts".length)));
+  return (await walk(join(packageDir, "dist")))
     .filter((file) => {
       const match = /^(.+?)(?:\.d\.ts|\.js)$/u.exec(file);
       return match !== null && names.has(match[1]!);
@@ -81,6 +92,7 @@ export async function packCodeApi(input: PackCodeApiInput): Promise<PackCodeApiR
   // The declaration maps are not shipped, so the comment that names one (`//# sourceMappingURL=index.d.ts.map`) is stripped: it would point at nothing.
   for (const file of await builtFiles(packageDir)) {
     const text = await readFile(join(dist, file), "utf8");
+    await mkdir(dirname(join(stageDir, "dist", file)), { recursive: true });
     await writeFile(join(stageDir, "dist", file), text.replace(/^\/\/# sourceMappingURL=.*(?:\r?\n|$)/gmu, ""), "utf8");
   }
   // Named fields, not a spread of the source manifest: nothing a workspace adds later (scripts, dev dependencies, a private flag) reaches npm unless it is listed here.

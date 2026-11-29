@@ -10,8 +10,11 @@ import { packCodeApi, parsePackCodeApiArgs } from "../../scripts/release/pack-co
 const PACKAGE = resolve("packages/code-api");
 const VERSION = "9.8.7";
 // Every file the tarball may hold, and nothing else: the built JavaScript and types, the manifest, the README and the licence files the CLI package also carries.
-const ALLOWED = /^(?:package\.json|README\.md|LICENSE|LICENSE-APACHE|RELICENSED\.md|dist\/[a-z0-9-]+\.(?:js|d\.ts))$/u;
-const sources = (): string[] => readdirSync(join(PACKAGE, "src")).filter((file) => file.endsWith(".ts")).map((file) => file.slice(0, -3)).sort();
+const ALLOWED = /^(?:package\.json|README\.md|LICENSE|LICENSE-APACHE|RELICENSED\.md|dist\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.(?:js|d\.ts))$/u;
+// Every source file, folders included (src/events/index.ts is "events/index"), without its .ts.
+const sourcesIn = (dir: string, prefix = ""): string[] =>
+  readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sourcesIn(dir, `${prefix}${entry.name}/`) : entry.name.endsWith(".ts") ? [`${prefix}${entry.name.slice(0, -3)}`] : []));
+const sources = (): string[] => sourcesIn(join(PACKAGE, "src")).sort();
 const specifiersOf = (text: string): string[] => [...text.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/gu)].map((match) => (match[1] ?? match[2])!);
 
 let work: string;
@@ -134,7 +137,7 @@ describe("the Code API package is publishable", () => {
 
 describe("the Code API package has no engine in it", () => {
   it("imports nothing but zod and its own files (so nothing from packages/broker, packages/worker or any other workspace package) in its source and built output, and lists no such dependency in its manifest", async () => {
-    const allowed = (specifier: string): boolean => specifier === "zod" || /^\.\/[a-z0-9-]+\.js$/u.test(specifier);
+    const allowed = (specifier: string): boolean => specifier === "zod" || /^\.\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/u.test(specifier);
     for (const name of sources()) {
       const text = readFileSync(join(PACKAGE, "src", `${name}.ts`), "utf8");
       expect(specifiersOf(text).filter((specifier) => !allowed(specifier)), `src/${name}.ts imports`).toEqual([]);
