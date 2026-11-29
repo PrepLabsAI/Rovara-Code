@@ -65,6 +65,11 @@ export interface Plan {
    */
   deviceRequired: boolean;
   release: boolean;
+  /**
+   * The universal worker image is built and smoke-tested on an x86 runner (`worker-image`, X86 PR-2): when a file that shapes it changes (WORKER_IMAGE_PATTERNS), or no changed-file list exists
+   * (a manual run). A run of it is slow (minutes, about a gigabyte of downloads), so an ordinary change never starts it. Part of the `local` gate: when planned it must succeed.
+   */
+  workerImage: boolean;
   /** Tests added to vitest's --changed selection: related tests and the pinned-test boundary; only when tests is "changed". */
   extraTests: string[];
 }
@@ -198,6 +203,12 @@ export const DEVICE_PATTERNS: readonly RegExp[] = [
   /^tests\/fixtures\/device-/,
   /^tests\/support\/device-/,
   /^scripts\/ci-images\.ts$/,
+  /^\.github\/ci-images\.json$/,
+];
+/** What shapes the worker image: its Dockerfile and mise file, and the one script that smoke-tests its toolchains. The packages it copies in are NOT here: they change in nearly every pull request. */
+export const WORKER_IMAGE_PATTERNS: readonly RegExp[] = [
+  /^environments\/base\//,
+  /^scripts\/worker-toolchain-smoke\.ts$/,
   /^\.github\/ci-images\.json$/,
 ];
 /** Runs that are not a pull request but run the emulator once anyway: a merge to code/next (the batch landing) and a scheduled full run. A manual run does not. */
@@ -490,16 +501,16 @@ export function planCi(input: PlanInput): Plan {
   // `quick`, but no tests or release check (the slow tests run in their own nightly job). #1192: no Linux runtime check either (the production release runs it).
   // The whole lint runs here: a "Batch " or "Sync mainline" pull request lints only its changed files (fullLint).
   if (input.event === "schedule") {
-    return { mode: "affected", modeReason: "the nightly run", docsOnly: false, tests: "none", testsReason: "the nightly run checks the device emulator only", shards: 1, lint: "all", linux: linuxRuns(input), device: true, deviceRequired: false, release: false, extraTests: [] };
+    return { mode: "affected", modeReason: "the nightly run", docsOnly: false, tests: "none", testsReason: "the nightly run checks the device emulator only", shards: 1, lint: "all", linux: linuxRuns(input), device: true, deviceRequired: false, release: false, workerImage: false, extraTests: [] };
   }
   const reason = fullReason(input);
   if (reason !== undefined) {
-    return { mode: "full", modeReason: reason, docsOnly: false, tests: "all", testsReason: "FULL mode", shards: FULL_SHARDS, lint: fullLint(input), linux: linuxRuns(input), device: deviceRequired || deviceFull, deviceRequired, release: true, extraTests: [] };
+    return { mode: "full", modeReason: reason, docsOnly: false, tests: "all", testsReason: "FULL mode", shards: FULL_SHARDS, lint: fullLint(input), linux: linuxRuns(input), device: deviceRequired || deviceFull, deviceRequired, release: true, workerImage: workerImageRuns(input.changed), extraTests: [] };
   }
   const { changed } = input;
   const docs = docsOnlyChange(changed, input.testSources);
   if (docs.docsOnly) {
-    return { mode: "affected", modeReason: changeReason(input.event), docsOnly: true, tests: "none", testsReason: docs.reason, shards: 1, lint: "none", linux: false, device: false, deviceRequired: false, release: false, extraTests: [] };
+    return { mode: "affected", modeReason: changeReason(input.event), docsOnly: true, tests: "none", testsReason: docs.reason, shards: 1, lint: "none", linux: false, device: false, deviceRequired: false, release: false, workerImage: false, extraTests: [] };
   }
   const shared = changed.find((file) => anyMatch(file, SHARED_TEST_PATTERNS));
   const extraTests = shared === undefined && changed.length > 0 ? relatedTests(changed, input.packages, input.testSources, input.sourceGraph) : [];
@@ -525,9 +536,15 @@ export function planCi(input: PlanInput): Plan {
     device: deviceRequired || deviceFull || changed.length === 0,
     deviceRequired,
     release: changed.length === 0 || changed.some((file) => anyMatch(file, RELEASE_PATTERNS)),
+    workerImage: workerImageRuns(changed),
     // The journey tests (tests/journeys/, A1) run in every affected run, whatever the change reaches. They are added after the too-many check above, so they never turn an affected run into the whole suite.
     extraTests: tests === "changed" ? [...new Set([...extraTests, ...journeyTests(input.testSources)])].sort() : [],
   };
+}
+
+/** Whether `worker-image` runs: the change reaches the image's files, or there is no changed-file list to judge by. */
+export function workerImageRuns(changed: readonly string[]): boolean {
+  return changed.length === 0 || changed.some((file) => anyMatch(file, WORKER_IMAGE_PATTERNS));
 }
 
 /** The values the workflow reads, as `needs.plan.outputs.*`. Strings only: that is all a job output holds. */
@@ -542,6 +559,7 @@ export function planOutputs(plan: Plan): Record<string, string> {
     device: String(plan.device),
     device_required: String(plan.deviceRequired),
     release: String(plan.release),
+    worker_image: String(plan.workerImage),
   };
 }
 
@@ -607,7 +625,7 @@ export async function findQueueReuse(input: QueueReuseInput): Promise<QueueReuse
 
 /** The plan of a reuse: only the plan and the gate run. */
 export function queueReuseOutputs(runUrl: string): Record<string, string> {
-  return { mode: "reuse", docs_only: "false", tests: "none", shards: "[1]", lint: "none", linux: "false", device: "false", device_required: "false", release: "false", reuse_run: runUrl };
+  return { mode: "reuse", docs_only: "false", tests: "none", shards: "[1]", lint: "none", linux: "false", device: "false", device_required: "false", release: "false", worker_image: "false", reuse_run: runUrl };
 }
 
 function gitOutput(...args: string[]): string | undefined {
@@ -749,7 +767,7 @@ if (process.argv[1]?.endsWith("ci-plan.ts")) {
   console.log(`CI mode: ${plan.mode} (${plan.modeReason}).`);
   console.log(plan.docsOnly
     ? `Markdown-only change: ${plan.testsReason}; nothing but this plan runs.`
-    : `tests: ${plan.tests} (${plan.testsReason}), ${plan.shards} shard(s); lint: ${plan.lint}; linux-runtime: ${plan.linux}; device-runtime: ${plan.device} (${plan.deviceRequired ? "required: device code changed" : "non-blocking"}); release: ${plan.release}; ${plan.extraTests.length} extra test file(s).`);
+    : `tests: ${plan.tests} (${plan.testsReason}), ${plan.shards} shard(s); lint: ${plan.lint}; linux-runtime: ${plan.linux}; device-runtime: ${plan.device} (${plan.deviceRequired ? "required: device code changed" : "non-blocking"}); release: ${plan.release}; worker-image: ${plan.workerImage}; ${plan.extraTests.length} extra test file(s).`);
   if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, `${Object.entries(planOutputs(plan)).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);
   if (process.env.CI_EXTRA_TESTS !== undefined) writeFileSync(process.env.CI_EXTRA_TESTS, plan.extraTests.map((file) => `${file}\n`).join(""));
 }

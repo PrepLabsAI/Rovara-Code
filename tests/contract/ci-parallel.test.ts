@@ -24,9 +24,9 @@ const workflow = async () => YAML.parse(await readFile(".github/workflows/ci.yml
 describe("CI runs its checks side by side, as the plan says (a Markdown-only change skips them all)", () => {
   it("has the jobs of the plan-driven CI, each waiting only on the plan (and the build, for the tests), and no job left over from before", async () => {
     const { jobs } = await workflow();
-    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck"]);
+    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck", "worker-image"]);
     expect(jobs.plan!.needs).toBeUndefined();
-    for (const name of ["ci-mode", "quick", "typecheck", "build", "linux-runtime", "device-runtime", "release-check"]) expect(jobs[name]!.needs, name).toBe("plan");
+    for (const name of ["ci-mode", "quick", "typecheck", "build", "linux-runtime", "device-runtime", "release-check", "worker-image"]) expect(jobs[name]!.needs, name).toBe("plan");
     expect(jobs.test!.needs).toEqual(["plan", "build"]);
     expect(jobs["port-guard"]!.needs).toBeUndefined();
     expect(jobs["nightly-tests"]!.needs).toBeUndefined();

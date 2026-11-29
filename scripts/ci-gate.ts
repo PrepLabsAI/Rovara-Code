@@ -9,7 +9,7 @@ export interface GateVerdict { ok: boolean; reason: string }
 export type PlanOutputs = Readonly<Record<string, string | undefined>>;
 
 /** The jobs `local` judges besides `plan`, in the order they are reported. */
-export const GATED_JOBS = ["quick", "typecheck", "build", "test", "linux-runtime", "ci-mode", "release-check"] as const;
+export const GATED_JOBS = ["quick", "typecheck", "build", "test", "linux-runtime", "ci-mode", "release-check", "worker-image"] as const;
 
 /** The shard list of a run that executes the whole suite (scripts/ci-plan.ts FULL_SHARDS). */
 export const FULL_SHARD_LIST = "[1,2,3,4,5,6,7,8]";
@@ -21,18 +21,18 @@ const BOOLEANS = ["true", "false"];
 
 /** What each job's result must be, from the plan: "success" when the plan needs the job, "skipped" when it skipped the job by design. Or a reason the plan itself is not trusted. */
 export function expectedResults(plan: PlanOutputs, event?: string): { expected: Record<string, "success" | "skipped"> } | { problem: string } {
-  const { mode, docs_only: docsOnly, tests, lint, linux, release } = plan;
+  const { mode, docs_only: docsOnly, tests, lint, linux, release, worker_image: workerImage } = plan;
   if (mode === undefined || !MODES.includes(mode)) return { problem: `the plan's mode is ${JSON.stringify(mode)}, not full, affected or reuse` };
   // #1262: a merge-queue run of byte-identical code stands on the pull request's own pass: nothing but the plan and this gate runs, and the plan names that run.
   if (mode === "reuse") {
     if (event !== "merge_group") return { problem: `the plan says reuse, but only a merge-queue run may reuse (this is ${JSON.stringify(event ?? "")})` };
-    if (!(tests === "none" && lint === "none" && linux === "false" && release === "false" && docsOnly === "false")) return { problem: `the plan says reuse but still runs part of the suite (tests ${tests}, lint ${lint}, linux ${linux}, release ${release}, docs_only ${docsOnly})` };
+    if (!(tests === "none" && lint === "none" && linux === "false" && release === "false" && workerImage === "false" && docsOnly === "false")) return { problem: `the plan says reuse but still runs part of the suite (tests ${tests}, lint ${lint}, linux ${linux}, release ${release}, worker_image ${workerImage}, docs_only ${docsOnly})` };
     if (plan.reuse_run === undefined || !REUSED_RUN.test(plan.reuse_run)) return { problem: `the plan says reuse but names no run (${JSON.stringify(plan.reuse_run)})` };
     return { expected: Object.fromEntries(GATED_JOBS.map((job) => [job, "skipped" as const])) };
   }
   if (tests === undefined || !SCOPES.includes(tests)) return { problem: `the plan's tests is ${JSON.stringify(tests)}, not all, changed or none` };
   if (lint === undefined || !SCOPES.includes(lint)) return { problem: `the plan's lint is ${JSON.stringify(lint)}, not all, changed or none` };
-  for (const [name, value] of [["docs_only", docsOnly], ["linux", linux], ["release", release]] as const) {
+  for (const [name, value] of [["docs_only", docsOnly], ["linux", linux], ["release", release], ["worker_image", workerImage]] as const) {
     if (value === undefined || !BOOLEANS.includes(value)) return { problem: `the plan's ${name} is ${JSON.stringify(value)}, not true or false` };
   }
   // A full run runs everything but the Linux runtime check, which runs when its area changes, per batch, nightly or on request (#1185, ci-plan.ts linuxRuns),
@@ -55,6 +55,7 @@ export function expectedResults(plan: PlanOutputs, event?: string): { expected: 
       "linux-runtime": linux === "true" ? "success" : "skipped",
       "ci-mode": mode === "full" ? "success" : "skipped",
       "release-check": release === "true" ? "success" : "skipped",
+      "worker-image": workerImage === "true" ? "success" : "skipped",
     },
   };
 }
