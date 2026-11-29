@@ -6,6 +6,7 @@ import { STSClient } from "@aws-sdk/client-sts";
 import type { Command } from "commander";
 import { cdkDiff } from "../deploy/cdk-engine.js";
 import { prepareDeployment, readlineAsk, realCommandRunner, type DeployCliDependencies } from "../deploy/commands.js";
+import { imagePlatformReaderOf } from "../deploy/image-platform.js";
 import { loadRelease } from "../deploy/release.js";
 import { realDoctorServices } from "../doctor/aws.js";
 import { runDoctor } from "../doctor/run.js";
@@ -73,6 +74,7 @@ export function registerUpgradeCommand(program: Command, context: UpgradeCommand
         githubWebhook: overrides.githubWebhook ?? ((settings) => ({ secrets: secretsManagerInitSecrets(new SecretsManagerClient({ region: settings.region })), github: githubRestApi(context.fetch) })),
         doctor: overrides.doctor ?? ((env) => runDoctor({ env, store, services: (settings) => realDoctorServices({ settings, store, fetch: context.fetch, home: context.home, configDir: globals.configDir, stderr: context.stderr }) })),
         installCompany: installCompanyDependency(overrides),
+        imagePlatform: imagePlatformReaderOf(overrides.imagePlatform),
         write,
         now: overrides.now ?? Date.now,
         cliVersion: "cliVersion" in overrides ? overrides.cliVersion : RELEASE_VERSION,

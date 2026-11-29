@@ -13,7 +13,7 @@ import { readEnvironmentSettings, writeEnvironmentSettings } from "../../package
 import { writeSlackTeamId } from "../../packages/cli/src/signin/settings.js";
 import { executeCli } from "../../packages/cli/src/main.js";
 import { prepareDeployment } from "../../packages/cli/src/deploy/commands.js";
-import { accessChanged, runUpgrade, type UpgradeDependencies } from "../../packages/cli/src/upgrade/run.js";
+import { UPGRADE_IDLE_LINE, accessChanged, runUpgrade, type UpgradeDependencies } from "../../packages/cli/src/upgrade/run.js";
 import { SETTINGS } from "../support/doctor-fakes.js";
 import { allStackOutputs, fakeGitHubApi, fakeRelease, memoryInitSecrets, scriptedDeployer, T0, TEST_PRIVATE_KEY } from "../support/init-fakes.js";
 import { MemoryParameterStore } from "../support/memory-parameter-store.js";
@@ -204,6 +204,27 @@ describe("agentx upgrade (FR-042 to FR-044)", () => {
     expect((await readEnvironmentSettings(h.store, "staging"))?.version).toBe("1.3.0");
     expect(h.doctorRuns).toEqual(["staging"]);
     expect(result).toMatchObject({ from: "1.2.3", to: "1.3.0", doctor: { failed: 0 } });
+  });
+
+  // F6/F7 (X86 train review): the order is the real one, the idle line is said before anything deploys, and an image the person names must be linux/amd64.
+  it("says to upgrade when no tasks are running, before the first stack deploys", async () => {
+    const h = await harness();
+    await runUpgrade(options, h.deps);
+    expect(h.lines).toContain(UPGRADE_IDLE_LINE);
+    expect(UPGRADE_IDLE_LINE).toMatch(/^Upgrade when no tasks are running: .*foundation, control plane, gateway, worker image, Slack/);
+    expect(h.lines.indexOf(UPGRADE_IDLE_LINE)).toBeLessThan(h.lines.findIndex((line) => line.startsWith("Deploying") || line.includes("agentx-staging-access")));
+  });
+
+  it("refuses an image override that is not linux/amd64 (or whose platform the registry does not say), before any stack is touched, and accepts one that is", async () => {
+    const worker = `123456789012.dkr.ecr.us-east-1.amazonaws.com/agentx-staging/worker@sha256:${"a".repeat(64)}`;
+    for (const platform of ["linux/arm64", undefined]) {
+      const h = await harness({ imagePlatform: async () => platform });
+      await expect(runUpgrade({ ...options, images: { worker } }, h.deps)).rejects.toThrow(/the worker image override is .*not linux\/amd64.*Nothing was deployed/s);
+      expect(h.deployer.deployed).toEqual([]);
+    }
+    const ok = await harness({ imagePlatform: async () => "linux/amd64" });
+    await runUpgrade({ ...options, images: { worker } }, ok.deps);
+    expect(ok.deployer.deployed.length).toBeGreaterThan(0);
   });
 
   describe("the GitHub webhook", () => {
@@ -495,7 +516,7 @@ describe("the agentx upgrade command", () => {
 
   it("passes --source and the image flags to the source release of a source-built CLI's cdk upgrade (issue 152)", async () => {
     const built: Array<{ source: string; images?: { worker?: string; slack?: string } }> = [];
-    const h = await harness({ cliVersion: undefined, sourceRelease: async (input) => { built.push(input); return release(); } });
+    const h = await harness({ cliVersion: undefined, imagePlatform: async () => "linux/amd64", sourceRelease: async (input) => { built.push(input); return release(); } });
     await writeEnvironmentSettings(h.store, { ...INSTALLED, engine: "cdk" });
     const io = capture();
     const slack = `123456789012.dkr.ecr.us-east-1.amazonaws.com/s@sha256:${"e".repeat(64)}`;

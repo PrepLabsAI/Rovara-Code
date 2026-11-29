@@ -26,6 +26,7 @@ import { synthDeclaredParameters } from "./cdk-source.js";
 import type { ChangeSetChange, DeployEvent, StackDeployer, StackOutputs } from "./deployer.js";
 import { deployEnvironment, type DeployAnswers, type DeployEnvironmentResult } from "./deploy-environment.js";
 import { writeExportBundle } from "./export-bundle.js";
+import { imagePlatformReaderOf, type ImagePlatformReader } from "./image-platform.js";
 import { installOrder, type DeployPart } from "./parameters.js";
 import { assertReleaseCoversRegion, loadRelease, type LoadedRelease } from "./release.js";
 import { CALLBACK_SIGNING_KEY_BYTES, secretsManagerValueStore, type SecretValueStore } from "./signing-key.js";
@@ -60,6 +61,8 @@ export interface DeployCliDependencies {
   confirm?: ConfirmFn;
   /** Overrides the "is stdin a terminal" check the built-in interactive confirm needs. */
   isInteractive?: () => boolean;
+  /** Reads an image override's platform (the account's ECR by default): an override that is not linux/amd64 is refused before anything deploys. */
+  imagePlatform?: ImagePlatformReader;
   now?: () => number;
 }
 
@@ -623,6 +626,7 @@ async function deployCommand(options: DeployCommandOptions, deps: DeployCliDepen
       holder: prepared.holder,
       ...(parts === undefined ? {} : { parts }),
       deployedParameters: deployedParametersReader(deps, answers.region),
+      imagePlatform: imagePlatformReaderOf(deps.imagePlatform),
       ...(prepared.declaredParameters === undefined ? {} : { declaredParameters: prepared.declaredParameters }),
       onEvent,
       ...(confirm === undefined ? {} : { confirm }),

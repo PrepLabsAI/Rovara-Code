@@ -7,6 +7,7 @@ import { CONFIG_KEYS } from "../config/keys.js";
 import { progressLine, type Ask, type PreparedDeployment } from "../deploy/commands.js";
 import { deployEnvironment, keptOperatorParameters, templateParameterNames } from "../deploy/deploy-environment.js";
 import type { DeployRequest } from "../deploy/deployer.js";
+import { assertImageOverridesAreX86, type ImagePlatformReader } from "../deploy/image-platform.js";
 import { upgradeOrder, type DeployPart } from "../deploy/parameters.js";
 import type { LoadedRelease } from "../deploy/release.js";
 import { reportText, type DoctorReport } from "../doctor/checks.js";
@@ -31,7 +32,15 @@ export interface UpgradeOptions { /** CODE-PUBLIC-URL: confirm that a first or c
   /** `--answers-from-deployed <file>`: write the deploy answers read from the environment, deploy nothing. */
   answersFile?: string }
 
+/**
+ * Said before every upgrade that deploys. This release moves every machine to x86: the stacks change one after another (foundation, control plane, gateway, worker image,
+ * Slack, in that order), and a task that starts between two of them can fail to start. Running tasks are not stopped; there is no pause to switch on, so the only control is when you run it.
+ */
+export const UPGRADE_IDLE_LINE = "Upgrade when no tasks are running: the stacks change one after another (foundation, control plane, gateway, worker image, Slack), and a task that starts in between can fail to start. This release moves every machine to x86 (linux/amd64), so each project prepares its workspace once more on its first task.";
+
 export interface UpgradeDependencies {
+  /** Reads an image override's platform (the account's ECR by default): `--worker-image` and `--slack-image` must be linux/amd64. Absent: not checked (tests). */
+  imagePlatform?: ImagePlatformReader;
   store: ParameterStore;
   stacks: StackReader;
   /** GetTemplate, for the access-stack comparison under the operator role. */
@@ -286,8 +295,11 @@ export async function runUpgrade(options: UpgradeOptions, deps: UpgradeDependenc
     const direction = upgradeDirection(env, settings.version, target);
     deps.write(direction === "same" ? `Environment ${env} already runs ${target}; checking that every stack is on it` : `Upgrading ${env} from ${settings.version} to ${target} (${settings.engine} engine)`);
     deps.write(notesText(await deps.notes(target), target));
+    deps.write(UPGRADE_IDLE_LINE);
 
     const answers = await upgradeAnswers({ settings, stacks: deps.stacks, ...(options.images === undefined ? {} : { images: options.images }) });
+    // F7: an image the person names must be linux/amd64; refused before any stack is touched.
+    await assertImageOverridesAreX86(answers.images, deps.imagePlatform);
     let parts = upgradeOrder(settings.identity.mode, { includeGateway: settings.stacks.gateway !== undefined });
     // Question 9: the operator role cannot change the access stack (it holds the IAM roles). An
     // unchanged one is skipped; a changed one stops the upgrade before anything deploys. Admin
