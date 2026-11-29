@@ -34,3 +34,9 @@ export function workflowStopOf(workflow: { state: string; blockReason?: string |
   const stop = readStop(workflow.stop);
   return stop !== undefined && workflow.state === "BLOCKED" && workflow.blockReason === stopWords(stop) ? stop : undefined;
 }
+
+/** A stop's words as the sentence that follows "Rovara stopped this run.": a leading "Stopped: " is dropped (the line already says it) and the first letter is a capital. The worker writes it and the broker's check for a line already said uses it. */
+export const stopSentence = (words: string): string => {
+  const rest = words.trim().replace(/^Stopped:\s*/u, "");
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+};

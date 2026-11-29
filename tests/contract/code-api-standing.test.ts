@@ -39,6 +39,8 @@ describe("the Code API package's inlined standing words equal Code's own", () =>
     expect(row.response!.parse({ task: { workflow: { stop: { limit: "from-the-future" } } } })).toMatchObject({ task: { workflow: { stop: { limit: "from-the-future" } } } });
     expect(row.response!.parse({ task: { workflow: { state: "RUNNING" }, taskId: "x" } })).toEqual({ task: { workflow: { state: "RUNNING" }, taskId: "x" } });
     expect(row.response!.parse({ task: { workflow: { stop: "garbage" }, operations: [{ id: "a", stopLimit: 7 }] } })).toEqual({ task: { workflow: {}, operations: [{ id: "a" }] } });
+    // One odd entry never drops the list: the others still read, the odd one passes as it is.
+    expect(row.response!.parse({ task: { operations: ["odd", { id: "a", stopLimit: "task" }] } })).toEqual({ task: { operations: ["odd", { id: "a", stopLimit: "task" }] } });
   });
 });
 

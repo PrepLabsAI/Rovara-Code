@@ -218,6 +218,17 @@ export function logJournalEndNotRecorded(sink: WorkerLogSink, input: { invocatio
   }));
 }
 
+/** The background run of an invocation failed outside the operation's own end (reporting it, or the log). The line carries ids, the kind and the failure's code and class, never the message. */
+export function logBackgroundFailed(sink: WorkerLogSink, input: { invocation: WorkerInvocation; error: unknown }): void {
+  write(sink, "error", () => ({
+    component: "worker",
+    event: "invocation.background_failed",
+    kind: checked(input.invocation.kind, ENUM_VALUE) ?? "unknown",
+    invocationId: checked(input.invocation.operationId, ID),
+    ...describeFailure(input.error),
+  }));
+}
+
 export interface WorkerFailureDescription {
   errorCode?: string;
   errorClass: WorkerErrorClass;

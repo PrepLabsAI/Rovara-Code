@@ -14,7 +14,7 @@ import { learnModelNotEnabled } from "../model-selection/learn-not-enabled.js";
 import { iso } from "./support.js";
 import { isSpendStopCode, recordSpendStopLine, spendStopOf, spendStopReason } from "./money-stop.js";
 import { recordedStopOf, stopOfEnd, stopOps } from "./typed-stop.js";
-import { blockStoppedStep } from "./stopped-step.js";
+import { blockStoppedStep, isCurrentRun } from "./stopped-step.js";
 import { acceptedCloseForRun } from "./close-recovery-state.js";
 
 const TERMINAL: ReadonlySet<string> = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"]);
@@ -110,7 +110,7 @@ async function finishRecordedResult(deps: TaskFlowDeps, ended: OperationRecord, 
   if (deps.moneyStop !== undefined && ended.status === "CANCELLED" && isSpendStopCode(ended.stopReason)) {
     const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: ended.companyId }, ended.workspaceId)).taskPointerKey()))?.["taskId"];
     const words = spendStopReason(ended.stopReason);
-    if (typeof taskId === "string" && taskId !== "") await blockStoppedStep(deps, taskId, ended, words, spendStopOf(ended.stopReason));
+    if (typeof taskId === "string" && taskId !== "" && await isCurrentRun(deps, ended)) await blockStoppedStep(deps, taskId, ended, words, spendStopOf(ended.stopReason));
     await recordSpendStopLine(deps, ended, words);
   }
   await syncTaskIndex(deps, ended.workspaceId);

@@ -171,3 +171,25 @@ describe("a cancel that carries the reason it was asked for", () => {
     }
   });
 });
+
+describe("the run writes its own end before the cancel does (the reverse of the race)", () => {
+  it("a run that finished on its own was not stopped: the cancel fails as it does for any finished operation", async () => {
+    const store = await journal();
+    const controller = new WorkerCancellationController();
+    const target = randomUUID();
+    await store.accept(taskInvocation(target));
+    controller.register(target, { abort: async () => { await store.transition(target, "SUCCEEDED"); } });
+    await expect(executeWorkerCancelInvocation(cancelOf(target), controller, store)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await store.get(target))?.status).toBe("SUCCEEDED");
+  });
+
+  it("a run that wrote its own stop first is a stop: the cancel answers CANCELLED", async () => {
+    const store = await journal();
+    const controller = new WorkerCancellationController();
+    const target = randomUUID();
+    await store.accept(taskInvocation(target));
+    controller.register(target, { abort: async () => { await store.transition(target, "INTERRUPTED", "x"); } });
+    await expect(executeWorkerCancelInvocation(cancelOf(target), controller, store)).resolves.toMatchObject({ status: "CANCELLED" });
+    expect((await store.get(target))?.status).toBe("INTERRUPTED");
+  });
+});

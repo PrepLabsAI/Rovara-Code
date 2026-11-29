@@ -156,6 +156,30 @@ describe("worker HTTP contract", () => {
     }
   });
 
+  it("the worker's own line says how the operation ended after it is decided: a run a cancel stopped that then failed is logged as cancelled, not failed", async () => {
+    const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-cancel-log-")));
+    const lines: string[] = [];
+    const terminal: Array<Record<string, unknown>> = [];
+    const invocation = taskInvocation();
+    const state = createWorkerServerState(journal, { execute: async () => { await journal.transition(invocation.operationId, "CANCELLED", "operation cancelled by user"); throw new Error("the session was aborted under it"); } },
+      { onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); }, log: (_level, line) => { lines.push(line); } });
+    await handleWorkerRequest(invocationRequest(invocation), state);
+    await vi.waitFor(() => expect(terminal).toHaveLength(1));
+    const events = lines.map((line) => JSON.parse(line) as { event: string; outcome?: string });
+    expect(terminal[0]).toMatchObject({ status: "CANCELLED" });
+    expect(events).toContainEqual(expect.objectContaining({ event: "invocation.finished", outcome: "cancelled" }));
+    expect(events.some((entry) => entry.event === "invocation.failed")).toBe(false);
+  });
+
+  it("a failure of the background run itself leaves a line instead of vanishing", async () => {
+    const lines: string[] = [];
+    const state = createWorkerServerState(new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-background-"))), { execute: async () => undefined },
+      { onTerminal: async () => { throw new Error("the broker is unreachable"); }, retrySleep: async () => { throw new Error("the clock failed"); }, log: (_level, line) => { lines.push(line); } });
+    await handleWorkerRequest(invocationRequest(taskInvocation()), state);
+    await vi.waitFor(() => expect(lines.some((line) => line.includes("invocation.background_failed"))).toBe(true));
+    expect(lines.join("\n")).not.toContain("the clock failed");
+  });
+
   it("a journal that cannot take the end never stops the worker: the end is still reported as the run knows it", async () => {
     const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-journal-fault-")));
     const terminal: Array<Record<string, unknown>> = [];

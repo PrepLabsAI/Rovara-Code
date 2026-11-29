@@ -3,12 +3,14 @@
 // reports usage while it runs. Without `moneyStop` (the laptop) every one of these paths is as before.
 import { describe, expect, it } from "vitest";
 import { CANCEL_REASON_FEATURE, USAGE_CHECKPOINTS_FEATURE, budgetExhaustedWords, type Admission, type OrgId, type WorkerInvocation } from "@agentx/contracts";
+import * as services from "../../packages/broker/src/services/index.js";
 import { cancelTask } from "../../packages/broker/src/core/task-flow/cancel.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { RUN_START_ACTION, SPEND_UNKNOWN_STOP_REASON, spendStopReason, USAGE_FLUSH_WAIT_MS, requestSpendStop, type MoneyStop } from "../../packages/broker/src/core/task-flow/money-stop.js";
+import { RUN_START_ACTION, SPEND_UNKNOWN_STOP_REASON, spendStopReason, USAGE_FLUSH_WAIT_MS, recordSpendStopLine, requestSpendStop, type MoneyStop } from "../../packages/broker/src/core/task-flow/money-stop.js";
 import { RUN_LOST_GRACE_SECONDS, RUN_LOST_MESSAGE } from "../../packages/broker/src/core/task-flow/run-watch.js";
 import type { OperationRecord, WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { createAllowAllAdmission } from "../../packages/broker/src/ports/policy-defaults.js";
+import { stoppedLine } from "../../packages/worker/src/run-task.js";
 import { createHarness, newRequestId, type Harness, type HarnessOptions } from "../support/task-flow-harness.js";
 
 const SCOPED_COMPANY = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
@@ -267,6 +269,33 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     expect(await eventLines(h, run)).toEqual([`Rovara stopped this run. ${words}`]);
   });
 
+  it("the line is written once when the worker's result and the sweep's end both come", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "task_cap");
+    const words = budgetExhaustedWords("task");
+    // The two ends race: both read the run's lines before either wrote.
+    const operation = await operationOf(h, run);
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    await recordSpendStopLine(h.deps, operation, words);
+    expect(await eventLines(h, run)).toEqual([words]);
+    // Even past the window of lines the check looks at.
+    for (let n = 0; n < 10; n += 1) await h.store.put({ item: { ...workspaceKey(h.deps.companyId, run.workspaceId), sk: `EVENT#${run.operationId}#${String(90 + n).padStart(10, "0")}`, entityType: "OPERATION_EVENT", operationId: run.operationId, sequence: 90 + n, type: "progress", timestamp: new Date(h.clock.now).toISOString(), payload: { message: `later line ${String(n)}` } } });
+    await recordSpendStopLine(h.deps, operation, words);
+    expect((await eventLines(h, run)).filter((line) => line === words)).toHaveLength(1);
+  });
+
+  it("a worker's last line with the stop's sentence (its leading \"Stopped:\" dropped) counts as said", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "task_cap");
+    const words = budgetExhaustedWords("task");
+    await h.store.put({ item: { ...workspaceKey(h.deps.companyId, run.workspaceId), sk: `EVENT#${run.operationId}#0000000001`, entityType: "OPERATION_EVENT", operationId: run.operationId, sequence: 1, type: "progress", timestamp: new Date(h.clock.now).toISOString(), payload: { message: stoppedLine(words) } } });
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    expect(await eventLines(h, run)).toEqual([stoppedLine(words)]);
+    expect(stoppedLine(words)).not.toMatch(/stopped.*stopped:/iu);
+  });
+
   it("the backstop's end of a worker that never answered shows the same", async () => {
     const { h } = world();
     const run = await runningPlan(h);
@@ -296,6 +325,30 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     const view = await h.flow.get(h.owner, run.taskId);
     expect(view.workflow).not.toHaveProperty("stop");
     expect(await eventLines(h, run)).toEqual([]);
+  });
+
+  it("Retry after the limit is raised clears the stop, and a late or repeated end of the old run never blocks the new run's step with it", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    await requestSpendStop(h.deps, await operationOf(h, run), "project_task_cap");
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    const blocked = (await h.flow.get(h.owner, run.taskId)).workflow!;
+    expect(blocked).toMatchObject({ state: "BLOCKED", stop: { limit: "project_task" } });
+
+    // The owner raises the limit and presses Retry: the step runs again, and nothing of the stop is left on it.
+    await services.createSessionActionsService(h.deps).retryBlockedStep(run.taskId, blocked.revision);
+    await run.drain();
+    const retried = (await h.flow.get(h.owner, run.taskId)).workflow!;
+    expect(retried.state).toBe("RUNNING");
+    expect(retried).not.toHaveProperty("stop");
+    expect(retried).not.toHaveProperty("blockReason");
+
+    // The old run's worker retries its end callback after the new run has started: recorded as a repeat, it blocks nothing.
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "CANCELLED" });
+    const after = (await h.flow.get(h.owner, run.taskId)).workflow!;
+    expect(after).toMatchObject({ state: "RUNNING", revision: retried.revision });
+    expect(after).not.toHaveProperty("stop");
+    expect(after).not.toHaveProperty("blockReason");
   });
 
   it("the cancel of a spend stop carries the limit's words to a worker that lists the feature, and to no other; a person's Stop carries none", async () => {

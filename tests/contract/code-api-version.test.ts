@@ -21,7 +21,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.6": "6bf73bb59d5bcb77e7b4ccaf80bd116f7022b0b82789a42a9ea8409aea151fa0",
   // 1.7 (ENVREC): the rows `environment.read` and `environment.save` (a repository's saved Environment: GET the project's repositories, PUT one repository's lines and checks), and the code ENVIRONMENT_UNREADABLE (409), appended; the save row lists ENVIRONMENT_UNREADABLE and PROJECT_NOT_FOUND among its refusals and takes where the session looked for tests as fixed words (the save time is Code's word). Code first: an older client never calls the rows.
   // STOP-SHOW (1.7 is unreleased: mainline is 1.6, so the line is recomputed, as 1.5 was): the row `tasks.read` also names `task.workflow.stop` and each `task.operations[].stopLimit` (the limit a spending stop stopped the task at), both optional and read tolerantly. Code first: an older client ignores them.
-  "1.7": "0019db547778812373ec03b64abbf0135f2a1dcaee3a6bb3bc72115727de81a8",
+  "1.7": "4f34e6f9fde7d6e96e3a7f2e92ebecdab982cf0971acdb75a4db0902487e434b",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

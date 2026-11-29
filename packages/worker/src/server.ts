@@ -10,7 +10,7 @@ import {
   type InvokeAuthentication,
   type InvokeRejection,
 } from "./invoke-auth.js";
-import { logInvocationStarted, logJournalEndNotRecorded, logTerminalCallbackFailed, type WorkerInvocationLog, type WorkerLogSink } from "./worker-log.js";
+import { logBackgroundFailed, logInvocationStarted, logJournalEndNotRecorded, logTerminalCallbackFailed, type WorkerInvocationLog, type WorkerLogSink } from "./worker-log.js";
 
 const MAX_INVOCATION_BYTES = 1_048_576;
 
@@ -152,7 +152,7 @@ export async function handleWorkerRequest(request: Request, state: WorkerServerS
       if (!accepted.duplicate) {
         state.activeOperations.add(invocation.operationId);
         queueMicrotask(() => {
-          void executeInBackground(invocation, state).catch(() => undefined);
+          void executeInBackground(invocation, state).catch(backgroundFailure(state, invocation));
         });
       }
       return response(200, {
@@ -240,6 +240,17 @@ async function recordEnd(state: WorkerServerState, invocation: WorkerInvocation,
   return ended === undefined ? { operationId, status: wanted, ...fields } : { operationId, status: ended.status, ...(ended.error === undefined ? {} : { error: ended.error }) };
 }
 
+/** What a failure of the background run itself (not of the operation: the operation's end is always reported) leaves: one line, so it is never silent. */
+function backgroundFailure(state: WorkerServerState, invocation: WorkerInvocation): (error: unknown) => void {
+  return (error) => { if (state.callbacks.log !== undefined) logBackgroundFailed(state.callbacks.log, { invocation, error }); };
+}
+
+/** The worker's own line for how the operation ended, written after the end is decided (the journal may have turned a failure into the cancel's CANCELLED). */
+function logEnded(log: WorkerInvocationLog | undefined, status: WorkerTerminalResult["status"], error?: unknown): void {
+  if (status === "FAILED") log?.failed(error);
+  else log?.finished(status === "SUCCEEDED" ? "succeeded" : "cancelled");
+}
+
 async function executeInBackground(invocation: WorkerInvocation, state: WorkerServerState): Promise<void> {
   let terminal: WorkerTerminalResult;
   const log: WorkerInvocationLog | undefined = state.callbacks.log === undefined ? undefined : logInvocationStarted(state.callbacks.log, invocation);
@@ -247,9 +258,10 @@ async function executeInBackground(invocation: WorkerInvocation, state: WorkerSe
     await state.journal.transition(invocation.operationId, "RUNNING");
     const result = await state.executor.execute(invocation);
     terminal = await recordEnd(state, invocation, "SUCCEEDED", undefined, result === undefined ? {} : { result });
-    log?.finished(terminal.status === "SUCCEEDED" ? "succeeded" : "cancelled");
+    logEnded(log, terminal.status);
   } catch (error) {
-    terminal = await recordFailure(state, invocation, error, log);
+    terminal = await recordFailure(state, invocation, error);
+    logEnded(log, terminal.status, error);
   } finally {
     state.activeOperations.delete(invocation.operationId);
   }
@@ -257,15 +269,10 @@ async function executeInBackground(invocation: WorkerInvocation, state: WorkerSe
 }
 
 /** The end of a run that threw: cancelled (the run was stopped) or failed, with what each carries. */
-async function recordFailure(state: WorkerServerState, invocation: WorkerInvocation, error: unknown, log: WorkerInvocationLog | undefined): Promise<WorkerTerminalResult> {
-  if (error instanceof WorkerOperationCancelledError) {
-    // Logged before the journal write, as a failure is, so a journal fault leaves a line too.
-    log?.finished("cancelled");
-    return recordEnd(state, invocation, "CANCELLED", error.message, { error: error.message, ...checksResult(error) });
-  }
+async function recordFailure(state: WorkerServerState, invocation: WorkerInvocation, error: unknown): Promise<WorkerTerminalResult> {
+  if (error instanceof WorkerOperationCancelledError) return recordEnd(state, invocation, "CANCELLED", error.message, { error: error.message, ...checksResult(error) });
   // Redacted before the journal stores it on disk or the terminal callback sends it: an error can carry a command's or Git's output (#170).
   const message = redactText(error instanceof Error ? error.message : "worker execution failed");
-  log?.failed(error);
   // A run a cancel already stopped that then failed (its session was aborted under it) was stopped, not failed.
   return recordEnd(state, invocation, "FAILED", message, { error: message, ...stopResult(error), ...checksResult(error) });
 }

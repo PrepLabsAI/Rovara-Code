@@ -1,7 +1,7 @@
 // W-STOP (b): the typed stop on an operation's result. `stop.limit` is a string union (BUDGET_LIMIT_KINDS plus `other`) that the limits table (LIMITS-1) can extend; it is read tolerantly (a value this release does not know reads
 // as `other`, never as a failure), and its words come from the one table (`budgetExhaustedWords`).
 import { describe, expect, it } from "vitest";
-import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, BUDGET_LIMIT_KINDS, STOP_LIMITS, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, readStop, stopLimitOfScope, stopWords, workflowStopOf } from "../../packages/contracts/src/index.js";
+import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, BUDGET_LIMIT_KINDS, STOP_LIMITS, WorkflowSnapshotSchema, blockWorkflow, budgetExhaustedWords, createWorkflowSnapshot, readStop, stopLimitOfScope, stopSentence, stopWords, workflowStopOf } from "../../packages/contracts/src/index.js";
 import { workflowWriteOps } from "../../packages/broker/src/core/task-flow/flow-guard.js";
 import { ModelBudgetExhaustedError } from "../../packages/model-runtime/src/budget.js";
 
@@ -60,5 +60,13 @@ describe("the stop a blocked workflow carries", () => {
     expect(moveOps).toContainEqual(expect.objectContaining({ op: "remove", path: ["workflow", "stop"] }));
     const unrelated = { ...blocked, revision: blocked.revision + 1, blockReason: "The checks stopped." };
     expect(workflowWriteOps(blocked, unrelated as never).ops).toContainEqual(expect.objectContaining({ op: "remove", path: ["workflow", "stop"] }));
+  });
+});
+
+describe("a stop's words as the sentence after \"Rovara stopped this run.\"", () => {
+  it("drops a leading \"Stopped:\" so it is not said twice, keeps a capital, and leaves other words as they are", () => {
+    expect(stopSentence("Stopped: this task reached its own spending limit.")).toBe("This task reached its own spending limit.");
+    expect(stopSentence("This task has reached its project's per-task spending limit.")).toBe("This task has reached its project's per-task spending limit.");
+    for (const limit of [...BUDGET_LIMIT_KINDS, "other"]) expect(stopSentence(budgetExhaustedWords(limit))).not.toMatch(/^stopped:/iu);
   });
 });

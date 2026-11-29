@@ -96,6 +96,7 @@ export type TaskListRowStatus = z.infer<typeof TaskListRowStatusSchema>;
  */
 export const TaskStopReadSchema = z.object({
   workflow: z.object({ stop: z.object({ limit: z.string().min(1).max(40) }).passthrough().optional().catch(undefined) }).passthrough().optional().catch(undefined),
-  operations: z.array(z.object({ stopLimit: z.string().min(1).max(40).optional().catch(undefined) }).passthrough()).optional().catch(undefined),
+  // An entry that is not an object passes through as it is: one odd entry never drops the list.
+  operations: z.array(z.union([z.object({ stopLimit: z.string().min(1).max(40).optional().catch(undefined) }).passthrough(), z.unknown()])).optional().catch(undefined),
 }).passthrough();
 export type TaskStopRead = z.infer<typeof TaskStopReadSchema>;

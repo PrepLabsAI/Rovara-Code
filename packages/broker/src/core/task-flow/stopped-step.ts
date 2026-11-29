@@ -3,9 +3,17 @@ import { WorkflowSnapshotSchema, type Stop, WorkflowTransitionError, blockWorkfl
 import type { TaskFlowDeps } from "./deps.js";
 import { readTask } from "./reads.js";
 import type { OperationRecord } from "./records.js";
-import { blockTaskWorkflow, commitWorkflow } from "./stage-machine.js";
+import { blockTaskWorkflow, commitWorkflow, readWorkspace } from "./stage-machine.js";
 import { iso } from "./support.js";
 import { progressAfterStoppedRun } from "../work-breakdown/results.js";
+
+/**
+ * Whether `operation` is the run the workspace is on now. A repeat or late end of an older run (the worker's terminal callback retries for half a minute) must not block the step a Retry has started since: every new hold of the
+ * workspace takes the next fence, so only the current run's fence is the workspace's.
+ */
+export async function isCurrentRun(deps: Pick<TaskFlowDeps, "store" | "companyId">, operation: Pick<OperationRecord, "workspaceId" | "fence">): Promise<boolean> {
+  return (await readWorkspace(deps, operation.workspaceId))?.fence === operation.fence;
+}
 
 export async function blockStoppedStep(deps: TaskFlowDeps, taskId: string, operation: OperationRecord, reason: string, stop?: Stop): Promise<void> {
   const after = await readTask(deps, taskId);

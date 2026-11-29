@@ -1,4 +1,4 @@
-import { agentXError, type WorkerInvocation } from "@agentx/contracts";
+import { AgentXError, agentXError, type WorkerInvocation } from "@agentx/contracts";
 import { CANCELLED_BEFORE_ARRIVAL, type JournalRecord, type JournalStatus, type OperationJournal } from "./journal.js";
 import type { WorkerCancellationController } from "./cancel.js";
 
@@ -50,12 +50,20 @@ export async function executeWorkerCancelInvocation(
     }
   }
   const result = await cancellationController.cancel(target, undefined, invocation.payload.reason);
-  await journal.transition(
-    target,
-    result.status,
-    result.status === "CANCELLED"
-      ? "operation cancelled by user"
-      : "cancellation could not confirm all processes stopped",
-  );
+  await recordStop(journal, target, result.status);
   return result;
+}
+
+/**
+ * Writes the stop in the journal. The run may have written its own end first (a terminal journal result is immutable): a stop it wrote itself stands; one that finished on its own was not stopped, and the cancel fails as it
+ * does for any operation that finished.
+ */
+async function recordStop(journal: OperationJournal, target: string, status: "CANCELLED" | "INTERRUPTED"): Promise<void> {
+  try {
+    await journal.transition(target, status, status === "CANCELLED" ? "operation cancelled by user" : "cancellation could not confirm all processes stopped");
+  } catch (error) {
+    const current = error instanceof AgentXError && error.code === "IDEMPOTENCY_CONFLICT" ? await journal.get(target) : undefined;
+    if (current === undefined) throw error;
+    if (!STOPPED.has(current.status)) throw agentXError("NOT_FOUND", "active operation not found");
+  }
 }

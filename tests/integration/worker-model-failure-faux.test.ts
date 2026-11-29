@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, type FauxResponseStep } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { budgetExhaustedWords } from "@agentx/contracts";
+import { budgetExhaustedWords, stopSentence } from "@agentx/contracts";
 import { WorkerCancellationController, WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { createDefaultPiSessionAdapter, createWorkerResources } from "../../packages/worker/src/pi-session.js";
@@ -140,10 +140,12 @@ describe("a planning run on the real Pi loop whose model call fails", () => {
     const operationId = randomUUID();
     const { faux, sent, settled } = await plan([hangsUntilAborted, fauxAssistantMessage(PLAN)], controller, operationId);
     await waitUntil(() => controller.isRegistered(operationId) && faux.state.callCount === 1, "the run to register and start its model call");
-    const reason = budgetExhaustedWords("project_task");
+    const reason = budgetExhaustedWords("task");
     await controller.cancel(operationId, undefined, reason);
     const lines = sent.filter((event) => event.type === "progress").map((event) => (event.payload as { message?: string } | null)?.message);
-    expect(lines).toContain(`Rovara stopped this run. ${reason}`);
+    // The reason's own leading "Stopped:" is not said twice.
+    expect(lines).toContain(`Rovara stopped this run. ${stopSentence(reason)}`);
+    expect(lines.join("\n")).not.toMatch(/stopped this run\. Stopped:/iu);
     expect(lines).not.toContain("Rovara stopped this run.");
     await settled;
   }, 30_000);
