@@ -1,0 +1,120 @@
+// The ONE writer of Environment rows (ENVREC): a person's Save of one repository. Nothing else writes `ENV#` rows, so every revision passes the same checks.
+//
+// What it does, in one transaction: the new revision (`when.absent`), the pointer moved from the revision the person opened to the new one (`when.absent` for a first save, `when.eq(revision)` otherwise: a second save
+// from the same revision loses with CHANGE_STALE, and the pointer never names a missing row), a check that the project is still active (an archived or removed project takes no save), and the audit record (names
+// the repository, revision and digest; never a line).
+//
+// Who set each line is Code's word, never the caller's: a line identical to one in the revision the save was made from keeps that line's source; every other line is `person`. The person route is the only door open now;
+// auto-save and the Get ready session add theirs with their own rules (SAVE, SESSION), so `via` is `person` and nothing else is accepted here.
+import {
+  agentXError, canonicalJson, inlineEnvEntries, parseCommandLine, projectCommandEnvProblems, projectMetaKey, shellLineOf, when,
+  type AgentXError, type AuditSink, type DocumentStore, type OrgId, type TransactItem,
+} from "@agentx/contracts";
+import { ENVIRONMENT_LIMITS, ENVIRONMENT_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
+import { projectIncarnationSettlement, requireProjectIncarnation } from "../project-incarnation.js";
+import { refusedCommand } from "../test-env/refused-command.js";
+import {
+  ENVIRONMENT_STEP_SECONDS, environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironmentPointer, readEnvironmentRevision,
+  type EnvironmentRepository,
+} from "./store.js";
+
+/** The most bytes of one revision (its canonical JSON): a record this large is a mistake, and the row must fit the store. */
+export const ENVIRONMENT_ROW_MAX_BYTES = 128 * 1024;
+const PERSON: EnvironmentSource = { kind: "person" };
+
+export interface SaveEnvironmentDeps { store: DocumentStore; now(): number; audit?: AuditSink | undefined }
+
+const invalid = (message: string): AgentXError => agentXError("CONFIG_INVALID", message);
+
+export async function saveEnvironment(
+  deps: SaveEnvironmentDeps,
+  input: { orgId: OrgId; project: string; repository: EnvironmentRepository; by: string; body: unknown },
+): Promise<EnvironmentSaved> {
+  const parsed = EnvironmentSaveRequestSchema.safeParse(input.body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw invalid(`${issue?.path.join(".") || "environment"}: ${issue?.message ?? "not valid"}`);
+  }
+  const request = parsed.data;
+  const { orgId, project, repository } = input;
+  const repo = repository.name;
+
+  const pointer = await readEnvironmentPointer(deps.store, orgId, project, repo);
+  const currentNumber = pointer.kind === "ok" ? pointer.revision : pointer.kind === "damaged" ? pointer.revision : 0;
+  // A pointer with no readable revision number cannot be moved safely: an operator repairs it.
+  if (pointer.kind === "damaged" && pointer.revision === undefined) throw agentXError("ENVIRONMENT_UNREADABLE", ENVIRONMENT_WORDS.unreadable);
+  if (request.expectedRevision !== currentNumber) throw agentXError("CHANGE_STALE", ENVIRONMENT_WORDS.stale);
+  const parent = pointer.kind === "ok" ? await readEnvironmentRevision(deps.store, orgId, project, repo, pointer.revision, pointer.digest) : undefined;
+
+  const install: EnvironmentLine[] = [];
+  const unused = [...(parent?.install ?? [])];
+  request.install.forEach((line, index) => {
+    const source = inheritedSource(unused, (candidate) => candidate.text === line.text);
+    refuseLine(line.text, repository, source, `install.${index}.text`);
+    install.push({ text: line.text, source });
+  });
+  const checks: EnvironmentCheck[] = [];
+  const unusedChecks = [...(parent?.checks ?? [])];
+  const ids = new Set<string>();
+  request.checks.forEach((check, index) => {
+    if (ids.has(check.id)) throw invalid(`checks.${index}.id: this id is used twice`);
+    ids.add(check.id);
+    const source = inheritedSource(unusedChecks, (candidate) => candidate.id === check.id && candidate.text === check.text);
+    const command = refuseLine(check.text, repository, source, `checks.${index}.text`);
+    if (check.selectArgs !== undefined) {
+      if (shellLineOf(command) !== undefined) throw invalid(`checks.${index}.selectArgs: a check written as a shell line cannot select tests`);
+      if (check.kind !== "test") throw invalid(`checks.${index}.selectArgs: only a test check selects tests`);
+      if (check.selectArgs.filter((arg) => arg === "{tests}").length !== 1) throw invalid(`checks.${index}.selectArgs: {tests} must appear exactly once`);
+    }
+    checks.push({ ...check, source });
+  });
+
+  const revision = currentNumber + 1;
+  const body = { repo, repoUrl: repository.url, ...(repository.githubRepositoryId === undefined ? {} : { githubRepositoryId: repository.githubRepositoryId }), install, checks };
+  const digest = environmentDigest(body);
+  const savedAt = new Date(deps.now()).toISOString();
+  const row = {
+    ...environmentRevisionKey(orgId, project, repo, revision), entityType: "ENV_REVISION", orgId, project, ...body, revision, parent: currentNumber, digest, savedAt,
+    savedBy: { kind: "person", id: input.by }, via: "person", ...(request.noAutomatedTests === undefined || checks.length > 0 ? {} : { noAutomatedTests: request.noAutomatedTests }),
+  };
+  if (Buffer.byteLength(canonicalJson(row), "utf8") > ENVIRONMENT_ROW_MAX_BYTES) throw invalid("environment: this is too large to save");
+
+  // The project must still be active when this commits (an archived or removed project takes no save).
+  const meta = await deps.store.get(projectMetaKey(orgId, project));
+  let active;
+  try { active = projectIncarnationSettlement(orgId, project, meta, requireProjectIncarnation(orgId, project, meta)); } catch { throw agentXError("PROJECT_NOT_FOUND", ENVIRONMENT_WORDS.projectGone); }
+  const pointerItem = { ...environmentCurrentKey(orgId, project, repo), entityType: "ENV_CURRENT", orgId, project, repo, revision, digest, savedAt, savedBy: row.savedBy, via: "person" };
+  const items: TransactItem[] = [
+    { kind: "put", item: row, condition: when.absent() },
+    { kind: "put", item: pointerItem, condition: currentNumber === 0 ? when.absent() : when.eq("revision", currentNumber) },
+    { kind: "check", key: projectMetaKey(orgId, project), condition: active },
+    ...(deps.audit?.stage({
+      eventId: `environment.saved:${project}:${repo}:${revision}`, companyId: orgId, at: savedAt, actor: { type: "person", id: input.by }, action: "environment.saved",
+      subject: { type: "project", id: project }, details: { repo, revision, digest },
+    }) ?? []),
+  ];
+  const written = await deps.store.transact(items);
+  if (!written.applied) throw agentXError("CHANGE_STALE", ENVIRONMENT_WORDS.stale);
+  return { repo, revision, digest };
+}
+
+/** The source of the first unused earlier line the test accepts (taken, so a repeated line keeps each source once); a line with no such earlier line is the person's. */
+function inheritedSource<T extends { source: EnvironmentSource }>(unused: T[], same: (candidate: T) => boolean): EnvironmentSource {
+  const at = unused.findIndex(same);
+  if (at < 0) return PERSON;
+  return unused.splice(at, 1)[0]!.source;
+}
+
+/**
+ * A line must read as one command, name no environment variable the system owns or that looks like a secret, and, unless a person typed it, must not fetch code and run it or hold a secret. The messages name the
+ * field, never the line's text. Returns the command the line becomes.
+ */
+function refuseLine(text: string, repository: EnvironmentRepository, source: EnvironmentSource, field: string) {
+  if (text.length > ENVIRONMENT_LIMITS.lineChars) throw invalid(`${field}: too long`);
+  let command;
+  try { command = parseCommandLine(text, repository.path, ENVIRONMENT_STEP_SECONDS); } catch { throw invalid(`${field}: this is not one plain command line`); }
+  const env = Object.fromEntries(inlineEnvEntries(text).map((word) => [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)]));
+  if (projectCommandEnvProblems(env).length > 0) throw invalid(`${field}: it sets an environment variable the system owns or that looks like a secret`);
+  if (source.kind !== "person" && refusedCommand(command)) throw invalid(`${field}: it downloads and runs code, or holds a secret`);
+  return command;
+}

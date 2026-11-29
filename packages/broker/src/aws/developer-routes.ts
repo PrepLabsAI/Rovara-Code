@@ -67,6 +67,9 @@ import { MACHINE_SIZE_ROWS, MACHINE_STORED_ONLY_LINE } from "@agentx/contracts";
 import { machineSizeEnabled, machineCard, setMachineChoice } from "../core/test-env/machine-size.js";
 import { testEnvironmentView } from "../core/test-env/local-view.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
+import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
+import { environmentRoute } from "./environment-routes.js";
+import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { coreAnswerValue, isCoreTaskThatExists, type CoreTaskEntry } from "./engine-boundary.js";
@@ -2732,6 +2735,34 @@ async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: Deve
   return formatMachineSizeResponse(card);
 }
 
+/** ENVREC: `GET .../environment` (any member who may use the project) and `PUT .../environment/{repo}` (the project's administrator, or a live company owner or admin). */
+async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined): Promise<unknown> {
+  try {
+    const companyId = await resolveCompany(deps.companies, caller.developerId);
+    const project = decodeClientProjectName(rawProject);
+    const projects = await listProjects(deps, caller, companyId);
+    if (!projects.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
+    const orgId = requireNamedCompany(companyId);
+    const row = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, orgId, project) as { definition?: { repositories?: unknown } } | undefined;
+    const repositories = environmentRepositoriesOf(row?.definition?.repositories);
+    let repo: string | undefined;
+    try { repo = rawRepo === undefined ? undefined : decodeURIComponent(rawRepo); } catch { throw agentXError("NOT_FOUND", "repository not found"); }
+    const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+    return await environmentRoute({
+      method: request.method === "PUT" ? "PUT" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
+      personId: caller.developerId, ...(request.method === "PUT" ? { body: jsonBody(request) } : {}),
+      maySave: async () => {
+        const membership = await deps.companies?.membershipOf?.(caller.developerId);
+        if (membership !== undefined && membership.companyId === companyId && (membership.role === "owner" || membership.role === "admin")) return true;
+        return (await projectGrant(memberActions(deps), project, caller.developerId, orgId))?.role === "administrator";
+      },
+    });
+  } catch (error) {
+    if (error instanceof AgentXError) throw error;
+    throw agentXError("RUNTIME_UNAVAILABLE", "The Environment is unavailable. Try again in a moment.");
+  }
+}
+
 /** No SDK or parser causes leave the hosted route. */
 async function routeMachineSize(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string): Promise<unknown> {
   try { return await checkedMachineSize(deps, caller, request, rawProject); }
@@ -2928,6 +2959,8 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (/^\/v1\/dev\/projects\/([^/]+)\/start-estimates$/u.test(url.pathname)) return routeStartEstimates(deps, caller, request);
   const machineSize = /^\/v1\/dev\/projects\/([^/]+)\/machine-size$/u.exec(url.pathname);
   if (machineSize !== null && (request.method === "GET" || request.method === "POST")) return routeMachineSize(deps, caller, request, machineSize[1]!);
+  const environment = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+))?$/u.exec(url.pathname);
+  if (environment !== null && (request.method === "GET" ? environment[2] === undefined : request.method === "PUT" && environment[2] !== undefined)) return routeEnvironment(deps, caller, request, environment[1]!, environment[2]);
   const settings = /^\/v1\/dev\/projects\/([^/]+)\/settings$/.exec(url.pathname);
   if (settings !== null) return projectSettingsRoute(deps, caller, request, settings[1]!);
   if (url.pathname === "/v1/dev/company/settings-compliance") return projectSettingsComplianceRoute(deps, caller, url);
