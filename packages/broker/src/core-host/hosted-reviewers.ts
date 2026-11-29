@@ -146,7 +146,7 @@ export function createHostedReviewers(options: HostedReviewerOptions) {
       if (alias === undefined || (first === undefined && !access!.models.some((entry) => entry.model === alias)) || ceilingUsd === undefined || !Number.isFinite(ceilingUsd) || ceilingUsd <= 0) return undefined;
       const room = first?.reviewer?.ceilingUsd ?? await options.taskRoomUsd(task);
       if (!(room > 0) || !Number.isFinite(room)) return undefined;
-      const resolved = await taskPayerOf(flow, records);
+      const resolved = await taskPayerOf(records);
       if (resolved === undefined) return undefined;
       const { payer, person, origin } = resolved;
       const description: TaskTokenDescription = { companyId, project: workspace.projectName, payer, ...(person === undefined ? {} : { person }), ...(origin === undefined ? {} : { origin }), taskId: task.taskId, step: kind, models: [alias], reviewer: { kind, slot, ceilingUsd: Math.min(ceilingUsd, first?.reviewer?.ceilingUsd ?? access!.companyLimitUsd, room) } };

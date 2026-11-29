@@ -1,6 +1,5 @@
 // L4-P1 (owner DEC 254zzl 1): the hosted access rule for a project's SYSTEM OWNER, at the start and at every step. The system owner is accepted ONLY for a listed system purpose, ONLY for its own project and company, and
-// ONLY while the company's SystemRuns flag is on; members' rules are unchanged. P1 accepts the free purpose (the model-free nightly run); the AI purposes (a repair draft is a `setup_agent` task, a wiki refresh a
-// `wiki_build` task) are named and refused until P2. Each guard has a test that fails if it is removed (mutants in the PR body).
+// ONLY while the company's SystemRuns flag is on; members' rules are unchanged. P1 accepts the free purpose (the model-free nightly run); the wiki refresh (a `wiki_build` task) is the one AI purpose. A `setup_agent` task is never a system owner's: the automatic repair draft is deleted. Each guard has a test that fails if it is removed (mutants in the PR body).
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, SYSTEM_OWNER_PROVIDER, systemOwnerIdOf, type OrgId, type OrgRole, type Principal } from "@agentx/contracts";
 import { NO_PROJECT_GRANT, NOT_A_MEMBER_HERE, hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
@@ -35,12 +34,12 @@ async function putTask(w: World, taskId: string, fields: Record<string, unknown>
 const systemTask = (company: OrgId, project: string, purpose: string) => ({ companyId: company, developerId: systemOwnerIdOf(company, project), project, purpose });
 
 describe("the closed table", () => {
-  it("names three purposes; the free one and the two AI ones (the wiki refresh, the repair draft) are live, each AI one behind its marks", () => {
-    expect(Object.keys(SYSTEM_TASK_PURPOSES).sort()).toEqual(["nightly_run", "setup_agent", "wiki_build"]);
-    expect([...SYSTEM_RUN_KINDS_LIVE]).toEqual(["setup_check", "nightly_check", "wiki_refresh", "repair_draft"]);
+  it("names two purposes; the free one and the wiki refresh (behind its marks) are live; a setup run is never a system owner's", () => {
+    expect(Object.keys(SYSTEM_TASK_PURPOSES).sort()).toEqual(["nightly_run", "wiki_build"]);
+    expect([...SYSTEM_RUN_KINDS_LIVE]).toEqual(["setup_check", "nightly_check", "wiki_refresh"]);
     expect(liveSystemKindOf("nightly_run")).toBe("nightly_check");
     expect(liveSystemKindOf("wiki_build")).toBe("wiki_refresh");
-    expect(liveSystemKindOf("setup_agent")).toBe("repair_draft");
+    expect(liveSystemKindOf("setup_agent")).toBeUndefined();
     for (const purpose of ["task", "", "__proto__", "constructor", "toString", 5, null, undefined, {}]) expect(liveSystemKindOf(purpose), JSON.stringify(purpose) ?? "undefined").toBeUndefined();
   });
 });
@@ -101,7 +100,7 @@ describe("a system owner's step", () => {
     expect((await w.access.checkStep({ taskId: "t1", developerId: systemOwnerIdOf(A, "payments"), project: "payments" })).allowed).toBe(true);
   });
 
-  it.each([[undefined]])("stops for the purpose %j with no marks (the repair draft needs its pointer and the upkeep switch)", async (purpose) => {
+  it.each([[undefined]])("stops for the purpose %j with no marks ", async (purpose) => {
     const w = world();
     const base: Record<string, unknown> = { ...systemTask(A, "payments", "x") };
     delete base["purpose"];
@@ -184,39 +183,21 @@ describe("the wiki refresh (L4-P2): a system owner's wiki_build task needs marks
 });
 
 
-describe("the repair draft (L4-SR2): a system owner's setup_agent task needs the origin, the project's setup pointer and the project's upkeep switch, each read now", () => {
-  const owner = (project = "payments") => systemOwnerIdOf(A, project);
-  const rig = (company: OrgId = A) => {
-    const store = new MemoryDocumentStore();
-    const state = { gate: true, upkeep: true as unknown, upkeepAsked: [] as string[] };
-    const access = hostedTaskAccess({
-      companyId: company, storage: async () => store, systemRunsOn: () => state.gate, membershipOf: async () => undefined, projectGrant: async () => false,
-      upkeepOn: async (project) => { state.upkeepAsked.push(project); if (state.upkeep === "throw") throw new Error("down"); return state.upkeep as boolean; },
-    });
-    return { store, state, access };
-  };
-  // What the task flow's start writes: the digest of the starter's provider and person id (never the plain id).
-  const pointerOwner = (personId: string, provider: string = SYSTEM_OWNER_PROVIDER): string => developerIdOf({ provider, personId });
-  const setupPointer = async (store: MemoryDocumentStore, fields: Record<string, unknown> = {}, company: OrgId = A, project = "payments") => {
-    await store.put({ item: { ...setupAgentKey(company, project), entityType: "SETUP_AGENT", orgId: company, project, taskId: "t1", requestId: "r", requestedBy: pointerOwner(owner()), basedOnRevision: 1, startedAt: "2026-11-17T08:00:00.000Z", limits: {}, ...fields } });
-  };
-  const task = (store: MemoryDocumentStore, fields: Record<string, unknown> = {}) => store.put({ item: { pk: "DEVTASK#t1", sk: "META", entityType: "DEVELOPER_TASK", ...systemTask(A, "payments", "setup_agent"), ...fields } });
-  const step = { taskId: "t1", developerId: owner(), project: "payments" };
+describe("no automatic repair draft (owner decision 2026-11-29): a system owner is never accepted for a setup run", () => {
+  const owner = systemOwnerIdOf(A, "payments");
 
-  // MUTANT step upkeep: a step is accepted without reading the upkeep switch again.
-  it("a step stops the moment the project's upkeep switch goes off (read again at every step), and when the company's gate goes off", async () => {
-    const w = rig();
-    await task(w.store);
-    await setupPointer(w.store);
-    expect((await w.access.checkStep(step)).allowed).toBe(true);
-    w.state.upkeep = false;
-    expect((await w.access.checkStep(step)).allowed).toBe(false);
-    w.state.upkeep = "throw";
-    expect((await w.access.checkStep(step)).allowed).toBe(false);
-    w.state.upkeep = true;
-    expect((await w.access.checkStep(step)).allowed).toBe(true);
-    w.state.gate = false;
-    expect((await w.access.checkStep(step)).allowed).toBe(false);
+  it("a start of a setup_agent task as the system owner is refused with the flag on, with the nightly origin and with every origin", async () => {
+    const w = world();
+    expect(w.flag.on).toBe(true);
+    for (const origin of ["nightly", "app", "automatic", undefined]) {
+      expect(await w.access.checkStart(principalOf(A, "payments"), "payments", "setup_agent", origin), String(origin)).toEqual({ allowed: false, code: "FORBIDDEN", message: SYSTEM_OWNER_NOT_ALLOWED });
+    }
   });
 
+  it("a step of a setup_agent task whose developer is the system owner stops, even with a matching setup pointer an old repair draft left", async () => {
+    const w = world();
+    await putTask(w, "t1", systemTask(A, "payments", "setup_agent"));
+    await w.store.put({ item: { ...setupAgentKey(A, "payments"), entityType: "SETUP_AGENT", orgId: A, project: "payments", taskId: "t1", requestId: "r", requestedBy: developerIdOf({ provider: SYSTEM_OWNER_PROVIDER, personId: owner }), basedOnRevision: 1, startedAt: "2026-11-17T08:00:00.000Z", limits: {} } });
+    expect(await w.access.checkStep({ taskId: "t1", developerId: owner, project: "payments" })).toEqual({ allowed: false, message: SYSTEM_OWNER_NOT_ALLOWED });
+  });
 });

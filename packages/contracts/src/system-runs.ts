@@ -4,7 +4,7 @@
 //   setup_check       free   a project's existing setup check on a fresh machine (the re-check at task start, or the night's)
 //   nightly_check     free   a night's check of a project whose upkeep is ON: the same setup check, started by the night
 //   saved_env_rebuild free   a rebuild of the project's saved image (SI-1 names it; the starter refuses it until SI-2 wires its start)
-//   repair_draft      AI     (P2) a setup-agent run drafting a fix after a check ended "setup broken"
+//   repair_draft      AI     RETIRED 2026-11-29 (owner: nothing spends AI without a person pressing a button). Never started and never live; the word stays so audit and usage rows an older release wrote still read.
 //   wiki_refresh      AI     (P2) a refresh of the stale wiki pages
 //
 // P1 starts only the two setup-check FREE kinds. The AI kinds are named here so the access rule and the origin stamp are written once; the starter refuses them until P2 turns them on.

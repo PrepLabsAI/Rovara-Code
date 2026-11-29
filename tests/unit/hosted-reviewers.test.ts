@@ -83,7 +83,7 @@ describe("hosted reviewer grants", () => {
     expect(description !== undefined).toBe(allowed);
   });
 
-  it("(a) reuses the main AI payer for member, no-origin, wiki build, repair-draft and agent tasks in both reviewer kinds", async () => {
+  it("(a) reuses the main AI payer for member, no-origin, wiki build and agent tasks in both reviewer kinds", async () => {
     const member = { kind: "member", developerId: "a".repeat(64) };
     const project = { kind: "project", project: "payments" };
     for (const { origin, purpose, payer } of [
@@ -96,16 +96,14 @@ describe("hosted reviewer grants", () => {
       { origin: "nightly", purpose: "wiki_build", payer: project },
       { origin: "chain", purpose: "wiki_build", payer: project },
       { origin: "offer", purpose: "wiki_build", payer: project },
-      { origin: "nightly", purpose: "setup_agent", payer: project },
     ]) {
       const w = await world();
       const task = { ...(await w.h.store.get(w.tk))! }; delete task["origin"];
       await w.h.store.put({ item: { ...task, ...(origin === undefined ? {} : { origin }), ...(purpose === undefined ? {} : { purpose }), developerId: systemOwnerIdOf(A, "payments") } });
       w.h.deps.systemRuns = { enabled: () => true };
-      w.h.deps.upkeepRoomCents = async () => 1;
       await setUpkeep(w, true);
       const main = await createTaskTokenDescriber(w.h.deps, w.hosted.grants).describe(w.scope);
-      expect(main).toMatchObject({ payer, ...(purpose === "setup_agent" ? { step: "repair_draft" } : {}) });
+      expect(main).toMatchObject({ payer });
       const secondGrant = await w.grant();
       expect(secondGrant).toBeDefined(); expect(secondGrant?.payer).toEqual(main?.payer);
       await designSlot(w);
@@ -113,53 +111,17 @@ describe("hosted reviewer grants", () => {
       expect(designGrant).toBeDefined(); expect(designGrant?.payer).toEqual(main?.payer);
     }
   });
-  it.each(["second_review", "design_review"])("repair-draft %s rechecks all main payer gates and refuses invalid upkeep owners", async kind => {
+  it.each(["second_review", "design_review"])("a setup run started as the project's system owner with origin nightly gets no model access in %s, whatever the gate, switch and cap room say (no automatic repair draft)", async kind => {
     const w = await world();
     await w.h.store.put({ item: { ...(await w.h.store.get(w.tk))!, origin: "nightly", purpose: "setup_agent", developerId: systemOwnerIdOf(A, "payments") } });
     if (kind === "design_review") await designSlot(w);
     const slot = kind === "design_review" ? "r1-critic" : "second_review";
-    let enabled: unknown = true;
-    w.h.deps.systemRuns = { enabled: () => { if (enabled === "throw") throw new Error("gate down"); return enabled as boolean; } };
-    let room: number | undefined = 1;
-    w.h.deps.upkeepRoomCents = async () => room;
+    w.h.deps.systemRuns = { enabled: () => true };
     await setUpkeep(w, true);
-    const descriptions = async () => {
-      const records = await w.records();
-      // A design slot replaces the ordinary invocation. Compare the same checked task's ordinary description.
-      const operation = { ...records.operation, workflowMode: "REVIEW" as const }; delete operation.designReview;
-      const main = await createTaskTokenDescriber(w.h.deps, w.hosted.grants).describe(w.scope, { ...records, operation });
-      return [main, await w.grant(slot)];
-    };
-    const open = await descriptions();
-    for (const answer of open) expect(answer).toMatchObject({ payer: { kind: "project", project: "payments" }, origin: "nightly" });
-    expect(open[0]?.step).toBe("repair_draft");
-    for (const gate of [false, "true", "throw"]) {
-      enabled = gate;
-      expect(await descriptions()).toEqual([undefined, undefined]);
-    }
-    enabled = true;
-    const gate = w.h.deps.systemRuns; delete w.h.deps.systemRuns;
-    expect(await descriptions()).toEqual([undefined, undefined]);
-    w.h.deps.systemRuns = gate;
-    await setUpkeep(w, false);
-    expect(await descriptions()).toEqual([undefined, undefined]);
-    await setUpkeep(w, true);
-    for (const value of [undefined, 0, -1, 0.5, NaN, Infinity]) {
-      room = value;
-      expect(await descriptions()).toEqual([undefined, undefined]);
-    }
-    room = 1;
-    const readRoom = w.h.deps.upkeepRoomCents;
-    w.h.deps.upkeepRoomCents = async () => { throw new Error("room unavailable"); };
-    expect(await descriptions()).toEqual([undefined, undefined]);
-    delete w.h.deps.upkeepRoomCents;
-    expect(await descriptions()).toEqual([undefined, undefined]);
-    w.h.deps.upkeepRoomCents = readRoom;
-    for (const answer of await descriptions()) expect(answer?.payer).toEqual(open[0]?.payer);
-    for (const developerId of ["a".repeat(64), systemOwnerIdOf(A, "billing"), systemOwnerIdOf(B, "payments")]) {
-      await w.h.store.put({ item: { ...(await w.h.store.get(w.tk))!, developerId } });
-      expect(await descriptions()).toEqual([undefined, undefined]);
-    }
+    const records = await w.records();
+    const operation = { ...records.operation, workflowMode: "REVIEW" as const }; delete operation.designReview;
+    expect(await createTaskTokenDescriber(w.h.deps, w.hosted.grants).describe(w.scope, { ...records, operation })).toBeUndefined();
+    expect(await w.grant(slot)).toBeUndefined();
   });
   it.each(["linear", "invalid"])("both main and reviewer refuse unresolved origin %s even for a wiki build", async origin => {
     const w = await world();

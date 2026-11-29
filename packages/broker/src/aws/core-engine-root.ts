@@ -88,7 +88,6 @@ import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hos
 import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/setup-agent/eval-plan-source.js";
 import { createEvalStandInDescriptorSource } from "../core/setup-agent/eval-stand-in-descriptor.js";
-import { setupAgentKey } from "../core/setup-agent/keys.js";
 import { boundEvalMonthlyCap, boundEvalProviderConnected } from "../core/setup-agent/eval-reservation.js";
 import { createEvalWrapperTargets } from "../core/setup-agent/eval-wrapper-targets.js";
 import { createEvalEnvironmentSource, evalSavedEnvDepsOf, repositoryPathsOf, type EvalEnvironmentSource } from "../core/setup-agent/eval-environment-source.js";
@@ -105,7 +104,6 @@ import { createLessonsSlackSwitchApi, type LessonsSlackSwitchApi } from "../core
 import { createKnowledgeSwitchApi, type KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedSystemRunsFor, hostedUpkeepOn, readSystemRunsSwitch, upkeepAvailableFor } from "../core-host/system-runs.js";
 import { createHostedAutomationStop, createHostedWikiRefresh } from "../core-host/wiki-refresh.js";
-import { createHostedSetupRepair } from "../core-host/setup-repair.js";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { queueSetupBroken } from "../core/notify/attention.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
@@ -119,8 +117,7 @@ import { addChatThreadInput } from "../core-host/chat-thread-input.js";
 import { readSetupBrokenNotice } from "../core/setup-agent/repair-view.js";
 import { admissionEnforcesCost } from "../core/automation/run-seam.js";
 import { upkeepPauseHooks } from "../core/upkeep/wiring.js";
-import { upkeepIsOn } from "../core/upkeep/settings.js";
-import { readUpkeepCap, upkeepRoomCentsOf, type UpkeepCapReader } from "../core/upkeep/cap.js";
+import { readUpkeepCap, type UpkeepCapReader } from "../core/upkeep/cap.js";
 import { upkeepCapReaderFromEnvironment } from "../core-host/upkeep-cap-http.js";
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { listProjectMembers } from "./admin-actions.js";
@@ -147,7 +144,7 @@ import type { LessonsHost } from "../lessons/host-glue.js";
 import { wikiToolsGate } from "../lessons/local-tools.js";
 import { DocumentLocalToolsSettings } from "../lessons/document-settings.js";
 import { mayUseProject } from "../developer/task-project-access.js";
-import { SYSTEM_OWNER_NOT_ALLOWED, isSystemPrincipal, systemStartVerdict, systemStepVerdict, type SetupRepairMark, type WikiRefreshMark } from "../core/system-runs/access.js";
+import { SYSTEM_OWNER_NOT_ALLOWED, isSystemPrincipal, systemStartVerdict, systemStepVerdict, type WikiRefreshMark } from "../core/system-runs/access.js";
 import { readWikiBuildPointer } from "../core/wiki-build/run.js";
 import { Membership, companyMembershipFromDynamo, membershipKey, ownPartitionRow } from "./company-check.js";
 import { grantKeyFor, namedCompany } from "./company-layout.js";
@@ -301,8 +298,7 @@ export interface BrokerCoreRootInputs {
   offeredModels?: OfferedModelsReader;
   /**
    * L4-SR1: the gateway's own answer about one company's projects' nightly upkeep caps (core/upkeep/cap.ts; the contract is `UpkeepCapReadSchema`, a service read on the gateway). Absent, it is built from the environment
-   * where the gateway's origin and the task-token signer are configured, and where that gateway does not answer the read nothing that spends AI starts by itself. L4-SR2b: the automatic repair draft's room check is
-   * read from this same reader (`upkeepRoomCentsOf`, core/upkeep/cap.ts), fresh each time: there is no second source of the project's remaining room.
+   * where the gateway's origin and the task-token signer are configured, and where that gateway does not answer the read nothing that spends AI starts by itself.
    */
   upkeepCap?: (companyId: OrgId) => UpkeepCapReader | undefined;
   /**
@@ -528,21 +524,12 @@ export function hostedTaskAccess(inputs: {
   setupRunStanding?: (personId: string, companyId: OrgId, project: string) => Promise<SetupRunStanding>;
   /** L4-P1 (owner DEC 254zzl): whether this company's SystemRuns flag is on, read now. With it, a project's SYSTEM OWNER is accepted for the closed list of system purposes (core/system-runs/access.ts) and for nothing else; members' rules are unchanged. Absent: never. */
   systemRunsOn?: () => boolean | Promise<boolean>;
-  /** L4-SR2: whether a project's own upkeep switch is on, read now (a repair draft is accepted only while it is). Absent: off. */
-  upkeepOn?: (project: string) => boolean | Promise<boolean>;
 }): TaskAccess {
   // The gate may read the company's consent (async): it is settled once per decision, and anything but an explicit true is off (a gate that throws is off).
   const settledOn = async (gate: (() => boolean | Promise<boolean>) | undefined): Promise<(() => boolean) | undefined> => {
     if (gate === undefined) return undefined;
     let on = false;
     try { on = (await gate()) === true; } catch { on = false; }
-    return () => on;
-  };
-  // The project's upkeep switch, settled once per decision; anything but an explicit true (a throw included) is off.
-  const settledUpkeep = async (project: string): Promise<(() => boolean) | undefined> => {
-    if (inputs.upkeepOn === undefined) return undefined;
-    let on = false;
-    try { on = (await inputs.upkeepOn(project)) === true; } catch { on = false; }
     return () => on;
   };
   const liveMember = async (personId: string) => {
@@ -581,21 +568,12 @@ export function hostedTaskAccess(inputs: {
     const pointer = await readWikiBuildPointer(store, inputs.companyId, project).catch(() => undefined);
     return pointer === undefined ? undefined : { taskId: pointer.taskId, unattended: pointer.unattended === true, requestedBy: pointer.requestedBy };
   };
-  const readSetupRepairMark = async (store: DocumentStore, project: string): Promise<SetupRepairMark | undefined> => {
-    const pointer = await store.get(setupAgentKey(inputs.companyId, project)).catch(() => undefined);
-    const valid = pointer?.["entityType"] === "SETUP_AGENT" && pointer["orgId"] === inputs.companyId && pointer["project"] === project
-      && typeof pointer["taskId"] === "string" && typeof pointer["requestedBy"] === "string";
-    return valid ? { taskId: pointer["taskId"] as string, requestedBy: pointer["requestedBy"] as string } : undefined;
-  };
   const checkSystemOwnerStep = async (task: { taskId: string; developerId: string; project: string }): Promise<{ allowed: true } | { allowed: false; message: string }> => {
     const store = inputs.storage === undefined ? undefined : await inputs.storage();
     const stored = store === undefined ? undefined : await store.get({ pk: `DEVTASK#${task.taskId}`, sk: "META" });
     // A wiki refresh's mark: the project's build pointer, read only for a wiki purpose (never for the free kinds), and only this company's (`readWikiBuildPointer` checks company and project).
     const wikiRefreshMark = store !== undefined && stored?.["purpose"] === "wiki_build" ? await readWikiRefreshMark(store, task.project) : undefined;
-    // A repair draft's mark: the project's setup pointer (read only for a setup purpose; `readSetupAgentPointer` checks company and project), and the project's upkeep switch, read now.
-    const setupRepairMark = store !== undefined && stored?.["purpose"] === "setup_agent" ? await readSetupRepairMark(store, task.project) : undefined;
-    const upkeepOn = stored?.["purpose"] === "setup_agent" ? await settledUpkeep(task.project) : undefined;
-    return systemStepVerdict({ companyId: inputs.companyId, systemRunsOn: await settledOn(inputs.systemRunsOn), wikiRefreshMark, setupRepairMark, upkeepOn }, task, stored).allowed ? { allowed: true } : { allowed: false, message: SYSTEM_OWNER_NOT_ALLOWED };
+    return systemStepVerdict({ companyId: inputs.companyId, systemRunsOn: await settledOn(inputs.systemRunsOn), wikiRefreshMark }, task, stored).allowed ? { allowed: true } : { allowed: false, message: SYSTEM_OWNER_NOT_ALLOWED };
   };
   const checkManagedPurposeStep = async (task: { taskId: string; developerId: string; project: string }): Promise<{ allowed: true } | { allowed: false; message: string } | undefined> => {
     if (inputs.setupRunStanding === undefined || inputs.storage === undefined) return undefined;
@@ -611,7 +589,7 @@ export function hostedTaskAccess(inputs: {
     provesProjectGrant: true,
     async checkStart(principal, project, purpose, origin) {
       // A system owner (by its id shape or its provider) is decided by the system rule alone: it is never a member and never falls through to the member rules.
-      if (isSystemPrincipal(principal)) return systemStartVerdict({ companyId: inputs.companyId, systemRunsOn: await settledOn(inputs.systemRunsOn), upkeepOn: purpose === "setup_agent" ? await settledUpkeep(project) : undefined }, principal, project, purpose, origin).allowed ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SYSTEM_OWNER_NOT_ALLOWED };
+      if (isSystemPrincipal(principal)) return systemStartVerdict({ companyId: inputs.companyId, systemRunsOn: await settledOn(inputs.systemRunsOn) }, principal, project, purpose, origin).allowed ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: SYSTEM_OWNER_NOT_ALLOWED };
       if (principal.companyId !== inputs.companyId || (await liveMember(principal.personId)) === undefined) return { allowed: false, code: "FORBIDDEN", message: NOT_A_MEMBER_HERE };
       return (await inputs.projectGrant(principal.personId, project, inputs.companyId)) ? { allowed: true } : { allowed: false, code: "FORBIDDEN", message: NO_PROJECT_GRANT };
     },
@@ -1028,8 +1006,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }) },
       access: hostedTaskAccess({ membershipOf, projectGrant, companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
-        // L4-SR2: a repair draft is accepted only while the project's own upkeep switch is on (read now, at the start and at every step).
-        upkeepOn: (project) => upkeepIsOn({ store: registry.require("storage"), companyId }, project), people: taskPeople }),
+        people: taskPeople }),
       repositoryCredential: inputs.repositoryCredential,
       repositoryGrantKey: inputs.repositoryGrantKey,
       now,
@@ -1101,22 +1078,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           flow.deps.milestones = milestones;
           milestonesByCompany.set(companyId, milestones);
         };
-        const buildSetupRepair = (upkeep: ReturnType<typeof upkeepPartsFor>, modelConfigured: () => boolean, upkeepRoom: (project: string) => Promise<number | undefined>) => {
-          const repair = switchCovers(systemRunsFlag.value, companyId)
-            ? createHostedSetupRepair({
-              flow: flow.deps, companyId, now: () => now().getTime(), gate: upkeep.gate, admission: flow.deps.admission, modelAccessConfigured: modelConfigured,
-              readFile: (repository, path, commit, readOptions) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } })
-                .fileAtRevision({ url: repository.url }, path, commit, { orgId: companyId }, { ...(readOptions.untilLine === undefined ? {} : { untilLine: readOptions.untilLine }), timeoutMs: readOptions.timeoutMs, maxBytes: 262_144 }),
-              room: upkeepRoom,
-              onUpkeepPaused: (scope, reason) => upkeep.pauses.onRunPaused(scope, reason), log,
-            })
-            : undefined;
-          if (repair !== undefined) {
-            flow.deps.afterSetupBroken = repair.hook;
-            flow.deps.upkeepRoomCents = upkeepRoom;
-          }
-          return repair;
-        };
         const buildProvidedServiceWiring = (milestones: DocumentMilestones | undefined, lessons: CoreLessons | undefined, upkeep: ReturnType<typeof upkeepPartsFor>): Parameters<NonNullable<BrokerCoreRootInputs["services"]>>[3] => ({
           ...wiring,
           ...(attention === undefined && inputs.chatThreads === undefined ? {} : { notification: {
@@ -1178,10 +1139,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const modelConfigured = (): boolean => { try { return modelGateway() !== undefined; } catch { return false; } };
         // A wiki build whose pinned commit is gone from the default branch (a rewrite) is started again ONCE over a new snapshot, with no person asked (the broker has the code host; the dispatcher wires nothing).
         flow.deps.wikiBuildResnapshot = hostedWikiResnapshot({ flow: flow.deps, companyId, now: () => now().getTime(), map: wikiMapForNight, standing: setupRunStanding, modelAccessConfigured: modelConfigured });
-        // L4-SR2: the automatic repair draft, only where the ceiling covers the company (nothing is built otherwise). Its start is behind the effective gate, the project's upkeep switch, an enforced cap with room and the access rule's marks.
-        // L4-SR2b: the project's remaining room is the gateway's own answer (the SAME reader as the night's cap signal), read fresh at the draft's start and at every model token's mint; any doubt is no room.
-        const upkeepRoom = (project: string): Promise<number | undefined> => upkeepRoomCentsOf(upkeepCapFor(companyId), project, now().getTime(), companyId);
-        const repair = buildSetupRepair(upkeep, modelConfigured, upkeepRoom);
         const systemRuns = createHostedSystemRuns({
           flow, companyId, flag: systemRunsFlag.value, now: () => now().getTime(), log,
           enforcesDollars: admissionEnforcesCost(flow.deps.admission), paused: (input) => upkeep.pauses.paused(input), cap: upkeepCapFor(companyId),
@@ -1197,7 +1154,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L6a: the project setting is off by default; the service is bound to this runtime's company.
           "after-merge": afterMerge,
           // L4-P2: where the ceiling covers the company: the night, and the sweep that settles an unattended run's reservation and stops one that outlived its minutes.
-          ...(systemRuns === undefined ? {} : { upkeep: systemRuns.service, "automation-stop": createHostedAutomationStop({ flow: flow.deps, companyId, admission: flow.deps.admission, now: () => now().getTime(), log, repairs: repair }) }),
+          ...(systemRuns === undefined ? {} : { upkeep: systemRuns.service, "automation-stop": createHostedAutomationStop({ flow: flow.deps, companyId, admission: flow.deps.admission, now: () => now().getTime(), log }) }),
           "person-erase-resume": { pass: async ({ budgetMs }) => await resumeErases(companyId, budgetMs) },
           // The admission's own hold sweep (lane L8) is always this one: a deployment's services never replace the sweep of the holds this admission takes.
           "admission-hold-sweep": coreMoneyWiring(registry, companyId, now).holdSweep,

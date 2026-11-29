@@ -70,8 +70,8 @@ async function taskScopeOf(flow: TaskFlowDeps, task: NonNullable<Awaited<ReturnT
   const workspace = await readWorkspace(flow, task.workspaceId);
   const operation = (await workspaceOperations(flow, task.workspaceId)).filter((entry) => entry.kind === "task").at(-1);
   if (workspace === undefined || operation === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
-  const resolved = await taskPayerOf(flow, { operation, workspace, task });
-  if (resolved === undefined || resolved.repairDraft) throw new Error(TIER_REVIEW_CALL_FAILED);
+  const resolved = await taskPayerOf({ operation, workspace, task });
+  if (resolved === undefined) throw new Error(TIER_REVIEW_CALL_FAILED);
   return { ...resolved, workspaceId: workspace.id, operationId: operation.id, fence: operation.fence, records: { operation, workspace, task } };
 }
 
