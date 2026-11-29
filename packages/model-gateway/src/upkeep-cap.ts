@@ -26,7 +26,7 @@ export const UPKEEP_PAUSE_MESSAGES: Readonly<Record<UpkeepPauseReason, string>> 
   monthly_limit: "This project's monthly nightly upkeep limit is used up, so upkeep is paused until next month.",
   cost_too_high: "One upkeep call of this size cannot fit this project's monthly upkeep limit.",
 });
-export const upkeepPaused = (reason: UpkeepPauseReason): RouteRefusal => ({ ok: false, status: 422, code: "upkeep_paused", message: UPKEEP_PAUSE_MESSAGES[reason], headers: { [UPKEEP_PAUSE_HEADER]: reason } });
+export const upkeepPaused = (reason: UpkeepPauseReason): RouteRefusal => ({ ok: false, status: 422, code: "upkeep_paused", message: UPKEEP_PAUSE_MESSAGES[reason], headers: { [UPKEEP_PAUSE_HEADER]: reason }, limit: "upkeep" });
 
 /** The project's own upkeep limit, micro-dollars: undefined when it has none (the default applies), null when the stored item does not read (the caller refuses). A failed read throws. */
 export interface UpkeepLimits { limitFor(cid: string, pid: string, signal?: AbortSignal): Promise<number | null | undefined> }

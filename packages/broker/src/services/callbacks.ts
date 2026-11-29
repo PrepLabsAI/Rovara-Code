@@ -37,6 +37,7 @@ import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.
 import { iso } from "../core/task-flow/support.js";
 import { parseKnowledgeCommit } from "../core/meta-repo/prepare-meta.js";
 import { setupOfResult } from "../core/setup-agent/outcome.js";
+import { stopOfBody } from "../core/task-flow/typed-stop.js";
 import { PLAN_RETENTION } from "../core/plan/store.js";
 import { processPlanAnswer } from "../core/plan/process.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -509,7 +510,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
         : operation.workflowMode === "IMPLEMENT" && typeof body["result"] === "object" && body["result"] !== null ? { kind: "built" as const, result: body["result"] }
         // A setup run that failed or was stopped may still carry what it learned (its partial proposal and summary): the broker reads that again at the end.
         : operation.workflowMode === "SETUP_AGENT" && typeof body["result"] === "object" && body["result"] !== null ? { kind: "setup-run" as const, result: body["result"] } : undefined;
-      const recorded = await recordOperationResult(deps.flow, { workspaceId, operationId, fence: capability.fence, status, ...(error === undefined ? {} : { error }), ...(outcome === undefined ? {} : { outcome }) });
+      const recorded = await recordOperationResult(deps.flow, { workspaceId, operationId, fence: capability.fence, status, ...(error === undefined ? {} : { error }), ...stopOfBody(body), ...(outcome === undefined ? {} : { outcome }) });
       return json(200, { ok: true, duplicate: recorded.duplicate });
     } catch (error) {
       if (error instanceof AgentXError) savedResult = error.code;

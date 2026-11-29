@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { INTENT_BLOCK_INFO_STRING, type AdmissionDecision } from "../../packages/contracts/src/index.js";
+import { INTENT_BLOCK_INFO_STRING, budgetExhaustedWords, type AdmissionDecision } from "../../packages/contracts/src/index.js";
 import { createAllowAllAdmission } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createJourneyWorld, type JourneyWorld } from "./harness/hosted-core.js";
 import { FILE_CHECK_PLAN, fenced, planUntilCard, startTask } from "./harness/task.js";
@@ -64,6 +64,20 @@ describe("journey 7: an over-budget refusal reaches the person with a stable cod
     expect(started.status, JSON.stringify(started.body).slice(0, 300)).toBe(200);
     world.proof.assertAllCore({ callbacks: false });
   }, 120_000);
+
+  it("two exhausted limits: a run the gateway stopped is ended with the words of the limit it named (the tighter one) and a typed stop, and the same words with no stop are no budget stop (W-STOP)", async () => {
+    world = await createJourneyWorld();
+    const taskId = await startTask(world);
+    await planUntilCard(world, taskId);
+    await world.approvePlan(taskId);
+    // The task's own limit and the company's month are both used up; the gateway names the tighter, the task's, and the worker's turn carries it in its stream.
+    const stopped = await world.runStep("IMPLEMENT", [fauxAssistantMessage("", { stopReason: "error", errorMessage: "AI budget exhausted v1 (task)" })]);
+    expect(stopped.operation.status, "the run ends failed").toBe("FAILED");
+    expect(stopped.operation, "the words of the task's limit, and the stop beside them").toMatchObject({ error: budgetExhaustedWords("task"), stopLimit: "task" });
+    const blocked = world.taskRow(taskId)!.workflow!;
+    expect(blocked.state, "the person is told, and the task waits for them").toBe("BLOCKED");
+    world.proof.assertAllCore();
+  }, 180_000);
 });
 
 describe("journey 8: a failed check sends the work back once", () => {

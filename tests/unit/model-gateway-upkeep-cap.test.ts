@@ -35,10 +35,11 @@ function gateway(options: { caps?: Partial<Caps>; noLimits?: boolean } = {}) {
 }
 const sc = (cid = cidA, pid = "web"): MeterScope => ({ ...agentScope, cid, pid });
 const row = async (g: ReturnType<typeof gateway>, item: string, s: MeterScope, upkeep = false) => (await g.meter.read(s, upkeep ? { upkeep: true } : undefined)).find((r) => r.item === item);
-const error = (sink: MemorySink) => (JSON.parse(sink.text()) as { error: { type: string; message: string } }).error;
+const error = (sink: MemorySink) => (JSON.parse(sink.text()) as { error: { type: string; message: string; limit?: string } }).error;
 const expectPaused = (sink: MemorySink, reason: keyof typeof UPKEEP_PAUSE_MESSAGES) => {
   expect(sink.status).toBe(reason === "no_budget" || reason === "cost_too_high" || reason === "monthly_limit" ? 422 : 0);
-  expect(error(sink)).toEqual({ type: "upkeep_paused", message: UPKEEP_PAUSE_MESSAGES[reason] });
+  // W-STOP: the limit rides beside the unchanged words.
+  expect(error(sink)).toEqual({ type: "upkeep_paused", message: UPKEEP_PAUSE_MESSAGES[reason], limit: "upkeep" });
   expect(sink.headers[UPKEEP_PAUSE_HEADER]).toBe(reason);
 };
 /** What one call holds and finally costs (a probe run on a fresh gateway). */

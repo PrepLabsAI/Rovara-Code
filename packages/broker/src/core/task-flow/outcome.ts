@@ -2,7 +2,7 @@
 // (Cloud's `aws/broker/terminal-result.ts`, not ported here: there is no object-storage port yet) and hands the flow one of these.
 import type { PlanUnreadableCategory } from "../../developer/plan-check-summary.js";
 import type { PlanSelfCheckState } from "../../developer/plan-self-check.js";
-import type { PlanDocument, SetupOutcome, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
+import type { PlanDocument, SetupOutcome, Stop, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
 
 export type StepOutcome =
   /** The workspace is prepared; `base` is the commit each repository was checked out at. */
@@ -42,5 +42,7 @@ export interface OperationResult {
   fence: number;
   status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED";
   error?: string;
+  /** W-STOP: the spending limit that stopped the run (typed; the worker sends it beside the error's words). */
+  stop?: Stop;
   outcome?: StepOutcome;
 }

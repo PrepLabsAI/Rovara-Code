@@ -146,29 +146,31 @@ export type DeveloperTaskFailureCategory = z.infer<typeof DeveloperTaskFailureCa
 
 /**
  * Task 16: what a task says when its AI budget ran out and the limit is not named (an agent's, a chain's or a testing allowance, or a refusal that does not say which); the broker reads the category from it.
- * A refusal that names its limit ends with that limit's own words (`budgetExhaustedWords`), and `isBudgetExhaustedMessage` reads both as the same stop.
+ * A refusal that names its limit ends with that limit's own words (`budgetExhaustedWords`); which limit stopped a run travels as a typed `stop` (budget-stop.ts), never read back out of these words.
  */
 export const BUDGET_EXHAUSTED_FAILURE_MESSAGE = "Stopped: the AI budget for this task ran out. Raise the budget and choose Continue to resume.";
 
 /**
  * Lead 4 TA12: which limit a stopped run reached. The first four are the gateway's refusals (Key= task, Project= project month, Team= company month, User= the person's month); `company_day` is the install's
- * own day limit. Fixed words only, so a customer can tell which limit and what to do, never a figure of ours.
+ * own day limit. W-STOP adds `upkeep` (nightly upkeep's own monthly limit, the gateway's `Upkeep=` refusal) and `project_task` (the project's per-task limit, which lowers the task cap: the broker's own stop, worded the same
+ * when a start is refused and when a run is stopped). Fixed words only, so a customer can tell which limit and what to do, never a figure of ours.
  */
-export const BUDGET_LIMIT_KINDS = ["task", "project", "org", "member", "company_day"] as const;
+export const BUDGET_LIMIT_KINDS = ["task", "project", "org", "member", "company_day", "upkeep", "project_task"] as const;
 export type BudgetLimitKind = typeof BUDGET_LIMIT_KINDS[number];
+/** The project's per-task limit, in one sentence for the start's refusal and the run's stop alike (the words the start's refusal has always had). */
+export const PROJECT_TASK_CAP_WORDS = "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.";
 const BUDGET_LIMIT_WORDS: Readonly<Record<BudgetLimitKind, string>> = {
   task: "Stopped: this task reached its own spending limit. A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.",
   project: "Stopped: this project reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   org: "Stopped: your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "Stopped: your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   company_day: "Stopped: your company reached today's AI spending limit. It starts again tomorrow (UTC); until then, ask whoever runs the install to raise it. Then choose Continue to resume.",
+  upkeep: "Stopped: this project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
+  project_task: PROJECT_TASK_CAP_WORDS,
 };
-const BUDGET_LIMIT_WORD_SET: ReadonlySet<string> = new Set([BUDGET_EXHAUSTED_FAILURE_MESSAGE, ...Object.values(BUDGET_LIMIT_WORDS)]);
 const isBudgetLimitKind = (value: unknown): value is BudgetLimitKind => typeof value === "string" && (BUDGET_LIMIT_KINDS as readonly string[]).includes(value);
 /** The words a run stopped at `limit` ends with; any other scope (an agent's, a chain's, a testing allowance) or none: the generic words. */
 export const budgetExhaustedWords = (limit: string | undefined): string => (isBudgetLimitKind(limit) ? BUDGET_LIMIT_WORDS[limit] : BUDGET_EXHAUSTED_FAILURE_MESSAGE);
-/** Whether `text` is one of the words a spent AI budget ends a run with (the generic ones or a limit's own). */
-export const isBudgetExhaustedMessage = (text: unknown): boolean => typeof text === "string" && BUDGET_LIMIT_WORD_SET.has(text);
 
 export type DeveloperTaskFailureStage = z.infer<typeof DeveloperTaskFailureStageSchema>;
 

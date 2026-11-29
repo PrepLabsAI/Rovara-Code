@@ -9,8 +9,8 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // The planner's words are untrusted. Nothing in them sets a severity, a tier, an approver or the cost.
 import { createHash, randomUUID } from "node:crypto";
 import {
-  isBudgetExhaustedMessage, DESIGN_REVIEW_ROUNDS_MAX, DesignReviewBindingSchema, WorkflowSnapshotSchema, addDesignUsd, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, agentXError, blockWorkflow, closeDesignReview, redactBlockReason, neutralizePacketText, queryAll, resolutionOf, workflowIsDesignReviewing, workflowRequestId,
-  type DesignCitation, type DesignFinding, type DesignReviewRound, type PinnedCommits, type WorkflowArtifact, type WorkflowSnapshot,
+  DESIGN_REVIEW_ROUNDS_MAX, DesignReviewBindingSchema, WorkflowSnapshotSchema, addDesignUsd, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, agentXError, blockWorkflow, closeDesignReview, redactBlockReason, neutralizePacketText, queryAll, resolutionOf, workflowIsDesignReviewing, workflowRequestId,
+  type DesignCitation, type DesignFinding, type DesignReviewRound, type PinnedCommits, type Stop, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
@@ -182,7 +182,7 @@ export async function plannerRunSpendUsd(ports: Pick<RoundRecordPorts, "keySpend
  */
 export async function designResolveOutcome(
   deps: TaskFlowDeps, runtime: DesignReviewRuntime, task: DeveloperTaskRecord & { workflow: WorkflowSnapshot }, operation: OperationRecord,
-  ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined }, now: string,
+  ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; stop?: Stop | undefined }, now: string,
   ports: Pick<RoundRecordPorts, "keySpend" | "closeKeys"> = roundRecordPortsOf(deps, runtime),
 ): Promise<WorkflowSnapshot> {
   // the run's measured spend joins the review's total on EVERY end (an answer, a block, a budget stop), in the same commit as the move. The total is re-read from the task here and the spend re-measured from the
@@ -194,7 +194,7 @@ export async function designResolveOutcome(
   const expectedRevision = workflow.revision;
   const asReviewed = (): WorkflowSnapshot => closeDesignReview(workflow, { expectedRevision, outcome: "finished", now });
   if (ended.status !== "SUCCEEDED") {
-    if (isBudgetExhaustedMessage(ended.error)) return asReviewed();
+    if (ended.stop !== undefined) return asReviewed();
     if (ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, now);
     if (ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, now);
     // The worker's own error text: redacted before it is cut, since the reason is read by everyone who can open the task.

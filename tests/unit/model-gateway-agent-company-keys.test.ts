@@ -155,7 +155,7 @@ describe("agent route, company-key mode (DEC 236)", () => {
     const g = companyGateway({ caps: new FixedCapsSource({ ...caps, companyMonth: 1 }) });
     const sink = await call(g.deps);
     expect(sink.status).toBe(422);
-    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company" });
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company", limit: "company" });
     expect(g.sent).toEqual([]);
   });
 

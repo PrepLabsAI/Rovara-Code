@@ -71,8 +71,8 @@ describe("gateway catch-up proof", () => {
 
   it("fails on one changed byte in a copied source file", async () => {
     const tree = plantTree();
-    edit(tree, "packages/model-gateway/src/server.ts", (text) => `${text} `);
-    expect(await failures(tree)).toEqual(["exact: packages/model-gateway/src/server.ts differs from Cloud at afb494e75"]);
+    edit(tree, "packages/model-gateway/src/price.ts", (text) => `${text} `);
+    expect(await failures(tree)).toEqual(["exact: packages/model-gateway/src/price.ts differs from Cloud at afb494e75"]);
   });
 
   it("fails on one changed byte in a copied test, a fixture, the image files and the base tsconfig", async () => {
@@ -165,7 +165,7 @@ describe("gateway catch-up proof", () => {
 
   it("fails on a divergence record that is Cloud's own pinned blob (stale: it would hide Cloud's next change), and on a record for a file the manifest does not carry", async () => {
     const tree = plantTree();
-    const path = "packages/model-gateway/src/server.ts";
+    const path = "packages/model-gateway/src/price.ts";
     const stale: Manifest = { ...manifest, divergedFromCloud: { ...manifest.divergedFromCloud, [path]: { blob: manifest.exact[path]!, reason: "test" } } };
     expect(await failures(tree, stale)).toEqual([`divergedFromCloud: ${path} records Cloud's own pinned blob (a stale divergence: remove the entry)`]);
     const unknown: Manifest = { ...manifest, divergedFromCloud: { ...manifest.divergedFromCloud, "packages/model-gateway/src/not-there.ts": { blob: blobId(Buffer.from("x")), reason: "test" } } };
@@ -188,9 +188,9 @@ describe("gateway catch-up proof", () => {
     const clean = spawnSync(process.execPath, [script, "check"], { cwd: repo, encoding: "utf8" });
     expect([clean.status, clean.stdout.trim().split("\n").pop()]).toEqual([0, "gateway catch-up proof: PASS"]);
     const tree = plantTree();
-    edit(tree, "packages/model-gateway/src/server.ts", (text) => text.replace("a", "b"));
+    edit(tree, "packages/model-gateway/src/price.ts", (text) => text.replace("a", "b"));
     const broken = spawnSync(process.execPath, [script, "check", "--root", tree], { cwd: repo, encoding: "utf8" });
     expect(broken.status).toBe(1);
-    expect(broken.stdout).toContain("FAIL exact: packages/model-gateway/src/server.ts differs from Cloud at afb494e75");
+    expect(broken.stdout).toContain("FAIL exact: packages/model-gateway/src/price.ts differs from Cloud at afb494e75");
   });
 });

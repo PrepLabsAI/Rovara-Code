@@ -39,9 +39,9 @@ for (const [name, make] of [["InMemoryMeter", memoryPair], ["DynamoMeter at the 
       const { agent, product } = make();
       const p = await product.reserve({ scope: productScope, caps: productCaps(100), estimateMicros: 60 }); expect(p.ok).toBe(true);
       expect(await company(agent)).toMatchObject({ reservedMicros: 60, committed: 60, spentMicros: 0 });
-      expect(await agent.reserve({ scope: agentScope, caps: agentCapsOf(100), estimateMicros: 41 })).toEqual({ ok: false, reason: "cap", item: "company", held: true });
+      expect(await agent.reserve({ scope: agentScope, caps: agentCapsOf(100), estimateMicros: 41 })).toMatchObject({ ok: false, reason: "cap", item: "company", held: true, limit: { item: "company" } });
       expect((await agent.reserve({ scope: agentScope, caps: agentCapsOf(100), estimateMicros: 40 })).ok).toBe(true);
-      expect(await product.reserve({ scope: productScope, caps: productCaps(100), estimateMicros: 1 })).toEqual({ ok: false, reason: "cap", item: "company", held: true });
+      expect(await product.reserve({ scope: productScope, caps: productCaps(100), estimateMicros: 1 })).toMatchObject({ ok: false, reason: "cap", item: "company", held: true, limit: { item: "company" } });
       // The product meter's own rows stay its own: only three rows, none of them the combined row.
       expect((await product.read(productScope)).map((row) => row.item)).toEqual(["task", "project", "company"]);
       expect((await company(product, productScope)).reservedMicros).toBe(60);

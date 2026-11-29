@@ -13,7 +13,7 @@
 //
 // Absent `moneyStop` (the laptop, and any install that does not wire it), Stop, close and dispatch are exactly as before.
 import { createHash } from "node:crypto";
-import { AGENTX_PROTOCOL_VERSION, budgetExhaustedWords, change, when, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
+import { AGENTX_PROTOCOL_VERSION, budgetExhaustedWords, change, when, type Stop, type WorkerInvocation, type TransactItem } from "@agentx/contracts";
 import { CallbackCapabilities } from "../../callbacks.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { workspaceKeys } from "./workspace-location.js";
@@ -29,9 +29,9 @@ const FLUSH_POLL_MS = 250;
 /** A cancel capability for no callback at all: the cancel is answered on its own request. */
 const CANCEL_CAPABILITY_SECONDS = 120;
 
-/** Why a run was stopped for money: the cap it reached, or spend that could not be read as dollars. */
-export type SpendStopCode = "task_cap" | "company_day_cap" | "spend_unknown";
-const SPEND_STOP_CODES: ReadonlySet<string> = new Set<SpendStopCode>(["task_cap", "company_day_cap", "spend_unknown"]);
+/** Why a run was stopped for money: the cap it reached (the install's task cap, the project's own per-task limit when that is the lower, or the company's day), or spend that could not be read as dollars. */
+export type SpendStopCode = "task_cap" | "project_task_cap" | "company_day_cap" | "spend_unknown";
+const SPEND_STOP_CODES: ReadonlySet<string> = new Set<SpendStopCode>(["task_cap", "project_task_cap", "company_day_cap", "spend_unknown"]);
 export const isSpendStopCode = (value: unknown): value is SpendStopCode => typeof value === "string" && SPEND_STOP_CODES.has(value);
 
 /** The short words of a task's own stop, where a line is only a reason (a reviewer that did not run for want of room). The run's own end says which limit (`spendStopReason`). */
@@ -39,7 +39,10 @@ export const SPEND_STOP_REASON = "Stopped: this task reached its spending limit"
 /** The fixed words a run stopped because its spend could not be read ends with. */
 export const SPEND_UNKNOWN_STOP_REASON = "Stopped: this task's spending could not be worked out";
 /** The fixed words a run's end carries: the limit it reached (the task's own, or the company's day) and what to do (lead 4 TA12), or that its spend could not be read. */
-export const spendStopReason = (code: SpendStopCode): string => (code === "spend_unknown" ? SPEND_UNKNOWN_STOP_REASON : budgetExhaustedWords(code === "company_day_cap" ? "company_day" : "task"));
+const SPEND_STOP_LIMITS = { task_cap: "task", project_task_cap: "project_task", company_day_cap: "company_day" } as const;
+/** The typed stop of a spend stop (W-STOP): the limit the cap was. Spend that could not be read is no limit. */
+export const spendStopOf = (code: SpendStopCode): Stop | undefined => (code === "spend_unknown" ? undefined : { limit: SPEND_STOP_LIMITS[code] });
+export const spendStopReason = (code: SpendStopCode): string => (code === "spend_unknown" ? SPEND_UNKNOWN_STOP_REASON : budgetExhaustedWords(SPEND_STOP_LIMITS[code]));
 
 export interface MoneyStop {
   /** Accepted-close accounting: stage the immutable amount AND hold closure in the close's receipt transaction. */

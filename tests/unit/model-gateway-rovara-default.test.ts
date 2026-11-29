@@ -295,20 +295,20 @@ describe("agent route: two companies", () => {
 });
 
 describe("agent route: every cap still applies to Rovara-AI spend (default source)", () => {
-  const refusedFor = async (caps: Partial<Caps>, words: string) => {
+  const refusedFor = async (caps: Partial<Caps>, words: string, limit: string) => {
    for (const cid of [cidA, cidB]) {
     const g = gateway({ caps });
     const sink = await call(g.deps, requestBody, mint({ cid }));
     expect(sink.status).toBe(422);
-    expect(error(sink)).toEqual({ type: "budget_exceeded", message: words });
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: words, limit });
     expect(g.rovaraSent).toEqual([]);
     for (const row of await g.meter.read({ ...agentScope, cid })) expect(row.committed).toBe(0);
    }
   };
-  it("task cap", () => refusedFor({ task: 0 }, "Budget has been exceeded! Key=task"));
-  it("person cap", () => refusedFor({ personMonth: 0 }, "ExceededBudget: User=person"));
-  it("project cap", () => refusedFor({ projectMonth: 0 }, "Budget has been exceeded! Project=project"));
-  it("company cap", () => refusedFor({ companyMonth: 0 }, "Budget has been exceeded! Team=company"));
+  it("task cap", () => refusedFor({ task: 0 }, "Budget has been exceeded! Key=task", "task"));
+  it("person cap", () => refusedFor({ personMonth: 0 }, "ExceededBudget: User=person", "person"));
+  it("project cap", () => refusedFor({ projectMonth: 0 }, "Budget has been exceeded! Project=project", "project"));
+  it("company cap", () => refusedFor({ companyMonth: 0 }, "Budget has been exceeded! Team=company", "company"));
 
   it("upkeep cap: a nightly call is held to the project's upkeep limit and is never sent past it", async () => {
     const g = gateway({ upkeepLimits: { limitFor: async () => 0 } });

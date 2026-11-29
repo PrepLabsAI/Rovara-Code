@@ -9,7 +9,7 @@ import { holdKey } from "../../packages/broker/src/core/cost/holds.js";
 import {
   PROJECT_TASK_CAP_REACHED, SPEND_UNKNOWN, TASK_CAP_REACHED, createHostedAdmission, createHostedLedger, runSpendState, taskCapOf, type HostedAdmissionSettings, type ProjectTaskCap,
 } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { RUN_START_ACTION } from "../../packages/broker/src/core/task-flow/money-stop.js";
+import { RUN_START_ACTION, isSpendStopCode, spendStopReason } from "../../packages/broker/src/core/task-flow/money-stop.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { enginePolicyHook, hostedRoundCap } from "../../packages/broker/src/aws/core-engine-root.js";
 import { projectTaskCapReader } from "../../packages/broker/src/aws/project-settings.js";
@@ -67,9 +67,20 @@ describe("a project's own per-task limit lowers the task cap", () => {
     expect(await heldMicros(w, A, staged.decision.allowed ? staged.decision.reservationId : undefined)).toBe(2_000_000);
     await w.book(A, taskId, 2_000_000);
     const again = await w.admission.stage({ ...w.startRequest(A, taskId, "web"), idempotencyKey: `task.start:${taskId}:2` });
-    expect(again.decision).toEqual({ allowed: false, code: "task_cap", message: PROJECT_TASK_CAP_REACHED });
+    expect(again.decision).toEqual({ allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED });
     expect(again.items).toEqual([]);
     expect(w.asked.every((entry) => entry === `${A}/web`)).toBe(true);
+  });
+
+  it("a run stopped at the project's limit says so, in the same words as the start's refusal (W-STOP: one wording on admit and on run-stop)", async () => {
+    const w = setup({ [`${A}/web`]: 2_000_000 });
+    const taskId = await w.task(A, "web");
+    await w.book(A, taskId, 2_000_000);
+    // The booking reads the task's state without the project's name (the task's own row names it).
+    expect(await w.state(A, taskId)).toBe("project_task_cap");
+    expect(await w.runStart(A, taskId, "web")).toEqual({ allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED });
+    expect(spendStopReason("project_task_cap")).toBe(PROJECT_TASK_CAP_REACHED);
+    expect(isSpendStopCode("project_task_cap")).toBe(true);
   });
 
   it("a limit at or above the install's cap, or none, leaves the install's cap and its words", async () => {
@@ -158,7 +169,8 @@ describe("races and the task's own project (L2-5 b mutants)", () => {
     const w = setup({ [`${A}/web`]: 1_000_000, [`${A}/api`]: 9_000_000 });
     const taskId = await w.task(A, "web");
     await w.book(A, taskId, 1_000_000);
-    expect(await w.state(A, taskId, "web")).toBe("task_cap");
+    // W-STOP: a project's per-task limit that bound is its own stop, never the install's task cap.
+    expect(await w.state(A, taskId, "web")).toBe("project_task_cap");
     expect(await w.state(A, taskId, "api")).toBe("spend_unknown");
     expect(await w.state(A, taskId, "not a name!")).toBe("spend_unknown");
     expect(w.asked).toEqual([`${A}/web`]);

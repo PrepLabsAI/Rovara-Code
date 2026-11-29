@@ -9,7 +9,7 @@ import { GATEWAY_COMPANY_KEY_PREFIX, GATEWAY_LEDGER_INDEXES, GATEWAY_METER_INDEX
 import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
-import { checkRunReceipt, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validRunScope } from "./meter.js";
+import { bindingFailure, checkRunReceipt, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validRunScope } from "./meter.js";
 import type { BillLine, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -263,7 +263,7 @@ export class DynamoMeter implements Meter {
         if (stop?.stopped === true || classStop?.stopped === true) return { ok: false, reason: "overrun", item: "company", held: false };
         if (stop?.inFlight !== undefined) return { ok: false, reason: "busy", overrunInFlight: true };
       }
-      let blocked: Extract<ReserveResult, { reason: "cap" | "overrun" }> | undefined;
+      const failures: Array<{ item: MeterItem; held: boolean; headroomMicros: number }> = [];
       for (const [i, target] of items.entries()) {
         let row: MeterRow;
         try { row = rowOf(stored[i], target, scope.cid); } catch { return { ok: false, reason: "busy" }; }
@@ -271,10 +271,11 @@ export class DynamoMeter implements Meter {
         if (row.overrun) return { ok: false, reason: "overrun", item: target.item, held: false };
         if (!Number.isSafeInteger(row.committed + estimateMicros)) return { ok: false, reason: "busy" };
         if (target.cap !== undefined && (target.cap - estimateMicros < 0 || row.committed > target.cap - estimateMicros)) {
-          const held = row.spentMicros <= target.cap - estimateMicros;
-          if (blocked === undefined || !held) blocked = { ok: false, reason: "cap", item: target.item, held };
+          failures.push({ item: target.item, held: row.spentMicros <= target.cap - estimateMicros, headroomMicros: target.cap - (row.committed + estimateMicros) });
         }
       }
+      // The tightest spend failure is named (W-STOP: not the last one); a row held only by other calls' holds never wins over one (meter.ts `bindingFailure`).
+      const blocked = bindingFailure(failures);
       if (blocked !== undefined) return blocked;
       if (expiresSeconds !== undefined) {
         let marker: Item | undefined;

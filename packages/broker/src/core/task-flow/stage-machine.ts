@@ -13,7 +13,7 @@ import { RUN_PRICE_REFUSED_MESSAGE } from "@agentx/model-runtime/provider-failur
 import {
   AgentXError,
   agentXError,
-  ROVARA_CODE_AGENT_ID, GATEWAY_STOPS, gatewayStopOfText,
+  ROVARA_CODE_AGENT_ID, GATEWAY_STOPS, gatewayStopOfText, type Stop,
   ROVARA_AI_PAUSED_MESSAGE,
   WORKFLOW_BLOCK_REASONS,
   WorkflowSnapshotSchema,
@@ -686,7 +686,7 @@ async function pauseInstallTask(deps: TaskFlowDeps, task: TaskRecord, operation:
   return true;
 }
 
-type EndedOperation = { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; outcome?: StepOutcome | undefined };
+type EndedOperation = { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; /** W-STOP: the typed spending-limit stop of the end. */ stop?: Stop | undefined; outcome?: StepOutcome | undefined };
 type UnderstoodOutcome = Extract<StepOutcome, { kind: "understood" }>;
 type PlannedOutcome = Extract<StepOutcome, { kind: "planned" }>;
 

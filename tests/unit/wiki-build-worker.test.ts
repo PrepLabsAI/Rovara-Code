@@ -149,12 +149,16 @@ describe("money: metered spend, a ceiling that holds", () => {
     expect(answers(w)[0]).toMatchObject({ failure: "budget_used" });
   });
 
-  it("the gateway's budget-exhausted marker on a turn (the project's monthly limit ran out) is the budget stop", async () => {
+  it("the gateway's budget-exhausted marker on a turn (the project's monthly limit ran out) is the budget stop, and it names the limit the gateway named (W-STOP)", async () => {
     for (const scope of ["project", "org", "task"] as const) {
-      const w = world([pageJob("overview")], (session) => session.turn("", { input: 10, output: 1 }, { stopReason: "error", errorMessage: `AI budget exhausted (${scope})` }));
+      const w = world([pageJob("overview")], (session) => session.turn("", { input: 10, output: 1 }, { stopReason: "error", errorMessage: `AI budget exhausted v1 (${scope})` }));
       await runWikiBuild(w.input);
-      expect(answers(w)[0]).toMatchObject({ failure: "budget_used" });
+      expect(answers(w)[0]).toMatchObject({ failure: "budget_used", limit: scope });
     }
+    // The run's own ceiling is the build's own limit: no limit named.
+    const own = world([pageJob("overview", 1_000)], (session) => { session.turn("one", { input: 0, output: 0 }); });
+    await runWikiBuild(own.input);
+    expect(answers(own)[0]).not.toHaveProperty("limit");
   });
 
 });

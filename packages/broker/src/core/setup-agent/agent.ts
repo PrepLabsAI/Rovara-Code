@@ -18,8 +18,8 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
-  GATEWAY_STOP_FAILURES, gatewayStopOfText, isBudgetExhaustedMessage, SETUP_HOST_WAIT_MAX_HOURS, SETUP_RUN_LIMIT_STOPS, SETUP_RUN_REFUSED_MESSAGES, SetupRunSummarySchema, agentXError, change, SetupCarryOverSchema, effectiveSetupAgentLimits, isSetupRunLimitStop, oneLineText, sanitizeSetupProposal, standInWriterCard, when,
-  type DocumentStore, type JsonValue, type OrgId, type SetupAgentLimits, type SetupAgentWire, type SetupCarryOver, type SetupProposal, type SetupRunEndWord, type SetupRunRefusal, type SetupRunSummary, type SetupVerification, type StandInWriterCard, type StoredDocument, type TransactItem,
+  GATEWAY_STOP_FAILURES, gatewayStopOfText, SETUP_HOST_WAIT_MAX_HOURS, SETUP_RUN_LIMIT_STOPS, SETUP_RUN_REFUSED_MESSAGES, SetupRunSummarySchema, agentXError, change, SetupCarryOverSchema, effectiveSetupAgentLimits, isSetupRunLimitStop, oneLineText, sanitizeSetupProposal, standInWriterCard, when,
+  stopWords, type DocumentStore, type Stop, type JsonValue, type OrgId, type SetupAgentLimits, type SetupAgentWire, type SetupCarryOver, type SetupProposal, type SetupRunEndWord, type SetupRunRefusal, type SetupRunSummary, type SetupVerification, type StandInWriterCard, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -233,7 +233,7 @@ export function setupRunGone(input: { startedAt: string | undefined; seenAt: unk
 export interface SetupRepositories { names: string[]; urls: Record<string, string>; meta?: string | undefined }
 
 /** What the run's operation ended with. */
-export interface SetupAgentEndOutcome { status: string; result: unknown; error: string | undefined; repositories: SetupRepositories }
+export interface SetupAgentEndOutcome { status: string; result: unknown; error: string | undefined; /** W-STOP: the spending limit that stopped the run (typed), when one did. */ stop?: Stop | undefined; repositories: SetupRepositories }
 
 type StoredResult = NonNullable<TaskRecord["setupAgentResult"]>;
 
@@ -283,6 +283,11 @@ function refusalOf(error: string | undefined): SetupRunRefusal | undefined {
   return error === undefined ? undefined : (Object.keys(SETUP_RUN_REFUSED_MESSAGES) as SetupRunRefusal[]).find((name) => agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_REFUSED_MESSAGES[name]).message === error);
 }
 
+/** The words of a limit stop: when the gateway's refusal stopped the run, the words of the limit it named (the company's month is not "the setup run's own limit"); otherwise the run's own. */
+function limitStopWords(summary: SetupRunSummary): string {
+  return summary.stop === "budget_used" && summary.limit !== undefined ? stopWords({ limit: summary.limit }) : SETUP_AGENT_FAILURES[summary.stop as keyof typeof SETUP_AGENT_FAILURES];
+}
+
 /** The result for an outcome: which stop word, which fixed sentence, and what the run learned. Pure. */
 export function resultOf(task: Pick<TaskRecord, "startingRevision" | "preparedBase" | "setupAgentStop">, operation: { kind: string }, outcome: SetupAgentEndOutcome): StoredResult {
   const failed = (stop: SetupRunEndWord, failure: string, learned: { proposal?: SetupProposal; summary?: SetupRunSummary } = {}): StoredResult => ({
@@ -304,8 +309,9 @@ export function resultOf(task: Pick<TaskRecord, "startingRevision" | "preparedBa
     // DEC 254zzz491: a run the gateway refused for a company with no monthly AI limit says so in the shared words (the worker's own summary says it too, above), whichever way the end came.
     const stopped = outcome.status === "FAILED" ? gatewayStopOfText(outcome.error) : undefined;
     if (stopped !== undefined) return failed("infrastructure", SETUP_AGENT_FAILURES[stopped], kept);
-    const stop = outcome.status !== "CANCELLED" && isBudgetExhaustedMessage(outcome.error) ? "budget_used" : "infrastructure";
-    return failed(stop, SETUP_AGENT_FAILURES[stop], kept);
+    // A spent limit ends the run `budget_used` with the words of the limit that stopped it (typed, never read from the error's text); any other end could not go on.
+    if (outcome.status !== "CANCELLED" && outcome.stop !== undefined) return failed("budget_used", stopWords(outcome.stop), kept);
+    return failed("infrastructure", SETUP_AGENT_FAILURES.infrastructure, kept);
   }
   const { proposal, summary } = learned;
   // The worker ended the run itself without a person's stop (a fault): what it learned is kept, with the fixed sentence for a run that could not go on.
@@ -316,7 +322,7 @@ export function resultOf(task: Pick<TaskRecord, "startingRevision" | "preparedBa
   if (summary.stop === "changed_repository_files") return failed("changed_repository_files", SETUP_AGENT_FAILURES.changed_repository_files, { summary });
   if (proposal === undefined) {
     // A limit stop with nothing a person could use still says which limit it was; any other answer without a proposal is unreadable.
-    return isSetupRunLimitStop(summary.stop) ? failed(summary.stop, SETUP_AGENT_FAILURES[summary.stop], { summary }) : failed("infrastructure", SETUP_AGENT_FAILURES.unreadable);
+    return isSetupRunLimitStop(summary.stop) ? failed(summary.stop, limitStopWords(summary), { summary }) : failed("infrastructure", SETUP_AGENT_FAILURES.unreadable);
   }
   return { status: "ready", proposal, summary, stop: summary.stop };
 }

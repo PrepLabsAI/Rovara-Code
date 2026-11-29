@@ -339,7 +339,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         read: async () => { throw new Error("meter unavailable"); },
       };
       // No overReservation: a stage's overrun is the stage's own (product-eval.ts blocks the task when the hold is passed).
-      const stageRoute: GatewayRoute = { ...route, meter: delegate, prefix: STAGE_PREFIX };
+      // A stage call's refusal is the stage's own held budget, whichever row refused (W-STOP: the limit it names is `stage`).
+      const stageRoute: GatewayRoute = { ...route, meter: delegate, prefix: STAGE_PREFIX, capRefusal: async () => ({ ok: false, status: 422, code: "budget_exceeded", message: EVAL_STAGE_SPENT, limit: "stage" }) };
       delete (stageRoute as { overReservation?: unknown }).overReservation;
       return {
         ...stageRoute,

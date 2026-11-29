@@ -135,8 +135,19 @@ describe("questions, retry and resume", () => {
     await toRound(w);
     const round1 = await nextJob(w);
     await mintKeys(w, round1.operation);
-    await finish(w, round1.operation, undefined, "FAILED", BUDGET_EXHAUSTED_FAILURE_MESSAGE);
+    // W-STOP: the typed stop says it (the words are only what the person reads).
+    await finish(w, round1.operation, undefined, "FAILED", BUDGET_EXHAUSTED_FAILURE_MESSAGE, { limit: "other" });
     expect(await workflowOf(w)).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING", designReview: { status: "stopped_at_cap" } });
+  });
+
+  it("does not read a budget stop out of the words: the same sentence with no typed stop is a review that did not run", async () => {
+    const w = await world({ holdAnswerable: true });
+    await toRound(w);
+    const round1 = await nextJob(w);
+    await mintKeys(w, round1.operation);
+    await finish(w, round1.operation, undefined, "FAILED", BUDGET_EXHAUSTED_FAILURE_MESSAGE);
+    expect((await workflowOf(w)).designReview).not.toMatchObject({ status: "stopped_at_cap" });
+    expect((await workflowOf(w)).designReview).toMatchObject({ status: "not_run" });
   });
 });
 

@@ -158,6 +158,8 @@ describe("gateway process: serving", () => {
     await budgets(1);
     const capped = await request(gateway.server, "POST", "/v1/messages", callHeaders(), requestBody);
     expect([capped.statusCode, (JSON.parse(capped.text()) as { error: { message: string } }).error.message]).toEqual([422, "Budget has been exceeded! Key=task"]);
+    // W-STOP: the limit that stopped the call rides beside the unchanged words.
+    expect((JSON.parse(capped.text()) as { error: { limit?: string } }).error.limit).toBe("task");
     expect(f.sent()).toBe(0);
     await budgets(1_000_000_000);
     expect((await request(gateway.server, "POST", "/v1/messages", callHeaders(), requestBody)).statusCode).toBe(200);
