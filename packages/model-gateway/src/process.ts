@@ -6,7 +6,7 @@ import { credentialsFromEnvironment, type CredentialSource } from "./aws.js";
 import type { CapsSource } from "./caps.js";
 import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyLessonsSwitch, CompanyUpkeepLimits, StaticBudgetCaps, type StaticBudgetCapsConfig } from "./company-caps.js";
 import type { UpkeepLimits } from "./upkeep-cap.js";
-import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions } from "./learning-route.js";
+import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions, type LessonsSwitch } from "./learning-route.js";
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
 import { createOpenAiTransport } from "./learning-openai.js";
 import { createChatCompletionsTransport } from "./agent-openai.js";
@@ -67,9 +67,12 @@ export type GatewayEnv = Readonly<Record<string, string | undefined>>;
 export interface InstallConfig { issuer: string; jwksUrl: string; taskKids: string[] }
 /** The product route's deployed settings (deploy.ts GATEWAY_PRODUCT_ENV): all set, or the route is off. */
 export interface ProductConfig { keysTable: string; keysKeyArn: string; meter: string; ledger: string; markers: string; stages: string; vertexFederationRoleArn?: string; /** Cloud's Vertex connection test (service-call.ts), only with the Vertex role. */ macKeyArn?: string }
-/** The learning route's meter tables (GATEWAY_LEARNING_ENV): only with the product route, whose key store holds the company's account. */
+/**
+ * The learning route's meter tables (GATEWAY_LEARNING_ENV): with the product route, whose key store holds the company's account, or on a
+ * standalone install, whose own source serves a company with no key of its own (#1685).
+ */
 export interface LearningConfig { meter: string; ledger: string; markers: string }
-/** The answers route's meter tables (GATEWAY_ANSWERS_ENV): only with the product route, whose key store holds the company's account. */
+/** The answers route's meter tables (GATEWAY_ANSWERS_ENV), with the same key sources as the learning route's. */
 export type AnswersConfig = LearningConfig;
 export interface ServeConfig {
   mode: "serve";
@@ -180,6 +183,20 @@ function readStandaloneProvider(
   return provider;
 }
 
+/**
+ * The learning or answers route's meter tables (GATEWAY_LEARNING_ENV, GATEWAY_ANSWERS_ENV): all three or none. The route needs a key
+ * source (`keySource`): the product key store (a company's own account) or a standalone install's own source (#1685). Neither is a
+ * broken deploy, refused by name.
+ */
+function readRouteTables(env: GatewayEnv, names: readonly [string, string, string], table: (name: string) => string, keySource: boolean): LearningConfig | undefined {
+  if (!names.some((name) => env[name] !== undefined)) return undefined;
+  const missing = names.find((name) => env[name] === undefined);
+  if (missing !== undefined) throw new GatewayConfigError(missing);
+  if (!keySource) throw new GatewayConfigError(GATEWAY_ENV.productKeysTable);
+  const [meter, ledger, markers] = names;
+  return { meter: table(meter), ledger: table(ledger), markers: table(markers) };
+}
+
 export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
   const need: NeedEnv = (name, valid) => {
     const value = env[name];
@@ -229,24 +246,9 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     // Vertex is part of the product route: never on its own.
     throw new GatewayConfigError(GATEWAY_ENV.productKeysTable);
   }
-  const learningSet = GATEWAY_LEARNING_ENV.filter((name) => env[name] !== undefined);
-  let learning: LearningConfig | undefined;
-  if (learningSet.length > 0) {
-    const missing = GATEWAY_LEARNING_ENV.find((name) => env[name] === undefined);
-    if (missing !== undefined) throw new GatewayConfigError(missing);
-    // The company's learning account lives in the product key store: no learning route without it.
-    if (product === undefined) throw new GatewayConfigError(GATEWAY_ENV.productKeysTable);
-    learning = { meter: table(GATEWAY_ENV.learningMeterTable), ledger: table(GATEWAY_ENV.learningLedgerTable), markers: table(GATEWAY_ENV.learningMarkersTable) };
-  }
-  const answersSet = GATEWAY_ANSWERS_ENV.filter((name) => env[name] !== undefined);
-  let answers: AnswersConfig | undefined;
-  if (answersSet.length > 0) {
-    const missing = GATEWAY_ANSWERS_ENV.find((name) => env[name] === undefined);
-    if (missing !== undefined) throw new GatewayConfigError(missing);
-    // Answers run on the company's own account, which lives in the product key store: no answers route without it.
-    if (product === undefined) throw new GatewayConfigError(GATEWAY_ENV.productKeysTable);
-    answers = { meter: table(GATEWAY_ENV.answersMeterTable), ledger: table(GATEWAY_ENV.answersLedgerTable), markers: table(GATEWAY_ENV.answersMarkersTable) };
-  }
+  // #1685: a company's own account lives in the product key store; with no store, a standalone install's own source serves the route.
+  const learning = readRouteTables(env, GATEWAY_LEARNING_ENV, table, product !== undefined || standalone);
+  const answers: AnswersConfig | undefined = readRouteTables(env, GATEWAY_ANSWERS_ENV, table, product !== undefined || standalone);
   // DEC 236: whose key the agent route sends. "company" needs the product key store (the company's connected key lives there).
   let agentKeys: GatewayAgentKeyMode | undefined;
   if (env[GATEWAY_ENV.agentKeys] !== undefined) {
@@ -563,6 +565,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // Company-key mode never starts without the company key source (no silent fallback to the install key).
   const companyKeys = standalone ? (deps.agentKeys ?? buildStandaloneKeys(config, credentials, now)) : (config.agentKeys === "company" ? deps.agentKeys : undefined);
   if (config.agentKeys === "company" && companyKeys === undefined) throw new Error("company-key mode needs the company key store");
+  deps = { ...deps, ...installSourceRoutes(config, deps, { db, now, keys: companyKeys }) };
   checkMeters(config, deps);
   const meter = new DynamoMeter({ db, tables: config.tables, now });
   const modelLimits = deps.modelLimits ?? modelLimitsFrom(prices);
@@ -576,18 +579,18 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     transport: deps.bedrockTransport ?? createBedrockTransport({ region: config.region, credentials, now }), maxOutputTokens: (id: string) => prices.maxOutputTokens("bedrock", id),
   };
   const rovaraDefault = companyKeys === undefined || rovaraBedrock === undefined ? {} : { rovaraDefault: { ai: rovaraBedrock, sources: agentAiSources, disabled: rovaraDisabled, switchedOn } };
-  const learning = deps.learning === undefined || config.tables.companies === undefined ? undefined : createLearningRoutes({
+  const learning = deps.learning === undefined ? undefined : createLearningRoutes({
     ...rovaraDefault,
-    keys: deps.learning.keys, meter: deps.learning.meter, companyCaps: caps, lessons: new CompanyLessonsSwitch(db, config.tables.companies), transport,
+    keys: deps.learning.keys, meter: deps.learning.meter, companyCaps: caps, lessons: lessonsSwitch(db, config.tables.companies), transport,
     // Anthropic keeps the agent route's ceilings; the other providers' guards read their own price rows (and fall back to their own defaults).
     modelLimits: { maxOutputTokens: (provider, model) => provider === "anthropic" ? modelLimits.maxOutputTokens(provider, model) : prices.maxOutputTokens(provider, model) },
     transports: deps.learning.transports ?? { gemini: createGeminiTransport(), vertex: createVertexTransport(), openai: createOpenAiTransport() },
     ...(deps.learning.monthCeilingMicros === undefined ? {} : { monthCeilingMicros: deps.learning.monthCeilingMicros }),
   });
   const upkeepLimits: UpkeepLimits = deps.upkeepLimits ?? (standalone ? { limitFor: async () => undefined } : new CompanyUpkeepLimits(db, config.tables.companies!));
-  const answers = deps.answers === undefined || config.tables.companies === undefined ? undefined : createAnswersRoutes({
+  const answers = deps.answers === undefined ? undefined : createAnswersRoutes({
     ...rovaraDefault,
-    keys: deps.answers.keys, meter: deps.answers.meter, companyCaps: caps, limits: deps.answersLimits ?? new CompanyAnswersLimits(db, config.tables.companies), transport,
+    keys: deps.answers.keys, meter: deps.answers.meter, companyCaps: caps, limits: deps.answersLimits ?? answersLimits(db, config.tables.companies), transport,
     modelLimits: { maxOutputTokens: (provider, model) => provider === "anthropic" ? modelLimits.maxOutputTokens(provider, model) : prices.maxOutputTokens(provider, model) },
     transports: deps.answers.transports ?? { gemini: createGeminiTransport(), vertex: createVertexTransport(), openai: createOpenAiTransport() },
     ...(deps.answers.monthDefaultMicros === undefined ? {} : { monthDefaultMicros: deps.answers.monthDefaultMicros }),
@@ -791,6 +794,30 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   log({ event: "started", mode: "serve", port });
   return { server, port, draining: () => draining, drain, maintain };
 }
+
+/**
+ * #1685: with no product key store (a standalone install), the learning and answers routes run on the install's own source, the one
+ * the agent route uses (`keys`: its configured provider keys; Rovara's AI here is the install's own Bedrock, given to the routes as
+ * `rovaraDefault`). Each route keeps its OWN meter, combined with the agent meter's company row, so its spend counts against the same
+ * company cap. Nothing is built for routes whose tables are not configured, or that the caller gave (tests).
+ */
+function installSourceRoutes(config: ServeConfig, deps: ServeDependencies, shared: { db: Dynamo; now: () => number; keys: LearningKeySource | undefined }): Pick<ServeDependencies, "learning" | "answers"> {
+  const keys = shared.keys;
+  if (config.product !== undefined || keys === undefined) return {};
+  const combinedCompany = { meter: config.tables.meter, markers: config.tables.markers };
+  const route = (tables: LearningConfig | undefined, given: unknown) => tables === undefined || given !== undefined ? undefined
+    : { keys, meter: new DynamoMeter({ db: shared.db, tables: { meter: tables.meter, ledger: tables.ledger, markers: tables.markers }, now: shared.now, combinedCompany }) };
+  const learning = route(config.learning, deps.learning);
+  const answers = route(config.answers, deps.answers);
+  return { ...(learning === undefined ? {} : { learning }), ...(answers === undefined ? {} : { answers }) };
+}
+
+/** An install without Cloud's Companies table has no per-company lessons switch: Code decides when a lesson is learned. */
+const LESSONS_ALWAYS_ON: LessonsSwitch = { isOn: async () => true };
+const lessonsSwitch = (db: Dynamo, companies: string | undefined): LessonsSwitch => companies === undefined ? LESSONS_ALWAYS_ON : new CompanyLessonsSwitch(db, companies);
+/** ...nor a company's own answers limit: every company gets the answers default (ANSWERS_DEFAULT_MONTH_MICROS), within its company cap. */
+const NO_OWN_ANSWERS_LIMIT: AnswersLimits = { limitFor: async () => undefined };
+const answersLimits = (db: Dynamo, companies: string | undefined): AnswersLimits => companies === undefined ? NO_OWN_ANSWERS_LIMIT : new CompanyAnswersLimits(db, companies);
 
 /** Company-key mode's install key: refuses every read (the agent route never asks it there; this is the second lock). */
 const NO_INSTALL_KEY: ProviderKeys = { keyFor: async () => { throw new ProviderKeyUnavailable(); } };

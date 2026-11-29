@@ -5,7 +5,7 @@ import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
 import { HEALTH_ALARM_SUFFIXES, STACK_PARTS, environmentStackName, type ReleaseManifest } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
-import { GATEWAY_TLS_CERT_CODE, SelfHostedModelGatewayStack } from "../../infra/lib/self-hosted-model-gateway.js";
+import { GATEWAY_TLS_CERT_CODE, MODEL_GATEWAY_ENV, ModelGatewayStack } from "../../infra/lib/model-gateway.js";
 import { deployEnvironment } from "../../packages/cli/src/deploy/deploy-environment.js";
 import type { DeployRequest, StackDeployer, StackOutputs } from "../../packages/cli/src/deploy/deployer.js";
 import type { LoadedRelease } from "../../packages/cli/src/deploy/release.js";
@@ -49,7 +49,7 @@ function fakeRelease(): LoadedRelease {
   };
 }
 
-describe("self-hosted Model Gateway stack (issue #1554)", () => {
+describe("the one model gateway stack in a named environment (#1554, #1685)", () => {
   const app = buildAgentXApp({ agentxEnv: "staging", agentxRegion: "us-east-1" });
   const stack = app.node.findChild("AgentXModelGateway") as Stack;
   const template = Template.fromStack(stack);
@@ -59,7 +59,7 @@ describe("self-hosted Model Gateway stack (issue #1554)", () => {
   };
 
   it("synthesizes agentx-<env>-gateway for named environments only, inside foundation's VPC with no duplicate VPC", () => {
-    expect(stack).toBeInstanceOf(SelfHostedModelGatewayStack);
+    expect(stack).toBeInstanceOf(ModelGatewayStack);
     expect(stack.stackName).toBe("agentx-staging-gateway");
     expect(buildAgentXApp().node.tryFindChild("AgentXModelGateway")).toBeUndefined();
     const types = Object.values(json.Resources).map((r) => r.Type);
@@ -70,6 +70,30 @@ describe("self-hosted Model Gateway stack (issue #1554)", () => {
     expect(types).toContain("AWS::ApiGatewayV2::Api");
     expect(types).toContain("AWS::ECS::Service");
     expect(types).toContain("AWS::Scheduler::Schedule");
+  });
+
+  it("#1685: has every route's tables (agent, learning, answers), hands them to the serving task, and grants the serving role exactly those", () => {
+    const tables = Object.entries(json.Resources).filter(([, r]) => r.Type === "AWS::DynamoDB::Table").map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).sort();
+    expect(tables).toEqual(["AnswersLedger", "AnswersMarkers", "AnswersMeter", "LearningLedger", "LearningMarkers", "LearningMeter", "Ledger", "Markers", "Meter", "Prices"]);
+    const serveTask = Object.values(json.Resources).find((r) => r.Type === "AWS::ECS::TaskDefinition" && String(r.Properties.Family).endsWith("-gateway"))!;
+    const env = (serveTask.Properties.ContainerDefinitions as Array<{ Environment: Array<{ Name?: string; Value?: { Ref?: string } }> }>)[0]!.Environment;
+    const tableOf = (name: string) => env.find((entry) => entry.Name === name)?.Value?.Ref?.replace(/[0-9A-F]{8}$/u, "");
+    expect([
+      MODEL_GATEWAY_ENV.learningMeterTable, MODEL_GATEWAY_ENV.learningLedgerTable, MODEL_GATEWAY_ENV.learningMarkersTable,
+      MODEL_GATEWAY_ENV.answersMeterTable, MODEL_GATEWAY_ENV.answersLedgerTable, MODEL_GATEWAY_ENV.answersMarkersTable,
+    ].map(tableOf)).toEqual(["LearningMeter", "LearningLedger", "LearningMarkers", "AnswersMeter", "AnswersLedger", "AnswersMarkers"]);
+    // No product key store and no Companies table: the install's own source serves every route.
+    expect(env.some((entry) => entry.Name === MODEL_GATEWAY_ENV.productKeysTable || entry.Name === MODEL_GATEWAY_ENV.companyTable)).toBe(false);
+    // Each route's meter and ledger keep their spend (retained); the markers expire.
+    for (const [id, resource] of Object.entries(json.Resources)) {
+      if (resource.Type !== "AWS::DynamoDB::Table" || !/^(Learning|Answers)/u.test(id)) continue;
+      expect((resource as { DeletionPolicy?: string }).DeletionPolicy, id).toBe(/Markers/u.test(id) ? "Delete" : "RetainExceptOnCreate");
+    }
+    const statements = Object.values(json.Resources).filter((r) => r.Type === "AWS::IAM::Policy")
+      .flatMap((r) => (r.Properties.PolicyDocument as { Statement: Array<{ Sid?: string; Resource: unknown }> }).Statement);
+    const granted = (sid: string) => JSON.stringify(statements.find((statement) => statement.Sid === sid)?.Resource);
+    for (const id of ["LearningMeter", "LearningLedger", "LearningMarkers", "AnswersMeter", "AnswersLedger", "AnswersMarkers"]) expect(granted("CompanyMeterTables"), id).toContain(`"${id}`);
+    for (const id of ["LearningMeter", "LearningLedger", "AnswersMeter", "AnswersLedger"]) expect(granted("CompanyMeterIndexes"), id).toContain(`"${id}`);
   });
 
   it("configures 60-minute ALB idle timeout, cold-start price seeding, /agentx/<env>/ role path, boundary, and registered alarms", () => {

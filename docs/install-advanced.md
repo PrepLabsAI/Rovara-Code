@@ -132,12 +132,17 @@ node packages/cli/dist/bin.js --env <env> init --region <region> --release ./rel
 The images are referenced by digest only. [Releases](releases.md#checking-a-release-on-your-own-machine)
 covers building and checking a release directory.
 
-## Self-hosted vs external Model Gateway
+## The built-in or an external Model Gateway
 
 By default, `init` installs all 7 environment stacks (`access`, `foundation`, `identity`,
 `control-plane`, `gateway`, `runtime`, `slack`). The built-in `agentx-<env>-gateway` stack runs
 inside `foundation`'s existing VPC with automatic price seeding on cold start and zero-domain HTTPS
 (no pre-existing Model Gateway, Rovara Cloud account, or custom domain/ACM certificate required).
+
+It serves every route: the agents' coding tasks, answers (Slack's *Just answer*, a chat request, Ask about a
+task) and lessons learning. Each runs on the install's model source (`StandaloneProvider`: Bedrock by default,
+or your own Anthropic key) and has its own meter, ledger and markers tables. All of it counts against one
+monthly company cap (`DefaultCompanyCapMicros`). Answers get $20 of it a month, and so does learning.
 
 - **Use an external or shared Model Gateway:** pass `--model-gateway-url https://<gateway-host>`
   (and optionally `--agent-model <model>`). When `--model-gateway-url` is provided, `init` skips

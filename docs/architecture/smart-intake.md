@@ -132,8 +132,8 @@ How it is wired:
   unpressed choice; it never replaces a card question that waits or a choice that is starting.
 - **Follow-ups.** After an answer, the same person's plain replies in the thread for 24 hours are routed again (decision 147) and reach the answer service with the same thread, so "and partial refunds?" needs
   no new context. An @mention reply inside the thread, a `chat:` request and the card's *Just answer* go to the answer service too (#1668).
-- **Nothing is spent without an answers model.** Until the gateway's answers purpose is wired (L4-E) the hosted answer is `not_set_up`: the thread hears the fixed words "Answers are not set up here yet." in the one
-  message, with no button, and nothing is spent or recorded (lead 4's instruction). A core that does not serve answers at all (no company workspace, the engine
+- **Nothing is spent without an answers model.** Where the gateway does not serve its answers purpose (L4-E), the hosted answer is `not_set_up`: the thread hears the fixed words "Answers are not set up here yet." in the one
+  message, with no button, and nothing is spent or recorded (lead 4's instruction). Every install's own gateway serves it since #1685, on the install's model source for a company with no AI key of its own. A core that does not serve answers at all (no company workspace, the engine
   switch off, no answers wiring) still declines: an unclear message gets the card, and a question hears the decline (#1668).
 
 ## No chat agent on the Slack queue (#1668)

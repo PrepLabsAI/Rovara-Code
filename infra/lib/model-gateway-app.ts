@@ -15,7 +15,7 @@ import {
   MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY,
   MODEL_GATEWAY_ROVARA_AI_EXEMPT_CONTEXT_KEY,
   ModelGatewayImagesStack,
-  ModelGatewayStack,
+  CloudModelGatewayStack,
   modelGatewayImagesStackName,
   modelGatewayStackName,
   providerSecretNamesMode,
@@ -69,7 +69,7 @@ export function maybeModelGateway(app: App): boolean {
     environmentName: gatewayEnv,
   });
   Tags.of(images).add(ENVIRONMENT_TAG_KEY, gatewayEnv);
-  const gateway = new ModelGatewayStack(app, "RovaraModelGateway", {
+  const gateway = new CloudModelGatewayStack(app, "RovaraModelGateway", {
     description: `Rovara Cloud ${gatewayEnv}: the model gateway (two Fargate tasks behind HTTPS), its meter, ledger and price tables, and alarms`,
     stackName: modelGatewayStackName(gatewayEnv),
     env,

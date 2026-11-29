@@ -50,7 +50,11 @@ describe("retained resources in a named environment", () => {
         "NatEip1 AWS::EC2::EIP", "NatEip2 AWS::EC2::EIP",
         "VpcFlowLogs AWS::Logs::LogGroup", "WorkspaceKey AWS::KMS::Key",
       ],
-      "agentx-staging-gateway": ["Ledger AWS::DynamoDB::Table", "Meter AWS::DynamoDB::Table"],
+      // #1685: the learning and answers routes' meters and ledgers keep their spend like the agent route's.
+      "agentx-staging-gateway": [
+        "AnswersLedger AWS::DynamoDB::Table", "AnswersMeter AWS::DynamoDB::Table", "LearningLedger AWS::DynamoDB::Table", "LearningMeter AWS::DynamoDB::Table",
+        "Ledger AWS::DynamoDB::Table", "Meter AWS::DynamoDB::Table",
+      ],
       "agentx-staging-identity": [],
       "agentx-staging-runtime": [],
       "agentx-staging-slack": [],

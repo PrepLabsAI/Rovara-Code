@@ -497,12 +497,12 @@
       "reason": "issue #1554: adds StaticBudgetCaps for standalone self-hosted installs without GATEWAY_COMPANY_TABLE"
     },
     "packages/model-gateway/src/deploy.ts": {
-      "blob": "blob:f9b00d2a48f4abff17e8a03296f46a45e19b7934",
-      "reason": "issue #1554: adds standalone env var names (default caps, provider secrets, standaloneProvider, seedPricesOnStart)"
+      "blob": "blob:c89446d4b538fc9631b9441fb612e5fe95e25860",
+      "reason": "issue #1554: adds standalone env var names (default caps, provider secrets, standaloneProvider, seedPricesOnStart) #1685: the learning and answers table comments name the standalone install's own source as a key source"
     },
     "packages/model-gateway/src/process.ts": {
-      "blob": "blob:89ec49c8fbee2035aae2a61b3efad3a3e439f6fc",
-      "reason": "issue #1554: supports standalone mode (optional GATEWAY_COMPANY_TABLE and GATEWAY_ANTHROPIC_KEY_SECRET, StaticBudgetCaps, createStandaloneKeySource, cold-start Prices seeding) #1583: after the cold-start seed, a task left with no prices (its conditional save lost to the other task's) reads the shared Prices table again, up to SEED_RELOAD_ATTEMPTS times, SEED_RELOAD_DELAY_MS apart (ServeDependencies.seedReloadDelayMs for tests), logging price_reloaded_after_seed."
+      "blob": "blob:47f50a7e0823b7a4cbdfdf713073845a06a15acc",
+      "reason": "issue #1554: supports standalone mode (optional GATEWAY_COMPANY_TABLE and GATEWAY_ANTHROPIC_KEY_SECRET, StaticBudgetCaps, createStandaloneKeySource, cold-start Prices seeding) #1583: after the cold-start seed, a task left with no prices (its conditional save lost to the other task's) reads the shared Prices table again, up to SEED_RELOAD_ATTEMPTS times, SEED_RELOAD_DELAY_MS apart (ServeDependencies.seedReloadDelayMs for tests), logging price_reloaded_after_seed. #1685: with no product key store, a standalone install's learning and answers routes run on the install's own source (installSourceRoutes), with no per-company lessons switch or answers limit (the defaults apply); readRouteTables reads both routes' tables"
     },
     "packages/model-gateway/src/secrets.ts": {
       "blob": "blob:62900f5d5fe69db5c2db5e3e45d131e5f38a51eb",
@@ -511,6 +511,10 @@
     "packages/model-gateway/src/service-call.ts": {
       "blob": "blob:11e1ad832e4e09470fa50e21f0fe8f4bb961b8fa",
       "reason": "a per-company limit (one probe at a time, 6 a minute) inside the Bedrock check handler; byte-identical to Rovara Cloud pr/bedrock-byo-check-fixes-cloud-20261125 @ c9878e235"
+    },
+    "infra/lib/model-gateway.ts": {
+      "blob": "blob:c70a461645dcfc22865041ea8fdef2a3b7e059ae",
+      "reason": "#1685: holds the one gateway stack (ModelGatewayStack, the install stack moved from self-hosted-model-gateway.ts, with the learning and answers routes' tables); the Cloud-only layout is renamed CloudModelGatewayStack, its template unchanged, until the release pipeline deploys the one stack for beta and production"
     }
   }
 }
