@@ -245,14 +245,27 @@ export function verifyRepositoryImage(runner: Runner, options: ReleaseOptions, w
   ]);
 }
 
+/**
+ * The one platform Rovara runs and releases (X86 design): every image is built for it, with the flag spelled out because a hand release or the beta proof builds on a Mac whose
+ * Docker is arm64, and a build that quietly followed its host would ship an image no worker can run.
+ */
+export const IMAGE_PLATFORM = "linux/amd64";
+
+/** Throws unless the image just built is {@link IMAGE_PLATFORM}; run BEFORE a smoke test or a push, so a wrong-architecture image never reaches a registry. */
+export function assertImagePlatform(runner: Pick<Runner, "capture">, localImage: string): void {
+  const inspected = runner.capture("docker", ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", localImage], true);
+  const platform = inspected.status === 0 ? inspected.stdout.trim() : "";
+  if (platform !== IMAGE_PLATFORM) {
+    throw new Error(`the built image ${localImage} is ${platform === "" ? "of a platform that could not be read" : platform}, not ${IMAGE_PLATFORM}; nothing was pushed`);
+  }
+}
+
 export interface ImageBuild {
   repository: string;
   repositoryUri: string;
   dockerfile: string;
   localName: string;
   smokeTest: (runner: Runner, image: string) => Promise<void>;
-  /** linux/arm64 unless given: the EC2 workers and the Slack service run on Graviton. */
-  platform?: "linux/arm64" | "linux/amd64";
   /**
    * Replaces the tag's `release-` prefix. The repository keeps only the newest twenty `release-`
    * images, so an image that is not a release (spec 043's SWE-bench runner) must not use it.
@@ -314,7 +327,7 @@ export async function buildAndPushImage(
     "buildx",
     "build",
     "--platform",
-    image.platform ?? "linux/arm64",
+    IMAGE_PLATFORM,
     "--load",
     "--tag",
     localImage,
@@ -326,6 +339,7 @@ export async function buildAndPushImage(
     image.dockerfile,
     ".",
   ]);
+  assertImagePlatform(runner, localImage);
   await image.smokeTest(runner, localImage);
   assertTagIsNew(runner, options, image, tag);
 
@@ -419,6 +433,8 @@ export function runTests(runner: Runner, uid: number | undefined = typeof proces
 
 // Loaded on use, not at the top: it reads the built @agentx/contracts, and the production release loads this file before it builds.
 const executorSmoke = () => import("./executor-smoke.js");
+// Plain TypeScript with only Node imports; loaded on use like the executor smoke.
+const toolchainSmoke = () => import("./worker-toolchain-smoke.js");
 
 /**
  * The executor image's own smoke check (the one CI runs, through the same definition in scripts/executor-smoke.ts): its smoke module, run as the worker's
@@ -444,6 +460,12 @@ export async function smokeTestWorker(runner: Runner, image: string): Promise<vo
     process.stderr.write(tools.stderr);
     throw new Error("worker image lacks the Docker CLI, Compose or the devcontainer CLI");
   }
+  // The same per-language commands CI's `worker-image` job runs (scripts/worker-toolchain-smoke.ts), so what CI built and what a release ships are proved alike.
+  const { assertToolchainSmoke } = await toolchainSmoke();
+  assertToolchainSmoke(image, (args) => {
+    const ran = runner.capture("docker", args, true);
+    return { status: ran.status, output: `${ran.stdout}${ran.stderr}` };
+  });
   const container = `agentx-worker-release-smoke-${process.pid}`;
   const publicKey = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey
     .export({ format: "der", type: "spki" }).toString("base64");

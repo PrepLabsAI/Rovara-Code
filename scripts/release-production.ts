@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 // workspace packages through their built `dist/` (F3 cut 1). The two contracts constants it needs, and the public API URL names and guards (loadPublicApiUrlContracts), are loaded after the build step below.
 import {
   Runner,
+  IMAGE_PLATFORM,
   assertDigestImage,
   buildAndPushImage,
   buildAndPushWorker,
@@ -65,6 +66,7 @@ const RELEASE_TAG_PATTERN = /^release-\d{8}T\d{6}Z-([a-f0-9]{7,40})$/;
 // Every path that environments/base/Dockerfile copies into the worker image, plus the build files.
 export const WORKER_IMAGE_INPUTS = [
   "environments/base/Dockerfile",
+  "environments/base/mise.toml",
   ".dockerignore",
   "package.json",
   "package-lock.json",
@@ -265,6 +267,30 @@ export function reusableWorkerImage(
   });
 }
 
+/**
+ * The platform the registry holds for a digest in a private ECR repository ("linux/amd64"), or undefined when it cannot be read or is not one plain image (an index lists several).
+ * Reads the image manifest, then the config blob it names, which carries `os` and `architecture`.
+ */
+export function deployedImagePlatform(runner: Runner, options: ReleaseOptions, repository: string, digest: string): string | undefined {
+  const manifest = runner.aws([
+    "ecr", "batch-get-image", "--region", options.region, "--repository-name", repository, "--image-ids", `imageDigest=${digest}`,
+    "--accepted-media-types", "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json",
+    "--query", "images[0].imageManifest", "--output", "text",
+  ], true);
+  if (manifest.status !== 0) return undefined;
+  let configDigest: unknown;
+  try { configDigest = (JSON.parse(manifest.stdout) as { config?: { digest?: unknown } }).config?.digest; } catch { return undefined; }
+  if (typeof configDigest !== "string") return undefined;
+  const url = runner.aws(["ecr", "get-download-url-for-layer", "--region", options.region, "--repository-name", repository, "--layer-digest", configDigest, "--query", "downloadUrl", "--output", "text"], true);
+  if (url.status !== 0 || url.stdout.trim() === "") return undefined;
+  const config = runner.capture("curl", ["-fsSL", url.stdout.trim()], true);
+  if (config.status !== 0) return undefined;
+  try {
+    const { os, architecture } = JSON.parse(config.stdout) as { os?: unknown; architecture?: unknown };
+    return typeof os === "string" && typeof architecture === "string" ? `${os}/${architecture}` : undefined;
+  } catch { return undefined; }
+}
+
 export function reusableImage(runner: Runner, options: ReleaseOptions, image: DeployedImage): string | undefined {
   const build = (reason: string): undefined => {
     process.stdout.write(`\nBuilding a new ${image.label} image: ${reason}.\n`);
@@ -305,6 +331,9 @@ export function reusableImage(runner: Runner, options: ReleaseOptions, image: De
   const diff = runner.capture("git", ["diff", "--quiet", revision, "HEAD", "--", ...image.inputs], true);
   if (diff.status === 1) return build(`${image.label} image inputs changed since ${revision}`);
   if (diff.status !== 0) return build(`git could not compare ${revision} with HEAD`);
+  // The inputs are unchanged, but the deployed bytes must also be what this release runs: an image built for another platform (the last arm64 release, a rollback) is rebuilt, never reused.
+  const platform = deployedImagePlatform(runner, options, image.repository, digest);
+  if (platform !== IMAGE_PLATFORM) return build(`the deployed ${image.label} image is ${platform ?? "of a platform the registry did not say"}, not ${IMAGE_PLATFORM}`);
   process.stdout.write(
     `\nReusing deployed ${image.label} image ${deployedImage}: no ${image.label} image inputs changed since ${revision}.\n`,
   );
@@ -320,8 +349,8 @@ export async function releaseProduction(
       "1. Verify the working tree and run typecheck, lint and tests.",
       "2. Apply bounded retention and immutable tags to the production ECR repository.",
       options.reuseUnchangedWorker
-        ? "3. Reuse the deployed worker digest when no worker image input changed; otherwise build, smoke-test and push a linux/arm64 worker."
-        : "3. Build, smoke-test and push a linux/arm64 worker by immutable digest.",
+        ? "3. Reuse the deployed worker digest when no worker image input changed; otherwise build, smoke-test and push a linux/amd64 worker."
+        : "3. Build, smoke-test and push a linux/amd64 worker by immutable digest.",
       options.requireExistingFoundation
         ? "4. Refuse to continue unless the protected VPC/EBS capacity foundation already exists."
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
