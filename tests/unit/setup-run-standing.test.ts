@@ -24,3 +24,21 @@ describe("standingMay", () => {
     }
   });
 });
+
+// Q5 (ROLES PR 2c): the wiring hands the live company role and project grant to the consumers; they ask the table from those, and the basis word is the audit word only.
+describe("standingMay from the live company role and grant", () => {
+  const live = (companyRole: "owner" | "admin" | "member", grant: "developer" | "administrator" | undefined, basis: "company-owner" | "company-admin" | "project-admin"): SetupRunStanding => ({ access: "manage", basis, companyRole, grant });
+
+  it("asks the table from the facts, whatever the basis word says", () => {
+    // A basis that claims a company owner, on facts that are a member with a developer grant: nothing is allowed.
+    expect(standingMay(live("member", "developer", "company-owner"), "project.manage")).toBe(false);
+    expect(standingMay(live("member", "developer", "company-owner"), "project.browser_testing")).toBe(false);
+    // A basis that claims the project's administrator, on facts that are a company admin: the company rows pass.
+    expect(standingMay(live("admin", undefined, "project-admin"), "project.browser_testing")).toBe(true);
+  });
+
+  it("gives the project's administrator the project rows and refuses it the company-only rows, from the grant", () => {
+    expect(["project.manage", "project.browser_testing", "company.system_runs"].map((row) => standingMay(live("member", "administrator", "project-admin"), row as never))).toEqual([true, false, false]);
+    expect(["project.manage", "project.browser_testing", "company.system_runs"].map((row) => standingMay(live("owner", undefined, "company-owner"), row as never))).toEqual([true, true, true]);
+  });
+});

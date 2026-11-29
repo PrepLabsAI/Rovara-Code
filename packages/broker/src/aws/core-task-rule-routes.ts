@@ -21,6 +21,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { grantTaskReader, holdsOwnTask, listTaskReaders, readerShare, revokeTaskReader } from "./task-readers.js";
+import { taskMay } from "../developer/role-may.js";
 import { getTaskPeople } from "../developer/task-people.js";
 import { addTaskWebPerson, confirmTaskPeopleProposal, getTaskPeopleCandidates, getTaskPeopleProposal, proposeTaskOwnership, proposeTaskPeopleRole } from "../developer/task-people-effects.js";
 import { createCorePlanComment, listCorePlanComments, readCoreTaskDiffPage } from "../developer/task-code-routes.js";
@@ -167,6 +168,9 @@ export async function pageRule(deps: DeveloperTaskRouteDependencies, caller: Dev
 /**
  * The old routes, for a core task. `depsFor` builds, for this person, exactly the dependencies the developer routes build for their task routes (`developerTaskRouteDependencies`), with the caller's company.
  */
+/** Whether the read rule admitted the person as the task's owner, the one who may name its readers. The company role is pinned to a member's: the read rule already proved the live membership, and the row `task.readers` names no company role (the matrix test keeps it so). */
+const mayNameReaders = (mode: string): boolean => taskMay("member", "task.readers", mode === "owner" ? "owner" : undefined);
+
 async function documentRoute(rest: string, deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: DeveloperTaskRecord, url: URL, request: CoreTaskRuleRouteInput["request"], authorize: CoreTaskRuleRouteInput["authorize"]): Promise<BrokerResponse | undefined> {
   if (rest === "diff") {
     // The one read rule decides; the People page rule (the old gate of this read) is its one seam here, so the rule keeps one implementation.
@@ -242,7 +246,7 @@ export function createCoreTaskRuleRoutes(depsFor: (person: { developerId: string
       // Readers and the timeline: the one read rule says who may (the task's own person, or a reader it is shared with who is still a project member; anyone else reads no such task, in the old owner check's words).
       const decision = await input.authorize(rest === "events" ? "events" : "share");
       if (rest === "events") return json({ events: await coreTimeline(input.store, input.companyId, task, whole(url.searchParams.get("limit"), DEVELOPER_EVENTS_DEFAULT, 1, DEVELOPER_EVENTS_MAX, "limit")) });
-      if (decision.mode !== "owner") throw agentXError("FORBIDDEN", "only the task's owner can share it");
+      if (!mayNameReaders(decision.mode)) throw agentXError("FORBIDDEN", "only the task's owner can share it");
       if (rest === "readers") return json(await listTaskReaders(deps, task));
       const developerId = safeDecode(rest.slice("readers/".length));
       if (input.request.method === "PUT") return json(await grantTaskReader(deps, task, caller.developerId, developerId, bodyOf(input.request)));

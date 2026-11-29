@@ -28,6 +28,7 @@ import { createLocalSessionControl } from "./host.js";
 import { answerUnderstandQuestions } from "./answers.js";
 import { developerTaskView } from "./task-view.js";
 import { taskOwnerView } from "../../developer/task-owner-view.js";
+import { relationMay } from "../../developer/role-may.js";
 import { currentPress } from "../../core/task-flow/current-press.js";
 import { gatewayChargesMember } from "../../core/cost/task-payer.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
@@ -70,6 +71,18 @@ function bodyOf(request: BrokerRequest): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** A session's task money: a company owner or admin (`orgAdmin`, never on a local session), or the member who started the task and is not listed below owner on it (DEC 254zzz398). A key never sees it. */
+export function sessionMoneyMay(companyId: string, task: TaskRecord, you: SessionAccess, caller: TaskCaller): boolean {
+  return caller.scriptToken === undefined && caller.principal.companyId === companyId && task.companyId === companyId
+    && (you.orgAdmin || !you.listedBelowOwner && taskOwnerView(task)?.developerId === caller.principal.personId && relationMay(you.companyRole, "task.money.view", "requester"));
+}
+
+/** The money is the payer's too: a member who owns the task and is the person its next step is charged to (a task handed or taken over to them) sees its figures, as the starter did. */
+export function sessionPayerMay(companyId: string, task: TaskRecord, you: SessionAccess, caller: TaskCaller, payer: { personId: string } | undefined): boolean {
+  return caller.scriptToken === undefined && you.owner && relationMay(you.companyRole, "task.money.view", "requester")
+    && caller.principal.companyId === companyId && task.companyId === companyId && payer?.personId === caller.principal.personId;
+}
+
 export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRequest, caller: TaskCaller) => Promise<BrokerResponse | undefined> {
   const { flow } = deps;
   const store = flow.deps.store;
@@ -78,11 +91,8 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
   const access = createSessionAccess({ store, members: deps.members });
   const followerDeps = { store, members: deps.members, ...(flow.deps.now === undefined ? {} : { now: flow.deps.now }) };
   /** A row of the list, with the person's own level on that session. */
-  const maySeeMoney = (task: TaskRecord, you: SessionAccess, caller: TaskCaller): boolean => caller.scriptToken === undefined && caller.principal.companyId === deps.companyId && task.companyId === deps.companyId
-    && (you.orgAdmin || you.companyRole === "member" && !you.listedBelowOwner && taskOwnerView(task)?.developerId === caller.principal.personId);
-  /** The money is the payer's too: a member who owns the task and is the person its next step is charged to (a task handed or taken over to them) sees its figures, as the starter did. */
-  const isPayer = (task: TaskRecord, you: SessionAccess, caller: TaskCaller, payer: { personId: string } | undefined): boolean => caller.scriptToken === undefined && you.owner && you.companyRole === "member"
-    && caller.principal.companyId === deps.companyId && task.companyId === deps.companyId && payer?.personId === caller.principal.personId;
+  const maySeeMoney = (task: TaskRecord, you: SessionAccess, caller: TaskCaller): boolean => sessionMoneyMay(deps.companyId, task, you, caller);
+  const isPayer = (task: TaskRecord, you: SessionAccess, caller: TaskCaller, payer: { personId: string } | undefined): boolean => sessionPayerMay(deps.companyId, task, you, caller, payer);
   const summaryFor = (session: AgentSessionRecord, revealMoney: boolean) => {
     if (revealMoney) return session.summary;
     const { costUsd: _spent, runLimitUsd: _limit, stopAtUsd: _stop, ...summary } = session.summary;

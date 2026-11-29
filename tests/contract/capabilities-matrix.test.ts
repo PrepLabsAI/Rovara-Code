@@ -21,84 +21,96 @@ const COLUMNS: ReadonlyArray<readonly [string, StandingFacts]> = [
   ["commenter", person({ taskRelation: "commenter" })],
   ["taskViewer", person({ taskRelation: "viewer" })],
   ["reader", person({ taskRelation: "reader" })],
+  ["requester", person({ taskRelation: "requester" })],
 ];
-//                                       own adm mem pad con col vwr tow towV towC towN com tvw rdr
+//                                       own adm mem pad con col vwr tow towV towC towN com tvw rdr req
 const GRID: Readonly<Record<CapabilityId, string>> = {
-  "task.read":                           "... .... YYYY YY.",
-  "task.people_read":                    "... .... YYYY YY.",
-  "task.comment":                        "... .... YYYY Y..",
-  "task.suggest":                        "... .... .... Y..",
-  "task.ask":                            "... .... YYYY Y..",
-  "task.take_ownership":                 "... .... YYYY YY.",
-  "task.act":                            "... .... YYYY ...",
-  "task.stop":                           "YY. .... YYYY ...",
-  "task.people_view":                    "YY. .... YYYY YYY",
-  "task.mark_ready_anyway":              "YY. Y... Y... ...",
-  "company.records.read":                "YY. .... .... ...",
-  "company.records.set":                 "YY. .... .... ...",
-  "project.saved_env":                   "... Y... .... ...",
-  "project.setup.approve_low":           "YY. Y... .... ...",
-  "project.setup.approve_high":          "YY. .... .... ...",
-  "project.setup.reject":                "YY. Y... .... ...",
-  "project.setup.website":               "YY. .... .... ...",
-  "project.test_env.approve_low":        "YY. Y... .... ...",
-  "project.test_env.approve_high":       "YY. .... .... ...",
+  "task.read":                           "... .... YYYY YY. .",
+  "task.people_read":                    "... .... YYYY YY. .",
+  "task.comment":                        "... .... YYYY Y.. .",
+  "task.suggest":                        "... .... .... Y.. .",
+  "task.ask":                            "... .... YYYY Y.. .",
+  "task.take_ownership":                 "... .... YYYY YY. .",
+  "task.act":                            "... .... YYYY ... .",
+  "task.stop":                           "YY. .... YYYY ... .",
+  "task.people_view":                    "YY. .... YYYY YYY .",
+  "task.mark_ready_anyway":              "YY. Y... Y... ... .",
+  "company.records.read":                "YY. .... .... ... .",
+  "company.records.set":                 "YY. .... .... ... .",
+  "project.saved_env":                   "... Y... .... ... .",
+  "project.setup.approve_low":           "YY. Y... .... ... .",
+  "project.setup.approve_high":          "YY. .... .... ... .",
+  "project.setup.reject":                "YY. Y... .... ... .",
+  "project.setup.website":               "YY. .... .... ... .",
+  "project.test_env.approve_low":        "YY. Y... .... ... .",
+  "project.test_env.approve_high":       "YY. .... .... ... .",
   // PR 2a, company, people and connections. Written from the inventory of the sites it replaces (ROLES-DESIGN Appendix A groups A to C and Appendix D), before the rows existed.
   // Company rows: a company owner or admin (what each site read as `role === "owner" || role === "admin"`); a project role or a task relation gives nothing.
-  "company.rename":                      "YY. .... .... ...",
-  "company.details.read":                "YY. .... .... ...",
-  "company.audit.read":                  "YY. .... .... ...",
-  "company.people.list":                 "YY. .... .... ...",
-  "company.people.invite":               "YY. .... .... ...",
-  "company.people.set_role":             "YY. .... .... ...",
-  "company.people.remove":               "YY. .... .... ...",
-  "company.people.signin_links":         "YY. .... .... ...",
-  "company.people.account_links":        "YY. .... .... ...",
-  "company.people.erase":                "YY. .... .... ...",
-  "company.connect":                     "YY. .... .... ...",
-  "company.projects.create":             "YY. .... .... ...",
-  "company.egress":                      "YY. .... .... ...",
-  "company.model":                       "YY. .... .... ...",
-  "company.learning_model":              "YY. .... .... ...",
-  "company.agent_model":                 "YY. .... .... ...",
-  "company.agent_directory":             "YY. .... .... ...",
-  "company.sources":                     "YY. .... .... ...",
-  "company.registry":                    "YY. .... .... ...",
-  "company.report":                      "YY. .... .... ...",
-  "company.knowledge":                   "YY. .... .... ...",
-  "company.system_runs":                 "YY. .... .... ...",
-  "company.second_review":               "YY. .... .... ...",
-  "company.lessons_numbers":             "YY. .... .... ...",
+  "company.rename":                      "YY. .... .... ... .",
+  "company.details.read":                "YY. .... .... ... .",
+  "company.audit.read":                  "YY. .... .... ... .",
+  "company.people.list":                 "YY. .... .... ... .",
+  "company.people.invite":               "YY. .... .... ... .",
+  "company.people.set_role":             "YY. .... .... ... .",
+  "company.people.remove":               "YY. .... .... ... .",
+  "company.people.signin_links":         "YY. .... .... ... .",
+  "company.people.account_links":        "YY. .... .... ... .",
+  "company.people.erase":                "YY. .... .... ... .",
+  "company.connect":                     "YY. .... .... ... .",
+  "company.projects.create":             "YY. .... .... ... .",
+  "company.egress":                      "YY. .... .... ... .",
+  "company.model":                       "YY. .... .... ... .",
+  "company.learning_model":              "YY. .... .... ... .",
+  "company.agent_model":                 "YY. .... .... ... .",
+  "company.agent_directory":             "YY. .... .... ... .",
+  "company.sources":                     "YY. .... .... ... .",
+  "company.registry":                    "YY. .... .... ... .",
+  "company.report":                      "YY. .... .... ... .",
+  "company.knowledge":                   "YY. .... .... ... .",
+  "company.system_runs":                 "YY. .... .... ... .",
+  "company.second_review":               "YY. .... .... ... .",
+  "company.lessons_numbers":             "YY. .... .... ... .",
   // Owner only: making, changing or removing an owner, sign-in links for an owner, and disconnecting a connection.
-  "company.people.set_owner":            "Y.. .... .... ...",
-  "company.people.remove_owner":         "Y.. .... .... ...",
-  "company.people.signin_links_owner":   "Y.. .... .... ...",
-  "company.disconnect":                  "Y.. .... .... ...",
+  "company.people.set_owner":            "Y.. .... .... ... .",
+  "company.people.remove_owner":         "Y.. .... .... ... .",
+  "company.people.signin_links_owner":   "Y.. .... .... ... .",
+  "company.disconnect":                  "Y.. .... .... ... .",
   // Project rows reached from these sites: a company owner or admin, or the project's own administrator (a project role of any other kind gives nothing here).
-  "project.linear_team":                 "YY. Y... .... ...",
-  "project.slack_channel":               "YY. Y... .... ...",
-  "project.knowledge":                   "YY. Y... .... ...",
-  "project.upkeep":                      "YY. Y... .... ...",
-  "project.start_estimates.full":        "YY. .... .... ...",
+  "project.linear_team":                 "YY. Y... .... ... .",
+  "project.slack_channel":               "YY. Y... .... ... .",
+  "project.knowledge":                   "YY. Y... .... ... .",
+  "project.upkeep":                      "YY. Y... .... ... .",
+  "project.start_estimates.full":        "YY. .... .... ... .",
   // PR 2b, projects, setup and approvals. Written from the inventory of the sites it replaces (ROLES-DESIGN Appendix A group D), before the rows existed.
   // A company owner or admin, or the project's own administrator, manages the project, its members, its machine size, its saved environment and its known-failing marks, may skip a setup row and change a task's feature or share mode.
-  "project.manage":                      "YY. Y... .... ...",
-  "project.members":                     "YY. Y... .... ...",
-  "project.machine_size":                "YY. Y... .... ...",
-  "project.environment.save":            "YY. Y... .... ...",
-  "project.known_failing":               "YY. Y... .... ...",
-  "project.setup.skip":                  "YY. Y... .... ...",
-  "task.feature.move":                   "YY. Y... .... ...",
-  "task.share":                          "YY. Y... .... ...",
-  "task.merge":                          "YY. Y... .... ...",
+  "project.manage":                      "YY. Y... .... ... .",
+  "project.members":                     "YY. Y... .... ... .",
+  "project.machine_size":                "YY. Y... .... ... .",
+  "project.environment.save":            "YY. Y... .... ... .",
+  "project.known_failing":               "YY. Y... .... ... .",
+  "project.setup.skip":                  "YY. Y... .... ... .",
+  "task.feature.move":                   "YY. Y... .... ... .",
+  "task.share":                          "YY. Y... .... ... .",
+  "task.merge":                          "YY. Y... .... ... .",
   // Only the project's own administrator changes a project's settings; a company owner or admin who is not one changes only the per-task spending limit (the budget row).
-  "project.settings.change":             "... Y... .... ...",
-  "project.settings.budget":             "YY. Y... .... ...",
+  "project.settings.change":             "... Y... .... ... .",
+  "project.settings.budget":             "YY. Y... .... ... .",
   // Browser testing runs candidate code with the company's money: a company owner or admin only, NOT the project's administrator. Listing every project's compliance is a company owner or admin's too.
-  "project.browser_testing":             "YY. .... .... ...",
-  "project.compliance":                  "YY. .... .... ...",
+  "project.browser_testing":             "YY. .... .... ... .",
+  "project.compliance":                  "YY. .... .... ... .",
+  // PR 2c, tasks, sessions and keys. Written from the inventory of the sites it replaces (ROLES-DESIGN Appendix A groups E and K, Appendix D), before the rows existed.
+  // A task's cost is read by a company owner or admin and by the task's REQUESTER (the stored starter, or the person its next step is charged to); a People co-owner (relation `owner`) does not read it (DEC 254zzz398).
+  "task.money.view":                     "YY. .... .... ... Y",
+  // Who may name the people that can read a task: its owner only (no company role, no project role).
+  "task.readers":                        "... .... YYYY ... .",
+  // API keys: made, all listed and any revoked by a company owner or admin (KEYS-1a adds the project's administrator to the first, together with the shrink).
+  "keys.create":                         "YY. .... .... ... .",
+  "keys.list_all":                       "YY. .... .... ... .",
+  "keys.revoke_any":                     "YY. .... .... ... .",
+  // The engine's maintainer and contributor work on the wiki (the company's owner or admin through the maintainer role the mapping gives them); a viewer or collaborator only reads.
+  "project.wiki.correct":                "... YY.. Y... ... .",
   // Whoever holds any role in the project reads it, and a company owner or admin reads every project of the company.
-  "project.read":                        "YY. YYYY YYY. ...",
+  "project.read":                        "YY. YYYY YYY. ... .",
 };
 const cells = (row: string) => [...row.replaceAll(" ", "")];
 
@@ -140,7 +152,7 @@ describe("who can do what: the table", () => {
   // Two adapters (task-access `can`, the saved-environment panel) know only a task relation or a project role and pin the company role to "member". That is safe only while the rows they use name no company role
   // and, for the task rows, no project role. A change that gives one of these rows a holder in the missing list must move the adapter to real facts in the same change; this fails until it does.
   it("keeps the rows the member-pinned adapters use free of the lists the adapter cannot fill", () => {
-    for (const id of ["task.read", "task.people_read", "task.comment", "task.suggest", "task.ask", "task.take_ownership", "task.act"] as const) {
+    for (const id of ["task.read", "task.people_read", "task.comment", "task.suggest", "task.ask", "task.take_ownership", "task.act", "task.readers"] as const) {
       expect(Object.keys(CAPABILITIES[id]).filter((field) => ["company", "project", "taskWith"].includes(field)), id).toEqual([]);
     }
     expect(Object.keys(CAPABILITIES["project.saved_env"]).filter((field) => ["company", "task", "taskWith"].includes(field))).toEqual([]);
@@ -220,6 +232,36 @@ describe("who can do what: the no-company Code install", () => {
     const install = standingOf({ installOwner: true, scriptToken: null });
     expect(can(install, "project.setup.approve_high", { companyId: "anything", project: "web" }).allowed).toBe(true);
     expect(can(install, "task.act").allowed).toBe(false);
+  });
+});
+
+describe("who can do what: tasks, money and keys (PR 2c)", () => {
+  it("shows a task's cost to the requester and to a company owner or admin, never to a People co-owner, a reader or a key", () => {
+    const money = (facts: StandingFacts) => can(standingOf(facts), "task.money.view", { companyId: "co-1", project: "web" }).allowed;
+    expect(money(person({ taskRelation: "requester" }))).toBe(true);
+    expect(money(person({ companyRole: "admin" }))).toBe(true);
+    expect(money(person({ taskRelation: "owner" }))).toBe(false);
+    expect(money(person({ taskRelation: "reader" }))).toBe(false);
+    expect(money(person({ taskRelation: "requester", scriptToken: { permissions: ["read", "start"], projects: ["web"] } }))).toBe(false);
+    expect(money(person({ companyRole: "admin", scriptToken: { permissions: ["read", "start"], projects: ["web"] } }))).toBe(false);
+  });
+
+  it("gives a company owner or admin the same standing on a task's stop and its People view, so one company-admin test serves both", () => {
+    expect(CAPABILITIES["task.stop"].company).toEqual(CAPABILITIES["task.people_view"].company);
+  });
+
+  it("lets only an owner or admin make, list and revoke keys, and never a key itself", () => {
+    const key = { permissions: ["read", "start", "lessons", "wiki"], projects: ["web"] };
+    for (const id of ["keys.create", "keys.list_all", "keys.revoke_any"] as const) {
+      expect(can(standingOf(person({ companyRole: "admin" })), id).allowed, id).toBe(true);
+      expect(can(standingOf(person({ project: { name: "web", role: "administrator" } })), id, { project: "web" }).allowed, id).toBe(false);
+      expect(can(standingOf(person({ companyRole: "owner", scriptToken: key })), id, { project: "web" }).reason, id).toBe("key_not_allowed");
+    }
+  });
+
+  it("reads the wiki's working roles in the engine's words and the project administrator's", () => {
+    for (const word of ["maintainer", "administrator", "contributor", "developer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.wiki.correct", { project: "web" }).allowed, word).toBe(true);
+    for (const word of ["viewer", "collaborator"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), "project.wiki.correct", { project: "web" }).allowed, word).toBe(false);
   });
 });
 
