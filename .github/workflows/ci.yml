@@ -450,6 +450,17 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      # The firewall rules go into the DOCKER-USER chain, which only dockerd creates, and the production unit starts after docker.service for that reason (boot.sh). The x64 Blacksmith
+      # image does not have dockerd running when the job starts (the firewall step failed with "No chain/target/match by that name" before any rule was added), so start it and wait for the chain.
+      # The script itself is not changed: a script that made the chain would pass here and protect nothing, because only dockerd links DOCKER-USER into FORWARD.
+      - name: Start Docker and wait for its DOCKER-USER chain
+        run: |
+          sudo systemctl start docker || sudo service docker start || true
+          for _ in $(seq 1 60); do docker info > /dev/null 2>&1 && break; sleep 1; done
+          docker version --format 'docker {{.Server.Version}}'
+          sudo iptables --version
+          for _ in $(seq 1 30); do sudo iptables -S DOCKER-USER > /dev/null 2>&1 && break; sleep 1; done
+          sudo iptables -S DOCKER-USER || { echo "::error::dockerd did not create the DOCKER-USER chain"; systemctl status docker --no-pager | head -20; docker info --format '{{json .}}' | head -c 1500; sudo nft list ruleset 2>&1 | head -40; exit 1; }
       # The very rules the EC2 worker installs at boot: the heredoc inside boot.sh, extracted and run unchanged, so CI and production cannot drift.
       - name: Wall containers off from the host, private networks and the metadata service
         run: |
