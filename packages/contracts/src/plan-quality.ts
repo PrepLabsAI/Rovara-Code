@@ -20,9 +20,9 @@ export const PLAN_QUALITY_CODES = [
   "hidden-assertion-missing",
   /** The plan says no check applies, so its claims have no proof (shown to the owner; not worth an automatic revision). */
   "checks-waived",
-  /** A claim or Not changing entry that no runtime check proves. */
+  /** A claim or Not changing entry that no check proves. */
   "claim-not-covered",
-  /** A claim or Not changing entry proved only by checks that read files. */
+  /** A claim of a task that changes more than documentation, proved only by checks that read files (never a Not changing entry). */
   "claim-static-only",
   /** The plan (or the request) needs a step or assertion kind that this project revision does not offer. */
   "e2e-kind-unavailable",

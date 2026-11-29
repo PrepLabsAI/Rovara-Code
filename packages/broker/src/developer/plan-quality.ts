@@ -20,12 +20,20 @@ export interface PlanQualityContext {
   unavailableReasons?: ReadonlyArray<{ targetId: string; reason: string }> | undefined;
 }
 
+/** Whether a workflow's change tier (an estimate before coding, the diff after) says the change is documentation only. */
+export const isDocsOnlyTier = (workflow: { flow?: { tier?: { kinds: readonly string[] } | undefined } | undefined }): boolean => {
+  const kinds = workflow.flow?.tier?.kinds ?? [];
+  return kinds.length > 0 && kinds.every((kind) => kind === "docs");
+};
+
 /** What the request itself calls for, when the caller can tell (for example AI navigation steps); not guessed here. */
 export interface PlanQualityNeeds {
   stepKinds?: readonly string[];
   targetIds?: readonly string[];
   /** The most actions the request allows an AI navigation step; the route's own cap (8) when absent or higher. */
   maxActions?: number;
+  /** The task's change is documentation only (its tier kinds are all `docs`): a text check is then the honest proof, so no claim is called "static-only". */
+  docsOnly?: boolean;
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -209,7 +217,8 @@ const countsFileLines = (commands: readonly SimpleCommand[]): boolean => command
 
 const lineCountLints = (commands: readonly SimpleCommand[]): PlanQualityLint[] => (countsFileLines(commands) ? ["wc-line-count"] : []);
 
-const hasQuote = (text: string): boolean => /["'`]/u.test(text);
+/** A quote in code style: a double quote, a backtick, or a single quote that is not between two letters (so "we'll" and "don't" are prose, `('id')` is code). */
+const hasQuote = (text: string): boolean => /["`]|(?<![\p{L}])'|'(?![\p{L}])/u.test(text);
 
 /**
  * The first known-bad form of a proposed check's command, or undefined. Command semantics decide; the wording of the
@@ -352,12 +361,16 @@ function allClaims(claims: PlanDocument["claims"]): Array<{ id: string; text: st
   return claims.flatMap((claim) => [{ id: claim.id, text: claim.text }, ...allClaims(claim.children ?? [])]);
 }
 
+/** Whether a claim that only file checks prove is worth a "static-only" finding: not a Not changing entry, and not in a documentation-only task. */
+const mayBeStaticOnly = (id: string, needs: PlanQualityNeeds): boolean => needs.docsOnly !== true && notChangingReference(id) === undefined;
+
 /**
  * `claim-not-covered`, `claim-static-only`, `hidden-assertion-missing` and `checks-waived`. Every leaf claim and every
- * Not changing entry needs a check that runs (a proof of a child also covers its ancestors, never the reverse). A
+ * Not changing entry needs a check (a proof of a child also covers its ancestors, never the reverse); a leaf claim of a task that
+ * changes more than documentation needs one that runs, but a Not changing entry may be proved by a text check. A
  * scenario with no assertion proves nothing. A claim that says something is hidden needs a scenario asserting it is not visible.
  */
-function coverageFindings(plan: PlanDocument): PlanQualityFinding[] {
+function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   const scenarios = plan.e2e?.scenarios ?? [];
   const subjects = [...leafClaimIds(plan.claims), ...plan.notChanging.map((_, index) => `nc${index + 1}`)];
   // A plan that says no check applies, and proposes none, is not revised for it; the owner still sees that its claims have no proof.
@@ -381,7 +394,8 @@ function coverageFindings(plan: PlanDocument): PlanQualityFinding[] {
   }
   const open = subjects.filter((id) => !runtime.has(id));
   const notCovered = open.filter((id) => !reading.has(id)).slice(0, CLAIM_FINDING_IDS_MAX);
-  const staticOnly = open.filter((id) => reading.has(id)).slice(0, CLAIM_FINDING_IDS_MAX);
+  // A Not changing item is proved by its text staying, and a documentation task has nothing to run: a file check is the honest proof there, so neither is called static-only.
+  const staticOnly = open.filter((id) => reading.has(id) && mayBeStaticOnly(id, needs)).slice(0, CLAIM_FINDING_IDS_MAX);
   // Proved by scenarios, yet none of them asserts that the thing is gone from the page.
   const hidden = allClaims(plan.claims).filter((claim) => HIDDEN_WORDS.test(claim.text) && (scenariosProving.get(claim.id) ?? []).length > 0
     && !(scenariosProving.get(claim.id) ?? []).some((scenario) => scenario.assertions.some((assertion) => assertion.kind === "visible" && assertion.equals === false))).map((claim) => claim.id);
@@ -407,7 +421,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...(context === undefined ? [] : mockFindings(plan, context)),
     ...agentBudgetFindings(plan, needs),
     ...commandLintFindings(plan),
-    ...coverageFindings(plan),
+    ...coverageFindings(plan, needs),
     ...sizeFindings(plan),
   ];
 }

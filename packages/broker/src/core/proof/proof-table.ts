@@ -74,6 +74,8 @@ export interface ProofTable {
 
 export interface ProofTableInput {
   plan: PlanDocument;
+  /** The task's change is documentation only: no claim is "static-only" then (the plan self-check's rule, asked the same way). */
+  docsOnly?: boolean | undefined;
   checkResults: readonly ProofCheckResult[];
   /** Dependencies actually used by these recorded check results, keyed by check id (not readiness index). Absent: legacy behaviour exactly. Dependency ids are never displayed. */
   checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance }[]> | undefined;
@@ -133,10 +135,10 @@ function leafIds(claim: PlanClaim): string[] {
 }
 
 /** The claims the plan self-check says are proved only by checks that read files. A parent counts when all its leaves do. Anything the rules cannot read gives none. */
-function staticOnlyClaimIds(plan: PlanDocument): Set<string> {
+function staticOnlyClaimIds(plan: PlanDocument, docsOnly: boolean): Set<string> {
   let named: Set<string>;
   try {
-    named = new Set(planQualityFindings(plan, { kind: "plan" }).filter((finding) => finding.code === "claim-static-only").flatMap((finding) => finding.claimIds ?? []));
+    named = new Set(planQualityFindings(plan, { kind: "plan", needs: { docsOnly } }).filter((finding) => finding.code === "claim-static-only").flatMap((finding) => finding.claimIds ?? []));
   } catch {
     return new Set();
   }
@@ -268,7 +270,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   };
   const titleOfScenario = (scenarioId: string) => rowOfScenario.get(scenarioId)?.title ?? scenarioId.replace(/[-_]+/gu, " ");
 
-  const staticOnly = staticOnlyClaimIds(plan);
+  const staticOnly = staticOnlyClaimIds(plan, input.docsOnly === true);
   const rows: ProofRow[] = [];
   const notTested: NotTestedItem[] = [];
 
