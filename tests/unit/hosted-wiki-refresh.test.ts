@@ -168,5 +168,17 @@ describe("a started refresh", () => {
     expect(await service.pass({ budgetMs: 1_000 })).toMatchObject({ settled: 1, open: 0 });
     expect(settled).toHaveLength(1);
   });
-});
 
+  // Kept for a setup run still open from before the automatic repair draft was deleted: it ends with its stored result, not with a stage.
+  it("a setup run that reported its result reads as ended: ready is succeeded, anything else failed, no result yet is still going", async () => {
+    const w = await build();
+    const tasks = hostedUnattendedTasks(w.h.deps);
+    const put = (taskId: string, fields: Record<string, unknown>) => w.h.store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", purpose: "setup_agent", ...fields } });
+    await put("setup-going", {});
+    await put("setup-ready", { setupAgentResult: { status: "ready" } });
+    await put("setup-failed", { setupAgentResult: { status: "failed" } });
+    expect(await tasks.read("setup-going")).toEqual({ waiting: false });
+    expect(await tasks.read("setup-ready")).toEqual({ end: "succeeded", waiting: false });
+    expect(await tasks.read("setup-failed")).toEqual({ end: "failed", waiting: false });
+  });
+});

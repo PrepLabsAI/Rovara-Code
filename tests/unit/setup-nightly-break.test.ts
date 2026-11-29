@@ -1,6 +1,7 @@
 // L4-U5b: a breakage found by the NIGHT's setup check tells the project's admins once, the same way the task-start re-check does. The night starts the project's own setup check as the system owner (`startProjectSetupCheck`);
 // when that check later fails at a setup command, `adoptNightlyBreak` takes it over as the first attempt of a re-check, and the re-check's own machinery (one retry for a machine fault, then "broken", the project's one card,
 // the admins' notice through the one marker) does the rest. The hourly pass settles every project whose upkeep is ON. Mutants are listed in the PR body with the test that kills each.
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, WORKER_INVOCATION_FEATURES, projectMetaKey, queryAll, systemOwnerIdOf, type DocumentStore, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { startProjectSetupCheck } from "../../packages/broker/src/core/setup-agent/check.js";
@@ -106,7 +107,8 @@ describe("a night's broken setup check tells the admins, once", () => {
     expect(await readSetupRepairCard(w.h.deps, "payments")).toMatchObject({ key: row!.key, failedStep: expect.stringContaining("npm ci") as unknown });
   });
 
-  // Owner decision 2026-11-29: nothing spends AI money without a person pressing a button. Every lock the old automatic repair draft needed is open here: nothing starts one.
+  // Owner decision 2026-11-29: nothing spends AI money without a person pressing a button. This harness is the core path only (it has no hosted root, so it never had the repair hook): it pins that the break itself starts nothing,
+  // and the next test pins that the hosted root no longer wires a repair.
   it("with system runs on and the project's upkeep on, a broken night starts no AI repair: no setup run, no repair rows, and the admins are told once", async () => {
     const w = await world();
     w.h.deps.systemRuns = { enabled: () => true };
@@ -122,6 +124,11 @@ describe("a night's broken setup check tells the admins, once", () => {
     expect(await w.h.store.get(setupAgentKey(w.h.deps.companyId, "payments"))).toBeUndefined();
     const rows = await queryAll(w.h.store, { pk: setupPartition(w.h.deps.companyId, "payments") });
     expect(rows.map((row) => String(row["sk"])).filter((sk) => sk.startsWith("REPAIR#") || sk.startsWith("REPAIR_REV#") || sk === "REPAIR_CURRENT")).toEqual([]);
+  });
+
+  it("the hosted root wires no automatic repair after a break (the hook and the hosted repair are gone)", () => {
+    const root = readFileSync(new URL("../../packages/broker/src/aws/core-engine-root.ts", import.meta.url), "utf8");
+    expect(root).not.toMatch(/afterSetupBroken|createHostedSetupRepair|upkeepRoomCents/u);
   });
 
   it("two passes (or two workers) adopting the same failed check make one re-check", async () => {

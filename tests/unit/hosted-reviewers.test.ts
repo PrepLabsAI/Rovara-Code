@@ -111,12 +111,14 @@ describe("hosted reviewer grants", () => {
       expect(designGrant).toBeDefined(); expect(designGrant?.payer).toEqual(main?.payer);
     }
   });
-  it.each(["second_review", "design_review"])("a setup run started as the project's system owner with origin nightly gets no model access in %s, whatever the gate, switch and cap room say (no automatic repair draft)", async kind => {
+  it.each(["second_review", "design_review"])("a setup run started as the project's system owner with origin nightly gets no model access in %s even with the gate on, the upkeep switch on and cap room left (no automatic repair draft)", async kind => {
     const w = await world();
     await w.h.store.put({ item: { ...(await w.h.store.get(w.tk))!, origin: "nightly", purpose: "setup_agent", developerId: systemOwnerIdOf(A, "payments") } });
     if (kind === "design_review") await designSlot(w);
     const slot = kind === "design_review" ? "r1-critic" : "second_review";
     w.h.deps.systemRuns = { enabled: () => true };
+    // The cap room the deleted repair draft's token check read (an extra field now, set loosely): open, so the old rule would have minted.
+    (w.h.deps as unknown as Record<string, unknown>)["upkeepRoomCents"] = async () => 100;
     await setUpkeep(w, true);
     const records = await w.records();
     const operation = { ...records.operation, workflowMode: "REVIEW" as const }; delete operation.designReview;

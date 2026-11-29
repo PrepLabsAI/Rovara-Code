@@ -185,9 +185,16 @@ describe("the wiki refresh (L4-P2): a system owner's wiki_build task needs marks
 
 describe("no automatic repair draft (owner decision 2026-11-29): a system owner is never accepted for a setup run", () => {
   const owner = systemOwnerIdOf(A, "payments");
+  // Every lock the deleted repair draft needed is open: the flag, and the project's upkeep switch (passed loosely, as the access rule no longer has that input). On the old rule this accepts the nightly start and the marked step.
+  const rig = (): World => {
+    const w = world();
+    const open = { upkeepOn: async () => true };
+    const access = hostedTaskAccess({ companyId: A, storage: async () => w.store, systemRunsOn: () => w.flag.on, membershipOf: async () => undefined, projectGrant: async () => false, ...open });
+    return { ...w, access };
+  };
 
   it("a start of a setup_agent task as the system owner is refused with the flag on, with the nightly origin and with every origin", async () => {
-    const w = world();
+    const w = rig();
     expect(w.flag.on).toBe(true);
     for (const origin of ["nightly", "app", "automatic", undefined]) {
       expect(await w.access.checkStart(principalOf(A, "payments"), "payments", "setup_agent", origin), String(origin)).toEqual({ allowed: false, code: "FORBIDDEN", message: SYSTEM_OWNER_NOT_ALLOWED });
@@ -195,7 +202,7 @@ describe("no automatic repair draft (owner decision 2026-11-29): a system owner 
   });
 
   it("a step of a setup_agent task whose developer is the system owner stops, even with a matching setup pointer an old repair draft left", async () => {
-    const w = world();
+    const w = rig();
     await putTask(w, "t1", systemTask(A, "payments", "setup_agent"));
     await w.store.put({ item: { ...setupAgentKey(A, "payments"), entityType: "SETUP_AGENT", orgId: A, project: "payments", taskId: "t1", requestId: "r", requestedBy: developerIdOf({ provider: SYSTEM_OWNER_PROVIDER, personId: owner }), basedOnRevision: 1, startedAt: "2026-11-17T08:00:00.000Z", limits: {} } });
     expect(await w.access.checkStep({ taskId: "t1", developerId: owner, project: "payments" })).toEqual({ allowed: false, message: SYSTEM_OWNER_NOT_ALLOWED });
