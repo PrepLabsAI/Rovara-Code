@@ -626,7 +626,7 @@ export class CloudModelGatewayStack extends Stack {
     const serveTask = new ecs.FargateTaskDefinition(this, "ServeTask", {
       cpu: 512,
       memoryLimitMiB: 1024,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
       taskRole: serveRole,
       executionRole: executionRole("ServeExecutionRole", "serving"),
     });
@@ -705,7 +705,7 @@ export class CloudModelGatewayStack extends Stack {
     const fetchTask = new ecs.FargateTaskDefinition(this, "PriceFetchTask", {
       cpu: 512,
       memoryLimitMiB: 2048,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
       taskRole: fetchRole,
       executionRole: executionRole("PriceFetchExecutionRole", "price-fetch"),
     });
@@ -1093,7 +1093,7 @@ export class ModelGatewayStack extends Stack {
     const imageUri = param("GatewayImageUri", {
       type: "String",
       allowedPattern: "^.+@sha256:[a-f0-9]{64}$",
-      description: "Immutable private ECR linux/arm64 Model Gateway image URI",
+      description: "Immutable private ECR linux/amd64 Model Gateway image URI",
     });
     const imageRepositoryName = param("GatewayImageRepositoryName", {
       type: "String",
@@ -1417,7 +1417,7 @@ export class ModelGatewayStack extends Stack {
       memory: "1024",
       networkMode: "awsvpc",
       requiresCompatibilities: ["FARGATE"],
-      runtimePlatform: { cpuArchitecture: "ARM64", operatingSystemFamily: "LINUX" },
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
       executionRoleArn: executionRole.roleArn,
       taskRoleArn: serveTaskRole.roleArn,
       containerDefinitions: [{
@@ -1507,7 +1507,7 @@ export class ModelGatewayStack extends Stack {
       memory: "512",
       networkMode: "awsvpc",
       requiresCompatibilities: ["FARGATE"],
-      runtimePlatform: { cpuArchitecture: "ARM64", operatingSystemFamily: "LINUX" },
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
       executionRoleArn: executionRole.roleArn,
       taskRoleArn: fetchTaskRole.roleArn,
       containerDefinitions: [{

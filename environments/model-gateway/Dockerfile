@@ -1,4 +1,4 @@
-# Cloud model gateway for ECS Fargate (linux/arm64): the one image both the serving tasks (GATEWAY_MODE=serve) and the daily
+# Cloud model gateway for ECS Fargate (linux/amd64): the one image both the serving tasks (GATEWAY_MODE=serve) and the daily
 # price-fetch task (GATEWAY_MODE=price-fetch) run (infra/lib/model-gateway.ts). Built from the context that
 # scripts/model-gateway-image.ts assembles (an explicit file list, not the checkout), so nothing else can enter the image.
 # The package imports only node: built-ins, so the image holds its compiled output and no node_modules. The compiler is installed
