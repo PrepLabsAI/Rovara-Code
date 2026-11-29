@@ -264,6 +264,11 @@ All take `--project <name>`, test a read, and register the project's next revisi
 | `company members [--all]` | Who is in your company: name, email, role, how they sign in and when they joined. `--all` adds people who were removed. Owners and administrators only. |
 | `company role <member> <member\|admin\|owner> [--yes]` | Change a member's role. Shows the change and asks first. Only an owner changes an owner's role or makes someone an owner; nobody changes their own. See [company-and-projects.md](company-and-projects.md#roles-and-membership). |
 | `company remove <member> [--to <member>] [--yes]` | Remove a member. Shows what they lose and who takes over what they own (you, or `--to`), then asks. |
+| `company model` | The AI model your company's tasks run on, whether your company chose it or it is the installation's default, and the models offered to your company now. |
+| `company model set <model-id> \| --default [--yes]` | Change your company's model to one offered now, or go back to the installation's default. Shows the change and asks first. Owners and administrators only. |
+| `company models` | The model each step of a task runs on, why, and its price, plus the models a step can be set to. |
+| `company models set <step> <model-id> [--thinking <level>] [--fallback <model-id>] [--yes]` | Set one step's model. Steps that share a setting (understand and plan; code review and security review) change together. Shows the change and asks first. Owners and administrators only. See [company-and-projects.md](company-and-projects.md#company-ai-model-and-spending-limits). |
+| `company models clear <step> [--yes]` | Clear one step's model, so it follows your company's model again. Owners and administrators only. |
 | `mcp install --client claude-code\|codex\|cursor` | Add Rovara's MCP server to your AI tool. See [mcp-install.md](mcp-install.md). |
 | `chatgpt connect` / `status` / `disconnect` | Use your own ChatGPT plan. See [chatgpt.md](chatgpt.md). |
 
