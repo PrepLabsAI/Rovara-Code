@@ -2,6 +2,7 @@
 //
 // The AI is never needed to finish a repository whose lines pass. When it IS needed it must be available: the company's AI set up, the company's limits not stopping it (the gateway stops a company with no monthly AI
 // limit, and a spent limit, with typed sentences), and the run's own cap not used up. When it is not, `aiOff()` says why in fixed words and the repository ends `needs you`; the repositories that need no AI still finish.
+import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { GATEWAY_STOP_FAILURES, SetupJournalEntrySchema, redactText, stopWords, type SetupJournalEntry } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { RunNetwork } from "./setup-network.js";
@@ -26,6 +27,9 @@ export interface RunState {
   cancelled: boolean;
   /** Set when the gateway or the model refused the AI (a company with no monthly limit, a spent limit): no further AI attempt in this run. */
   aiStop?: AiOff | undefined;
+  /** Where the current repository's AI spend started, and whether its own cap stopped it (the next turn could have cost more than was left). */
+  repoStart?: number | undefined;
+  repoCapHit?: boolean | undefined;
   sandbox?: TaskSandbox | undefined;
   currentOps?: BashOperations | undefined;
   fileTarget?: ReturnType<TaskSandbox["fileOpsTarget"]> | undefined;
@@ -46,6 +50,9 @@ export interface RunContext {
   /** The commands the journal holds, waiting to be sent, and the websites this repository could not reach. */
   pending: SetupJournalEntry[];
   hostsOfRepo: string[];
+  /** The scan of each repository and the trusted copy of its `.git`, both taken before the first command ran. */
+  scans: Map<string, ScanRepo>;
+  trusted: Map<string, string>;
   /** Websites already asked for in this run (each is asked once). */
   seenHosts: Set<string>;
   /** Undoes the cancellation registration when the run ends. */
@@ -89,7 +96,7 @@ export async function createRunContext(input: EnvironmentRunInput): Promise<RunC
   return {
     input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), spend, state, over, aiOff, refreshBlocked, runSpendCents,
     usage: createSetupUsageReporter({ report: ports.reportUsage?.bind(ports), cacheRetention: input.cacheRetention, ownUsd: () => spend?.bookedUsd ?? 0 }),
-    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), emit: (record) => { journal.add(journal.entryOf(record)); },
+    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), emit: (record) => { journal.add(journal.entryOf(record)); },
     delegatingOps: { exec: (command, cwd, options) => { if (state.currentOps === undefined) throw new Error("no sandbox"); return state.currentOps.exec(command, cwd, options); } },
   };
 }

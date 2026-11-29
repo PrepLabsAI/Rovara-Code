@@ -9,11 +9,8 @@
 //   - `verified` is true only when the final install lines, run in a NEW sandbox on a NEW copy cloned at the pinned commit (the agent's sandbox removed first, a "fresh" one that shares its id or workspace refused), all exit 0;
 //   - the AI spends at most the run's total and at most a per-repository cap (a cap, not a floor); a repository the run budget cannot reach ends `needs_you: run_budget_used`;
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
-import { mkdir, mkdtemp, lstat, readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { tmpdir } from "node:os";
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { SETUP_AGENT_LIMITS_MAX, agentXError, type SetupAgentLimits } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { boundedReader, scanGuarded } from "@agentx/environment";
@@ -28,8 +25,6 @@ import type { PiSessionHandle } from "./pi-session.js";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 import type { PiCacheRetention } from "./usage.js";
-
-const exec = promisify(execFile);
 
 /** How many repositories run at once. One for now: they share one serialized shell and one 20 GiB volume. */
 export const REPO_PARALLEL = 1;
@@ -46,12 +41,14 @@ export interface EnvironmentRunPorts {
   register(control: { abort(): Promise<void>; steer(text: string): Promise<boolean>; streaming(): boolean }): () => void;
   /** The free scan of one repository's clone (`scanRepository` over its tracked files). */
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
-  /** A new clone of `repo` at `commit`, made from the run's own clone into `destination` (a folder that did not exist). Returns the new repository's directory. */
-  copyRepo(source: string, commit: string, destination: string, repo: string): Promise<string>;
+  /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
+  trustedCopy: { make(directory: string, name: string): Promise<string>; dispose(): Promise<void> };
+  /** A new clone of `repo` at `commit`, made from the TRUSTED git directory into `destination` (a folder that did not exist). Returns the new repository's directory. */
+  copyRepo(trustedGitDir: string, commit: string, destination: string, repo: string): Promise<string>;
   /** Puts a repository's tracked files back to the commit (after an install line changed one). */
   restore(directory: string): Promise<void>;
   checkFiles?: (repositories: ReadonlyArray<SetupAgentRepository>) => Promise<TrackedFilesVerdict>;
-  /** A folder for the clean copy, made beside (never inside) the run's workspace. */
+  /** A folder for the clean copy, one the worker and Docker see at the same path and the agent's sandbox does not mount (`defaultCopyRoot`). */
   makeCopyRoot?: () => Promise<string>;
   removeCopyRoot?: (path: string) => Promise<void>;
   now?: () => number;
@@ -95,12 +92,24 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
   const heartbeat = startHeartbeat(ctx);
   try {
     await input.ports.progress("Getting ready started.");
+    await readBeforeAnyCommand(ctx, planned);
     const reported = await runPlanned(ctx, planned);
     if (!ctx.state.cancelled) await reportUnreached(ctx, planned.filter((repository) => !reported.has(repository.name)));
   } finally {
     await teardown(ctx, heartbeat);
   }
   return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endWord(ctx) } };
+}
+
+/**
+ * Before the FIRST command of the run: the free scan of every repository and a trusted copy of each one's `.git`. After a command ran, any repository's files and `.git` may have been changed by customer code
+ * (the sandbox mounts the whole workspace), so nothing is read from them again: the scans are these, and the clean copy is made from the trusted copies.
+ */
+async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgentRepository[]): Promise<void> {
+  for (const repository of planned) {
+    ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
+    await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
+  }
 }
 
 /** Every repository in order, one row each, sent as it finishes (so a stopped run keeps the finished ones). */
@@ -112,6 +121,8 @@ async function runPlanned(ctx: RunContext, planned: readonly SetupAgentRepositor
     await ctx.input.ports.progress(`Looking at ${repository.name}.`).catch(() => undefined);
     ctx.hostsOfRepo.length = 0;
     const row = await runRepo(ctx, repository);
+    // A repository that was running when a person pressed Stop is not finished: no row (it reads as not started).
+    if (ctx.state.cancelled) break;
     await talk(ctx);
     // A row that cannot be sent is lost; the run reads that repository as not finished.
     await ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...row }).then(() => reported.add(repository.name), () => undefined);
@@ -183,27 +194,8 @@ async function teardown(ctx: RunContext, heartbeat: ReturnType<typeof setInterva
   await ctx.usage.finish(ctx.state.session, { cancelled: ctx.state.cancelled, failed: false }).catch(() => undefined);
   ctx.state.session?.dispose();
   await ctx.state.sandbox?.dispose().catch(() => undefined);
+  await ctx.input.ports.trustedCopy.dispose().catch(() => undefined);
   await ctx.network.stop().catch(() => undefined);
-}
-
-/** Makes a folder beside the workspace for the clean copy. Exported for the production ports. */
-export async function defaultCopyRoot(rootPath: string): Promise<string> {
-  const parent = dirname(resolve(rootPath));
-  await mkdir(parent, { recursive: true });
-  return mkdtemp(join(parent === "/" ? tmpdir() : parent, ".verify-"));
-}
-
-/** The production way to clone the pinned commit into the clean copy: `git clone` from the run's own clone (no network), then the exact commit. */
-export async function cloneAtCommit(source: string, commit: string, destination: string, repo: string): Promise<string> {
-  const directory = join(destination, repo);
-  const env = { PATH: process.env["PATH"] ?? "", HOME: destination, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
-  await exec("git", ["clone", "--quiet", "--no-hardlinks", "--no-checkout", source, directory], { env, timeout: 300_000 });
-  await exec("git", ["-C", directory, "checkout", "--quiet", "--detach", commit], { env, timeout: 300_000 });
-  return directory;
-}
-
-export async function restoreTracked(directory: string): Promise<void> {
-  await exec("git", ["-C", directory, "checkout", "--quiet", "--", "."], { env: { PATH: process.env["PATH"] ?? "", GIT_TERMINAL_PROMPT: "0" }, timeout: 120_000 });
 }
 
 export const ENVIRONMENT_RUN_LIMITS = (budgetCents: number): SetupAgentLimits => ({ commands: SETUP_AGENT_LIMITS_MAX.commands, sameStepTries: 3, wallClockMin: 45, budgetCents, hostAsks: 5 });

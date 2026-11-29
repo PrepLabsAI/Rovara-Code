@@ -1,7 +1,6 @@
 // One repository of the Get ready run (SESSION-1), as small named steps: scan it, run its install lines and checks with no AI, undo a changed tracked file, use the AI only when the AI is needed AND available,
 // prove the final install lines on a clean copy, and make the row. The whole story and its guarantees are in environment-run.ts.
-import { mkdtemp, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { AgentXError, gatewayStopOfText, redactText } from "@agentx/contracts";
 import { SESSION_BUDGET_CENTS, type ScanRepo } from "@preplabsai/rovara-code-api";
@@ -15,6 +14,7 @@ import { quotedContextJson } from "./context-text.js";
 import type { NotedAsk } from "./environment-tools.js";
 import { AI_NOT_ALLOWED_NOTE, gatewayWords, limitWords, type AiOff, type RunContext } from "./environment-run-context.js";
 import type { SessionRow } from "./environment-run.js";
+import { defaultCopyRoot, removeFolder } from "./environment-run-git.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
 export const CHECK_SECONDS = 600;
@@ -42,7 +42,7 @@ interface Work {
 const commitOf = (repository: SetupAgentRepository): string => repository.resolvedCommit!;
 
 export async function runRepo(ctx: RunContext, repository: SetupAgentRepository): Promise<SessionRow> {
-  const scan = await ctx.input.ports.scanRepo(repository.directory, repository.name, commitOf(repository));
+  const scan = ctx.scans.get(repository.name)!;
   const work = workOf(scan);
   const aiStart = ctx.runSpendCents();
   await openSandbox(ctx, repository);
@@ -148,6 +148,7 @@ async function aiStep(ctx: RunContext, repository: SetupAgentRepository, work: W
   const off = ctx.aiOff();
   if (off !== undefined) return needsYou(work, off);
   ctx.tools.reset();
+  ctx.state.repoStart = aiStart; ctx.state.repoCapHit = false;
   try { await promptAi(ctx, repository, work, aiStart); } catch { work.notes.push("The AI session ended with an error."); }
   if (!work.trackedChanged) applyReport(ctx, work);
 }
@@ -156,9 +157,7 @@ async function promptAi(ctx: RunContext, repository: SetupAgentRepository, work:
   const session = await sessionOf(ctx);
   if (ctx.state.fileTarget !== undefined) Object.assign(ctx.state.fileTarget, ctx.state.sandbox!.fileOpsTarget());
   ctx.state.currentOps = aiShellOf(ctx, repository, work, aiStart).operations;
-  const cap = setInterval(() => { if (spentSince(ctx, aiStart) >= SESSION_BUDGET_CENTS.repo) void session.abort().catch(() => undefined); }, 1_000);
-  cap.unref?.();
-  try { await ctx.watchdog.prompt(() => session.prompt(promptFor(repository, work.scan, work.failed))); } finally { clearInterval(cap); }
+  await ctx.watchdog.prompt(() => session.prompt(promptFor(repository, work.scan, work.failed)));
 }
 
 /** The AI's shell is the governor's (its limits), over the SAME repository check; one repository's AI commands and spend are capped. */
@@ -189,8 +188,15 @@ function observeEvent(ctx: RunContext, event: unknown): void {
   ctx.watchdog.observe(event); ctx.spend?.observe(event);
   const refused = refusalOf(event);
   if (refused !== undefined) { ctx.state.aiStop ??= refused; void ctx.state.session?.abort().catch(() => undefined); }
+  else if (assistantOutcome(event) !== undefined && repoCapReached(ctx)) { ctx.state.repoCapHit = true; void ctx.state.session?.abort().catch(() => undefined); }
   ctx.usage.observe(event);
   governorSessionListener(ctx.governor)(event);
+}
+
+/** After each turn: the next turn could cost up to the reserve, so a repository whose spend plus that reserve is past its cap gets no further turn (reserve first, as the run's own cap does). */
+function repoCapReached(ctx: RunContext): boolean {
+  const start = ctx.state.repoStart;
+  return start !== undefined && ctx.spend !== undefined && Math.max(0, ctx.runSpendCents() - start) + ctx.spend.reserveCents() > SESSION_BUDGET_CENTS.repo;
 }
 
 function refusalOf(event: unknown): AiOff | undefined {
@@ -227,6 +233,7 @@ const resultOf = (checks: Work["checks"], text: string): { result?: NonNullable<
 
 function noReport(ctx: RunContext, work: Work): void {
   if (ctx.state.aiStop !== undefined) return needsYou(work, ctx.state.aiStop);
+  if (ctx.state.repoCapHit === true) return needsYou(work, { reason: "run_budget_used", note: "This repository used its share of the AI budget before it could be fixed. Run Get ready again to continue." });
   work.outcome = work.asks.length > 0 ? "needs_you" : "failed";
   work.reason = work.asks.length > 0 ? "needs_choice" : "install_failed";
   work.notes.push("The AI did not finish with a report.");
@@ -253,11 +260,14 @@ async function verifyStep(ctx: RunContext, repository: SetupAgentRepository, wor
 async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentRepository, work: Work): Promise<boolean> {
   const { ports } = ctx.input;
   const agentRoot = resolve(ctx.input.rootPath);
-  const copyRoot = await (ports.makeCopyRoot ?? (() => mkdtemp(join(dirname(agentRoot), ".verify-"))))();
+  const trusted = ctx.trusted.get(repository.name);
+  if (trusted === undefined) return failNote(work, "Rovara has no trusted copy of this repository to check on.");
+  const copyRoot = await (ports.makeCopyRoot ?? (() => defaultCopyRoot()))().catch(() => undefined);
+  if (copyRoot === undefined) return failNote(work, "Rovara has no folder it can check the install lines in on this machine.");
   let fresh: Awaited<ReturnType<typeof freshSandbox>> | undefined;
   try {
     if (await sharesWorkspace(copyRoot, agentRoot, defaultRealPath)) return failNote(work, "Rovara could not make a clean copy to check on.");
-    const directory = await ports.copyRepo(repository.directory, commitOf(repository), copyRoot, repository.name);
+    const directory = await ports.copyRepo(trusted, commitOf(repository), copyRoot, repository.name);
     fresh = freshSandbox(ctx, repository, copyRoot, directory);
     for (const line of work.install) if (await runLine(fresh, line.text, directory) !== 0) return failNote(work, "The install lines did not pass again on a clean copy of the code.");
     return true;
@@ -265,7 +275,7 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
     return failNote(work, "Rovara could not check the install lines on a clean copy.");
   } finally {
     await fresh?.sandbox.dispose().catch(() => undefined);
-    await (ports.removeCopyRoot ?? ((path) => rm(path, { recursive: true, force: true })))(copyRoot).catch(() => undefined);
+    await (ports.removeCopyRoot ?? removeFolder)(copyRoot).catch(() => undefined);
   }
 }
 

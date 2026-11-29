@@ -33,6 +33,10 @@ interface Options {
   files?: (repo: string) => { ok: boolean };
   limits?: Partial<Record<keyof typeof SETUP_AGENT_LIMITS_DEFAULT, number>>;
   cost?: number;
+  /** Press Stop when this command is about to run in the agent's sandbox. */
+  stopAt?: string;
+  /** The session's spend as the prompt moves it. */
+  spendOf?: { cents: number };
 }
 
 async function world(options: Options = {}) {
@@ -41,6 +45,7 @@ async function world(options: Options = {}) {
   const names = options.repos ?? ["web"];
   for (const name of names) await mkdir(join(rootPath, "repo", name), { recursive: true });
   const order: string[] = [];
+  const copyRoots: string[] = [];
   const callbacks: Array<Record<string, unknown>> = [];
   const sandboxes: Array<{ id: string; rootPath: string }> = [];
   const calls = new Map<string, number>();
@@ -48,8 +53,11 @@ async function world(options: Options = {}) {
   let prompts = 0;
   const listeners: Array<(event: unknown) => void> = [];
   const restored: string[] = [];
+  let control: { abort(): Promise<void> } | undefined;
+  let aborted = 0;
   const opsFor = (id: string): BashOperations => ({
     async exec(command, _cwd, opts) {
+      if (command === options.stopAt) await control?.abort();
       const key = `${id}|${command}`;
       calls.set(key, (calls.get(key) ?? 0) + 1);
       order.push(`exec:${id}:${command}`);
@@ -71,7 +79,7 @@ async function world(options: Options = {}) {
         sessionsOpened += 1;
         const session: PiSessionHandle = {
           conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { prompts += 1; repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt, emit: (event) => { for (const listener of listeners) listener(event); } }); },
-          isStreaming: () => true, abort: async () => undefined, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.cost ?? 0.05 }) as never,
+          isStreaming: () => true, abort: async () => { aborted += 1; }, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.spendOf === undefined ? (options.cost ?? 0.05) : options.spendOf.cents / 100 }) as never,
           subscribe: (listener) => { listeners.push(listener); return () => undefined; }, dispose: () => undefined,
         };
         return session;
@@ -79,12 +87,13 @@ async function world(options: Options = {}) {
     } : {}),
     callback: async (body) => { callbacks.push(body as Record<string, unknown>); return {}; },
     progress: async () => undefined,
-    register: () => () => undefined,
-    scanRepo: async (_directory, repo) => (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never,
-    copyRepo: async (_source, _commit, destination, repo) => { order.push(`copy:${repo}`); return join(destination, repo); },
+    register: (registered) => { control = registered; return () => undefined; },
+    scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
+    trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, dispose: async () => { order.push("trusted.dispose"); } },
+    copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); return join(destination, repo); },
     restore: async (directory) => { restored.push(directory); },
     checkFiles: async (list) => (options.files?.(list[0]!.name) ?? { ok: true }) as never,
-    makeCopyRoot: async () => mkdtemp(join(tmpdir(), "env-verify-")),
+    makeCopyRoot: async () => { const path = await mkdtemp(join(tmpdir(), "env-verify-")); copyRoots.push(path); return path; },
     removeCopyRoot: async (path) => { await rm(path, { recursive: true, force: true }); },
     tickMs: 5,
   };
@@ -95,7 +104,7 @@ async function world(options: Options = {}) {
     environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: "scan" as const })) }, ports,
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
-  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts };
+  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots };
 }
 
 describe("a repository whose scan is clean", () => {
@@ -215,6 +224,67 @@ describe("money: the gateway's stops turn the AI off, not the run", () => {
     await runEnvironmentSession(w.input);
     expect(w.prompts()).toBeLessThanOrEqual(1);
     expect(w.rows().find((row) => row["repo"] === "ops")).toMatchObject({ outcome: "needs_you", reason: "run_budget_used" });
+  });
+});
+
+describe("what is read before the first command, and where the proof runs", () => {
+  it("scans every repository and takes the trusted copy of its .git BEFORE any command ran (later, customer code could have changed either)", async () => {
+    const w = await world({ repos: ["web", "api"] });
+    await runEnvironmentSession(w.input);
+    const firstCommand = w.order.findIndex((entry) => entry.startsWith("exec:"));
+    for (const entry of ["scan:web", "scan:api", "trust:web", "trust:api"]) expect(w.order.indexOf(entry), entry).toBeGreaterThanOrEqual(0);
+    for (const entry of ["scan:web", "scan:api", "trust:web", "trust:api"]) expect(w.order.indexOf(entry), entry).toBeLessThan(firstCommand);
+    expect(w.order.filter((entry) => entry.startsWith("scan:"))).toHaveLength(2);
+  });
+  it("makes the clean copy from the TRUSTED git directory, in the folder the copy-root port gave (never inside the agent's workspace), and mounts exactly that folder", async () => {
+    const w = await world();
+    await runEnvironmentSession(w.input);
+    expect(w.order).toContain("copy:web:/trusted/web.git");
+    const verify = w.sandboxes.find((sandbox) => sandbox.id.includes("-verify-"))!;
+    expect(w.copyRoots).toEqual([verify.rootPath]);
+    expect(verify.rootPath.startsWith(w.rootPath)).toBe(false);
+    expect(w.sandboxes.find((sandbox) => !sandbox.id.includes("-verify-"))!.rootPath).toBe(w.rootPath);
+  });
+  it("without a trusted copy the repository is never `ready`: it reads works-with-limits and says why", async () => {
+    const w = await world();
+    w.input.ports.trustedCopy = { make: async () => { throw new Error("no scratch"); }, dispose: async () => undefined };
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "limits", verified: false, reason: "not_checked" });
+  });
+});
+
+describe("a person's Stop", () => {
+  it("the repository that was running sends no row (it reads not started), and the next one is never begun", async () => {
+    const w = await world({ repos: ["web", "api"], stopAt: "npm ci" });
+    const result = await runEnvironmentSession(w.input);
+    expect(w.rows()).toEqual([]);
+    expect(result.environmentRunSummary.stop).toBe("infrastructure");
+    expect(w.order.filter((entry) => entry.includes("-api:"))).toEqual([]);
+  });
+});
+
+describe("the per-repository cap is reserved before a turn, and the true spend is reported", () => {
+  const failing = { exit: ({ command }: { command: string }) => (command === "npm ci" ? 1 : 0) };
+  const turn = (emit: (event: unknown) => void) => emit({ type: "message_end", message: { role: "assistant", stopReason: "stop" } });
+  it("a turn after which the next one could pass $1.00 ends the AI for that repository: the session is aborted and the row says run budget used, with the true cents", async () => {
+    const spendOf = { cents: 0 };
+    const w = await world({ withAi: true, spendOf, ...failing, prompt: async ({ emit }) => { spendOf.cents = 85; turn(emit); } });
+    await runEnvironmentSession(w.input);
+    expect(w.aborted()).toBeGreaterThanOrEqual(1);
+    expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "run_budget_used", aiCents: 85 });
+  });
+  it("an overshoot is shown as it was, not clamped to the cap", async () => {
+    const spendOf = { cents: 0 };
+    const w = await world({ withAi: true, spendOf, ...failing, prompt: async ({ emit }) => { spendOf.cents = 150; turn(emit); } });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]!["aiCents"]).toBe(150);
+  });
+  it("a turn well inside the cap is not cut", async () => {
+    const spendOf = { cents: 0 };
+    const w = await world({ withAi: true, spendOf, ...failing, prompt: async ({ emit, tools }) => { spendOf.cents = 10; turn(emit); await use(tools, "report_repo", { install: ["npm install"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(w.aborted()).toBe(0);
+    expect(w.rows()[0]).toMatchObject({ aiCents: 10 });
   });
 });
 

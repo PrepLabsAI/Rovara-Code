@@ -8,7 +8,8 @@ import { createWorkspacePiSession, type PiSessionAdapter, type WorkspaceModelCon
 import type { PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import { runSetupAgent, type SetupRunResult } from "./setup-agent-run.js";
-import { ENVIRONMENT_RUN_LIMITS, cloneAtCommit, restoreTracked, runEnvironmentSession, scanClone } from "./environment-run.js";
+import { ENVIRONMENT_RUN_LIMITS, runEnvironmentSession, scanClone } from "./environment-run.js";
+import { cloneAtCommit, makeTrustedRoot, restoreTracked, trustGit, removeFolder } from "./environment-run-git.js";
 import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
 import { createSetupSandbox } from "./setup-agent.js";
 import { assertSetupIsolation } from "./setup-isolation.js";
@@ -143,7 +144,7 @@ export async function runSetupAgentInvocation(
  * The Get ready session (SESSION-1). The AI is optional here: a company with no model proxy or no price still gets every repository that needs none of it; a repository that needs the AI then ends `needs_you`.
  * No credential is given to any container of the run.
  */
-async function runEnvironmentInvocation(
+export async function runEnvironmentInvocation(
   invocation: Extract<WorkerInvocation, { kind: "task" }>, dependencies: SetupInvocationDependencies, manifest: Pick<PreparationManifest, "repositories" | "meta">, canonicalRoot: string,
   environmentRun: NonNullable<NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["environmentRun"]>, commits: NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["commits"],
   environment: NodeJS.ProcessEnv, image: string,
@@ -165,7 +166,7 @@ async function runEnvironmentInvocation(
         : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
       ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
       callback: dependencies.setupAgent!,
-      scanRepo: scanClone, copyRepo: cloneAtCommit, restore: restoreTracked,
+      scanRepo: scanClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
       progress: async (message) => { await events.append("progress", { message }); },
       reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },
       register: (control) => dependencies.cancellationController?.register(invocation.operationId, { abort: () => control.abort(), steer: (text: string) => control.steer(text), streaming: () => control.streaming() }) ?? (() => undefined),
@@ -175,4 +176,13 @@ async function runEnvironmentInvocation(
   await events.append("result", { status: "SUCCEEDED", conversationId, workflowMode: "SETUP_AGENT" });
   await events.flush();
   return { conversationId, reopened: false, ...result } as unknown as SetupInvocationResult;
+}
+
+/** The trusted copies of the repositories' `.git` (one worker-scratch folder, made on first use, removed at the end). */
+function trustedCopies() {
+  let root: string | undefined;
+  return {
+    async make(directory: string, name: string): Promise<string> { root ??= await makeTrustedRoot(); return trustGit(directory, root, name); },
+    async dispose(): Promise<void> { if (root !== undefined) await removeFolder(root); },
+  };
 }
