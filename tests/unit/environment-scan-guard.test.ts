@@ -1,5 +1,5 @@
 // The scan under its guard (SCAN): a hostile file cannot hold the broker, and a thread that cannot be started never means an unguarded run.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SCAN_WORDS } from "@preplabsai/rovara-code-api";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,13 +45,32 @@ describe("the scan thread", () => {
   });
 
   it("does not count slow code-host reads as the thread's own time, and still ends at the overall cap", async () => {
-    const files: Record<string, string> = { "go.mod": "module x\n\ngo 1.22\n" };
-    for (let n = 0; n < 6; n += 1) files[`pkg${String(n)}/package.json`] = "{}";
-    const slow = () => boundedReader(Object.keys(files), async (path) => { await new Promise((done) => setTimeout(done, 300)); return files[path]; }).reader;
-    // About 8 reads at 300 ms, and a manifest read per folder again (3 s or more) is more than the 3 s of thread time (which also covers starting the thread under tsx), and well under the 20 s wall.
-    const result = await scanGuarded(slow(), input, { entry: REAL, timeoutMs: 1_800, wallMs: 20_000 });
-    expect(result.state).toBe("read");
-    const tooSlow = await scanGuarded(slow(), input, { entry: REAL, timeoutMs: 1_800, wallMs: 1_500 });
-    expect(tooSlow).toMatchObject({ state: "partial", words: SCAN_WORDS.tooSlow, install: [] });
+    // The clock of the starting thread is a fake one that moves only while a host read is outstanding, so the result does not depend on how fast this machine starts the thread (tsx) or runs it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const files: Record<string, string> = { "go.mod": "module x\n\ngo 1.22\n" };
+      for (let n = 0; n < 6; n += 1) files[`pkg${String(n)}/package.json`] = "{}";
+      let outstanding = 0;
+      const slow = () => boundedReader(Object.keys(files), async (path) => {
+        outstanding += 1;
+        await new Promise((done) => setTimeout(done, 300));
+        outstanding -= 1;
+        return files[path];
+      }).reader;
+      const drive = async <T>(run: Promise<T>): Promise<T> => {
+        let finished = false;
+        const settled = run.finally(() => { finished = true; });
+        while (!finished) {
+          if (outstanding > 0) await vi.advanceTimersByTimeAsync(300);
+          else await new Promise<void>((resume) => setImmediate(resume));
+        }
+        return settled;
+      };
+      // About 8 reads at 300 ms, and a manifest read per folder again (3 s or more of host time) is more than the 1.8 s of thread time, and well under the 20 s wall.
+      const result = await drive(scanGuarded(slow(), input, { entry: REAL, timeoutMs: 1_800, wallMs: 20_000 }));
+      expect(result.state).toBe("read");
+      const tooSlow = await drive(scanGuarded(slow(), input, { entry: REAL, timeoutMs: 1_800, wallMs: 1_500 }));
+      expect(tooSlow).toMatchObject({ state: "partial", words: SCAN_WORDS.tooSlow, install: [] });
+    } finally { vi.useRealTimers(); }
   });
 });
