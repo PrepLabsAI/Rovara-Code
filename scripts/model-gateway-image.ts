@@ -3,7 +3,7 @@
 // base image by digest, and the build stage installs the compiler from environments/model-gateway/toolchain's lockfile).
 //
 //   npx tsx scripts/model-gateway-image.ts context --out <empty dir>   write the exact build context (no docker needed)
-//   npx tsx scripts/model-gateway-image.ts build [--tag <name:tag>]    context in a temp dir, then docker buildx build --load (arm64)
+//   npx tsx scripts/model-gateway-image.ts build [--tag <name:tag>]    context in a temp dir, then docker buildx build --load (amd64)
 //
 // The context is an explicit file list, never the checkout: a stray .env, dist, node_modules or worktree cannot enter the image.
 import { spawnSync } from "node:child_process";
@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 export const GATEWAY_IMAGE_ENTRY = "packages/model-gateway/dist/main.js";
 export const GATEWAY_IMAGE_ENTRY_SOURCE = "packages/model-gateway/src/main.ts";
 export const GATEWAY_IMAGE_DOCKERFILE = "environments/model-gateway/Dockerfile";
-export const GATEWAY_IMAGE_PLATFORM = "linux/arm64";
+export const GATEWAY_IMAGE_PLATFORM = "linux/amd64";
 export const GATEWAY_IMAGE_DEFAULT_TAG = "rovara-model-gateway:local";
 
 /**

@@ -1,5 +1,5 @@
 // Step 1: ModelGatewayImage (#1578).
-// - beta (release): builds linux/arm64 image from Code commit keyed by contextSha256 (ctx-<64hex>), reuses existing digest in ECR if unchanged, else builds & pushes.
+// - beta (release): builds linux/amd64 image from Code commit keyed by contextSha256 (ctx-<64hex>), reuses existing digest in ECR if unchanged, else builds & pushes.
 // - production (release/rollback): never builds; copies beta's exact digest with `crane copy` and asserts byte-identical digest in production ECR.
 // - adopt: checks live gateway stack + ECR digest, builds/copies nothing, records adopted state.
 // - rollback (beta): uses a recorded last-good gateway digest (never builds from old source), verifies ECR + floors.
@@ -137,7 +137,7 @@ async function buildAndPushBeta(
     return { digest: existing.digest, imageTag: tag };
   }
   const local = `rovara-model-gateway:${tag}`;
-  log(`building linux/arm64 image ${local} from Code ${codeSha.slice(0, 12)}`);
+  log(`building linux/amd64 image ${local} from Code ${codeSha.slice(0, 12)}`);
   const built = await ports.exec("npx", ["--no-install", "tsx", "scripts/model-gateway-image.ts", "build", "--tag", local], { cwd: sourceDir });
   if (built.code !== 0) throw new StageError("FAILED", `model gateway image build exited ${built.code}: ${tail(built.stderr || built.stdout)}`);
   const buildHash = printedContextHash(built.stdout, "first");
@@ -145,8 +145,8 @@ async function buildAndPushBeta(
     throw new StageError("REFUSED", "the image build context hash disagreed with the computed tag hash: nothing pushed");
   }
   const platform = await ports.exec("docker", ["image", "inspect", local, "--format", "{{.Os}}/{{.Architecture}}"]);
-  if (platform.code !== 0 || platform.stdout.trim() !== "linux/arm64") {
-    throw new StageError("FAILED", `built image platform is ${platform.stdout.trim() || "unreadable"}, not linux/arm64`);
+  if (platform.code !== 0 || platform.stdout.trim() !== "linux/amd64") {
+    throw new StageError("FAILED", `built image platform is ${platform.stdout.trim() || "unreadable"}, not linux/amd64`);
   }
   return await pushDockerImage(ports, repository, local, tag, workDir, log);
 }
