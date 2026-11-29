@@ -15,7 +15,7 @@ import {
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
 import { classifyTestingResult, hasUnconfirmedFailingTest, type FullSuiteState, type KnownFailingEntry, type ResultWaiting } from "./verification-result.js";
-import { inertLine } from "./inert-text.js";
+import { inertCodeLine, inertLine } from "./inert-text.js";
 
 export interface TestingViewInput {
   workflow: WorkflowSnapshot;
@@ -31,7 +31,7 @@ export interface TestingViewInput {
 export type TestingViewOutcome = { view: TestingView } | { view?: undefined; waiting: ResultWaiting | "unreadable" };
 
 /** One line of plain text for a stored row: redacted, no control or format character, one space between words, cut. NOT made inert here (the contract forbids the invisible characters inertness adds); the pull request layout does that when it prints. */
-function plainText(text: string, max: number): string {
+export function plainText(text: string, max: number): string {
   const plain = redactText(text).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   const points = Array.from(plain);
   return points.length <= max ? plain : `${points.slice(0, max - 1).join("")}…`;
@@ -114,7 +114,7 @@ export function testingTableLines(rows: readonly TestingRow[], level: number): s
   const commandMax = level >= 4 ? 30 : level === 3 ? 40 : level === 1 || level === 2 ? 60 : TESTING_COMMAND_MAX;
   const labelMax = level >= 4 ? 40 : level === 3 ? 60 : 80;
   const lines: string[] = [];
-  if (shown.length > 0) lines.push("| Check | Command | Result |", "| --- | --- | --- |", ...shown.map((row) => `| ${cell(inertLine(row.label, labelMax))} | \`${cell(inertLine(row.command, commandMax))}\` | ${rowResult(row)} |`));
+  if (shown.length > 0) lines.push("| Check | Command | Result |", "| --- | --- | --- |", ...shown.map((row) => `| ${cell(inertLine(row.label, labelMax))} | \`${cell(inertCodeLine(row.command, commandMax))}\` | ${rowResult(row)} |`));
   const passed = rows.filter(plain);
   if (fold && passed.length > 0) {
     const tests = passed.reduce((sum, row) => sum + (row.passedTests ?? 0), 0);
@@ -144,7 +144,7 @@ export function testingSectionLines(view: TestingView, level: number, extra: rea
   const lines = [testingHeading(view), testingSummary(view)];
   if (shown.length > 0) {
     lines.push("", "| Check | Command | Result |", "| --- | --- | --- |",
-      ...shown.map((row) => `| ${cell(inertLine(row.label, labelMax))} | \`${cell(inertLine(row.command, commandMax))}\` | ${rowResult(row)} |`));
+      ...shown.map((row) => `| ${cell(inertLine(row.label, labelMax))} | \`${cell(inertCodeLine(row.command, commandMax))}\` | ${rowResult(row)} |`));
   }
   if (foldPassed && passed.length > 0) {
     const tests = passed.reduce((sum, row) => sum + (row.passedTests ?? 0), 0);
