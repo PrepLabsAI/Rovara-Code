@@ -38,7 +38,7 @@ async function run(options: { graph: TaskGraphV1; parallel?: { max: number }; re
   await mkdir(join(root, ".agentx"), { recursive: true });
   await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "x", projectRevision: 1,
     repositories: [{ name: "app", path: "repo/app", defaultBranch: "main", resolvedCommit, resolvedAt: at, completedAt: at }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: at }));
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: at }));
   const operationId = randomUUID();
   const prompts: string[] = [];
   const controller = new WorkerCancellationController();

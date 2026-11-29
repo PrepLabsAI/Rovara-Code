@@ -237,6 +237,32 @@ describe("web/API qualification oracle and proposal", () => {
   });
 });
 
+describe("the web/API profile ids and the architecture each one names", () => {
+  const issues = (proposal: unknown) => { const parsed = WebApiRuntimeInstallProposalSchema.safeParse(proposal); return parsed.success ? "parsed" : JSON.stringify(parsed.error.issues); };
+
+  it("names the x64 profile for an x64 runner, and refuses an x64 id with an ARM runner", async () => {
+    const { result } = await qualify();
+    const x64Challenge = { ...result.challenge, profileId: "linux-x64-web-api-v1" as const };
+    expect(issues({ ...result, profileId: "linux-x64-web-api-v1", challenge: x64Challenge })).toContain("only on a Linux host of the profile's architecture");
+    // On an x64 runner the same x64 id passes both pairing rules (other evidence of this ARM fixture still refuses it, for its own reasons).
+    const x64Runner = { runnerToolchain: { ...result.runnerToolchain, arch: "x64" as const }, runnerEnvironment: { ...result.runnerEnvironment, arch: "x64" } };
+    const onX64 = issues({ ...result, ...x64Runner, profileId: "linux-x64-web-api-v1", challenge: x64Challenge });
+    expect(onX64).not.toContain("only on a Linux host of the profile's architecture");
+    expect(onX64).not.toContain("challenge profile must be the web/API runtime profile");
+  });
+
+  it("refuses a proposal whose challenge names a different profile than the proposal, in either direction", async () => {
+    const { result } = await qualify();
+    expect(issues({ ...result, profileId: "linux-x64-web-api-v1" })).toContain("challenge profile must be the web/API runtime profile");
+    expect(issues({ ...result, challenge: { ...result.challenge, profileId: "linux-x64-web-api-v1" } })).toContain("challenge profile must be the web/API runtime profile");
+  });
+
+  it("keeps the ARM profile on an ARM runner: an x64 runner is refused", async () => {
+    const { result } = await qualify();
+    expect(issues({ ...result, runnerToolchain: { ...result.runnerToolchain, arch: "x64" } })).toContain("only on a Linux host of the profile's architecture");
+  });
+});
+
 describe("the agent capability of the registered runtime (Task 4.5)", () => {
   const evidence = { key: "runtime-evidence/qualification.json", sha256: "e".repeat(64), byteLength: 100 };
   const rowsOf = (proposal: Awaited<ReturnType<typeof qualify>>["result"]) => e2eWebApiRuntimeRecords({ proposal, revisions: { web: 4, api: 5 }, qualifiedAt: new Date(now).toISOString(), evidence });

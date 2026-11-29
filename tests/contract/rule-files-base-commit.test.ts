@@ -39,7 +39,7 @@ async function preparedWorkspace(baseFiles: Record<string, string>, manifestComm
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "payments", projectRevision: 1,
     repositories: [{ name: "payments", path: "repo/payments", defaultBranch: "main", ...(commit === null ? {} : { resolvedCommit: commit }), resolvedAt: now, completedAt: now }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: now,
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: now,
   }));
   return { rootPath, directory, base };
 }

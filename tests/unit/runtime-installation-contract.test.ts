@@ -101,6 +101,26 @@ describe("runtime installation proposal contract", () => {
     expect(runtimeInstallationProposalSha256(validProposal)).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it("knows every fixed runtime profile, on both Linux architectures, and no other", () => {
+    for (const profileId of ["linux-arm64-docker-v1", "linux-x64-docker-v1", "linux-arm64-web-api-v1", "linux-x64-web-api-v1", "darwin-arm64-colima-v1"]) {
+      expect(RuntimeInstallChallengeSchema.safeParse({ ...challenge, profileId }).success, profileId).toBe(true);
+    }
+    for (const profileId of ["linux-riscv64-docker-v1", "linux-x86-docker-v1", "darwin-x64-colima-v1"]) {
+      expect(RuntimeInstallChallengeSchema.safeParse({ ...challenge, profileId }).success, profileId).toBe(false);
+    }
+  });
+
+  it("pairs each Linux docker profile with the architecture it names, both ways", () => {
+    const issues = (proposal: unknown) => { const parsed = RuntimeInstallationProposalSchema.safeParse(proposal); return parsed.success ? "parsed" : JSON.stringify(parsed.error.issues); };
+    const pairing = "runner toolchain must match the challenge's fixed runtime profile";
+    // An x64 runner under the ARM profile id, and an ARM runner under the x64 profile id, are both refused for the pairing.
+    expect(issues({ ...validProposal, runnerToolchain: { ...validProposal.runnerToolchain, arch: "x64" } })).toContain(pairing);
+    expect(issues({ ...validProposal, challenge: { ...challenge, profileId: "linux-x64-docker-v1" } })).toContain(pairing);
+    // The matching x64 pair passes the pairing rule (the rest of this ARM fixture's evidence is its own and refuses for its own reasons).
+    const x64 = { ...validProposal, challenge: { ...challenge, profileId: "linux-x64-docker-v1" }, runnerToolchain: { ...validProposal.runnerToolchain, arch: "x64" }, runnerEnvironment: { ...validProposal.runnerEnvironment, arch: "x64" } };
+    expect(issues(x64)).not.toContain(pairing);
+  });
+
   it("rejects caller-selected readiness and extra proof fields", () => {
     expect(RuntimeInstallationProposalSchema.safeParse({ ...validProposal, state: "READY" }).success).toBe(false);
     expect(RuntimeInstallationProposalSchema.safeParse({ ...validProposal, operatorClaim: true }).success).toBe(false);

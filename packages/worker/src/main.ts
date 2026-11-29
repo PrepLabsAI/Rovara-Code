@@ -53,7 +53,7 @@ import { createApplicationChecksFeatureMonitor, createWorkflowE2EApplicationRunt
 
 const rootPath = process.env.AGENTX_WORKSPACE_ROOT ?? "/mnt/workspace";
 const port = Number.parseInt(process.env.PORT ?? "8080", 10);
-const trustedRuntimeBackingOwner = CONTAINED_RUNTIME_PROFILE?.id === "linux-arm64-docker-v1"
+const trustedRuntimeBackingOwner = (CONTAINED_RUNTIME_PROFILE?.id === "linux-arm64-docker-v1" || CONTAINED_RUNTIME_PROFILE?.id === "linux-x64-docker-v1")
   && rootPath === "/mnt/workspace"
   && CONTAINED_RUNTIME_PROFILE.stateRoot === "/mnt/agentx-runtime/state"
   ? { uid: 0, gid: 0 }

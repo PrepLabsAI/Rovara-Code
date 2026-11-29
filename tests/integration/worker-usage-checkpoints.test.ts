@@ -57,7 +57,7 @@ async function preparedRoot(): Promise<string> {
   const rootPath = await mkdtemp(join(tmpdir(), "agentx-checkpoints-"));
   await mkdir(join(rootPath, ".agentx"));
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
-    schemaVersion: 2, projectName: "usage", projectRevision: 1, repositories: [], completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+    schemaVersion: 2, projectName: "usage", projectRevision: 1, repositories: [], completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
   }));
   return rootPath;
 }

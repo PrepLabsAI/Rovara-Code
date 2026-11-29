@@ -386,7 +386,7 @@ async function preparedRoot(withRepositories: boolean): Promise<string> {
   const repository = (name: string, path: string) => ({ name, path, defaultBranch: "main", resolvedCommit: "a".repeat(40), resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() });
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "turn", projectRevision: 1, repositories: withRepositories ? [repository("payments", "payments"), repository("app", "repo/app")] : [], completedSetupSteps: [],
-    readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+    readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
   }));
   return rootPath;
 }

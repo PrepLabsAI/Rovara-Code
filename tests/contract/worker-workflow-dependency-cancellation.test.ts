@@ -24,7 +24,7 @@ describe("worker stops an approved serial graph at acknowledged cancellation", (
       await mkdir(join(rootPath, ".agentx"));
       await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "x", projectRevision: 1,
         repositories: [{ name: "app", path: "repo/app", defaultBranch: "main", resolvedCommit, resolvedAt: at, completedAt: at }],
-        completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: at }));
+        completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: at }));
 
       const taskId = randomUUID();
       const operationId = randomUUID();

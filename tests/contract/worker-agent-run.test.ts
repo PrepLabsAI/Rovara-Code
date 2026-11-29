@@ -666,7 +666,7 @@ describe("run-task with an agent step", () => {
     const head = await git("rev-parse", "HEAD");
     await mkdir(join(rootPath, ".agentx"), { recursive: true });
     await writeFile(join(rootPath, ".agentx", "preparation-manifest.json"), JSON.stringify({
-      schemaVersion: 2, complete: true, projectName: "payments", projectRevision: 1, completedSetupSteps: [],
+      schemaVersion: 2, arch: process.arch, complete: true, projectName: "payments", projectRevision: 1, completedSetupSteps: [],
       repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: head, resolvedAt: "2026-10-22T00:00:00.000Z", completedAt: "2026-10-22T00:00:00.000Z" }],
     }));
     const dependencies = { rootPath, model: FAUX_MODEL, eventSink: async () => undefined, artifactSink: async () => undefined, agentRun: { brokerUrl: BROKER, catalogs: async () => [], call: async () => ({}) } };

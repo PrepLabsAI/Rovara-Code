@@ -43,7 +43,7 @@ async function fixture(format: ObjectFormat = "sha1", files: Record<string, stri
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "payments", projectRevision: 1,
     repositories: [{ name: "payments", path: "repo/payments", defaultBranch: "main", resolvedCommit: base, resolvedAt: now, completedAt: now }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: now,
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: now,
   }));
   const hasRule = "AGENTS.md" in files;
   return { rootPath, directory, base, format, baseBlob: hasRule ? git(directory, "rev-parse", `${base}:AGENTS.md`) : "", baseTree: git(directory, "rev-parse", `${base}^{tree}`) };

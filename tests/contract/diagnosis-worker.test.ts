@@ -25,7 +25,7 @@ async function workspace(): Promise<string> {
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "svc", projectRevision: 4,
     repositories: [{ name: "web", path: "repo/web", defaultBranch: "main", resolvedCommit: COMMIT, resolvedAt: now, completedAt: now }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: now,
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: now,
   }));
   return rootPath;
 }

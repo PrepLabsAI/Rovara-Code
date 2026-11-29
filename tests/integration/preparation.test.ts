@@ -704,6 +704,81 @@ describe("best effort preparation (W-PREP)", () => {
   });
 });
 
+describe("a workspace prepared on another kind of machine", () => {
+  // A workspace volume outlives its machine. What the project's install built (native modules) only runs on the CPU that built it, so a volume prepared on ARM
+  // is never reused as it is on an x86 machine, and the other way round. A manifest with no architecture was written before machines recorded it: every one of those was ARM.
+  async function prepared(architecture: string, edit?: (path: string) => Promise<void>) {
+    const root = await mkdtemp(join(tmpdir(), "agentx-workspace-arch-"));
+    const source = await createGitFixture("arch");
+    const project = fixtureProject([{ name: "arch", commit: source.commit }]);
+    let clones = 0;
+    const materializer: RepositoryMaterializer = async (_repository, destination) => { clones += 1; await run("git", ["clone", "--quiet", source.directory, destination]); };
+    const options = (host: string) => ({ rootPath: root, project, materializer, hostArchitecture: host });
+    const first = await prepareWorkspace(options(architecture));
+    await mkdir(join(root, "repo/arch/node_modules/native"), { recursive: true });
+    await writeFile(join(root, "repo/arch/node_modules/native/addon.node"), "built for the first machine\n");
+    if (edit) await edit(join(root, ".agentx/preparation-manifest.json"));
+    return { root, first, options, clones: () => clones };
+  }
+  const rewrite = (change: (manifest: Record<string, unknown>) => void) => async (path: string) => {
+    const manifest = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    change(manifest);
+    await writeFile(path, JSON.stringify(manifest));
+  };
+  const addonSurvives = (root: string) => stat(join(root, "repo/arch/node_modules/native/addon.node")).then(() => true, () => false);
+
+  it("records the machine's architecture in the manifest", async () => {
+    expect((await prepared("arm64")).first).toMatchObject({ arch: "arm64" });
+    expect((await prepared("x64")).first).toMatchObject({ arch: "x64" });
+  });
+
+  it("takes the architecture of the machine it runs on when none is given, and records a manifest that machine reuses", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agentx-workspace-arch-default-"));
+    const source = await createGitFixture("arch-default");
+    const project = fixtureProject([{ name: "arch-default", commit: source.commit }]);
+    let clones = 0;
+    const materializer: RepositoryMaterializer = async (_repository, destination) => { clones += 1; await run("git", ["clone", "--quiet", source.directory, destination]); };
+    await expect(prepareWorkspace({ rootPath: root, project, materializer })).resolves.toMatchObject({ arch: process.arch });
+    await expect(prepareWorkspace({ rootPath: root, project, materializer })).resolves.toMatchObject({ complete: true });
+    expect(clones).toBe(1);
+  });
+
+  it("treats a manifest whose architecture is not a string as another kind of machine's", async () => {
+    const { root, options, clones } = await prepared("arm64", rewrite((manifest) => { manifest.arch = 7; }));
+    await expect(prepareWorkspace(options("arm64"))).resolves.toMatchObject({ complete: true, arch: "arm64" });
+    expect(await addonSurvives(root)).toBe(false);
+    expect(clones()).toBe(2);
+  });
+
+  it("reuses the workspace on a machine of the same architecture", async () => {
+    const { root, options, clones } = await prepared("x64");
+    await expect(prepareWorkspace(options("x64"))).resolves.toMatchObject({ complete: true, arch: "x64" });
+    expect(await addonSurvives(root)).toBe(true);
+    expect(clones()).toBe(1);
+  });
+
+  it("wipes and prepares again when an x64 workspace comes to an ARM machine (a rollback)", async () => {
+    const { root, options, clones } = await prepared("x64");
+    await expect(prepareWorkspace(options("arm64"))).resolves.toMatchObject({ complete: true, arch: "arm64" });
+    expect(await addonSurvives(root)).toBe(false);
+    expect(clones()).toBe(2);
+  });
+
+  it("wipes and prepares again when a workspace with no recorded architecture comes to an x64 machine (every older workspace was ARM)", async () => {
+    const { root, options, clones } = await prepared("arm64", rewrite((manifest) => { delete manifest.arch; }));
+    await expect(prepareWorkspace(options("x64"))).resolves.toMatchObject({ complete: true, arch: "x64" });
+    expect(await addonSurvives(root)).toBe(false);
+    expect(clones()).toBe(2);
+  });
+
+  it("keeps a workspace with no recorded architecture on an ARM machine (nothing changes for today's fleet)", async () => {
+    const { root, options, clones } = await prepared("arm64", rewrite((manifest) => { delete manifest.arch; }));
+    await expect(prepareWorkspace(options("arm64"))).resolves.toMatchObject({ complete: true });
+    expect(await addonSurvives(root)).toBe(true);
+    expect(clones()).toBe(1);
+  });
+});
+
 async function createGitFixture(name: string): Promise<{ directory: string; commit: string }> {
   const directory = await mkdtemp(join(tmpdir(), `agentx-${name}-source-`));
   await run("git", ["init", "--quiet", "--initial-branch=main", directory]);

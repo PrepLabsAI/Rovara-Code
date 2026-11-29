@@ -362,7 +362,7 @@ describe("a planning run reports the dry run and is never failed by it", () => {
     await mkdir(join(root, ".agentx"), { recursive: true });
     await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "x", projectRevision: 1,
       repositories: [{ name: REPO_PATH, path: REPO_PATH, defaultBranch: "main", resolvedCommit: ws.baseSha, resolvedAt: new Date().toISOString() }],
-      completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString() }));
+      completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
     const adapter: PiSessionAdapter = { async create({ sessionDirectory }) {
       const sessionFile = join(sessionDirectory, "fixture.jsonl");
       await writeFile(sessionFile, "");

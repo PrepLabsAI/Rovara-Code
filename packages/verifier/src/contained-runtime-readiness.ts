@@ -12,7 +12,7 @@ export type ContainedRuntimeReadiness = Readonly<
 
 /** Keeps optional verifier readiness separate from general worker health. */
 export function evaluateContainedRuntimePrerequisites(input: ContainedRuntimePrerequisites): ContainedRuntimeReadiness {
-  if (input.profileId !== "darwin-arm64-colima-v1" && input.profileId !== "linux-arm64-docker-v1") {
+  if (input.profileId !== "darwin-arm64-colima-v1" && input.profileId !== "linux-arm64-docker-v1" && input.profileId !== "linux-x64-docker-v1") {
     return Object.freeze({ status: "unavailable", reason: "unsupported-runtime-host" });
   }
   if (input.nodeVersion !== "v22.23.2") return Object.freeze({ status: "unavailable", reason: "worker-node-version-mismatch" });

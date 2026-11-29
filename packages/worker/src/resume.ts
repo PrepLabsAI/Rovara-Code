@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { agentXError } from "@agentx/contracts";
-import type { PreparationManifest } from "./prepare.js";
+import { assertWorkspaceArchitecture, type PreparationManifest } from "./prepare.js";
 
 export async function verifyWorkspaceResume(input: {
   rootPath: string;
@@ -21,5 +21,6 @@ export async function verifyWorkspaceResume(input: {
   ) {
     throw agentXError("PROJECT_REVISION_MISMATCH", "persistent workspace manifest does not match its registered revision");
   }
+  assertWorkspaceArchitecture(manifest);
   return manifest;
 }

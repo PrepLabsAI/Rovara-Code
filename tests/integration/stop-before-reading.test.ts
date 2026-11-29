@@ -46,7 +46,7 @@ async function workspace(options: { manifest?: boolean; git?: boolean; devcontai
     await git("commit", "--quiet", "-m", "fixture");
   }
   if (options.manifest !== false) await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({
-    schemaVersion: 2, projectName: "x", projectRevision: 1, creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(), completedSetupSteps: [], readinessResults: [],
+    schemaVersion: 2, projectName: "x", projectRevision: 1, creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(), completedSetupSteps: [], readinessResults: [],
     repositories: [{ name: "app", path: "app", url: "http://127.0.0.1/app.git", defaultBranch: "main" }],
     ...(options.devcontainer === false ? {} : { devcontainer: { repository: "app", configPath: "app/.devcontainer/devcontainer.json" } }),
   }));

@@ -3,7 +3,7 @@ import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClie
 import { GetObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import {
-  canonicalJson, RuntimeInstallChallengeSchema, RuntimeInstallationProposalSchema, runtimeInstallChallengeDigest,
+  canonicalJson, isLinuxDockerProfile, RuntimeInstallChallengeSchema, RuntimeInstallationProposalSchema, runtimeInstallChallengeDigest,
   runtimeInstallationProposalSha256, type RuntimeInstallChallenge, type RuntimeInstallationProposal,
   ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema,
   WEB_API_CHALLENGE_LIFETIME_MS, WEB_API_PROBE_PROPOSAL_MAX_BYTES, WEB_API_RUNTIME_PROFILE_ID, WebApiRuntimeInstallProposalSchema, webApiRuntimeInstallProposalSha256, type WebApiRuntimeInstallProposal,
@@ -48,7 +48,7 @@ export interface RuntimeInstallationDependencies {
 }
 
 function nowFor(deps: RuntimeInstallationDependencies): number { return deps.now?.() ?? Date.now(); }
-function knownProfile(profileId: RuntimeInstallChallenge["profileId"]): boolean { return profileId === "linux-arm64-docker-v1" || profileId === "darwin-arm64-colima-v1" || profileId === WEB_API_RUNTIME_PROFILE_ID; }
+function knownProfile(profileId: RuntimeInstallChallenge["profileId"]): boolean { return isLinuxDockerProfile(profileId) || profileId === "darwin-arm64-colima-v1" || profileId === WEB_API_RUNTIME_PROFILE_ID; }
 function assertAdmin(identity: AuthenticatedIdentity): void {
   if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
 }
@@ -78,7 +78,7 @@ export async function issueRuntimeInstallChallenge(
   assertAdmin(identity);
   // WDI-SETUP: the standard profile's registration becomes the project setup runtime, so its challenge must name the instance the dispatcher will ask EC2 about; a row without one is never written.
   const request = RuntimeInstallChallengeRequestSchema.safeParse(requestInput);
-  if (request.success && request.data.profileId === "linux-arm64-docker-v1" && request.data.instanceId === undefined) throw agentXError("CONFIG_INVALID", NEEDS_INSTANCE_WORDS);
+  if (request.success && isLinuxDockerProfile(request.data.profileId) && request.data.instanceId === undefined) throw agentXError("CONFIG_INVALID", NEEDS_INSTANCE_WORDS);
   return issueChallengeAs(deps, identity, requestInput);
 }
 
@@ -254,7 +254,7 @@ export async function registerRuntimeInstallation(
   if (proposalSha256 !== request.proposalSha256) throw agentXError("CONFIG_INVALID", "runtime proposal approval digest does not match the exact proposal bytes");
   if (proposal.challenge.setupCatalogId !== deps.setupCatalogId || proposal.challenge.featureCatalogId !== deps.featureCatalogId) throw agentXError("FORBIDDEN", "runtime challenge catalogs do not match this deployment");
   const issued = await loadIssuedChallenge(deps, identity, proposal);
-  if (proposal.challenge.profileId !== "linux-arm64-docker-v1" || proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== "arm64" || proposal.runnerToolchain.execPath !== "/usr/local/bin/node") throw agentXError("CONFIG_INVALID", "standard runtime registration requires qualification on the fixed Linux ARM64 worker supervisor");
+  if (!isLinuxDockerProfile(proposal.challenge.profileId) || proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== proposal.challenge.profileId.split("-")[1] || proposal.runnerToolchain.execPath !== "/usr/local/bin/node") throw agentXError("CONFIG_INVALID", "standard runtime registration requires qualification on the fixed Linux (ARM64 or x64) worker supervisor");
   // A challenge issued before the instance id existed cannot be redeemed (it lives five minutes): the setup runtime row is never written without one.
   const issuedInstance = requireIssuedInstance(issued.challengeRow);
   const expectedSetupKey = projectSetupRuntimeKey(deps.setupCatalogId, projectSetupBindingDigest(proposal.challenge.binding));

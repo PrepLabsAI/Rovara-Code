@@ -28,7 +28,7 @@ async function workspace(files: Files, options: { repositories?: string[] } = {}
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "svc", projectRevision: 4,
     repositories: names.map((name) => ({ name, path: `repo/${name}`, defaultBranch: "main", resolvedCommit: COMMITS[name as keyof typeof COMMITS] ?? "d".repeat(40), resolvedAt: now, completedAt: now })),
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: now,
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: now,
   }));
   for (const [repository, entries] of Object.entries(files)) {
     await mkdir(join(rootPath, "repo", repository), { recursive: true });

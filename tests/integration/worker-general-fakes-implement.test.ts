@@ -34,7 +34,7 @@ async function workspace(prepared: ProjectCommand[]): Promise<string> {
   git("add", "."); git("commit", "-qm", "fixture");
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "verify", projectRevision: 1, repositories: [{ name: "app", path: "app", defaultBranch: "main", resolvedCommit: git("rev-parse", "HEAD"), resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: prepared.map((command) => `${command.cwd}\u0000${command.executable}\u0000${command.args.join("\u0000")}`), creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: prepared.map((command) => `${command.cwd}\u0000${command.executable}\u0000${command.args.join("\u0000")}`), creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
   }));
   return rootPath;
 }

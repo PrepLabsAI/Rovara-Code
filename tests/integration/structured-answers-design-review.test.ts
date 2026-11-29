@@ -30,7 +30,7 @@ async function opener(responses: FauxResponseStep[], structuredAnswers?: boolean
   roots.push(rootPath);
   await mkdir(join(rootPath, ".agentx"));
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "x", projectRevision: 1, repositories: [], completedSetupSteps: [],
-    readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString() }));
+    readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
   return createReviewSessionOpener({
     rootPath, localFileTools: true, ...(structuredAnswers === undefined ? {} : { structuredAnswers }),
     runtimeFor: () => ({ model: { provider: FAUX_MODEL.provider, modelId: FAUX_MODEL.modelId }, piAdapter: adapter }),

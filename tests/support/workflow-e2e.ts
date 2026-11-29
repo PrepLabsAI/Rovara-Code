@@ -493,7 +493,7 @@ export async function createWorkflowE2E(options: {
   await writeFile(join(root, MANIFEST_PATH), JSON.stringify({
     schemaVersion: 2, projectName: "payments", projectRevision: 1,
     repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: baseCommit, resolvedAt: now, completedAt: now }],
-    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: readiness.map(projectCheckKey), creationIdentity: "e2e", complete: true, updatedAt: now,
+    completedSetupSteps: [], readinessResults: [], readinessCommandKeys: readiness.map(projectCheckKey), creationIdentity: "e2e", arch: process.arch, complete: true, updatedAt: now,
   }));
 
   // The worker: the real run-task on the scripted model, with check runners that pass.
