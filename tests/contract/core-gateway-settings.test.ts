@@ -223,7 +223,7 @@ describe("agentx config set", () => {
     it.each([
       ["a server error", () => new Response("upstream secret-host.internal said no", { status: 503 })],
       ["not the contract", () => Response.json({ version: 1, models: [] })],
-      ["too large", () => new Response(JSON.stringify(offeredAnswer([GLM])) + " ".repeat(70_000), { status: 200 })],
+      ["too large", () => new Response(JSON.stringify(offeredAnswer([GLM])) + " ".repeat(300_000), { status: 200 })],
     ] as const)("fails closed when the gateway's answer is %s, in fixed words", async (_name, answer) => {
       const { cloudFormation, result } = await run(GLM, withGateway(answer));
       const error = await result.then(() => undefined, (caught: unknown) => caught as Error);

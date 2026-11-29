@@ -34,6 +34,16 @@ function recording(answer: () => Response | Promise<Response> = () => ok()) {
 }
 const tokenOf = (seen: Seen) => String((seen.init.headers as Record<string, string>)["authorization"]).replace(/^Bearer /u, "");
 
+describe("a live OpenRouter list", () => {
+  it("is read whole at 512 models with their identities (a body well past the old 64 KiB), and a body past 256 KiB is still refused", async () => {
+    const models = Array.from({ length: 512 }, (_, index) => ({ model: `vendor/model-${String(index)}`, identity: { provider: "openrouter", sourceId: "src-0123456789abcdef0123456789abcdef", connectionRevision: "rev-0123456789abcdef0123456789abcdef", modelId: `vendor/model-${String(index)}` }, price: { inputUsdPerMillion: 1.25, outputUsdPerMillion: 10 } }));
+    const body = JSON.stringify({ version: 1, models });
+    expect(body.length).toBeGreaterThan(65_536);
+    const list = await reader(recording(() => new Response(body, { status: 200 })).fetchImpl).offered(ORG_A);
+    expect((list as { models: unknown[] }).models).toHaveLength(512);
+  });
+});
+
 describe("the request (golden)", () => {
 
   it("the service token has exactly the header and claims the gateway pins, signed RS256 by the task key", async () => {
@@ -75,8 +85,8 @@ describe("a read that fails offers nothing, in fixed words", () => {
     ["an extra member", () => ok({ version: 1, models: [{ model: "claude-sonnet-5-5" }], note: "x" })],
     ["a duplicate", () => ok({ version: 1, models: [{ model: "claude-sonnet-5-5" }, { model: "claude-sonnet-5-5" }] })],
     ["a model name with a space", () => ok({ version: 1, models: [{ model: "a b" }] })],
-    ["a good body padded over the limit", () => new Response(`${JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS))}${" ".repeat(70_000)}`, { status: 200 })],
-    ["a body that declares itself over the limit", () => new Response(JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS)), { status: 200, headers: { "content-length": "70000" } })],
+    ["a good body padded over the limit", () => new Response(`${JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS))}${" ".repeat(300_000)}`, { status: 200 })],
+    ["a body that declares itself over the limit", () => new Response(JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS)), { status: 200, headers: { "content-length": "300000" } })],
     ["a fetch that throws", () => { throw new Error("connect ECONNREFUSED gateway.internal:443 Bearer abc"); }],
     ["a fetch that never answers", () => new Promise<Response>(() => undefined)],
   ];
