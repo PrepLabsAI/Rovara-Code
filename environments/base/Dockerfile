@@ -110,7 +110,7 @@ RUN set -eu; \
 ARG NODE20_VERSION=20.20.2
 ARG NODE24_VERSION=24.22.3
 ARG PYTHON_VERSION=3.12.16
-ARG PYTHON_BUILD_TAG=20261124
+ARG PYTHON_BUILD_TAG=20261110
 ARG GO_VERSION=1.26.11
 RUN set -eu; \
     install -d /opt/mise/installs/node /opt/mise/installs/python /opt/mise/installs/go; \
@@ -123,7 +123,7 @@ RUN set -eu; \
     mkdir "/opt/mise/installs/node/$NODE24_VERSION"; \
     tar -xJf /tmp/node24.txz -C "/opt/mise/installs/node/$NODE24_VERSION" --strip-components=1 --no-same-owner; \
     curl -fsSL -o /tmp/python.tgz "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_BUILD_TAG/cpython-$PYTHON_VERSION%2B$PYTHON_BUILD_TAG-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; \
-    echo "7e1adaea26c959d13aa1120be1ae62a1ea1bb52adcb382679fffe9217e22adff  /tmp/python.tgz" | sha256sum -c -; \
+    echo "6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39  /tmp/python.tgz" | sha256sum -c -; \
     mkdir "/opt/mise/installs/python/$PYTHON_VERSION"; \
     tar -xzf /tmp/python.tgz -C "/opt/mise/installs/python/$PYTHON_VERSION" --strip-components=1 --no-same-owner; \
     curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz"; \
