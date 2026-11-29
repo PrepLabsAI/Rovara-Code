@@ -157,6 +157,13 @@ describe("who can do what: words the table does not know hold nothing", () => {
     for (const word of ["developer", "contributor", "granted", "channel"]) expect(can(standingOf(person({ project: { name: "web", role: word }, taskRelation: "owner" })), "task.mark_ready_anyway", { project: "web" }).allowed).toBe(true);
   });
 
+  it("reads maintainer and project_admin as the project admin on the company, people and connection project rows", () => {
+    for (const id of ["project.linear_team", "project.slack_channel", "project.knowledge", "project.upkeep"] as const) {
+      for (const word of ["administrator", "maintainer", "project_admin"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(true);
+      for (const word of ["developer", "contributor", "viewer"]) expect(can(standingOf(person({ project: { name: "web", role: word } })), id, { project: "web" }).allowed, `${word} ${id}`).toBe(false);
+    }
+  });
+
   it("refuses an unknown row, a hostile standing and hostile facts without throwing", () => {
     const who = standingOf(person({ companyRole: "owner" }));
     expect(can(who, "no.such.row")).toEqual({ allowed: false, reason: "unknown_capability" });

@@ -341,7 +341,7 @@ export class CompanySignInStore {
     // actor read alone can race with this read; the snapshot CAS then fences it.
     if (createdBy === previous.personId && (previous.revokedAt !== undefined || !roleMay(previous.role, "company.people.set_role"))) throw unavailable();
     const ownerChange = changesOwners(previous, next);
-    if (ownerChange) await this.checkActor(previous.companyId, createdBy, "company.people.set_owner", true);
+    if (ownerChange) await this.checkActor(previous.companyId, createdBy, next.revokedAt === undefined ? "company.people.set_owner" : "company.people.remove_owner", true);
     // The target snapshot CAS includes its current role in this same transaction.
     // A concurrent promotion cannot turn a plain-member write into an elevated write.
     // DEC 254zzz84 (5): the role the remover saw; the target snapshot CAS below holds it to the commit.
