@@ -7,6 +7,7 @@
 // table has no estimate (undefined), never $0. Disks and data transfer are the same for every size and are not part of it.
 import type { Cost } from "./ports/json.js";
 import { MACHINE_LAUNCH_TYPES } from "./machine-size-launch.js";
+import { MACHINE_DEFAULT_ROW } from "./machine-pick.js";
 
 export const MACHINE_PRICES_CHECKED = "2026-11-17 (AWS on-demand list prices; the 16 vCPU and 32 vCPU rows read from a public AWS price listing; re-check on staging before switch-on)";
 /** The regions whose list price for these types is the one below. */
@@ -43,8 +44,8 @@ export function machineCost(rowId: unknown, region: unknown, minutes: number): C
   return { micros: Math.ceil((microsPerHour * (100 + MACHINE_PRICE_MARGIN_PERCENT) * minutes) / 6000), currency: "USD" };
 }
 
-/** The row every size is compared with: today's default launch. */
-const COST_BASELINE_ROW = "arm64-2-8";
+/** The row every size is compared with: the standard size, the default pick. */
+const COST_BASELINE_ROW = MACHINE_DEFAULT_ROW;
 
 /**
  * The cost impact of a size in fixed words, for the setup screen: how many times the standard size's hourly price it is, and about what an hour costs (cautious estimate, rounded up to whole cents).

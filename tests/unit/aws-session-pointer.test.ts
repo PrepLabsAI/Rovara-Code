@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { standardPicker } from "../support/machine-pick.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { EC2Client } from "@aws-sdk/client-ec2";
@@ -55,7 +56,7 @@ describe("AWS lifecycle follows workspace discovery", () => {
   });
   it("fences claimStop on the scoped operation, including an operation arriving after the session read", async () => {
     const { workspaceId, pk } = seed(); ready(workspaceId);
-    const sessions = new SessionManager({ documentClient: db, tableName: "state", executions: { provisionerArn: "", deleterArn: "", start: async () => "" } });
+    const sessions = new SessionManager({ documentClient: db, tableName: "state", executions: { provisionerArn: "", deleterArn: "", start: async () => "" }, pickMachine: standardPicker });
     const seen = (await sessions.get(workspaceId))!;
     db.get(pk, "META")!.activeOperationId = randomUUID();
     expect(await sessions.claimStop(seen)).toBe(false);
@@ -95,7 +96,7 @@ describe("AWS lifecycle follows workspace discovery", () => {
     if (fault === "missing") db.delete(pk, "META");
     else db.set({ ...db.get(pk, "META")!, ...(fault === "foreign" ? { companyId: otherCompany } : { orgId: otherCompany }) });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const sessions = new SessionManager({ documentClient: db, tableName: "state", executions: { provisionerArn: "", deleterArn: "", start: async () => "" } });
+    const sessions = new SessionManager({ documentClient: db, tableName: "state", executions: { provisionerArn: "", deleterArn: "", start: async () => "" }, pickMachine: standardPicker });
     for (const read of [
       () => sessions.claimStop((db.get(`WORKSPACE#${workspaceId}`, "SESSION")) as never),
       () => failActiveOperation(db, "state", workspaceId, "lost"),

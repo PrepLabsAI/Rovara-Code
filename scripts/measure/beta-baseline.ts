@@ -1,4 +1,4 @@
-// MEASURE-READ: a read-only baseline of how long a task takes to start on a Rovara installation, how big its images are, what its machines cost and which machine-size settings it runs with. It changes nothing and reads no secret.
+// MEASURE-READ: a read-only baseline of how long a task takes to start on a Rovara installation, how big its images are, what its machines cost and which egress setting it runs with. It changes nothing and reads no secret.
 //
 //   npx tsx scripts/measure/beta-baseline.ts --env <name> --region <region> --profile <aws profile> --account <12 digits> --out <path outside every git work tree>
 //     [--beta-account <12 digits> | ROVARA_BETA_ACCOUNT] [--since-days 14] [--only operations,images,prices,settings,boot] [--repo <ecr name>] [--refuse-account <12 digits>] [--force]
@@ -14,14 +14,13 @@
 //   operations  the State table's OPERATION rows of the last N days (one filtered, paged Scan; only the id, kind, workflow mode, status and four timestamps are kept) -> created -> delivered -> ended per kind
 //   images      ECR image sizes of the worker and executor repositories the runtime stack points at
 //   prices      the live on-demand hourly price of the standard size and the 4/16 and 8/32 sizes, next to the pinned price table
-//   settings    named stack parameters and outputs, and the machine-size and egress variables of the control-plane Lambdas (no other value is copied)
+//   settings    named stack parameters and outputs, and the egress variable of the control-plane Lambdas (no other value is copied)
 //   boot        the worker log group's boot lines (Logs Insights), paired per log stream
-// Not read here (needs a launch or a switch, so it waits for M2): pull time of an x86 image, saved-environment size, spot prices, memory use (nothing reports it yet).
+// Not read here (it needs a launch; scripts/measure/beta-launch.ts does that): pull time of an x86 image and memory under load. Saved-environment size and spot prices are measured by neither.
 import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { MACHINE_SIZE_MAX_VCPU_VARIABLE, MACHINE_SIZE_RUN_VARIABLE, MACHINE_SIZE_VARIABLE, MACHINE_SIZE_X86_VARIABLE } from "../../packages/broker/src/core/test-env/machine-size.js";
 import { EnvironmentNameSchema, STACK_PARTS, environmentStackName } from "../../packages/contracts/src/environments.js";
 import { SAVED_ENVIRONMENTS_PARAMETER } from "../../packages/contracts/src/broker-environment.js";
 import { MACHINE_LAUNCH_TYPES } from "../../packages/contracts/src/machine-size-launch.js";
@@ -280,7 +279,7 @@ export function priceComparison(live: Readonly<Record<string, number | undefined
 /** The stack parameters and outputs whose values this report copies (everything else in a stack is ignored). */
 export const WATCHED_STACK_NAMES: readonly string[] = [SAVED_ENVIRONMENTS_PARAMETER, WORKER_SANDBOX_EGRESS_PARAMETER, "DnsFirewallMode", "ProjectAllowListId", "EgressAllowDomains", "WorkerImageUri", "ExecutorImageUri"];
 /** The Lambda variables this report copies. */
-export const WATCHED_LAMBDA_VARIABLES: readonly string[] = [MACHINE_SIZE_VARIABLE, MACHINE_SIZE_RUN_VARIABLE, MACHINE_SIZE_X86_VARIABLE, MACHINE_SIZE_MAX_VCPU_VARIABLE, WORKER_SANDBOX_EGRESS_SETTING_VARIABLE];
+export const WATCHED_LAMBDA_VARIABLES: readonly string[] = [WORKER_SANDBOX_EGRESS_SETTING_VARIABLE];
 
 export interface StackFacts { StackName?: string; Parameters?: Array<{ ParameterKey?: string; ParameterValue?: string }>; Outputs?: Array<{ OutputKey?: string; OutputValue?: string }> }
 export interface StackSetting { stack: string; kind: "parameter" | "output"; name: string; value: string }
@@ -445,7 +444,7 @@ export function renderMarkdown(baseline: Baseline): string {
   if (boot) out.push(...bootMarkdown(boot));
   out.push(...failuresMarkdown(baseline.failures));
   if (baseline.notes !== undefined) out.push("## Left out of this run", "", ...baseline.notes.map((n) => `- ${n}`), "");
-  out.push("## Not measured here", "", "Pull time of an x86 image, saved-environment size, spot prices and memory use need a launch or a switch (or nothing reports them yet); they wait for the machine-size work.", "");
+  out.push("## Not measured here", "", "Pull time of an x86 image and memory under load need a launch: scripts/measure/beta-launch.ts measures them on beta. Saved-environment size and spot prices are not measured by either script.", "");
   return out.join("\n");
 }
 
@@ -463,7 +462,7 @@ export interface Args {
 }
 
 /** The value after `name`, or undefined when the flag is absent. A flag with no value, or whose next token is another flag, is an error. */
-const flagValue = (argv: readonly string[], name: string): string | undefined => {
+export const flagValue = (argv: readonly string[], name: string): string | undefined => {
   const at = argv.indexOf(name);
   if (at < 0) return undefined;
   const value = argv[at + 1];
@@ -471,14 +470,14 @@ const flagValue = (argv: readonly string[], name: string): string | undefined =>
   return value;
 };
 
-const flagValues = (argv: readonly string[], name: string): string[] => argv.flatMap((a, i) => {
+export const flagValues = (argv: readonly string[], name: string): string[] => argv.flatMap((a, i) => {
   if (a !== name) return [];
   const value = argv[i + 1];
   if (value === undefined || value === "" || value.startsWith("--")) throw new Error(`${name} needs a value`);
   return [value];
 });
 
-function requiredFlag(argv: readonly string[], name: string, shape: string): string {
+export function requiredFlag(argv: readonly string[], name: string, shape: string): string {
   const value = flagValue(argv, name);
   if (value === undefined) throw new Error(`${name} ${shape} is required`);
   return value;
@@ -486,12 +485,12 @@ function requiredFlag(argv: readonly string[], name: string, shape: string): str
 
 const ACCOUNT_PATTERN = /^\d{12}$/;
 /** An account id given on the command line. The id is never echoed in a message. */
-function accountValue(value: string, flag: string): string {
+export function accountValue(value: string, flag: string): string {
   if (!ACCOUNT_PATTERN.test(value)) throw new Error(`${flag} must be a 12-digit account id`);
   return value;
 }
 
-function environmentArg(argv: readonly string[], legacy: boolean): string | undefined {
+export function environmentArg(argv: readonly string[], legacy: boolean): string | undefined {
   if (legacy) return flagValue(argv, "--env");
   const env = requiredFlag(argv, "--env", "<name> (or --legacy for the one-installation naming)");
   if (!EnvironmentNameSchema.safeParse(env).success) throw new Error(`invalid environment name ${JSON.stringify(env)}`);
@@ -512,7 +511,7 @@ export function insideGitWorkTree(dir: string): boolean {
 }
 
 /** `--out` must resolve (through symlinks, ignoring case) to somewhere outside the repository and outside every git work tree. */
-function outsideRepo(out: string, repoRoot: string): string {
+export function outsideRepo(out: string, repoRoot: string): string {
   const planned = realPathOfPlanned(out);
   const lower = (path: string): string => path.toLowerCase();
   for (const root of [resolve(repoRoot), existsSync(repoRoot) ? realpathSync(repoRoot) : resolve(repoRoot)]) {
@@ -573,7 +572,7 @@ export function parseArgs(argv: readonly string[], repoRoot: string, environment
 // Collection
 // ---------------------------------------------------------------------------------------------
 
-const LEGACY_STACKS: readonly string[] = ["AgentXControlPlane", "AgentXProductionFoundation", "AgentXProductionRuntime"];
+export const LEGACY_STACKS: readonly string[] = ["AgentXControlPlane", "AgentXProductionFoundation", "AgentXProductionRuntime"];
 const PRICE_LOCATIONS: Readonly<Record<string, string>> = { "us-east-1": "US East (N. Virginia)", "us-west-2": "US West (Oregon)" };
 /** The sizes compared: the standard, its 4/16 sibling, and the x86 4/16 and 8/32 candidates. */
 const PRICED_ROWS: readonly string[] = ["arm64-2-8", "arm64-4-16", "x86_64-4-16", "x86_64-8-32"];

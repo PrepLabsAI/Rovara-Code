@@ -13,6 +13,7 @@ import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import type { Ec2RuntimeBinding, WorkspaceSession } from "../packages/contracts/src/index.js";
 import { SessionManager } from "../packages/broker/src/aws/sessions.js";
+import { machineSizePicker } from "../packages/broker/src/aws/worker-machines/machine-size-pick.js";
 
 interface Options { region: string; profile?: string; idleWait: boolean }
 
@@ -92,6 +93,7 @@ export async function runSessionEndToEnd(options: Options): Promise<void> {
       },
     },
     chooseSubnet: (candidates) => candidates[0]!,
+    pickMachine: machineSizePicker({ documentClient, tableName }),
   });
   const workspaceId = randomUUID();
   log(`workspace ${workspaceId} (throwaway; no workspace record)`);

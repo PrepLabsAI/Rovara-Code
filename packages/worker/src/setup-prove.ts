@@ -5,8 +5,7 @@ import {
   PrepareSetupProveSchema, SETUP_PROVE_RESULT_PATH, WorkerInvocationSchema, inertEvidenceText, testEnvDigest,
   type TestEnvProveReport, type WorkerInvocation,
 } from "@agentx/contracts";
-import { WORKER_IMPLEMENTED_FEATURES } from "./implemented-features.js";
-import { proveWithMachineMeasurement } from "./machine-measurement.js";
+import { proveEnvironment } from "./prove.js";
 import type { PreparationManifest } from "./prepare.js";
 import type { BuildSandbox } from "./saved-env/build.js";
 import { liveTaskSandboxes, workspaceBuildSandbox } from "./saved-env/rebuild.js";
@@ -21,12 +20,7 @@ export type SetupProveResult = { ok: true; report: TestEnvProveReport } | { ok: 
 export interface SetupProvePorts {
   /** Makes the already pinned clone's sandbox, without starting any project process. Must join cancellation before returning. */
   makeFresh(signal: AbortSignal): Promise<BuildSandbox>;
-  /** Trusted sandbox-specific source; absent in production until the cgroup visibility work lands. */
-  cgroupDirectoryOf?(sandbox: BuildSandbox): string | undefined;
   realPath?(path: string): Promise<string>;
-  /** Test seams only; never taken from the invocation. */
-  arch?: string;
-  workerFeatures?: readonly string[];
 }
 interface SetupProveInput {
   job: unknown;
@@ -82,10 +76,6 @@ async function runSetupProveWithSecrets(input: SetupProveInput, ports: SetupProv
       if (controller.signal.aborted) return fail("aborted");
       try { await fresh.start(); } catch { return fail("fresh_sandbox_failed"); }
       if (controller.signal.aborted) return fail("aborted");
-      const arch = ports.arch ?? process.arch;
-      const machineChip = arch === "arm64" ? "arm64" : arch === "x64" ? "x86_64" : undefined;
-      let cgroupDirectory: string | undefined;
-      try { cgroupDirectory = ports.cgroupDirectoryOf?.(fresh); } catch { /* No measurement, never a guessed directory. */ }
       let outputBytes = 0;
       // Transport credentials are not project input, but cannot survive even if a command prints them.
       const lease = job.leaseToken;
@@ -94,7 +84,7 @@ async function runSetupProveWithSecrets(input: SetupProveInput, ports: SetupProv
       const pattern = variants.length === 0 ? undefined : new RegExp([...new Set(variants)].map(value => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|"), "giu");
       const scrub = (text: string) => pattern === undefined ? text : text.replace(pattern, "[redacted]");
       const commandPorts = fresh.ports;
-      const report = await proveWithMachineMeasurement({
+      const report = await proveEnvironment({
         ...commandPorts,
         async runCommand(command, signal) {
           const output = await commandPorts.runCommand(command, signal);
@@ -102,10 +92,7 @@ async function runSetupProveWithSecrets(input: SetupProveInput, ports: SetupProv
           if (outputBytes > OUTPUT_BYTES) throw new Error("output limit exceeded");
           return { ...output, stdout: scrub(output.stdout), stderr: scrub(output.stderr) };
         },
-      }, { proposalDigest: job.proposalDigest, environment: job.environment, signal: controller.signal, deadlineMs: Math.max(0, input.deadlineMs - (Date.now() - startedAt)) }, {
-        machineSize: true, workerFeatures: ports.workerFeatures ?? WORKER_IMPLEMENTED_FEATURES,
-        ...(machineChip === undefined ? {} : { machineChip }), ...(cgroupDirectory === undefined ? {} : { cgroupDirectory }),
-      });
+      }, { proposalDigest: job.proposalDigest, environment: job.environment, signal: controller.signal, deadlineMs: Math.max(0, input.deadlineMs - (Date.now() - startedAt)) });
       // Prove owns the report and failure words. Only the displayed, already redacted tails are made inert.
       return { ok: true, report: { ...report, steps: report.steps.map(step => step.outputTail === undefined ? step : { ...step, outputTail: inertEvidenceText(step.outputTail, 900) }) } };
     })();
@@ -152,7 +139,6 @@ export async function runSetupProveJob(deps: SetupProveJobDependencies): Promise
     try {
       const others = [...await deps.otherOperations(), ...await liveTaskSandboxes(docker, deps.rootPath, "")];
       const ports: SetupProvePorts = deps.ports ?? {
-        cgroupDirectoryOf: () => undefined,
         async makeFresh() {
           const sandbox = new TaskSandbox({ rootPath: deps.rootPath, taskId: `setup-prove-${invocation.operationId}`, docker, log: () => undefined });
           const fresh = workspaceBuildSandbox({ rootPath: deps.rootPath, operationId: invocation.operationId, checkouts: [], sandbox });

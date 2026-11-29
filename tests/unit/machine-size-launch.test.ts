@@ -20,12 +20,8 @@ describe("machine size launch table", () => {
     });
   });
 
-  it("resolves an x86 row only when the install can run x86", () => {
-    expect(machineLaunchOf("x86_64-8-32", { x86: true })).toEqual({ ok: true, machine: { instanceType: "m6i.2xlarge", chip: "x86_64" } });
-    expect(machineLaunchOf("x86_64-8-32", { x86: false })).toEqual({ ok: false, reason: "x86-unavailable" });
-  });
-
-  it.each([undefined])("refuses %j as an unknown size, never guessing", (value) => {
-    expect(machineLaunchOf(value, { x86: true })).toEqual({ ok: false, reason: "unknown-size" });
+  it("a listed row resolves to its one instance type; anything else is none, never guessed", () => {
+    expect(machineLaunchOf("x86_64-8-32")).toEqual({ instanceType: "m6i.2xlarge", chip: "x86_64" });
+    for (const value of [undefined, "x86_64-64-256", "toString", 42]) expect(machineLaunchOf(value)).toBeUndefined();
   });
 });

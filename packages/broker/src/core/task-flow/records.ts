@@ -1,5 +1,5 @@
 import type { CloseAcceptance } from "./close-acceptance-record.js";
-import type { PreviewV2, WorkOrigin, RunStartQuote } from "@agentx/contracts";
+import type { MachineReason, MachineUse, PreviewV2, WorkOrigin, RunStartQuote } from "@agentx/contracts";
 // Lane L6a, task flow core: the records the flow keeps in the document store, and the plain-JSON conversion that goes with them.
 import type {
   DesignReviewBinding,
@@ -166,6 +166,9 @@ export interface OperationRecord extends Operation {
   /** The worker machine and delivery time, once the operation was handed to a machine. */
   deliveredAt?: string;
   machineId?: string;
+  /** MEASURE: what this run used (the worker's report: peak memory, time, CPU, an out-of-memory kill) and the size and reason its machine was picked with. Read tolerantly; absent on a run no worker measured. */
+  machineUse?: MachineUse;
+  machine?: { size: string; reason: MachineReason };
   /** A run stopped for money (money-stop.ts): the cap it reached, and when the stop was asked for. Its CANCELLED end blocks the step with the fixed reason. */
   stopReason?: string;
   /** W-STOP: the spending limit that stopped the run (`stop.limit` of its result, or the cap the broker stopped it at), kept beside `stopReason`. The handlers of the end read this, never the error's words. */
