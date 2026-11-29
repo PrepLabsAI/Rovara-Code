@@ -249,6 +249,8 @@ export const MODEL_GATEWAY_LOG_EVENTS = {
   providerError: "provider_error",
   priceFetchFailed: "price_fetch_failed",
   priceFetched: "price_fetched",
+  openRouterCatalogFetched: "openrouter_catalog_fetched",
+  openRouterCatalogFetchFailed: "openrouter_catalog_fetch_failed",
 } as const;
 /** The meter's open-holds index (deploy.ts GATEWAY_METER_INDEXES), read by the sweep of holds whose settle failed. */
 export const MODEL_GATEWAY_METER_INDEXES = {
@@ -356,6 +358,21 @@ function table(scope: Construct, id: string, ttl: boolean, indexes: readonly dyn
  * The Cloud-only gateway layout (`rovara-cloud-<env>-gateway`), deployed by the release pipeline for beta and production until they move onto
  * the one stack below (#1685). Its own VPC, public load balancer and certificate, and the product, learning, answers, Bedrock and Vertex parts.
  */
+/**
+ * OpenRouter's public model list (OPENROUTER-LIVE): the gateway serves the last good list until a new one is fetched, however old, so this alarm is the only sign the daily fetch is failing.
+ * It fires after two days in a row with no saved list while the gateway is up (a fetch that has been failing for over a day). Only where OpenRouter is switched on.
+ */
+function addOpenRouterListAlarm(scope: Construct, input: { enabled: boolean; name: string; alive: cloudwatch.IMetric; fetched: () => cloudwatch.IMetric; period: Duration; action: cloudwatch.IAlarmAction }): void {
+  if (!input.enabled) return;
+  new cloudwatch.Alarm(scope, "OpenRouterListStale", {
+    alarmName: input.name,
+    metric: new cloudwatch.MathExpression({ expression: "IF(alive > 0, 1, 0) * IF(FILL(fetched, 0) < 1, 1, 0)", usingMetrics: { alive: input.alive, fetched: input.fetched() }, period: input.period, label: "Days without a saved OpenRouter model list" }),
+    threshold: 1, evaluationPeriods: 2, datapointsToAlarm: 2,
+    comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD, treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    alarmDescription: "OpenRouter's model list has not been fetched for over a day: the last good list is still served, so new or retired models are not seen",
+  }).addAlarmAction(input.action);
+}
+
 export class CloudModelGatewayStack extends Stack {
   constructor(scope: Construct, id: string, props: CloudModelGatewayProps) {
     super(scope, id, props);
@@ -774,6 +791,8 @@ export class CloudModelGatewayStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD, treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       alarmDescription: "No price fetch has saved prices for three days: estimates use stale prices",
     }).addAlarmAction(notify);
+    addOpenRouterListAlarm(this, { enabled: openRouterEnabled, name: `${alarmNamePrefix}OpenRouterListStale`, alive: targetGroup.metrics.healthyHostCount({ period: oneDay, statistic: "SampleCount" }),
+      fetched: () => fromLog("OpenRouterListFetched", fetchLogs, MODEL_GATEWAY_LOG_EVENTS.openRouterCatalogFetched, oneDay), period: oneDay, action: notify });
 
     new CfnOutput(this, "GatewayAddress", { value: `https://${alb.loadBalancerDnsName}`, description: "Point the certificate's name at this (DNS is outside this stack); Code's model-access route answers that name" });
     new CfnOutput(this, "Issuer", { value: issuer, description: "The one Code install trusted" });

@@ -15,26 +15,30 @@ import { validSnapshot, type PriceSnapshot, type PriceSnapshotStore } from "./pr
  * read (two writers cannot both win; PriceRefresher's expectedVersion). The two slots are reused, so nothing is ever deleted
  * (the price job's role has no DeleteItem). A reader checks every chunk's version and the whole snapshot's SHA-256 against
  * the head, so a half-written or overwritten slot is refused (SnapshotPriceSource then keeps the prices it has).
+ *
+ * The same layout holds any other versioned item of the table under its own key prefix (OpenRouter's model list: `OPENROUTER#HEAD`, `OPENROUTER#SLOT#<s>#<i>`),
+ * so one item can never overwrite or invalidate another.
  */
 export const PRICES_PARTITION = "PRICES";
 export const PRICE_CHUNK_BYTES = 300_000;
 export const MAX_PRICE_CHUNKS = 64;
 export const MAX_SNAPSHOT_JSON_BYTES = 128 * 1024 * 1024;
 
-export class DynamoPriceSnapshotStore implements PriceSnapshotStore {
-  constructor(private readonly db: Dynamo, private readonly table: string) {}
+/** One chunked, versioned item of the prices table: `prefix` is "" for the price snapshot and "OPENROUTER#" for OpenRouter's list; `valid` is that item's own shape check. */
+export class DynamoChunkedItem<T extends { version: number }> {
+  constructor(private readonly db: Dynamo, private readonly table: string, private readonly prefix: string, private readonly valid: (value: unknown) => value is T) {}
 
   async #head(): Promise<{ version: number; slot: 0 | 1; chunks: number; sha256: string } | undefined> {
-    const head = await this.db.get(this.table, { pk: PRICES_PARTITION, sk: "HEAD" });
+    const head = await this.db.get(this.table, { pk: PRICES_PARTITION, sk: `${this.prefix}HEAD` });
     if (head === undefined) return undefined;
     if (!whole(head.version) || head.version < 1 || (head.slot !== 0 && head.slot !== 1) || !whole(head.chunks) || head.chunks < 1 || head.chunks > MAX_PRICE_CHUNKS || typeof head.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(head.sha256)) throw new Error("prices unavailable");
     return { version: head.version, slot: head.slot, chunks: head.chunks, sha256: head.sha256 };
   }
 
-  async load(): Promise<PriceSnapshot | undefined> {
+  async load(): Promise<T | undefined> {
     const head = await this.#head();
     if (head === undefined) return undefined;
-    const parts = await Promise.all(Array.from({ length: head.chunks }, (_, i) => this.db.get(this.table, { pk: PRICES_PARTITION, sk: `SLOT#${String(head.slot)}#${String(i)}` })));
+    const parts = await Promise.all(Array.from({ length: head.chunks }, (_, i) => this.db.get(this.table, { pk: PRICES_PARTITION, sk: `${this.prefix}SLOT#${String(head.slot)}#${String(i)}` })));
     const bytes: Buffer[] = [];
     for (const part of parts) {
       if (part === undefined || part.version !== head.version || !(part.data instanceof Uint8Array)) throw new Error("prices unavailable");
@@ -44,12 +48,12 @@ export class DynamoPriceSnapshotStore implements PriceSnapshotStore {
     if (createHash("sha256").update(packed).digest("hex") !== head.sha256) throw new Error("prices unavailable");
     let value: unknown;
     try { value = JSON.parse(gunzipSync(packed, { maxOutputLength: MAX_SNAPSHOT_JSON_BYTES }).toString("utf8")) as unknown; } catch { throw new Error("prices unavailable"); }
-    if (!validSnapshot(value) || value.version !== head.version) throw new Error("prices unavailable");
+    if (!this.valid(value) || value.version !== head.version) throw new Error("prices unavailable");
     return value;
   }
 
-  async save(snapshot: PriceSnapshot, expectedVersion: number): Promise<boolean> {
-    if (!validSnapshot(snapshot) || !whole(expectedVersion) || snapshot.version !== expectedVersion + 1) return false;
+  async save(snapshot: T, expectedVersion: number): Promise<boolean> {
+    if (!this.valid(snapshot) || !whole(expectedVersion) || snapshot.version !== expectedVersion + 1) return false;
     const head = await this.#head();
     if ((head?.version ?? 0) !== expectedVersion) return false;
     const packed = gzipSync(Buffer.from(JSON.stringify(snapshot)));
@@ -57,11 +61,16 @@ export class DynamoPriceSnapshotStore implements PriceSnapshotStore {
     if (chunks < 1 || chunks > MAX_PRICE_CHUNKS) return false;
     const slot: 0 | 1 = head === undefined ? 0 : head.slot === 0 ? 1 : 0;
     for (let i = 0; i < chunks; i++) {
-      await this.db.put(this.table, { pk: PRICES_PARTITION, sk: `SLOT#${String(slot)}#${String(i)}`, version: snapshot.version, data: new Uint8Array(packed.subarray(i * PRICE_CHUNK_BYTES, (i + 1) * PRICE_CHUNK_BYTES)) });
+      await this.db.put(this.table, { pk: PRICES_PARTITION, sk: `${this.prefix}SLOT#${String(slot)}#${String(i)}`, version: snapshot.version, data: new Uint8Array(packed.subarray(i * PRICE_CHUNK_BYTES, (i + 1) * PRICE_CHUNK_BYTES)) });
     }
     const sha256 = createHash("sha256").update(packed).digest("hex");
-    return this.db.update(this.table, { pk: PRICES_PARTITION, sk: "HEAD" },
+    return this.db.update(this.table, { pk: PRICES_PARTITION, sk: `${this.prefix}HEAD` },
       (e) => `SET ${e.name("version")} = ${e.value(snapshot.version)}, ${e.name("slot")} = ${e.value(slot)}, ${e.name("chunks")} = ${e.value(chunks)}, ${e.name("sha256")} = ${e.value(sha256)}`,
       (e) => expectedVersion === 0 ? `attribute_not_exists(${e.name("pk")})` : `${e.name("version")} = ${e.value(expectedVersion)}`);
   }
+}
+
+/** The price snapshot: the head and slots are the table's original keys (HEAD, SLOT#s#i). */
+export class DynamoPriceSnapshotStore extends DynamoChunkedItem<PriceSnapshot> implements PriceSnapshotStore {
+  constructor(db: Dynamo, table: string) { super(db, table, "", validSnapshot); }
 }

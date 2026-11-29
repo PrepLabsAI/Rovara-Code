@@ -154,6 +154,10 @@ export const GATEWAY_LOG_EVENTS = {
   priceFetchFailed: "price_fetch_failed",
   /** A price fetch that saved (counted daily; no count for three days raises the staleness alarm). */
   priceFetched: "price_fetched",
+  /** OpenRouter's public model list saved (counted daily; a day with none while the gateway is up raises the OpenRouter list alarm). */
+  openRouterCatalogFetched: "openrouter_catalog_fetched",
+  /** The daily OpenRouter list fetch failed; the last good list keeps serving. */
+  openRouterCatalogFetchFailed: "openrouter_catalog_fetch_failed",
 } as const;
 
 /**

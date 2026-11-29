@@ -275,13 +275,40 @@ describe("gateway process: price fetch", () => {
     const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "a", secretAccessKey: "b" }), transport: wire.transport });
     const lines: Array<Record<string, unknown>> = [];
     expect(await runPriceFetch({ mode: "price-fetch", region: "us-west-2", tables: { prices: TABLES.prices } }, { db, fetch: fakeFetch(true), log: (line) => lines.push(line), now: () => now })).toBe(1);
-    expect(lines.at(-1)).toEqual({ event: "price_fetch_failed" });
+    expect(lines).toContainEqual({ event: "price_fetch_failed" });
     expect(wire.items(TABLES.prices).find((item) => item.sk === "HEAD")).toMatchObject({ version: 1 });
     expect(new Set(wire.calls.map((call) => call.table))).toEqual(new Set([TABLES.prices]));
     const empty = new WireDynamo([TABLES.prices]);
     const emptyDb = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "a", secretAccessKey: "b" }), transport: empty.transport });
     expect(await runPriceFetch({ mode: "price-fetch", region: "us-west-2", tables: { prices: TABLES.prices } }, { db: emptyDb, fetch: fakeFetch(false), log: (line) => lines.push(line), now: () => now })).toBe(1);
     expect(empty.items(TABLES.prices)).toEqual([]);
+  });
+});
+
+describe("gateway process: OpenRouter's model list", () => {
+  it("is loaded at start and on every maintenance pass, and a list that cannot be read never stops the gateway or a maintenance pass", async () => {
+    const wire = new WireDynamo(Object.values(TABLES));
+    const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport });
+    const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0 };
+    let reads = 0; let broken = false;
+    const gateway = await startServe(config, {
+      db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps),
+      openRouterCatalog: { reload: async () => { reads += 1; if (broken) throw new Error("prices unavailable"); } },
+    });
+    running.push(gateway);
+    expect(reads).toBe(1);
+    await gateway.maintain();
+    expect(reads).toBe(2);
+    broken = true;
+    await expect(gateway.maintain()).resolves.toBeUndefined();
+    expect(reads).toBe(3);
+  });
+  it("a gateway whose stored list is damaged still starts (the real reader keeps what it has)", async () => {
+    const wire = new WireDynamo(Object.values(TABLES));
+    const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport });
+    await db.put(TABLES.prices, { pk: "PRICES", sk: "OPENROUTER#HEAD", version: 3, slot: 0, chunks: 1, sha256: "not a hash" });
+    const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0 };
+    running.push(await startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps) }));
   });
 });
 

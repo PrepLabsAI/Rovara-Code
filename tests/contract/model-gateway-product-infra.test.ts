@@ -77,6 +77,17 @@ describe("off unless configured", () => {
     expect(alarm?.Type).toBe("AWS::CloudWatch::Alarm");
     expect(filter?.Type).toBe("AWS::Logs::MetricFilter");
   });
+  it("alarms when OpenRouter's model list has not been saved for two days running, only where OpenRouter is configured", () => {
+    const named = (t: { Resources: Record<string, Resource> }) => Object.values(t.Resources).find((resource) => resource.Type === "AWS::CloudWatch::Alarm" && JSON.stringify(resource.Properties).includes("OpenRouterListStale"));
+    expect(named(on)).toBeUndefined();
+    expect(named(off)).toBeUndefined();
+    const alarm = named(openRouterOn)!.Properties as { EvaluationPeriods: number; DatapointsToAlarm: number; TreatMissingData: string; Metrics: Array<{ Expression?: string; MetricStat?: { Metric: { MetricName: string }; Period: number } }> };
+    expect(alarm).toMatchObject({ EvaluationPeriods: 2, DatapointsToAlarm: 2, TreatMissingData: "notBreaching" });
+    expect(alarm.Metrics.find((query) => query.Expression !== undefined)?.Expression).toBe("IF(alive > 0, 1, 0) * IF(FILL(fetched, 0) < 1, 1, 0)");
+    expect(alarm.Metrics.find((query) => query.MetricStat?.Metric.MetricName === "OpenRouterListFetched-staging")?.MetricStat?.Period).toBe(86_400);
+    const filter = Object.values(openRouterOn.Resources).find((resource) => resource.Type === "AWS::Logs::MetricFilter" && JSON.stringify(resource.Properties).includes("OpenRouterListFetched"));
+    expect(JSON.stringify(filter?.Properties)).toContain("openrouter_catalog_fetched");
+  });
   it("repeats the process's literals (deploy.ts, product-seal.ts)", () => {
     expect(MODEL_GATEWAY_EVAL_STAGE_INDEXES).toEqual(GATEWAY_EVAL_STAGE_INDEXES);
     expect(PRODUCT_KEY_PURPOSE).toBe(GATEWAY_PURPOSE);

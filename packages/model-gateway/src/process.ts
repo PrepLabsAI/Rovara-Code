@@ -52,7 +52,8 @@ import { ProductEvalStages } from "./product-eval.js";
 import { createJwksReader, StaticInstallRegistry } from "./installs.js";
 import { SnapshotPriceSource } from "./price-index.js";
 import { PriceRefresher } from "./price-refresh.js";
-import { fetchAWS, fetchLiteLLM, fetchTransport } from "./price-sources.js";
+import { fetchAWS, fetchLiteLLM, fetchOpenRouterCatalog, fetchTransport } from "./price-sources.js";
+import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource, refreshOpenRouterCatalog } from "./openrouter-catalog.js";
 import { CALL_HARD_CEILING_MS, createAnthropicTransport, type ProviderKeys, type ProviderTransport } from "./provider.js";
 import { companyRoomMicros, DynamoReviewerGrants } from "./reviewer-grants.js";
 import { createSecretsManagerKeys, createStandaloneKeySource, ProviderKeyUnavailable, SECRET_ARN } from "./secrets.js";
@@ -338,6 +339,8 @@ export const MAINTENANCE_MS = 5 * 60_000;
 export const HOLD_SWEEP_PER_PASS = 50;
 
 export interface ServeDependencies {
+  /** OPENROUTER-LIVE PR2: OpenRouter's public model list as the gateway holds it (default: read from the prices table). Loaded at start and every maintenance pass; nothing reads it for a price yet. */
+  openRouterCatalog?: Pick<OpenRouterCatalogSource, "reload">;
   /** The KMS client the deployed product key store opens keys with (default: aws-kms.ts with the task's credentials). */
   kms?: KmsLike & Partial<MacVerifier> & Partial<MacGenerator>;
   /** The HTTP the Bedrock broker and customer AssumeRole calls use (default: product-vertex-token.ts createTokenHttp, AWS STS hosts only). */
@@ -545,6 +548,9 @@ function buildAgentAiDependencies(input: {
   };
 }
 
+/** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
+const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });
+
 export async function startServe(config: ServeConfig, deps: ServeDependencies = {}): Promise<RunningGateway> {
   const log = deps.log ?? jsonLog();
   const now = deps.now ?? Date.now;
@@ -555,6 +561,9 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const priceStore = new DynamoPriceSnapshotStore(db, config.tables.prices);
   const prices = new SnapshotPriceSource(priceStore, { now });
   await prices.reload();
+  const openRouterCatalog = openRouterCatalogOf(deps, new DynamoOpenRouterCatalogStore(db, config.tables.prices), now);
+  // A list that cannot be read never stops the gateway: nothing depends on it yet, and the last good list stays.
+  await openRouterCatalog.reload().catch(() => undefined);
   const runSeedIfEmpty = () => maybeSeedPrices({
     enabled: config.seedPricesOnStart === true, prices, priceStore, fetchFn: deps.fetch ?? fetch, now, log,
     reloadDelayMs: deps.seedReloadDelayMs ?? SEED_RELOAD_DELAY_MS, sleep: (ms) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }),
@@ -726,6 +735,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     maintaining ??= (async () => {
       try {
         await prices.reload();
+        await openRouterCatalog.reload().catch(() => undefined);
         await runSeedIfEmpty();
         const runId = randomUUID();
         const expiry = await runExpirySweep({ meter, now: now(), runId, log: (line) => log({ ...line }) });
@@ -902,26 +912,44 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
 
 export interface PriceFetchDependencies { env?: GatewayEnv; log?: GatewayLog; credentials?: CredentialSource; db?: Dynamo; fetch?: typeof fetch; now?: () => number }
 
-/** One price fetch (the EventBridge rule's task). Writes only the prices table. Returns the process exit code. */
+/**
+ * One price fetch (the EventBridge rule's task). Writes only the prices table. Two fetches that never fail each other: the prices (LiteLLM and AWS, the price snapshot) and OpenRouter's public
+ * model list (its own item, no key). Returns the process exit code: 0 only when both saved.
+ */
 export async function runPriceFetch(config: PriceFetchConfig, deps: PriceFetchDependencies = {}): Promise<number> {
   const log = deps.log ?? jsonLog();
-  try {
-    const db = deps.db ?? new Dynamo({ region: config.region, credentials: deps.credentials ?? credentialsFromEnvironment(deps.env ?? process.env) });
-    const store = new DynamoPriceSnapshotStore(db, config.tables.prices);
-    const prices = new SnapshotPriceSource(store, deps.now === undefined ? {} : { now: deps.now });
-    await prices.reload();
-    const transport = fetchTransport(deps.fetch ?? fetch);
-    const refresher = new PriceRefresher({
-      store, prices,
-      litellm: (previous) => fetchLiteLLM(transport, { previous }),
-      aws: (previous) => fetchAWS(transport, { previous }),
-      log: (line) => log({ ...line }),
+  let db: Dynamo;
+  try { db = deps.db ?? new Dynamo({ region: config.region, credentials: deps.credentials ?? credentialsFromEnvironment(deps.env ?? process.env) }); }
+  catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); log({ event: GATEWAY_LOG_EVENTS.openRouterCatalogFetchFailed }); return 1; }
+  const now = deps.now ?? Date.now;
+  const transport = fetchTransport(deps.fetch ?? fetch);
+  const prices = await (async (): Promise<boolean> => {
+    try {
+      const store = new DynamoPriceSnapshotStore(db, config.tables.prices);
+      const source = new SnapshotPriceSource(store, deps.now === undefined ? {} : { now: deps.now });
+      await source.reload();
+      const refresher = new PriceRefresher({
+        store, prices: source,
+        litellm: (previous) => fetchLiteLLM(transport, { previous }),
+        aws: (previous) => fetchAWS(transport, { previous }),
+        log: (line) => log({ ...line }),
+      });
+      const result = await refresher.run(now());
+      if (!result.ok) { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return false; }
+      log({ event: GATEWAY_LOG_EVENTS.priceFetched, gained: result.gained });
+      return true;
+    } catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return false; }
+  })();
+  const catalog = await (async (): Promise<boolean> => {
+    const at = now();
+    const result = await refreshOpenRouterCatalog({
+      store: new DynamoOpenRouterCatalogStore(db, config.tables.prices), now: at,
+      fetch: (previous) => fetchOpenRouterCatalog(transport, { now: at, ...(previous === undefined ? {} : { previous: previous.entries }) }),
     });
-    const result = await refresher.run((deps.now ?? Date.now)());
-    if (!result.ok) { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return 1; }
-    log({ event: GATEWAY_LOG_EVENTS.priceFetched, gained: result.gained });
-    return 0;
-  } catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return 1; }
+    log(result.ok ? { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetched, models: result.count } : { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetchFailed });
+    return result.ok;
+  })();
+  return prices && catalog ? 0 : 1;
 }
 
 export interface ProcessHooks { onSignal(signal: "SIGTERM" | "SIGINT", handler: () => void): void; exit(code: number): void }
