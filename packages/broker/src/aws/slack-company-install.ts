@@ -18,6 +18,7 @@
 //   - Revoking (auth.revoke) a bot token deactivates the app's bot user in that workspace (https://docs.slack.dev/reference/methods/auth.revoke). A token Slack issues
 //     for a workspace bound to ANOTHER company belongs to that same bot user, so revoking it would cut that company off: it is dropped unstored, not revoked.
 //     A token for a workspace no company holds (an Enterprise Grid org install, or this company already holding a different workspace) is revoked.
+import { change, companyEventStep } from "../events/company-events.js";
 import { createHash, randomBytes } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -91,7 +92,6 @@ const CompanyWorkspace = z.object({
 });
 type CompanyWorkspaceRow = z.infer<typeof CompanyWorkspace>;
 export const companyInstallKey = (companyId: string) => ({ pk: `ORG#${companyId}#SLACK_INSTALL`, sk: "WORKSPACE" });
-const auditKey = (teamId: string, action: "CONNECT" | "DISCONNECT" | "REMOVED", at: string, actor: string) => ({ pk: `SLACK_TEAM#${teamId}`, sk: `AUDIT#${action}#${at}#${actor}` });
 const stateKey = (secret: string) => ({ pk: `SLACK_INSTALL_STATE#${createHash("sha256").update(secret, "utf8").digest("hex")}`, sk: "META" });
 
 /** What the routes ask of the Slack app's side: slack-install-identity.ts, in the sign-in Lambda that holds the app's client secret (the broker never reads it). */
@@ -253,8 +253,8 @@ async function bindTeam(ctx: SlackInstallContext, companyId: string, personId: s
         : { ConditionCheck: { TableName: ctx.tableName, Key: teamKey(grant.teamId), ConditionExpression: "companyId = :company", ExpressionAttributeValues: { ":company": companyId } } },
       { Put: { TableName: ctx.tableName, Item: companyWorkspaceView(binding) } },
       { Put: { TableName: ctx.tableName, Item: { ...companyInstallKey(companyId), ...record }, ConditionExpression: "attribute_not_exists(pk) OR teamId = :team", ExpressionAttributeValues: { ":team": grant.teamId } } },
-      { Put: { TableName: ctx.tableName, Item: { ...auditKey(grant.teamId, "CONNECT", at, personId), entityType: "SLACK_WORKSPACE_AUDIT", action: "connect", teamId: grant.teamId, companyId, at, actor: personId },
-        ConditionExpression: "attribute_not_exists(pk)" } },
+      // The audit event (an outbox row in this table, in this same transaction).
+      companyEventStep(ctx.tableName, { action: "slack.workspace_connected", company: companyId, at, actor: personId, changes: change("team_id", grant.teamId) }),
     ] }));
     return existing === undefined ? "bound" : "already_bound";
   } catch (error) {
@@ -378,8 +378,7 @@ async function disconnect(ctx: SlackInstallContext, member: z.infer<typeof Membe
       record === undefined
         ? { ConditionCheck: { TableName: ctx.tableName, Key: companyInstallKey(companyId), ConditionExpression: "attribute_not_exists(pk)" } }
         : { Delete: { TableName: ctx.tableName, Key: companyInstallKey(companyId), ConditionExpression: "teamId = :team AND connectedAt = :connectedAt", ExpressionAttributeValues: { ":team": teamId, ":connectedAt": record.connectedAt } } },
-      { Put: { TableName: ctx.tableName, Item: { ...auditKey(teamId, "DISCONNECT", at, caller.developerId), entityType: "SLACK_WORKSPACE_AUDIT", action: "disconnect", teamId, companyId, at, actor: caller.developerId },
-        ConditionExpression: "attribute_not_exists(pk)" } },
+      companyEventStep(ctx.tableName, { action: "slack.workspace_disconnected", company: companyId, at, actor: caller.developerId, changes: change("team_id", teamId) }),
     ] }));
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", SLACK_DISCONNECT_UNAVAILABLE); }
   companyLog(companyId, ctx.wiring.log)({ event: "slack.workspace_disconnected", teamId, channelLinks: links.length, actor: caller.developerId });
@@ -497,8 +496,7 @@ export async function handleSlackWorkspaceRemoved(ctx: Omit<SlackInstallContext,
   if (record === undefined) await ctx.wiring.slack.drop(companyId, input.teamId);
   else if (!await dropUnlessReconnected(ctx, companyId, input.teamId, record.connectedAt)) return { outcome: "ignored" };
   try {
-    await send(new PutCommand({ TableName: ctx.tableName, Item: { ...auditKey(input.teamId, "REMOVED", at, "slack"), entityType: "SLACK_WORKSPACE_AUDIT", action: input.reason, teamId: input.teamId, companyId, at, actor: "slack" },
-      ConditionExpression: "attribute_not_exists(pk)" }));
+    await send(new PutCommand(companyEventStep(ctx.tableName, { action: "slack.workspace_removed", company: companyId, at, system: "slack", changes: [...change("team_id", input.teamId), ...change("reason", input.reason)] }).Put));
   } catch (error) { if (!(error instanceof Error) || error.name !== "ConditionalCheckFailedException") throw error; }
   companyLog(companyId, ctx.wiring.log)({ event: "slack.workspace_removed", teamId: input.teamId, reason: input.reason, actor: "slack" });
   return { outcome: "disconnected" };

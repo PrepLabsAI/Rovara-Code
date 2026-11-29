@@ -19,6 +19,7 @@
 //     (the state row's condition, and a check that no newer project revision row exists, in the same transaction). Two changes at once: one wins, the other is stale. A repeat of the same request id by the same person answers its first receipt.
 //   - Every change keeps a receipt (by request id) and an audit row naming the person and why they were allowed, in the same transaction, under the company's own keys.
 //   - Bodies are validated at runtime and strictly; every refusal is a fixed sentence that never echoes what was sent.
+import { change as eventChange, companyEventStep } from "../events/company-events.js";
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
@@ -66,7 +67,6 @@ export const manageBasisOf = (role: OrgRole): Basis => (Object.hasOwn(COMPANY_BA
 /** The partition of one project's lifecycle receipts and audit rows, under the company's own key. */
 export const lifecyclePartition = (companyId: string, project: string): string => companyScoped(companyId, `PROJECT_LIFECYCLE#${project}`);
 export const lifecycleRequestKey = (companyId: string, project: string, requestId: string) => ({ pk: lifecyclePartition(companyId, project), sk: `REQUEST#${requestId}` });
-export const lifecycleAuditPrefix = "AUDIT#";
 
 import { requireProjectIncarnation } from "../core/project-incarnation.js";
 import { roleMay } from "../developer/role-may.js";
@@ -168,6 +168,9 @@ function stillLatest(tableName: string, current: Current) {
   ];
 }
 
+/** What each change is called in the audit trail. */
+const LIFECYCLE_EVENT_ACTIONS = { archive: "project.archived", restore: "project.restored" } as const;
+
 /** One change (archive or restore), after the caller and the body were checked. */
 async function change(ctx: ProjectLifecycleContext, personId: string, current: Current, action: "archive" | "restore", body: { requestId: string; expectedOrgId?: string | undefined; expectedRevision: number; expectedProjectRevision: number }): Promise<{ receipt: Record<string, unknown>; replayed: boolean }> {
   if (current.access !== "manage" || current.basis === undefined) throw agentXError("FORBIDDEN", LIFECYCLE_NOT_ALLOWED);
@@ -215,11 +218,8 @@ async function change(ctx: ProjectLifecycleContext, personId: string, current: C
       { Put: { TableName: ctx.tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
         ...requestKey, entityType: "PROJECT_LIFECYCLE_REQUEST", companyId: current.companyId, project: current.project, action, personId, receipt, at,
       } } },
-      { Put: { TableName: ctx.tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
-        pk: lifecyclePartition(current.companyId, current.project), sk: `${lifecycleAuditPrefix}${at}#${body.requestId}`, entityType: "PROJECT_LIFECYCLE_AUDIT",
-        companyId: current.companyId, project: current.project, action, personId, basis: current.basis, fromRevision: body.expectedRevision, toRevision: next,
-        projectRevision: current.projectRevision, at,
-      } } },
+      // The audit event (an outbox row in this table, in this same transaction): who, which project and what the lifecycle revision moved from and to.
+      companyEventStep(ctx.tableName, { action: LIFECYCLE_EVENT_ACTIONS[action], company: current.companyId, at, actor: personId, project: current.project, changes: [...eventChange("basis", current.basis), ...eventChange("revision", next, body.expectedRevision), ...eventChange("project_revision", current.projectRevision)] }),
     ] }));
   } catch (error) {
     if (!conditionFailed(error)) throw error;

@@ -1,5 +1,6 @@
 // DEC 254zzz63: GET/PUT /v1/dev/company/learning-model through the real developer dispatcher, the real membership reader and the SDK double (mirrors company-engine-model-routes.test.ts).
 // Two companies throughout: the company is always the caller's live membership; the list is the gateway's for THAT company, Claude models only; refusals are fixed words with no echo.
+import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it, vi } from "vitest";
 import { CORE_LEARNING_MODEL_DEFAULT, CompanyLearningModelViewSchema, type OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
@@ -40,7 +41,8 @@ function world(options: { lists?: Record<string, string[] | "fail" | "malformed"
     const answer = await h.read(path, { method, ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Answer, raw: answer.body };
   };
-  const audits = () => h.db.find((item) => item["entityType"] === "COMPANY_LEARNING_MODEL_AUDIT");
+  /** The audit events of the model setting (an outbox row each, in the setting's own transaction). */
+  const audits = () => eventsOf(h.db).filter((event) => event.action.startsWith("company.learning_model_"));
   const settingOf = (companyId: string) => readCompanyLearningModel({ get: async (key) => h.db.get(key.pk, key.sk) }, companyId);
   return { h, as, call, offered, logs, audits, settingOf };
 }
@@ -136,7 +138,7 @@ describe("PUT /v1/dev/company/learning-model", () => {
     expect(cleared.status).toBe(200);
     expect(viewOf(cleared.body)).toMatchObject({ model: HAIKU, source: "install", preselect: HAIKU });
     expect(await w.settingOf(A)).toBeUndefined();
-    expect(w.audits().map((row) => [row["action"], row["model"], row["previousModel"]])).toEqual(expect.arrayContaining([["set", SONNET, null], ["clear", null, SONNET]]));
+    expect(w.audits().map((event) => [event.action, event.changes?.[0]?.after, event.changes?.[0]?.before])).toEqual(expect.arrayContaining([["company.learning_model_set", SONNET, null], ["company.learning_model_cleared", null, SONNET]]));
   });
 });
 
@@ -157,6 +159,6 @@ describe("two companies", () => {
     expect((await w.call("PUT", { model: HAIKU, companyId: B })).status).toBe(400);
     expect(await w.settingOf(B)).toBe("claude-haiku-4-5");
     expect(w.offered.mock.calls.map(([company]) => company)).toEqual([A, B, B, A]);
-    expect(w.audits().every((row) => row["pk"] === `ORG#${row["orgId"] as string}#LEARNING_MODEL_AUDIT`)).toBe(true);
+    expect(w.audits().every((event) => event.action === "company.learning_model_set" || event.action === "company.learning_model_cleared")).toBe(true);
   });
 });

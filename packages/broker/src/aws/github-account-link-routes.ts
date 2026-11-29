@@ -27,7 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { routeNotServed, agentXError, companyLog, when, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
-import { githubAccountKey, githubAuditPk, githubLinkOf, githubPersonKey, isGithubLogin, linkGithubAccount, unlinkGithubAccount } from "../core/people/github-links.js";
+import { githubAccountKey, githubLinkOf, githubPersonKey, isGithubLogin, linkGithubAccount, unlinkGithubAccount } from "../core/people/github-links.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import { SESSION_BINDING_PATTERN, sameSessionBinding, sessionBindingOf } from "../developer/session-binding.js";
@@ -208,4 +208,4 @@ export async function routeGithubLink(ctx: GithubLinkContext, caller: DeveloperC
 }
 
 // Exported for the tests: where the rows live.
-export { githubAccountKey, githubPersonKey, githubAuditPk };
+export { githubAccountKey, githubPersonKey };

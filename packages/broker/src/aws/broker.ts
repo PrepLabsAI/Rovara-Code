@@ -1,5 +1,6 @@
 import "./broker-environment-init.js"; import { companyMembershipFromDynamo, resolveCompany } from "./company-check.js"; // ENV-ROOM: the init first (broker-environment-init.ts; kept first by tests/contract/broker-environment-first.test.ts)
 import { coreKeepPullRequests } from "./slack-core-feedback.js";
+import { INSTALL_COMPANY_KEY } from "../developer/install-company.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
 import { isServerReadRequest } from "./developer-routes.js";
 import { createHostedBrokerCoreServices } from "./core-job-services.js"; import { codeSettingsReader, companyCodeSettingsReader } from "./project-code-settings.js"; import { hostedPolicySource } from "./core-policy-source.js";
@@ -31,7 +32,7 @@ import { machineSizePicker, optionalPicker } from "./worker-machines/machine-siz
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { routeNotServed, errorBody, workingBranchName, AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
+import { OrgIdSchema, routeNotServed, errorBody, workingBranchName, AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
 import { selectE2EExecutionPlan } from "@agentx/contracts/e2e-execution-plan";
 import { compileE2EScenarios, collectE2EActualCliRun, e2eSnapshotSourceDigest, parseE2EFirstPartyCapture, e2ePrivateTransferMaxBytes } from "@agentx/verifier";
 import type { AuthenticatedIdentity } from "../auth.js";
@@ -246,6 +247,23 @@ const LINKING_CHANGE_KINDS: ReadonlySet<string> = new Set(["register_sign_in_cli
  * Spec 025 phase 25e: admin changes exist only with developer sign-in and a TurnRecords table (D14). Spec 064: the
  * legacy deployment's linking sign-in serves them too, for the sign-in client kinds alone.
  */
+/**
+ * Where an admin change's audit event goes: the State table, attributed to the install's own company (an admin change is the install's, not a company's; the install's company is its setting in the sign-in table). Absent without a sign-in table;
+ * a read that fails or an install with no company yet skips the event (the change itself is never held up by its audit event's company).
+ */
+function installCompanyEvents(dependencies: AwsBrokerDependencies): AdminChangeDependencies["events"] {
+  const signInTable = process.env.DEVELOPER_SIGNIN_TABLE_NAME ?? "";
+  if (signInTable === "") return undefined;
+  return {
+    stateTableName: dependencies.tableName,
+    company: async () => {
+      const row = (await dependencies.documentClient.send(new GetCommand({ TableName: signInTable, Key: INSTALL_COMPANY_KEY, ConsistentRead: true }))).Item as Record<string, unknown> | undefined;
+      const company = OrgIdSchema.safeParse(row?.["companyId"]);
+      return company.success ? company.data : undefined;
+    },
+  };
+}
+
 function adminChangeDependencies(dependencies: AwsBrokerDependencies, reads: AdminReadDependencies): AdminChangeDependencies | undefined {
   const linkingOnly = dependencies.developer === undefined && dependencies.linking !== undefined;
   const developer = dependencies.developer ?? dependencies.linking;
@@ -253,6 +271,7 @@ function adminChangeDependencies(dependencies: AwsBrokerDependencies, reads: Adm
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "broker", ...entry }));
   const reader = adminReader(reads);
   const now = dependencies.adminChanges?.now ?? Date.now;
+  const adminEvents = dependencies.adminChanges?.events ?? installCompanyEvents(dependencies);
   return {
     documentClient: dependencies.documentClient,
     tableName: dependencies.tableName,
@@ -261,6 +280,7 @@ function adminChangeDependencies(dependencies: AwsBrokerDependencies, reads: Adm
       metric: dependencies.adminChanges?.metric ?? outcomeMetric(process.env.AGENTX_METRICS_NAMESPACE || "AgentX"),
     },
     plans: planDependencies(dependencies),
+    ...(adminEvents === undefined ? {} : { events: adminEvents }),
     ...(reader === undefined ? {} : { identity: reader }),
     ...(developer.slackTeamId === undefined ? {} : { slackTeamId: developer.slackTeamId }),
     // E16: the environment's pop-up switch. R5: Slack is a method wherever a Slack team is set up,

@@ -10,10 +10,11 @@
 //     The gateway stays the authority: Code holds no list. A list that cannot be read changes nothing and says so in fixed words (never a guess).
 //   - The setting is written under the company's own key (ORG#<company>#SETTINGS / LEARNING_MODEL) in one transaction with an audit row naming the person, plus a company log line.
 //   - Every refusal is fixed words: no model id, company id or cause is echoed.
-import { randomUUID } from "node:crypto";
+import { change, companyEventStep } from "../events/company-events.js";
+
 import { GetCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { routeNotServed, CompanyLearningModelBodySchema, agentXError, companyLog, OrgIdSchema, orgScoped, type CompanyLearningModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyLearningModelBodySchema, agentXError, companyLog, OrgIdSchema, type CompanyLearningModelView } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -22,7 +23,6 @@ import { COMPANY_LEARNING_MODEL_ENTITY, companyLearningModelKey, isLearnableMode
 import { roleMay } from "../developer/role-may.js";
 
 export const COMPANY_LEARNING_MODEL_PATH = "/v1/dev/company/learning-model";
-export const COMPANY_LEARNING_MODEL_AUDIT_ENTITY = "COMPANY_LEARNING_MODEL_AUDIT";
 export const LEARNING_MODEL_ADMIN_ONLY = "Only a company owner or admin can change the model lessons learn with.";
 export const LEARNING_MODEL_BODY_INVALID = "Send the Claude model lessons should learn with, as { \"model\": \"<model id>\" }, or { \"model\": null } to use this Rovara's default.";
 export const LEARNING_MODEL_NOT_OFFERED_TO_COMPANY = "That model isn't a Claude model offered to this company now. Pick one from the list.";
@@ -105,15 +105,13 @@ export async function routeCompanyLearningModel(ctx: CompanyLearningModelContext
 
   const at = new Date(ctx.now()).toISOString();
   const key = companyLearningModelKey(company);
-  const audit = {
-    pk: orgScoped(company, "LEARNING_MODEL_AUDIT"), sk: `${at}#${randomUUID()}`, entityType: COMPANY_LEARNING_MODEL_AUDIT_ENTITY, orgId: company,
-    action: chosen === null ? "clear" : "set", model: chosen, previousModel: previous ?? null, personId: caller.developerId, at,
-  };
+  // The audit event of the change (an outbox row in this table, in this same transaction): the model before and after, and who.
+  const audit = companyEventStep(ctx.tableName, { action: chosen === null ? "company.learning_model_cleared" : "company.learning_model_set", company, at, actor: caller.developerId, changes: change("model", chosen, previous ?? null) });
   const setting = chosen === null
     ? { Delete: { TableName: ctx.tableName, Key: key } }
     : { Put: { TableName: ctx.tableName, Item: { ...key, entityType: COMPANY_LEARNING_MODEL_ENTITY, orgId: company, version: 1, model: chosen, updatedAt: at, updatedBy: caller.developerId } } };
   try {
-    await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [setting, { Put: { TableName: ctx.tableName, Item: audit, ConditionExpression: "attribute_not_exists(pk)" } }] }));
+    await ctx.documentClient.send(new TransactWriteCommand({ TransactItems: [setting, audit] }));
   } catch { throw agentXError("RUNTIME_UNAVAILABLE", LEARNING_MODEL_SETTING_UNAVAILABLE); }
   companyLog(company, ctx.wiring.log)({ event: chosen === null ? "company.learning_model_cleared" : "company.learning_model_set", actor: caller.developerId });
   return viewOf(chosen ?? undefined, installModel(), offered);

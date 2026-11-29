@@ -1,13 +1,14 @@
 // Guided onboarding PR 16 (DEC 254n item 3): Archive and Restore for a project on the deployed developer API, as the signed-in person.
 // Who: a live owner or admin of the project's company, or an administrator of that project. Never a plain member, never another company (their project looks missing).
 // Preview first: each change has a read that says what it does and the revisions the change must name; a change made against other revisions is refused as stale.
+import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it, vi } from "vitest";
 import { AgentXError, IMPLICIT_COMPANY_ID, ReviewedProjectArchiveOutcomeSchema, ReviewedProjectRestoreOutcomeSchema, SLACK_CHANNEL, channelBindingPartition, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, slackBindingPk } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import { namedCompany, revisionKeyFor } from "../../packages/broker/src/aws/company-layout.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
-import { ARCHIVE_NOT_ON_ENGINE, LIFECYCLE_BODY, LIFECYCLE_NOT_ALLOWED, LIFECYCLE_STALE, LIFECYCLE_UNREADABLE, lifecycleAccess, lifecycleAuditPrefix, lifecycleRequestKey, routeProjectLifecycle } from "../../packages/broker/src/aws/project-lifecycle-routes.js";
+import { ARCHIVE_NOT_ON_ENGINE, LIFECYCLE_BODY, LIFECYCLE_NOT_ALLOWED, LIFECYCLE_STALE, LIFECYCLE_UNREADABLE, lifecycleAccess, routeProjectLifecycle } from "../../packages/broker/src/aws/project-lifecycle-routes.js";
 import { createStoreProjectSource } from "../../packages/broker/src/core/task-flow/project-source.js";
 import { companyWorkspaceKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -210,8 +211,7 @@ describe("archiving and restoring", () => {
       effects: { egress: "not_attempted", archiveHook: "not_configured" },
     } });
     expect(h.meta(A)).toMatchObject({ entityType: "PROJECT_META", status: "archived", lifecycleRevision: 1, companyId: A, project: "alpha", lifecycleChangedBy: ADA });
-    const audits = h.db.find(() => true).filter((item) => item.pk === lifecycleRequestKey(A, "alpha", REQUEST).pk && String(item.sk).startsWith(lifecycleAuditPrefix));
-    expect(audits).toEqual([expect.objectContaining({ entityType: "PROJECT_LIFECYCLE_AUDIT", companyId: A, project: "alpha", action: "archive", personId: ADA, basis: "company-admin", fromRevision: 0, toRevision: 1, projectRevision: 1 })]);
+    expect(eventsOf(h.db)).toEqual([expect.objectContaining({ company: A, action: "project.archived", actor: { type: "person", id: ADA }, scope: { project: "alpha" }, changes: [{ key: "basis", after: "company-admin" }, { key: "revision", before: 0, after: 1 }, { key: "project_revision", after: 1 }] })]);
     // The engine's own read of the project now says archived (start, rounds and setup refuse on it).
     expect(await engine.latest("alpha")).toMatchObject({ archived: true });
   });
@@ -222,7 +222,7 @@ describe("archiving and restoring", () => {
     const again = await h.call("POST", P("archive"), archiveBody());
     expect(again).toEqual({ status: 200, body: { ...first.body, replayed: true, effects: { egress: "not_attempted", archiveHook: "not_attempted" } } });
     expect(h.meta(A)).toMatchObject({ lifecycleRevision: 1 });
-    expect(h.db.find(() => true).filter((item) => String(item.sk).startsWith(lifecycleAuditPrefix))).toHaveLength(1);
+    expect(eventsOf(h.db)).toHaveLength(1);
   });
 
   it("a request id used by another person, or for the other change, is refused as stale", async () => {

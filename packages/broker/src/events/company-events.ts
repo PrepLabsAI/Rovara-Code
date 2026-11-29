@@ -62,8 +62,11 @@ export interface CompanyEvent {
   action: CodeAuditAction;
   company: string;
   at: string;
-  /** The person who did it; none (or not a plain id) is the operator, acting without a person. */
+  /** The person who did it; none (or not a plain id) is a system actor: `system` (default the operator, acting without a person). */
   actor?: string | undefined;
+  system?: string | undefined;
+  /** Its id, when the writer must know it (to read the event back): `company_` or any id of the audit trail's pattern. Default: a new `company_` id. */
+  id?: string | undefined;
   /** What it was done to: people, up to eight. */
   people?: readonly string[];
   project?: string;
@@ -72,10 +75,10 @@ export interface CompanyEvent {
 
 /** The event, as the log's format. The id is new each time: these events have no request id to repeat. */
 export function companyEvent(input: CompanyEvent): AuditEventV2 {
-  const actor = input.actor !== undefined && PERSON.test(input.actor) && input.actor !== "operator" ? { type: "person" as const, id: input.actor } : { type: "system" as const, id: "operator" };
+  const actor = input.actor !== undefined && PERSON.test(input.actor) && input.actor !== "operator" ? { type: "person" as const, id: input.actor } : { type: "system" as const, id: input.system ?? "operator" };
   const targets = (input.people ?? []).map((id) => ({ type: "person", id }));
   return {
-    v: 2, id: `company_${randomUUID()}`, company: input.company, time: new Date(input.at).toISOString(), action: input.action, outcome: { result: "success" }, actor,
+    v: 2, id: input.id ?? `company_${randomUUID()}`, company: input.company, time: new Date(input.at).toISOString(), action: input.action, outcome: { result: "success" }, actor,
     ...(targets.length === 0 ? {} : { targets }),
     ...(input.project === undefined ? {} : { scope: { project: input.project } }),
     ...(input.changes === undefined || input.changes.length === 0 ? {} : { changes: input.changes.slice(0, 20) }),
@@ -97,4 +100,14 @@ export function companyEventSteps(tableName: string, input: Omit<CompanyEvent, "
   const groups: string[][] = [];
   for (let index = 0; index < input.people.length; index += 8) groups.push(input.people.slice(index, index + 8));
   return (groups.length === 0 ? [[]] : groups).map((people) => companyEventStep(tableName, { ...input, people }));
+}
+
+/** The same event as a step of a document-store transaction (`stageAuditEvent`'s form), for the write sites built on the document store port. */
+export function companyEventStage(input: CompanyEvent): ReturnType<typeof stageAuditEvent> {
+  try {
+    return stageAuditEvent(companyEvent(input));
+  } catch (error) {
+    if (error instanceof AuditLogError) throw error;
+    throw new AuditLogError("the company event could not be staged", { cause: error });
+  }
 }

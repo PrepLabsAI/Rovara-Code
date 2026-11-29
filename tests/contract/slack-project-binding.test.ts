@@ -1,6 +1,7 @@
 // #1649: `rovara channel add` binds a channel it already joined, as the person signed in with `rovara login`, in their company:
 // PUT /v1/dev/company/slack/projects/{project}/bindings/{team}/{channel}. Through the real developer dispatcher and the real binding rows. The workspace is bound to the
 // company the way an upgraded install's is (the team's binding only: no Add to Slack record, no company token), and no Slack wiring exists, so no Slack call can be made.
+import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it } from "vitest";
 import { companyRouteHarness, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
@@ -55,7 +56,7 @@ function world() {
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Answer };
   };
   const bindingRows = () => h.db.find((item) => String(item.pk).includes("SLACK_BINDING#"));
-  const audits = (company: string) => h.db.find((item) => item.pk === `ORG#${company}#SLACK_CHANNEL_AUDIT`);
+  const audits = (company: string) => eventsOf(h.db).filter((event) => event.company === company && event.action.startsWith("slack.channel_"));
   return { ...h, logs, ownerA, memberA, webAdminA, ownerB, bind, bindingRows, audits, restore: () => { console.log = log; } };
 }
 
@@ -68,7 +69,7 @@ describe("rovara channel add's bind, as the signed-in person (#1649)", () => {
       expect(answer.body).toMatchObject({ status: "linked", workspace: { teamId: ACME }, channel: { id: "C0PAY00001" }, projectName: "web", alreadyLinked: false });
       // The company's own row; the old layout's row is never written.
       expect(w.bindingRows()).toEqual([expect.objectContaining({ pk: `ORG#${A}#SLACK_BINDING#${ACME}`, sk: "CHANNEL#C0PAY00001", projectName: "web", teamId: ACME, channelId: "C0PAY00001", updatedBy: w.ownerA.personId })]);
-      expect(w.audits(A)).toEqual([expect.objectContaining({ action: "link", projectName: "web", channelId: "C0PAY00001", actor: w.ownerA.personId, via: "cli" })]);
+      expect(w.audits(A)).toEqual([expect.objectContaining({ action: "slack.channel_linked", scope: { project: "web" }, actor: { type: "person", id: w.ownerA.personId }, changes: expect.arrayContaining([{ key: "channel_id", after: "C0PAY00001" }, { key: "via", after: "cli" }]) as unknown })]);
       expect(w.logs).toContainEqual(expect.objectContaining({ companyId: A, event: "slack.channel_linked", channelId: "C0PAY00001", via: "cli" }));
       // Again: already this project's, nothing new written.
       expect((await w.bind(w.ownerA, "web", ACME, "C0PAY00001")).body).toMatchObject({ status: "linked", alreadyLinked: true });

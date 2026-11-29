@@ -16,7 +16,7 @@
 //   - The link row is the company's own row (ORG#<company>#SLACK_BINDING#<team> / CHANNEL#<channel>, channelBindingAttributes, updatedBy), written conditionally: absent, or already this project's
 //     (first wins; another project's link is never overwritten), in one transaction with the team-binding check and an audit row naming the person.
 //   - Unlinking deletes only the link row (conditional on its project), exactly as the CLI's unbind: thread workspaces and records are untouched.
-import { randomBytes } from "node:crypto";
+import { change, companyEventStep } from "../events/company-events.js";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
@@ -94,7 +94,6 @@ export type LinkOutcome =
 
 type Send = (command: unknown) => Promise<unknown>;
 const sendOf = (ctx: SlackChannelStore): Send => (command) => ctx.documentClient.send(command);
-const bytes = (ctx: SlackChannelStore, size: number) => ctx.wiring?.random?.(size) ?? randomBytes(size);
 
 /** Whether this module answers the path (the dispatcher sends it here before anything is read). */
 export function isSlackChannelLinkPath(path: string): boolean {
@@ -179,16 +178,12 @@ export async function linkedProjectOf(ctx: SlackChannelContext, companyId: strin
 
 // ---- Writes ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** The company's audit partition for channel links. One row per link or unlink, naming the person. */
-export const channelAuditKey = (companyId: string, at: string, action: "LINK" | "UNLINK", channelId: string, suffix: string) =>
-  ({ pk: `ORG#${OrgIdSchema.parse(companyId)}#SLACK_CHANNEL_AUDIT`, sk: `${at}#${action}#${channelId}#${suffix}` });
-
+/** The audit event of a channel link or unlink (an outbox row in this table, in the change's own transaction): who, which project and channel, and through what. */
 function auditPut(ctx: SlackChannelStore, input: { companyId: string; teamId: string; channelId: string; projectName: string; action: "link" | "unlink"; actor: string; via: "web" | "slack" | "cli"; at: string; replaced?: string[] }) {
-  return { Put: { TableName: ctx.tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
-    ...channelAuditKey(input.companyId, input.at, input.action === "link" ? "LINK" : "UNLINK", input.channelId, bytes(ctx, 6).toString("hex")),
-    entityType: "SLACK_CHANNEL_AUDIT", companyId: input.companyId, teamId: input.teamId, channelId: input.channelId, projectName: input.projectName,
-    action: input.action, actor: input.actor, via: input.via, at: input.at, ...(input.replaced === undefined || input.replaced.length === 0 ? {} : { replaced: input.replaced }),
-  } } };
+  return companyEventStep(ctx.tableName, {
+    action: input.action === "link" ? "slack.channel_linked" : "slack.channel_unlinked", company: input.companyId, at: input.at, actor: input.actor, project: input.projectName,
+    changes: [...change("team_id", input.teamId), ...change("channel_id", input.channelId), ...change("via", input.via), ...(input.replaced === undefined || input.replaced.length === 0 ? [] : change("replaced", input.replaced))],
+  });
 }
 
 const teamStillOurs = (ctx: SlackChannelStore, teamId: string, companyId: string) =>

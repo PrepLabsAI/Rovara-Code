@@ -13,9 +13,10 @@ import {
   ApplyAdminChangeRequestSchema, ConfigChangeOutcomeRequestSchema, DeclineAdminChangeRequestSchema, RecordConfigChangeRequestSchema, SECRET_CONFIG_ERROR_MESSAGE, SECRET_CONFIG_KEYS, INDEX_EXPIRY_ATTRIBUTE, ProposeAdminChangeRequestSchema, SlackUserIdSchema,
   adminChangeItemExpiresAt, adminChangeKey, adminChangeRequestKey, agentXError, outcomeOfStatus, redactSecrets, redactText,
   type AdminChangeAuditRecord, type AdminChangeInput, type AdminChangePressEvent, type AdminChangeStatus, type AdminChangeView, type AdminMeResponse, type ConfirmationMethod,
-  type PendingChange, type RefusedAttemptReason,
+  type AdminChangeOutcome, type PendingChange, type RefusedAttemptReason,
 } from "@agentx/contracts";
 import type { AuthenticatedIdentity } from "../auth.js";
+import { adminChangeEventStep, type AdminChangeEnding } from "../events/admin-change-events.js";
 import { auditStepItem, listAudit, logChangeStep, proposalItem, readAudit, recordRefusedAttempt, writeProposal, type AuditStep, type AuditStore, type TransactItem } from "./admin-change-audit.js";
 import { planChange, stateHash, type ChangePlan, type PlanDependencies } from "./admin-change-plans.js";
 import { hashJson } from "./broker-shared.js";
@@ -24,6 +25,11 @@ import { listLimitParam, validTime } from "./turns.js";
 export interface AdminChangeDependencies {
   documentClient: { send(command: unknown): Promise<unknown> };
   tableName: string;
+  /**
+   * The audit trail's side: where an ending's audit event is staged (the State table, the one the relay reads) and the company it is attributed to (an admin change is the install's, so the install's company). Absent, or no company
+   * yet: the change still ends as it always did, and the event is skipped with a log line (names only).
+   */
+  events?: { stateTableName: string; company: () => Promise<string | undefined> };
   audit: AuditStore;
   plans: PlanDependencies;
   /** 25d's A12 reader: the admin's display name and linked Slack user (B4). */
@@ -103,6 +109,49 @@ function viewOf(deps: AdminChangeDependencies, change: PendingChange, forPlanner
   };
 }
 
+/** The step that stages the audit event of a change's ending, in the same transaction as the ending: none when the audit trail's side is not wired or the install has no company yet. */
+async function endingSteps(deps: AdminChangeDependencies, ending: Omit<AdminChangeEnding, "company">): Promise<TransactItem[]> {
+  if (deps.events === undefined) return [];
+  const company = await deps.events.company().catch(() => undefined);
+  if (company === undefined) {
+    deps.log({ event: "admin_change.event_skipped", changeId: ending.changeId });
+    return [];
+  }
+  return [adminChangeEventStep(deps.events.stateTableName, { ...ending, company })];
+}
+
+/** What the audit event of a pending change's ending says: when, which change, who, how it was confirmed, and a failure's error code. */
+function endingOf(deps: AdminChangeDependencies, change: PendingChange, outcome: AdminChangeOutcome, step: AuditStep, fields: PendingFields): Omit<AdminChangeEnding, "company"> {
+  const method = step.methodUsed ?? fields.methodUsed ?? change.methodUsed;
+  const error = fields.error ?? step.error;
+  return { at: step.appliedAt ?? step.failedAt ?? step.expiredAt ?? step.answeredAt ?? iso(deps.now()), changeId: change.changeId, kind: change.kind, admin: change.admin.subject, outcome, ...(method === undefined ? {} : { method }), ...(error === undefined ? {} : { errorCode: error.code }) };
+}
+
+/** One step of an audit record, with the audit event of its ending in the same transaction when there is one (a plain update when not). */
+async function writeStep(deps: AdminChangeDependencies, changeId: string, step: AuditStep, events: readonly TransactItem[]): Promise<void> {
+  if (events.length === 0) await deps.audit.documentClient.send(new UpdateCommand(auditStepItem(deps.audit.tableName, changeId, step).Update));
+  else await transact(deps, [auditStepItem(deps.audit.tableName, changeId, step), ...events]);
+}
+
+/** A recorded config change's ending: its audit step, with the audit event in the same transaction. A step the record already has an outcome for is `ended`. The outcome it recorded. */
+async function writeEnding(deps: AdminChangeDependencies, record: AdminChangeAuditRecord, step: AuditStep, at: string, ended: () => Error): Promise<AdminChangeOutcome | undefined> {
+  const outcome = outcomeOfStatus(step.status!);
+  try {
+    await writeStep(deps, record.changeId, step, outcome === undefined ? [] : await endingSteps(deps, { at, changeId: record.changeId, kind: record.kind, admin: record.admin.subject, outcome, ...(step.error === undefined ? {} : { errorCode: step.error.code }) }));
+  } catch (error) {
+    if (conditional(error)) throw ended();
+    throw error;
+  }
+  return outcome;
+}
+
+/** A change recorded already ended (a request refused or failed at the start): its record and its audit event in one write. */
+async function writeEnded(deps: AdminChangeDependencies, record: AdminChangeAuditRecord): Promise<void> {
+  const outcome = outcomeOfStatus(record.status);
+  const steps = outcome === undefined ? [] : await endingSteps(deps, { at: record.failedAt ?? record.proposedAt, changeId: record.changeId, kind: record.kind, admin: record.admin.subject, outcome, ...(record.error === undefined ? {} : { errorCode: record.error.code }) });
+  await writeProposal(deps.audit, record, steps);
+}
+
 /** One TransactWriteItems call; the items are typed, so the compiler checks each one's shape. */
 async function transact(deps: AdminChangeDependencies, items: TransactItem[]): Promise<void> {
   await deps.documentClient.send(new TransactWriteCommand({ TransactItems: items }));
@@ -140,16 +189,18 @@ async function transition(deps: AdminChangeDependencies, change: PendingChange, 
   // the admin pasted into it is kept no longer than the change can still apply.
   const ended = ADMIN_CHANGE_ENDED.has(to);
   if (ended) names["#input"] = "input";
+  const outcome = outcomeOfStatus(to);
+  const events = outcome === undefined ? [] : await endingSteps(deps, endingOf(deps, change, outcome, step, fields));
   try {
     await transact(deps, [
       { Update: { TableName: deps.tableName, Key: adminChangeKey(change.changeId), UpdateExpression: `SET ${assignments.join(", ")}${ended ? " REMOVE #input" : ""}`, ConditionExpression: "#status = :from", ExpressionAttributeNames: names, ExpressionAttributeValues: values } },
       auditStepItem(deps.audit.tableName, change.changeId, { ...step, status: to }),
+      ...events,
     ]);
   } catch (error) {
     if (conditional(error)) return false;
     throw error;
   }
-  const outcome = outcomeOfStatus(to);
   if (outcome !== undefined) deps.audit.metric(outcome);
   return true;
 }
@@ -303,7 +354,7 @@ async function propose(deps: AdminChangeDependencies, identity: AuthenticatedIde
   const conflict = async (): Promise<never> => {
     const refusedId = deps.newId();
     const error = { code: "IDEMPOTENCY_CONFLICT", message: `request ID ${request.requestId} was already used for a different change; use a new request_id or leave it out` };
-    await writeProposal(deps.audit, { changeId: refusedId, kind, traceId, admin: { issuer: identity.issuer, subject: identity.subject }, client, proposedAt, change: auditedInput(request.change), effect: "", methodsOffered: [], status: "failed", failedAt: proposedAt, error });
+    await writeEnded(deps, { changeId: refusedId, kind, traceId, admin: { issuer: identity.issuer, subject: identity.subject }, client, proposedAt, change: auditedInput(request.change), effect: "", methodsOffered: [], status: "failed", failedAt: proposedAt, error });
     logChangeStep(deps.log, "request_conflict", { changeId: refusedId, traceId, kind, outcome: "failed", error: error.code });
     throw agentXError("IDEMPOTENCY_CONFLICT", error.message);
   };
@@ -322,7 +373,7 @@ async function propose(deps: AdminChangeDependencies, identity: AuthenticatedIde
   } catch (error) {
     // FR-051: every request has its audit record, whatever its outcome.
     const failure = errorOf(error, NOT_PLANNED);
-    await writeProposal(deps.audit, { ...base, change: auditedInput(request.change), effect: "", methodsOffered: [], status: "failed", failedAt: proposedAt, error: failure });
+    await writeEnded(deps, { ...base, change: auditedInput(request.change), effect: "", methodsOffered: [], status: "failed", failedAt: proposedAt, error: failure });
     logChangeStep(deps.log, "plan_refused", { changeId, traceId, kind, outcome: "failed", error: failure.code });
     throw error instanceof AgentXError ? error : agentXError("RUNTIME_UNAVAILABLE", `change ${changeId}: ${NOT_PLANNED}`);
   }
@@ -340,7 +391,7 @@ async function propose(deps: AdminChangeDependencies, identity: AuthenticatedIde
   }
   if (offered.length === 0) {
     const error = { code: "CONFIRMATION_UNAVAILABLE", message: unavailableMessage(deps, request.methods, who.lookupFailed === true) };
-    await writeProposal(deps.audit, { ...base, change, effect, methodsOffered: [], status: "failed", failedAt: proposedAt, error });
+    await writeEnded(deps, { ...base, change, effect, methodsOffered: [], status: "failed", failedAt: proposedAt, error });
     logChangeStep(deps.log, "unconfirmable", { changeId, traceId, kind, outcome: "failed", error: error.code });
     throw agentXError("CONFIRMATION_UNAVAILABLE", error.message);
   }
@@ -357,7 +408,7 @@ async function propose(deps: AdminChangeDependencies, identity: AuthenticatedIde
   if (!stored.success) {
     // A plan this control plane cannot store is still audited, and nothing is left pending.
     const error = { code: "RUNTIME_UNAVAILABLE", message: NOT_PLANNED };
-    await writeProposal(deps.audit, { ...base, change, effect, methodsOffered: [], status: "failed", failedAt: proposedAt, error });
+    await writeEnded(deps, { ...base, change, effect, methodsOffered: [], status: "failed", failedAt: proposedAt, error });
     logChangeStep(deps.log, "unstorable", { changeId, traceId, kind, outcome: "failed", error: error.code });
     throw agentXError("RUNTIME_UNAVAILABLE", `change ${changeId}: ${NOT_PLANNED}`);
   }
@@ -376,7 +427,7 @@ async function propose(deps: AdminChangeDependencies, identity: AuthenticatedIde
       const failure = { code: "RUNTIME_UNAVAILABLE", message: NOT_PLANNED };
       logChangeStep(deps.log, "propose_unavailable", { changeId, traceId, kind, error: errorName(error) });
       try {
-        await writeProposal(deps.audit, { ...base, change, effect, methodsOffered: [], status: "failed", failedAt: proposedAt, error: failure });
+        await writeEnded(deps, { ...base, change, effect, methodsOffered: [], status: "failed", failedAt: proposedAt, error: failure });
       } catch (auditError) {
         deps.log({ event: "admin_change.audit_unwritten", changeId, traceId, error: errorName(auditError) });
       }
@@ -790,13 +841,7 @@ async function recordConfigOutcome(deps: AdminChangeDependencies, identity: Auth
   const step: AuditStep = body.data.outcome === "applied"
     ? { status: "applied", appliedAt: at }
     : { status: "failed", failedAt: at, error: { code: body.data.error.code, message: secret ? SECRET_CONFIG_ERROR_MESSAGE : cap(redactText(body.data.error.message), ERROR_MESSAGE_MAX) } };
-  try {
-    await deps.audit.documentClient.send(new UpdateCommand(auditStepItem(deps.audit.tableName, changeId, step).Update));
-  } catch (error) {
-    if (conditional(error)) throw ended();
-    throw error;
-  }
-  const outcome = outcomeOfStatus(step.status!);
+  const outcome = await writeEnding(deps, record, step, at, ended);
   if (outcome !== undefined) deps.audit.metric(outcome);
   logChangeStep(deps.log, body.data.outcome === "applied" ? "applied" : "failed", { changeId, traceId: record.traceId, kind: record.kind, ...(outcome === undefined ? {} : { outcome }), ...(step.error === undefined ? {} : { error: step.error.code }) });
   return { status: 200, body: { change: (await readAudit(deps.audit, changeId)) ?? { ...record, ...step, ...(outcome === undefined ? {} : { outcome }) } } };

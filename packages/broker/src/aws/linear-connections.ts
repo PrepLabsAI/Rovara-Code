@@ -21,6 +21,8 @@
 //   - a refresher whose lease ended (or was taken) discards what it got and reads again. A refresher that crashed after Linear rotated, before writing, leaves the OLD
 //     refresh token stored: Linear accepts it again for 30 minutes (the docs' retry window), so the next refresher still succeeds;
 //   - Linear refusing the refresh (`invalid_grant`) marks the connection "needs_reconnect" and drops the tokens (an admin notice, PR 13); nothing else does.
+import { change, companyEventStep } from "../events/company-events.js";
+import { outboxKey } from "../ports/transactional-outbox.js";
 import { createHash, randomBytes } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -121,7 +123,6 @@ export const linearWorkspaceKey = (organizationId: string) => ({ pk: `LINEAR_WOR
 export const linearConnectionKey = (companyId: string) => ({ pk: orgScoped(OrgIdSchema.parse(companyId), "LINEAR_CONNECTION"), sk: "META" });
 export const linearTeamsPk = (companyId: string) => orgScoped(OrgIdSchema.parse(companyId), "LINEAR_TEAMS");
 export const linearTeamKey = (companyId: string, project: string) => ({ pk: linearTeamsPk(companyId), sk: `PROJECT#${project}` });
-export const linearAuditKey = (companyId: string, at: string, action: string, id: string) => ({ pk: orgScoped(OrgIdSchema.parse(companyId), "LINEAR_AUDIT"), sk: `${at}#${action}#${id}` });
 export const linearDeliveryKey = (rawBody: string | Buffer) => ({ pk: `LINEAR_DELIVERY#${createHash("sha256").update(rawBody).digest("hex")}`, sk: "META" });
 
 const tokenContext = (companyId: string, organizationId: string, field: "access" | "refresh") => ({ purpose: "linear-connection", companyId, organizationId, field });
@@ -147,12 +148,10 @@ export class LinearConnections {
     return ((await this.deps.documentClient.send(new GetCommand({ TableName: this.table, Key: key, ConsistentRead: true }))) as { Item?: unknown }).Item;
   }
   private log(companyId: string, entry: Record<string, unknown>) { companyLog(companyId, this.deps.log)(entry); }
-  private auditKeyFor(companyId: string, action: string) {
-    return linearAuditKey(companyId, new Date(this.deps.now()).toISOString(), action, this.random(8).toString("hex"));
-  }
-  private auditItem(companyId: string, action: string, actor: string, fields: Record<string, unknown>, key = this.auditKeyFor(companyId, action)) {
-    return { Put: { TableName: this.table, Item: { ...key, entityType: "LINEAR_CONNECTION_AUDIT", companyId, action, actor, at: new Date(this.deps.now()).toISOString(), ...fields },
-      ConditionExpression: "attribute_not_exists(pk)" } };
+  /** The audit event of a change to the company's Linear connection (an outbox row in this table, in the change's own transaction): who or what did it (`linear` is Linear itself, a system actor) and the plain facts. */
+  private auditItem(companyId: string, action: "connect" | "reconnect" | "needs_reconnect" | "team_set" | "team_cleared" | "disconnect" | "revoked", actor: string, fields: Record<string, unknown>, id?: string) {
+    const actions = { connect: "linear.connected", reconnect: "linear.reconnected", needs_reconnect: "linear.needs_reconnect", team_set: "linear.team_set", team_cleared: "linear.team_cleared", disconnect: "linear.disconnected", revoked: "linear.revoked" } as const;
+    return companyEventStep(this.table, { action: actions[action], company: companyId, at: new Date(this.deps.now()).toISOString(), ...(actor === "linear" ? { system: "linear" } : { actor }), ...(id === undefined ? {} : { id }), changes: Object.entries(fields).flatMap(([name, value]) => change(name.replace(/([a-z])([A-Z])/gu, "$1_$2").toLowerCase(), value)) });
   }
 
 
@@ -430,8 +429,8 @@ export class LinearConnections {
       if (row.sealedAccess !== undefined) access = await this.deps.sealer.open(row.sealedAccess, tokenContext(companyId, row.organizationId, "access"));
       if (row.sealedRefresh !== undefined) refresh = await this.deps.sealer.open(row.sealedRefresh, tokenContext(companyId, row.organizationId, "refresh"));
     } catch { /* A token that does not open is not revoked; the connection still goes. */ }
-    const auditKey = this.auditKeyFor(companyId, "disconnect");
-    const audit = this.auditItem(companyId, "disconnect", personId, { organizationId: row.organizationId, projects: picks.map((pick) => pick.project).slice(0, 100) }, auditKey);
+    const eventId = `company_${this.random(8).toString("hex")}`;
+    const audit = this.auditItem(companyId, "disconnect", personId, { organizationId: row.organizationId, projects: picks.map((pick) => pick.project).slice(0, 100) }, eventId);
     try {
       await this.deps.documentClient.send(new TransactWriteCommand({ TransactItems: [
         { Delete: { TableName: this.table, Key: linearConnectionKey(companyId), ConditionExpression: "version = :version AND organizationId = :org",
@@ -441,8 +440,8 @@ export class LinearConnections {
       ] }));
     } catch (error) {
       if (!isConditional(error)) throw error;
-      // Lost a race: our own audit row says whether it committed.
-      if (await this.get(auditKey) === undefined) {
+      // Lost a race: our own audit event's row says whether it committed.
+      if (await this.get(outboxKey(companyId, eventId)) === undefined) {
         if (await this.connection(companyId) === undefined) return { outcome: "not_found" };
         throw unavailable();
       }

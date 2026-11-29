@@ -48,6 +48,8 @@ export async function createAdminChangeBroker(options: {
   companyInvites?: CompanyInviteRegistry;
   /** DEC 254b (b): the company import, through DeveloperIdentity. */
   companyImport?: CompanyImportRegistry;
+  /** The company the audit events of the changes' endings are attributed to; absent, the broker has none (no event is staged). */
+  eventsCompany?: string;
 } = {}): Promise<AdminChangeHarness> {
   let now = Date.now();
   const clock = { now: () => now, advance: (ms: number) => { now += ms; } };
@@ -79,7 +81,7 @@ export async function createAdminChangeBroker(options: {
       adminReads: { me: { issuer, fetch, slackUserByEmail } },
       // A credential registry, so agentx_admin_register_credential can plan; its secret reads as nothing useful.
       connectorCredentials: { secrets: { read: async () => "{}" }, githubApp: { ref: "github-app", secretName: "arn:aws:secretsmanager:us-east-1:111122223333:secret:github-app" } },
-      adminChanges: { confirm: { elicitation: options.elicitation ?? true, slack: options.slack ?? true }, now: clock.now, metric: (outcome: string) => metrics.push(outcome) },
+      adminChanges: { confirm: { elicitation: options.elicitation ?? true, slack: options.slack ?? true }, now: clock.now, metric: (outcome: string) => metrics.push(outcome), ...(options.eventsCompany === undefined ? {} : { events: { stateTableName: "state", company: async () => options.eventsCompany } }) },
     },
   });
   const call = (method: string, path: string, body?: unknown, subject = "admin-subject") => harness.admin(method, path, { subject, headers: { "x-agentx-trace-id": TRACE }, ...(body === undefined ? {} : { body }) });

@@ -1,13 +1,15 @@
 // L4-GH: "Connect your GitHub" (a member links their own GitHub account to themselves), through the real developer dispatcher, the real link store (memory document store), the sign-in table's
 // memberships and the real App client's user authorization over a fake GitHub (its fetch seam). Two companies throughout. The person is the caller's live membership; the account is what GitHub
 // says for the code; every refusal before the GitHub check is one answer.
+import { OUTBOX_PENDING_INDEX } from "@agentx/contracts";
+import { pendingEvents } from "../support/staged-events.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { AgentXError } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
-import { LINK_HAS_ANOTHER, LINK_NOT_SET_UP, LINK_WEB_ONLY, LINK_TAKEN, START_AGAIN, githubAccountKey, githubAuditPk, githubPersonKey } from "../../packages/broker/src/aws/github-account-link-routes.js";
+import { LINK_HAS_ANOTHER, LINK_NOT_SET_UP, LINK_WEB_ONLY, LINK_TAKEN, START_AGAIN, githubAccountKey, githubPersonKey } from "../../packages/broker/src/aws/github-account-link-routes.js";
 import { githubLinkOf, linkedGithubPerson } from "../../packages/broker/src/core/people/github-links.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
@@ -64,7 +66,7 @@ function world(users: Record<string, GitHubUser> = {
   }
   db.set({ pk: "SESSION#s-ada-2", sk: "META", sessionId: "s-ada-2", developerId: ADA, amr: "slack", clientId: "web-app", startedAt: new Date(NOW0 - 60_000).toISOString(), endsAt: NOW0 / 1000 + 86_400 });
   join(ADA, A, "member"); join(BEA, A, "member"); join(CAL, A, "admin"); join(DEE, B, "member");
-  const store = new MemoryDocumentStore();
+  const store = new MemoryDocumentStore({ indexes: [OUTBOX_PENDING_INDEX] });
   const github = fakeGithub(users);
   const client = new GitHubAppCredentialProvider({ credentialRef: "github-app", appId: "4242", getPrivateKey: async () => "unused",
     getAppSecret: async () => JSON.stringify({ slug: "rovara-test", clientId: "Iv1.client", clientSecret: CLIENT_SECRET }), fetchImplementation: github.fetch, now: () => now });
@@ -334,9 +336,9 @@ describe("claim: the person links the account GitHub says is theirs, to themselv
   });
   it("keeps an audit record naming the person and the act, never the GitHub account", async () => {
     const w = world(); await w.link("ada-code"); await w.unlink();
-    const audit = (await w.store.query({ pk: githubAuditPk(A) })).items;
-    expect(audit.map((row) => row["action"])).toEqual(["linked", "unlinked"]);
-    expect(audit.every((row) => row["personId"] === ADA && row["actor"] === ADA)).toBe(true);
+    const audit = await pendingEvents(w.store, A);
+    expect(audit.map((event) => event.action).sort()).toEqual(["github.account_linked", "github.account_unlinked"]);
+    expect(audit.every((event) => event.targets?.[0]?.id === ADA && event.actor.id === ADA)).toBe(true);
     expect(JSON.stringify(audit)).not.toMatch(/ada-lovelace|"7"|githubUserId/);
   });
 });

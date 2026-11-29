@@ -1,6 +1,7 @@
 // Guided onboarding PR 5: a project's Slack channel, from the web and from `/rovara`. Through the real developer dispatcher, the real binding/link rows, the real sign-in
 // Lambda side (slack-install-identity.ts) over a fake Secrets Manager holding each company's own token, a fake slack.com behind the fetch seam, the real interactivity
 // handler's signature check and the real front/broker halves of /rovara. Two companies throughout, each with its own workspace.
+import { eventsOf } from "../support/staged-events.js";
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { companyRouteHarness, TIME } from "../support/company-route-harness.js";
@@ -146,7 +147,7 @@ function world(options: { installTeam?: string; tokens?: boolean } = {}) {
   const link = (who: { personId: string }, project: string, channelId: string) => call(who, "PUT", `/v1/dev/company/slack/projects/${project}/channel`, { channelId });
   // DEC 254zzz80 (R2-F1): a NAMED company's channel links live in its own partition (Acme is A's workspace, Beta is B's).
   const linkRow = (team: string, channel: string) => h.db.get(`ORG#${team === BETA ? B : A}#SLACK_BINDING#${team}`, `CHANNEL#${channel}`);
-  const audits = (company: string) => h.db.find((item) => item.pk === `ORG#${company}#SLACK_CHANNEL_AUDIT`);
+  const audits = (company: string) => eventsOf(h.db).filter((event) => event.company === company && event.action.startsWith("slack.channel_"));
   const context = (): SlackRovaraContext => ({ documentClient: h.db, tableName: "State", signInTableName: "SignIn", now: () => now, wiring, installTeamId: installTeam });
   // The Slack side: the real interactivity handler (signature) -> the real front -> (asynchronous half) the real broker half -> the response URL.
   const handOffs: RovaraHandOff[] = [];
@@ -324,9 +325,10 @@ describe("web: read, unlink and the picker", () => {
     const removed = [...before.keys()].filter((key) => !w.db.items.has(key));
     const added = [...w.db.items.keys()].filter((key) => !before.has(key));
     expect(removed).toEqual([[...before.keys()].find((key) => key.includes("CHANNEL#C0BOTIN"))]);
-    expect(added.every((key) => key.includes("SLACK_CHANNEL_AUDIT"))).toBe(true);
+    // What the unlink adds is its audit event (an outbox row) and nothing else.
+    expect(added.every((key) => key.includes("#OUTBOX#"))).toBe(true);
     expect(w.db.get("WORKSPACE#3f0c", "META")).toEqual(thread);
-    expect(w.audits(A).map((row) => row.action).sort()).toEqual(["link", "unlink"]);
+    expect(w.audits(A).map((row) => row.action).sort()).toEqual(["slack.channel_linked", "slack.channel_unlinked"]);
     expect(await w.call(w.adminA, "DELETE", "/v1/dev/company/slack/projects/web/channel")).toMatchObject({ status: 404 });
     expect((await w.call(w.memberA, "DELETE", "/v1/dev/company/slack/projects/web/channel")).status).toBe(403);
   });

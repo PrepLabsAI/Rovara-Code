@@ -1,5 +1,6 @@
 // Guided onboarding PR 4: Add to Slack, through the real developer dispatcher, the real binding rows, the real token-store writer (over a fake Secrets Manager) and the
 // real reader (slack-workspace-tokens.ts), with a fake slack.com behind the fetch seam. Two companies throughout.
+import { eventsOf } from "../support/staged-events.js";
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ON_THE_WEBSITE_MESSAGE } from "@agentx/contracts";
@@ -202,7 +203,7 @@ describe("complete", () => {
     expect(w.db.get("SLACK_TEAM#T0ACME", "BINDING")).toMatchObject({ companyId: A, boundBy: PERSON });
     expect(w.db.get(`ORG#${A}#SLACK_WORKSPACES`, "TEAM#T0ACME")).toMatchObject({ companyId: A, teamId: "T0ACME" });
     expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ teamId: "T0ACME", teamName: "Acme", status: "connected", connectedBy: PERSON, botUserId: "UBOT0001", installerSlackUserId: "U0INSTALL" });
-    expect([...w.db.items.values()].filter((row) => row.entityType === "SLACK_WORKSPACE_AUDIT")).toEqual([expect.objectContaining({ action: "connect", companyId: A, actor: PERSON, teamId: "T0ACME" })]);
+    expect(eventsOf(w.db, "slack.workspace_connected")).toEqual([expect.objectContaining({ company: A, actor: { type: "person", id: PERSON }, changes: [{ key: "team_id", after: "T0ACME" }] })]);
     expect(workspaceSecrets(w)).toEqual([secretName(A, "T0ACME")]);
     // The existing reader finds it through the binding, for A only.
     expect(await w.tokens.tokenForCompany(A, "T0ACME")).toBe(tokenOf("acme-code"));
@@ -446,7 +447,7 @@ describe("Slack's removal events", () => {
     expect(w.db.get(companyInstallKey(A).pk, "WORKSPACE")).toMatchObject({ status: "connected" });
     expect(await w.tokens.tokenForCompany(A, "T0ACME")).toBe(tokenOf("acme-code"));
     expect(w.logs.at(-1)).toEqual({ companyId: B, event: "slack.workspace_removed", teamId: "T0BETA", reason: "app_uninstalled", actor: "slack" });
-    expect([...w.db.items.values()].filter((row) => row.entityType === "SLACK_WORKSPACE_AUDIT" && row.actor === "slack")).toEqual([expect.objectContaining({ companyId: B, teamId: "T0BETA" })]);
+    expect(eventsOf(w.db, "slack.workspace_removed")).toEqual([expect.objectContaining({ company: B, actor: { type: "system", id: "slack" }, changes: expect.arrayContaining([{ key: "team_id", after: "T0BETA" }]) as unknown })]);
     // The status read says so; B's read never shows A.
     expect((await w.read(w.b)).body.workspace).toMatchObject({ teamId: "T0BETA", state: "disconnected", disconnectedBy: "slack" });
     // Reconnecting the same workspace is B's again.
@@ -507,7 +508,7 @@ describe("disconnect", () => {
     expect(w.db.get(`ORG#${B}#SLACK_BINDING#T0BETA`, "CHANNEL#C9")).toBeDefined();
     expect(w.db.get("SLACK_TEAM#T0BETA", "BINDING")).toMatchObject({ companyId: B });
     expect(await w.tokens.tokenForCompany(B, "T0BETA")).toBe(tokenOf("beta-code"));
-    expect([...w.db.items.values()].filter((row) => row.entityType === "SLACK_WORKSPACE_AUDIT" && row.action === "disconnect")).toEqual([expect.objectContaining({ companyId: A, actor: PERSON })]);
+    expect(eventsOf(w.db, "slack.workspace_disconnected")).toEqual([expect.objectContaining({ company: A, actor: { type: "person", id: PERSON } })]);
     expect((await w.read()).body.workspace).toBeNull();
     // Then the workspace may go to another company.
     expect((await w.connect("acme-b", w.b)).body.error.code).toBe("SLACK_COMPANY_HAS_WORKSPACE");
@@ -638,7 +639,7 @@ describe("review round 1", () => {
     expect(await w.tokens.tokenForCompany(A, "T0ACME")).toBe(tokenOf("acme-code"));
     expect(await handleSlackWorkspaceRemoved(ctx, { source: "agentx.slack-workspace-removed", teamId: "T0ACME", reason: "app_uninstalled", eventTime: now })).toEqual({ outcome: "disconnected" });
     expect(await handleSlackWorkspaceRemoved(ctx, { source: "agentx.slack-workspace-removed", teamId: "T0ACME", reason: "tokens_revoked", eventTime: now })).toEqual({ outcome: "ignored" });
-    expect([...w.db.items.values()].filter((row) => row.entityType === "SLACK_WORKSPACE_AUDIT" && row.actor === "slack")).toHaveLength(1);
+    expect(eventsOf(w.db, "slack.workspace_removed")).toHaveLength(1);
   });
   it("Slack's side refuses an answer that is not ok, not 200, or not a bot grant; the broker refuses a malformed or failed invoke reply", async () => {
     const w = world({ "not-ok": { team: ACME, okFalseWithToken: true }, "http-500": { team: ACME, status: 500 }, "acme-code": { team: ACME } });
@@ -666,7 +667,7 @@ describe("review round 2 (removal races)", () => {
     w.sm.store.set(secretName(A, "T0ACME"), JSON.stringify({ botToken: tokenOf("acme-code") }));
     expect(await handleSlackWorkspaceRemoved(ctx, event)).toEqual({ outcome: "ignored" });
     expect(await w.tokens.tokenForCompany(A, "T0ACME")).toBeUndefined();
-    expect([...w.db.items.values()].filter((row) => row.entityType === "SLACK_WORKSPACE_AUDIT" && row.actor === "slack")).toHaveLength(1);
+    expect(eventsOf(w.db, "slack.workspace_removed")).toHaveLength(1);
   });
   it("a reconnect landing between the mark and the drop keeps its new token", async () => {
     const w = world();

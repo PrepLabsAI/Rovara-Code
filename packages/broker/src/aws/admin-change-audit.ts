@@ -2,7 +2,7 @@
 // Spec 025 E3, FR-051, FR-052: the audit record of each admin change request, in the TurnRecords
 // table (30 days by TTL), under its own export partition. Written once, then only stepped forward:
 // the outcome, once set, never changes, and no route writes this record. Log lines carry IDs only.
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import {
   ADMIN_CHANGES_PARTITION, ADMIN_CHANGE_REFUSED_ATTEMPTS_MAX, AdminChangeAuditRecordSchema, adminChangeAuditKeys, agentXError, outcomeOfStatus, redactSecrets,
   type AdminChangeAuditRecord, type AdminChangeOutcome, type AdminChangeStatus, type RefusedAttemptReason,
@@ -69,8 +69,10 @@ export function auditStepItem(tableName: string, changeId: string, step: AuditSt
   } };
 }
 
-export async function writeProposal(store: AuditStore, record: AdminChangeAuditRecord): Promise<void> {
-  await store.documentClient.send(new PutCommand(proposalItem(store.tableName, record).Put));
+/** Writes a proposal record. `with`: more steps for the same transaction (the audit event of a change that is born ended); with none it is one put. */
+export async function writeProposal(store: AuditStore, record: AdminChangeAuditRecord, withSteps: readonly TransactItem[] = []): Promise<void> {
+  if (withSteps.length === 0) await store.documentClient.send(new PutCommand(proposalItem(store.tableName, record).Put));
+  else await store.documentClient.send(new TransactWriteCommand({ TransactItems: [proposalItem(store.tableName, record), ...withSteps] }));
   const outcome = outcomeOfStatus(record.status);
   if (outcome !== undefined) store.metric(outcome);
 }

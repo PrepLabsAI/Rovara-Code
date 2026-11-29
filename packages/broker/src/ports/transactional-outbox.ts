@@ -39,7 +39,8 @@ const text = (value: unknown): string => {
   return value;
 };
 
-const outboxKey = (companyId: string, id: string) => ({ pk: companyScoped(companyId, `OUTBOX#${id}`), sk: "OUTBOX" });
+/** The key of an outbox row (also how a write site that staged an event reads back whether its transaction committed). */
+export const outboxKey = (companyId: string, id: string) => ({ pk: companyScoped(companyId, `OUTBOX#${id}`), sk: "OUTBOX" });
 const pendingPartition = (companyId: string) => `PENDING#${companyId}`;
 /** The event log's rows wait in a partition of their own, so a relay older than the event log never reads (or dead-letters) one. */
 const eventPartition = (companyId: string) => `${EVENTS_PENDING_PREFIX}${companyId}`;
