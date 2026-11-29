@@ -587,7 +587,7 @@ describe("ec2-ebs delivery", () => {
       const record = recordFor();
       return { ...record, invocation: { ...record.invocation, kind: "task", payload: { conversationId: randomUUID(), prompt: "test it" } } };
     };
-    const ready = (machineFallback?: "size-unavailable" | "x86-unavailable") => ({ ensureSession: async () => ({ ready: true as const, generation: 3, privateIp: "10.42.128.10", ...(machineFallback === undefined ? {} : { machineFallback }) }) });
+    const ready = (machineFallback?: "size-unavailable") => ({ ensureSession: async () => ({ ready: true as const, generation: 3, privateIp: "10.42.128.10", ...(machineFallback === undefined ? {} : { machineFallback }) }) });
 
     it.each(["size-unavailable"] as const)("notes %s on a task step and still delivers it", async (reason) => {
       const machineNote = vi.fn<NonNullable<Ec2DeliveryDependencies["machineNote"]>>(async () => undefined);

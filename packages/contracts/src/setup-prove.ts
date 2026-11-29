@@ -2,7 +2,6 @@ import { z } from "zod";
 import { copyBoundedE2EJsonData } from "./e2e-safe-data.js";
 import { TestEnvironmentBodySchema } from "./test-environment.js";
 
-/** Part A is deliberately unadvertised. Delivery uses TEST_ENV_PROVE_MEASURE_FEATURE. */
 export const SETUP_PROVE_RESULT_PATH = "setup-prove-result" as const;
 export const SETUP_PROVE_JOB_MAX_BYTES = 262_144;
 

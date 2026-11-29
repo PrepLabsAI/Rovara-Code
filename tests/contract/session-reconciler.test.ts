@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { standardPicker } from "../support/machine-pick.js";
 import { describe, expect, it, vi } from "vitest";
 import type { Ec2RuntimeBinding } from "../../packages/contracts/src/session.js";
 import { failActiveOperation } from "../../packages/broker/src/aws/outbox-failure.js";
@@ -36,6 +37,7 @@ function setup(options: SetupOptions = {}) {
     documentClient: db, tableName: "state",
     executions: { provisionerArn: "arn:aws:states:us-east-1:111122223333:stateMachine:provisioner", deleterArn: "arn:aws:states:us-east-1:111122223333:stateMachine:deleter", start },
     now: () => NOW,
+    pickMachine: standardPicker,
   });
   const state = { instances: options.instances ?? [], volumes: options.volumes ?? [], executions: options.executions ?? {} };
   const terminate = vi.fn<(instanceId: string) => Promise<void>>(async () => undefined);

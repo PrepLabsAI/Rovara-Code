@@ -27,15 +27,9 @@ export const MACHINE_LAUNCH_AMI_PARAMETERS: Readonly<Record<MachineChip, string>
   x86_64: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
 });
 
-export type MachineLaunchResult =
-  | { ok: true; machine: MachineLaunch }
-  /** `unknown-size`: not one of the listed rows. `x86-unavailable`: an x86 row on an install whose worker image is arm64 only. */
-  | { ok: false; reason: "unknown-size" | "x86-unavailable" };
-
-/** The machine a stored row id launches as. The id is untrusted (a stored value): anything but a listed row is refused, never guessed. */
-export function machineLaunchOf(rowId: unknown, install: { x86: boolean }): MachineLaunchResult {
-  if (typeof rowId !== "string" || !Object.hasOwn(MACHINE_LAUNCH_TYPES, rowId)) return { ok: false, reason: "unknown-size" };
+/** The machine a stored row id launches as. The id is untrusted (a stored value): anything but a listed row is none, never guessed. */
+export function machineLaunchOf(rowId: unknown): MachineLaunch | undefined {
+  if (typeof rowId !== "string" || !Object.hasOwn(MACHINE_LAUNCH_TYPES, rowId)) return undefined;
   const launch = MACHINE_LAUNCH_TYPES[rowId]!;
-  if (launch.chip === "x86_64" && !install.x86) return { ok: false, reason: "x86-unavailable" };
-  return { ok: true, machine: { instanceType: launch.instanceType, chip: launch.chip } };
+  return { instanceType: launch.instanceType, chip: launch.chip };
 }

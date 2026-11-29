@@ -316,6 +316,8 @@ export function createWorkerCallbackSinks(input: {
       ...(result.result === undefined ? {} : { result: result.result }),
       ...(result.error === undefined ? {} : { error: result.error }),
       ...(result.stop === undefined ? {} : { stop: result.stop }),
+      // MEASURE: beside the result, so a broker that does not read it ignores it.
+      ...(result.machineUse === undefined ? {} : { machineUse: result.machineUse }),
     }),
     feedbackBundleReader: async (binding) => {
       const value = await postForResult("feedback-bundles", binding);

@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
-import { AgentXError, PREPARE_SAVED_ENV_BUILD_FEATURE, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, modelFailureCodeOf, noChangeFindingsFrom, readStop, redactText, type Stop, type WorkerInvocation, type WorkerInvocationFeature } from "@agentx/contracts";
+import { AgentXError, PREPARE_SAVED_ENV_BUILD_FEATURE, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, modelFailureCodeOf, noChangeFindingsFrom, readStop, redactText, type MachineUse, type Stop, type WorkerInvocation, type WorkerInvocationFeature } from "@agentx/contracts";
 import { pinnedSavedEnvBuilder } from "./saved-env/builder.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "./implemented-features.js";
 import type { JournalStatus, OperationJournal } from "./journal.js";
 import { WorkerOperationCancelledError } from "./cancel.js";
+import type { MachineMeter } from "./machine-meter.js";
 import {
   invocationMatchesClaims,
   verifyInvokeAuthorization,
@@ -46,6 +47,8 @@ export interface WorkerTerminalResult {
   error?: string;
   /** W-STOP: the spending limit that stopped the run, beside the error's words (the broker never reads the words to tell). */
   stop?: Stop;
+  /** MEASURE: what a preparation or task used of its machine (see machine-meter.ts), sent beside the result. Absent when nothing was measured. */
+  machineUse?: MachineUse;
 }
 
 /**
@@ -56,6 +59,8 @@ export const TERMINAL_CALLBACK_RETRY_DELAYS_MS = [2_000, 8_000, 30_000] as const
 
 export interface WorkerServerCallbacks {
   onTerminal?: (result: WorkerTerminalResult, invocation: WorkerInvocation) => Promise<void>;
+  /** MEASURE: starts measuring a preparation or a task (machine-meter.ts). Absent in tests that do not look. */
+  machineMeter?: () => MachineMeter;
   /** Injectable wait between terminal callback retries; tests pass one that does not wait. */
   retrySleep?: (ms: number) => Promise<void>;
   /** Where the structured per-invocation lines go (worker-log.ts). Absent: no lines, as in tests that do not look. */
@@ -253,6 +258,7 @@ function logEnded(log: WorkerInvocationLog | undefined, status: WorkerTerminalRe
 
 async function executeInBackground(invocation: WorkerInvocation, state: WorkerServerState): Promise<void> {
   let terminal: WorkerTerminalResult;
+  const meter = invocation.kind === "prepare" || invocation.kind === "task" ? state.callbacks.machineMeter?.() : undefined;
   const log: WorkerInvocationLog | undefined = state.callbacks.log === undefined ? undefined : logInvocationStarted(state.callbacks.log, invocation);
   try {
     await state.journal.transition(invocation.operationId, "RUNNING");
@@ -265,7 +271,9 @@ async function executeInBackground(invocation: WorkerInvocation, state: WorkerSe
   } finally {
     state.activeOperations.delete(invocation.operationId);
   }
-  await reportTerminal(state, terminal!, invocation);
+  // A fault in measuring never changes how the run ended.
+  const machineUse = await meter?.stop().catch(() => undefined);
+  await reportTerminal(state, machineUse === undefined ? terminal! : { ...terminal!, machineUse }, invocation);
 }
 
 /** The end of a run that threw: cancelled (the run was stopped) or failed, with what each carries. */
