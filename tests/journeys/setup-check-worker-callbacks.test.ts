@@ -12,6 +12,7 @@ import { WorkerInvocationSchema, type ProjectDefinition } from "@agentx/contract
 import { prepareWorkspace } from "../../packages/worker/src/prepare.js";
 import { takeCoreInvocation } from "../support/core-browser-journey.js";
 import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
+import { call } from "../support/slack-broker.js";
 import { createJourneyWorld, type JourneyWorld, type Reply } from "./harness/hosted-core.js";
 
 let world: JourneyWorld | undefined;
@@ -47,6 +48,12 @@ describe("a setup check's worker callbacks (a workspace with no task)", () => {
     const same = JSON.stringify;
     // The journey table is a wire-level fake: a row is removed through its own client, as the broker would.
     const remove = (pk: string, sk: string) => db.send(new DeleteCommand({ TableName: "state", Key: { pk, sk } }));
+    const path = (action: string) => `/v1/internal/workspaces/${workspaceId}/operations/${invocation.operationId}/${action}`;
+    // The refused probes go to the broker's front directly, outside the journey's real-core record: the old route answers them on purpose, and the record is for the genuine check's own requests.
+    const asked = async (): Promise<Reply[]> => [
+      await call(w.harness.handler, { method: "POST", path: path("repository-credentials"), headers: { "x-agentx-repository-grant": check.grant }, body: { credentialRef: "host-app", repositoryUrl: "https://github.com/example/demo.git", access: "clone" } }),
+      await call(w.harness.handler, { method: "POST", path: path("result"), headers: { "x-agentx-callback-capability": invocation.callbackCapability }, body: { operationId: invocation.operationId, status: "FAILED", error: "probe" } }),
+    ];
     const probe = async (): Promise<Reply[]> => [
       await w.exchangeGrant(workspaceId, invocation.operationId, check.grant, "clone"),
       await w.postWorkerCallback(workspaceId, invocation.operationId, "result", invocation.callbackCapability, { operationId: invocation.operationId, status: "FAILED", error: "probe" }),
@@ -62,23 +69,23 @@ describe("a setup check's worker callbacks (a workspace with no task)", () => {
 
     // (c) no check record: the workspace is no check of anyone's.
     await remove(scopedKey.pk, "SETUP_CHECK");
-    const noRecord = await probe();
+    const noRecord = await asked();
     db.set(record);
     // (d) a forged company pointer (names a company that has no such workspace) and a missing one.
     db.set({ ...pointer, companyId: STRANGER });
-    const forged = await probe();
+    const forged = await asked();
     db.set(pointer);
     await remove(`WORKSPACE#${workspaceId}`, "META");
-    const missing = await probe();
+    const missing = await asked();
     db.set(pointer);
     // (b) another company's task-less workspace: the pointer, the scoped record and the partition are another company's, and no check record of that company names it.
     const otherPk = workspacePartition(STRANGER, workspaceId);
     db.set({ ...pointer, companyId: STRANGER });
     db.set({ ...scoped, pk: otherPk, companyId: STRANGER, orgId: STRANGER });
-    const otherCompany = await probe();
+    const otherCompany = await asked();
     // ... and its record claims another company than the partition holds it for.
     db.set({ ...record, pk: otherPk });
-    const recordOfAnother = await probe();
+    const recordOfAnother = await asked();
     await remove(otherPk, "META"); await remove(otherPk, "SETUP_CHECK");
     db.set(pointer);
 
@@ -92,6 +99,8 @@ describe("a setup check's worker callbacks (a workspace with no task)", () => {
     const [credential, result] = await probe();
     expect({ status: credential!.status, credential: Boolean(credential!.body["credential"]) }, same(credential!.body)).toEqual({ status: 200, credential: true });
     expect(result!.status, same(result!.body)).toBe(200);
+    // The check's own requests were all answered by the core (the refused probes above were made outside the record).
+    w.proof.assertAllCore({ callbacks: false });
   }, 180_000);
 
   it("journey: a check of a project whose setup passes ends ready, through the real worker preparation and the real callback routes", async () => {
@@ -112,5 +121,6 @@ describe("a setup check's worker callbacks (a workspace with no task)", () => {
     const read = await check.admin.ask("GET", "/v1/app/projects/payments/setup-check");
     expect(read.status, JSON.stringify(read.body)).toBe(200);
     expect(read.body).toMatchObject({ status: "ready" });
+    w.proof.assertAllCore();
   }, 180_000);
 });
