@@ -11,7 +11,7 @@ const idsOf = (page: { events: Array<{ id: string }> }) => page.events.map((even
 
 describe("the event read: one company only", () => {
 
-  it("gives an old row with no company to the implicit company only (and it cannot be read as an event)", async () => {
+  it("gives an old row with no company to no company, the placeholder one included (#1650)", async () => {
     const store = newStore();
     const key = { pk: workEventPartition(COMPANY_A, "2026-11", 0), sk: `${D(1)}#wev_${"a".repeat(32)}` };
     await store.put({ item: { ...key, entityType: "WORK_EVENT", version: 1, id: `wev_${"a".repeat(32)}`, at: D(1), kind: "step_started" } });
@@ -21,8 +21,8 @@ describe("the event read: one company only", () => {
     const implicitKey = { pk: workEventPartition(IMPLICIT_COMPANY_ID, "2026-11", 0), sk: key.sk };
     await store.put({ item: { ...implicitKey, entityType: "WORK_EVENT", version: 1, id: `wev_${"a".repeat(32)}`, at: D(1), kind: "step_started" } });
     const forImplicit = await readCompanyEvents(store, IMPLICIT_COMPANY_ID, WIDE, NOW);
-    expect(forImplicit.skipped).toBe(0);
-    expect(forImplicit.unreadable).toBe(1);
+    expect(forImplicit.events).toEqual([]);
+    expect(forImplicit.skipped).toBe(1);
   });
 });
 

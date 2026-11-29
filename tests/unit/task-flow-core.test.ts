@@ -136,18 +136,19 @@ describe("dispatching to a worker machine", () => {
     const [prepare] = await operationsOf(h, workspace.id);
     // A second message for the same operation (a relay that handed it over twice): the machine already has the job.
     const queue = await h.queues.queue("task-dispatch");
-    await queue.enqueue({ body: { v: 1, workspaceId: workspace.id, operationId: prepare!.id } });
+    await queue.enqueue({ body: { v: 1, companyId: T1_COMPANY, workspaceId: workspace.id, operationId: prepare!.id } });
     await h.flow.dispatchOnce();
     expect(h.machines.delivered(workspace.machine!.machineId)).toHaveLength(1);
   });
 
-  it("sets aside a message that is not a dispatch message, and one whose operation does not exist", async () => {
+  it("sets aside a message that is not a dispatch message, one that names no company (#1650), and one whose operation does not exist", async () => {
     const h = createHarness();
     const queue = await h.queues.queue("task-dispatch");
     await queue.enqueue({ body: { hello: "world" } });
     await queue.enqueue({ body: { v: 1, workspaceId: randomUUID(), operationId: randomUUID() } });
-    expect(await h.flow.dispatchOnce({ maxMessages: 10 })).toMatchObject({ received: 2, dropped: 2 });
-    expect((await queue.listDeadLetters()).items.map((letter) => letter.reason).sort()).toEqual(["malformed", "operation_missing"]);
+    await queue.enqueue({ body: { v: 1, companyId: T1_COMPANY, workspaceId: randomUUID(), operationId: randomUUID() } });
+    expect(await h.flow.dispatchOnce({ maxMessages: 10 })).toMatchObject({ received: 3, dropped: 3 });
+    expect((await queue.listDeadLetters()).items.map((letter) => letter.reason).sort()).toEqual(["malformed", "malformed", "operation_missing"]);
   });
 });
 
@@ -211,7 +212,7 @@ describe("the flow built from the plug-in registry", () => {
     registry.register("worker-machines", "fake", new FakeWorkerMachines({ startingChecks: 0 }));
     await store.put({ item: (await h.store.get({ pk: `ORG#${COMPANY}#PROJECT#payments`, sk: "REV#000000000001" }))! });
     const grants = new RepositoryGrantService(Buffer.alloc(32, 5), async () => ({}));
-    const flow = createTaskFlowFromRegistry(registry, { projects: createStoreProjectSource(store, COMPANY), repositoryGrants: grants, callbackSigningKey: SIGNING_KEY });
+    const flow = createTaskFlowFromRegistry(registry, { companyId: COMPANY, projects: createStoreProjectSource(store, COMPANY), repositoryGrants: grants, callbackSigningKey: SIGNING_KEY });
     const request = { requestId: newRequestId(), project: "payments", instructions: "x" };
     // No code host is registered: the project's repository has none to be reached through.
     await expect(flow.start(h.owner, request)).rejects.toMatchObject({ code: "CONFIG_INVALID" });

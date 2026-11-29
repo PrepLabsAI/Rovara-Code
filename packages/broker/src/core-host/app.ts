@@ -113,9 +113,9 @@ export function createCoreHostApp(options: CoreHostAppOptions): CoreHostApp {
   };
 
   const companiesFor = async (): Promise<string[]> => {
-    // A company a lessons/system-runs flag names counts as in use for the jobs.
+    // A company a lessons/system-runs flag names counts as in use for the jobs. Only real companies: the placeholder company no longer runs every job (#1650).
     const named = (options.alsoNamedBy ?? []).flatMap((value) => (value.mode === "on-for" ? value.companies : []));
-    return [...new Set([contextOnce().installCompanyId, ...named, ...(await servedCompanies())])];
+    return [...new Set([...named, ...(await servedCompanies())])];
   };
 
   return {

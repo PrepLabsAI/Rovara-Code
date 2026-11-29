@@ -2,8 +2,9 @@ import { IMPLICIT_COMPANY_ID, OrgIdSchema, projectPk, type OrgId } from "@agentx
 
 /**
  * The E2E account registry and the AI navigation day budget were first stored under the unscoped partition `PROJECT#<name>`, and now sit under the company's project
- * partition (`projectPk`). Rows written before the move are still read, for Code's one implicit company and for no other: a second company's same-named project never
- * sees them, and nothing new is ever written under the old key. (An open budget reservation under the old key is settled where it is.)
+ * partition (`projectPk`). Only the old worker's day budget callback still reads rows written before the move, for the placeholder company and for no other (#1650:
+ * the account registry no longer does; this goes with the old engine): a second company's same-named project never sees them, and nothing new is ever written under
+ * the old key. (An open budget reservation under the old key is settled where it is.)
  */
 export const LEGACY_KEY_SCOPE = "legacy-unscoped" as const;
 /** A company id, or the old unscoped partition (`LEGACY_KEY_SCOPE`). Both are strings, so the old scope is only ever passed by name. */

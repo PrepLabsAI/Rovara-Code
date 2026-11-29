@@ -67,7 +67,7 @@ function fleetDeps(): NonNullable<CodeModuleDeps["workerMachines"]> {
   };
 }
 
-const context = () => ({ installCompanyId: FAKE_COMPANY, now: () => new Date("2026-11-15T10:00:00.000Z"), env: {}, clients: {}, log: () => undefined });
+const context = () => ({ now: () => new Date("2026-11-15T10:00:00.000Z"), env: {}, clients: {}, log: () => undefined });
 
 describe("Code's AWS adapter modules", () => {
   it("run the core over the real DynamoDB and SQS adapters: a Quick task starts, carries its core stamp, and is read back through the wire-level table", async () => {

@@ -7,6 +7,7 @@ import { startImplementation } from "../../packages/broker/src/core/build-step/s
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { feedbackFixContext, requireSafeFeedbackSelection, validateFeedbackApproval } from "../../packages/broker/src/core/pr-feedback/fix-context.js";
 import { runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
+import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 
 it("the selected fix and later review exclude every unselected finding and comment", async () => {
   const { rewriteFeedbackReport } = await import("../support/pr-feedback-world.js");
@@ -221,7 +222,7 @@ it("a reviewed selected fix updates the pinned PR and reconciles an uncertain bu
   const host = w.registry.require("code-host", "github");
   const ref = { repository: { url: "https://github.com/acme/app" }, id: "1", url: before.pullRequests![0]!.url };
   const remote = await host.getChangeRequest(ref, { orgId: w.h.deps.companyId });
-  const key = pullRequestRecordKey({ pk: `WORKSPACE#${task.workspaceId}` }, "app", 1);
+  const key = pullRequestRecordKey(workspaceKey(w.h.deps.companyId, task.workspaceId), "app", 1);
   await w.h.store.put({ item: { ...key, entityType: "PULL_REQUEST", workspaceId: task.workspaceId, repository: "app", repositoryUrl: ref.repository.url, number: 1,
     url: ref.url, state: "open", headBranch: remote.sourceBranch, baseBranch: remote.targetBranch, expectedHeadCommit: remote.headRevision,
     title: "Fix retries", body: "Original description", createdByOperationId: w.operation.id, updatedAt: task.createdAt } });

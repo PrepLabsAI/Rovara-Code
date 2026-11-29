@@ -5,9 +5,10 @@ import { feedbackWorld, reviewedFeedbackWorld } from "../support/pr-feedback-wor
 import { collectPrFeedback } from "../../packages/broker/src/core/pr-feedback/collect.js";
 import { recoverPrFeedback, PR_FEEDBACK_REVIEW_DEADLINE_MS } from "../../packages/broker/src/core/pr-feedback/recovery.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
-import { dispatchRowKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { workspaceKey, dispatchRowKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createBuildSteps } from "../../packages/broker/src/core/build-step/index.js";
 
+import { ORG } from "../support/service-host.js";
 it("deadline recovery tolerates losing task visibility after the critic has stopped", async () => {
   const { vi } = await import("vitest");
   const { readWorkspace } = await import("../../packages/broker/src/core/task-flow/stage-machine.js");
@@ -34,7 +35,7 @@ it.each(["another-kind", "missing-workspace"])("an exhausted row with %s has a r
   await collectPrFeedback(w.deps, w.task, w.budget);
   const task = (await readTask(w.h.deps, w.task.taskId))!;
   await w.h.store.update({ key: dispatchRowKey(w.h.deps.companyId, task.taskId, task.workflow!.revision), ops: [change.set("kind", kind === "another-kind" ? "IMPLEMENT" : "REVIEW"), change.set("attempts", 7)] });
-  if (kind === "missing-workspace") await w.h.store.delete({ key: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" } });
+  if (kind === "missing-workspace") await w.h.store.delete({ key: workspaceKey(ORG, task.workspaceId) });
   w.h.deps.buildSteps = { runRow: async () => { throw new Error("wrong row"); }, onEnded: async () => undefined };
   await runDueDispatches(w.h.deps);
   expect(await workspaceOperations(w.h.deps, task.workspaceId)).toHaveLength(0);
@@ -130,7 +131,7 @@ it.each(["task-company", "task-revision", "task-closed", "workspace-fence", "wor
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   task = (await readTask(w.h.deps, task.taskId))!;
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  const workspace = { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" };
+  const workspace = workspaceKey(ORG, task.workspaceId);
   const transact = w.h.store.transact.bind(w.h.store);
   let raced = false;
   vi.spyOn(w.h.store, "transact").mockImplementation(async items => {
@@ -159,7 +160,7 @@ it.each(["closing", "new-fence", "new-holder"])("release cannot overwrite a race
   const task = (await readTask(w.h.deps, w.task.taskId))!;
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  const key = { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" };
+  const key = workspaceKey(ORG, task.workspaceId);
   await w.h.store.update({ key, ops: [change.set("fence", operation.fence + 1)] });
   const update = w.h.store.update.bind(w.h.store);
   let raced = false;
@@ -398,7 +399,7 @@ it.each(["foreign-company", "wrong-holder", "wrong-fence", "wrong-fence-claimed"
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   task = (await readTask(w.h.deps, task.taskId))!;
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  const workspace = { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" };
+  const workspace = workspaceKey(ORG, task.workspaceId);
   if (kind === "foreign-company") operation.companyId = "org_bbbbbbbbbbbbbbbbbbbb";
   if (kind === "wrong-holder") await w.h.store.update({ key: workspace, ops: [change.set("activeOperationId", "99999999-9999-4999-8999-999999999999")] });
   if (kind === "wrong-fence") await w.h.store.update({ key: workspace, ops: [change.set("fence", operation.fence + 2)] });
@@ -422,7 +423,7 @@ it.each(["no-machine", "stopped", "stopping", "other-mode", "missing-workspace"]
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   task = (await readTask(w.h.deps, task.taskId))!;
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  const workspace = { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" };
+  const workspace = workspaceKey(ORG, task.workspaceId);
   await w.h.store.update({ key: operation, ops: [change.set("status", "CANCEL_REQUESTED"),
     ...(kind === "no-machine" ? [] : [change.set("machineId", "pending-critic")]), ...(kind === "other-mode" ? [change.set("workflowMode", "IMPLEMENT")] : [])] });
   await w.h.store.update({ key: workspace, ops: [change.set("fence", operation.fence + 1)] });
@@ -449,7 +450,7 @@ it.each(["no-machine", "stopped", "stopping", "stop-incomplete"])("a terminal ca
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   task = (await readTask(w.h.deps, task.taskId))!;
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  await w.h.store.update({ key: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" }, ops: [change.set("fence", operation.fence + 1)] });
+  await w.h.store.update({ key: workspaceKey(ORG, task.workspaceId), ops: [change.set("fence", operation.fence + 1)] });
   await w.h.store.update({ key: operation, ops: [change.set("status", "INTERRUPTED"), ...(kind === "no-machine" ? [] : [change.set("machineId", "critic-stop")])] });
   const stop = vi.spyOn(w.h.machines, "stop").mockResolvedValue();
   const health = vi.spyOn(w.h.machines, "health").mockResolvedValue({ state: kind === "stopping" ? "stopping" : "stopped", activeOperations: 0, features: [], checkedAt: new Date(w.clock.ms).toISOString() });
@@ -465,7 +466,7 @@ it.each(["no-machine", "stopped", "stopping", "stop-incomplete"])("a terminal ca
 it("a deleted workspace leaves no cancellation hold to release", async () => {
   const { releaseCriticHold } = await import("../../packages/broker/src/core/pr-feedback/quiesce.js");
   const w = await reviewedFeedbackWorld();
-  await w.h.store.delete({ key: { pk: `WORKSPACE#${w.task.workspaceId}`, sk: "META" } });
+  await w.h.store.delete({ key: workspaceKey(ORG, w.task.workspaceId) });
   await expect(releaseCriticHold(w.h.deps, w.operation)).resolves.toBeUndefined();
 });
 
@@ -508,7 +509,7 @@ it("queued failure with a missing workspace settles nothing and does not throw",
   const w = await feedbackWorld();
   await collectPrFeedback(w.deps, w.task, w.budget);
   const task = (await readTask(w.h.deps, w.task.taskId))!;
-  await w.h.store.delete({ key: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" } });
+  await w.h.store.delete({ key: workspaceKey(ORG, task.workspaceId) });
   await expect(failQueuedReview(w.h.deps, task, "Workspace unavailable")).resolves.toBe(false);
   expect((await readTask(w.h.deps, task.taskId))!.workflow).toEqual(task.workflow);
 });
@@ -526,7 +527,7 @@ it("a terminal cancellation hold treats the broker's READY-health refusal as not
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   task = (await readTask(w.h.deps, task.taskId))!;
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  await w.h.store.update({ key: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" }, ops: [change.set("fence", operation.fence + 1)] });
+  await w.h.store.update({ key: workspaceKey(ORG, task.workspaceId), ops: [change.set("fence", operation.fence + 1)] });
   await w.h.store.update({ key: operation, ops: [change.set("status", "INTERRUPTED"), change.set("machineId", "critic-stop")] });
   const stop = vi.spyOn(w.h.machines, "stop").mockResolvedValue();
   const refused = () => { throw new MachineError("unavailable", "live worker health is unavailable on the broker"); };

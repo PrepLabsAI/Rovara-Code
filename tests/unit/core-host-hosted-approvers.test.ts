@@ -197,7 +197,7 @@ describe("review round 1 (Lows)", () => {
 });
 
 describe("registration", () => {
-  const context = { installCompanyId: "org_install000000000000", now: () => new Date(NOW), env: {}, clients: {}, log: () => undefined };
+  const context = { now: () => new Date(NOW), env: {}, clients: {}, log: () => undefined };
   const env = {};
   const people = { membershipOf: async (personId: string) => MEMBERS[personId], displayNameOf: async (personId: string) => (personId in MEMBERS ? personId : undefined) };
 

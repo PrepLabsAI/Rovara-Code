@@ -21,7 +21,7 @@ import { readHostedAdmissionSettings } from "../../core-host/hosted-modules.js";
 // refuses by name and every core record comes back (the intended fail-closed state).
 import { createHmac } from "node:crypto";
 import {
-  CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE, CORE_DISPATCH_QUEUE_ARN_VARIABLE, CORE_DISPATCH_QUEUE_URL_VARIABLE, IMPLICIT_COMPANY_ID, agentXError, type AdapterRegistry, type DocumentStore, type OrgId, type QueueService,
+  CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE, CORE_DISPATCH_QUEUE_ARN_VARIABLE, CORE_DISPATCH_QUEUE_URL_VARIABLE, agentXError, type AdapterRegistry, type DocumentStore, type OrgId, type QueueService,
 } from "@agentx/contracts";
 import type { TaskAccess, TaskFlowDeps } from "../../core/task-flow/deps.js";
 import type { GitHubCodeHostProvider } from "../../plugins/code-host/github/index.js";
@@ -296,7 +296,7 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
   const grantKey = repositoryGrantKeyOf(callbackSigningKey);
   const app = createCoreHostApp({
     modules: () => [...codeAdapterModules(deps), ...(inputs.extraModules ?? [])],
-    context: () => ({ installCompanyId: IMPLICIT_COMPANY_ID, now, env, clients: {}, log: inputs.log }),
+    context: () => ({ now, env, clients: {}, log: inputs.log }),
     // The dispatcher runs no scheduled job and relays no outbox (the broker does): its runtimes are built for the dispatch consumer alone.
     dispatchOnly: true,
     ...(inputs.wrapStorage === undefined ? {} : { wrapStorage: inputs.wrapStorage }),

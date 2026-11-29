@@ -3,9 +3,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type * as Crypto from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { DocumentKey, JsonValue, StoredDocument } from "@agentx/contracts";
+import type { DocumentKey, StoredDocument } from "@agentx/contracts";
 import { createHarness } from "../../support/task-flow-harness.js";
-import { materializeT1Golden, normalizeT1Golden } from "../../support/t1-golden-normalizer.js";
+import { normalizeT1Golden } from "../../support/t1-golden-normalizer.js";
 import { dynamoWorld } from "../../support/ports/dynamodb-harness.js";
 import { MemoryQueueService } from "../../../packages/broker/src/ports/memory-queue.js";
 import { TASK_FLOW_INDEXES } from "../../../packages/broker/src/core/task-flow/flow.js";
@@ -26,9 +26,9 @@ vi.mock("node:crypto", async (original) => ({
 }));
 
 describe("T1 unmodified-base lifecycle goldens", () => {
-  for (const mode of ["memory", "dynamo", "legacy"] as const) {
-    it(`${mode}: preserves exact stored keys, rows and JSON through two dispatched operations and close`, async () => {
-      const backend = mode === "legacy" ? "memory" : mode;
+  // #1650: the "legacy" run (a workspace in the old unscoped partition, read as the placeholder company's) is gone with that fallback.
+  for (const backend of ["memory", "dynamo"] as const) {
+    it(`${backend}: preserves exact stored keys, rows and JSON through two dispatched operations and close`, async () => {
       ids.value = 0;
       const h = createHarness(backend === "memory" ? {} : {
         backend: (clock) => ({ store: dynamoWorld({ indexes: TASK_FLOW_INDEXES }).store, queues: new MemoryQueueService({ now: () => clock.now }) }),
@@ -48,14 +48,7 @@ describe("T1 unmodified-base lifecycle goldens", () => {
         return found.filter((row) => row !== undefined).sort((a, b) => a.pk.localeCompare(b.pk) || a.sk.localeCompare(b.sk));
       };
       await h.registerProject();
-      const started = mode === "legacy" ? await (async () => {
-        const saved = materializeT1Golden(JSON.parse(readFileSync(new URL("./memory.json", import.meta.url), "utf8")) as Golden).snapshots[0]!;
-        for (const row of saved.rows) await h.store.put({ item: row });
-        nextId = saved.nextId; h.clock.now = saved.clock;
-        const outbox = saved.rows.find((row) => row.entityType === "OUTBOX") as unknown as { queue: string; body: JsonValue; attributes: Record<string, string> };
-        await (await h.queues.queue(outbox.queue)).enqueue({ body: outbox.body, attributes: outbox.attributes });
-        return { task: JSON.parse(saved.taskViewJson) as TaskView };
-      })() : await h.flow.start(h.owner, {
+      const started = await h.flow.start(h.owner, {
         requestId: "20000000-0000-4000-8000-000000000001", project: "payments", instructions: "Add a health endpoint",
       });
       const snapshots: GoldenSnapshot[] = [];
@@ -115,11 +108,9 @@ describe("T1 unmodified-base lifecycle goldens", () => {
       for (const snapshot of normalized.snapshots) {
         // T1 adds exactly one row the base never had: a new workspace's id-only discovery pointer (WORKSPACE#<id>/META,
         // WORKSPACE_COMPANY_POINTER). It is asserted separately below; every other byte must still match the base capture.
-        if (mode !== "legacy") {
-          const pointer = (key: DocumentKey) => key.pk.startsWith("WORKSPACE#") && key.sk === "META";
-          snapshot.rows = snapshot.rows.filter((row) => !(pointer(row) && row.entityType === "WORKSPACE_COMPANY_POINTER"));
-          snapshot.keys = snapshot.keys.filter((key) => !pointer(key));
-        }
+        const pointer = (key: DocumentKey) => key.pk.startsWith("WORKSPACE#") && key.sk === "META";
+        snapshot.rows = snapshot.rows.filter((row) => !(pointer(row) && row.entityType === "WORKSPACE_COMPANY_POINTER"));
+        snapshot.keys = snapshot.keys.filter((key) => !pointer(key));
         // parity-watchdogs adds the 50-minute prepare watch (core/task-flow/prepare-watch.ts): one SETUP_WATCH row written with
         // the prepare and deleted in the same transaction that records the prepare's result (prepare-result.ts:14). The base never
         // had it, so it is left out of the byte comparison and its whole life is asserted separately below (no leak past the result).
@@ -145,12 +136,12 @@ describe("T1 unmodified-base lifecycle goldens", () => {
       // The prepare watch lives only until the prepare's result: at most one row before it, none from the result onward (incl. close).
       for (const snapshot of snapshots) {
         const watches = snapshot.rows.filter((row) => row.pk.endsWith("#SETUP_WATCH")).length;
-        expect(watches, `SETUP_WATCH rows at ${snapshot.phase}`).toBe(["start", "prepare-dispatched"].includes(snapshot.phase) && mode !== "legacy" ? 1 : 0);
+        expect(watches, `SETUP_WATCH rows at ${snapshot.phase}`).toBe(["start", "prepare-dispatched"].includes(snapshot.phase) ? 1 : 0);
       }
       for (const snapshot of snapshots) {
-        expect(snapshot.rows.some((row) => row.pk.startsWith("WORKSPACE#") && row.entityType !== "WORKSPACE_COMPANY_POINTER")).toBe(mode === "legacy");
-        expect(snapshot.rows.some((row) => row.entityType === "WORKSPACE_COMPANY_POINTER")).toBe(mode !== "legacy");
-        expect(snapshot.rows.some((row) => row.pk.startsWith(`ORG#${h.deps.companyId}#WORKSPACE#`))).toBe(mode !== "legacy");
+        expect(snapshot.rows.some((row) => row.pk.startsWith("WORKSPACE#") && row.entityType !== "WORKSPACE_COMPANY_POINTER")).toBe(false);
+        expect(snapshot.rows.some((row) => row.entityType === "WORKSPACE_COMPANY_POINTER")).toBe(true);
+        expect(snapshot.rows.some((row) => row.pk.startsWith(`ORG#${h.deps.companyId}#WORKSPACE#`))).toBe(true);
       }
     });
   }

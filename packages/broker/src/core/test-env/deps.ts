@@ -1,6 +1,6 @@
 // The test environment on the ports: what every module of `core/test-env` is handed. Cloud's version of this feature wrote straight to its table (`documentClient` and `tableName`) and its audit
-// outbox; here the same rows (the same keys: `projectPk(orgId, project)` and the same sort keys) go through `DocumentStore`, and audit goes through `AuditSink`. Code runs as one company, so
-// `orgId` is the company id the caller passes (`IMPLICIT_COMPANY_ID` on a laptop).
+// outbox; here the same rows (the same keys: `projectPk(orgId, project)` and the same sort keys) go through `DocumentStore`, and audit goes through `AuditSink`. `orgId` is the
+// company id the caller passes: always a real company (#1650).
 import { type AuditEvent, type AuditSink, type DocumentStore, type StoredDocument, type TransactItem, INDEX_EXPIRY_ATTRIBUTE } from "@agentx/contracts";
 import type { FixtureStoreFactory } from "./fixture-lookup.js";
 import type { ServiceCatalogSource } from "./dependency-plan.js";

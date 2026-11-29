@@ -11,7 +11,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
 
 const pluginName = (loaded: unknown): string => (loaded as { plugin: { name: string } }).plugin.name;
-const config = (plugins: unknown[], extra: Record<string, unknown> = {}) => parsePluginConfig({ version: 1, plugins, ...extra });
+const config = (plugins: unknown[], extra: Record<string, unknown> = {}) => parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins, ...extra });
 const importerOf = (modules: Record<string, unknown>): ModuleImporter => async (specifier) => {
   if (!(specifier in modules)) throw new Error("no such module");
   return modules[specifier];
@@ -126,6 +126,13 @@ describe("the config loader", () => {
     expect(registry.names("storage")).toEqual(["memory"]);
     expect(registry.names("queue")).toEqual(["memory"]);
     expect(registry.names("channel")).toEqual([]);
+  });
+
+  it("refuses a config that names no company, before any module is loaded (#1650)", async () => {
+    const imported: string[] = [];
+    await expect(loadAdapters(parsePluginConfig({ version: 1, plugins: [{ point: "storage", name: "memory", module: "m" }] }), { registry: createAdapterRegistry(), importModule: async (specifier) => { imported.push(specifier); return { plugin: storeModule }; } }))
+      .rejects.toMatchObject({ name: "PluginRegistryError", code: "bad_config" });
+    expect(imported).toEqual([]);
   });
 
   it("refuses a module that is for a different point or name than its config entry", async () => {

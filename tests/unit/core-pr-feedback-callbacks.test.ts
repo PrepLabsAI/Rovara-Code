@@ -7,6 +7,8 @@ import { createBuildSteps } from "../../packages/broker/src/core/build-step/inde
 import { createCallbackHandler, CAPABILITY_HEADER } from "../../packages/broker/src/services/callbacks.js";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 
+import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { ORG } from "../support/service-host.js";
 it("approved requirements cannot be read from another owner's artifact prefix", async () => {
   const { feedbackRequirements } = await import("../../packages/broker/src/core/pr-feedback/inputs.js");
   const w = await feedbackWorld();
@@ -119,13 +121,13 @@ it.each(["wrong-binding", "wrong-mode", "wrong-fence", "terminal", "foreign-comp
   const w = await world();
   if (kind === "wrong-binding") w.request.body = JSON.stringify({ ...w.operation.workflowFeedbackReview, taskId: "99999999-9999-4999-8999-999999999999" });
   if (kind === "wrong-mode") await w.h.store.update({ key: w.operation, ops: [change.set("workflowMode", "IMPLEMENT")] });
-  if (kind === "wrong-fence") await w.h.store.update({ key: { pk: `WORKSPACE#${w.task.workspaceId}`, sk: "META" }, ops: [change.set("fence", w.operation.fence + 1)] });
+  if (kind === "wrong-fence") await w.h.store.update({ key: workspaceKey(ORG, w.task.workspaceId), ops: [change.set("fence", w.operation.fence + 1)] });
   if (kind === "terminal") await w.h.store.update({ key: w.operation, ops: [change.set("status", "SUCCEEDED")] });
   if (kind === "foreign-company") await w.h.store.update({ key: { pk: w.task.pk, sk: w.task.sk }, ops: [change.set("companyId", "org_bbbbbbbbbbbbbbbbbbbb")] });
   if (kind === "missing-bytes") w.objects.clear();
   if (kind === "wrong-revision") await w.h.store.update({ key: w.task, ops: [change.set(["workflow", "revision"], 999)] });
   if (kind === "closed-task") await w.h.store.update({ key: w.task, ops: [change.set("closedAt", new Date(w.clock.ms).toISOString())] });
-  if (kind === "wrong-holder") await w.h.store.update({ key: { pk: `WORKSPACE#${w.task.workspaceId}`, sk: "META" }, ops: [change.set("activeOperationId", "99999999-9999-4999-8999-999999999999")] });
+  if (kind === "wrong-holder") await w.h.store.update({ key: workspaceKey(ORG, w.task.workspaceId), ops: [change.set("activeOperationId", "99999999-9999-4999-8999-999999999999")] });
   if (kind === "corrupt-bundle") w.objects.set(w.task.workflow!.feedbackReview!.bundleRefs[0]!.objectKey, Buffer.from("{}"));
   if (kind === "missing-stamp") await w.h.store.delete({ key: { pk: `TASK_ENGINE#${w.task.taskId}`, sk: "STAMP" } });
   if (kind === "extra-field") w.request.body = JSON.stringify({ ...w.operation.workflowFeedbackReview, injected: true });

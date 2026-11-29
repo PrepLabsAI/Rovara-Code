@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { LOCAL_OWNER_PROVIDER } from "../../ports/policy-defaults.js";
 import {
-  IMPLICIT_COMPANY_ID, WorkflowDecisionRequestSchema, WorkflowSnapshotSchema, WorkflowTransitionError, change, decideWorkflow, when,
+  WorkflowDecisionRequestSchema, WorkflowSnapshotSchema, WorkflowTransitionError, change, decideWorkflow, when,
   type DecisionRisk, type DocumentKey, type DocumentStore, type OrgId, type PolicySubject, type Principal, type TransactItem, type WorkflowArtifact, type WorkflowOwnerAuthority, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { WORKFLOW_BREAKDOWN_REFUSALS } from "../../developer/workflow-actions.js";
@@ -146,9 +146,9 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       const task = await options.store.get(workflowTaskKey(taskId));
       if (task === undefined) return undefined;
       // A task of another company reads as absent, the same as a missing one.
-      // The task flow writes `companyId`; the hosted product's record says `orgId`. A task with neither is only the implicit company's.
+      // The task flow writes `companyId`; the hosted product's record says `orgId`. A task with neither is no company's (#1650).
       const taskCompany = task["companyId"] ?? task["orgId"];
-      if (taskCompany !== companyId && !(taskCompany === undefined && companyId === IMPLICIT_COMPANY_ID)) return undefined;
+      if (taskCompany !== companyId) return undefined;
       const parsed = WorkflowSnapshotSchema.safeParse(task["workflow"]);
       if (!parsed.success) return undefined;
       const workflow = parsed.data;

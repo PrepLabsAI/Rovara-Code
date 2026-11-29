@@ -472,7 +472,7 @@ describe("the sqs queue plug-in", () => {
       throw new Error(`unexpected module ${specifier}`);
     };
     const registry = createAdapterRegistry();
-    await loadAdapters(parsePluginConfig({ version: 1, plugins: [{ point: "queue", name: "sqs", module: "@rovara/aws-adapters/sqs", settings: { region: "us-west-2", endpoint: "http://127.0.0.1:1", queues: { dispatch: { url: urlOf("dispatch"), deadLetterUrl: urlOf("dispatch-dead") } } } }] }), { registry, importModule: importer });
+    await loadAdapters(parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "queue", name: "sqs", module: "@rovara/aws-adapters/sqs", settings: { region: "us-west-2", endpoint: "http://127.0.0.1:1", queues: { dispatch: { url: urlOf("dispatch"), deadLetterUrl: urlOf("dispatch-dead") } } } }] }), { registry, importModule: importer });
     expect(registry.require("queue")).toBeDefined();
   });
 

@@ -11,7 +11,6 @@ import { acceptedCloseForRun, closeDeliveryReceipt, readAcceptedClose, retireClo
 import {
   CORE_DISPATCH_CLAIM_STALE_MS,
   AGENTX_PROTOCOL_VERSION,
-  IMPLICIT_COMPANY_ID,
   OrgIdSchema,
   EVAL_GATEWAY_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVAL_PROMPT_LOCATIONS_FEATURE, EvalGatewayOriginSchema, EVAL_ROUND_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, ROVARA_SKILLS_FEATURE,
   AGENT_WORKER_OUTDATED,
@@ -110,7 +109,8 @@ const retryDelay = (receiveCount: number): number => Math.min(60, 2 ** Math.min(
 function parseMessage(body: unknown): (Omit<DispatchMessage, "companyId"> & { companyId: unknown }) | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const value = body as Record<string, unknown>;
-  return value.v === 1 && typeof value.workspaceId === "string" && typeof value.operationId === "string" ? { v: 1, workspaceId: value.workspaceId, operationId: value.operationId, companyId: Object.hasOwn(value, "companyId") ? value.companyId : IMPLICIT_COMPANY_ID } : undefined;
+  // A message with no company is malformed: it never stands for the placeholder company (#1650).
+  return value.v === 1 && typeof value.workspaceId === "string" && typeof value.operationId === "string" && Object.hasOwn(value, "companyId") ? { v: 1, workspaceId: value.workspaceId, operationId: value.operationId, companyId: value.companyId } : undefined;
 }
 
 /** Receives up to `maxMessages` dispatch messages and handles each. */

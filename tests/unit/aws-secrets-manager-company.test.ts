@@ -51,17 +51,17 @@ describe("company adapter", () => {
     expect(new Set(refusals)).toEqual(new Set(["the secret reference is not valid"]));
     expect(service.reads).toEqual([]);
   });
-  it("hosted settings enforce all families and legacy ownership", async () => {
+  it("hosted settings enforce all families, and an old unscoped name belongs to no company (#1650)", async () => {
     expect(SecretsManagerSettingsSchema.safeParse({region:"us-west-2",profile:"test",namePrefix:PREFIX,hosted:"true"}).success).toBe(false);
     const service = new FakeSecretsManager(); service.set(`${PREFIX}legacy`, "old");
     const registry = createAdapterRegistry();
-    await loadAdapters(parsePluginConfig({version:1,plugins:[{point:"secrets",name:"aws-secrets-manager",module:"test",settings:{region:"us-west-2",profile:"test",namePrefix:PREFIX,hosted:true}}]}), {registry,importModule:async()=>({plugin:secretsManagerSecretsPlugin({clientFor:()=>service})})});
+    await loadAdapters(parsePluginConfig({version:1,companyId:"org_testaaaaaaaaaaaaaaaa",plugins:[{point:"secrets",name:"aws-secrets-manager",module:"test",settings:{region:"us-west-2",profile:"test",namePrefix:PREFIX,hosted:true}}]}), {registry,importModule:async()=>({plugin:secretsManagerSecretsPlugin({clientFor:()=>service})})});
     const store = registry.require("secrets");
     for (const path of ["org-connectors", "org-hooks", "org-test-accounts"]) {
       service.set(`${PREFIX}${path}/${B}/x`, "private"); expect(await store.read(A,{awsSecret:`${path}/${B}/x`})).toBeUndefined();
     }
     expect(await store.read(A,{awsSecret:"legacy"})).toBeUndefined(); expect(service.reads).toEqual([]);
-    expect((await store.read(IMPLICIT_COMPANY_ID,{awsSecret:"legacy"}))?.reveal()).toBe("old");
+    expect(await store.read(IMPLICIT_COMPANY_ID,{awsSecret:"legacy"})).toBeUndefined(); expect(service.reads).toEqual([]);
   });
 });
 describe("pre-edit byte goldens", () => {

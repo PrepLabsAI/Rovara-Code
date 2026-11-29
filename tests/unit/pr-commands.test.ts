@@ -71,6 +71,8 @@ describe("which comments run", () => {
     // A comment the host records an edit of never runs, and a comment that is on another thread than the one named is not this thread's.
     expect(await commands.handle(say("/rovara approve 3f2a9c00", "c-5", { updatedAt: "2026-11-09T10:05:30.000Z" }))).toEqual({ handled: false, reason: "edited" });
     expect(await commands.handle(say("/rovara approve 3f2a9c00", "c-6", { on: { repository: "example/repo", number: 99 } }))).toEqual({ handled: false, reason: "other_thread" });
+    // #1650: a delivery that names no company is refused, never run as the placeholder company.
+    expect(await commands.handle({ ...say("/rovara approve 3f2a9c00", "c-7"), companyId: "" })).toEqual({ handled: false, reason: "no_company" });
     expect(decided).toEqual([]);
   });
 

@@ -5,6 +5,8 @@ import { collectPrFeedback } from "../../packages/broker/src/core/pr-feedback/co
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { createBuildSteps } from "../../packages/broker/src/core/build-step/index.js";
 
+import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { ORG } from "../support/service-host.js";
 it("starts exact collecting REVIEW as a read-only critic with its operation and outbox together", async () => {
   const w = await feedbackWorld();
   await collectPrFeedback(w.deps, w.task, w.budget);
@@ -64,7 +66,7 @@ it.each(["busy-workspace", "missing-stamp", "expired-queue"])("critic admission 
   const w = await feedbackWorld();
   await collectPrFeedback(w.deps, w.task, w.budget);
   const task = (await readTask(w.h.deps, w.task.taskId))!;
-  if (kind === "busy-workspace") await w.h.store.update({ key: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" }, ops: [change.set("status", "PREPARING"), change.set("activeOperationId", "99999999-9999-4999-8999-999999999999")] });
+  if (kind === "busy-workspace") await w.h.store.update({ key: workspaceKey(ORG, task.workspaceId), ops: [change.set("status", "PREPARING"), change.set("activeOperationId", "99999999-9999-4999-8999-999999999999")] });
   if (kind === "missing-stamp") await w.h.store.delete({ key: coreTaskMarkKey(task.taskId) });
   if (kind === "expired-queue") w.h.clock.advance(PR_FEEDBACK_REVIEW_DEADLINE_MS / 1000);
   const admit = vi.spyOn(w.h.deps.admission, "admit");

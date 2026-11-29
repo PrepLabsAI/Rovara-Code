@@ -110,6 +110,6 @@ export function createFakeWorld(options: FakeWorldOptions = {}): FakeWorld {
     });
   return {
     clock, store, queues, machines, host, audit, spend, created, modules,
-    context: () => ({ installCompanyId: FAKE_COMPANY, now, env: {}, clients: {}, log: () => undefined }),
+    context: () => ({ now, env: {}, clients: {}, log: () => undefined }),
   };
 }

@@ -104,6 +104,6 @@
     "packages/broker/src/core/test-env/usable.ts": 3,
     "packages/broker/src/lessons/policy.ts": 2,
     "packages/broker/src/lessons/switch.ts": 3,
-    "packages/broker/src/plugins/module-support.ts": 2
+    "packages/broker/src/plugins/module-support.ts": 1
   }
 }

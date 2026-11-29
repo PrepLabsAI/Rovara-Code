@@ -297,7 +297,7 @@ describe("the dynamodb storage plug-in", () => {
   it("is an allowed module name and loads from a config entry, only when named (no AWS call at load)", async () => {
     expect(isAllowedModuleSpecifier("@rovara/aws-adapters/dynamodb")).toBe(true);
     const registry = createAdapterRegistry();
-    await loadAdapters(parsePluginConfig({ version: 1, plugins: [{ point: "storage", name: "dynamodb", module: "@rovara/aws-adapters/dynamodb", settings: { tableName: "State", region: "us-west-2", endpoint: "http://127.0.0.1:1", ttlAttribute: "expiresAt" } }] }), { registry, importModule: importer });
+    await loadAdapters(parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "storage", name: "dynamodb", module: "@rovara/aws-adapters/dynamodb", settings: { tableName: "State", region: "us-west-2", endpoint: "http://127.0.0.1:1", ttlAttribute: "expiresAt" } }] }), { registry, importModule: importer });
     const store = registry.require("storage");
     expect(store).toBeInstanceOf(DynamoDocumentStore);
     expect(store.ttlAttribute).toBe("expiresAt");

@@ -158,8 +158,8 @@ describe("hosted wiring (e) and (f): the nightly company binding and the session
     expect(binding.projectCompanyRequired).toBe(true);
     expect(await binding.projectCompany("own")).toBe(ORG_A);
     for (const project of ["other", "legacy", "broken", "missing"]) expect(await binding.projectCompany(project), project).toBeUndefined();
-    // A record with no company belongs to the implicit company only.
-    expect(await hostedNightlyCompany(IMPLICIT_COMPANY_ID, async (project) => records[project]).projectCompany("legacy")).toBe(IMPLICIT_COMPANY_ID);
+    // #1650: a record with no company belongs to no company, the placeholder one included.
+    expect(await hostedNightlyCompany(IMPLICIT_COMPANY_ID, async (project) => records[project]).projectCompany("legacy")).toBeUndefined();
     for (const bad of ["", "org_short", "ORG_AAAAAAAAAAAAAAAAAAAA", undefined as never]) expect(() => hostedNightlyCompany(bad, async () => undefined), String(bad)).toThrow();
   });
 

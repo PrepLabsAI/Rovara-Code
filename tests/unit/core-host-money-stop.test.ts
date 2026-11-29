@@ -129,7 +129,7 @@ describe("unattended work waits for the per-run stop", () => {
     // The registry's module follows the root's word.
     for (const runStopWired of [undefined, true] as const) {
       const modules = hostedSecurityModules({ env: {}, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, ...(runStopWired === undefined ? {} : { runStopWired }) });
-      const registry = await buildCoreRegistry({ modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => new MemoryDocumentStore() }), ...modules], context: { installCompanyId: IMPLICIT_COMPANY_ID, now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [] });
+      const registry = await buildCoreRegistry({ modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => new MemoryDocumentStore() }), ...modules], context: { now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [] });
       expect(registry.require("admission").enforcesCost).toBe(runStopWired === true);
     }
   });
@@ -364,7 +364,7 @@ describe("the run is stopped as its usage is booked (the broker root's wiring an
     const modules = hostedSecurityModules({ env: {}, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: true });
     const registry = await buildCoreRegistry({
       modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => store }), coreAdapter({ point: "metering", name: "exact", owner: "test", create: () => exactMeter }), ...modules.filter((module) => module.point !== "metering")],
-      context: { installCompanyId: IMPLICIT_COMPANY_ID, now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [],
+      context: { now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [],
     });
     const money = coreMoneyWiring(registry, companyId, () => NOW, SETTINGS);
     return { store, money };

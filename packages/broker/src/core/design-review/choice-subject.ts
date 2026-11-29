@@ -5,7 +5,7 @@
 import { flowWorkEventItems } from "../work-events/flow-events.js";
 import { createHash } from "node:crypto";
 import {
-  DESIGN_REVIEW_CAP_MAX_USD, IMPLICIT_COMPANY_ID, WorkflowSnapshotSchema, WorkflowTransitionError, canonicalJson, change, lowerDesignReviewTier, raiseDesignReviewCap, skipDesignReview, when,
+  DESIGN_REVIEW_CAP_MAX_USD, WorkflowSnapshotSchema, WorkflowTransitionError, canonicalJson, change, lowerDesignReviewTier, raiseDesignReviewCap, skipDesignReview, when,
   type DesignReviewTier, type DocumentStore, type PolicySubject, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "../decisions/approval-gate.js";
@@ -78,7 +78,8 @@ export function createDesignChoiceSubject(options: DesignChoiceSubjectOptions): 
       const task = await store.get(workflowTaskKey(taskId));
       if (task === undefined) return undefined;
       const taskCompany = task["companyId"] ?? task["orgId"];
-      if (taskCompany !== companyId && !(taskCompany === undefined && companyId === IMPLICIT_COMPANY_ID)) return undefined;
+      // A task with no company is no company's (#1650).
+      if (taskCompany !== companyId) return undefined;
       const parsed = WorkflowSnapshotSchema.safeParse(task["workflow"]);
       const project = task["project"];
       if (!parsed.success || typeof project !== "string") return undefined;

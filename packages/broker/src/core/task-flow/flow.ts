@@ -3,7 +3,6 @@ import { resumeAcceptedClose } from "./close-recovery.js";
 import type { TaskCloseAction } from "@agentx/contracts";
 // Lane L6a, task flow core: the flow as one object, built from the plug-in registry or from ports given directly.
 import {
-  IMPLICIT_COMPANY_ID,
   OUTBOX_PENDING_INDEX,
   type AdapterRegistry,
   type IndexDefinition,
@@ -78,7 +77,8 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
 }
 
 export type RegistryTaskFlowOptions = Omit<TaskFlowDeps, "store" | "queues" | "outbox" | "machines" | "admission" | "audit" | "access" | "companyId" | "codeHosts"> & {
-  companyId?: OrgId;
+  /** The company the flow serves; required, never the placeholder company by default (#1650). */
+  companyId: OrgId;
   access?: TaskFlowDeps["access"];
   /** The `worker-machines` adapter to use when several are registered (the point holds many). Absent: the only one. */
   machinesName?: string;
@@ -96,7 +96,7 @@ export function createTaskFlowFromRegistry(registry: AdapterRegistry | RegistryV
   const queues = registry.require("queue");
   return createTaskFlow({
     ...rest,
-    companyId: options.companyId ?? IMPLICIT_COMPANY_ID,
+    companyId: options.companyId,
     store,
     queues,
     outbox: createTransactionalOutbox({ store, queues, ...(options.now === undefined ? {} : { now: options.now }) }),

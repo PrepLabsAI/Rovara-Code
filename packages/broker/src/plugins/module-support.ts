@@ -2,7 +2,7 @@
 // `bad_config` that names the fields that are wrong and never echoes a value (a setting can sit next to a path or a name that is private).
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { IMPLICIT_COMPANY_ID, PluginRegistryError, type JsonObject, type PluginContext, type SecretValue } from "@agentx/contracts";
+import { OrgIdSchema, PluginRegistryError, type JsonObject, type PluginContext, type SecretValue } from "@agentx/contracts";
 import { asSecretValue, createLocalSecretStore } from "../ports/secret-stores.js";
 
 /** Parses a module's settings. The error lists field paths and the schema's own messages, never the values. */
@@ -43,22 +43,15 @@ async function revealed(read: () => Promise<unknown>): Promise<string> {
 }
 
 /**
- * A reader that fetches the secret each time it is called (so a rotation is picked up), and fails with a fixed sentence when it is not there.
- * It reads through Code's own `secrets` adapter (`createLocalSecretStore`): a file is held to the model key file's rules, opened once without
- * following a link, a plain file, not readable by other users on systems that have modes, and small.
- */
-export function secretReader(source: SecretSource, environment: NodeJS.ProcessEnv = process.env): (options?: { refresh?: boolean }) => Promise<string> {
-  const store = createLocalSecretStore({ environment });
-  return () => revealed(() => store.read(IMPLICIT_COMPANY_ID, source));
-}
-
-/**
- * The same reader for a plug-in: the read goes to the registry's `secrets` adapter (owner decision 60), looked up on every read, so an adapter the config names is used
- * whatever its place in the config; with none registered it falls back to Code's own. A module uses this instead of writing a reader of its own.
- * A plug-in's settings secret is INSTALL-WIDE: it is read under the config's company (`defaultCompanyId`, the one implicit company in Code). A multi-company host (Cloud) must either read a
+ * A plug-in's secret reader: it fetches the secret each time it is called (so a rotation is picked up), and fails with a fixed sentence when it is not there.
+ * The read goes to the registry's `secrets` adapter (owner decision 60), looked up on every read, so an adapter the config names is used whatever its place in the
+ * config; with none registered it falls back to Code's own (`createLocalSecretStore`: a file is held to the model key file's rules, opened once without following a
+ * link, a plain file, not readable by other users on systems that have modes, and small). A module uses this instead of writing a reader of its own.
+ * A plug-in's settings secret is INSTALL-WIDE: it is read under the config's company (`defaultCompanyId`), which must be a company id (#1650). A multi-company host (Cloud) must either read a
  * per-company secret by the caller's company with `SecretStore.read` itself, or change this helper to take the company per call; it must not rely on the default company for a secret that is a company's own.
  */
 export function contextSecretReader(context: Pick<PluginContext, "registry" | "defaultCompanyId">, source: SecretSource, environment: NodeJS.ProcessEnv = process.env): (options?: { refresh?: boolean }) => Promise<string> {
+  if (!OrgIdSchema.safeParse(context.defaultCompanyId).success) throw new PluginRegistryError("bad_config", "a plug-in secret is read under a company: the config names none");
   const fallback = createLocalSecretStore({ environment });
   return () => revealed(() => (context.registry.names("secrets").length > 0 ? context.registry.require("secrets") : fallback).read(context.defaultCompanyId, source));
 }

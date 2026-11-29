@@ -24,7 +24,7 @@ export function companyOfKey(partitionKey: string): string | undefined {
   return end === -1 ? partitionKey.slice(COMPANY_KEY_PREFIX.length) || undefined : partitionKey.slice(COMPANY_KEY_PREFIX.length, end) || undefined;
 }
 
-/** Ownership of a committed change. A present but invalid or contradictory owner is never legacy data. */
+/** Ownership of a committed change. A present but invalid or contradictory owner is never legacy data; a change that names no owner has none (#1650). */
 export function companyOfChange(change: DocumentChange): string | undefined {
   if (typeof change?.key?.pk !== "string" || typeof change.key.sk !== "string" || !["insert", "modify", "remove"].includes(change.kind)) return undefined;
   const pk = change.key.pk;
@@ -40,7 +40,7 @@ export function companyOfChange(change: DocumentChange): string | undefined {
       owner = parsed.data;
     }
   }
-  return owner ?? IMPLICIT_COMPANY_ID;
+  return owner;
 }
 
 /** Company-bound view of an install-wide feed. Reports ambiguity without exposing any row or claimed company. */

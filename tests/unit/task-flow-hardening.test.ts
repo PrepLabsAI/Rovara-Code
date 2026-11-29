@@ -272,7 +272,7 @@ describe("redelivery and close, once more", () => {
     const [prepare] = await operationsOf(h, workspace.id);
     await h.store.update({ key: operationKey(T1_COMPANY, workspace.id, prepare!.id), ops: [{ op: "set", path: ["status"], value: "RUNNING" }] });
     const queue = await h.queues.queue("task-dispatch");
-    await queue.enqueue({ body: { v: 1, workspaceId: workspace.id, operationId: prepare!.id } });
+    await queue.enqueue({ body: { v: 1, companyId: T1_COMPANY, workspaceId: workspace.id, operationId: prepare!.id } });
     expect(await h.flow.dispatchOnce()).toMatchObject({ dropped: 1, failed: 0 });
     expect((await operationsOf(h, workspace.id))[0]!.status).toBe("RUNNING");
     expect((await workspaceOf(h, workspace.id)).status).toBe("PREPARING");

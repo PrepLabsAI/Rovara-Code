@@ -7,7 +7,7 @@
 // The read (`GET /v1/dev/tasks?involved=1`) trusts nothing the row says. For every row it reads the live task and asks the live task access (the rule the core's own task read uses for this caller,
 // People roles included) whether this caller may see it now; a person who lost access, was denied, or whose row is stale sees nothing of that task and the row is skipped, never shown. The company comes
 // from the flow's own company (live membership upstream), never from a row, and a row that names another company's task, or another person, is skipped.
-import { IMPLICIT_COMPANY_ID, OrgIdSchema, agentXError, companyScoped, type DeveloperTaskListItem, type DocumentKey, type DocumentStore, type StoredDocument, type TransactItem } from "@agentx/contracts";
+import { OrgIdSchema, agentXError, companyScoped, type DeveloperTaskListItem, type DocumentKey, type DocumentStore, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import { DeveloperTaskStatusSchema } from "@agentx/contracts";
 import { taskIndexKey } from "../../developer/task-records.js";
 import { developerTaskListItem } from "../../core-host/app/task-view.js";
@@ -210,7 +210,7 @@ async function visibleTask(deps: TaskFlowDeps, caller: TaskCaller, pk: string, i
   // The status as the task's owner's index row says (the core keeps it), read for this company's task only; an index row that does not read leaves the task out.
   const index = await deps.store.get(taskIndexKey(task.developerId, task.createdAt, task.taskId));
   const status = DeveloperTaskStatusSchema.safeParse(index?.["status"]);
-  if (index === undefined || !status.success || index["taskId"] !== task.taskId || (index["orgId"] ?? IMPLICIT_COMPANY_ID) !== deps.companyId || typeof index["updatedAt"] !== "string") return undefined;
+  if (index === undefined || !status.success || index["taskId"] !== task.taskId || index["orgId"] !== deps.companyId || typeof index["updatedAt"] !== "string") return undefined;
   return developerTaskListItem({ taskId: task.taskId, title: task.title, project: task.project, status: status.data, shared: task.shared, createdAt: task.createdAt, updatedAt: index["updatedAt"] });
 }
 

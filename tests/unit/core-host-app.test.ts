@@ -151,9 +151,9 @@ describe("review fixes: access is required", () => {
 
 describe("scheduled jobs", () => {
 
-  it("runs a job for the install's company through the core, relays any company's outbox, and never runs an unknown job", async () => {
+  it("runs a job for a company in use through the core, relays any company's outbox, and never runs an unknown job", async () => {
     const world = createFakeWorld();
-    const app = appOver(world);
+    const app = appOver(world, { servedCompanies: async () => [FAKE_COMPANY] });
     for (const name of ["dispatch-sweep", "run-watch", "outbox-relay-backstop"]) {
       expect(await app.handleScheduledJob(scheduleEventOf(CORE_JOBS.find((job) => job.name === name)!))).toMatchObject({ job: name, companies: [{ companyId: FAKE_COMPANY, outcome: "ran" }] });
     }
@@ -174,19 +174,20 @@ describe("scheduled jobs", () => {
       return (result.companies ?? []).map((entry) => entry.companyId).sort();
     };
     const pilot = "org_pilotaaaaaaaaaaaaaaa";
-    expect(await jobCompanies([`on:${pilot}`])).toEqual([FAKE_COMPANY, pilot].sort());
-    expect(await jobCompanies(["on", "off", `on:${OTHER}:${pilot}`])).toEqual([FAKE_COMPANY, OTHER, pilot].sort());
-    expect(await jobCompanies(["on", "off"])).toEqual([FAKE_COMPANY]);
-    expect(await jobCompanies([])).toEqual([FAKE_COMPANY]);
-    // The install's company is listed once.
-    expect(await jobCompanies([`on:${FAKE_COMPANY}:${pilot}`])).toEqual([FAKE_COMPANY, pilot].sort());
-    expect(await jobCompanies([`on:${pilot}`], "merge-tracking")).toEqual([FAKE_COMPANY, pilot].sort());
+    // #1650: no install company is added: only the named companies (and those with an in-use mark, none here) run the jobs.
+    expect(await jobCompanies([`on:${pilot}`])).toEqual([pilot]);
+    expect(await jobCompanies(["on", "off", `on:${OTHER}:${pilot}`])).toEqual([OTHER, pilot].sort());
+    expect(await jobCompanies(["on", "off"])).toEqual([]);
+    expect(await jobCompanies([])).toEqual([]);
+    // A company two flags name is listed once.
+    expect(await jobCompanies([`on:${FAKE_COMPANY}:${pilot}`, `on:${pilot}`])).toEqual([FAKE_COMPANY, pilot].sort());
+    expect(await jobCompanies([`on:${pilot}`], "merge-tracking")).toEqual([pilot]);
   });
 
   it("caps a run's budget by the function's time left, less the exit margin", async () => {
     const world = createFakeWorld();
     const budgets: number[] = [];
-    const app = appOver(world, { services: () => ({ ...ALL_SERVICES(), "merge-tracking": { pass: async (options) => { budgets.push(options.budgetMs); return {}; } }, "session-sweep": { pass: async (options) => { budgets.push(options.budgetMs); return {}; } } }) });
+    const app = appOver(world, { servedCompanies: async () => [FAKE_COMPANY], services: () => ({ ...ALL_SERVICES(), "merge-tracking": { pass: async (options) => { budgets.push(options.budgetMs); return {}; } }, "session-sweep": { pass: async (options) => { budgets.push(options.budgetMs); return {}; } } }) });
     await app.handleScheduledJob({ source: "agentx.core-job", job: "merge-tracking" }, { remainingMs: 30_000 });
     // Merge tracking has its own, smaller exit margin (10 s): its sweep gets a 20 s pass of the 30 s function. Every other job keeps the 20 s margin.
     await app.handleScheduledJob({ source: "agentx.core-job", job: "session-sweep" }, { remainingMs: 30_000 });

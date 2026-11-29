@@ -75,7 +75,7 @@ describe("the audit-sink plug-in and Code's defaults", () => {
     registry.register("storage", "memory", store);
     registerCodeDefaults(registry, { priceTable: { currency: "USD", models: {} } });
     expect(registry.names("audit-sink")).toEqual(["none"]);
-    await loadAdapters(parsePluginConfig({ version: 1, plugins: [{ point: "audit-sink", name: "document", module: "@agentx/broker/plugins/audit-sink-document" }] }), { registry, importModule: importer });
+    await loadAdapters(parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "audit-sink", name: "document", module: "@agentx/broker/plugins/audit-sink-document" }] }), { registry, importModule: importer });
     expect(registry.names("audit-sink")).toEqual(["document"]);
     const sink: AuditSink = registry.require("audit-sink");
     await sink.record(event(1));
