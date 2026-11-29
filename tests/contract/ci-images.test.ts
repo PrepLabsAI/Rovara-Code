@@ -336,6 +336,7 @@ describe("the workflows", () => {
     expect(widened).toEqual([
       ["plan", { contents: "read", statuses: "read", issues: "read", "pull-requests": "read" }],
       ["linux-runtime", { contents: "read", packages: "read" }],
+      ["worker-image", { contents: "read", packages: "read" }],
       ["local", { contents: "read", statuses: "write" }],
       ["live-aws", { "id-token": "write", contents: "read" }],
     ]);
