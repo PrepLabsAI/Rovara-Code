@@ -170,6 +170,44 @@ it.each(["missing", "unavailable"] as const)("refuses unauthorized hosted starts
   expect(await (await h.w.queues.queue("task-dispatch")).receive()).toEqual([]);
 });
 
+// Beta 2026-11-29: the company's saved AI order held one own key (OpenAI) that cannot serve the model in use (zai.glm-5), so the gateway had no price for it and the start said "signed-price model gateway is not ready"
+// (an operator sentence, wrong cause). The person must hear that the company's model is not available; a gateway that is really down stays RUNTIME_UNAVAILABLE.
+const companyModel = (h: Awaited<ReturnType<typeof world>>) => h.w.store.put({ item: { ...companyEngineModelKey(A), entityType: "COMPANY_ENGINE_MODEL", orgId: A, version: 1, model: "zai.glm-5", updatedAt: new Date(h.w.clock.now).toISOString(), updatedBy: personA } });
+const NOT_AVAILABLE = "This company's AI model isn't available. Pick another model in Company settings, AI and spending.";
+it.each(["the company's own model", "the install's model (the company chose none)"] as const)("the model in use, %s, that no source in the saved order serves is MODEL_NOT_ALLOWED with the company words, refused before any task, machine or spend", async (which) => {
+  const offered = createFakeOfferedModels();
+  offered.set(A, ["gpt-5", "gpt-5-mini", "gpt-5-codex"]);
+  const h = await world({ priceState: "missing", offeredModels: offered });
+  if (which.startsWith("the company")) await companyModel(h);
+  const flow = (await h.root.app.runtimeFor(A)).flow;
+  const writes = [vi.spyOn(h.w.store, "put"), vi.spyOn(h.w.store, "update"), vi.spyOn(h.w.store, "delete")];
+  // The refusal's own audit event is the one write: an outbox row staged by one transaction.
+  const transact = vi.spyOn(h.w.store, "transact");
+  const answer = await h.start(personA);
+  expect(answer?.statusCode, answer?.body).toBe(403);
+  expect(JSON.parse(answer!.body)).toMatchObject({ error: { code: "MODEL_NOT_ALLOWED", message: NOT_AVAILABLE } });
+  expect(answer!.body).not.toContain("gateway");
+  expect(transact).toHaveBeenCalledTimes(1);
+  expect(transact.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ kind: "put", item: expect.objectContaining({ entityType: "OUTBOX", pk: expect.stringContaining(`ORG#${A}#OUTBOX#task.start_refused:`) as unknown }) as unknown })]);
+  for (const write of writes) expect(write).not.toHaveBeenCalled();
+  expect(await h.w.store.get(coreInUseKey(A))).toBeUndefined();
+  expect((await flow.list({ principal: { companyId: A, personId: personA, displayName: "Member", roles: ["member"], provider: "hosted" }, origin: "app" })).tasks).toEqual([]);
+  expect(h.w.spend).toEqual([]);
+  expect(await (await h.w.queues.queue("task-dispatch")).receive()).toEqual([]);
+});
+
+it("a gateway that is really not ready stays RUNTIME_UNAVAILABLE: the model in use IS offered and the gateway still has no price, or the install's model has no list to check against", async () => {
+  for (const mode of ["offered, no price (own model)", "offered, no price (install model)", "no list readable (install model)"] as const) {
+    const offered = createFakeOfferedModels();
+    if (mode.startsWith("no list")) offered.fail(true); else offered.set(A, ["zai.glm-5", MODEL]);
+    const h = await world({ priceState: "missing", offeredModels: offered });
+    if (mode.includes("own model")) await companyModel(h);
+    const answer = await h.start(personA);
+    expect(answer?.statusCode, mode).toBe(503);
+    expect(JSON.parse(answer!.body), mode).toMatchObject({ error: { code: "RUNTIME_UNAVAILABLE", message: expect.stringMatching(/signed.price.*gateway.*ready/iu) as string } });
+  }
+});
+
 it("starts normally when the signed-price gateway becomes ready, without caching a refusal", async () => {
   const state: Parameters<typeof world>[0] = { priceState: "missing" };
   const h = await world(state);
@@ -378,14 +416,14 @@ it("DEC 254n (1): A's own engine model is A's step route and A's task token mode
     const body = z.object({ apiKey: z.string() }).parse(JSON.parse(access.body));
     expect(JSON.parse(Buffer.from(body.apiKey.split(".")[1]!, "base64url").toString())).toMatchObject({ cid: companyId, mdl: [model], runPrice: { companyId, model, catalogModel: model } });
   }
-  // With CoreAgentModelChoice on by default, A is checked at start (for its own engine model) and both A and B refresh offered models once for step choice (B is never asked at start).
-  expect(offered.asked).toEqual([A, A, B]);
+  // With CoreAgentModelChoice on by default, each company's model in use is checked at start (A's own, B's install default) and both refresh offered models once for step choice.
+  expect(offered.asked).toEqual([A, A, B, B]);
   // The gateway no longer offers A's model: A's next start is refused before anything is written or queued; B still starts.
   offered.set(A, [MODEL]);
   const tasksBefore = (await h.w.store.query({ pk: `ORG#${A}#TASKS` })).items.length;
   const refused = await h.start(personA);
-  expect(refused?.statusCode).toBe(400);
-  expect(refused?.body).toContain("Pick another model in Company settings, AI and spending.");
+  expect(refused?.statusCode).toBe(403);
+  expect(JSON.parse(refused!.body)).toMatchObject({ error: { code: "MODEL_NOT_ALLOWED", message: NOT_AVAILABLE } });
   expect(refused?.body).not.toContain("glm");
   expect((await h.w.store.query({ pk: `ORG#${A}#TASKS` })).items).toHaveLength(tasksBefore);
   expect((await (await h.w.queues.queue("task-dispatch")).receive({ maxMessages: 10 }))).toEqual([]);

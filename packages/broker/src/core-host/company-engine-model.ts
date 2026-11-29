@@ -5,9 +5,9 @@
 //                written only by the company route (aws/company-engine-model-routes.ts) after the gateway's live list for THAT company offered the model.
 //   The route    `companyEngineModelRoute`: the company's model on the gateway's agent route (the same route shape as the install's), else the install's route exactly as it was.
 //                The broker (task start, the task token's description) and the dispatcher (each step's route) both read it per company.
-//   The start    `companyEngineModelStartCheck`: before a task of a company WITH its own model starts, the gateway's live list for that company must offer it; otherwise the start is
-//                refused before anything is written (ENGINE_MODEL_NOT_OFFERED), and a list that cannot be read refuses too (ENGINE_MODEL_UNCHECKED, never a guess).
-//                A company without its own model starts exactly as before: nothing is read from the gateway.
+//   The start    `companyEngineModelStartCheck`: before a task starts, the gateway's live list for that company must offer the model in use, the company's own or else the install's; otherwise the start is
+//                refused before anything is written (MODEL_NOT_ALLOWED with ENGINE_MODEL_NOT_OFFERED: the company's to fix, in its settings). A company's OWN model whose list cannot be read refuses too
+//                (ENGINE_MODEL_UNCHECKED, never a guess); a company on the install's model whose list cannot be read starts as before (the signed price read next is the gateway's own readiness check).
 //
 // A row that is there but is not exactly this company's setting is unreadable: the route and the start fail closed (never the install default in its place).
 import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSchema, OrgIdSchema, agentXError, isCoreAgentModelId, orgSettingsKey,
@@ -79,18 +79,21 @@ export async function offeredEngineModels(reader: EngineModelOfferedReader, comp
 }
 
 /**
- * The task start's check (TaskFlowDeps.startModelCheck): undefined when the start may go on, else the refusal. A company with no model of its own: undefined, and the gateway is not asked.
- * Otherwise the gateway's live list for THIS company must hold the model.
+ * The task start's check (TaskFlowDeps.startModelCheck): undefined when the start may go on, else the refusal. The model in use is the company's own, or else the install's (`install`); the gateway's live list for THIS
+ * company must hold it, else MODEL_NOT_ALLOWED (a model no source in the company's saved order serves: the company changes it in its settings). The company's own model with no list to check against, or a list that
+ * cannot be read, refuses (never a guess); the install's model then goes on to the signed price read, which is the gateway's readiness check.
  */
-export function companyEngineModelStartCheck(input: { store: EngineModelRowReader; companyId: OrgId; offered: EngineModelOfferedReader | undefined }): () => Promise<AgentXError | undefined> {
+export function companyEngineModelStartCheck(input: { store: EngineModelRowReader; companyId: OrgId; offered: EngineModelOfferedReader | undefined; install?: { route(): Promise<InvocationModelRoute | undefined> } | undefined }): () => Promise<AgentXError | undefined> {
   return async () => {
     let own: string | undefined;
     try { own = await readCompanyEngineModel(input.store, input.companyId); } catch { return agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_UNCHECKED); }
-    if (own === undefined) return undefined;
-    if (input.offered === undefined) return agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_UNCHECKED);
+    const unchecked = own === undefined ? undefined : agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_UNCHECKED);
+    const model = own ?? (await input.install?.route().catch(() => undefined))?.alias;
+    if (model === undefined) return unchecked;
+    if (input.offered === undefined) return unchecked;
     let offered: string[];
-    try { offered = await offeredEngineModels(input.offered, input.companyId); } catch { return agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_UNCHECKED); }
-    return offered.includes(own) ? undefined : agentXError("CONFIG_INVALID", ENGINE_MODEL_NOT_OFFERED);
+    try { offered = await offeredEngineModels(input.offered, input.companyId); } catch { return unchecked; }
+    return offered.includes(model) ? undefined : agentXError("MODEL_NOT_ALLOWED", ENGINE_MODEL_NOT_OFFERED);
   };
 }
 
