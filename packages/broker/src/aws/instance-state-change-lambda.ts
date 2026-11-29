@@ -6,13 +6,14 @@ import { createInstanceStateChangeHandler } from "./instance-state-change.js";
 import { requiredEnvironment } from "./lambda.js";
 import { failActiveOperation } from "./outbox-failure.js";
 import { SessionManager } from "./sessions.js";
+import { machineSizePicker } from "./worker-machines/machine-size-pick.js";
 
 const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient(process.env.AWS_REGION === undefined ? {} : { region: process.env.AWS_REGION }));
 const tableName = process.env.STATE_TABLE_NAME ?? "";
 const line = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "instance-state-change", ...entry }));
 
 export const handler = createInstanceStateChangeHandler({
-  sessions: new SessionManager({ documentClient, tableName }),
+  sessions: new SessionManager({ documentClient, tableName, pickMachine: machineSizePicker({ documentClient, tableName }) }),
   failActiveOperation: (workspaceId, error) => failActiveOperation(documentClient, tableName, workspaceId, error),
   emit(metrics) {
     line({

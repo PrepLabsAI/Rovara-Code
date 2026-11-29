@@ -63,7 +63,6 @@ export const STARTING_COMPUTE_MESSAGE = "Starting workspace compute";
 /** DEC 254zb: what a task is told when its worker runs on the default size instead of the project's chosen one. Fixed words per reason. */
 export const MACHINE_FALLBACK_MESSAGES = {
   "size-unavailable": "The chosen machine size wasn't available, so this task runs on the standard size (ARM, 2 vCPU, 8 GB).",
-  "x86-unavailable": "x86 machines aren't available on this install yet, so this task runs on the standard size (ARM, 2 vCPU, 8 GB).",
 } as const satisfies Record<MachineFallback, string>;
 
 /** "MACHINE_GONE": EC2 says the row's machine is not the one at its address (machine-check.ts); nothing was sent, the row is marked lost and the operation already failed with the fixed words. The message is done. */

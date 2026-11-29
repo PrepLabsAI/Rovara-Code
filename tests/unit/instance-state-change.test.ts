@@ -1,5 +1,6 @@
 // WORKER-DELIVERY-IDENTITY step 0 (ii): an instance that ends marks its READY session lost within seconds (packages/broker/src/aws/instance-state-change.ts), over the real session code.
 import { randomUUID } from "node:crypto";
+import { standardPicker } from "../support/machine-pick.js";
 import { describe, expect, it, vi } from "vitest";
 import { ENDED_INSTANCE_STATES, createInstanceStateChangeHandler, type InstanceStateChangeEvent } from "../../packages/broker/src/aws/instance-state-change.js";
 import { failActiveOperation } from "../../packages/broker/src/aws/outbox-failure.js";
@@ -13,7 +14,7 @@ const hex = () => randomUUID().replaceAll("-", "").slice(0, 17);
 
 function setup() {
   const db = new FakeDynamoDb();
-  const sessions = new SessionManager({ documentClient: db, tableName: "state", now: () => NOW });
+  const sessions = new SessionManager({ documentClient: db, tableName: "state", now: () => NOW, pickMachine: standardPicker });
   const emit = vi.fn<(metrics: Record<string, number>) => void>();
   const lines: Array<Record<string, unknown>> = [];
   const handler = createInstanceStateChangeHandler({

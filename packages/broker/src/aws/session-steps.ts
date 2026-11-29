@@ -6,9 +6,10 @@ import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { hostedWorkersRunTestServices } from "./hosted-test-services.js";
-import { InstanceTypeSchema, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, ProvisionerMachineFallbackSchema, WORKER_SETTING_PARAMETERS, chunkParameterNames, ec2WorkerUserData, workerSandboxEgressGateway } from "@agentx/contracts";
+import { InstanceTypeSchema, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, MachineFallbackSchema, WORKER_SETTING_PARAMETERS, chunkParameterNames, ec2WorkerUserData, workerSandboxEgressGateway } from "@agentx/contracts";
 import { requiredEnvironment } from "./lambda.js";
 import { SessionManager } from "./sessions.js";
+import { machineSizePicker } from "./worker-machines/machine-size-pick.js";
 
 /** The worker's health endpoint (#80 leaves it unauthenticated for exactly this probe). */
 const WORKER_PORT = 8080;
@@ -33,7 +34,7 @@ export const SessionStepSchema = z.discriminatedUnion("action", [
   // DEC 254zb: the type the instance launched as, and the fixed reason when a chosen size fell back to the default. Optional: an older provisioner sends neither.
   z.object({
     action: z.literal("recordInstance"), workspaceId: uuid, generation, instanceId: z.string().regex(/^i-[0-9a-f]{8,17}$/), privateIp: z.ipv4(),
-    instanceType: InstanceTypeSchema.optional(), machineFallback: ProvisionerMachineFallbackSchema.nullable().optional(),
+    instanceType: InstanceTypeSchema.optional(), machineFallback: MachineFallbackSchema.nullable().optional(),
   }).strict(),
   z.object({ action: z.literal("probePing"), privateIp: z.ipv4() }).strict(),
   z.object({ action: z.literal("markReady"), workspaceId: uuid, generation }).strict(),
@@ -206,11 +207,10 @@ const ssm = new SSMClient(awsClientConfiguration);
 const kms = new KMSClient(awsClientConfiguration);
 let publicKey: Promise<string> | undefined;
 
+const stepsClient = DynamoDBDocumentClient.from(new DynamoDBClient(awsClientConfiguration));
+const stepsTable = process.env.STATE_TABLE_NAME ?? "";
 export const handler = createSessionStepsHandler({
-  sessions: new SessionManager({
-    documentClient: DynamoDBDocumentClient.from(new DynamoDBClient(awsClientConfiguration)),
-    tableName: process.env.STATE_TABLE_NAME ?? "",
-  }),
+  sessions: new SessionManager({ documentClient: stepsClient, tableName: stepsTable, pickMachine: machineSizePicker({ documentClient: stepsClient, tableName: stepsTable }) }),
   async workerSettings() {
     const prefix = requiredEnvironment("WORKER_SETTINGS_PREFIX");
     const names = Object.fromEntries(Object.entries(WORKER_SETTING_PARAMETERS).map(([key, name]) => [key, `${prefix}${name}`]));

@@ -32,6 +32,7 @@ import { recordWorkItemProgress } from "../core/work-breakdown/progress.js";
 import type { StepOutcome } from "../core/task-flow/outcome.js";
 import { fromDocument, type OperationRecord, type TaskPointerRecord, type WorkspaceRecord } from "../core/task-flow/records.js";
 import { isTerminalStatus, recordOperationResult } from "../core/task-flow/results.js";
+import { recordMachineOfRun } from "../core/task-flow/machine-run.js";
 import { acceptedCloseForRun } from "../core/task-flow/close-recovery-state.js";
 import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.js";
 import { iso } from "../core/task-flow/support.js";
@@ -511,6 +512,8 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
         // A setup run that failed or was stopped may still carry what it learned (its partial proposal and summary): the broker reads that again at the end.
         : operation.workflowMode === "SETUP_AGENT" && typeof body["result"] === "object" && body["result"] !== null ? { kind: "setup-run" as const, result: body["result"] } : undefined;
       const recorded = await recordOperationResult(deps.flow, { workspaceId, operationId, fence: capability.fence, status, ...(error === undefined ? {} : { error }), ...stopOfBody(body), ...(outcome === undefined ? {} : { outcome }) });
+      // MEASURE: what the run used and the size it ran on. Never fails the result; a repeat of it changes nothing.
+      await recordMachineOfRun(deps.flow, { workspaceId, operationId, reportedUse: body["machineUse"] }).catch((fault: unknown) => deps.flow.log?.({ component: "callbacks", event: "machine_use_not_recorded", error: fault instanceof Error ? fault.name : "unknown" }));
       return json(200, { ok: true, duplicate: recorded.duplicate });
     } catch (error) {
       if (error instanceof AgentXError) savedResult = error.code;

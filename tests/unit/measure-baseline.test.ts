@@ -167,12 +167,12 @@ describe("settings: only the named values are read", () => {
     expect(JSON.stringify(settings)).not.toContain("hunter2");
     expect(WATCHED_STACK_NAMES).toContain("SavedEnvironments");
   });
-  it("reads only the machine-size and egress variables of a Lambda, and says when none is set", () => {
+  it("reads only the egress variable of a Lambda, and says when none is set", () => {
     const found = settingsFromLambda("beta-steps", { Environment: { Variables: { ROVARA_MACHINE_SIZE_RUN: "1", ROVARA_WORKER_SANDBOX_EGRESS: "gateway", STATE_TABLE_NAME: "t", API_KEY: "hunter2" } } });
-    expect(found).toEqual([{ function: "beta-steps", name: "ROVARA_MACHINE_SIZE_RUN", value: "1" }, { function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
+    expect(found).toEqual([{ function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
     expect(JSON.stringify(found)).not.toContain("hunter2");
     expect(settingsFromLambda("none", {})).toEqual([]);
-    expect(WATCHED_LAMBDA_VARIABLES).toEqual(expect.arrayContaining(["ROVARA_MACHINE_SIZE", "ROVARA_MACHINE_SIZE_RUN", "ROVARA_MACHINE_SIZE_X86", "ROVARA_MACHINE_SIZE_MAX_VCPU", "ROVARA_WORKER_SANDBOX_EGRESS"]));
+    expect(WATCHED_LAMBDA_VARIABLES).toEqual(["ROVARA_WORKER_SANDBOX_EGRESS"]);
   });
 });
 
@@ -395,7 +395,7 @@ describe("main, with a fake reader", () => {
           case "cloudformation list-stack-resources":
             return Promise.resolve({ StackResourceSummaries: [{ ResourceType: "AWS::Lambda::Function", PhysicalResourceId: "beta-steps" }, { ResourceType: "AWS::SQS::Queue", PhysicalResourceId: "q" }] });
           case "lambda get-function-configuration":
-            return Promise.resolve({ Environment: { Variables: { ROVARA_MACHINE_SIZE_X86: "1", SECRET_THING: "hunter2" } } });
+            return Promise.resolve({ Environment: { Variables: { ROVARA_WORKER_SANDBOX_EGRESS: "gateway", SECRET_THING: "hunter2" } } });
           case "dynamodb scan": {
             scans += 1;
             const more = scans < (options.scanPages ?? 1);
@@ -435,7 +435,7 @@ describe("main, with a fake reader", () => {
     expect(baseline.sections.operations?.groups[0]).toMatchObject({ key: "prepare", rows: 1 });
     expect(baseline.sections.operations?.groups[0]?.createdToDelivered.p50).toBe(12);
     expect(baseline.sections.images?.[0]).toMatchObject({ repository: "agentx-beta-worker", images: 1 });
-    expect(baseline.sections.settings?.lambdaValues).toEqual([{ function: "beta-steps", name: "ROVARA_MACHINE_SIZE_X86", value: "1" }]);
+    expect(baseline.sections.settings?.lambdaValues).toEqual([{ function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
     expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.xlarge")?.timesStandard).toBeCloseTo(2.6, 1);
     for (const text of Object.values(written)) expect(text).not.toMatch(/hunter2|ACCOUNT-HOST|(?<!\d)\d{12}(?!\d)/);
     const scan = calls.find((c) => c[1] === "scan")!;

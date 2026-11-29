@@ -32,6 +32,7 @@ import { lazyModelProxy, modelAccessSource } from "./model-access.js";
 import { createDefaultProjectSetupExecutor, createReadinessGatedProjectSetupRuntime } from "./project-setup-executor.js";
 import { postProjectSetupTerminalResult } from "./project-setup-callback.js";
 import { postWorkerTerminalResult } from "./terminal-callback.js";
+import { startMachineMeter } from "./machine-meter.js";
 import { executeWorkerCancelInvocation } from "./cancel-invocation.js";
 import { handleSteerInvocation } from "./steer-invocation.js";
 import { handlePeekInvocation } from "./peek-invocation.js";
@@ -295,6 +296,7 @@ const state = createWorkerServerState(
   },
   {
     log: consoleWorkerLog,
+    machineMeter: () => startMachineMeter(),
     async onTerminal(result, invocation) {
       if (invocation.kind === "project-setup-smoke") {
         const controlPlaneUrl = requiredEnvironment("AGENTX_CONTROL_PLANE_URL");

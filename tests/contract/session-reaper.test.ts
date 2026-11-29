@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { standardPicker } from "../support/machine-pick.js";
 import { describe, expect, it, vi } from "vitest";
 import type { Ec2RuntimeBinding } from "../../packages/contracts/src/session.js";
 import { SessionManager } from "../../packages/broker/src/aws/sessions.js";
@@ -25,6 +26,7 @@ function setup(overrides: Partial<ReaperDependencies> = {}) {
     tableName: "state",
     executions: { provisionerArn: "arn:aws:states:us-east-1:111122223333:stateMachine:provisioner", deleterArn: "arn:aws:states:us-east-1:111122223333:stateMachine:deleter", start },
     now: () => NOW,
+    pickMachine: standardPicker,
   });
   let progress: StopProgress = { instanceGone: false, instanceLive: false, volumeAvailable: false };
   const terminate = vi.fn<(instanceId: string) => Promise<void>>(async () => undefined);

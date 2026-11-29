@@ -27,6 +27,7 @@ A release directory looks like this:
   (X86 design). Each push is one image manifest, so the release has one digest per image, and the release job fails
   unless the registry shows that digest as `linux/amd64`. A worker boot pulls the worker digest. Until the x86 release
   the images were `arm64`, and the worker's amd64 half was opt-in and built under QEMU (`AGENTX_PUBLISH_WORKER_AMD64`, removed).
+  Machine sizes are x86 (the standard size is 4 vCPU / 16 GB, chosen per project from measured runs; there is no switch for it).
 - The worker image carries Node 22 (the worker's own, pinned) with Node 20 and 24, Git and Git LFS, the Docker CLI and Compose,
   Python 3 with pip and venv plus Python 3.12, uv, Java 21 with Maven and Gradle, Go, Rust, .NET, Ruby, PHP with Composer, and C and C++ with CMake
   (the default versions are in `environments/base/mise.toml`; CI's `worker-image` job builds the image and runs one program per language). A change to `environments/base/Dockerfile` reaches installs only through a new release's
