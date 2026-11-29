@@ -9,7 +9,7 @@
 //   Words    fixed; nothing a caller wrote is echoed. Of a repository only a proposed check's name, its workflow file's path and the repository's name are returned (to a manager, as the list to pick from), each bounded; Cloud refuses a control character in any of them.
 import { EvalCheckSchema, agentXError, type CodeHost, type EvalCheck, type HostScope, type PluginKind } from "@agentx/contracts";
 import { z } from "zod";
-import type { CiDefinitionReader } from "../../rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 import { CI_READ_REPOSITORIES_MAX, CI_READ_TIMEOUT_MS } from "../plan/ci.js";
 import { EVAL_PROPOSALS_MAX, proposeEvalChecks, type EvalCheckProposals } from "./eval-check-proposal.js";
 import { readEvalCheckSetting, writeEvalCheckSetting, type EvalCheckStoreDeps } from "./eval-check-setting.js";

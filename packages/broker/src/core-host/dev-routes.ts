@@ -99,6 +99,7 @@ import type { HostedTestEnvironmentDecider } from "./hosted-test-environment-dec
 import { z } from "zod";
 import { isReportPath, routeHostedReport, type HostedReportWiring } from "./report-routes.js";
 import { isWikiBuildPath, routeHostedWikiBuild, type HostedWikiBuildWiring } from "./wiki-build-routes.js";
+import { isEnvironmentScanPath, routeHostedEnvironmentScan } from "./environment-scan-routes.js";
 import { hostedAnswerService, isAnswersPath, routeHostedAnswers, type HostedAnswersWiring } from "./answer-routes.js";
 import { isStartSuggestPath, routeHostedStartSuggest, type HostedStartSuggestWiring } from "./start-suggest-routes.js";
 import { isUpkeepPath, routeHostedUpkeep, type HostedUpkeepWiring } from "./upkeep-routes.js";
@@ -335,7 +336,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
+  isEnvironmentScanPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -1003,6 +1004,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
     return await routeHostedAnswers({
       request: ctx.request, path: ctx.path, personId: ctx.caller.principal.personId, companyId: ctx.target.runtime.companyId, store: ctx.target.runtime.flow.deps.store, wiring: requireWired(ctx.target.wiring.answers), now: () => nowOf(ctx.target), log: ctx.log,
       tasks: answerTasks(ctx.target, ctx.caller, ctx.membership.role),
+    });
+  }
+  if (isEnvironmentScanPath(ctx.path, ctx.request.method)) {
+    // SCAN: one repository's free scan; the caller's live standing on the project is read inside (any project role). The code host wiring is the answers read's own.
+    return await routeHostedEnvironmentScan({
+      request: ctx.request, path: ctx.path, personId: ctx.caller.principal.personId, companyId: ctx.target.runtime.companyId, store: ctx.target.runtime.flow.deps.store, wiring: requireWired(ctx.target.wiring.answers),
+      now: () => nowOf(ctx.target), log: ctx.log,
     });
   }
   if (isAgentDirectoryPath(ctx.path, ctx.request.method)) {

@@ -39,41 +39,7 @@ export const DEPENDENCY_DETECTOR_NAMES: ReadonlySet<string> = new Set(["compose"
 /** The names of the built-in detectors: a build-system plug-in's detector may not use one. */
 export const BUILT_IN_DETECTOR_NAMES: ReadonlySet<string> = new Set(DETECTORS.map((detector) => detector.name));
 
-export const ENV_DETECT_MAX_PATHS = 5_000;
-export const ENV_DETECT_MAX_FILE_BYTES = 256 * 1_024;
-export const ENV_DETECT_MAX_TOTAL_BYTES = 4 * 1_048_576;
-
-/**
- * A reader over a directory's files given by the caller: paths are cut to the limit, a path outside the list reads as missing, and the byte budget is shared by every detector. `load` returns a file's text (or
- * undefined); it is the caller's, bound to the workspace.
- */
-export function boundedReader(paths: readonly string[], load: (path: string) => Promise<string | undefined>): { reader: RepositoryReader; truncated: boolean; bytesRead(): number } {
-  const kept = paths.filter((path) => path.length > 0 && path.length <= 512 && !path.startsWith("/") && !path.split("/").includes("..") && !path.includes("\\")).slice(0, ENV_DETECT_MAX_PATHS);
-  const allowed = new Set(kept);
-  let total = 0;
-  let exhausted = false;
-  const cache = new Map<string, string | undefined>();
-  return {
-    reader: {
-      paths: kept,
-      truncated: paths.length > ENV_DETECT_MAX_PATHS,
-      budgetExhausted: () => exhausted,
-      async read(path) {
-        if (!allowed.has(path)) return undefined;
-        if (cache.has(path)) return cache.get(path);
-        let text: string | undefined;
-        try { text = await load(path); } catch { text = undefined; }
-        if (text !== undefined && Buffer.byteLength(text) <= ENV_DETECT_MAX_FILE_BYTES && total + Buffer.byteLength(text) > ENV_DETECT_MAX_TOTAL_BYTES) exhausted = true;
-        if (text !== undefined && (Buffer.byteLength(text) > ENV_DETECT_MAX_FILE_BYTES || total + Buffer.byteLength(text) > ENV_DETECT_MAX_TOTAL_BYTES)) text = undefined;
-        if (text !== undefined) total += Buffer.byteLength(text);
-        cache.set(path, text);
-        return text;
-      },
-    },
-    truncated: paths.length > ENV_DETECT_MAX_PATHS,
-    bytesRead: () => total,
-  };
-}
+export { ENV_DETECT_MAX_PATHS, ENV_DETECT_MAX_FILE_BYTES, ENV_DETECT_MAX_TOTAL_BYTES, boundedReader } from "@agentx/environment";
 
 /** The most of each thing a detection carries (the environment's own schema limits, with room for the proposal's common full-suite globs). */
 export const ENV_DETECT_MAX_CHECKS = 32;

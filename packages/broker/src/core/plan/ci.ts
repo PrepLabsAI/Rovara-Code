@@ -2,7 +2,7 @@
 // of a repository's CI definition (`CiDefinitionReader`: a directory's entries and a file's text); the CodeHost port carries file reads but no directory listing, so an install whose host gives no such
 // view leaves the plan's checks as the planner proposed them. Never holds a plan up: a repository that cannot be read in time, or a workflow that cannot be understood, adds nothing.
 import { withCiChecks } from "@agentx/contracts";
-import { readCiChecks, type CiDefinitionReader } from "../../rovara-code/ci-checks.js";
+import { readCiChecks, type CiDefinitionReader } from "@agentx/environment";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 
 /** The most repositories whose CI is read for one plan, and how long the reading may take: a plan is never held up for it. */

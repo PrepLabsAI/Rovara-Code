@@ -1,28 +1,10 @@
 // Environment detectors (E2, design proof-test-env section 4.1): CODE reads the repository first and says what it found, with where (file and line) or which detector. The read-only setup agent then fills only the gaps.
 // Detectors are pure over a bounded reader: they never run a command and never read outside the file list they are given.
-import type { CheckKind, ProjectCommand, SageMakerDetectionSignal, TestEnvDependencyKind } from "@agentx/contracts";
+import type { ProjectCommand, SageMakerDetectionSignal, TestEnvDependencyKind } from "@agentx/contracts";
 
-/** Where a detected value came from: a file and line, or a detector's name. */
-export type DetectedSource = { path: string; line: number } | `detector:${string}` | `recipe:${string}@${string}`;
-
-export interface Located<T> { value: T; source: DetectedSource }
-
-export interface DetectedCheck {
-  /** Unique within a detection (`unit`, `lint`, `typecheck`, ...). */
-  id: string;
-  label: string;
-  command: ProjectCommand;
-  kind: CheckKind;
-  reportPath?: string;
-  coveragePath?: string;
-  sarifPath?: string;
-  /** Where the report path and the coverage path came from (a file and line, or the detector's own default); the proposal cites them beside the check. */
-  reportSource?: DetectedSource;
-  coverageSource?: DetectedSource;
-  /** Set only on a check a company recipe made (a path no detector cites): the proposal then cites it beside the check, so no value of a recipe reads as the model's. */
-  sarifSource?: DetectedSource;
-  selectArgs?: string[];
-}
+export type { DetectedSource, Located, DetectedCheck, RepositoryReader } from "@agentx/environment";
+export { blocksBetween, findLine, lineOf } from "@agentx/environment";
+import type { DetectedCheck, Located, RepositoryReader } from "@agentx/environment";
 
 export type DetectedServiceKind = "sagemaker_runtime" | "http";
 export interface DetectedService {
@@ -134,18 +116,6 @@ export interface Detection {
 
 export const emptyDetection = (): Detection => ({ setupCommands: [], checks: [], services: [], iac: [], fullSuiteOn: [], notes: [], questions: [] });
 
-/** The repository as a detector sees it: a bounded list of paths and a bounded reader. */
-export interface RepositoryReader {
-  /** Repository-relative POSIX paths, files only. */
-  paths: readonly string[];
-  /** True when the path list was cut at the limit: absence of a file from `paths` then proves nothing. */
-  truncated?: boolean;
-  /** True once the shared byte budget cut a file (a detector's absence of findings then proves nothing about the files it could not read). */
-  budgetExhausted?(): boolean;
-  /** The file's text, or undefined when it is missing, binary, unreadable or over the read limits. Never throws. */
-  read(path: string): Promise<string | undefined>;
-}
-
 export interface DetectorContext {
   repo: RepositoryReader;
   /** The repository's directory in the workspace (the `cwd` of its commands). */
@@ -154,33 +124,3 @@ export interface DetectorContext {
 
 export type Detector = (context: DetectorContext) => Promise<Partial<Detection>>;
 
-export function lineOf(text: string, index: number): number {
-  let line = 1;
-  for (let at = text.indexOf("\n"); at !== -1 && at < index; at = text.indexOf("\n", at + 1)) line += 1;
-  return line;
-}
-
-/** The first match's line, or undefined. */
-export function findLine(text: string, pattern: RegExp): number | undefined {
-  const match = pattern.exec(text);
-  return match === null ? undefined : lineOf(text, match.index);
-}
-
-/**
- * The blocks of `text` that start with `open` and end at the next `close`, found in one pass. A regular expression `open[\s\S]*?close` rescans to the end of the text from every opener that has no closer, so a file of
- * many openers costs time in proportion to its size squared; this does not. Case sensitive. At most `max` blocks.
- */
-export function blocksBetween(text: string, open: string, close: string, max = 5_000): Array<{ index: number; end: number; text: string; inner: string }> {
-  const found: Array<{ index: number; end: number; text: string; inner: string }> = [];
-  let at = 0;
-  while (found.length < max) {
-    const start = text.indexOf(open, at);
-    if (start < 0) break;
-    const stop = text.indexOf(close, start + open.length);
-    if (stop < 0) break;
-    const end = stop + close.length;
-    found.push({ index: start, end, text: text.slice(start, end), inner: text.slice(start + open.length, stop) });
-    at = end;
-  }
-  return found;
-}

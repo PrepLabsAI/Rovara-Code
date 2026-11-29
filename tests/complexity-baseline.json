@@ -537,7 +537,6 @@
     "packages/broker/src/ports/secret-stores.ts": 1,
     "packages/broker/src/ports/transactional-outbox.ts": 21,
     "packages/broker/src/prepare.ts": 1,
-    "packages/broker/src/rovara-code/ci-checks.ts": 60,
     "packages/broker/src/rovara-code/critique-lines.ts": 12,
     "packages/broker/src/services/callbacks.ts": 118,
     "packages/broker/src/services/candidate-export.ts": 4,
@@ -962,7 +961,6 @@
     "packages/worker/src/env-detect/propose.ts": 1,
     "packages/worker/src/env-detect/python.ts": 59,
     "packages/worker/src/env-detect/recipes.ts": 21,
-    "packages/worker/src/env-detect/safe-yaml.ts": 15,
     "packages/worker/src/env-detect/sagemaker.ts": 29,
     "packages/worker/src/env-detect/services.ts": 9,
     "packages/worker/src/env-detect/test-fakes.ts": 20,
@@ -1149,6 +1147,8 @@
     "scripts/test-deploy.ts": 258,
     "scripts/test-model-canary.ts": 33,
     "scripts/test-qualify-runtime.ts": 29,
-    "scripts/test-services-mirror.ts": 15
+    "scripts/test-services-mirror.ts": 15,
+    "packages/environment/src/safe-yaml.ts": 15,
+    "packages/environment/src/scan/ci.ts": 21
   }
 }

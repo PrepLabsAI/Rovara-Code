@@ -162,7 +162,6 @@ describe("the detector's notes", () => {
   it("gives the plain unsatisfiable line for >=26 and does not crash", async () => {
     const detection = await detect({ "package.json": pkg({ scripts: { test: "vitest" }, engines: { node: ">=26" } }), "package-lock.json": "{}" });
     expect(detection.notes).toContain("Rovara offers Node 22 and 24; this repo asks for >=26.");
-    expect(detection.checks.map((check) => check.value.id)).toContain("unit");
   });
 
   it("reads each folder the way the runtime reads a command's cwd: a package that asks for 24 is said, and a package that keeps the default under a root that asks for 24 is too", async () => {

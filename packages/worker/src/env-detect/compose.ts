@@ -6,7 +6,7 @@
 // Safe by construction: the YAML is read under `safe-yaml.ts`'s limits; a file that breaks them is skipped with a fixed-words note; a path a dev container names is joined inside the repository or not read at all
 // (a `..` that leaves it, an absolute path, a home or variable path); only paths the reader was given are read, so a link the caller skipped is never followed.
 import { candidate, dirname, DEPENDENCY_SKIP_DIRS, awsServicesFromList, familyFromImage, joinInside, mergeCandidates, safeEnvName, slug } from "./dependency-candidates.js";
-import { ownEntries, ownGet, pairOf, parseSafeYaml, YAML_REFUSAL_WORDS } from "./safe-yaml.js";
+import { ownEntries, ownGet, pairOf, parseSafeYaml, YAML_REFUSAL_WORDS } from "@agentx/environment";
 import { type DependencyCandidate, type DependencyHints, type DependencyRefusedField, type Detector, type RepositoryReader } from "./types.js";
 import { isMap, isScalar } from "yaml";
 

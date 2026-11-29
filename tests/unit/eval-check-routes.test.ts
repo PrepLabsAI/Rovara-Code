@@ -13,7 +13,7 @@ import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup
 import { EVAL_CHECK_WORDS, ciDefinitionReaderOf, setEvalCheck } from "../../packages/broker/src/core/ci-evidence/eval-check-card.js";
 import { evalCheckEvidencePort, evalCheckKey } from "../../packages/broker/src/core/ci-evidence/eval-check-setting.js";
 import { parseCiEvidenceSettings } from "@agentx/contracts";
-import type { CiDefinitionReader } from "../../packages/broker/src/rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 import { COMPANY_A, COMPANY_B } from "../support/wiki-build-fixtures.js";
 
 const T0 = Date.parse("2026-11-18T08:00:00.000Z");

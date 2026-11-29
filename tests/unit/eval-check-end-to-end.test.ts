@@ -9,7 +9,7 @@ import { installCiFixDecider, uninstallCiFixDecider } from "../../packages/broke
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { evalCheckEvidencePort } from "../../packages/broker/src/core/ci-evidence/eval-check-setting.js";
 import { routeHostedEvalCheck } from "../../packages/broker/src/core-host/eval-check-routes.js";
-import type { CiDefinitionReader } from "../../packages/broker/src/rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 import { CLOCK, ORG, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
 
 type Card = (request: Parameters<typeof routeHostedEvalCheck>[0]["request"]) => ReturnType<typeof routeHostedEvalCheck>;

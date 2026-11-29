@@ -31,10 +31,11 @@ describe("the real control-plane Lambdas (I-1 LAMBDALOAD gate)", () => {
   // Each entry, and each module an entry loads only at its first invocation (ENV-ROOM 2: the broker's broker.ts), so an init-time crash there is caught too.
   const entries = lambdaLoadEntries(Object.keys(CONTROL_PLANE_LAMBDAS) as Array<keyof typeof CONTROL_PLANE_LAMBDAS>);
 
-  it("loads the broker's broker.ts as well as its entry", () => {
+  it("loads the broker's broker.ts as well as its entry, and starts the scan thread's own bundle", () => {
     expect(entries.filter((entry) => entry.name.startsWith("broker"))).toEqual([
       { name: "broker", entry: "packages/broker/src/aws/broker-handler.ts" },
       { name: "broker:broker.ts", entry: "packages/broker/src/aws/broker.ts" },
+      { name: "broker:scan-thread", entry: "packages/environment/src/scan/thread.ts", thread: true },
     ]);
   });
 

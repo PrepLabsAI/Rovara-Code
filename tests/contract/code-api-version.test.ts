@@ -23,6 +23,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.7": "06b2d84cdba503188b5422ca679136bb62d8fb9c9a0e308868e4fb405804b3a3",
   // 1.8 (STOP-SHOW): the row `tasks.read` also names `task.workflow.stop` and each `task.operations[].stopLimit` (the limit a spending stop stopped the task at), both optional and read tolerantly. Code first: an older client ignores them.
   "1.8": "4f34e6f9fde7d6e96e3a7f2e92ebecdab982cf0971acdb75a4db0902487e434b",
+  // 1.9 (SCAN): the row `environment.scan` (GET /v1/dev/projects/{project}/environment/scan?repo=: one repository's free scan of its own files and CI as Environment lines with sources, versions, browser downloads and private package source names). Code first: an older client never calls the row.
+  "1.9": "TBD",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

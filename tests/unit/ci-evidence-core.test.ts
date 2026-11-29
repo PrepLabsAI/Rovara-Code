@@ -12,7 +12,7 @@ import {
 import { PIPELINE_PROOF_TESTS_MAX, pipelineProof, type PipelineTestOutcome } from "../../packages/broker/src/core/ci-evidence/change-proof.js";
 import { decideMarkedCheck, judgeMarkedFixPush } from "../../packages/broker/src/core/ci-evidence/fix-or-ask.js";
 import { DRAFT_SCAN_FILES_MAX, detectDraftSkip, draftVerdictOf } from "../../packages/broker/src/core/ci-evidence/draft-skip.js";
-import type { CiDefinitionReader } from "../../packages/broker/src/rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 
 const MIN = 60_000;
 const HEAD = "4f2a9c1".padEnd(40, "0");

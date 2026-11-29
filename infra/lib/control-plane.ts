@@ -229,7 +229,7 @@ export class ControlPlaneStack extends Stack {
       GITHUB_APP_CREDENTIAL_REF: githubAppCredentialRef.valueAsString,
       GITHUB_APP_ID: githubAppId.valueAsString,
       GITHUB_APP_PRIVATE_KEY_SECRET_ARN: githubAppPrivateKeySecretArn.valueAsString,
-    }, Duration.seconds(CORE_BROKER_TIMEOUT_SECONDS));
+    }, Duration.seconds(CORE_BROKER_TIMEOUT_SECONDS), [], 512, [["packages/environment/src/scan/thread.ts", "scan-thread.js"]]);
     // Named environments: the broker's role and function keep the fixed names a named environment has always had (agentx-<env>-broker-role, agentx-<env>-broker), so an
     // install already running under them updates them in place instead of replacing them, and operator tools and other stacks that name them keep working. A resource with a
     // fixed name cannot be replaced by CloudFormation: a later change that needs a new role or function must change the name in the same release. The legacy template is unchanged.
@@ -1435,6 +1435,8 @@ export function packagedFunction(
   /** Files copied beside the bundled handler, as [absolute source, name in the bundle]. */
   extraFiles: ReadonlyArray<readonly [string, string]> = [],
   memorySize = 512,
+  /** Second bundles built beside the handler, as [repo-relative entry, name in the bundle] (a worker thread's entry file). */
+  builtFiles: ReadonlyArray<readonly [string, string]> = [],
 ): lambdaNodejs.NodejsFunction {
   return new lambdaNodejs.NodejsFunction(scope, id, {
     runtime: lambda.Runtime.NODEJS_22_X,
@@ -1453,11 +1455,15 @@ export function packagedFunction(
       minify: true,
       sourceMap: true,
       target: "node22",
-      ...(extraFiles.length === 0 ? {} : {
+      ...(extraFiles.length === 0 && builtFiles.length === 0 ? {} : {
         commandHooks: {
           beforeBundling: () => [],
           beforeInstall: () => [],
-          afterBundling: (_inputDir: string, outputDir: string) => extraFiles.map(([source, name]) => `cp "${source}" "${outputDir}/${name}"`),
+          afterBundling: (_inputDir: string, outputDir: string) => [
+            ...extraFiles.map(([source, name]) => `cp "${source}" "${outputDir}/${name}"`),
+            // The same options as the entry's own bundle (bundled, node 22, minified), so the file loads the way the load check proves.
+            ...builtFiles.map(([entry, name]) => `"${resolve(process.cwd(), "node_modules/.bin/esbuild")}" "${resolve(process.cwd(), entry)}" --bundle --platform=node --target=node22 --minify --outfile="${outputDir}/${name}"`),
+          ],
         },
       }),
     },

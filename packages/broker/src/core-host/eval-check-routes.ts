@@ -15,7 +15,7 @@ import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, t
 import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
-import type { CiDefinitionReader } from "../rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 import { EVAL_CHECK_WORDS, evalCheckView, setEvalCheck, type EvalCheckCardDeps, type EvalCheckRepository } from "../core/ci-evidence/eval-check-card.js";
 import { EVAL_CHECK_PROJECT } from "../core/ci-evidence/eval-check-setting.js";
 import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";

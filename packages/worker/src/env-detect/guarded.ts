@@ -9,7 +9,7 @@
 //     packaging fault does not go unseen. Any other failure before the first message (a crash, running out of memory) counts as "stopped": the caller gets today's detection plus the note, never an unguarded rerun.
 import type { WorkspaceDetection } from "./packages.js";
 import { existsSync } from "node:fs";
-import { Worker } from "node:worker_threads";
+import { runInThread, type ThreadEntry } from "@agentx/environment";
 import { fileURLToPath } from "node:url";
 import { consoleWorkerLog, logEnvDetectGuardUnavailable, type WorkerLogSink } from "../worker-log.js";
 import { runDetectors } from "./index.js";
@@ -21,11 +21,8 @@ export const ENV_DETECT_TIMEOUT_MS = 60_000;
 export const ENV_DETECT_FALLBACK_TIMEOUT_MS = 10_000;
 export const ENV_DETECT_TIMEOUT_NOTE = "Some checks took too long and were stopped.";
 const THREAD_MEMORY_MB = 512;
-/** The only errors that mean "no thread can be started here". */
-const UNAVAILABLE_CODES: ReadonlySet<string> = new Set(["ERR_MODULE_NOT_FOUND", "ERR_WORKER_PATH"]);
-const codeOf = (error: unknown): string | undefined => (typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : undefined);
 
-export interface ThreadEntry { url: URL; execArgv: string[] }
+export type { ThreadEntry };
 export interface GuardOptions {
   /** The limit for the whole detector pass, in milliseconds. */
   timeoutMs?: number | undefined;
@@ -47,48 +44,12 @@ export function defaultThreadEntry(): ThreadEntry {
 
 type Attempt<T> = { kind: "done"; detection: T } | { kind: "stopped" } | { kind: "unavailable"; code: string };
 
-function attempt<T = Detection>(reader: RepositoryReader, cwd: string, legacyOnly: boolean, timeoutMs: number, entry: ThreadEntry, only?: readonly string[], detectorModules?: readonly string[], workspace = false): Promise<Attempt<T>> {
-  return new Promise((resolve) => {
-    let worker: Worker;
-    try {
-      worker = new Worker(entry.url, {
-        workerData: { workspace, paths: [...reader.paths], truncated: reader.truncated === true, cwd, legacyOnly, ...(only === undefined ? {} : { only: [...only] }), ...(detectorModules === undefined || detectorModules.length === 0 ? {} : { detectorModules: [...detectorModules] }) },
-        execArgv: entry.execArgv,
-        env: {},
-        resourceLimits: { maxOldGenerationSizeMb: THREAD_MEMORY_MB, maxYoungGenerationSizeMb: 64 },
-      });
-    } catch (error) {
-      const code = codeOf(error);
-      resolve(code !== undefined && UNAVAILABLE_CODES.has(code) ? { kind: "unavailable", code } : { kind: "stopped" });
-      return;
-    }
-    let settled = false;
-    let started = false;
-    const finish = (value: Attempt<T>): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      void worker.terminate().then(() => resolve(value), () => resolve(value));
-    };
-    const timer = setTimeout(() => finish({ kind: "stopped" }), timeoutMs);
-    worker.on("message", (message: { type: string; id?: number; path?: string; detection?: T }) => {
-      started = true;
-      if (message.type === "read" && typeof message.path === "string") {
-        const { id, path } = message;
-        reader.read(path).then(
-          (text) => { if (!settled) worker.postMessage({ type: "text", id, text, exhausted: reader.budgetExhausted?.() === true }); },
-          () => { if (!settled) worker.postMessage({ type: "text", id, text: undefined, exhausted: false }); },
-        );
-      } else if (message.type === "done" && message.detection !== undefined) finish({ kind: "done", detection: message.detection });
-      else if (message.type === "failed") finish({ kind: "stopped" });
-    });
-    // Only a missing entry file means "unavailable". A crash or running out of memory, before or after the first message, is "stopped".
-    worker.on("error", (error: unknown) => {
-      const code = codeOf(error);
-      finish(!started && code !== undefined && UNAVAILABLE_CODES.has(code) ? { kind: "unavailable", code } : { kind: "stopped" });
-    });
-    worker.on("exit", () => finish({ kind: "stopped" }));
+async function attempt<T = Detection>(reader: RepositoryReader, cwd: string, legacyOnly: boolean, timeoutMs: number, entry: ThreadEntry, only?: readonly string[], detectorModules?: readonly string[], workspace = false): Promise<Attempt<T>> {
+  const outcome = await runInThread<T>({
+    entry, reader, timeoutMs, heapMb: THREAD_MEMORY_MB,
+    data: { workspace, cwd, legacyOnly, ...(only === undefined ? {} : { only: [...only] }), ...(detectorModules === undefined || detectorModules.length === 0 ? {} : { detectorModules: [...detectorModules] }) },
   });
+  return outcome.kind === "done" ? { kind: "done", detection: outcome.value } : outcome;
 }
 
 /** `runDetectors` under a wall-clock limit. Same result as `runDetectors` for any repository that finishes in time. */

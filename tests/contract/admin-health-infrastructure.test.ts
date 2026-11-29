@@ -253,6 +253,9 @@ describe("the health route's grants (A13)", () => {
       "packages/broker/src/core/task-flow/stop-request.ts",
       // STOP-SHOW: the one progress line a run stopped for money says, in the limit's words, and its once-marker: an OPERATION_EVENT row and a marker, both kept 14 days like the run's other event rows (callbacks.ts), then expired. Not durable records.
       "packages/broker/src/core/task-flow/money-stop.ts",
+      // SCAN: the remembered scan of one repository at one commit (ENVSCAN#<address hash>#<commit>#<scanner version> in the project's partition), written only by core/environment/scan.ts, kept 7 days, then
+      // expired. Not a durable record: the same scan is made again from the repository's files on a miss.
+      "packages/broker/src/core/environment/scan.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

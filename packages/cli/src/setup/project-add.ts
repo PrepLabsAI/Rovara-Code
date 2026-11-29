@@ -18,7 +18,7 @@ import { recordRegisteredLoopEnrollment } from "../loop/enrollment-cli.js";
 import type { StackOutputs } from "../deploy/parameters.js";
 import type { Prompter } from "../init/prompts.js";
 import {
-  agentxRepositoryName, commandLine, parseCommandLine, proposeCommands, BUILD_FILES, SETUP_TIMEOUT, TEST_TIMEOUT, type RepositoryInfo,
+  agentxRepositoryName, parseCommandLine, SETUP_TIMEOUT, TEST_TIMEOUT, type RepositoryInfo,
 } from "./project-files.js";
 import { checkProjectModels } from "./project-model-check.js";
 import type { AdminSession, SetupServices } from "./services.js";
@@ -334,24 +334,11 @@ export async function addProject(input: {
   repository ??= await chosenRepository();
   const repoName = agentxRepositoryName(repository.name);
   const cwd = `repo/${repoName}`;
-  const source = repository;
-  // #1649: the browser and API test plan (a setup proposal the install admin approved) is not offered here: a project in a company cannot carry one.
-  const files = Object.fromEntries(await Promise.all(BUILD_FILES.map(async (file) => [file, await input.services.repositories.file(input.githubToken, source.fullName, file)] as const)));
-  const proposed = proposeCommands(files, cwd);
-  let setup = proposed.setup;
-  let readiness = proposed.readiness;
+  // The free scan of the repository (what its files and CI say about installing and testing it) is the Get ready session's start, not this command's: `project add` registers the repository and nothing else.
   const typed = (line: string, timeout: number) => (line.trim() === "" ? [] : [parseCommandLine(line, cwd, timeout)]);
   // Explicit command flags are the user's selected project commands.
-  if (flags.setupCommand !== undefined) setup = typed(flags.setupCommand, SETUP_TIMEOUT);
-  if (flags.testCommand !== undefined) readiness = typed(flags.testCommand, TEST_TIMEOUT);
-  input.write(proposed.basis.length === 0
-    ? `No build file AgentX knows in ${repository.fullName}. AgentX will propose checks for each task; you can add project checks later.`
-    : proposed.basis.map((line) => `Proposed from ${line}`).join("\n"));
-  const summary = `setup: ${setup.map(commandLine).join("; ") || "none"}; test: ${readiness.map(commandLine).join("; ") || "none"}`;
-  if (proposed.basis.length === 0 || !(await prompter.confirm(`Use these commands? (${summary})`, { defaultValue: true }))) {
-    setup = typed(await prompter.ask("Setup command (empty for none)", { flag: "--setup-command", defaultValue: setup.map(commandLine)[0] ?? "" }), SETUP_TIMEOUT);
-    readiness = typed(await prompter.ask("Test command (empty to let AgentX propose checks per task)", { flag: "--test-command", defaultValue: readiness.map(commandLine)[0] ?? "" }), TEST_TIMEOUT);
-  }
+  const setup = flags.setupCommand === undefined ? [] : typed(flags.setupCommand, SETUP_TIMEOUT);
+  const readiness = flags.testCommand === undefined ? [] : typed(flags.testCommand, TEST_TIMEOUT);
   const definition = ProjectDefinitionSchema.parse({
     name, revision: 1,
     repositories: [{ name: repoName, url: repository.cloneUrl, path: cwd, defaultBranch: repository.defaultBranch, credentialRef: SERVER_GITHUB_CREDENTIAL_REF }],

@@ -51,6 +51,8 @@ export interface LambdaLoadEntry {
   name: string;
   /** Repo-relative entry file, as in CONTROL_PLANE_LAMBDAS. */
   entry: string;
+  /** A worker thread's entry bundled beside a handler (`builtFiles`): proved by STARTING a thread from the bundle, not by requiring it. */
+  thread?: true;
 }
 
 export interface LambdaLoadResult {
@@ -82,6 +84,26 @@ try {
   console.log(marker + JSON.stringify({ ok: false, name: error instanceof Error ? error.name : "thrown", code: error && error.code, message: message.slice(0, 300) }));
 }
 `;
+
+/** Runs in the child for a thread entry: starts the bundle as a worker thread with no files and no environment, and reports whether it answered (the scan of an empty repository reads, and says so). */
+const THREAD_LOADER = `
+const marker = ${JSON.stringify(RESULT_MARKER)};
+const { Worker } = require("node:worker_threads");
+const report = (value) => { console.log(marker + JSON.stringify(value)); process.exit(0); };
+try {
+  const worker = new Worker(process.argv[1], { workerData: { repo: "load-check", commit: "0".repeat(40), paths: [], truncated: false }, env: {} });
+  worker.on("message", (message) => report(message.type === "done" && message.value && message.value.state === "read" ? { ok: true, handler: "function" } : { ok: false, name: "thread", message: "the scan thread answered " + String(message.type) }));
+  worker.on("error", (error) => report({ ok: false, name: error.name, code: error.code, message: String(error.message).slice(0, 300) }));
+  setTimeout(() => report({ ok: false, name: "thread", message: "the scan thread did not answer" }), 20000);
+} catch (error) {
+  report({ ok: false, name: error.name, code: error.code, message: String(error.message).slice(0, 300) });
+}
+`;
+
+/** The child's program: a handler bundle is required, a thread bundle is started. */
+function loaderFor(thread: true | undefined): string {
+  return thread === true ? THREAD_LOADER : LOADER;
+}
 
 /** The environment a loaded handler sees: a region and placeholder credentials so no provider chain waits on the network, and nothing else. */
 function minimalEnvironment(): NodeJS.ProcessEnv {
@@ -145,7 +167,7 @@ export async function checkLambdaBundles(options: {
   const results: LambdaLoadResult[] = [];
   const problems: string[] = [];
   try {
-    for (const { name, entry } of options.entries) {
+    for (const { name, entry, thread } of options.entries) {
       let built;
       try {
         built = await build({
@@ -162,7 +184,7 @@ export async function checkLambdaBundles(options: {
       mkdirSync(dir, { recursive: true });
       for (const file of built.outputFiles) writeFileSync(join(dir, file.path.slice(dirname(file.path).length + 1)), file.contents);
       // The cwd is the scratch directory: nothing is read from the repository at init except what the bundle itself holds.
-      const child = spawnSync(process.execPath, ["--enable-source-maps", "-e", LOADER, join(dir, "index.js")], {
+      const child = spawnSync(process.execPath, ["--enable-source-maps", "-e", loaderFor(thread), join(dir, "index.js")], {
         cwd: dir, env: minimalEnvironment(), encoding: "utf8", timeout: LOAD_TIMEOUT_MS, maxBuffer: 1024 * 1024,
       });
       const timedOut = child.error !== undefined && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT";

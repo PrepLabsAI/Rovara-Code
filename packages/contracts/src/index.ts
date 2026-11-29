@@ -76,6 +76,7 @@ export * from "./project-node.js";
 export * from "./project-registries.js";
 export * from "./package-key.js";
 export * from "./package-key-detect.js";
+export { PUBLIC_PACKAGE_HOSTS, hostOfUrl, parseNpmrc } from "./package-key-parse.js";
 export * from "./company-package-registries.js";
 export * from "./attribution.js";
 export * from "./provenance.js";

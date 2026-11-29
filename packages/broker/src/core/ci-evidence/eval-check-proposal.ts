@@ -4,7 +4,7 @@
 // fixed (a matrix, a reusable workflow, a name built from an expression) is never proposed, because its check would not be found by name.
 import { parse } from "yaml";
 import { GITHUB_ACTIONS_APP_ID, type EvalCheck } from "@agentx/contracts";
-import { WORKFLOW_FOLDER, type CiDefinitionReader } from "../../rovara-code/ci-checks.js";
+import { WORKFLOW_FOLDER, type CiDefinitionReader } from "@agentx/environment";
 import { DRAFT_SCAN_FILES_MAX, DRAFT_SCAN_FILE_BYTES_MAX, DRAFT_SCAN_TOTAL_BYTES_MAX } from "./draft-skip.js";
 
 /** The most proposals offered (a repository with more eval-looking jobs than this gets the first, in file order, and the person is told the list was cut). */

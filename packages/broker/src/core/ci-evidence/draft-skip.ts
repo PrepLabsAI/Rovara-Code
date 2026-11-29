@@ -2,7 +2,7 @@
 // marked check. Setup reads the workflow files of the default branch (as data, never run) and says one of three things: skips drafts (and in which files), runs on drafts, or "can't tell". It never
 // guesses: a file it cannot read or parse, a trigger shape it does not know, too many files, or no pull request workflow at all is "can't tell", for the whole repository.
 import { parse } from "yaml";
-import { WORKFLOW_FOLDER, type CiDefinitionReader } from "../../rovara-code/ci-checks.js";
+import { WORKFLOW_FOLDER, type CiDefinitionReader } from "@agentx/environment";
 
 /** At most this many workflow files are read (more: "can't tell"), each at most this many bytes, and this many bytes in all. */
 export const DRAFT_SCAN_FILES_MAX = 20;

@@ -6,7 +6,7 @@ import {
 import { ROVARA_STATUS_END, ROVARA_STATUS_START, withEvalCiLine } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/handler.js";
 import { EVAL_PROPOSALS_MAX, evalProposalsOf, proposeEvalChecks } from "../../packages/broker/src/core/ci-evidence/eval-check-proposal.js";
-import type { CiDefinitionReader } from "../../packages/broker/src/rovara-code/ci-checks.js";
+import type { CiDefinitionReader } from "@agentx/environment";
 
 const URL = "https://github.com/acme/app/actions/runs/5/job/77";
 

@@ -228,7 +228,7 @@ export type TemplatePlan =
     } & LiftSynthPlan);
 
 export type DeployStep =
-  | { id: string; kind: "build-lambda-zip"; unit: LambdaUnit; logicalId: string; entry: string; zipPath: string; extraFiles?: ReadonlyArray<ExtraFile> }
+  | { id: string; kind: "build-lambda-zip"; unit: LambdaUnit; logicalId: string; entry: string; zipPath: string; extraFiles?: ReadonlyArray<ExtraFile>; builtFiles?: ReadonlyArray<BuiltFile> }
   | {
       id: string;
       kind: "upload-artifact";
@@ -269,10 +269,16 @@ export interface ExtraFile {
   from: string;
   name: string;
 }
+/** A second bundle the release holds beside the handler (`packagedFunction`'s builtFiles): the repo-relative entry it is bundled from, and its name in the zip. */
+export interface BuiltFile {
+  entry: string;
+  name: string;
+}
 interface LambdaSpec {
   logicalId: string;
   entry: string;
   extraFiles?: ReadonlyArray<ExtraFile>;
+  builtFiles?: ReadonlyArray<BuiltFile>;
   /**
    * Modules the entry loads only at its first invocation, which loading the entry's bundle therefore never runs. The load check (scripts/lambda-load-check.ts) bundles and loads
    * each as well, so an init-time crash in one is still caught before a deploy (ENV-ROOM 2: the broker's entry loads broker.ts only after it has read its names).
@@ -285,7 +291,8 @@ interface LambdaSpec {
  * installer's setup page is in another stack and is not here; a unit test keeps this list equal to the infra's entries.
  */
 export const CONTROL_PLANE_LAMBDAS = {
-  broker: { logicalId: "BrokerE1355FD6", entry: "packages/broker/src/aws/broker-handler.ts", loadsLater: ["packages/broker/src/aws/broker.ts"] },
+  // SCAN: the broker runs the repository scan in a worker thread, whose entry ships beside the handler as its own bundle (infra `packagedFunction` builtFiles; the same file the load check starts a thread from).
+  broker: { logicalId: "BrokerE1355FD6", entry: "packages/broker/src/aws/broker-handler.ts", loadsLater: ["packages/broker/src/aws/broker.ts"], builtFiles: [{ entry: "packages/environment/src/scan/thread.ts", name: "scan-thread.js" }] },
   dispatcher: { logicalId: "DispatcherD4A12972", entry: "packages/broker/src/aws/dispatcher.ts" },
   "outbox-publisher": { logicalId: "OutboxPublisherD572F72E", entry: "packages/broker/src/aws/outbox-publisher.ts" },
   "slack-ingress": { logicalId: "SlackIngress5C88FFA0", entry: "packages/broker/src/aws/slack-ingress.ts" },
@@ -327,8 +334,8 @@ export function lambdaUnitsFor(units: readonly DeployUnit[], requalifyIsInstalle
   return allCode && requalifyIsInstalled ? [...chosen, REQUALIFY_LAMBDA.unit] : chosen;
 }
 function buildStepFor(unit: LambdaUnit, zipPath: string): Extract<DeployStep, { kind: "build-lambda-zip" }> {
-  const { logicalId, entry, extraFiles } = LAMBDAS[unit];
-  return { id: `build-${unit}`, kind: "build-lambda-zip", unit, logicalId, entry, zipPath, ...(extraFiles === undefined ? {} : { extraFiles }) };
+  const { logicalId, entry, extraFiles, builtFiles } = LAMBDAS[unit];
+  return { id: `build-${unit}`, kind: "build-lambda-zip", unit, logicalId, entry, zipPath, ...(extraFiles === undefined ? {} : { extraFiles }), ...(builtFiles === undefined ? {} : { builtFiles }) };
 }
 const QUALIFICATION = { logicalIdPrefix: "E2eQualificationTransport", construct: CDK_CONSTRUCT_IDS["control-plane"], context: { "agentx:e2eQualificationTransport": "enabled" } } as const;
 const WORKER_IMAGE_PARAMETER = "WorkerImageUri";
@@ -1441,10 +1448,13 @@ function assertRepositoryExists(context: ApplyContext, repository: string): void
 }
 
 /** What the load check bundles and loads for these Lambdas: each entry, and each module it loads only later (`<unit>:<module file>`). */
-export function lambdaLoadEntries(units: readonly LambdaUnit[]): Array<{ name: string; entry: string }> {
+export function lambdaLoadEntries(units: readonly LambdaUnit[]): Array<{ name: string; entry: string; thread?: true }> {
   return units.flatMap((unit) => {
     const spec: LambdaSpec = LAMBDAS[unit];
-    return [{ name: unit, entry: spec.entry }, ...(spec.loadsLater ?? []).map((entry) => ({ name: `${unit}:${entry.split("/").pop()!}`, entry }))];
+    return [
+      { name: unit, entry: spec.entry }, ...(spec.loadsLater ?? []).map((entry) => ({ name: `${unit}:${entry.split("/").pop()!}`, entry })),
+      ...(spec.builtFiles ?? []).map((built) => ({ name: `${unit}:${built.name.replace(/\.js$/u, "")}`, entry: built.entry, thread: true as const })),
+    ];
   });
 }
 
@@ -1476,6 +1486,10 @@ async function buildLambdaZip(context: ApplyContext, step: Extract<DeployStep, {
     { path: "index.js", data: file("index.js") },
     { path: "index.js.map", data: file("index.js.map") },
     ...(step.extraFiles ?? []).map((extra) => ({ path: extra.name, data: readFileSync(extra.from) })),
+    ...await Promise.all((step.builtFiles ?? []).map(async (built) => {
+      const output = await bundle({ ...LAMBDA_BUNDLE_OPTIONS, entryPoints: [built.entry], outfile: built.name, write: false });
+      return { path: built.name, data: Buffer.from(output.outputFiles.find((candidate) => candidate.path.endsWith(`/${built.name}`))!.contents) };
+    })),
   ]);
   mkdirSync(join(step.zipPath, ".."), { recursive: true });
   writeFileSync(step.zipPath, zip);

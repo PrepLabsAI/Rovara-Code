@@ -54,7 +54,6 @@ const DEFAULT_PATH: Array<[kind: "ask" | "choose" | "confirm" | "secret", flag: 
   ["ask", "--admin-email", "Your email address, for your AgentX admin user"],
   ["choose", "--repository", "Which repository is the first project's?"],
   ["ask", "--project-name", "Project name"],
-  ["confirm", undefined, "Use these commands? (npm ci, npm test)"],
   ["ask", "--channel", "Which Slack channel should the project use?"],
   ["confirm", undefined, "Connect Linear to payments-api now? (You can add it later with agentx connector add linear)"],
   ["confirm", undefined, "Did a test alarm named agentx-staging-test arrive at ops@example.com?"],
