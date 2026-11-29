@@ -1,4 +1,5 @@
 import { GatewayModelIdentitySchema } from "./gateway-model-identity.js";
+import { OfferedModelLimitsSchema } from "./agent-model-choice.js";
 import { PrepareSetupProveSchema } from "./setup-prove.js";
 import { PREPARE_EVAL_HEALTH_FEATURE, PrepareEvalHealthSchema } from "./eval-health-run.js";
 import {StageIdSchema} from "./stage-model-shared.js";
@@ -285,6 +286,8 @@ export const ModelRouteSchema = z.object({
   alias: z.string().min(1).max(512),
   api: z.enum(MODEL_ROUTE_APIS),
   catalog: z.string().min(1).max(256),
+  /** The model's own limits from the gateway's offered row (a live OpenRouter model the catalogs do not know): used in place of the unlisted-model guess. Optional: a sender that has none leaves it out (consumers first: a worker takes it before any broker sends it). */
+  limits: OfferedModelLimitsSchema.optional(),
 }).strict();
 export type InvocationModelRoute = z.infer<typeof ModelRouteSchema>;
 /**

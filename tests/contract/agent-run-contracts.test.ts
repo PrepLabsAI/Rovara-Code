@@ -156,6 +156,12 @@ describe("ModelRouteSchema", () => {
     expect(ModelRouteSchema.safeParse({ ...route, extra: 1 }).success).toBe(false);
     expect(ModelRouteSchema.safeParse({ alias: route.alias, api: route.api }).success).toBe(false);
   });
+  it("may carry the model's own limits from the gateway's offered row (consumers first: a worker takes them before any broker sends them), and only well-formed ones", () => {
+    const route = { alias: "acme/m", api: "anthropic-messages", catalog: "acme/m" };
+    const limits = { contextWindow: 200_000, maxOutputTokens: 32_768 };
+    expect(ModelRouteSchema.parse({ ...route, limits })).toEqual({ ...route, limits });
+    for (const bad of [{ contextWindow: 0, maxOutputTokens: 1 }, { contextWindow: 1 }, { contextWindow: 1, maxOutputTokens: 1.5 }, { contextWindow: 1, maxOutputTokens: 1, extra: 1 }]) expect(ModelRouteSchema.safeParse({ ...route, limits: bad }).success).toBe(false);
+  });
 });
 
 describe("the task invocation payload", () => {

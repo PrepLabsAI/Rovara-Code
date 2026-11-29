@@ -354,7 +354,8 @@ async function createRoutedModelRuntime(selected: ModelIdentifier & { thinkingLe
   // Pi's Anthropic client adds /v1/messages itself; the OpenAI clients add /responses and /chat/completions to a base that ends in /v1.
   const baseUrl = route.api === "anthropic-messages" ? proxy.baseUrl : `${origin}/v1`;
   const identity = routeUsageIdentity(route);
-  const base = catalog ?? UNLISTED_ROUTED_MODEL;
+  // A model no catalog knows takes the limits the gateway published for it (its live list row), else the modest guess.
+  const base = catalog ?? (route.limits === undefined ? UNLISTED_ROUTED_MODEL : { ...UNLISTED_ROUTED_MODEL, contextWindow: route.limits.contextWindow, maxTokens: route.limits.maxOutputTokens });
   const cost = await gatewayRoutedCost(proxy, route, base.cost);
   runtime.registerProvider(ROUTE_PROVIDER, {
     baseUrl, api: route.api,
