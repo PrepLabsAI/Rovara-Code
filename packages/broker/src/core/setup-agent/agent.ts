@@ -358,7 +358,7 @@ export function setupAgentWireOf(task: Pick<TaskRecord, "setupAgentLimits" | "pr
   // DEC 254zzz431: a re-run's carry-over, read again through the contract (a value that does not read is left out: the run then starts as it always did).
   const carried = task?.setupAgentCarryOver === undefined ? undefined : SetupCarryOverSchema.safeParse(task.setupAgentCarryOver);
   return { limits: effectiveSetupAgentLimits(task?.setupAgentLimits), ...(commits === undefined || commits.length === 0 ? {} : { commits }), ...(carried?.success === true ? { carryOver: carried.data } : {}),
-    ...(task?.environmentRun === undefined ? {} : { environmentRun: { reason: task.environmentRun.reason, repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })) } }) };
+    ...(task?.environmentRun === undefined ? {} : { environmentRun: { reason: task.environmentRun.reason, ...(task.environmentRun.ai === undefined ? {} : { ai: task.environmentRun.ai }), repos: task.environmentRun.repos.map((entry) => ({ repo: entry.repo, startedFrom: entry.startedFrom })) } }) };
 }
 
 // ---- routes' logic

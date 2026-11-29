@@ -128,6 +128,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions): CoreRuntime {
     now: options.now,
     log: options.log,
     startExtras,
+    markInUse: () => ensureCoreInUse(store, companyId),
     // Shared by flow.start and hosted setup/wiki starts over flow.deps. The
     // signed-price check must finish before even the company's in-use write.
     startModelCheck: async () => {

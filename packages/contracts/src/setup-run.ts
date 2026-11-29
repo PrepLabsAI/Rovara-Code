@@ -350,6 +350,8 @@ export const SetupAgentWireSchema = z.object({
   /** SESSION-1: the Get ready session. Which repositories it covers and where each starts from; the worker reads each repository's own files itself, at the commit the broker pinned (`commits`). Present only for a worker that lists `ENVIRONMENT_RUN_FEATURE`. */
   environmentRun: z.object({
     reason: z.enum(["first", "again"]),
+    /** `off`: the company's model check refused when the run started, so the run uses no AI (a repository that needs it ends `needs you`). */
+    ai: z.literal("off").optional(),
     repos: z.array(z.object({ repo: z.string().min(1).max(200), startedFrom: z.enum(["record", "scan", "none"]) }).strict()).min(1).max(32),
   }).strict().optional(),
 }).strict();

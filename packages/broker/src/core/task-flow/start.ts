@@ -85,9 +85,21 @@ function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBui
   return pins === undefined ? { requires: false, payload: { setupMode: "best_effort" } } : { requires: true, payload: { readOnly: true, pins } };
 }
 
+/**
+ * The company's model check at the start. An ordinary task is refused by it. A Get ready session (SESSION-1) needs the AI only for a repository whose lines fail, so a company whose model is not ready (a refusal, or a
+ * readiness fault) still gets every repository that needs none: the session starts with its AI OFF (the worker then ends a repository that needs the AI `needs you`, in plain words), and the company is marked in use.
+ */
+async function modelGate(deps: Pick<TaskFlowDeps, "startModelCheck" | "markInUse">, session: boolean): Promise<{ refusal?: AgentXError; aiOff: boolean }> {
+  if (deps.startModelCheck === undefined) return { aiOff: false };
+  if (!session) return { ...(await deps.startModelCheck().then((refusal) => (refusal === undefined ? {} : { refusal }))), aiOff: false };
+  const refused = await deps.startModelCheck().then((refusal) => refusal !== undefined, () => true);
+  if (refused) await deps.markInUse?.().catch(() => undefined);
+  return { aiOff: refused };
+}
+
 /** The task record's own fields for a setup run: its purpose, the limits it started with and, on a re-run, what the last ended run found (DEC 254zzz431). Nothing for any other task. */
-function setupRunFields(start: SetupAgentStart | undefined): Pick<TaskRecord, "purpose" | "setupAgentLimits" | "setupAgentCarryOver" | "environmentRun"> | Record<string, never> {
-  return start === undefined ? {} : { purpose: "setup_agent", setupAgentLimits: start.limits, ...(start.carryOver === undefined ? {} : { setupAgentCarryOver: start.carryOver }), ...(start.environment === undefined ? {} : { environmentRun: start.environment }) };
+function setupRunFields(start: SetupAgentStart | undefined, aiOff: boolean): Pick<TaskRecord, "purpose" | "setupAgentLimits" | "setupAgentCarryOver" | "environmentRun"> | Record<string, never> {
+  return start === undefined ? {} : { purpose: "setup_agent", setupAgentLimits: start.limits, ...(start.carryOver === undefined ? {} : { setupAgentCarryOver: start.carryOver }), ...(start.environment === undefined ? {} : { environmentRun: aiOff ? { ...start.environment, ai: "off" as const } : start.environment }) };
 }
 
 /**
@@ -144,11 +156,9 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   // Hosted signed-price readiness can throw here: no in-use mark, refusal
   // audit, admission or task write may precede it. Ordinary model refusals
   // still use the existing audited refusal path.
-  // A Get ready session starts and finishes the repositories that need no AI whatever the company's AI setup is; the model check moves to the first AI need, inside the run (SESSION-1).
-  if (deps.startModelCheck !== undefined && run?.setupAgent?.environment === undefined) {
-    const modelRefusal = await deps.startModelCheck();
-    if (modelRefusal !== undefined) return refused(modelRefusal);
-  }
+  const model = await modelGate(deps, run?.setupAgent?.environment !== undefined);
+  if (model.refusal !== undefined) return refused(model.refusal);
+  const aiOff = model.aiOff;
   if (request.agent !== undefined || request.input !== undefined) return refused(agentXError("CONFIG_INVALID", "agents are not set up in this deployment"));
 
   // The project's current revision that cannot be read is refused with its stable sentence (arch rule 9), after the refusal is recorded; it is never swapped for an older one.
@@ -272,7 +282,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...(designFirst?.designFirst === true ? { designFirst: { by: developerId, at: receivedAt } } : {}),
     createdAt: receivedAt, updatedAt: receivedAt,
     ...(extras?.sessionId === undefined ? {} : { sessionId: extras.sessionId }),
-    ...setupRunFields(run?.setupAgent),
+    ...setupRunFields(run?.setupAgent, aiOff),
     ...(run?.wikiBuild === undefined ? {} : { purpose: "wiki_build" as const, wikiBuild: run.wikiBuild.wire }),
     ...(asWorkflow ? { workflow: createWorkflowSnapshot({
       taskId, ownerId: ownerKey, now: receivedAt, path: workflowPath, checkPolicy: taskWorkflowCheckPolicy(project.definition, environment.checks),

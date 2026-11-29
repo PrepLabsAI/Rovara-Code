@@ -154,7 +154,7 @@ async function runEnvironmentInvocation(
   const events = new EventBatcher(dependencies.eventSink);
   const conversationId = invocation.payload.conversationId;
   const metered = modelSpendIsMetered(environment, invocation.payload, dependencies);
-  const price = metered ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
+  const price = metered && environmentRun.ai !== "off" ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
   const result = await runEnvironmentSession({
     rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
     environmentRun, cacheRetention: dependencies.model.cacheRetention,

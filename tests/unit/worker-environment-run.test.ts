@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
+import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
@@ -29,7 +29,7 @@ interface Options {
   /** The exit code of a command in a sandbox (default 0). `sandbox` is the sandbox's id. */
   exit?: (input: { sandbox: string; command: string; calls: number }) => number | "timeout";
   withAi?: boolean;
-  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string }) => Promise<void>;
+  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string; emit: (event: unknown) => void }) => Promise<void>;
   files?: (repo: string) => { ok: boolean };
   limits?: Partial<Record<keyof typeof SETUP_AGENT_LIMITS_DEFAULT, number>>;
   cost?: number;
@@ -45,6 +45,8 @@ async function world(options: Options = {}) {
   const sandboxes: Array<{ id: string; rootPath: string }> = [];
   const calls = new Map<string, number>();
   let sessionsOpened = 0;
+  let prompts = 0;
+  const listeners: Array<(event: unknown) => void> = [];
   const restored: string[] = [];
   const opsFor = (id: string): BashOperations => ({
     async exec(command, _cwd, opts) {
@@ -68,9 +70,9 @@ async function world(options: Options = {}) {
       openSession: async (parts) => {
         sessionsOpened += 1;
         const session: PiSessionHandle = {
-          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt }); },
+          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { prompts += 1; repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt, emit: (event) => { for (const listener of listeners) listener(event); } }); },
           isStreaming: () => true, abort: async () => undefined, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.cost ?? 0.05 }) as never,
-          subscribe: () => () => undefined, dispose: () => undefined,
+          subscribe: (listener) => { listeners.push(listener); return () => undefined; }, dispose: () => undefined,
         };
         return session;
       },
@@ -93,7 +95,7 @@ async function world(options: Options = {}) {
     environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: "scan" as const })) }, ports,
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
-  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened };
+  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts };
 }
 
 describe("a repository whose scan is clean", () => {
@@ -187,6 +189,32 @@ describe("the run's AI budget", () => {
     const result = await runEnvironmentSession(w.input);
     expect(result.environmentRunSummary.stop).toBe("done");
     expect(w.rows().map((row) => [row["repo"], row["outcome"], row["reason"]])).toContainEqual(["api", "needs_you", "run_budget_used"]);
+  });
+});
+
+describe("money: the gateway's stops turn the AI off, not the run", () => {
+  it("a company with no monthly AI limit: the AI call is stopped by the gateway, that repository ends `needs you` in the shared words, no second AI attempt is made, and the repositories that need no AI still finish", async () => {
+    const w = await world({
+      repos: ["web", "api", "ops"], withAi: true,
+      exit: ({ sandbox, command }) => ((sandbox === `${OPERATION}-web` || sandbox === `${OPERATION}-ops`) && command === "npm ci" ? 1 : 0),
+      prompt: async ({ emit }) => { emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: COMPANY_LIMIT_NOT_SET_MESSAGE } }); },
+    });
+    const result = await runEnvironmentSession(w.input);
+    expect(result.environmentRunSummary.stop).toBe("done");
+    expect(w.prompts()).toBe(1);
+    expect(w.rows().map((row) => [row["repo"], row["outcome"], row["reason"]])).toEqual([["web", "needs_you", "ai_not_set_up"], ["api", "ok", undefined], ["ops", "needs_you", "ai_not_set_up"]]);
+    expect(w.rows()[0]!["notes"]).toContain(COMPANY_LIMIT_NOT_SET_MESSAGE);
+    expect(w.rows()[1]).toMatchObject({ verified: true, aiCents: 0 });
+  });
+  it("the run's own cap: once the AI budget is used a later repository that needs the AI ends `needs you: run budget used` and one that does not still finishes", async () => {
+    const w = await world({
+      repos: ["web", "api", "ops"], withAi: true, limits: { budgetCents: 1 },
+      exit: ({ sandbox, command }) => ((sandbox === `${OPERATION}-web` || sandbox === `${OPERATION}-ops`) && command === "npm ci" ? 1 : 0),
+      prompt: async ({ tools }) => { await use(tools, "report_repo", { install: [], checks: [], outcome: "failed" }); },
+    });
+    await runEnvironmentSession(w.input);
+    expect(w.prompts()).toBeLessThanOrEqual(1);
+    expect(w.rows().find((row) => row["repo"] === "ops")).toMatchObject({ outcome: "needs_you", reason: "run_budget_used" });
   });
 });
 

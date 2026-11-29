@@ -435,6 +435,8 @@ export interface TaskFlowDeps {
    * A thrown readiness fault writes nothing; a returned refusal uses the existing refusal audit. Undefined lets the start go on. Absent: no check, exactly as before.
    */
   startModelCheck?: () => Promise<AgentXError | undefined>;
+  /** Marks the company as holding core tasks (what `startModelCheck` also does when it passes). A Get ready session whose model check is refused still starts, so it calls this itself. Absent: nothing to mark. */
+  markInUse?: () => Promise<void>;
   /**
    * The install's per-step model rule: the model each workflow step runs on, chosen as the step is handed to a worker and kept on the operation. Absent: every step runs on `modelAccess`'s one model, as before.
    * Where it answers, its route replaces `modelAccess.route()` for that step (the worker is told that route, and the model proxy's grant names it).
