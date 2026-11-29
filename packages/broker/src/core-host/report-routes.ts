@@ -113,9 +113,10 @@ async function mayFile(input: HostedReportInput, mayMove: boolean, taskId: strin
 export async function routeHostedReport(input: HostedReportInput): Promise<BrokerResponse> {
   try {
     const role = OrgRoleSchema.safeParse(input.role);
-    const admin = role.success && roleMay(role.data, "company.report");
+    const companyRole = role.success ? role.data : undefined;
+    const admin = roleMay(companyRole, "company.report");
     // Whether the person may move any task to another feature (a company owner or admin; the project's administrator is read live by `mayFile`): its own row, not the report's.
-    const mayMove = role.success && roleMay(role.data, "task.feature.move");
+    const mayMove = roleMay(companyRole, "task.feature.move");
     const features = createFeatureStore({ store: input.flow.store, companyId: input.companyId, audit: input.audit, now: input.now });
     const actor: FeatureActor = { type: "person", id: input.principal.personId };
 
