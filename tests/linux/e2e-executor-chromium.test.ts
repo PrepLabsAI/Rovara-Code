@@ -11,7 +11,7 @@ const why = (r: ProbeRun) => {
 const outOf = (r: ProbeRun) => { if (r.outDir === null) throw new Error(`the run was unavailable: ${why(r)}`); return r.outDir; };
 
 // Real Docker, the real executor image and a real Chromium on a per-run internal network. It runs only in the CI
-// `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE); everywhere else it skips.
+// `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE); everywhere else it skips.
 // Each run goes through the production Docker host (packages/verifier/src/host), the same code the worker uses.
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("executor image on an internal network", () => {
   afterAll(removeProbeDirs, 120_000);

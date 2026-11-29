@@ -536,7 +536,7 @@ describe("a round whose web and API groups come from one admission (Task 3.4)", 
   });
 
   it("requalifies a group against the runtime row of its own kind: a profile whose API row reports another environment than its web row is judged by the API row for the API group", async () => {
-    const apiEnvironment = { ci: true as const, trustNoticeShown: false as const, os: "linux 6.9.9", arch: "arm64", runtime: "node v22.23.2" };
+    const apiEnvironment = { ci: true as const, trustNoticeShown: false as const, os: "linux 6.9.9", arch: "x64", runtime: "node v22.23.2" };
     const rows = [webApiRow("web"), webApiRow("api", { runnerEnvironment: apiEnvironment, runnerEnvironmentDigest: shaCanonicalOf(apiEnvironment) })];
     const built = await builtWebAndApiAdmission({ registeredRuntimes: rows });
     const apiGroupId = built.groupOf("api")!;

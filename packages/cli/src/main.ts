@@ -580,9 +580,9 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
     .requiredOption("--endpoint <url>", "private IPv4 HTTP endpoint recorded for this host")
     .requiredOption("--generation <number>", "current worker generation")
     .requiredOption("--transport-correlation-id <uuid>", "current trusted worker/session correlation UUID")
-    .requiredOption("--profile <id>", "fixed runtime profile: linux-arm64-docker-v1, linux-x64-docker-v1, linux-arm64-web-api-v1, linux-x64-web-api-v1 or darwin-arm64-colima-v1")
+    .requiredOption("--profile <id>", "fixed runtime profile: linux-x64-docker-v1, linux-x64-web-api-v1 or darwin-arm64-colima-v1")
     .requiredOption("--out <path>", "new private file receiving the challenge, including its one-use secret")
-    .option("--instance-id <id>", "the EC2 instance whose private address is the endpoint (i-...); required for linux-arm64-docker-v1 and linux-x64-docker-v1, the profiles that become the project setup runtime")
+    .option("--instance-id <id>", "the EC2 instance whose private address is the endpoint (i-...); required for linux-x64-docker-v1, the profile that becomes the project setup runtime")
     .action(async (options: { bindingFile: string; endpoint: string; generation: string; transportCorrelationId: string; profile: string; out: string; instanceId?: string }, command: Command) => {
       const globals = globalOptions(command);
       const session = await adminSessionFor(globals.env);
@@ -1129,7 +1129,7 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
       const result = await runDeploy(deployOptions, dependencies.deploy ?? {}, { stderr: services.stderr });
       const runtimeQualification = result.settingsWritten ? {
         status: "manual-required",
-        reason: "deployment does not run a live installation qualification; use a dedicated Linux ARM64 verifier host",
+        reason: "deployment does not run a live installation qualification; use a dedicated Linux x64 verifier host",
         hostCommand: "docker exec --user node agentx-worker /usr/local/bin/node /opt/agentx/packages/verifier/dist/install-qualification-cli.js --challenge-file /mnt/agentx-runtime/evidence/runtime-install-challenge.json --evidence-root /mnt/agentx-runtime/evidence --out /mnt/agentx-runtime/evidence/runtime-install-proposal.json",
         registrationCommand: `agentx --env ${result.env} admin runtime-installation register --proposal-file ./runtime-install-proposal.json`,
         instructions: "docs/runtime-installation.md",
@@ -1148,7 +1148,7 @@ export function createCliProgram(dependencies: CliDependencies = {}): Command {
         if (result.missingParts.length > 0) lines.push(`Resume with: ${resumeCommand(deployOptions, result.missingParts)}`);
       } else {
         lines.push(
-          "The portable runtime is not live-qualified by deployment; use a dedicated Linux ARM64 verifier host.",
+          "The portable runtime is not live-qualified by deployment; use a dedicated Linux x64 verifier host.",
           `On that host: ${runtimeQualification!.hostCommand}`,
           "Copy the proposal back to this operator machine through the approved existing transfer process, then run:",
           `  ${runtimeQualification!.registrationCommand}`,

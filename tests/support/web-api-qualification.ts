@@ -21,7 +21,7 @@ export function webApiChallenge(now: number, overrides: Partial<RuntimeInstallCh
   return { schemaVersion: "runtime-install-challenge/v1", challengeId: "5d1f0f4e-3c2a-4b8e-9f64-7a1c2b3d4e5f", challengeSecret: `${"B".repeat(43)}=`,
     issuedAt: new Date(now - 60_000).toISOString(), expiresAt: new Date(now - 60_000 + WEB_API_CHALLENGE_LIFETIME_MS).toISOString(), issuedByOwnerKey: "admin", issuedBySubject: "admin",
     binding: { deploymentMode: "ec2-ebs", launchTemplateId: "lt-01234567", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-01234567" }], volumeSizeGiB: 32, volumeType: "gp3" },
-    setupCatalogId: "configured-setup", featureCatalogId: "configured-feature", profileId: "linux-arm64-web-api-v1", endpoint: "http://10.0.2.15:8080",
+    setupCatalogId: "configured-setup", featureCatalogId: "configured-feature", profileId: "linux-x64-web-api-v1", endpoint: "http://10.0.2.15:8080",
     generation: 3, transportCorrelationId: "7b0e9c52-6d41-4f1e-8a3b-2c5d6e7f8091",
     probeCorrelations: { sourceInterface: "a1b2c3d4-0001-4aaa-8bbb-000000000001", featurePositive: "a1b2c3d4-0002-4aaa-8bbb-000000000002", featureNegative: "a1b2c3d4-0003-4aaa-8bbb-000000000003" }, ...overrides };
 }
@@ -74,7 +74,7 @@ export function fakeLinuxEnvironment(now: number, overrides: Partial<WebApiQuali
   const entries = [...WEB_API_REQUIRED_PROBES.map((probe) => ({ path: webApiProbeAssetManifestPath(probe.probeId), sha256: probe.assetDigest })), ...qualificationAppEntries(),
     { path: "packages/verifier/dist/install-qualification.js", sha256: sha("code") }].sort((left, right) => left.path.localeCompare(right.path));
   const body = { schemaVersion: "installed-runtime-manifest/v1" as const, entries };
-  return { platform: "linux", arch: "arm64", nodeVersion: "v22.23.2", nodeExecPath: "/usr/local/bin/node", osRelease: "6.8.0-aws", now: () => now,
+  return { platform: "linux", arch: "x64", nodeVersion: "v22.23.2", nodeExecPath: "/usr/local/bin/node", osRelease: "6.8.0-aws", now: () => now,
     assertHostIdentity: () => undefined, observeManifest: async () => ({ ...body, sha256: sha(canonicalJson(body)) }), ...overrides };
 }
 

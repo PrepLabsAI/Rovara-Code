@@ -74,7 +74,7 @@ describe("test-deploy --check on the synthesized control-plane template", () => 
     const codes = Object.fromEntries(Object.values(CONTROL_PLANE_LAMBDAS).map(({ logicalId }) => [logicalId, "sha"]));
     const result = evaluateTestDeployCheck({
       headTemplate: head, deployedTemplate: reordered, lambdaCodeShas: codes, builtZipShas: codes,
-      catalogRows: ["web", "api"].map((kind) => ({ sk: `PROFILE#linux-arm64-web-api-v1#${kind}`, state: "READY", expiresAt: "2030-01-01T00:00:00.000Z" })),
+      catalogRows: ["web", "api"].map((kind) => ({ sk: `PROFILE#linux-x64-web-api-v1#${kind}`, state: "READY", expiresAt: "2030-01-01T00:00:00.000Z" })),
       runnerFacts: undefined, now: new Date("2026-10-20T00:00:00.000Z"),
     });
     // Only the runner is unknown; IAM and code are clean.

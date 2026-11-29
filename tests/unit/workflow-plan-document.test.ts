@@ -680,7 +680,7 @@ describe("the plan's e2e intent versions", () => {
   const sourceRefs = [{ path: "package.json", sha256: "b".repeat(64) }];
   const v2 = { schemaVersion: 2 as const, requestedTargetIds: ["web-1"], portableOperationRefs: [], mockFixtureRefs: [],
     accountContextRefs: [accountContext], scenarios: [scenario("web-1")], semanticExportDeltas: [],
-    applicationRuntimeRefs: [{ targetId: "web-1", applicationId: "orders", recipeDigest: "c".repeat(64), sourceRefs, runtimeProfileId: "linux-arm64-web-api-v1", accountProfileId: "synthetic" }],
+    applicationRuntimeRefs: [{ targetId: "web-1", applicationId: "orders", recipeDigest: "c".repeat(64), sourceRefs, runtimeProfileId: "linux-x64-web-api-v1", accountProfileId: "synthetic" }],
     runtimeAccountRefs: [{ applicationId: "orders", profileId: "synthetic", revision: 1, definitionDigest: "d".repeat(64) }],
     unavailableTargetRefs: [] };
   const render = (e2e: PlanDocument["e2e"]) => planDocumentMarkdown({ ...planDocument(), e2e }, { kind: "plan", version: 1, sha256: "c".repeat(64) });
@@ -704,7 +704,7 @@ describe("the plan's e2e intent versions", () => {
     expect(markdown).toBe(render(JSON.parse(JSON.stringify(v2)) as typeof v2));
     expect(markdown).toContain("- Application runtime references: `");
     expect(markdown).toContain("- Runtime account references: `");
-    expect(markdown).toContain('"runtimeProfileId":"linux-arm64-web-api-v1"');
+    expect(markdown).toContain('"runtimeProfileId":"linux-x64-web-api-v1"');
     expect(markdown).not.toContain("Required but currently unavailable targets");
     // The v1 lines come first and are the same as for a v1 intent.
     expect(markdown.split("\n").filter((entry) => entry.startsWith("- Scenario"))).toEqual(render(v1).split("\n").filter((entry) => entry.startsWith("- Scenario")));

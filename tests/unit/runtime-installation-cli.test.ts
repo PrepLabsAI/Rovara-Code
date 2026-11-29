@@ -21,7 +21,7 @@ const challenge = {
   },
   setupCatalogId: "setup-catalog-v1",
   featureCatalogId: "feature-catalog-v1",
-  profileId: "linux-arm64-docker-v1",
+  profileId: "linux-x64-docker-v1",
   endpoint: "http://10.0.1.12:8080/",
   generation: 1,
   transportCorrelationId: "22222222-2222-4222-8222-222222222222",
@@ -64,7 +64,7 @@ describe("runtime installation challenge CLI response", () => {
     await writeFile(bindingFile, JSON.stringify(challenge.binding), { mode: 0o600 });
     try {
       const fetcher = vi.fn<typeof fetch>(async () => new Response("{}", { status: 201 }));
-      const base = { controlPlaneUrl: "https://control.example", accessToken: "t", bindingFile, endpoint: challenge.endpoint, generation: challenge.generation, transportCorrelationId: challenge.transportCorrelationId, profileId: "linux-arm64-docker-v1" as const, outputFile: join(root, "c.json") };
+      const base = { controlPlaneUrl: "https://control.example", accessToken: "t", bindingFile, endpoint: challenge.endpoint, generation: challenge.generation, transportCorrelationId: challenge.transportCorrelationId, profileId: "linux-x64-docker-v1" as const, outputFile: join(root, "c.json") };
       await expect(requestRuntimeInstallChallenge(base, fetcher)).rejects.toThrow(/--instance-id/);
       await expect(requestRuntimeInstallChallenge({ ...base, instanceId: "ami-0123456789abcdef0" }, fetcher)).rejects.toThrow(/--instance-id/);
       expect(fetcher).not.toHaveBeenCalled();

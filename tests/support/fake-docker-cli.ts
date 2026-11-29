@@ -284,7 +284,7 @@ export function writeExecutorOutput(outDir: string, input: { exitCode: 0 | 1 | 2
   mkdirSync(join(outDir, "observations"), { recursive: true });
   writeFileSync(join(outDir, "executor-result.json"), JSON.stringify({ schemaVersion: "e2e-executor-result/v1", exitCode: input.exitCode, reason: input.reason,
     startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
-    node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: input.runId, groupId: input.groupId, shards: [] }));
+    node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "x64" }, runId: input.runId, groupId: input.groupId, shards: [] }));
   writeFileSync(join(outDir, "report.json"), "{}");
   writeFileSync(join(outDir, "secret.txt"), "unscanned output");
 }

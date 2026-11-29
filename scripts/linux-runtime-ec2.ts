@@ -1,8 +1,8 @@
 // #1199: CI's `linux-runtime` job on a temporary EC2 machine, launched for one run and terminated after it.
 //
 // Why: the suite needs a Linux kernel >= 5.9 with real Docker, and CodeBuild's ARM hosts run 4.14 (#1193). Since #1192 the job no longer runs on
-// every pull request; the release is to run it before it deploys (#1192 part 2). This is the runner that can do that: one Graviton machine running
-// Ubuntu 24.04 (GitHub's `ubuntu-24.04-arm` image is Ubuntu 24.04 too), driven over SSM Run Command: no SSH key, no inbound rule.
+// every pull request; the release is to run it before it deploys (#1192 part 2). This is the runner that can do that: one x86 machine running
+// Ubuntu 24.04 (the `linux-runtime` job runs on Ubuntu 24.04 x86 too), driven over SSM Run Command: no SSH key, no inbound rule.
 //
 // No drift from CI: the steps are READ from .github/workflows/ci.yml (the `linux-runtime` job of the checked-out commit) and run in order, as the
 // `runner` user with passwordless sudo, under bash -eo pipefail, with each step's own `env:`, RUNNER_TEMP and a GITHUB_ENV file between steps,
@@ -18,7 +18,7 @@
 //
 // Usage (the default AWS profile's account, us-east-1):
 //   node scripts/linux-runtime-ec2.ts setup                       the instance role + profile, security group (no inbound) and log group, idempotent
-//   node scripts/linux-runtime-ec2.ts run --commit <sha> [--instance-type m7g.2xlarge] [--keep-going] [--max-minutes 90] [--log-dir <dir>]
+//   node scripts/linux-runtime-ec2.ts run --commit <sha> [--instance-type m7i.2xlarge] [--keep-going] [--max-minutes 90] [--log-dir <dir>]
 //   node scripts/linux-runtime-ec2.ts plan --commit <sha>         print the bootstrap and step scripts it would send, launch nothing
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -28,9 +28,9 @@ import { parse as parseYaml } from "yaml";
 export const RUNNER_NAME = "rovara-linux-runtime-ci";
 export const PURPOSE_TAG = { key: "rovara:purpose", value: "linux-runtime" } as const;
 export const LOG_GROUP = "/rovara/linux-runtime-ci";
-export const DEFAULT_INSTANCE_TYPE = "m7g.2xlarge";
+export const DEFAULT_INSTANCE_TYPE = "m7i.2xlarge";
 export const DEFAULT_REPOSITORY = "PrepLabsAI/Rovara-Code";
-export const AMI_PARAMETER = "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id";
+export const AMI_PARAMETER = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id";
 const WORK = "/var/tmp/rovara";
 const REPO_DIR = "/home/runner/repo";
 const SHA = /^[0-9a-f]{40}$/u;
@@ -162,8 +162,8 @@ export function bootstrapScript(repository: string, commit: string): string {
     `mkdir -p ${WORK}/steps ${WORK}/runner-temp && : > ${WORK}/github-env && chown -R runner:runner ${WORK}`,
     `sudo -u runner -H bash -euxo pipefail -c ${shellQuote(`git init -q ${REPO_DIR} && cd ${REPO_DIR} && git remote add origin https://github.com/${repository}.git && git fetch -q --depth 2 origin ${commit} && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = ${commit}`)}`,
     `NODE_VERSION=$(tr -d 'v \\n' < ${REPO_DIR}/.node-version)`,
-    'curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-arm64.tar.xz" | tar -xJ -C /opt',
-    'ln -sfn "/opt/node-v${NODE_VERSION}-linux-arm64" /opt/node',
+    'curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" | tar -xJ -C /opt',
+    'ln -sfn "/opt/node-v${NODE_VERSION}-linux-x64" /opt/node',
     "/opt/node/bin/node --version && docker version --format '{{.Server.Version}}' && uname -r",
   ].join("\n");
 }

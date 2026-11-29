@@ -112,7 +112,7 @@ export async function browserWorld(options: BrowserWorldOptions) {
     }
     return found;
   };
-  const READY = [{ kind: "web" as const, profileId: "linux-arm64-web-api-v1" }];
+  const READY = [{ kind: "web" as const, profileId: "linux-x64-web-api-v1" }];
   const routes = createCoreDevRoutes({
     app, companyOf: async (caller): Promise<CompanyMembership | undefined> => { const found = people.get(caller.principal.personId); return found === undefined ? undefined : { companyId: found.companyId, role: found.role }; },
     wiring: (runtime) => ({

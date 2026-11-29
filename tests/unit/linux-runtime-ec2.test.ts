@@ -13,7 +13,7 @@ const job = (steps: string): string => `jobs:\n  linux-runtime:\n    runs-on: x\
 
 describe("the runner's arguments", () => {
   it("reads run with its defaults and flags, and refuses what it cannot use", () => {
-    expect(parseArgs(["run", "--commit", COMMIT])).toMatchObject({ command: "run", commit: COMMIT, instanceType: "m7g.2xlarge", region: "us-east-1", keepGoing: false, maxMinutes: 90, volumeGb: 60 });
+    expect(parseArgs(["run", "--commit", COMMIT])).toMatchObject({ command: "run", commit: COMMIT, instanceType: "m7i.2xlarge", region: "us-east-1", keepGoing: false, maxMinutes: 90, volumeGb: 60 });
     expect(parseArgs(["run", "--commit", COMMIT, "--instance-type", "c7g.4xlarge", "--keep-going", "--max-minutes", "60", "--subnet", "subnet-1"])).toMatchObject({ instanceType: "c7g.4xlarge", keepGoing: true, maxMinutes: 60, subnet: "subnet-1" });
     expect(parseArgs(["setup"]).command).toBe("setup");
     expect(() => parseArgs(["run"])).toThrow(/--commit/u);
@@ -179,7 +179,7 @@ describe("one run", () => {
     const report = await runOnEc2(OPTIONS, d);
     expect(report).toMatchObject({ ok: true, instanceId: "i-0123456789abcdef0", files: [{ file: "tests/linux/a.test.ts", outcome: "passed" }] });
     const launch = aws.calls.find((call) => call[1] === "run-instances")!;
-    expect(launch).toEqual(expect.arrayContaining(["--instance-initiated-shutdown-behavior", "terminate", "--subnet-id", "subnet-b", "--security-group-ids", "sg-1", "--instance-type", "m7g.2xlarge"]));
+    expect(launch).toEqual(expect.arrayContaining(["--instance-initiated-shutdown-behavior", "terminate", "--subnet-id", "subnet-b", "--security-group-ids", "sg-1", "--instance-type", "m7i.2xlarge"]));
     expect(launch.join(" ")).toContain("Key=rovara:purpose,Value=linux-runtime");
     expect(launch.join(" ")).toContain("HttpTokens=required");
     expect(launch[launch.indexOf("--user-data") + 1]).toContain("shutdown -h +90");

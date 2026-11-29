@@ -109,7 +109,7 @@ export function assertAgentProbeAssetMatchesPin(required: (typeof WEB_API_REQUIR
 }
 
 /**
- * Loads exactly the probe assets `linux-arm64-web-api-v1` requires (the auth and tenant probes belong to a later milestone), each bound
+ * Loads exactly the probe assets `linux-x64-web-api-v1` requires (the auth and tenant probes belong to a later milestone), each bound
  * to its fixed identity and to the digest pinned in contracts. The qualification ids are the asset file names, `web-csv-positive-v1` for `web-csv-positive/v1`.
  */
 export function loadWebApiQualificationProbeAssets(root = join(dirname(fileURLToPath(import.meta.url)), "../assets/application-runtime-v1/probes")): readonly E2EWebApiQualificationProbeAsset[] {

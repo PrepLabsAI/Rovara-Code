@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ec2WorkerUserData, type Ec2WorkerBootConfig } from "../../packages/contracts/src/session.js";
 
-// Runs the EC2 boot script for real in a privileged Amazon Linux 2023 container on arm64: a loop
+// Runs the EC2 boot script for real in a privileged Amazon Linux 2023 container on amd64: a loop
 // device stands in for the EBS volume, and mkfs, blkid and mount are the real tools. Only the AWS,
 // Docker and systemd boundaries are shims. Opt in with AGENTX_BOOT_SCRIPT_DOCKER=1; it needs Docker
 // with privileged containers.
@@ -213,7 +213,7 @@ async function boot(bootConfig: Ec2WorkerBootConfig, volumeState: "blank" | "exi
   // Already base64 gzip, exactly what RunInstances receives (#229).
   const userData = ec2WorkerUserData(bootConfig, script);
   const result = spawnSync("docker", [
-    "run", "--rm", "--privileged", "--platform", "linux/arm64",
+    "run", "--rm", "--privileged", "--platform", "linux/amd64",
     "--env", `VOLUME_STATE=${volumeState}`,
     "--env", `DNF_FAILURES=${faults.dnfFailures ?? ""}`,
     "--env", `DOCKER_PULL_FAILURES=${faults.pullFailures ?? 0}`,
@@ -258,9 +258,9 @@ function expectBackoff(sleeps: number[], retries: number) {
   });
 }
 
-describe.skipIf(!ENABLED)("EC2 boot script on arm64", () => {
+describe.skipIf(!ENABLED)("EC2 boot script on amd64", () => {
   beforeAll(() => {
-    execFileSync("docker", ["build", "--platform", "linux/arm64", "--tag", IMAGE, "-"], {
+    execFileSync("docker", ["build", "--platform", "linux/amd64", "--tag", IMAGE, "-"], {
       input: "FROM public.ecr.aws/amazonlinux/amazonlinux:2023\nRUN dnf install -y e2fsprogs xfsprogs util-linux procps-ng && dnf clean all && mkdir -p /etc/systemd/system\n",
       stdio: ["pipe", "ignore", "pipe"],
       timeout: 300_000,

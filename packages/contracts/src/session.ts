@@ -393,7 +393,7 @@ export function workerInvokeToken(payload: string, signature: Uint8Array): strin
 const SHELL_SAFE = /^[A-Za-z0-9._:/@+=-]+$/;
 
 /** The one profile the worker's opt-in boot qualification runs: the web/API runtime. */
-export const E2E_QUALIFICATION_PROFILE_ID = "linux-arm64-web-api-v1";
+export const E2E_QUALIFICATION_PROFILE_ID = "linux-x64-web-api-v1";
 /** The unique ID of the worker instance role (`iam:GetRole` RoleId), the first half of that role's `${aws:userid}` on an instance. */
 export const E2E_QUALIFICATION_ROLE_ID_PATTERN = /^AROA[A-Z0-9]{12,}$/;
 export const E2E_QUALIFICATION_INSTANCE_ID_PATTERN = /^i-[0-9a-f]{8,17}$/;

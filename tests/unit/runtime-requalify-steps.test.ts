@@ -96,7 +96,7 @@ describe("the runner is booted as the challenge says (live finding: host-identit
     return Object.fromEntries([...script.matchAll(/^export (\w+)='([^']*)'$/gm)].map((match) => [match[1]!, match[2]!]));
   };
   const hostIdentityMatches = (environment: Record<string, string>, challenge: { transportCorrelationId: string; generation: number }): boolean => {
-    try { assertRuntimeInstallationHostIdentity("linux-arm64-web-api-v1", challenge as never, environment); return true; }
+    try { assertRuntimeInstallationHostIdentity("linux-x64-web-api-v1", challenge as never, environment); return true; }
     catch (error) { return !/boot-injected workspace identity and generation/.test((error as Error).message); }
   };
 
@@ -155,7 +155,7 @@ describe("a run that started before the workspace id and generation were recorde
 describe("single flight and the cost guard", () => {
   it("does nothing when another run holds the lock, and does not take or release its lock", async () => {
     oldInstallation();
-    cloud.ddb.set("RUNTIME_REQUALIFY#linux-arm64-web-api-v1|LOCK", { entityType: "RUNTIME_REQUALIFY_LOCK", runId: randomUUID(), acquiredAt: new Date(cloud.clock).toISOString(), expiresAt: new Date(cloud.clock + HOUR).toISOString() });
+    cloud.ddb.set("RUNTIME_REQUALIFY#linux-x64-web-api-v1|LOCK", { entityType: "RUNTIME_REQUALIFY_LOCK", runId: randomUUID(), acquiredAt: new Date(cloud.clock).toISOString(), expiresAt: new Date(cloud.clock + HOUR).toISOString() });
     const other = cloud.lock()?.["runId"];
     const { run } = await renew();
     expect(run.trace).toEqual(["Lock", "LockChoice", "NotAcquired"]);

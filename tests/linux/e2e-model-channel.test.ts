@@ -18,7 +18,7 @@ import { APP_NODE_IMAGE, EXECUTOR_IMAGE, linuxRunInput } from "../support/linux-
 
 const sha256 = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 
-// Task 4.3a, test case 15. It runs only in CI's `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1, the executor image built there, and the container firewall boot.sh
+// Task 4.3a, test case 15. It runs only in CI's `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1, the executor image built there, and the container firewall boot.sh
 // installs), with a scripted model route and ROVARA_E2E_SCRIPTED_MODEL=1 in the session's environment. The production Docker host starts the app and an executor container
 // from the real executor image; the executor container's command is replaced by a test-only entry (a derived image, so the host, the mount and the walls are the production ones)
 // that makes the three calls an agent step makes over the mounted socket: a step marker, a model call, an end marker.

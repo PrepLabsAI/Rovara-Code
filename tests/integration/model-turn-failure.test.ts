@@ -203,7 +203,7 @@ describe("a planning run whose answer AgentX cannot read as a plan", () => {
       accountContextRefs: [{ applicationId: "orders", profileId: "synthetic", sourcePath: "package.json", sourceSha256: "a".repeat(64) }],
       scenarios: [scenario], semanticExportDeltas: [],
       applicationRuntimeRefs: [{ targetId: "web-1", applicationId: "orders", recipeDigest: "c".repeat(64), sourceRefs: [{ path: "package.json", sha256: "b".repeat(64) }],
-        runtimeProfileId: "linux-arm64-web-api-v1", accountProfileId: "synthetic" }],
+        runtimeProfileId: "linux-x64-web-api-v1", accountProfileId: "synthetic" }],
       runtimeAccountRefs: [{ applicationId: "orders", profileId: "synthetic", revision: 1, definitionDigest: "d".repeat(64) }], unavailableTargetRefs: [] };
     const v1 = { schemaVersion: 1 as const, requestedTargetIds: ["web-1"], accountContextRefs: v2.accountContextRefs, scenarios: [scenario], semanticExportDeltas: [] };
 
