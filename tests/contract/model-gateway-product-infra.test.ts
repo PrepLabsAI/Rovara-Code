@@ -88,6 +88,15 @@ describe("off unless configured", () => {
     const filter = Object.values(openRouterOn.Resources).find((resource) => resource.Type === "AWS::Logs::MetricFilter" && JSON.stringify(resource.Properties).includes("OpenRouterListFetched"));
     expect(JSON.stringify(filter?.Properties)).toContain("openrouter_catalog_fetched");
   });
+  it("tells the daily price job to fetch OpenRouter's list only where openrouter is switched on", () => {
+    const fetchEnv = (t: { Resources: Record<string, Resource> }) => {
+      const task = Object.values(t.Resources).find((r) => r.Type === "AWS::ECS::TaskDefinition" && JSON.stringify(r.Properties).includes('"price-fetch"'))!;
+      const container = (task.Properties.ContainerDefinitions as Array<{ Environment: Array<{ Name: string; Value: unknown }> }>)[0]!;
+      return Object.fromEntries(container.Environment.map((entry) => [entry.Name, entry.Value]));
+    };
+    expect(fetchEnv(on)).not.toHaveProperty("GATEWAY_AI_SOURCE_KINDS");
+    expect(fetchEnv(openRouterOn)).toMatchObject({ GATEWAY_AI_SOURCE_KINDS: "openrouter", GATEWAY_MODE: "price-fetch" });
+  });
   it("repeats the process's literals (deploy.ts, product-seal.ts)", () => {
     expect(MODEL_GATEWAY_EVAL_STAGE_INDEXES).toEqual(GATEWAY_EVAL_STAGE_INDEXES);
     expect(PRODUCT_KEY_PURPOSE).toBe(GATEWAY_PURPOSE);
