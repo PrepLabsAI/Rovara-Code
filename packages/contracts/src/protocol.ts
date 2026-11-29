@@ -25,6 +25,7 @@ import { WorkflowFixPayloadSchema } from "./rovara-code.js";
 import { LiveSteerPayloadSchema } from "./live-steer.js";
 import { WIKI_BUILD_FEATURE, WikiBuildWireSchema } from "./wiki-build.js";
 import { PREPARE_BEST_EFFORT_FEATURE } from "./setup-outcome.js";
+import { WORKING_BRANCH_PATTERN } from "./working-branch.js";
 import { PREPARE_PINS_FEATURE, PreparePinsSchema, SETUP_AGENT_FEATURE, SETUP_CARRY_OVER_FEATURE, SetupAgentWireSchema } from "./setup-run.js";
 import { NIGHTLY_RUN_FEATURE, NightlyRunPayloadSchema } from "./nightly-run.js";
 import { GENERAL_FAKES_FEATURE, GeneralFakesPayloadSchema } from "./general-fakes.js";
@@ -794,7 +795,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
             "body exceeds 32768 UTF-8 bytes",
           )
           .optional(),
-        headBranch: z.string().regex(/^agentx\/[0-9a-f-]{36}$/i),
+        headBranch: z.string().regex(WORKING_BRANCH_PATTERN),
         repositoryGrant: z.string().min(1),
         mode: z.enum(["create", "replace", "revert"]).default("create"),
         targetPullRequestNumber: z.number().int().positive().optional(),
@@ -876,7 +877,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
         project: StoredProjectDefinitionSchema,
         repository: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
         pullRequestNumber: z.number().int().positive(),
-        headBranch: z.string().regex(/^agentx\/[0-9a-f-]{36}$/i),
+        headBranch: z.string().regex(WORKING_BRANCH_PATTERN),
         baseBranch: z.string().min(1).max(255),
         expectedHeadCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
         repositoryGrant: z.string().min(1),

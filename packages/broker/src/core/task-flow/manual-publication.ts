@@ -1,5 +1,5 @@
 // The retired manual open-PR route, on the existing core publication operation and request record.
-import { DeveloperPullRequestRequestSchema, codeBuildGatesOf, agentXError, type RepositoryDefinition } from "@agentx/contracts";
+import { workingBranchName, redactText, DeveloperPullRequestRequestSchema, codeBuildGatesOf, agentXError, type RepositoryDefinition } from "@agentx/contracts";
 import { stageAudit } from "./admission.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { CLOSED_TASK, loadTaskAsOwner, parseBody, requireMayStartWork } from "./owner-round.js";
@@ -37,7 +37,8 @@ export async function startManualPublication(deps: TaskFlowDeps, caller: TaskCal
   if (task.closedAt !== undefined || workspace.status === "CLOSED") throw agentXError("CONFIG_INVALID", CLOSED_TASK);
   await requireMayStartWork(deps, task);
   const operationId = newId(deps);
-  const headBranch = `agentx/${operationId}`;
+  // The name is public in the customer's repository: made from the redacted title, like the task's own.
+  const headBranch = workingBranchName({ title: redactText(request.title), operationId });
   const accepted = await acceptStep(deps, {
     by: caller.principal.personId, task, workspace, operationId, requestId: request.requestId, kind: "publish", prompt: "publish", extraActions: ["pull-request", "codebuild"],
     publication: { repository: repository.name, repositoryUrl: repository.url, headBranch, baseBranch: repository.defaultBranch, title: request.title, body: request.body ?? "", draft: request.draft, codeBuildGates: codeBuildGatesOf(repository) },

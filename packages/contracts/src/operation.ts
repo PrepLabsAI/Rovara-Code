@@ -1,3 +1,4 @@
+import { WORKING_BRANCH_PATTERN } from "./working-branch.js";
 import {ModelFallbacksSchema} from "./stage-model-shared.js";
 import { Buffer } from "node:buffer";
 import { z } from "zod";
@@ -173,7 +174,7 @@ export const PullRequestResultSchema = z
     repository: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
     number: z.number().int().positive(),
     url: z.string().url().refine((value) => new URL(value).protocol === "https:", "URL must use HTTPS"),
-    headBranch: z.string().regex(/^agentx\/[0-9a-f-]{36}$/i),
+    headBranch: z.string().regex(WORKING_BRANCH_PATTERN),
     baseBranch: z.string().min(1).max(255),
     commit: z.string().regex(/^[a-f0-9]{40,64}$/),
     checks: z.array(PublicationCheckResultSchema).max(64),
@@ -191,7 +192,7 @@ export const PullRequestLifecycleResultSchema = z
     number: z.number().int().positive(),
     url: z.string().url().refine((value) => new URL(value).protocol === "https:", "URL must use HTTPS"),
     state: z.enum(["open", "closed", "merged"]),
-    headBranch: z.string().regex(/^agentx\/[0-9a-f-]{36}$/i),
+    headBranch: z.string().regex(WORKING_BRANCH_PATTERN),
     baseBranch: z.string().min(1).max(255),
     previousCommit: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
     commit: z.string().regex(/^[a-f0-9]{40,64}$/),

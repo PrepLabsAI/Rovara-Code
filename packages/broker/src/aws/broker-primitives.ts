@@ -1,5 +1,5 @@
 // Pure request parsing, DynamoDB key/record helpers, project model resolution, and workspace/membership readers (extracted from aws/broker.ts).
-import { agentXError, type OrgId, type ChannelBinding, channelBindingKey, type ChannelSpaceRef, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_FREE_LIMITS, E2EPolicySchema, type E2ESetupProposal, legacyWorkspaceProjectIndexAttributes, modelKey, type ModelRef, type ModelSelection, OrgIdSchema, type ProjectModelOptions, ProjectModelOptionsSchema, ProjectModelSelectionRequestSchema, readChannelBindingItem, sharedTaskKey, type SharedTaskRecord, SharedTaskRecordSchema, SLACK_CHANNEL, unhandledDeploymentMode, type WorkspaceInstance, WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contracts";
+import { WORKING_BRANCH_PATTERN, agentXError, type OrgId, type ChannelBinding, channelBindingKey, type ChannelSpaceRef, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_FREE_LIMITS, E2EPolicySchema, type E2ESetupProposal, legacyWorkspaceProjectIndexAttributes, modelKey, type ModelRef, type ModelSelection, OrgIdSchema, type ProjectModelOptions, ProjectModelOptionsSchema, ProjectModelSelectionRequestSchema, readChannelBindingItem, sharedTaskKey, type SharedTaskRecord, SharedTaskRecordSchema, SLACK_CHANNEL, unhandledDeploymentMode, type WorkspaceInstance, WorkspaceInstanceSchema, workspaceRecordFields } from "@agentx/contracts";
 import { type SlackChannelBinding, type SlackThread } from "./slack-broker-events.js";
 import { type AwsBrokerDependencies, type AwsBrokerInput, type MembershipRecord, PROJECT_SETUP_CAPTURE_POLICY, type ProjectModelSelectionRecord, type PullRequestRecord, type RegisteredProjectRecord } from "./broker-types.js";
 import { e2eAgentRoutePolicyLimits, planE2EAgentRoute, type PlannedE2EAgentRoute } from "../e2e/model-route-registry.js";
@@ -7,13 +7,15 @@ import { untestedRouteSentence } from "../e2e/model-checks.js";
 import { CredentialRegistry } from "./credentials.js";
 import { dynamoTurnRecordSource, TurnRecordExport, workspaceProjectReader } from "./turns.js";
 import { CatalogCache } from "@agentx/gateway";
-import { type CallbackClaims, getItem, type OperationRecord, requireOperation } from "./cancellation.js";
+import { type CallbackClaims, getItem, type OperationRecord } from "./cancellation.js";
 import { type DeveloperTaskPointerRecord, type DeveloperTaskRecord, taskKey, taskOwnerKey, taskPointerKey } from "../developer/task-records.js";
 import { type CompanyMembershipReader, ownPartitionRow, readTaskLegacyProject, recordInCompany } from "./company-check.js";
 import { createSlackLinkCodes, slackBindingCompany } from "./slack-person.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import { grantKeyFor, latestRevisionRowFor, namedCompany, noCompanyRefusal, requireNamedCompany } from "./company-layout.js";
 import { isCoreWorkspace } from "./engine-boundary.js";
+import { queryAllItems } from "./admin-reads.js";
+import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js";
 import { slackThreadKey } from "./failed-preparation.js";
 import { companyThenInstallLinkCodes, installAdapterLinkCodes } from "./link-page-codes.js";
 import { type ChannelAdapterDependencies, getChannelAdapter } from "./channel-adapters.js";
@@ -402,6 +404,13 @@ export async function requirePullRequest(
   return record;
 }
 
+/** The workspace's publish operation that stored `branch` as its head branch (a workspace of the core is never read here, as `requireOperation`). Undefined when none did. */
+async function publicationOperationOfBranch(dependencies: AwsBrokerDependencies, workspaceId: string, branch: string): Promise<OperationRecord | undefined> {
+  if (await isCoreWorkspace(dependencies, workspaceId)) throw agentXError("NOT_FOUND", NOT_ON_THE_CORE_YET);
+  const items = await queryAllItems(dependencies, `WORKSPACE#${workspaceId}`, "OPERATION#");
+  return (items as unknown as OperationRecord[]).find((item) => item.entityType === "OPERATION" && item.kind === "publish" && item.status === "SUCCEEDED" && item.publication?.headBranch === branch);
+}
+
 export async function adoptLegacyPullRequest(
   dependencies: AwsBrokerDependencies,
   workspaceId: string,
@@ -409,11 +418,11 @@ export async function adoptLegacyPullRequest(
   repositoryUrl: string,
   remote: Awaited<ReturnType<GitHubAppCredentialProvider["getPullRequest"]>>,
 ): Promise<PullRequestRecord> {
-  const match = /^agentx\/([0-9a-f-]{36})$/iu.exec(remote.headBranch);
-  if (!match?.[1]) throw agentXError("NOT_FOUND", "pull request is not owned by this AgentX workspace");
-  const operation = await requireOperation(dependencies, workspaceId, match[1]);
+  if (!WORKING_BRANCH_PATTERN.test(remote.headBranch)) throw agentXError("NOT_FOUND", "pull request is not owned by this AgentX workspace");
+  // W-BRANCH: the branch no longer holds the operation's id, so the operation is found by the branch it STORED (`publication.headBranch`), among this workspace's own operations.
+  const operation = await publicationOperationOfBranch(dependencies, workspaceId, remote.headBranch);
   if (
-    operation.kind !== "publish" || operation.status !== "SUCCEEDED" || !operation.publication ||
+    operation === undefined || operation.kind !== "publish" || operation.status !== "SUCCEEDED" || !operation.publication ||
     operation.publication.repository !== repository || operation.publication.repositoryUrl !== repositoryUrl ||
     operation.publication.headBranch !== remote.headBranch || operation.publication.baseBranch !== remote.baseBranch
   ) {

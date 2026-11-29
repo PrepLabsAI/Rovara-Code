@@ -14,6 +14,15 @@ describe("manual publication on core", () => {
     await expect(startManualPublication(h.deps, caller, TASK_ID, { ...ask, body: "Changed" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
     expect(await operationsOf(h)).toHaveLength(1);
   });
+  it("names the branch from the REDACTED title (W-BRANCH): a secret in the title never reaches the public branch name", async () => {
+    const secret = `ghp_${"A1b2C3d4E5".repeat(4)}`;
+    const { h, caller } = await seed({ workflow: null });
+    const operation = await startManualPublication(h.deps, caller, TASK_ID, { ...ask, title: `Rotate ${secret} in CI` });
+    const branch = (operation.publication as { headBranch: string }).headBranch;
+    expect(branch).toMatch(/^rovara\/rotate-redacted-in-ci-[0-9a-f]{6}$/u);
+    expect(branch.toLowerCase()).not.toContain(secret.toLowerCase().slice(0, 12));
+  });
+
   it("refuses workflow bypass and a repository absent from the pinned project", async () => {
     const workflow = await seed();
     await expect(startManualPublication(workflow.h.deps, workflow.caller, TASK_ID, ask)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
