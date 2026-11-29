@@ -60,27 +60,28 @@ export function launchGuard(inner: AwsRunner): AwsRunner & { launched(): readonl
   let count = 0;
   const allowedInstanceTypes = new Set(LAUNCH_SIZES.map((id) => MACHINE_LAUNCH_TYPES[id]!.instanceType));
   const ours = (ids: readonly string[]): boolean => ids.length > 0 && ids.every((id) => launched.includes(id));
+  const checkStart = (args: readonly string[]): number => {
+    const asked = Number(valueAfter(args, "--count"));
+    if (!Number.isInteger(asked) || asked < 1 || count + asked > MAX_MACHINES) throw new RefusedCall(`a run starts at most ${String(MAX_MACHINES)} machines`);
+    if (!allowedInstanceTypes.has(valueAfter(args, "--instance-type") ?? "")) throw new RefusedCall("that machine type is not one this script starts");
+    if (!(valueAfter(args, "--tag-specifications") ?? "").includes(`Key=${MEASURE_TAG},`)) throw new RefusedCall("machines must be tagged for this run");
+    return asked;
+  };
+  const checkOwnership = (verb: string, args: readonly string[]): void => {
+    const ids = verb === "ec2 get-console-output" ? [valueAfter(args, "--instance-id") ?? ""] : args.slice(args.indexOf("--instance-ids") + 1).filter((a) => a.startsWith("i-"));
+    if ((verb === "ec2 terminate-instances" || verb === "ec2 describe-instances" || verb === "ec2 get-console-output") && !ours(ids)) throw new RefusedCall("only machines this run started can be read or stopped");
+  };
   return {
     launched: () => launched,
     async aws(args) {
       const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
       if (!LAUNCH_VERBS.has(verb)) throw new RefusedCall(`"aws ${verb.trim()}" is not a call this script makes`);
-      if (verb === "ec2 run-instances") {
-        const asked = Number(valueAfter(args, "--count"));
-        if (!Number.isInteger(asked) || asked < 1 || count + asked > MAX_MACHINES) throw new RefusedCall(`a run starts at most ${String(MAX_MACHINES)} machines`);
-        if (!allowedInstanceTypes.has(valueAfter(args, "--instance-type") ?? "")) throw new RefusedCall("that machine type is not one this script starts");
-        if (!(valueAfter(args, "--tag-specifications") ?? "").includes(`Key=${MEASURE_TAG},`)) throw new RefusedCall("machines must be tagged for this run");
-        count += asked;
-        const answer = (await inner.aws(args)) as { Instances?: Array<{ InstanceId?: unknown }> };
-        for (const instance of answer.Instances ?? []) if (typeof instance.InstanceId === "string") launched.push(instance.InstanceId);
-        return answer;
-      }
-      if (verb === "ec2 terminate-instances" || verb === "ec2 describe-instances") {
-        const ids = args.slice(args.indexOf("--instance-ids") + 1).filter((a) => a.startsWith("i-"));
-        if (!ours(ids)) throw new RefusedCall("only machines this run started can be read or stopped");
-      }
-      if (verb === "ec2 get-console-output" && !ours([valueAfter(args, "--instance-id") ?? ""])) throw new RefusedCall("only machines this run started can be read or stopped");
-      return inner.aws(args);
+      if (verb !== "ec2 run-instances") { checkOwnership(verb, args); return inner.aws(args); }
+      const asked = checkStart(args);
+      count += asked;
+      const answer = (await inner.aws(args)) as { Instances?: Array<{ InstanceId?: unknown }> };
+      for (const instance of answer.Instances ?? []) if (typeof instance.InstanceId === "string") launched.push(instance.InstanceId);
+      return answer;
     },
   };
 }
@@ -357,83 +358,109 @@ async function imageStoredMiB(ctx: LaunchContext): Promise<number | null> {
   } catch { return null; }
 }
 
-export async function runLaunch(ctx: LaunchContext): Promise<{ report: Omit<LaunchReport, "region" | "environment" | "accountEnding" | "at">; failed: boolean }> {
+/** What the run has seen of its machines so far. */
+interface Watch {
+  ids: string[];
+  running: Map<string, number>;
+  markers: Map<string, Record<string, string>>;
+  gone: Set<string>;
+  problems: string[];
+}
+
+const failedRun = (args: LaunchArgs, plan: LaunchPlan | null, problems: string[]): { report: RunReport; failed: boolean } =>
+  ({ report: { schemaVersion: 1, plan, planOnly: args.plan, machines: [], summary: summaryOf([]), runCostUsd: null, problems }, failed: true });
+
+type RunReport = Omit<LaunchReport, "region" | "environment" | "accountEnding" | "at">;
+
+/** What would be started, read from the installation (its launch template, a subnet, the x86 image) without starting anything. */
+async function resolvePlan(ctx: LaunchContext): Promise<LaunchPlan | string> {
   const { args, runner } = ctx;
-  const problems: string[] = [];
-  const instanceType = MACHINE_LAUNCH_TYPES[args.size]!.instanceType;
   const outputs = await stackOutputs(ctx);
   const launchTemplateId = outputs["Ec2WorkerLaunchTemplateId"];
   const subnet = args.subnet ?? firstSubnet(outputs["Ec2WorkerSubnets"]);
-  if (launchTemplateId === undefined || subnet === undefined) {
-    problems.push("the installation's launch template or worker subnets could not be read from its stacks (pass --subnet to name a subnet)");
-    return { report: { schemaVersion: 1, plan: null, planOnly: args.plan, machines: [], summary: summaryOf([]), runCostUsd: null, problems }, failed: true };
-  }
+  if (launchTemplateId === undefined || subnet === undefined) return "the installation's launch template or worker subnets could not be read from its stacks (pass --subnet to name a subnet)";
   const ami = ((await runner.aws(["ssm", "get-parameter", "--name", MACHINE_LAUNCH_AMI_PARAMETERS.x86_64, "--region", args.region, "--query", "Parameter"])) as { Value?: string } | null)?.Value;
-  if (ami === undefined || !/^ami-[0-9a-f]{8,17}$/u.test(ami)) {
-    problems.push("the x86 machine image could not be read");
-    return { report: { schemaVersion: 1, plan: null, planOnly: args.plan, machines: [], summary: summaryOf([]), runCostUsd: null, problems }, failed: true };
-  }
-  const plan: LaunchPlan = { size: args.size, instanceType, count: args.count, image: imageShown(args.image), imageStoredMiB: await imageStoredMiB(ctx), launchTemplateId, subnet, ami, hourlyUsd: MACHINE_HOURLY_USD[instanceType] ?? null, probeMiB: args.probeMiB, timeoutMin: args.timeoutMin };
-  if (args.plan) return { report: { schemaVersion: 1, plan, planOnly: true, machines: [], summary: summaryOf([]), runCostUsd: null, problems }, failed: false };
+  if (ami === undefined || !/^ami-[0-9a-f]{8,17}$/u.test(ami)) return "the x86 machine image could not be read";
+  const instanceType = MACHINE_LAUNCH_TYPES[args.size]!.instanceType;
+  return { size: args.size, instanceType, count: args.count, image: imageShown(args.image), imageStoredMiB: await imageStoredMiB(ctx), launchTemplateId, subnet, ami, hourlyUsd: MACHINE_HOURLY_USD[instanceType] ?? null, probeMiB: args.probeMiB, timeoutMin: args.timeoutMin };
+}
 
+async function startMachines(ctx: LaunchContext, plan: LaunchPlan, watch: Watch): Promise<void> {
+  const { args } = ctx;
+  const started = (await ctx.runner.aws([
+    "ec2", "run-instances", "--region", args.region, "--launch-template", `LaunchTemplateId=${plan.launchTemplateId},Version=$Latest`, "--image-id", plan.ami, "--instance-type", plan.instanceType,
+    "--subnet-id", plan.subnet, "--count", String(args.count), "--instance-initiated-shutdown-behavior", "terminate",
+    "--tag-specifications", `ResourceType=instance,Tags=[{Key=${MEASURE_TAG},Value=${ctx.runId}},{Key=Name,Value=${MEASURE_TAG}}]`,
+    "--user-data", bootScript({ runId: ctx.runId, image: args.image, region: args.region, probeMiB: args.probeMiB, timeoutMin: args.timeoutMin }),
+  ])) as { Instances?: Array<{ InstanceId?: string }> };
+  for (const instance of started.Instances ?? []) if (typeof instance.InstanceId === "string") watch.ids.push(instance.InstanceId);
+  if (watch.ids.length === 0) watch.problems.push("no machine was started");
+}
+
+const markGone = (watch: Watch, seen: ReturnType<typeof stateOf>): void => { for (const machine of seen) if (machine.state === "terminated" || machine.state === "shutting-down") watch.gone.add(machine.id); };
+
+/** One look at the machines: which are running or gone, and what each has written to its console. */
+async function observe(ctx: LaunchContext, watch: Watch): Promise<void> {
+  const seen = stateOf(await ctx.runner.aws(["ec2", "describe-instances", "--region", ctx.args.region, "--instance-ids", ...watch.ids]));
+  for (const machine of seen) if (machine.state === "running" && !watch.running.has(machine.id)) watch.running.set(machine.id, ctx.now() / 1000);
+  markGone(watch, seen);
+  for (const id of watch.ids) {
+    const output = (await ctx.runner.aws(["ec2", "get-console-output", "--region", ctx.args.region, "--instance-id", id, "--latest"]).catch(() => ({}))) as { Output?: string };
+    watch.markers.set(id, parseMarkers(output.Output ?? ""));
+  }
+}
+
+const finished = (watch: Watch): boolean => watch.ids.every((id) => watch.markers.get(id)?.["done"] !== undefined || watch.gone.has(id));
+
+async function waitForMachines(ctx: LaunchContext, watch: Watch, startedAtMs: number): Promise<void> {
+  const deadline = startedAtMs + ctx.args.timeoutMin * 60_000;
+  while (watch.ids.length > 0 && !ctx.aborted() && ctx.now() < deadline) {
+    await ctx.sleep(POLL_MS);
+    await observe(ctx, watch);
+    if (finished(watch)) break;
+  }
+  if (ctx.aborted()) watch.problems.push("the run was stopped early; the machines were cleaned up");
+  else if (watch.ids.some((id) => watch.markers.get(id)?.["done"] === undefined)) watch.problems.push("not every machine finished its measurement before the time limit");
+}
+
+/** Terminates every machine the run started and waits until EC2 shows each one shutting down or gone. */
+async function cleanUp(ctx: LaunchContext, watch: Watch): Promise<void> {
+  const toStop = watch.ids.length > 0 ? watch.ids : [...(ctx.runner as { launched?: () => readonly string[] }).launched?.() ?? []];
+  if (toStop.length === 0) return;
+  try { await ctx.runner.aws(["ec2", "terminate-instances", "--region", ctx.args.region, "--instance-ids", ...toStop]); } catch { watch.problems.push("the terminate call failed; check the machines tagged for this run in the console"); }
+  for (let poll = 0; poll < CLEANUP_POLLS && !toStop.every((id) => watch.gone.has(id)); poll += 1) {
+    try { markGone(watch, stateOf(await ctx.runner.aws(["ec2", "describe-instances", "--region", ctx.args.region, "--instance-ids", ...toStop]))); } catch { /* try again */ }
+    if (!toStop.every((id) => watch.gone.has(id))) await ctx.sleep(5_000);
+  }
+}
+
+export async function runLaunch(ctx: LaunchContext): Promise<{ report: RunReport; failed: boolean }> {
+  const { args } = ctx;
+  const plan = await resolvePlan(ctx);
+  if (typeof plan === "string") return failedRun(args, null, [plan]);
+  if (args.plan) return { report: { schemaVersion: 1, plan, planOnly: true, machines: [], summary: summaryOf([]), runCostUsd: null, problems: [] }, failed: false };
+
+  const watch: Watch = { ids: [], running: new Map(), markers: new Map(), gone: new Set(), problems: [] };
   const startedAtMs = ctx.now();
-  const ids: string[] = [];
-  const running = new Map<string, number>();
-  const markers = new Map<string, Record<string, string>>();
-  const goneIds = new Set<string>();
-  let endedAtMs: number | undefined;
+  let endedAtMs = startedAtMs;
   try {
-    const started = (await runner.aws([
-      "ec2", "run-instances", "--region", args.region, "--launch-template", `LaunchTemplateId=${launchTemplateId},Version=$Latest`, "--image-id", ami, "--instance-type", instanceType,
-      "--subnet-id", subnet, "--count", String(args.count), "--instance-initiated-shutdown-behavior", "terminate",
-      "--tag-specifications", `ResourceType=instance,Tags=[{Key=${MEASURE_TAG},Value=${ctx.runId}},{Key=Name,Value=${MEASURE_TAG}}]`,
-      "--user-data", bootScript({ runId: ctx.runId, image: args.image, region: args.region, probeMiB: args.probeMiB, timeoutMin: args.timeoutMin }),
-    ])) as { Instances?: Array<{ InstanceId?: string }> };
-    for (const instance of started.Instances ?? []) if (typeof instance.InstanceId === "string") ids.push(instance.InstanceId);
-    if (ids.length === 0) problems.push("no machine was started");
-    const deadline = startedAtMs + args.timeoutMin * 60_000;
-    while (ids.length > 0 && !ctx.aborted() && ctx.now() < deadline) {
-      await ctx.sleep(POLL_MS);
-      const seen = stateOf(await runner.aws(["ec2", "describe-instances", "--region", args.region, "--instance-ids", ...ids]));
-      for (const machine of seen) {
-        if (machine.state === "running" && !running.has(machine.id)) running.set(machine.id, ctx.now() / 1000);
-        if (machine.state === "terminated" || machine.state === "shutting-down") goneIds.add(machine.id);
-      }
-      for (const id of ids) {
-        const output = (await runner.aws(["ec2", "get-console-output", "--region", args.region, "--instance-id", id, "--latest"]).catch(() => ({}))) as { Output?: string };
-        markers.set(id, parseMarkers(output.Output ?? ""));
-      }
-      if (ids.every((id) => markers.get(id)?.["done"] !== undefined || goneIds.has(id))) break;
-    }
-    if (ctx.aborted()) problems.push("the run was stopped early; the machines were cleaned up");
-    else if (ids.some((id) => markers.get(id)?.["done"] === undefined)) problems.push("not every machine finished its measurement before the time limit");
+    await startMachines(ctx, plan, watch);
+    await waitForMachines(ctx, watch, startedAtMs);
   } catch (error) {
-    problems.push(`the run stopped: ${error instanceof RefusedCall ? error.message : "an AWS call failed"}`);
+    watch.problems.push(`the run stopped: ${error instanceof RefusedCall ? error.message : "an AWS call failed"}`);
   } finally {
     endedAtMs = ctx.now();
-    const toStop = ids.length > 0 ? ids : [...(runner as { launched?: () => readonly string[] }).launched?.() ?? []];
-    if (toStop.length > 0) {
-      try { await runner.aws(["ec2", "terminate-instances", "--region", args.region, "--instance-ids", ...toStop]); } catch { problems.push("the terminate call failed; check the machines tagged for this run in the console"); }
-      for (let poll = 0; poll < CLEANUP_POLLS; poll += 1) {
-        try {
-          const seen = stateOf(await runner.aws(["ec2", "describe-instances", "--region", args.region, "--instance-ids", ...toStop]));
-          for (const machine of seen) if (machine.state === "terminated" || machine.state === "shutting-down") goneIds.add(machine.id);
-        } catch { /* try again */ }
-        if (toStop.every((id) => goneIds.has(id))) break;
-        await ctx.sleep(5_000);
-      }
-    }
+    await cleanUp(ctx, watch);
   }
-  const startedSec = startedAtMs / 1000;
-  const machines: MachineRecord[] = ids.map((id) => ({
+  const machines: MachineRecord[] = watch.ids.map((id) => ({
     instanceId: id,
-    measurement: measurementOf(instanceType, markers.get(id) ?? {}, startedSec, running.get(id) ?? null),
-    cleanedUp: goneIds.has(id),
-    lifetimeSec: endedAtMs === undefined ? null : Math.round((endedAtMs - startedAtMs) / 1000),
+    measurement: measurementOf(plan.instanceType, watch.markers.get(id) ?? {}, startedAtMs / 1000, watch.running.get(id) ?? null),
+    cleanedUp: watch.gone.has(id),
+    lifetimeSec: Math.round((endedAtMs - startedAtMs) / 1000),
   }));
-  for (const machine of machines) if (!machine.cleanedUp) problems.push(`machine ${machine.instanceId.slice(0, 6)}... was not confirmed gone; terminate it by hand`);
-  const failed = problems.length > 0 || machines.length === 0 || machines.some((m) => !m.measurement.reported);
-  return { report: { schemaVersion: 1, plan, planOnly: false, machines, summary: summaryOf(machines), runCostUsd: runCostOf(instanceType, machines.map((m) => m.lifetimeSec)), problems }, failed };
+  for (const machine of machines) if (!machine.cleanedUp) watch.problems.push(`machine ${machine.instanceId.slice(0, 6)}... was not confirmed gone; terminate it by hand`);
+  const failed = watch.problems.length > 0 || machines.length === 0 || machines.some((m) => !m.measurement.reported);
+  return { report: { schemaVersion: 1, plan, planOnly: false, machines, summary: summaryOf(machines), runCostUsd: runCostOf(plan.instanceType, machines.map((m) => m.lifetimeSec)), problems: watch.problems }, failed };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -444,19 +471,35 @@ export interface LaunchOverrides { runner?: AwsRunner; now?: () => number; sleep
 
 const fail = (message: string): number => { process.stderr.write(`beta-launch: ${message}\n`); return 2; };
 
+/** The account the profile resolves to, which must be the one this run expects (and not a refused one). Only the account id is read, and a failure says only which check failed. */
+async function confirmedAccount(runner: AwsRunner, args: LaunchArgs): Promise<{ caller: string } | { error: string }> {
+  let caller: unknown;
+  try { caller = ((await runner.aws(["sts", "get-caller-identity", "--region", args.region])) as { Account?: unknown } | null)?.Account; } catch { caller = undefined; }
+  if (typeof caller !== "string") return { error: "could not confirm which account the profile resolves to" };
+  return caller !== args.account || args.refuseAccounts.includes(caller) ? { error: "the profile's account does not match --account" } : { caller };
+}
+
+function publishLaunch(args: LaunchArgs, report: LaunchReport, overrides: LaunchOverrides): void {
+  const targets = [`${resolve(args.out)}.json`, `${resolve(args.out)}.md`];
+  const markdown = renderLaunchMarkdown(report);
+  const write = overrides.write ?? ((path: string, content: string) => writeReport(path, content, args.force));
+  write(targets[0]!, `${JSON.stringify(report, null, 2)}\n`);
+  write(targets[1]!, markdown);
+  (overrides.print ?? ((t: string) => process.stdout.write(`${t}\n`)))(markdown);
+}
+
+const reportExists = (args: LaunchArgs, overrides: LaunchOverrides): boolean => !args.force && [`${resolve(args.out)}.json`, `${resolve(args.out)}.md`].some((t) => (overrides.exists ?? existsSync)(t));
+
 export async function main(argv: readonly string[], overrides: LaunchOverrides = {}): Promise<number> {
   const repoRoot = overrides.repoRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   let args: LaunchArgs;
   try { args = parseLaunchArgs(argv, repoRoot, overrides.environment ?? process.env); } catch (error) { return fail((error as Error).message); }
-  const targets = [`${resolve(args.out)}.json`, `${resolve(args.out)}.md`];
   // Before any machine is started: a report that could not be written afterwards would be a run wasted.
-  if (!args.force && targets.some((t) => (overrides.exists ?? existsSync)(t))) return fail("an output file already exists (--force replaces it)");
+  if (reportExists(args, overrides)) return fail("an output file already exists (--force replaces it)");
   const guarded = launchGuard(overrides.runner ?? cliRunner(args.profile));
-  // The first call, before any other: the profile must resolve to the account this run expects, and that account must be the beta account.
-  let caller: unknown;
-  try { caller = ((await guarded.aws(["sts", "get-caller-identity", "--region", args.region])) as { Account?: unknown } | null)?.Account; } catch { caller = undefined; }
-  if (typeof caller !== "string") return fail("could not confirm which account the profile resolves to");
-  if (caller !== args.account || args.refuseAccounts.includes(caller)) return fail("the profile's account does not match --account");
+  // The first call, before any other.
+  const account = await confirmedAccount(guarded, args);
+  if ("error" in account) return fail(account.error);
   let stopped = false;
   const onSignal = (): void => { stopped = true; };
   if (overrides.aborted === undefined) { process.once("SIGINT", onSignal); process.once("SIGTERM", onSignal); }
@@ -466,12 +509,7 @@ export async function main(argv: readonly string[], overrides: LaunchOverrides =
       runner: guarded, args, now, sleep: overrides.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), aborted: overrides.aborted ?? (() => stopped),
       runId: overrides.runId ?? `m${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     });
-    const full: LaunchReport = { ...report, region: args.region, environment: args.legacy ? "legacy-installation" : args.env ?? "", accountEnding: `account ending ${caller.slice(-4)}`, at: new Date(now()).toISOString() };
-    const markdown = renderLaunchMarkdown(full);
-    const write = overrides.write ?? ((path: string, content: string) => writeReport(path, content, args.force));
-    write(targets[0]!, `${JSON.stringify(full, null, 2)}\n`);
-    write(targets[1]!, markdown);
-    (overrides.print ?? ((t: string) => process.stdout.write(`${t}\n`)))(markdown);
+    publishLaunch(args, { ...report, region: args.region, environment: args.legacy ? "legacy-installation" : args.env ?? "", accountEnding: `account ending ${account.caller.slice(-4)}`, at: new Date(now()).toISOString() }, overrides);
     return failed ? 1 : 0;
   } finally {
     if (overrides.aborted === undefined) { process.removeListener("SIGINT", onSignal); process.removeListener("SIGTERM", onSignal); }
