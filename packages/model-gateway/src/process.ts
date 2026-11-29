@@ -112,7 +112,8 @@ export interface ServeConfig {
 export interface BedrockByoConfig { brokerRoleArn: string; externalIdKeyArn: string }
 /** Rovara's AI (DEC 240): the allow-list (agent model to Bedrock id, the gateway's own region's geography) and the exempt companies. */
 export interface RovaraAiConfig { sourceId?: string; models: ReadonlyMap<string, string>; exempt: ReadonlySet<string> }
-export interface PriceFetchConfig { mode: "price-fetch"; region: string; tables: { prices: string } }
+/** `openRouterList`: fetch OpenRouter's public model list too. Set only when the install switched `openrouter` on (GATEWAY_AI_SOURCE_KINDS), so an install that has not (production) stays quiet. */
+export interface PriceFetchConfig { mode: "price-fetch"; region: string; tables: { prices: string }; openRouterList?: true }
 export type GatewayConfig = ServeConfig | PriceFetchConfig;
 
 /** A setting is missing or malformed. The message names the variable (a name, never a value). */
@@ -200,6 +201,13 @@ function readRouteTables(env: GatewayEnv, names: readonly [string, string, strin
   return { meter: table(meter), ledger: table(ledger), markers: table(markers) };
 }
 
+/** The price job's settings: it also fetches OpenRouter's public model list only when the install names the `openrouter` source kind. */
+function priceFetchConfig(env: GatewayEnv, region: string, prices: string): PriceFetchConfig {
+  let kinds: ReadonlySet<string>;
+  try { kinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
+  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}) };
+}
+
 export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
   const need: NeedEnv = (name, valid) => {
     const value = env[name];
@@ -210,7 +218,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
   const regionName = env.AWS_REGION !== undefined ? "AWS_REGION" : "AWS_DEFAULT_REGION";
   const region = need(regionName, (value) => /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/u.test(value));
   const prices = need(GATEWAY_ENV.pricesTable, (value) => TABLE.test(value));
-  if (mode === "price-fetch") return { mode, region, tables: { prices } };
+  if (mode === "price-fetch") return priceFetchConfig(env, region, prices);
   const port = Number(need(GATEWAY_ENV.port, (value) => /^\d{1,5}$/u.test(value) && Number(value) >= 1 && Number(value) <= 65535));
   const issuer = need(GATEWAY_ENV.installIssuer, (value) => { try { const url = new URL(value); return url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && url.href === value && !value.endsWith("/"); } catch { return false; } });
   // Pinned beside the issuer (TC-1: <iss>/.well-known/jwks.json), never another host.
@@ -912,6 +920,18 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
 
 export interface PriceFetchDependencies { env?: GatewayEnv; log?: GatewayLog; credentials?: CredentialSource; db?: Dynamo; fetch?: typeof fetch; now?: () => number }
 
+/** The price job's second step: OpenRouter's public model list, only where `openrouter` is switched on (true when there is nothing to do). Never throws. */
+async function fetchOpenRouterList(config: PriceFetchConfig, db: Dynamo, transport: ReturnType<typeof fetchTransport>, now: () => number, log: GatewayLog): Promise<boolean> {
+  if (config.openRouterList !== true) return true;
+  const at = now();
+  const result = await refreshOpenRouterCatalog({
+    store: new DynamoOpenRouterCatalogStore(db, config.tables.prices), now: at,
+    fetch: (previous) => fetchOpenRouterCatalog(transport, { now: at, ...(previous === undefined ? {} : { previous: previous.entries }) }),
+  });
+  log(result.ok ? { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetched, models: result.count } : { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetchFailed });
+  return result.ok;
+}
+
 /**
  * One price fetch (the EventBridge rule's task). Writes only the prices table. Two fetches that never fail each other: the prices (LiteLLM and AWS, the price snapshot) and OpenRouter's public
  * model list (its own item, no key). Returns the process exit code: 0 only when both saved.
@@ -940,15 +960,7 @@ export async function runPriceFetch(config: PriceFetchConfig, deps: PriceFetchDe
       return true;
     } catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return false; }
   })();
-  const catalog = await (async (): Promise<boolean> => {
-    const at = now();
-    const result = await refreshOpenRouterCatalog({
-      store: new DynamoOpenRouterCatalogStore(db, config.tables.prices), now: at,
-      fetch: (previous) => fetchOpenRouterCatalog(transport, { now: at, ...(previous === undefined ? {} : { previous: previous.entries }) }),
-    });
-    log(result.ok ? { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetched, models: result.count } : { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetchFailed });
-    return result.ok;
-  })();
+  const catalog = await fetchOpenRouterList(config, db, transport, now, log);
   return prices && catalog ? 0 : 1;
 }
 

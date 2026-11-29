@@ -358,6 +358,11 @@ function table(scope: Construct, id: string, ttl: boolean, indexes: readonly dyn
  * The Cloud-only gateway layout (`rovara-cloud-<env>-gateway`), deployed by the release pipeline for beta and production until they move onto
  * the one stack below (#1685). Its own VPC, public load balancer and certificate, and the product, learning, answers, Bedrock and Vertex parts.
  */
+/** OpenRouter's public model list is fetched by the daily price job only where `openrouter` is switched on, so an install without it (production) fetches nothing new. */
+function openRouterFetchEnvironment(enabled: boolean, aiSourceKinds: string | undefined): Record<string, string> {
+  return enabled && aiSourceKinds !== undefined ? { [MODEL_GATEWAY_ENV.aiSourceKinds]: aiSourceKinds } : {};
+}
+
 /**
  * OpenRouter's public model list (OPENROUTER-LIVE): the gateway serves the last good list until a new one is fetched, however old, so this alarm is the only sign the daily fetch is failing.
  * It fires after two days in a row with no saved list while the gateway is up (a fetch that has been failing for over a day). Only where OpenRouter is switched on.
@@ -710,7 +715,7 @@ export class CloudModelGatewayStack extends Stack {
       readonlyRootFilesystem: true,
       user: "1000:1000",
       logging: ecs.LogDrivers.awsLogs({ logGroup: fetchLogs, streamPrefix: "price-fetch" }),
-      environment: { ...shared, [MODEL_GATEWAY_ENV.mode]: "price-fetch" },
+      environment: { ...shared, [MODEL_GATEWAY_ENV.mode]: "price-fetch", ...openRouterFetchEnvironment(openRouterEnabled, props.aiSourceKinds) },
     });
     props.repository.grantPull(fetchTask.obtainExecutionRole());
     new events.Rule(this, "PriceFetchSchedule", {

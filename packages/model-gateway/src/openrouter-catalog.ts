@@ -100,46 +100,58 @@ type Row = Omit<OpenRouterCatalogEntry, "hash" | "heldPriceHash">;
 const seal = (row: Row, heldPriceHash?: string): OpenRouterCatalogEntry => ({ ...row, ...(heldPriceHash === undefined ? {} : { heldPriceHash }), hash: createHash("sha256").update(JSON.stringify(row)).digest("hex") });
 const priceHash = (row: Row): string => createHash("sha256").update(JSON.stringify([row.priceKnown, row.pricing, row.worstCase])).digest("hex");
 
+/** The model's last day as `YYYY-MM-DD` (null: none), or undefined when it is past or unreadable. The last day is the date itself, to the end of that UTC day. */
+function expiryOf(value: unknown, now: number): string | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return undefined;
+  const day = Date.parse(value);
+  return Number.isNaN(day) || day + 86_400_000 <= now ? undefined : value;
+}
+/** The context window: the model's own, else the top provider's. */
+function windowOf(r: Record<string, unknown>, top: Record<string, unknown> | undefined): number | undefined {
+  for (const candidate of [r.context_length, top?.context_length]) if (whole(candidate) && candidate >= 1) return candidate;
+  return undefined;
+}
+/** The prices of one model: both texts, "unknown", or "too-dear" (not kept). The worst case is the dearest of the listed prices and every condition's. */
+function pricesOf(table: Record<string, unknown> | undefined): { pricing: OpenRouterListPrices; worstCase: OpenRouterListPrices } | "unknown" | "too-dear" {
+  const listed = table === undefined ? "unknown" : readPrices(table, true);
+  if (listed === "too-dear" || listed === "unknown") return listed;
+  const worst: Amounts = { ...listed };
+  for (const condition of Array.isArray(table?.overrides) ? table.overrides as unknown[] : []) {
+    const o = record(condition);
+    const amounts = o === undefined ? "unknown" : readPrices(o, false);
+    if (amounts === "too-dear" || amounts === "unknown") return amounts;
+    for (const key of USED_KEYS) { const best = dearer(worst[key], amounts[key]); if (best !== undefined) worst[key] = best; }
+  }
+  return { pricing: textOf(listed, false), worstCase: textOf(worst, true) };
+}
+const cleanName = (name: unknown, fallback: string): string => typeof name === "string" ? [...name].filter((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127).join("").slice(0, 200) : fallback;
+/** The row's id and `supported_parameters` when an agent can use the model (a name Rovara can offer, a text answer, tool calls), else undefined. */
+function usableModel(r: Record<string, unknown>): { id: string; supported: unknown[] } | undefined {
+  const outputs = record(r.architecture)?.output_modalities;
+  const supported = r.supported_parameters;
+  if (typeof r.id !== "string" || !OFFERED_MODEL_NAME.test(r.id) || !r.id.includes("/")) return undefined;
+  return Array.isArray(outputs) && outputs.includes("text") && Array.isArray(supported) && supported.includes("tools") ? { id: r.id, supported } : undefined;
+}
+
 /** One of OpenRouter's rows as a catalog row, or undefined when an agent cannot use it (no text answer, no tool calls, expired, a name Rovara cannot offer, a price beyond the money core). */
 function rowOf(raw: unknown, now: number): Row | undefined {
   const r = record(raw);
-  if (r === undefined || typeof r.id !== "string" || !OFFERED_MODEL_NAME.test(r.id) || !r.id.includes("/")) return undefined;
-  const outputs = record(r.architecture)?.output_modalities;
-  const supported = r.supported_parameters;
-  if (!Array.isArray(outputs) || !outputs.includes("text") || !Array.isArray(supported) || !supported.includes("tools")) return undefined;
-  let expirationDate: string | null = null;
-  if (r.expiration_date !== null && r.expiration_date !== undefined) {
-    // The model's last day is the date itself, to the end of that UTC day.
-    if (typeof r.expiration_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(r.expiration_date) || Number.isNaN(Date.parse(r.expiration_date)) || Date.parse(r.expiration_date) + 86_400_000 <= now) return undefined;
-    expirationDate = r.expiration_date;
-  }
+  const usable = r === undefined ? undefined : usableModel(r);
+  if (r === undefined || usable === undefined) return undefined;
+  const expirationDate = expiryOf(r.expiration_date, now);
   const top = record(r.top_provider);
-  const window = whole(r.context_length) && r.context_length >= 1 ? r.context_length : whole(top?.context_length) && top.context_length >= 1 ? top.context_length : undefined;
-  if (window === undefined) return undefined;
+  const window = windowOf(r, top);
+  const prices = pricesOf(record(r.pricing));
+  if (expirationDate === undefined || window === undefined || prices === "too-dear") return undefined;
   const longest = top?.max_completion_tokens;
-  const slug = typeof r.canonical_slug === "string" && /^[~A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u.test(r.canonical_slug) ? r.canonical_slug : undefined;
-  const table = record(r.pricing);
-  const listed = table === undefined ? "unknown" : readPrices(table, true);
-  if (listed === "too-dear") return undefined;
-  let pricing: OpenRouterListPrices | undefined; let worstCase: OpenRouterListPrices | undefined;
-  if (listed !== "unknown") {
-    const worst: Amounts = { ...listed }; let unreadable = false;
-    for (const condition of Array.isArray(table?.overrides) ? table.overrides as unknown[] : []) {
-      const o = record(condition);
-      const amounts = o === undefined ? "unknown" : readPrices(o, false);
-      if (amounts === "too-dear") return undefined;
-      if (amounts === "unknown") { unreadable = true; continue; }
-      for (const key of USED_KEYS) { const best = dearer(worst[key], amounts[key]); if (best !== undefined) worst[key] = best; }
-    }
-    if (!unreadable) { pricing = textOf(listed, false); worstCase = textOf(worst, true); }
-  }
+  const slug = typeof r.canonical_slug === "string" && /^[~A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u.test(r.canonical_slug) ? { canonicalSlug: r.canonical_slug } : {};
+  const priced = prices === "unknown" ? {} : prices;
   return {
-    id: r.id, ...(slug === undefined ? {} : { canonicalSlug: slug }),
-    name: typeof r.name === "string" ? [...r.name].filter((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127).join("").slice(0, 200) : r.id,
-    priceKnown: pricing !== undefined, isFree: pricing !== undefined && pricing.prompt === "0" && pricing.completion === "0",
-    ...(pricing === undefined || worstCase === undefined ? {} : { pricing, worstCase }),
+    id: usable.id, ...slug, name: cleanName(r.name, usable.id),
+    priceKnown: prices !== "unknown", isFree: prices !== "unknown" && prices.pricing.prompt === "0" && prices.pricing.completion === "0", ...priced,
     contextLength: window, maxCompletion: whole(longest) && longest >= 1 && longest <= 10_000_000 ? longest : null,
-    supportsReasoning: supported.includes("reasoning"), expirationDate,
+    supportsReasoning: usable.supported.includes("reasoning"), expirationDate,
   };
 }
 
@@ -155,36 +167,36 @@ function drifted(next: OpenRouterListPrices | undefined, last: OpenRouterListPri
 }
 
 export type OpenRouterListResult = { ok: true; entries: OpenRouterCatalogEntry[]; skipped: number; held: number } | { ok: false; reason: string };
+/** The row with its last price kept (and the unconfirmed new price noted), when the new price moved 100x and this is the first run to say so; else undefined. */
+function heldRow(row: Row, last: OpenRouterCatalogEntry | undefined): OpenRouterCatalogEntry | undefined {
+  if (last === undefined || !drifted(row.pricing, last.pricing)) return undefined;
+  const candidate = priceHash(row);
+  if (last.heldPriceHash === candidate) return undefined;
+  return seal({
+    id: row.id, ...(row.canonicalSlug === undefined ? {} : { canonicalSlug: row.canonicalSlug }), name: row.name, priceKnown: last.priceKnown, isFree: last.isFree,
+    ...(last.pricing === undefined ? {} : { pricing: last.pricing }), ...(last.worstCase === undefined ? {} : { worstCase: last.worstCase }),
+    contextLength: row.contextLength, maxCompletion: row.maxCompletion, supportsReasoning: row.supportsReasoning, expirationDate: row.expirationDate,
+  }, candidate);
+}
+/** OpenRouter's rows from its answer (the whole answer or its `data`), or undefined. */
+const rowsOf = (data: unknown): unknown[] | undefined => Array.isArray(data) ? data : Array.isArray(record(data)?.data) ? record(data)!.data as unknown[] : undefined;
 /**
  * OpenRouter's `data` rows (or the whole answer) as the catalog rows to store, checked against the last good list: fewer than 50 usable models, or a fifth of the last list gone, is not
  * believed (nothing replaces the last good list); a model whose price moved 100 times keeps its last price for one run and takes the new one when the next run says the same.
  */
 export function catalogFromModels(data: unknown, now: number, options: { previous?: readonly OpenRouterCatalogEntry[]; minModels?: number } = {}): OpenRouterListResult {
-  const answer = record(data);
-  const rows = Array.isArray(data) ? data : answer !== undefined && Array.isArray(answer.data) ? answer.data as unknown[] : undefined;
+  const rows = rowsOf(data);
   if (rows === undefined || rows.length > MAX_ENTRIES_PER_SOURCE || !whole(now)) return { ok: false, reason: "invalid source" };
   const previous = new Map((options.previous ?? []).map((entry) => [entry.id, entry]));
   const byId = new Map<string, OpenRouterCatalogEntry>(); let skipped = 0; let held = 0;
   for (const raw of rows) {
     const row = rowOf(raw, now);
     if (row === undefined || byId.has(row.id)) { skipped++; continue; }
-    const last = previous.get(row.id);
-    if (last !== undefined && drifted(row.pricing, last.pricing)) {
-      const candidate = priceHash(row);
-      if (last.heldPriceHash !== candidate) {
-        held++;
-        byId.set(row.id, seal({
-          id: row.id, ...(row.canonicalSlug === undefined ? {} : { canonicalSlug: row.canonicalSlug }), name: row.name, priceKnown: last.priceKnown, isFree: last.isFree,
-          ...(last.pricing === undefined ? {} : { pricing: last.pricing }), ...(last.worstCase === undefined ? {} : { worstCase: last.worstCase }),
-          contextLength: row.contextLength, maxCompletion: row.maxCompletion, supportsReasoning: row.supportsReasoning, expirationDate: row.expirationDate,
-        }, candidate));
-        continue;
-      }
-    }
-    byId.set(row.id, seal(row));
+    const kept = heldRow(row, previous.get(row.id));
+    if (kept !== undefined) held++;
+    byId.set(row.id, kept ?? seal(row));
   }
-  const min = options.minModels ?? MIN_OPENROUTER_MODELS;
-  if (byId.size < min) return { ok: false, reason: "too few models" };
+  if (byId.size < (options.minModels ?? MIN_OPENROUTER_MODELS)) return { ok: false, reason: "too few models" };
   if (byId.size < previous.size * SHRINK_FLOOR) return { ok: false, reason: "list shrank" };
   return { ok: true, entries: [...byId.values()].sort((a, b) => a.id < b.id ? -1 : 1), skipped, held };
 }
@@ -194,15 +206,23 @@ const validPrices = (value: unknown): value is OpenRouterListPrices => {
   const v = record(value);
   return v !== undefined && Object.entries(v).every(([key, amount]) => OPENROUTER_LIST_PRICE_KEYS.some((k) => k === key) && PRICE_TEXT(amount));
 };
+const HASH = (v: unknown): boolean => typeof v === "string" && /^[0-9a-f]{64}$/u.test(v);
+/** The row's own facts (name, window, longest answer, expiry, hashes); its prices are `validPriced`. */
+function validFacts(e: Record<string, unknown>): boolean {
+  if (typeof e.id !== "string" || !OFFERED_MODEL_NAME.test(e.id) || typeof e.name !== "string" || e.name.length > 200 || typeof e.supportsReasoning !== "boolean") return false;
+  if (!whole(e.contextLength) || e.contextLength < 1 || !(e.maxCompletion === null || (whole(e.maxCompletion) && e.maxCompletion >= 1))) return false;
+  if (!(e.expirationDate === null || (typeof e.expirationDate === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(e.expirationDate)))) return false;
+  return HASH(e.hash) && (e.heldPriceHash === undefined || HASH(e.heldPriceHash)) && (e.canonicalSlug === undefined || typeof e.canonicalSlug === "string");
+}
+/** A priced row carries both price sets with a prompt and a completion; an unpriced one carries neither and is never free. */
+function validPriced(e: Record<string, unknown>): boolean {
+  if (typeof e.priceKnown !== "boolean" || typeof e.isFree !== "boolean") return false;
+  if (!e.priceKnown) return e.pricing === undefined && e.worstCase === undefined && !e.isFree;
+  return validPrices(e.pricing) && validPrices(e.worstCase) && typeof e.pricing.prompt === "string" && typeof e.pricing.completion === "string";
+}
 function validEntry(value: unknown): value is OpenRouterCatalogEntry {
   const e = record(value);
-  if (e === undefined || typeof e.id !== "string" || !OFFERED_MODEL_NAME.test(e.id) || typeof e.name !== "string" || e.name.length > 200 || typeof e.priceKnown !== "boolean" || typeof e.isFree !== "boolean") return false;
-  if (!whole(e.contextLength) || e.contextLength < 1 || !(e.maxCompletion === null || (whole(e.maxCompletion) && e.maxCompletion >= 1)) || typeof e.supportsReasoning !== "boolean") return false;
-  if (!(e.expirationDate === null || (typeof e.expirationDate === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(e.expirationDate))) || typeof e.hash !== "string" || !/^[0-9a-f]{64}$/u.test(e.hash)) return false;
-  if (e.heldPriceHash !== undefined && (typeof e.heldPriceHash !== "string" || !/^[0-9a-f]{64}$/u.test(e.heldPriceHash))) return false;
-  if (e.canonicalSlug !== undefined && typeof e.canonicalSlug !== "string") return false;
-  if (e.priceKnown) return validPrices(e.pricing) && validPrices(e.worstCase) && typeof e.pricing.prompt === "string" && typeof e.pricing.completion === "string";
-  return e.pricing === undefined && e.worstCase === undefined && !e.isFree;
+  return e !== undefined && validFacts(e) && validPriced(e);
 }
 export function validCatalog(value: unknown): value is OpenRouterCatalogSnapshot {
   const v = record(value);
