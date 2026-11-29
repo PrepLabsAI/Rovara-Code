@@ -270,7 +270,7 @@ jobs:
               # The executor is built into the local Docker, smoke-tested as the host runs it (Chromium's sandbox on), and that same loaded image is pushed, so the
               # published bytes are the smoke-tested bytes. A failing smoke test stops the job before anything is pushed.
               docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$VERSION" --load .
-              npx tsx scripts/executor-smoke.ts "$repo:$VERSION"
+              npx --no-install tsx scripts/executor-smoke.ts "$repo:$VERSION"
               digest=$(docker push "$repo:$VERSION" | tee /dev/stderr | sed -n 's/^.*digest: \(sha256:[a-f0-9]\{64\}\).*$/\1/p' | tail -1)
               if [ -z "$digest" ]; then
                 echo "::error::docker push of $repo:$VERSION reported no digest" >&2
@@ -336,31 +336,105 @@ jobs:
           (cd "$RUNNER_TEMP/release" && tar -czf "$RUNNER_TEMP/agentx-$VERSION.tar.gz" .)
           gh release create "v$VERSION" --verify-tag --title "Rovara $VERSION" --notes-from-tag "$RUNNER_TEMP/agentx-$VERSION.tar.gz" "$RUNNER_TEMP/release/release.json"
 
-  npm:
+  # The npm packages and the installer are each a pair of jobs: a `*-pack` job that runs the repository's and its dependencies' code (npm ci, build, pack) and holds
+  # no publish right, and a publish job that holds the right (npm: an OIDC token; installer: the AWS role) and runs no repository code. The publish job has no
+  # checkout, no `npm ci`, no build and no cache: it downloads what the pack job prepared, checks it against the pack job's own outputs (a second channel from the
+  # artifact), and only then publishes or copies it.
+  #
+  # The CLI. After `release`, so nothing is published to npm before the GitHub release exists.
+  npm-pack:
     needs: release
     # #1570: as `images`, on the direct need's result.
     if: "!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
-    # GitHub-hosted, never Blacksmith (#1568): the npm registry accepts trusted-publishing provenance only from GitHub-hosted runners, and refused
-    # v0.5.2's publish from a Blacksmith runner ("Unsupported GitHub Actions runner environment: self-hosted").
-    runs-on: ubuntu-latest
-    permissions: { contents: read, id-token: write }
+    # Any runner will do here: nothing in this job is published from, and it holds no id-token.
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 15
+    permissions: { contents: read }
+    outputs:
+      file: ${{ steps.pack.outputs.file }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
       - uses: actions/setup-node@v5
-        with: { node-version-file: .node-version, cache: npm, registry-url: "https://registry.npmjs.org" }
+        with: { node-version-file: .node-version, cache: npm }
       - run: npm ci
       # release:pack-cli bundles packages/cli, which resolves @agentx/contracts through its built
       # dist/ output (gitignored): without this, a fresh checkout fails with ERR_MODULE_NOT_FOUND.
       - run: npm run build
-      # Trusted publishing (OIDC, no stored token) needs a newer npm than Node 22 ships.
-      - run: npm install -g npm@11
-      - env:
+      - id: pack
+        env:
           VERSION: ${{ github.ref_name }}
           NAME: ${{ vars.AGENTX_NPM_PACKAGE || '@preplabsai/rovara-code' }}
         run: |
           VERSION="${VERSION#v}"
           npm run release:pack-cli -- --version "$VERSION" --name "$NAME" --out "$RUNNER_TEMP/cli"
+          # `npm pack` names the file from the package name (scope's @ dropped, its / a -) and the version. Hand over that one file, by that exact name, alone in its folder.
+          base="${NAME#@}"
+          FILE="${base//\//-}-$VERSION.tgz"
+          test -f "$RUNNER_TEMP/cli/$FILE"
+          mkdir "$RUNNER_TEMP/cli-artifact"
+          cp "$RUNNER_TEMP/cli/$FILE" "$RUNNER_TEMP/cli-artifact/$FILE"
+          {
+            echo "file=$FILE"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/cli-artifact/$FILE" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-cli
+          path: ${{ runner.temp }}/cli-artifact
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  npm:
+    needs: npm-pack
+    # #1570: as `images`, on the direct need's result (`npm-pack` itself needs `release` and the same variable).
+    if: "!cancelled() && needs.npm-pack.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    # GitHub-hosted, never Blacksmith (#1568): the npm registry accepts trusted-publishing provenance only from GitHub-hosted runners, and refused
+    # v0.5.2's publish from a Blacksmith runner ("Unsupported GitHub Actions runner environment: self-hosted").
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # `contents: read` is only the workflow's default; this job never checks out the repository.
+    permissions: { contents: read, id-token: write }
+    steps:
+      # No checkout here, so the Node version is written out: keep it the same as .node-version (tests/contract/release-workflow.test.ts checks).
+      - uses: actions/setup-node@v5
+        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org" }
+      # Trusted publishing (OIDC, no stored token) needs npm 11.5.1 or newer, which Node 22 does not ship. One exact version, never a range or a tag: 11.21.2 is the
+      # newest 11.x that has been out for more than two weeks (11.21.3 is newer than that), and it runs on this Node (^20.17 || >=22.9).
+      - run: |
+          npm install -g npm@11.21.2
+          test "$(npm --version)" = "11.21.2"
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-cli
+          path: ${{ runner.temp }}/npm-cli
+      - env:
+          VERSION: ${{ github.ref_name }}
+          NAME: ${{ vars.AGENTX_NPM_PACKAGE || '@preplabsai/rovara-code' }}
+          PACKED_FILE: ${{ needs.npm-pack.outputs.file }}
+          PACKED_SHA256: ${{ needs.npm-pack.outputs.sha256 }}
+        run: |
+          VERSION="${VERSION#v}"
+          base="${NAME#@}"
+          FILE="${base//\//-}-$VERSION.tgz"
+          TARBALL="$RUNNER_TEMP/npm-cli/$FILE"
+          # The artifact is exactly one file with exactly the name this tag and package give, the pack job reported the same name and the same sha256,
+          # and the tarball's own manifest is this package at this version. Anything else publishes nothing.
+          if [ "$PACKED_FILE" != "$FILE" ] || [ "$(ls -A "$RUNNER_TEMP/npm-cli")" != "$FILE" ]; then
+            echo "::error::the packed CLI artifact is not exactly $FILE (pack job reported \"$PACKED_FILE\")" >&2
+            exit 1
+          fi
+          if [[ ! "$PACKED_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! echo "$PACKED_SHA256  $TARBALL" | sha256sum --check --strict -; then
+            echo "::error::$FILE does not match the sha256 the pack job reported" >&2
+            exit 1
+          fi
+          manifest=$(tar -xOzf "$TARBALL" package/package.json | jq -r '"\(.name)@\(.version)"')
+          if [ "$manifest" != "$NAME@$VERSION" ]; then
+            echo "::error::$FILE holds $manifest, not $NAME@$VERSION" >&2
+            exit 1
+          fi
           # A hand-published first version (see docs/releases.md's one-time owner setup) means the
           # very first automated run would otherwise hit this same version already on the registry
           # and fail; npm refuses to publish over an existing version. Check first and skip cleanly
@@ -371,36 +445,93 @@ jobs:
           fi
           # No provenance flag needed: npm trusted publishing adds provenance automatically for
           # this public repository.
-          npm publish "$RUNNER_TEMP"/cli/*.tgz --access public
+          npm publish "$TARBALL" --access public
 
-  # The Code API package (@preplabsai/rovara-code-api), at the same version as the CLI. Its own job, after `release` like `npm` and in parallel with it, and nothing
-  # waits on it: a failed package publish (the one-time owner setup in docs/npm-package.md not done yet, a registry blip) must never stop the CLI or the installer.
-  # Re-run it alone with "Re-run failed jobs". The same trusted publishing (GitHub-hosted runner, no token, no provenance flag) and the same skip when that version is
-  # already on the registry (a hand-published first version, or a re-run). The name is fixed, not a repository variable, because Cloud installs it by name.
-  npm-code-api:
+  # The Code API package (@preplabsai/rovara-code-api), at the same version as the CLI. Its own pair of jobs, after `release` like the CLI's and in parallel with them,
+  # and nothing waits on them: a failed package pack or publish (the one-time owner setup in docs/npm-package.md not done yet, a registry blip) must never stop the CLI
+  # or the installer. Re-run them alone with "Re-run failed jobs". The same trusted publishing (GitHub-hosted runner, no token, no provenance flag) and the same skip
+  # when that version is already on the registry (a hand-published first version, or a re-run). The name is fixed, not a repository variable, because Cloud installs it by name.
+  npm-code-api-pack:
     needs: release
     # #1570: as `images`, on the direct need's result.
     if: "!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 15
-    permissions: { contents: read, id-token: write }
+    permissions: { contents: read }
+    outputs:
+      file: ${{ steps.pack.outputs.file }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
       - uses: actions/setup-node@v5
-        with: { node-version-file: .node-version, cache: npm, registry-url: "https://registry.npmjs.org" }
+        with: { node-version-file: .node-version, cache: npm }
       - run: npm ci
       # release:pack-code-api packs packages/code-api's built dist/ (gitignored): without this, a fresh checkout has nothing to pack.
       - run: npm run build
-      # Trusted publishing (OIDC, no stored token) needs a newer npm than Node 22 ships.
-      - run: npm install -g npm@11
-      - env:
+      - id: pack
+        env:
           VERSION: ${{ github.ref_name }}
-          NAME: "@preplabsai/rovara-code-api"
         run: |
           VERSION="${VERSION#v}"
           npm run release:pack-code-api -- --version "$VERSION" --out "$RUNNER_TEMP/code-api"
-          TARBALL="$RUNNER_TEMP/code-api/preplabsai-rovara-code-api-$VERSION.tgz"
+          FILE="preplabsai-rovara-code-api-$VERSION.tgz"
+          test -f "$RUNNER_TEMP/code-api/$FILE"
+          mkdir "$RUNNER_TEMP/code-api-artifact"
+          cp "$RUNNER_TEMP/code-api/$FILE" "$RUNNER_TEMP/code-api-artifact/$FILE"
+          {
+            echo "file=$FILE"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/code-api-artifact/$FILE" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-code-api
+          path: ${{ runner.temp }}/code-api-artifact
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  npm-code-api:
+    needs: npm-code-api-pack
+    # #1570: as `images`, on the direct need's result.
+    if: "!cancelled() && needs.npm-code-api-pack.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read, id-token: write }
+    steps:
+      # As the CLI's `npm` job: no checkout, the same Node version as .node-version, and the same one exact npm.
+      - uses: actions/setup-node@v5
+        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org" }
+      - run: |
+          npm install -g npm@11.21.2
+          test "$(npm --version)" = "11.21.2"
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-code-api
+          path: ${{ runner.temp }}/npm-code-api
+      - env:
+          VERSION: ${{ github.ref_name }}
+          NAME: "@preplabsai/rovara-code-api"
+          PACKED_FILE: ${{ needs.npm-code-api-pack.outputs.file }}
+          PACKED_SHA256: ${{ needs.npm-code-api-pack.outputs.sha256 }}
+        run: |
+          VERSION="${VERSION#v}"
+          FILE="preplabsai-rovara-code-api-$VERSION.tgz"
+          TARBALL="$RUNNER_TEMP/npm-code-api/$FILE"
+          # As the CLI's job: one file, this exact name, the pack job's sha256, and this package at this version inside it.
+          if [ "$PACKED_FILE" != "$FILE" ] || [ "$(ls -A "$RUNNER_TEMP/npm-code-api")" != "$FILE" ]; then
+            echo "::error::the packed Code API artifact is not exactly $FILE (pack job reported \"$PACKED_FILE\")" >&2
+            exit 1
+          fi
+          if [[ ! "$PACKED_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! echo "$PACKED_SHA256  $TARBALL" | sha256sum --check --strict -; then
+            echo "::error::$FILE does not match the sha256 the pack job reported" >&2
+            exit 1
+          fi
+          manifest=$(tar -xOzf "$TARBALL" package/package.json | jq -r '"\(.name)@\(.version)"')
+          if [ "$manifest" != "$NAME@$VERSION" ]; then
+            echo "::error::$FILE holds $manifest, not $NAME@$VERSION" >&2
+            exit 1
+          fi
           if published=$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null) && [ -n "$published" ]; then
             # A version already on the registry (a hand-published first version, or a re-run) is kept, never overwritten. Say so when its bytes are not this tag's.
             built="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | openssl base64 -A)"
@@ -410,18 +541,20 @@ jobs:
             echo "$NAME@$VERSION is already published; skipping npm publish"
             exit 0
           fi
-          npm publish "$RUNNER_TEMP/code-api/preplabsai-rovara-code-api-$VERSION.tgz" --access public
+          npm publish "$TARBALL" --access public
 
-  # The Launch in AWS button's installer: its quick-create template and the setup page's code, in
-  # the public installer bucket (docs/releases.md, one-time owner setup). After npm, so latest/
-  # never points at a CLI that is not published yet; the versioned files before latest/, which
-  # points at them.
-  installer:
-    needs: npm
+  # The Launch in AWS button's installer: its quick-create template and the setup page's code, in the public installer bucket (docs/releases.md, one-time owner setup).
+  # `installer-pack` builds the files with no AWS credential; `installer` (after npm, so latest/ never points at a CLI that is not published yet) holds the AWS role,
+  # runs no repository code, and only copies the checked files: the versioned files before latest/, which points at them.
+  installer-pack:
+    needs: release
     # #1570: as `images`, on the direct need's result.
-    if: "!cancelled() && needs.npm.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_INSTALLER_BUCKET != ''"
+    if: "!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_INSTALLER_BUCKET != ''"
     runs-on: blacksmith-4vcpu-ubuntu-2604
-    permissions: { contents: read, id-token: write }
+    timeout-minutes: 15
+    permissions: { contents: read }
+    outputs:
+      sums: ${{ steps.pack.outputs.sums }}
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
@@ -430,6 +563,66 @@ jobs:
       - run: npm ci
       # release:installer imports workspace packages by their built (gitignored) dist/ output.
       - run: npm run build
+      - id: pack
+        env:
+          VERSION: ${{ github.ref_name }}
+          BUCKET: ${{ vars.AGENTX_INSTALLER_BUCKET }}
+        run: |
+          VERSION="${VERSION#v}"
+          npm run release:installer -- --version "$VERSION" --bucket "$BUCKET" --out "$RUNNER_TEMP/installer"
+          # SHA256SUMS lists every file to upload (paths relative to the folder) and sits at the folder's root, where no `aws s3 cp` below reads it.
+          # Its own sha256 goes out as a job output, a second channel from the artifact.
+          cd "$RUNNER_TEMP/installer"
+          find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/installer-files.txt"
+          tr '\n' '\0' < "$RUNNER_TEMP/installer-files.txt" | xargs -0 sha256sum > SHA256SUMS
+          echo "sums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: ${{ runner.temp }}/installer
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  installer:
+    needs: [npm, installer-pack]
+    # #1570: as `images`, on each direct need's own result.
+    if: "!cancelled() && needs.npm.result == 'success' && needs.installer-pack.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_INSTALLER_BUCKET != ''"
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 10
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: ${{ runner.temp }}/installer
+      # Checked before any AWS credential exists: the manifest is the one the pack job reported, every file matches it, and the files are exactly the installer's
+      # template and code packages under this version and latest/, nothing else.
+      - name: Check the installer files
+        env:
+          VERSION: ${{ github.ref_name }}
+          SUMS: ${{ needs.installer-pack.outputs.sums }}
+        run: |
+          VERSION="${VERSION#v}"
+          cd "$RUNNER_TEMP/installer"
+          if [[ ! "$SUMS" =~ ^[0-9a-f]{64}$ ]] || ! echo "$SUMS  SHA256SUMS" | sha256sum --check --strict -; then
+            echo "::error::SHA256SUMS does not match the sha256 the pack job reported" >&2
+            exit 1
+          fi
+          sha256sum --check --strict SHA256SUMS
+          if [ -n "$(find . ! -type f ! -type d)" ]; then
+            echo "::error::the installer artifact holds something that is not a regular file or folder" >&2
+            exit 1
+          fi
+          find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/found.txt"
+          sed 's/^[0-9a-f]*  //' SHA256SUMS | LC_ALL=C sort | diff - "$RUNNER_TEMP/found.txt"
+          version_pattern="${VERSION//./\\.}"
+          if grep -Ev "^($version_pattern/installer\.template\.json|latest/installer\.template\.json|$version_pattern/packages/[A-Za-z0-9._-]+\.zip)\$" "$RUNNER_TEMP/found.txt"; then
+            echo "::error::the installer artifact holds files outside the installer's layout (listed above)" >&2
+            exit 1
+          fi
+          grep -qx "$version_pattern/installer\.template\.json" "$RUNNER_TEMP/found.txt"
+          grep -qx "latest/installer\.template\.json" "$RUNNER_TEMP/found.txt"
       - uses: aws-actions/configure-aws-credentials@v5
         with: { role-to-assume: "${{ vars.AGENTX_PUBLISH_ROLE_ARN }}", aws-region: us-east-1 }
       - env:
@@ -437,6 +630,5 @@ jobs:
           BUCKET: ${{ vars.AGENTX_INSTALLER_BUCKET }}
         run: |
           VERSION="${VERSION#v}"
-          npm run release:installer -- --version "$VERSION" --bucket "$BUCKET" --out "$RUNNER_TEMP/installer"
           aws s3 cp --recursive "$RUNNER_TEMP/installer/$VERSION" "s3://$BUCKET/$VERSION"
           aws s3 cp "$RUNNER_TEMP/installer/latest/installer.template.json" "s3://$BUCKET/latest/installer.template.json" --cache-control "max-age=300"

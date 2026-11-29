@@ -88,13 +88,32 @@ directly for that environment name would have produced (FR-012).
      registry itself reports (not just what the build produced) before trusting it.
    - **release**: builds the release directory, verifies it, and creates a GitHub release titled
      "Rovara X.Y.Z" with `release.json` and a tarball of the whole directory attached.
-   - **npm**: packs and publishes the CLI through npm trusted publishing, which adds provenance.
-     A version already on the registry is skipped, not failed.
-   - **installer**: builds the Launch in AWS button's installer (`npm run release:installer`) and
-     uploads it to the installer bucket: `<version>/installer.template.json` and
+   - **npm-pack** and **npm**: the CLI is packed in one job and published in another. `npm-pack` holds no
+     publish right: it runs `npm ci`, the build and `npm run release:pack-cli`, and hands over the one
+     tarball and its sha256. `npm` is the only job that holds the npm OIDC token, and it runs no
+     repository or dependency code: no checkout, no install, no build, no cache. It downloads the
+     tarball, refuses it unless the file name, the sha256 the pack job reported and the package name and
+     version inside it are exactly this tag's, installs one exactly pinned npm (11.21.2; trusted
+     publishing needs 11.5.1 or newer, and the pin is the newest 11.x that has been out for two weeks),
+     and publishes through npm trusted publishing, which adds provenance. A version already on the
+     registry is skipped, not failed. `npm` runs on a GitHub-hosted runner, because npm accepts
+     provenance only from those (#1568).
+   - **npm-code-api-pack** and **npm-code-api**: the same pair for `@preplabsai/rovara-code-api`, in parallel
+     with the CLI's, so a failure there never stops the CLI or the installer.
+   - **installer-pack** and **installer**: `installer-pack` builds the Launch in AWS button's installer
+     (`npm run release:installer`) with no AWS credential, and lists every file with its sha256.
+     `installer` is the only job that holds the AWS publish role, and it runs no repository code:
+     it checks the files against the list the pack job reported and against the installer's layout, then
+     only copies them to the installer bucket: `<version>/installer.template.json` and
      `<version>/packages/<assetId>.zip` first, then `latest/installer.template.json`, which the
      README's button opens. It runs only when `AGENTX_INSTALLER_BUCKET` is set, and after npm, so
      the template's pinned CLI version is always published.
+   - The `images` job is not split: `docker buildx build --push` needs the registry credential in the same
+     step that builds, and the executor image is smoke-tested and pushed as the same loaded image. The job
+     installs and builds the repository before any AWS credential exists, and downloads no tool of its own
+     (the smoke test runs the lockfile's `tsx`, `npx --no-install`). Dockerfile steps run inside the build
+     containers, which are not given the credential. The `release` job (the GitHub release) still builds
+     the repository with `contents: write`.
 5. The version always comes from the tag name. There is no way to type a different version by
    hand, even when re-running the workflow manually. A manual run must still be started from a
    tag, or it fails immediately with a clear error.
@@ -153,7 +172,7 @@ place; this records what it is, so a change to any piece can be made deliberatel
   the one that first publishes the executor. Strictness is deliberate: an image key a CLI does not
   know must not be skipped silently.
 - **The executor image is smoke-tested under its production sandbox before it is published.** The `images` job
-  builds the executor for linux/arm64 into the runner's Docker (`--load`), runs `npx tsx scripts/executor-smoke.ts <tag>`,
+  builds the executor for linux/arm64 into the runner's Docker (`--load`), runs `npx --no-install tsx scripts/executor-smoke.ts <tag>`,
   and only then pushes that same loaded image (`docker push`), so the published bytes are the smoke-tested bytes; a
   failing smoke test stops the job before anything is pushed. Before the build it installs and builds the repository
   and applies the CI-only `kernel.apparmor_restrict_unprivileged_userns=0` sysctl (Ubuntu 24.04 runners block
@@ -218,8 +237,9 @@ place; this records what it is, so a change to any piece can be made deliberatel
 - Use GitHub's "Re-run failed jobs" button on the workflow run, not a fresh tag push. It re-runs
   only the jobs that failed (and the jobs after them); jobs that already succeeded, such as the
   images job, are not run again, and their results are reused.
-- If only the npm job failed, "Re-run failed jobs" simply retries the npm step. Nothing else runs
-  again.
+- If only the npm job failed, "Re-run failed jobs" simply retries the publish from the tarball the
+  pack job already made (the artifacts are kept 7 days; after that, re-run the whole workflow from the
+  tag). The same holds for the Code API package and the installer upload. Nothing else runs again.
 - The one case that needs cleanup: the release job itself failing after it created the GitHub
   release (`gh release create` is its last step, so this is rare). A re-run then reports that the
   release already exists. `gh release create` publishes a real release, not a draft. To redo that
