@@ -103,7 +103,6 @@ const PLAN_QUALITY_GUIDANCE = [
   "- An AI navigation step (`agent`) takes no more actions than the request allows, and never more than 8.",
   "- Give every proposed check an `expectOnBase`: \"pass\" when it already holds today, \"fail\" when it tests new behaviour. AgentX tries the commands on the unchanged code and compares; without it the owner is told the plan gave no expectation.",
   "- To test that a file holds, or lacks, some text, write the check as `{ label, kind: \"file-contains\" | \"file-not-contains\", cwd, path, text, proves }` (with an `expectOnBase`) instead of a `grep` command. Commands that print counts (`grep -c`), use `grep -L` or `-v`, or match quote marks give the wrong answer.",
-  "- A check that proves a Not changing item, or that you mark `expectOnBase: \"pass\"`, must still pass AFTER your own change. Before you answer, apply your planned edit to the file in your head and run the check on the result. Never test a position or size that your change moves (the last or first line when you append or prepend, a line count, a byte size, the file length). Test that the original content is still there: `file-contains` with the original text, or `git diff --numstat` with no deleted lines. For an append, the original last line must still be present anywhere in the file, not at its end.",
   PLAN_QUALITY_CLOSE,
 ].join("\n");
 

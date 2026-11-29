@@ -33,7 +33,7 @@ export function critiqueModelOf(model: ModelIdentifier): PlanCritique["model"] {
 // ---- what the critic is told, what a planner is told of it, and what a person reads
 
 /** What the plan check holds a plan to beyond its own judgement; general, so it applies to any change. The planner and the builder are given the same points (`ROVARA_CODE_PLAN_GUIDANCE`). */
-export const PLAN_CRITIC_QUALITY_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires. For each check that proves a Not changing item or is marked to pass today, apply the plan's change to the file it reads and report a blocking point when the check would then fail (a check on the last line, first line, line count or size of a file the change appends to or rewrites).";
+export const PLAN_CRITIC_QUALITY_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires.";
 
 /**
  * What the critic is asked: read the plan against the repository, with read-only tools, and answer with the block. The plan is the planner's own text, handed over as data; the
