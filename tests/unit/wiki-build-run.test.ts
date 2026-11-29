@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { WIKI_BUILD_WORDS, budgetExhaustedWords, type WikiBuildRecord } from "@agentx/contracts";
+import { setWikiAgentSwitch, wikiAgentSwitchIsOn } from "../../packages/broker/src/core/wiki/agent-context.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
   continueWikiBuild, eraseWikiBuildNotes, nextWikiPage, readWikiBuildPointer, startWikiBuild, stopWikiBuild, submitWikiPage, wikiBuildState,
@@ -202,6 +203,113 @@ describe("the page loop", () => {
     const wrongRun = await started(wrong);
     await nextWikiPage(wrong.loop, scopeOf(wrong, wrongRun.taskId), { spentCents: 0 });
     await expect(submitWikiPage(wrong.loop, scopeOf(wrong, wrongRun.taskId), { pageId: "overview", spentCents: 5, failure: "needs_ai_key", limit: "org" })).rejects.toBeDefined();
+  });
+});
+
+describe("W0: a stopped build is never a dead end, and a page that was lost is said so", () => {
+  const stopAtOwnCap = async (w: World) => {
+    const { taskId } = await started(w);
+    const scope = scopeOf(w, taskId);
+    await nextWikiPage(w.loop, scope, { spentCents: 0 });
+    await submitWikiPage(w.loop, scope, { pageId: "overview", spentCents: 950, draft: goodDraft("overview") });
+    expect(await nextWikiPage(w.loop, scope, { spentCents: 950 })).toEqual({ kind: "end", word: "budget_used" });
+  };
+
+  it("a build that used its own spending limit says Continue is not possible and what to do next; with room again, Continue is offered", async () => {
+    const w = world();
+    await stopAtOwnCap(w);
+    const stuck = await wikiBuildState(w.deps, "beacon");
+    expect(stuck).toMatchObject({ status: "stopped", stop: "budget_used", canContinue: false, needsLimit: true, nextStep: WIKI_BUILD_WORDS.raiseCap });
+    // The next step is honest: it never promises a button that does not exist.
+    expect(WIKI_BUILD_WORDS.raiseCap).not.toMatch(/raise the limit, then continue/iu);
+    w.deps.limitSetting = async () => ({ budgetCents: 2_000, pageReserveCents: 100 });
+    const room = await wikiBuildState(w.deps, "beacon");
+    expect(room).toMatchObject({ status: "stopped", canContinue: true });
+    expect(room).not.toHaveProperty("needsLimit");
+    expect(room).not.toHaveProperty("nextStep");
+  });
+
+  it("a build the gateway stopped at the project's or company's month can be continued (it resumes within the remaining budget, and the gateway decides again)", async () => {
+    const w = world();
+    const run = await started(w);
+    await nextWikiPage(w.loop, scopeOf(w, run.taskId), { spentCents: 0 });
+    await submitWikiPage(w.loop, scopeOf(w, run.taskId), { pageId: "overview", spentCents: 5, failure: "budget_used", limit: "project" });
+    const view = await wikiBuildState(w.deps, "beacon");
+    expect(view).toMatchObject({ status: "stopped", stop: "budget_used", canContinue: true, message: budgetExhaustedWords("project") });
+    expect(view).not.toHaveProperty("needsLimit");
+    expect((await continueWikiBuild(w.deps, ADMIN, "beacon", { requestId: randomUUID() })).status).toBe(202);
+  });
+
+  it("a page whose answer could not be read is listed, not silently done: the build says it is built with gaps, and the report names the page", async () => {
+    const w = world({ fileMap: async () => fileMap([repoEntry("api", [])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }] });
+    const { taskId } = await started(w);
+    const scope = scopeOf(w, taskId);
+    expect(pageOf(await nextWikiPage(w.loop, scope, { spentCents: 0 })).id).toBe("overview");
+    expect(await submitWikiPage(w.loop, scope, { pageId: "overview", spentCents: 0, draft: "the model answered in prose" })).toMatchObject({ kept: false });
+    expect(pageOf(await nextWikiPage(w.loop, scope, { spentCents: 0 })).id).toBe("repo-api");
+    await submitWikiPage(w.loop, scope, { pageId: "repo-api", spentCents: 0, draft: goodDraft("repo-api") });
+    expect(await nextWikiPage(w.loop, scope, { spentCents: 0 })).toEqual({ kind: "end", word: "built" });
+    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.builtWithGaps, notWritten: 1, summary: { pagesWritten: 1 } });
+    const record = w.records[w.records.length - 1]!;
+    expect(record).toMatchObject({ state: "done", dropped: [{ pageId: "overview", reason: "unreadable" }] });
+  });
+
+  it("a page whose every sentence lost its source is listed with the reason, and the folders left out for the page limit are listed as skipped", async () => {
+    const w = world({
+      fileMap: async () => fileMap([repoEntry("api", [area("src", { rank: 1 }), area("lib", { rank: 2 }), area("app", { rank: 3 })])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }],
+      limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100, pages: 3 }),
+    });
+    const { taskId } = await started(w);
+    const scope = scopeOf(w, taskId);
+    await nextWikiPage(w.loop, scope, { spentCents: 0 });
+    const lost = goodDraft("overview");
+    lost.sections[0]!.claims[0]!.citations[0]!.quote = "a line that is not in the file";
+    expect(await submitWikiPage(w.loop, scope, { pageId: "overview", spentCents: 0, draft: lost })).toMatchObject({ kept: false });
+    const record = w.records[w.records.length - 1]!;
+    expect(record.dropped).toEqual([{ pageId: "overview", reason: "source_not_found" }]);
+    expect(record.skipped).toEqual([{ repo: "api", path: "lib", reason: "page_cap" }, { repo: "api", path: "app", reason: "page_cap" }]);
+    expect(record.counts.skipped).toBe(2);
+  });
+});
+
+describe("W0: agents get the wiki once a first good build is done (no default-off switch), unless a person decided otherwise", () => {
+  const oneRepo = () => world({ fileMap: async () => fileMap([repoEntry("api", [])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }] });
+  const agents = (w: World) => ({ store: w.store, companyId: COMPANY_A, now: () => w.clock.now });
+  async function finish(w: World, answers: Array<unknown>): Promise<void> {
+    const { taskId } = await started(w);
+    const scope = scopeOf(w, taskId);
+    for (const draft of answers) {
+      const job = await nextWikiPage(w.loop, scope, { spentCents: 0 });
+      if (job.kind === "end") return;
+      await submitWikiPage(w.loop, scope, { pageId: job.page.id, spentCents: 0, draft: typeof draft === "function" ? (draft as (id: string) => unknown)(job.page.id) : draft });
+    }
+    await nextWikiPage(w.loop, scope, { spentCents: 0 });
+  }
+
+  it("a build that ends built with pages written turns the wiki on for agents; a person's own choice, made before, is never overridden", async () => {
+    const w = oneRepo();
+    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(false);
+    await finish(w, [goodDraft, goodDraft]);
+    expect((await wikiBuildState(w.deps, "beacon")).status).toBe("built");
+    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(true);
+    const decided = oneRepo();
+    await setWikiAgentSwitch(agents(decided), "beacon", false);
+    await finish(decided, [goodDraft, goodDraft]);
+    expect((await wikiBuildState(decided.deps, "beacon")).status).toBe("built");
+    expect(await wikiAgentSwitchIsOn(agents(decided), "beacon")).toBe(false);
+  });
+
+  it("a stopped build, and a build that wrote no page, leave it off", async () => {
+    const stopped = world();
+    const run = await started(stopped);
+    await nextWikiPage(stopped.loop, scopeOf(stopped, run.taskId), { spentCents: 0 });
+    await submitWikiPage(stopped.loop, scopeOf(stopped, run.taskId), { pageId: "overview", spentCents: 0, draft: goodDraft("overview") });
+    await stopWikiBuild(stopped.deps, ADMIN, "beacon", { requestId: randomUUID() });
+    expect(await wikiAgentSwitchIsOn(agents(stopped), "beacon")).toBe(false);
+    const empty = oneRepo();
+    await finish(empty, ["unreadable", "unreadable"]);
+    expect((await wikiBuildState(empty.deps, "beacon")).status).toBe("built");
+    expect(await wikiAgentSwitchIsOn(agents(empty), "beacon")).toBe(false);
   });
 });
 

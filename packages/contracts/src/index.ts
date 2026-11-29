@@ -89,6 +89,7 @@ export * from "./live-peek.js";
 export * from "./live-ask.js";
 export * from "./live-diagnosis.js";
 export * from "./redaction.js";
+export * from "./secret-paths.js";
 export * from "./review-output.js";
 export * from "./release.js";
 export * from "./session.js";

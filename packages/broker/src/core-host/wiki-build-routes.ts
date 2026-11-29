@@ -133,8 +133,8 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
     const repositories = latest.definition.repositories;
     const personId = input.principal.personId;
     const wiki = createWikiStore({ store: flow.store, companyId, now: input.now });
-    // A repository removed from the project leaves nothing behind: its pages go before anything is read.
-    try { await wiki.pruneRepositories(project, repositories.map((repository) => repository.name)); } catch { throw unavailable(); }
+    // A repository removed from the project leaves nothing behind: its pages go on the next ACT on the wiki (a read of the state deletes nothing).
+    if (input.request.method !== "GET") { try { await wiki.pruneRepositories(project, repositories.map((repository) => repository.name)); } catch { throw unavailable(); } }
 
     const live = async (person: string, name: string) => {
       let now: SetupRunStanding;

@@ -27,6 +27,9 @@ export function modulePageId(repo: string, path: string): string {
 /** The kinds of area a module page is written for. Tests, docs and config are read for other pages but get no page of their own. */
 const MODULE_AREA_KINDS: ReadonlySet<string> = new Set(["source", "other"]);
 
+/** The most left-out folders a build keeps by name (the build record's own `skipped` limit). */
+export const WIKI_LEFT_OUT_MAX = 200;
+
 export interface WikiPlanInput {
   map: WikiFileMap;
   /** The repositories the run reads (pinned at start). A map repository not in it gets no page. */
@@ -42,6 +45,8 @@ export interface WikiPlan {
   pages: WikiPagePlan[];
   /** Module pages that did not fit the page limit (or the map's per-repository cap). */
   modulesLeftOut: number;
+  /** The folders those module pages were for, in the order they would have been written (at most `WIKI_LEFT_OUT_MAX`; `modulesLeftOut` is the whole count). */
+  leftOut: Array<{ repo: string; path: string }>;
   /** Areas left out by a skip chip. */
   skipped: number;
 }
@@ -81,6 +86,7 @@ export function planWikiPages(input: WikiPlanInput): WikiPlan {
   const candidates: Candidate[] = [];
   let skipped = 0;
   let overRepoCap = 0;
+  const overCapAreas: Array<{ repo: string; path: string }> = [];
   const perRepoCap = Math.max(0, input.map.limits.modulePagesPerRepository);
   for (const repo of repos) {
     let taken = 0;
@@ -89,7 +95,7 @@ export function planWikiPages(input: WikiPlanInput): WikiPlan {
       const id = modulePageId(repo.name, area.path);
       if (!WikiPageIdSchema.safeParse(id).success) continue;
       if (skips.some((chip) => chip.repo === repo.name && underFolder(area.path, chip.path))) { skipped += 1; continue; }
-      if (taken >= perRepoCap) { overRepoCap += 1; continue; }
+      if (taken >= perRepoCap) { overRepoCap += 1; overCapAreas.push({ repo: repo.name, path: area.path }); continue; }
       taken += 1;
       const chipFirst = firsts.findIndex((chip) => chip.repo === repo.name && underFolder(area.path, chip.path));
       const named = isWholeToken(notes, `${repo.name}/${area.path}`) || isWholeToken(notes, area.path);
@@ -103,5 +109,6 @@ export function planWikiPages(input: WikiPlanInput): WikiPlan {
   const modules = candidates.slice(0, room).map((candidate, index) => ({ ...candidate.page, position: index }));
   const fixed = [...stage1, ...connections].slice(0, Math.max(0, Math.floor(input.pages)));
   const pages = [...fixed.filter((page) => page.stage === 1), ...modules, ...fixed.filter((page) => page.stage === 3)];
-  return { pages, modulesLeftOut: Math.max(0, candidates.length - modules.length) + overRepoCap, skipped };
+  const leftOut = [...candidates.slice(room).map((candidate) => ({ repo: candidate.page.repo!, path: candidate.page.path! })), ...overCapAreas].slice(0, WIKI_LEFT_OUT_MAX);
+  return { pages, modulesLeftOut: Math.max(0, candidates.length - modules.length) + overRepoCap, leftOut, skipped };
 }

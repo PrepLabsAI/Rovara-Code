@@ -135,13 +135,13 @@ describe("wiki file map: one repository", () => {
     expect(map.activity.status === "partial" || map.activity.status === "unavailable").toBe(true);
   });
 
-  it("estimates pages: a start page, one per repository, module pages (capped), a cross-repository page, three fixed pages", async () => {
+  it("estimates pages: a start page, one per repository, module pages (capped), a cross-repository page, and nothing else (no page is forecast that a build never writes)", async () => {
     const w1 = world(SAMPLE, "one");
     const w2 = world({ "src/x/a.ts": "x", "src/x/b.ts": "x", "src/x/c.ts": "x" }, "two");
     const single = await computeWikiFileMap({ project: "p", repositories: [w1.repo()] }, deps);
-    expect(single.forecast).toEqual({ repositories: 1, files: SAMPLE_COUNTED, pages: 1 + 1 + 3 + 0 + 3, pagesCapped: false, complete: true, price: "not_priced_yet" });
+    expect(single.forecast).toEqual({ repositories: 1, files: SAMPLE_COUNTED, pages: 1 + 1 + 3 + 0, pagesCapped: false, complete: true, price: "not_priced_yet" });
     const two = await computeWikiFileMap({ project: "p", repositories: [w1.repo({ name: "one" }), w2.repo({ name: "two" })] }, deps);
-    expect(two.forecast.pages).toBe(1 + 2 + 4 + 1 + 3);
+    expect(two.forecast.pages).toBe(1 + 2 + 4 + 1);
     const many: Record<string, string> = {};
     for (let i = 0; i < 60; i += 1) for (const f of ["a", "b", "c"]) many[`mod${String(i)}/${f}.ts`] = "x";
     const big = await computeWikiFileMap({ project: "p", repositories: [world(many).repo()] }, deps);

@@ -36,7 +36,6 @@ async function boundedRead<T>(read: (timeoutMs: number) => Promise<T>, deps: Fil
 
 const ACTIVITY_CONCURRENCY = 4;
 const MIN_FILES_FOR_MODULE_PAGE = 3;
-const FIXED_PAGES = 4; // the start page and three fixed project pages (overview, glossary, how to run and test)
 
 interface Tally { files: number; languages: Map<string, number>; areas: Map<string, number>; skipped: { generated: number; vendored: number; lockfiles: number; assets: number; secret: number }; testFolders: Set<string>; skippedFolders: Set<string> }
 
@@ -238,7 +237,8 @@ export function chipsOf(repositories: readonly WikiMapRepo[]): WikiMapChip[] {
 export function forecastOf(repositories: readonly WikiMapRepo[], omitted = 0): WikiFileMap["forecast"] {
   const read = repositories.filter((repo) => repo.status !== "unavailable");
   const modules = read.reduce((sum, repo) => sum + repo.pages.modules, 0);
-  const raw = 1 + read.length + modules + (read.length > 1 ? 1 : 0) + (FIXED_PAGES - 1);
+  // The pages a build writes (plan.ts): the overview, one per repository, the module pages, and "How the repos connect" with two or more repositories. Nothing else is forecast.
+  const raw = 1 + read.length + modules + (read.length > 1 ? 1 : 0);
   return { repositories: read.length, files: read.reduce((sum, repo) => sum + repo.files, 0), pages: Math.min(raw, WIKI_MAP_LIMITS.pagesPerProject), pagesCapped: raw > WIKI_MAP_LIMITS.pagesPerProject, complete: omitted === 0 && repositories.every((repo) => repo.status === "ok"), price: "not_priced_yet" };
 }
 

@@ -292,6 +292,22 @@ describe("hosted wiki build controls: the rest of each control", () => {
     expect((await call(get(WB("payments")), owner)).body.agents).toEqual({ on: false });
   });
 
+  it("a read changes nothing: pages of a repository that left the project are not deleted by reading the state; the next act on the wiki clears them", async () => {
+    const { world, person, call } = await buildWorld();
+    const owner = person("p-owner", FAKE_COMPANY, "owner");
+    const wiki = createWikiStore({ store: world.store, companyId: FAKE_COMPANY, now: () => world.clock.now });
+    await wiki.writePage("payments", page("overview"));
+    await wiki.writePage("payments", { ...page("old-repo", "gone"), pageId: "old-repo" });
+    const before = await rows(world, wikiPartition(FAKE_COMPANY, "payments"));
+    for (let read = 0; read < 3; read += 1) expect((await call(get(WB("payments")), owner)).status).toBe(200);
+    expect(await rows(world, wikiPartition(FAKE_COMPANY, "payments"))).toBe(before);
+    expect(await wiki.readPage("payments", "old-repo", "person")).toBeDefined();
+    // The next act (a write) is where the cleanup happens.
+    expect((await call(post(WB("payments", "/agents"), { requestId: id(), on: false }), owner)).status).toBe(200);
+    expect(await wiki.readPage("payments", "old-repo", "person")).toBeUndefined();
+    expect(await wiki.readPage("payments", "overview", "person")).toBeDefined();
+  });
+
   it("shows 'Connect an AI key' when the install has no gateway or the company has no key, and builds nothing", async () => {
     for (const options of [{ gateway: false }, { aiKey: async () => "missing" as const }]) {
       const { world, person, call, starter } = await buildWorld(options);
