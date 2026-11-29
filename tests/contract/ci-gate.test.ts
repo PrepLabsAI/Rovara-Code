@@ -2,18 +2,18 @@ import { describe, expect, it } from "vitest";
 import { GATED_JOBS, expectedResults, gateVerdict, needsVerdict, type PlanOutputs } from "../../scripts/ci-gate.js";
 import { planCi, planOutputs } from "../../scripts/ci-plan.js";
 
-const FULL: PlanOutputs = { mode: "full", docs_only: "false", tests: "all", shards: "[1,2,3,4,5,6,7,8]", lint: "all", linux: "true", release: "true" };
-const AFFECTED: PlanOutputs = { mode: "affected", docs_only: "false", tests: "changed", shards: "[1,2]", lint: "changed", linux: "false", release: "false" };
+const FULL: PlanOutputs = { mode: "full", docs_only: "false", tests: "all", shards: "[1,2,3,4,5,6,7,8]", lint: "all", linux: "true", release: "true", worker_image: "true" };
+const AFFECTED: PlanOutputs = { mode: "affected", docs_only: "false", tests: "changed", shards: "[1,2]", lint: "changed", linux: "false", release: "false", worker_image: "false" };
 const AFFECTED_LINUX: PlanOutputs = { ...AFFECTED, linux: "true" };
-const DOCS: PlanOutputs = { mode: "affected", docs_only: "true", tests: "none", shards: "[1]", lint: "none", linux: "false", release: "false" };
+const DOCS: PlanOutputs = { mode: "affected", docs_only: "true", tests: "none", shards: "[1]", lint: "none", linux: "false", release: "false", worker_image: "false" };
 
-const fullRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "success", "ci-mode": "success", "release-check": "success" };
-const affectedRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped" };
-const docsRan = { plan: "success", quick: "skipped", typecheck: "skipped", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped" };
+const fullRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "success", "ci-mode": "success", "release-check": "success", "worker-image": "success" };
+const affectedRan = { plan: "success", quick: "success", typecheck: "success", build: "success", test: "success", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
+const docsRan = { plan: "success", quick: "skipped", typecheck: "skipped", build: "skipped", test: "skipped", "linux-runtime": "skipped", "ci-mode": "skipped", "release-check": "skipped", "worker-image": "skipped" };
 
 describe("the gate behind the local check: what each job must have done, from the plan", () => {
   it("passes a full run only when every job succeeded, ci-mode (full) included", () => {
-    expect(gateVerdict({ plan: FULL, results: fullRan })).toEqual({ ok: true, reason: "FULL run; 7 jobs succeeded" });
+    expect(gateVerdict({ plan: FULL, results: fullRan })).toEqual({ ok: true, reason: "FULL run; 8 jobs succeeded" });
     for (const job of GATED_JOBS) {
       for (const result of ["failure", "cancelled", "skipped"]) {
         const verdict = gateVerdict({ plan: FULL, results: { ...fullRan, [job]: result } });
@@ -26,7 +26,7 @@ describe("the gate behind the local check: what each job must have done, from th
   });
 
   it("passes an affected run when the jobs the plan skipped by design were skipped and the rest succeeded", () => {
-    expect(gateVerdict({ plan: AFFECTED, results: affectedRan })).toEqual({ ok: true, reason: "affected run; 4 jobs succeeded, 3 skipped by design (linux-runtime, ci-mode, release-check)" });
+    expect(gateVerdict({ plan: AFFECTED, results: affectedRan })).toEqual({ ok: true, reason: "affected run; 4 jobs succeeded, 4 skipped by design (linux-runtime, ci-mode, release-check, worker-image)" });
     expect(gateVerdict({ plan: AFFECTED_LINUX, results: { ...affectedRan, "linux-runtime": "success" } }).ok).toBe(true);
   });
 
@@ -47,8 +47,17 @@ describe("the gate behind the local check: what each job must have done, from th
     expect(gateVerdict({ plan: AFFECTED, results: { ...affectedRan, "ci-mode": "success" } }).ok).toBe(false);
   });
 
+  // X86 PR-2: a change to the worker image's files must not merge unless the image built and every language ran.
+  it("holds a planned worker-image job to success, and a skipped one to skipping", () => {
+    const planned: PlanOutputs = { ...AFFECTED, worker_image: "true" };
+    expect(gateVerdict({ plan: planned, results: { ...affectedRan, "worker-image": "success" } }).ok).toBe(true);
+    expect(gateVerdict({ plan: planned, results: affectedRan }).reason).toBe("worker-image was skipped, but the plan needs it to succeed");
+    expect(gateVerdict({ plan: planned, results: { ...affectedRan, "worker-image": "failure" } }).reason).toBe("worker-image was failure, not success");
+    expect(gateVerdict({ plan: AFFECTED, results: { ...affectedRan, "worker-image": "success" } }).reason).toBe("worker-image was success, but the plan skipped it");
+  });
+
   it("passes a Markdown-only change only when every heavy job was skipped", () => {
-    expect(gateVerdict({ plan: DOCS, results: docsRan })).toEqual({ ok: true, reason: "Markdown-only change; 0 jobs succeeded, 7 skipped by design (quick, typecheck, build, test, linux-runtime, ci-mode, release-check)" });
+    expect(gateVerdict({ plan: DOCS, results: docsRan })).toEqual({ ok: true, reason: "Markdown-only change; 0 jobs succeeded, 8 skipped by design (quick, typecheck, build, test, linux-runtime, ci-mode, release-check, worker-image)" });
     expect(gateVerdict({ plan: DOCS, results: { ...docsRan, test: "success" } }).reason).toBe("test was success, but the plan skipped it");
     expect(gateVerdict({ plan: DOCS, results: { ...docsRan, quick: "failure" } }).ok).toBe(false);
   });
@@ -84,7 +93,7 @@ describe("the gate behind the local check: what each job must have done, from th
   // #1185: a FULL run (a Batch or Sync mainline pull request whose change does not reach the Linux runtime area) may skip linux-runtime by design.
   it("accepts a full run that skips the Linux runtime check by design, and holds it to that skip", () => {
     const fullNoLinux = { ...FULL, linux: "false" };
-    expect(gateVerdict({ plan: fullNoLinux, results: { ...fullRan, "linux-runtime": "skipped" } })).toEqual({ ok: true, reason: "FULL run; 6 jobs succeeded, 1 skipped by design (linux-runtime)" });
+    expect(gateVerdict({ plan: fullNoLinux, results: { ...fullRan, "linux-runtime": "skipped" } })).toEqual({ ok: true, reason: "FULL run; 7 jobs succeeded, 1 skipped by design (linux-runtime)" });
     expect(gateVerdict({ plan: fullNoLinux, results: fullRan }).ok).toBe(false);
     expect(gateVerdict({ plan: FULL, results: { ...fullRan, "linux-runtime": "skipped" } }).ok).toBe(false);
   });
