@@ -10,7 +10,7 @@ const sources = (): string[] => execFileSync("git", ["ls-files", "packages"], { 
 const LIST_MODULE = "packages/code-api/src/events/audit-actions.ts";
 
 /** Families whose names a write site builds from a template over a typed union (`saved_env.${entry.action}`): the compiler checks each name; here only that the template still exists. */
-const TEMPLATED = ["browser_testing.", "decision.", "mcp_server.", "saved_env.", "setup_repair.", "upkeep.", "wiki_build."];
+const TEMPLATED = ["browser_testing.", "decision.", "mcp_server.", "saved_env.", "upkeep.", "wiki_build."];
 
 describe("the audit action list and Code's audit write sites", () => {
   const blob = sources().filter((file) => file !== LIST_MODULE).map((file) => readFileSync(file, "utf8")).join("\n");

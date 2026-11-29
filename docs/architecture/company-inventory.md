@@ -1,4 +1,4 @@
-480 record kinds: 151 company-scoped, 18 install-wide, 311 needs-company. 249 routes: 104 company-scoped, 8 install-wide, 137 needs-company.
+478 record kinds: 151 company-scoped, 18 install-wide, 309 needs-company. 249 routes: 104 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -405,15 +405,13 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:SETUP_APPLY | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_CHECK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_CHECK_REQUEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:ENV_SESSION_REPO | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_COMMAND | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_COMMAND_REQUEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_HOST_ASK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_HOST_OPEN | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_JOURNAL | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SETUP_UPDATE_OFFER | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
-| record | entity:SETUP_REPAIR | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
-| record | entity:SETUP_REPAIR_CURRENT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
-| record | entity:SETUP_REPAIR_REVISION | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SHARED_TASK | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SIGN_IN_CLIENT | company-scoped | sign-in table | no | - | T3: global client-id namespace; runtime company ownership (absent means implicit), operator install-level exception; audience and writes serialized by registry revision. |
 | record | entity:SIGN_IN_CLIENT_REGISTRY; pk:SIGNIN_CLIENTS | install-wide | sign-in table | no | - | T3 ANSWER-2: opaque registry revision serializes the global client-id/audience namespace; no person or secret data. |
