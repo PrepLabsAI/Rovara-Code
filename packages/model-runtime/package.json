@@ -19,6 +19,7 @@
     "@agentx/contracts": "0.1.0",
     "@aws-sdk/client-secrets-manager": "3.1134.0",
     "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2"
+    "@earendil-works/pi-coding-agent": "1.5.2",
+    "undici": "8.12.3"
   }
 }

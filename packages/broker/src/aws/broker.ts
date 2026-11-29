@@ -7108,6 +7108,12 @@ const secretsManager = new SecretsManagerClient(awsClientConfiguration);
 const codeBuild = createCodeBuildGateway(awsClientConfiguration);
 const stepFunctions = new SFNClient(awsClientConfiguration);
 const ssm = new SSMClient(awsClientConfiguration);
+// #1690: the SSM parameters the broker reads by name at once (its one GetParameters grant); a name SSM does not return is absent. One reader per process, so the gateway worker
+// entrance's cache (core-host/gateway-worker-entry.ts) is shared by every company's runtime.
+const readParametersByName = async (names: readonly string[]): Promise<ReadonlyMap<string, string>> => {
+  const response = await ssm.send(new GetParametersCommand({ Names: [...names] }));
+  return new Map((response.Parameters ?? []).flatMap((parameter) => parameter.Name && parameter.Value && names.includes(parameter.Name) ? [[parameter.Name, parameter.Value] as const] : []));
+};
 // The broker only deletes ec2-ebs sessions when a workspace closes (#84).
 const ec2Sessions = new SessionManager({
   documentClient,
@@ -7390,6 +7396,8 @@ function buildBrokerHandler(callbackSigningKey: string) {
     // Same table and same rules service as the per-task limit reader (no new IAM, store or outside call). The dispatcher roots wire none (they track no merges).
     hostedPolicySource: (hook) => hostedPolicySource({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), now: Date.now }, hook),
     policyHookInstall: () => policyHookInstallFromEnvironment(process.env, new KMSClient(awsClientConfiguration)), taskTokens: () => taskTokensFromEnvironment(process.env, new KMSClient(awsClientConfiguration)),
+    // #1690: workers are told the install gateway's worker entrance where it exists; the broker's own calls keep the gateway setting.
+    gatewayParameters: readParametersByName,
     origin: () => process.env.DEVELOPER_TOKEN_ISSUER ?? "",
     log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "core-engine", ...entry })}\n`); },
     // L2-4: the tracker intake and ticket write-back over the company's own Linear connection, where Linear is wired.

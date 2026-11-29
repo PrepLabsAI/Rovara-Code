@@ -45,6 +45,7 @@ import { emailIndexKey } from "../../packages/broker/src/developer/store.js";
 import { resolveDeveloper } from "../../packages/broker/src/aws/admin-actions.js";
 import { authorizeQuery, httpEvent } from "../support/developer-fakes.js";
 import { withoutRetainPolicies, withoutRetainPolicy } from "../support/retain-policies-template.js";
+import { withoutGatewayWorkerEntryRead } from "../support/gateway-worker-entry-template.js";
 import { fakeGithub, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, type FakeGithubUser } from "../support/fake-github.js";
 import { B, SECRET, sharedSignInWorld, WEB, X, type SharedSignInWorld } from "../support/company-shared-signin-world.js";
 
@@ -207,7 +208,7 @@ describe("broker membership condition-check grant", () => {
   it("adds only the exact member-key statement to the broker; every other action, resource and principal stays pinned", () => {
     // Webhook lane W3 + DEC 254zzz432: the webhook secret slot and the stuck-stopping alarm are asserted and taken out too, so both pins below still hold. F1 L1a-1: and the relay is taken out and the two deleted invitation switches are put back (Rule D, tests/support/task-people-invitations-template.ts). Linear webhook guard: so are the Linear route's throttle and alarm (outermost).
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyJoinGrant(structuredClone(namedRaw))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))));
+    const before = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutInstallCompanyJoinGrant(withoutGatewayWorkerEntryRead(structuredClone(namedRaw), "staging"))))), { named: true }), { env: "staging" }), stuckStoppingInstall("staging"))))));
     // The providers branch also adds this exact capability output. Keep a measured
     // combined pin, then remove only the asserted output to retain the upstream pin.
     // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 4859939e...
@@ -753,7 +754,7 @@ describe("task-token key and membership IAM", () => {
   it("changes only the named task key, alias, two env vars, public read and membership list item", () => {
     // ENV-ROOM 2 is checked in full by broker-names-parameter-infrastructure.test.ts; its shape is asserted and it is taken out first, so the digest still pins everything else.
     // Webhook lane W3 + DEC 254zzz432: as above, so the digest below still holds. Linear webhook guard: its throttle and alarm are taken out too (the route itself is asserted and taken out just below).
-    const remainder = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerNamesParameter(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(structuredClone(named)), { named: true }), { env: "staging" }), stuckStoppingInstall("staging")))))));
+    const remainder = withoutLinearWebhookGuard(withoutWebhookSecretLane(withoutBrokerNamesParameter(withoutBrokerMemberConditionCheck(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutGatewayWorkerEntryRead(structuredClone(named), "staging")), { named: true }), { env: "staging" }), stuckStoppingInstall("staging")))))));
     withoutCoreModelAccessRoute(remainder);
     // Guided onboarding PR 7: the Linear app's webhook route (no authorizer; the broker verifies the HMAC). Its shape is asserted here, then it is taken out so the digest still pins everything else.
     expect(remainder.Resources["LinearWebhookRoute"]).toMatchObject({ Type: "AWS::ApiGatewayV2::Route", Properties: { RouteKey: "POST /v1/linear/webhooks", AuthorizationType: "NONE" } });
@@ -1740,8 +1741,8 @@ const BROKER_ARN_ESTIMATE = 144;
 // DEC 254zzz29/254zzz32: +84 for ORG#<id>#SIGNIN_ISSUER (+45) and ORG#<id>#EMAIL#* (+39) in BrokerCompanyImportReads' GetItem keys (6736 before). DefaultPolicy unchanged.
 // DEC 254zzz284: +328 in the existing second inline policy; DefaultPolicy reserve unchanged.
 // BROKER-CODEBUILD-START: BrokerCodeBuildStart (7148 before): the broker's third role policy (the conditional StartBuild Allow and the StartBuildBatch Deny), counted here with every other inline document. The DefaultPolicy estimate drops (StartBuild leaves it).
-const BROKER_RESOLVED_INLINE_SIZE = 7860; // All inline documents after realistic ARN expansion. #1539: was 8235; the SWE-bench settings reads and its StartExecution are gone (-375). D1-2: was 8465; the broker no longer invokes the PlanEvidence function (-230).
-const BROKER_INLINE_ESTIMATE = 6548; // #1539: was 7136; the SWE-bench settings reads and its StartExecution are gone (-588). D1-2: was 7430; the PlanEvidence invoke statements are gone (-294). This replaces the R3R4 pin. BROKER-CODEBUILD-START: was 7453; StartBuild left the DefaultPolicy (-23).
+const BROKER_RESOLVED_INLINE_SIZE = 8047; // #1690: was 7860; the broker reads its install gateway's worker entrance and authority (two SSM parameter ARNs in its one GetParameters statement, +187). All inline documents after realistic ARN expansion. #1539: was 8235; the SWE-bench settings reads and its StartExecution are gone (-375). D1-2: was 8465; the broker no longer invokes the PlanEvidence function (-230).
+const BROKER_INLINE_ESTIMATE = 6842; // #1690: was 6548; the same two ARNs (+294; with the reserve ledger 7842, under the 8500 target). #1539: was 7136; the SWE-bench settings reads and its StartExecution are gone (-588). D1-2: was 7430; the PlanEvidence invoke statements are gone (-294). This replaces the R3R4 pin. BROKER-CODEBUILD-START: was 7453; StartBuild left the DefaultPolicy (-23).
 const BROKER_INLINE_TARGET = 8500;
 const RESERVED = {
   r2: 600, // State stream reads and callback-key read; EC2 belongs to the dispatcher.
@@ -1945,6 +1946,11 @@ const codeBuildStartTuples: AccessTuple[] = [
   ["role:BrokerServiceRole", "Allow", "codebuild:StartBuild", "arn:parameter:AWS::Partition:codebuild:parameter:AWS::Region:parameter:AWS::AccountId:project/agentx-*", JSON.stringify({ Null: Object.fromEntries([...STARTBUILD_OVERRIDE_KEYS].sort().map((key) => [key, ["true"]])) })],
   ["role:BrokerServiceRole", "Deny", "codebuild:StartBuildBatch", "*", "{}"],
 ];
+/**
+ * #1690: a named broker reads its install gateway's worker entrance and that gateway's certificate authority, EXACTLY these two SSM parameters, in its one GetParameters
+ * statement (infra/lib/control-plane.ts), to tell workers the internal load balancer. Nothing for any other role, and no other tuple changes.
+ */
+const gatewayWorkerEntryTuples: AccessTuple[] = ["worker-entry", "ca-cert"].map((name) => ["role:BrokerServiceRole", "Allow", "ssm:GetParameters", `arn:parameter:AWS::Partition:ssm:parameter:AWS::Region:parameter:AWS::AccountId:parameter/agentx/staging/gateway/${name}`, "{}"] as AccessTuple);
 const pinnedTuples: AccessTuple[] = [
   ["role:BrokerServiceRole", "Allow", "dynamodb:ConditionCheckItem", "table:DeveloperSignInTable", "{\"ForAllValues:StringLike\":{\"dynamodb:LeadingKeys\":[\"COMPANY_MEMBER#*\"]},\"Null\":{\"dynamodb:LeadingKeys\":[\"false\"]}}"] as AccessTuple,
   ...beforeTuples.filter((tuple) => !(tuple[1] === "Allow" && tuple[2] === "codebuild:StartBuild")), ...codeBuildStartTuples, ...chatGptKeyDenyTuples, ...hostedWiringTuples, ...githubSignInTuples, ...companySignInAuditTuples, ...attentionEmailTuples, ...companyImportTuples, ...dispatcherLessonsPeopleTuples,
@@ -1954,7 +1960,7 @@ const pinnedTuples: AccessTuple[] = [
   // L4-IAMR (DEC 254zzz26): the dispatcher's company-bound artifact reader reads the artifacts bucket's private/* and workspaces/* (GetObject only; pinned with its widening mutants in dispatcher-artifacts-read.test.ts).
   ["role:DispatcherServiceRole", "Allow", "s3:GetObject", "bucket:Artifacts/private/*", "{}"] as AccessTuple,
   ["role:DispatcherServiceRole", "Allow", "s3:GetObject", "bucket:Artifacts/workspaces/*", "{}"] as AccessTuple,
-].filter((tuple) => !envRoom2Removed.has(JSON.stringify(tuple)) && !dispatcherHookSignerReplaced.has(JSON.stringify(tuple))).concat(envRoom2Added, dispatcherHookSignerTuples, lessonsReflectTuples).sort(byText);
+].filter((tuple) => !envRoom2Removed.has(JSON.stringify(tuple)) && !dispatcherHookSignerReplaced.has(JSON.stringify(tuple))).concat(envRoom2Added, dispatcherHookSignerTuples, lessonsReflectTuples, gatewayWorkerEntryTuples).sort(byText);
 
 describe("broker IAM headroom", () => {
   it("preserves every role's effective tuples exactly", () => {

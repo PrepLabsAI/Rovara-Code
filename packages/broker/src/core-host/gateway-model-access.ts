@@ -14,11 +14,12 @@
 // ROVARA_CORE_AGENT_MODEL (a well-formed model id, DEC 254g: a Claude engine name, or the exact Bedrock id of any model the gateway offers; the gateway is the authority on which it offers and
 // refuses any other at run time). Both absent: nothing is built and the model-keys point stays empty, so the registry refuses the switch
 // by name, as before. One without the other, or either malformed, refuses in fixed words (no value is echoed).
-import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, TASK_KEY_PURPOSE, isCoreAgentModelId, type InvocationModelRoute, type ModelKeyStore, type SecretValue } from "@agentx/contracts";
+import { BROKER_SETTINGS, CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, LEGACY_INSTALL_LAYOUT, TASK_KEY_PURPOSE, isCoreAgentModelId, type InvocationModelRoute, type ModelKeyStore, type SecretValue } from "@agentx/contracts";
 import { kmsTokenSigner, type TokenSigner } from "../developer/tokens.js";
 import type { ModelGateway } from "../core/model-gateway/route.js";
 import type { TaskTokenDescriber } from "../core/model-gateway/token.js";
 import { coreAdapter, type CoreAdapterModule } from "./registry.js";
+import { gatewayWorkerEntrySource, type GatewayParameterReader } from "./gateway-worker-entry.js";
 
 // The names are the deployment's (contracts/core-engine-infra.ts: the stack parameters CoreModelGatewayHost and CoreAgentModel set them).
 export { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE };
@@ -109,8 +110,8 @@ export function taskKeySigner(signer: TokenSigner): TokenSigner {
  * The broker's core callback layer's model gateway: its address, the token issuer (the install's sign-in issuer, whose JWKS the gateway pins), the TASK signer (already
  * `taskKeySigner`, so the minter's own purpose check still means something) and the describer.
  */
-export function gatewayForCallbacks(settings: GatewayModelAccessSettings, inputs: { issuer: string; signer: TokenSigner; describer: TaskTokenDescriber }): ModelGateway {
-  return { gatewayUrl: settings.gatewayUrl, issuer: inputs.issuer, signer: inputs.signer, describer: inputs.describer };
+export function gatewayForCallbacks(settings: GatewayModelAccessSettings, inputs: { issuer: string; signer: TokenSigner; describer: TaskTokenDescriber; workerEntry?: ModelGateway["workerEntry"] }): ModelGateway {
+  return { gatewayUrl: settings.gatewayUrl, issuer: inputs.issuer, signer: inputs.signer, describer: inputs.describer, ...(inputs.workerEntry === undefined ? {} : { workerEntry: inputs.workerEntry }) };
 }
 
 /** Fixed words: the gateway is configured but the broker cannot mint task tokens (no task key or no issuer). */
@@ -125,17 +126,21 @@ export interface CoreModelGatewayWiring {
 /**
  * The broker's wiring, read when a company's runtime is built. Neither setting: undefined (no route, no model gateway, as before). Configured without the task-token
  * signer and issuer: throws GATEWAY_TASK_TOKENS_MISSING, so the runtime is refused and no task starts (no paid worker that could never reach its model).
+ * #1690: with `readParameters` (a named environment's SSM), workers are told the install gateway's worker entrance (gateway-worker-entry.ts); the broker's own address stays.
  */
-export function coreModelGatewayWiring(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined): CoreModelGatewayWiring | undefined {
+export function coreModelGatewayWiring(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, readParameters?: GatewayParameterReader): CoreModelGatewayWiring | undefined {
   const settings = gatewayModelAccessFromEnvironment(env);
   if (settings === undefined) return undefined;
   const tokens = taskTokens?.();
   if (tokens === undefined || typeof tokens.issuer !== "string" || tokens.issuer === "" || typeof tokens.signer?.sign !== "function" || typeof tokens.signer.publicJwk !== "function") {
     throw Object.assign(new Error(GATEWAY_TASK_TOKENS_MISSING), { name: "GatewayTaskTokensMissing" });
   }
+  // The legacy install (AGENTX_ENV "production", layout "legacy") has no install gateway and no read grant: nothing is read there.
+  const named = env[BROKER_SETTINGS.installLayout.variable] !== LEGACY_INSTALL_LAYOUT;
+  const workerEntry = readParameters === undefined || !named ? undefined : gatewayWorkerEntrySource({ environment: env.AGENTX_ENV, gatewayUrl: settings.gatewayUrl, read: readParameters });
   return {
     flowOptions: { modelAccess: gatewayModelRoute(settings) },
-    callbackGateway: (describer) => gatewayForCallbacks(settings, { issuer: tokens.issuer, signer: tokens.signer, describer }),
+    callbackGateway: (describer) => gatewayForCallbacks(settings, { issuer: tokens.issuer, signer: tokens.signer, describer, ...(workerEntry === undefined ? {} : { workerEntry }) }),
   };
 }
 

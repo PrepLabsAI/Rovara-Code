@@ -144,6 +144,36 @@ describe("the one model gateway stack in a named environment (#1554, #1685)", ()
     ]);
   });
 
+  it("#1690: writes the worker entrance (the internal load balancer, tied to the gateway's HTTPS host) beside the certificate authority, only with its own certificate, once that is in place", () => {
+    const [id, parameter] = Object.entries(json.Resources).find(([, r]) => r.Type === "AWS::SSM::Parameter")! as [string, { Properties: Record<string, unknown>; Condition?: string; DependsOn?: string[] }];
+    expect(id.replace(/[0-9A-F]{8}$/u, "")).toBe("GatewayWorkerEntry");
+    expect(parameter.Properties.Name).toBe("/agentx/staging/gateway/worker-entry");
+    expect(parameter.Properties.Type).toBe("String");
+    expect(parameter.Condition).toBe("UseAutoCert");
+    expect(parameter.DependsOn).toEqual(["GatewayTlsCert"]);
+    const [, parts] = (parameter.Properties.Value as { "Fn::Join": [string, unknown[]] })["Fn::Join"];
+    expect(parts[0]).toBe('{"gatewayHost":"');
+    expect(parts[1]).toEqual({ "Fn::If": ["HasCustomHost", { Ref: "GatewayHost" }, expect.anything()] });
+    expect(parts.slice(2)).toEqual(['","url":"https://', { "Fn::GetAtt": ["LoadBalancer", "DNSName"] }, '"}']);
+    // The authority stays where the TLS custom resource writes it (its property is unchanged, so no new certificate is made on upgrade).
+    expect(Object.values(json.Resources).find((r) => r.Type === "AWS::CloudFormation::CustomResource")?.Properties.CaCertParameter).toBe("/agentx/staging/gateway/ca-cert");
+  });
+
+  it("#1690: lets the named broker read exactly the gateway's worker entrance and authority, and adds nothing to the legacy install's broker", () => {
+    const ssmReads = (context: Record<string, string>): string => {
+      const control = Template.fromStack(buildAgentXApp(context).node.findChild("AgentXControlPlane") as Stack).toJSON() as { Resources: Record<string, { Type: string; Properties: { PolicyDocument?: { Statement: Array<{ Action: unknown; Resource: unknown }> } } }> };
+      const reads = Object.entries(control.Resources).filter(([id, r]) => r.Type === "AWS::IAM::Policy" && /^BrokerServiceRoleDefaultPolicy[0-9A-F]{8}$/u.test(id))
+        .flatMap(([, r]) => r.Properties.PolicyDocument!.Statement).filter((statement) => statement.Action === "ssm:GetParameters");
+      expect(reads).toHaveLength(1);
+      return JSON.stringify(reads[0]!.Resource);
+    };
+    const named = ssmReads({ agentxEnv: "staging", agentxRegion: "us-east-1" });
+    expect(named).toContain(':parameter/agentx/staging/gateway/worker-entry"');
+    expect(named).toContain(':parameter/agentx/staging/gateway/ca-cert"');
+    expect(named.match(/\/gateway\//gu)).toHaveLength(2);
+    expect(ssmReads({})).not.toContain("/gateway/");
+  });
+
   it("keeps GATEWAY_TLS_CERT_CODE under CloudFormation's 4096-byte inline limit and mints a valid CA + leaf cert", async () => {
     expect(Buffer.byteLength(GATEWAY_TLS_CERT_CODE, "utf8")).toBeLessThan(4096);
     let imported: { cert: string; key: string; chain: string } | undefined;

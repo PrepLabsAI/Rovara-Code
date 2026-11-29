@@ -58,6 +58,20 @@ export const CORE_AGENT_MODEL_PARAMETER = "CoreAgentModel";
 export const CORE_MODEL_GATEWAY_HOST_PATTERN = "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:[1-9][0-9]{0,4})?)?$";
 export const CORE_MODEL_GATEWAY_HOST_MAX_LENGTH = 56;
 /**
+ * #1690: an install gateway's worker entrance, in SSM beside its certificate authority. A worker's model call streams for minutes, past the 30 seconds of the HTTP API that
+ * `CoreModelGatewayHost` names, so the broker answers a worker's model-access request with the gateway's internal load balancer and the authority that issued its certificate,
+ * and keeps the HTTP API for its own calls. The gateway stack writes both (infra/lib/model-gateway.ts: the TLS custom resource the authority, the stack the entrance, only when
+ * it made its own certificate); a named environment's broker may read exactly these two (infra/lib/control-plane.ts). Either missing: workers keep `CoreModelGatewayHost`.
+ */
+export const modelGatewayCaCertParameterName = (env: string): string => `/agentx/${env}/gateway/ca-cert`;
+/** The entrance itself: JSON `{ "gatewayHost": <the gateway's HTTPS host, as CoreModelGatewayHost names it>, "url": "https://<internal load balancer>" }`. */
+export const modelGatewayWorkerEntryParameterName = (env: string): string => `/agentx/${env}/gateway/worker-entry`;
+/**
+ * The header (value "1") a worker sends with its model-access request when it can trust an address's own certificate authority sent in the answer (`caCertificate`). Only such
+ * a worker is told the entrance: a worker of an older image, still running a task during an upgrade, would drop the authority and fail every call, so it keeps the HTTP API.
+ */
+export const MODEL_ACCESS_ADDRESS_CA_HEADER = "x-agentx-accepts-address-ca";
+/**
  * DEC 254g: the core engine's agent model is ANY model the model gateway offers (an Anthropic engine name for Claude, or a Bedrock id for every other model), not a list Code holds.
  * The gateway is the authority: `agentx config set coreEngine.agentModel` checks a non-Claude id against the gateway's LIVE offered-models answer before any deploy, and at run time the
  * gateway refuses an id it does not offer (the step then fails as "model not offered"). This pattern is only the stack's own last check of a WELL-FORMED id: lowercase letters, digits

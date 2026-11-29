@@ -1,5 +1,6 @@
 import { TASK_BUDGET_EXCEEDED_PREFIX, RateQuoteV1Schema, RunPriceSchema, agentXError, runPriceWithBaseBand, safeRefusalWords } from "@agentx/contracts";
 import { ModelBudgetExhaustedError, ModelNotAllowedError, type ModelBudgetScope } from "@agentx/model-runtime";
+import { X509Certificate } from "node:crypto";
 import type { ModelAccess } from "../model-access.js";
 
 function usableModelAccessAddress(baseUrl: unknown, allowLocalHttp: boolean): boolean {
@@ -11,6 +12,24 @@ function usableModelAccessAddress(baseUrl: unknown, allowLocalHttp: boolean): bo
 }
 
 const KEY_PATTERN = /^[^\s]{1,16384}$/u;
+/** #1690: the authority of the address's certificate (a PEM CA certificate), at most this long. */
+const CA_CERTIFICATE_MAX_LENGTH = 8_192;
+const PEM_BEGIN = "-----BEGIN CERTIFICATE-----";
+
+/**
+ * #1690: the certificate authority the control plane sends beside an address whose certificate the install issued itself (the gateway's internal entrance). Absent: the address
+ * is checked against the ordinary trust store. Present, it must be exactly one CA certificate for an https address; anything else refuses the whole answer, never a call made
+ * with verification weakened.
+ */
+function addressAuthority(value: unknown, baseUrl: unknown, usable: boolean): string | undefined {
+  if (value === undefined) return undefined;
+  if (!oneCaCertificate(value) || !usable || typeof baseUrl !== "string" || !baseUrl.startsWith("https://")) throw agentXError("RUNTIME_UNAVAILABLE", "the control plane answered the model access request with something unexpected");
+  return value;
+}
+function oneCaCertificate(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > CA_CERTIFICATE_MAX_LENGTH || !value.startsWith(PEM_BEGIN) || value.split(PEM_BEGIN).length !== 2) return false;
+  try { return new X509Certificate(value).ca; } catch { return false; }
+}
 
 /** The answer from the control plane; anything else is refused without echoing it. */
 export function parseModelAccess(body: unknown, fallbackBaseUrl?: string, allowLocalHttp = false): ModelAccess {
@@ -20,6 +39,7 @@ export function parseModelAccess(body: unknown, fallbackBaseUrl?: string, allowL
   if (typeof apiKey !== "string" || !KEY_PATTERN.test(apiKey) || typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
     throw agentXError("RUNTIME_UNAVAILABLE", "the control plane answered the model access request with something unexpected");
   }
+  const caCertificate = addressAuthority(value.caCertificate, baseUrl, valid);
   const address = valid ? baseUrl as string : fallbackBaseUrl;
   if (address === undefined || address === "") throw agentXError("RUNTIME_UNAVAILABLE", "model access has no usable proxy address");
   const parsed = RunPriceSchema.safeParse(value.runPrice);
@@ -28,7 +48,7 @@ export function parseModelAccess(body: unknown, fallbackBaseUrl?: string, allowL
   const quote = RateQuoteV1Schema.safeParse(value.rateQuote);
   const price = parsed.success ? runPriceWithBaseBand(parsed.data, value.runPriceBaseBand) : undefined;
   const usableQuote = quote.success && (price === undefined || price.catalogModel === quote.data.model.modelId) ? quote.data : undefined;
-  return { baseUrl: address, apiKey, expiresAt, ...(price === undefined ? {} : { runPrice: price }), ...(usableQuote === undefined ? {} : { rateQuote: usableQuote }) };
+  return { baseUrl: address, apiKey, expiresAt, ...(caCertificate === undefined ? {} : { caCertificate }), ...(price === undefined ? {} : { runPrice: price }), ...(usableQuote === undefined ? {} : { rateQuote: usableQuote }) };
 }
 
 /** The budget level each refusal code of the control plane names; BUDGET_EXCEEDED is the member's or, by its message, the task's. */

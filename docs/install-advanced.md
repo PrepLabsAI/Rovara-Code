@@ -144,6 +144,16 @@ task) and lessons learning. Each runs on the install's model source (`Standalone
 or your own Anthropic key) and has its own meter, ledger and markers tables. All of it counts against one
 monthly company cap (`DefaultCompanyCapMicros`). Answers get $20 of it a month, and so does learning.
 
+The gateway has two HTTPS entrances. The control plane's own calls (answers, prices, offered models)
+use the API Gateway address, `CoreModelGatewayHost`, which ends any call after 30 seconds. Task
+machines call models through the gateway's internal load balancer instead, which lets a call stream
+for up to an hour. That certificate comes from a certificate authority the install makes for
+itself. The control plane sends the authority to each worker with the worker's model key, and the
+worker trusts it for that one address only. TLS verification stays on. The gateway stack records the
+internal address and the authority in SSM (`/agentx/<env>/gateway/worker-entry` and
+`/agentx/<env>/gateway/ca-cert`), and `rovara upgrade` sets both up with no manual step. With your
+own `--gateway-certificate-arn`, workers keep the API Gateway address.
+
 - **Use an external or shared Model Gateway:** pass `--model-gateway-url https://<gateway-host>`
   (and optionally `--agent-model <model>`). When `--model-gateway-url` is provided, `init` skips
   deploying `agentx-<env>-gateway` and wires the control plane directly to your external gateway.

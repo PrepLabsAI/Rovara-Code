@@ -4,6 +4,7 @@ import {
   CfnOutput,
   CfnParameter,
   type CfnParameterProps,
+  type CfnResource,
   CustomResource,
   Duration,
   Fn,
@@ -27,9 +28,10 @@ import {
   aws_scheduler as scheduler,
   aws_secretsmanager as secretsmanager,
   aws_sns as sns,
+  aws_ssm as ssm,
 } from "aws-cdk-lib";
 import type { Construct } from "constructs";
-import { KEYED_MODEL_PROVIDERS } from "@agentx/contracts";
+import { KEYED_MODEL_PROVIDERS, modelGatewayCaCertParameterName, modelGatewayWorkerEntryParameterName } from "@agentx/contracts";
 import { METRICS_NAMESPACE_ROOT, PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL, PRODUCTION_SOURCE_KINDS_REFUSAL, RESOURCE_PREFIX, environmentSettingsPrefix, parseSourceKindsSwitch, productionSourceKindsAllowed } from "./model-gateway-contracts.js";
 import { applyCloudBoundary, byoCustomerAssumeConditions } from "./model-gateway-boundary.js";
 import { GATEWAY_SERVICE_ARN_OUTPUT, addDeployedCodeSha } from "./model-gateway-deployed-sha.js";
@@ -1226,7 +1228,7 @@ export class ModelGatewayStack extends Stack {
     });
 
     // ---- Zero-domain per-install TLS certificate custom resource (only when CertificateArn is empty)
-    const caCertParameter = `/agentx/${env}/gateway/ca-cert`;
+    const caCertParameter = modelGatewayCaCertParameterName(env);
     const tlsCertFn = new lambda.Function(this, "GatewayTlsCertFn", {
       runtime: lambda.Runtime.NODEJS_22_X,
       handler: "index.handler",
@@ -1590,6 +1592,18 @@ export class ModelGatewayStack extends Stack {
       gatewayHost.valueAsString,
       Fn.join("", [httpApi.ref, ".execute-api.", Aws.REGION, ".", Aws.URL_SUFFIX]),
     ).toString();
+    // #1690: the worker entrance. A worker's model call streams for minutes, past the HTTP API's 30 seconds, so the broker gives workers this internal load balancer and the
+    // authority above (in the model-access answer) and keeps the HTTP API for its own calls. Only with the certificate this stack made: an operator's certificate names their
+    // host, not the load balancer's. `gatewayHost` ties the entrance to the gateway the control plane is set up with (the broker checks it), and it is written once the
+    // certificate is in place.
+    const workerEntry = new ssm.StringParameter(this, "GatewayWorkerEntry", {
+      parameterName: modelGatewayWorkerEntryParameterName(env),
+      stringValue: Fn.join("", ['{"gatewayHost":"', effectiveGatewayHost, '","url":"https://', alb.attrDnsName, '"}']),
+      description: "The Model Gateway's worker entrance: the internal load balancer workers call models through (its certificate authority is GatewayCaCertParameter)",
+    });
+    const workerEntryResource = workerEntry.node.defaultChild as CfnResource;
+    workerEntryResource.cfnOptions.condition = useAutoCert;
+    workerEntryResource.addDependency(tlsCert.node.defaultChild as CfnResource);
     const gatewayHostOutput = new CfnOutput(this, "GatewayHostOutput", { value: effectiveGatewayHost, description: "HTTPS hostname for the Model Gateway (used as CoreModelGatewayHost)" });
     gatewayHostOutput.overrideLogicalId("GatewayHost");
     new CfnOutput(this, "GatewayUrl", { value: Fn.join("", ["https://", effectiveGatewayHost]), description: "HTTPS URL for the Model Gateway" });
