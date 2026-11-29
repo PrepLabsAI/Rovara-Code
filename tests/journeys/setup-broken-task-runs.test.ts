@@ -139,7 +139,7 @@ describe("journey: a project whose install fails still runs a task and the pull 
     world = await createJourneyWorld({ definition: BROKEN });
     const flow = world.harness.runtime.flow.deps;
     // Written directly: a save refuses this; it stands for a record saved before a limit.
-    const body = { repo: "demo", repoUrl: REPOSITORY.url, install: [{ text: "true", source: { kind: "person" } }], checks: Array.from({ length: 40 }, (_, index) => ({ id: `c${index}`, label: `Check ${index}`, text: "true", source: { kind: "person" } })) };
+    const body = { repo: "demo", repoUrl: REPOSITORY.url, install: [{ text: "true", source: { kind: "person" as const } }], checks: Array.from({ length: 40 }, (_, index) => ({ id: `c${index}`, label: `Check ${index}`, text: "true", source: { kind: "person" as const } })) };
     const digest = environmentDigest(body);
     await flow.store.put({ item: { ...environmentRevisionKey(flow.companyId, "payments", "demo", 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: "2026-11-29T00:00:00.000Z", savedBy: { kind: "person", id: "p" }, via: "person" } });
     await flow.store.put({ item: { ...environmentCurrentKey(flow.companyId, "payments", "demo"), entityType: "ENV_CURRENT", repo: "demo", revision: 1, digest } });

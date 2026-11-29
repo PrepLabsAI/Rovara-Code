@@ -49,7 +49,7 @@ describe("what a task runs from the Environment", () => {
     const w = await world();
     const rows = async (repository: EnvironmentRepository, installCount: number, checkCount: number) => {
       // Written directly: a save refuses what would go over, so this is a project saved before a limit, or by a later release.
-      const body = { repo: repository.name, repoUrl: repository.url, install: Array.from({ length: installCount }, (_, index) => ({ text: `make i${index}`, source: { kind: "person" } })), checks: Array.from({ length: checkCount }, (_, index) => ({ id: `c${index}`, label: `C${index}`, text: `make c${index}`, source: { kind: "person" } })) };
+      const body = { repo: repository.name, repoUrl: repository.url, install: Array.from({ length: installCount }, (_, index) => ({ text: `make i${index}`, source: { kind: "person" as const } })), checks: Array.from({ length: checkCount }, (_, index) => ({ id: `c${index}`, label: `C${index}`, text: `make c${index}`, source: { kind: "person" as const } })) };
       const digest = environmentDigest(body);
       await w.store.put({ item: { ...environmentRevisionKey(ORG, PROJECT, repository.name, 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: "2026-11-29T00:00:00.000Z", savedBy: { kind: "person", id: "p" }, via: "person" } });
       await w.store.put({ item: { ...environmentCurrentKey(ORG, PROJECT, repository.name), entityType: "ENV_CURRENT", repo: repository.name, revision: 1, digest } });
@@ -133,7 +133,7 @@ describe("what a task runs from the Environment", () => {
     await w.save(API, 0, ["make api"]);
     await w.save(WEB, 0, ["make web"]);
     const row = (await w.store.get(environmentRevisionKey(ORG, PROJECT, "web", 1)))!;
-    await w.store.put({ item: { ...row, install: [{ text: "echo 'unclosed", source: { kind: "person" } }] } });
+    await w.store.put({ item: { ...row, install: [{ text: "echo 'unclosed", source: { kind: "person" as const } }] } });
     const pinned = await environmentAtStart(w.store, ORG, PROJECT, REPOS);
     expect(pinned.pins.map((pin) => pin.state), "what the task could not use is not pinned as used").toEqual(["set_up", "unreadable"]);
     expect(lines(pinned.setup)).toEqual(["repo/api: make api"]);

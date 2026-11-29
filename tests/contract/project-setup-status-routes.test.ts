@@ -296,7 +296,7 @@ describe("the checklist's rows, each from its own records", () => {
     h.db.set(companyProjectRow(A, "alpha", 1, { repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }] }));
     // The fact lives in the repository's saved Environment (the project's revision row carries none, and the old lists are not read).
     const saved = (checks: Array<{ id: string; label: string; text: string }>) => {
-      const body = { repo: "api", repoUrl: "https://github.com/acme/api", install: [], checks: checks.map((check) => ({ ...check, source: { kind: "person" } })) };
+      const body = { repo: "api", repoUrl: "https://github.com/acme/api", install: [], checks: checks.map((check) => ({ ...check, source: { kind: "person" as const } })) };
       const digest = environmentDigest(body);
       h.db.set({ ...environmentRevisionKey(A, "alpha", "api", 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: fact.at, savedBy: { kind: "person", id: "p" }, via: "person", noAutomatedTests: fact });
       h.db.set({ ...environmentCurrentKey(A, "alpha", "api"), entityType: "ENV_CURRENT", repo: "api", revision: 1, digest });
