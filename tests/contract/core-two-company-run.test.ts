@@ -377,8 +377,8 @@ it("DEC 254n (1): A's own engine model is A's step route and A's task token mode
     const body = z.object({ apiKey: z.string() }).parse(JSON.parse(access.body));
     expect(JSON.parse(Buffer.from(body.apiKey.split(".")[1]!, "base64url").toString())).toMatchObject({ cid: companyId, mdl: [model], runPrice: { companyId, model, catalogModel: model } });
   }
-  // B has no model of its own: the gateway was asked only for A, at A's start.
-  expect(offered.asked).toEqual([A]);
+  // With CoreAgentModelChoice on by default, A is checked at start (for its own engine model) and both A and B refresh offered models once for step choice (B is never asked at start).
+  expect(offered.asked).toEqual([A, A, B]);
   // The gateway no longer offers A's model: A's next start is refused before anything is written or queued; B still starts.
   offered.set(A, [MODEL]);
   const tasksBefore = (await h.w.store.query({ pk: `ORG#${A}#TASKS` })).items.length;
