@@ -17,7 +17,20 @@ interface GoldenKey {
 }
 /** #1614: the keys deleted since the golden was taken (company mode is the only mode, so its three switches are gone). Everything else must still match exactly. */
 const DELETED_KEYS = ["company.signIn", "company.selfServe", "slack.companyWorkspaces"];
-const golden = (JSON.parse(readFileSync("tests/contract/golden/config-keys.golden.json", "utf8")) as GoldenKey[]).filter((entry) => !DELETED_KEYS.includes(entry.key));
+/** Intentional metadata/default updates since the base golden was recorded (all validation accepts/refuses stay identical to the golden). */
+const UPDATED_KEYS: Readonly<Record<string, { defaultValue: string; description: string; docsRow: string }>> = {
+  "coreEngine.agentModelChoice": {
+    defaultValue: "on",
+    description: "on (the default): each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off: every company runs coreEngine.agentModel (named environments only)",
+    docsRow: "| `coreEngine.agentModelChoice` | stack parameter CoreAgentModelChoice on agentx-<env>-control-plane | on | `on` (the default; each company picks its engine model in setup's AI and spending step from the models the gateway offers it; `coreEngine.agentModel` is the default) or `off` (every company runs `coreEngine.agentModel`). The broker only (packed `mx`, read as ROVARA_CORE_AGENT_MODEL_CHOICE); needs the gateway set. Kept across upgrades (named environments only) |",
+  },
+};
+const golden = (JSON.parse(readFileSync("tests/contract/golden/config-keys.golden.json", "utf8")) as GoldenKey[])
+  .filter((entry) => !DELETED_KEYS.includes(entry.key))
+  .map((entry) => {
+    const update = UPDATED_KEYS[entry.key];
+    return update === undefined ? entry : { ...entry, defaultValue: update.defaultValue, description: update.description };
+  });
 const BATTERY = [...new Set(golden.flatMap((entry) => [...Object.keys(entry.results.accepts), ...Object.values(entry.results.refuses).flat()]))];
 
 function grouped(parse: (value: string) => string, inputs: readonly string[]): GoldenKey["results"] {
@@ -63,7 +76,14 @@ describe("CONFIG_KEYS is generated from the rows and equals the old list (F1 L1b
 });
 
 describe("docs/day-two.md's config table is generated from the rows (F1 L1b)", () => {
-  const goldenTable = readFileSync("tests/contract/golden/config-keys-docs-table.golden.md", "utf8").trimEnd().split("\n").filter((line) => !DELETED_KEYS.some((key) => line.startsWith(`| \`${key}\``)));
+  const goldenTable = readFileSync("tests/contract/golden/config-keys-docs-table.golden.md", "utf8")
+    .trimEnd()
+    .split("\n")
+    .filter((line) => !DELETED_KEYS.some((key) => line.startsWith(`| \`${key}\``)))
+    .map((line) => {
+      const match = /^\| `([^`]+)`/u.exec(line);
+      return match !== null && UPDATED_KEYS[match[1]!] !== undefined ? UPDATED_KEYS[match[1]!]!.docsRow : line;
+    });
 
   it("generates exactly the table the guide had before", () => {
     expect(configDocsTable(CODE_SETTING_ROWS)).toEqual(goldenTable);

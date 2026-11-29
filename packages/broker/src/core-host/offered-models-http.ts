@@ -25,10 +25,15 @@ export const OFFERED_MODELS_HTTP_TIMEOUT_MS = 4_000;
 /** Cloud rejects a longer issuer in a service token. */
 export const SERVICE_TOKEN_ISSUER_MAX_CHARS = 2_048;
 /**
- * The switch that offers companies a model choice (default off; the stack parameter CoreAgentModelChoice, packed `mx`, contracts core-engine-infra.ts). Only the broker reads the offered list and signs;
+ * The switch that offers companies a model choice (default on; the stack parameter CoreAgentModelChoice, packed `mx`, contracts core-engine-infra.ts). Only the broker reads the offered list and signs;
  * the dispatcher reads the broker's short-lived validation on the company's existing policy row (ANSWER-3). It gets no signing rights.
  */
 export { CORE_AGENT_MODEL_CHOICE_VARIABLE };
+/** Whether the per-company agent model choice is enabled (default on: unset or `on`; `off` or any unrecognized value disables it). */
+export function isAgentModelChoiceEnabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env[CORE_AGENT_MODEL_CHOICE_VARIABLE];
+  return value === undefined || value === "on";
+}
 /** What the admin read says where the gateway is not set up (no gateway origin, or no company for the caller). */
 export const CORE_OFFERED_MODELS_NOT_SET_UP = "the core engine's model gateway is not set up in this deployment";
 /** The only thing a failed read says. */
@@ -111,11 +116,11 @@ export function offeredModelsReader(input: OfferedModelsHttpInputs): OfferedMode
 }
 
 /**
- * The reader of a deployment: only where the choice is switched on (ROVARA_CORE_AGENT_MODEL_CHOICE=on), the model gateway is configured (ROVARA_CORE_MODEL_GATEWAY_URL with its agent model, checked) and the install has a task-token signer and issuer. Otherwise
+ * The reader of a deployment: where the choice is enabled (ROVARA_CORE_AGENT_MODEL_CHOICE unset or `on`; `off` disables it), the model gateway is configured (ROVARA_CORE_MODEL_GATEWAY_URL with its agent model, checked) and the install has a task-token signer and issuer. Otherwise
  * none, and nothing offers a choice. One reader serves every company of the deployment (the company is each call's argument).
  */
 export function offeredModelsReaderFromEnvironment(env: NodeJS.ProcessEnv, taskTokens: (() => { signer: TokenSigner; issuer: string } | undefined) | undefined, fetchImpl?: typeof fetch): OfferedModelsReader | undefined {
-  if (env[CORE_AGENT_MODEL_CHOICE_VARIABLE] !== "on") return undefined;
+  if (!isAgentModelChoiceEnabled(env)) return undefined;
   const settings = readGatewayModelAccess(env);
   if (settings === undefined || "problem" in settings) return undefined;
   const tokens = taskTokens?.();

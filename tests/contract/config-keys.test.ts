@@ -44,9 +44,9 @@ describe("config keys (FR-048)", () => {
     expect(() => key.parse("1")).toThrow("savedEnvironments.switch must be on or off; nothing changed");
   });
 
-  it("routes the per-company model choice to its control-plane parameter, off by default, off or on only (live switches check 2026-11-18)", () => {
+  it("routes the per-company model choice to its control-plane parameter, on by default, off or on only", () => {
     const key = "coreEngine.agentModelChoice";
-    expect(configKey(key)).toMatchObject({ target: { kind: "stack-parameter", part: "control-plane", parameter: "CoreAgentModelChoice" }, defaultValue: "off" });
+    expect(configKey(key)).toMatchObject({ target: { kind: "stack-parameter", part: "control-plane", parameter: "CoreAgentModelChoice" }, defaultValue: "on" });
     expect(configKey(key).parse(" on ")).toBe("on");
     expect(configKey(key).parse("off")).toBe("off");
     for (const bad of ["", "true", "1", "ON", "enabled", "on:org_aaaaaaaaaaaaaaaaaaaa"]) expect(() => configKey(key).parse(bad), bad).toThrow(`${key} must be one of`);

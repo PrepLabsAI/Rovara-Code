@@ -36,8 +36,8 @@ function packed(variables: Record<string, unknown>): Map<string, unknown> {
 const users = (template: Json, needle: string) => Object.entries(template.Resources).filter(([, resource]) => JSON.stringify(resource).includes(needle)).map(([id, resource]) => `${id.replace(/[0-9A-F]{8}$/u, "")}:${resource.Type}`);
 
 describe("the per-company agent model choice (CoreAgentModelChoice, DEC 254n(1))", () => {
-  it("is declared off by default, off or on only", () => {
-    expect(named.Parameters.CoreAgentModelChoice).toMatchObject({ Type: "String", Default: "off", AllowedValues: ["off", "on"] });
+  it("is declared on by default, off or on only", () => {
+    expect(named.Parameters.CoreAgentModelChoice).toMatchObject({ Type: "String", Default: "on", AllowedValues: ["off", "on"] });
   });
   it("is packed for the BROKER only (mx), never a variable of its own; the dispatcher has no piece of it", () => {
     expect(BROKER_SETTINGS.coreAgentModelChoice).toEqual({ code: "mx", variable: CORE_AGENT_MODEL_CHOICE_VARIABLE });
@@ -57,9 +57,9 @@ describe("the per-company agent model choice (CoreAgentModelChoice, DEC 254n(1))
       expect(env[CORE_AGENT_MODEL_CHOICE_VARIABLE]).toBe(value);
     }
   });
-  it("is in the legacy template too since #1148 (off by default), kept across an upgrade and set by coreEngine.agentModelChoice", () => {
-    expect(legacy.Parameters.CoreAgentModelChoice).toMatchObject({ Default: "off" });
+  it("is in the legacy template too since #1148 (on by default), kept across an upgrade and set by coreEngine.agentModelChoice", () => {
+    expect(legacy.Parameters.CoreAgentModelChoice).toMatchObject({ Default: "on" });
     expect(OPERATOR_PARAMETERS["control-plane"]).toContain("CoreAgentModelChoice");
-    expect(configKey("coreEngine.agentModelChoice")).toMatchObject({ target: { kind: "stack-parameter", part: "control-plane", parameter: "CoreAgentModelChoice" }, defaultValue: "off" });
+    expect(configKey("coreEngine.agentModelChoice")).toMatchObject({ target: { kind: "stack-parameter", part: "control-plane", parameter: "CoreAgentModelChoice" }, defaultValue: "on" });
   });
 });

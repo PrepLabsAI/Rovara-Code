@@ -183,7 +183,7 @@ import { coreModelGatewayWiring, gatewayModelAccessFromEnvironment, gatewayModel
 import { hostedAnswersModel } from "../core-host/gateway-answers.js";
 import type { HostedLearningContext } from "../core-host/hosted-learning.js";
 import { hostedStartRoute } from "../core/answers/model-start-router.js";
-import { CORE_AGENT_MODEL_CHOICE_VARIABLE, adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
+import { adminOfferedModelsFromEnvironment, isAgentModelChoiceEnabled, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
 import { companyEngineModelRoute, companyEngineModelStartCheck, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
@@ -288,8 +288,8 @@ export interface BrokerCoreRootInputs {
    */
   taskTokens?: () => { signer: TokenSigner; issuer: string } | undefined;
   /**
-   * DEC 243c: what the model gateway offers one company's agents (the contract is `OfferedAgentModels`; the gateway serves it, docs/architecture/agent-model-choice.md). With it (or, from the environment, ROVARA_CORE_AGENT_MODEL_CHOICE=on and the model
-   * gateway configured) each company chooses its agents' models on the web page from that list; without it every core step runs on ROVARA_CORE_AGENT_MODEL, exactly as before.
+   * DEC 243c: what the model gateway offers one company's agents (the contract is `OfferedAgentModels`; the gateway serves it, docs/architecture/agent-model-choice.md). With it (or, from the environment, when ROVARA_CORE_AGENT_MODEL_CHOICE is unset or `on` and the model
+   * gateway is configured) each company chooses its agents' models on the web page from that list; switched off (`ROVARA_CORE_AGENT_MODEL_CHOICE=off`), every core step runs on ROVARA_CORE_AGENT_MODEL.
    */
   offeredModels?: OfferedModelsReader;
   /**
@@ -842,7 +842,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, inputs.taskTokens);
   // LOST-RUN-ACTUAL-SPEND: the gateway's own record of a run's calls, the actual figure of a run whose usage never arrived (none where the gateway or the task key is not set up: the settler then counts without it).
   const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
-  const resolveModelChoiceReader = () => (env[CORE_AGENT_MODEL_CHOICE_VARIABLE] === "on" ? inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens) : undefined);
+  const resolveModelChoiceReader = () => (isAgentModelChoiceEnabled(env) ? inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens) : undefined);
   const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime() });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
   // through the same reader as the model choice where the root was given one, else the gateway's own route signed with the task key (only the gateway's origin is needed).
