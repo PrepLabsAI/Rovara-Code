@@ -14,6 +14,14 @@ import { docker, listenOnAllAddresses, reachScript } from "../support/linux-netw
 const IMAGE = process.env.ROVARA_EXECUTOR_IMAGE ?? "rovara-e2e-executor:ci";
 const SECRET = "PLANTED-WORKER-SECRET-4c1d9e";
 const REPO = "orders";
+/** Prints, as JSON, what a container's network namespace holds: each /sys/class/net entry (a device has a `flags` file; bit 0 is IFF_UP), the interfaces with an IPv6 address and the local IPv4 addresses. */
+const INTERFACES_SCRIPT = `const fs=require('fs');const dir='/sys/class/net/';
+const entries=fs.readdirSync(dir).sort().map((name)=>{const device=fs.existsSync(dir+name+'/flags');
+return {name,device,up:device?(parseInt(fs.readFileSync(dir+name+'/flags','utf8'),16)&1)===1:null,operstate:device?fs.readFileSync(dir+name+'/operstate','utf8').trim():null};});
+const inet6=fs.readFileSync('/proc/net/if_inet6','utf8').split('\\n').filter(Boolean).map((line)=>line.trim().split(/\\s+/).pop());
+const lines=fs.readFileSync('/proc/net/fib_trie','utf8').split('\\n');const inet4=[];
+lines.forEach((line,i)=>{const m=/\\|-- (\\d+\\.\\d+\\.\\d+\\.\\d+)/.exec(line);if(m&&/\\/32 host LOCAL/.test(lines[i+1]||''))inet4.push(m[1]);});
+process.stdout.write(JSON.stringify({entries,inet6,inet4}));`;
 
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("the plan dry-run sandbox, on real Docker", () => {
   const folders: string[] = [];
@@ -41,12 +49,15 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
   });
 
   /** The sandbox's own `docker run` arguments, for any command, with `extra` options placed before the image. */
-  async function inSandbox(executable: string, args: string[], options: { cwd?: string; mutate?: (docker: string[]) => string[] } = {}): Promise<number> {
+  async function sandboxRun(executable: string, args: string[], options: { cwd?: string; mutate?: (docker: string[]) => string[] } = {}) {
     counter += 1;
     const built = planDryRunSandboxArgs({ name: `rovara-plan-dry-linux-${process.pid}-${counter}`, runId: `pdr-linux-${process.pid}`, createdAt: Date.now(), image: IMAGE, source, repositoryPath: REPO,
       cwd: options.cwd ?? REPO, executable, args });
     const run = options.mutate === undefined ? built : options.mutate(built);
-    return (await cli.run(run, { signal: new AbortController().signal, timeoutMs: 60_000 })).code;
+    return cli.run(run, { signal: new AbortController().signal, timeoutMs: 60_000 });
+  }
+  async function inSandbox(executable: string, args: string[], options: { cwd?: string; mutate?: (docker: string[]) => string[] } = {}): Promise<number> {
+    return (await sandboxRun(executable, args, options)).code;
   }
   const shell = (script: string, options?: Parameters<typeof inSandbox>[2]) => inSandbox("sh", ["-c", script], options);
   /** The same container with the one protection under test taken away: the control. */
@@ -71,8 +82,22 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
     const connects = (host: string, port: number) => `require('net').connect({host:'${host}',port:${port},timeout:3000}).on('connect',()=>process.exit(0)).on('timeout',()=>process.exit(7)).on('error',()=>process.exit(8))`;
     expect(await inSandbox("node", ["-e", connects("10.0.0.1", listener.port)])).not.toBe(0);
     expect(await inSandbox("node", ["-e", connects("1.1.1.1", 443)])).not.toBe(0);
-    const interfaces = await inSandbox("sh", ["-c", "test \"$(ls /sys/class/net | tr -d '\\n')\" = lo"]);
-    expect(interfaces).toBe(0);
+    // The interfaces the sandbox sees, as the sandbox prints them. A host kernel may add per-namespace tunnel pseudo-devices (tunl0, sit0, ip6tnl0, gre0 ...: modules loaded on the host) and
+    // plain files (bonding_masters) to /sys/class/net of every new namespace; they are DOWN and have no address, so nothing can go through them. The sandbox has no network when every
+    // entry but the loopback is such a file or such a DOWN device, and no IPv4 or IPv6 address anywhere but on the loopback. The two connect probes above are the proof of unreachability.
+    const seen = await sandboxRun("node", ["-e", INTERFACES_SCRIPT]);
+    expect(seen.code, seen.stderr).toBe(0);
+    const report = JSON.parse(seen.stdout) as { entries: Array<{ name: string; device: boolean; up: boolean | null; operstate: string | null }>; inet6: string[]; inet4: string[] };
+    const shown = `the sandbox sees: ${seen.stdout.trim()}`;
+    expect(report.entries.find((entry) => entry.name === "lo"), shown).toBeDefined();
+    for (const entry of report.entries.filter((candidate) => candidate.name !== "lo")) {
+      expect(entry.device && (entry.up !== false || entry.operstate !== "down") ? entry.name : "a file or a down device", shown).toBe("a file or a down device");
+    }
+    expect(report.inet6.filter((name) => name !== "lo"), shown).toEqual([]);
+    expect(report.inet4.filter((address) => !address.startsWith("127.")), shown).toEqual([]);
+    // Control: the same check does see an interface that is up with an address (a container on the default bridge).
+    const bridged = await docker("run", "--rm", "--pull=never", "--cap-drop=ALL", "--user", "1000:1000", IMAGE, "node", "-e", INTERFACES_SCRIPT);
+    expect((JSON.parse(bridged.stdout) as { inet4: string[] }).inet4.some((address) => !address.startsWith("127.")), `control: ${bridged.stderr}`).toBe(true);
   }, 120_000);
 
   it("cannot write to the base export or to the image (a folder the user owns), only to its small /tmp", async () => {
