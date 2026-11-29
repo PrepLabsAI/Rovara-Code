@@ -31,6 +31,8 @@ export interface TaskView {
   operations: Array<{ id: string; kind: string; status: string; workflowMode?: string }>;
   /** W-PREP: "Setup did not finish; work continues." when the task's own preparation could not finish the project's setup. Otherwise L4-DR (DEC 254z c): the one quiet line when Rovara re-checked the project's setup for this task ("Setup re-checked after dependency files changed: still works."). Absent when there was no drift. */
   setupRecheck?: string;
+  /** ENVREC: the Environment of each repository the task started with: the revision it used, or why none (`not_set_up`, `unreadable`, `address_changed`). Absent on a task that started before the Environment existed. */
+  environment?: Array<{ repo: string; state: string; revision?: number }>;
   feature?: { id: string; name: string; source: string } | null;
 }
 
@@ -123,6 +125,7 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
     ...(derived.failure === undefined ? {} : { failure: derived.failure }),
     operations: operations.map((operation) => ({ id: operation.id, kind: operation.kind, status: operation.status, ...(operation.workflowMode === undefined ? {} : { workflowMode: operation.workflowMode }) })),
     ...(setupRecheck === undefined ? {} : { setupRecheck }),
+    ...(task.environmentPin === undefined ? {} : { environment: task.environmentPin.map((pin) => ({ repo: pin.repo, state: pin.state, ...(pin.revision === undefined ? {} : { revision: pin.revision }) })) }),
     ...(assignment === undefined ? {} : { feature: assignment.featureId === null || featureRecord === undefined ? null : { id: featureRecord.id, name: featureRecord.name, source: assignment.source } }),
   };
 }

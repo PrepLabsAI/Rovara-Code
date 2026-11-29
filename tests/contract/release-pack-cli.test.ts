@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { cpSync, existsSync, readdirSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -31,7 +32,7 @@ describe("publishable CLI package", () => {
       license: "MIT",
     });
     expect(manifest.dependencies).toBeUndefined();
-    expect(manifest.files).toEqual(["bin", "README.md", "LICENSE", "LICENSE-APACHE", "RELICENSED.md", "THIRD_PARTY_NOTICES"]);
+    expect(manifest.files).toEqual(["bin", "api", "README.md", "LICENSE", "LICENSE-APACHE", "RELICENSED.md", "THIRD_PARTY_NOTICES"]);
     expect(manifest.description).toBe("Rovara Code installer and administration CLI");
     expect(manifest.repository).toEqual({ type: "git", url: "git+https://github.com/PrepLabsAI/Rovara-Code.git" });
 
@@ -82,6 +83,61 @@ describe("publishable CLI package", () => {
     // The bundled packages' notices travel with the installed package too (MIT and BSD require them).
     const installedNotices = await readFile(join(project, "node_modules", "@preplabsai", "rovara-code", "THIRD_PARTY_NOTICES"), "utf8");
     expect(installedNotices).toBe(await readFile(join(out, "package", "THIRD_PARTY_NOTICES"), "utf8"));
+  }, 300_000);
+
+  it("carries the Code API definitions: a consumer who installs the tarball imports @preplabsai/rovara-code/api and /api/errors, and the CLI's own files are as before", async () => {
+    // The API is built the way a client builds it (a copy of the folder compiled with tsc), never from a dist/ that happens to be lying in the checkout; a leftover of a deleted source is planted to see it left out.
+    const apiSource = join(repoRoot, "packages/code-api");
+    const work = await mkdtemp(join(tmpdir(), "agentx-pack-api-"));
+    temporaryDirectories.push(work);
+    const codeApiDir = join(work, "code-api");
+    cpSync(apiSource, codeApiDir, { recursive: true, filter: (path) => !/(^|\/)(dist|node_modules|[^/]*\.tsbuildinfo)(\/|$)/u.test(path) });
+    symlinkSync(join(repoRoot, "node_modules"), join(codeApiDir, "node_modules"));
+    await run(process.execPath, [join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", join(codeApiDir, "tsconfig.json")], { cwd: codeApiDir });
+    for (const file of ["gone.js", "gone.d.ts"]) await writeFile(join(codeApiDir, "dist", file), "export {};\n");
+    await expect(packCli({ version: "1.2.3", out: join(work, "out-unbuilt"), codeApiDir: join(work, "none") })).rejects.toThrow(/npm run build/u);
+
+    const out = join(work, "out");
+    const { tarball } = await packCli({ version: "1.2.3", out, codeApiDir });
+    const manifest = JSON.parse(await readFile(join(out, "package", "package.json"), "utf8")) as Record<string, unknown> & { exports: Record<string, { types: string; default: string }> };
+    // The CLI itself is unchanged: the same executables, no runtime dependency (zod is an optional peer, only for a consumer of the API).
+    expect(manifest).toMatchObject({ bin: { rovara: "bin/agentx.mjs", agentx: "bin/agentx.mjs" }, peerDependencies: { zod: "^4.6.6" }, peerDependenciesMeta: { zod: { optional: true } } });
+    expect(manifest.dependencies).toBeUndefined();
+    expect(Object.keys(manifest.exports)).toEqual(["./api", "./api/errors"]);
+
+    const listed = (await run("tar", ["-tzf", tarball])).stdout.split("\n").filter((line) => line !== "");
+    const files = listed.filter((entry) => !entry.endsWith("/")).map((entry) => entry.replace(/^package\//u, ""));
+    expect(listed.filter((entry) => !entry.startsWith("package/"))).toEqual([]);
+    // Every source file of the API has its JavaScript and types in api/, subfolders included, and api/ holds nothing else.
+    const sourcesIn = (dir: string, prefix = ""): string[] => readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sourcesIn(dir, `${prefix}${entry.name}/`) : entry.name.endsWith(".ts") ? [`${prefix}${entry.name.slice(0, -3)}`] : []));
+    const sources = sourcesIn(join(apiSource, "src"));
+    expect(sources).toContain("events/index");
+    const expected = sources.flatMap((name) => [`api/${name}.js`, `api/${name}.d.ts`]).sort();
+    expect(files.filter((file) => file.startsWith("api/")).sort()).toEqual(expected);
+    for (const target of Object.values(manifest.exports)) for (const path of [target.types, target.default]) expect(files, path).toContain(path.slice(2));
+    // The declaration maps are not shipped, so no packed file names one.
+    for (const file of expected) expect(await readFile(join(out, "package", file), "utf8"), file).not.toContain("sourceMappingURL");
+    // The API holds contracts, not the engine: it imports zod and its own files only.
+    for (const file of expected.filter((entry) => entry.endsWith(".js"))) {
+      const specifiers = [...(await readFile(join(out, "package", file), "utf8")).matchAll(/(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/gu)].map((match) => match[1]!);
+      expect(specifiers.filter((specifier) => specifier !== "zod" && !/^\.\.?\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/u.test(specifier)), file).toEqual([]);
+    }
+
+    // A consumer: the tarball extracted where npm would put it, zod beside it, and plain node imports both subpaths through the exports map.
+    const project = join(work, "consumer");
+    const installed = join(project, "node_modules", "@preplabsai", "rovara-code");
+    await mkdir(installed, { recursive: true });
+    symlinkSync(join(repoRoot, "node_modules/zod"), join(project, "node_modules", "zod"));
+    await run("tar", ["-xzf", tarball, "-C", installed, "--strip-components=1"]);
+    expect(files.filter((file) => !existsSync(join(installed, file)))).toEqual([]);
+    await writeFile(join(project, "check.mjs"), [
+      'import { ROUTES, CODE_API_VERSION, CODE_API_MIN_CLIENT } from "@preplabsai/rovara-code/api";',
+      'import { agentXError } from "@preplabsai/rovara-code/api/errors";',
+      'process.stdout.write(JSON.stringify({ routes: ROUTES.length, version: typeof CODE_API_VERSION, min: typeof CODE_API_MIN_CLIENT, error: typeof agentXError }));',
+    ].join("\n"));
+    const result = JSON.parse((await run(process.execPath, ["check.mjs"], { cwd: project })).stdout) as { routes: number; version: string; min: string; error: string };
+    expect(result.routes).toBeGreaterThan(100);
+    expect(result).toMatchObject({ version: "string", min: "string", error: "function" });
   }, 300_000);
 
   it("names every bundled node_modules package in THIRD_PARTY_NOTICES, with its version, license and license text", async () => {

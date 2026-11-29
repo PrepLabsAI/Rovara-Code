@@ -2,7 +2,7 @@
 //
 // Before the tracking pass takes a draft out of draft it asks this module (`judgeProofHold`) whether the change was proven. The facts come from a `ProofHoldSource` the host supplies (the same-task before-run, coverage,
 // `absentOnNew`, scripted-reply origins); the rule is contracts' pure `proofHolds`; the mode is the preset's. A held draft stays a draft, says why on the session timeline, and waits for a person: the task's owner or a
-// maintainer (`canDecide`, read live) may press "mark ready anyway" (`markReadyAnyway`), which records the override once, with the audit fact in the same transaction. An override is for ONE head: a new push is a
+// maintainer (the capability table, read live) may press "mark ready anyway" (`markReadyAnyway`), which records the override once, with the audit fact in the same transaction. An override is for ONE head: a new push is a
 // new change and is judged again. Without a source nothing here runs and the pass behaves as it did.
 //
 // Three small records, none of them part of the tracking item (so its digest and stored shape are untouched):
@@ -11,9 +11,10 @@
 //   ORG#<co>#PROOF_HOLD_HISTORY / <project>      the last 20 pull requests' raw verdicts, for O43's 10% rule
 import { createHash } from "node:crypto";
 import {
-  agentXError, canDecide, change, companyScoped, proofHoldLine, proofHolds, redactText, sessionEventId, when,
+  agentXError, change, companyScoped, proofHoldLine, proofHolds, redactText, sessionEventId, when,
   type AuditSink, type DocumentStore, type OrgId, type ProofHoldDecision, type ProofHoldFacts, type ProofHoldHistory, type ProofHoldMode, type ProofHoldReason, type ProofOverride, type TransactItem,
 } from "@agentx/contracts";
+import { can, standingOf } from "@preplabsai/rovara-code-api";
 import { plain } from "./store.js";
 import { PROOF_READ_MAX_MS, withinTime } from "../proof/proof-keep.js";
 import type { MergeReadBudget } from "./budget.js";
@@ -296,8 +297,21 @@ export function plainReason(text: string | undefined): string | undefined {
   return points === "" ? undefined : points;
 }
 
+/** The project-role words this check has always understood; any other word is no role here (the readers of `LiveRoles` give these). */
+const MARK_READY_ROLE_WORDS: readonly string[] = ["maintainer", "contributor", "viewer"];
+const idOk = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 400;
+
+/** Whether this person may mark this task's held draft ready: the capability table's row `task.mark_ready_anyway`, from the roles just read. The task's owner is the person who owns it NOW (the requester, or whoever took it over); an empty or over-long id is nobody. */
+function mayMarkReady(input: MarkReadyInput, task: { project: string; ownerId?: string | undefined; orgId?: string | undefined }, roles: { orgRole?: string | undefined; projectRole?: string | undefined } | undefined) {
+  if (!idOk(input.actorId) || !idOk(input.companyId) || !idOk(task.project)) return { allowed: false, reason: "not_allowed" as const };
+  const owns = idOk(task.ownerId) && task.ownerId === input.actorId;
+  const word = roles?.projectRole;
+  const project = word === undefined || !MARK_READY_ROLE_WORDS.includes(word) ? undefined : { name: task.project, role: word };
+  return can(standingOf({ companyId: input.companyId, companyRole: roles?.orgRole, project, ...(owns ? { taskRelation: "owner" } : {}), scriptToken: null }), "task.mark_ready_anyway", { companyId: task.orgId, project: task.project });
+}
+
 /**
- * Records "mark ready anyway" for a held draft, once. The task's owner or a maintainer may (`canDecide`, with the roles read now), in this company only; the pull request must be this task's, still open, still a draft and
+ * Records "mark ready anyway" for a held draft, once. The task's owner or a maintainer may (`task.mark_ready_anyway` in the capability table, with the roles read now), in this company only; the pull request must be this task's, still open, still a draft and
  * held for the head it has now. The override row and the audit fact commit together; pressing twice records one and the second press is told so. The tracking pass takes the draft out of draft after it (the nudge).
  */
 export async function markReadyAnyway(deps: OverrideDependencies, input: MarkReadyInput): Promise<MarkReadyResult> {
@@ -307,10 +321,7 @@ export async function markReadyAnyway(deps: OverrideDependencies, input: MarkRea
   if (task === undefined || orgId === undefined || orgId !== input.companyId || task.closedAt !== undefined || task.releasedAt !== undefined) throw agentXError("TASK_ACCESS_DENIED", "That task is not available.");
   // Who may: read the roles now. A person with no role in the company, or one who cannot be read, is refused.
   const roles = await deps.roles.read(input.companyId, task.project, input.actorId).catch(() => undefined);
-  const decided = canDecide(
-    { personId: input.actorId, companyId: input.companyId, orgRole: roles?.orgRole, ...(roles?.projectRole === undefined ? {} : { projectRole: { project: task.project, role: roles.projectRole } }) },
-    "mark_ready_anyway", { companyId: orgId, project: task.project, ownerId: task.ownerId }, { companyId: input.companyId },
-  );
+  const decided = mayMarkReady(input, task, roles);
   if (!decided.allowed) throw agentXError("TASK_ACCESS_DENIED", "Only the person who asked for this task, or a maintainer, can mark it ready anyway.");
   const pullRequest = (task.workflow?.pullRequests ?? []).find((entry) => entry.repositoryId === input.repositoryId && entry.number === input.number);
   if (pullRequest === undefined) throw agentXError("TASK_ACCESS_DENIED", "That pull request is not on this task.");

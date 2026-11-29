@@ -131,6 +131,18 @@ describe("mark ready anyway", () => {
       }
     }
   });
+  it("an empty or over-long person id is nobody, even when the people store answers an admin for it; and only the roles it has always read count", async () => {
+    for (const actorId of ["", "x".repeat(401)]) {
+      const { tracking, world } = await heldWorld(VACUOUS);
+      await trackPullRequest(tracking, TASK_ID);
+      expect(await press(world, { actorId }, rolesOf({ [actorId]: { orgRole: "admin" } })).then(() => true, (error: { code?: string }) => error.code)).toBe("TASK_ACCESS_DENIED");
+    }
+    for (const projectRole of ["administrator", "project_admin", "developer", "granted", "channel"]) {
+      const { tracking, world } = await heldWorld(VACUOUS);
+      await trackPullRequest(tracking, TASK_ID);
+      expect(await press(world, { actorId: "owner-1" }, rolesOf({ "owner-1": { orgRole: "member", projectRole } })).then(() => true, () => false), projectRole).toBe(false);
+    }
+  });
   it("roles are read at the press: a demoted owner is refused at once, and a role that cannot be read refuses", async () => {
     const { tracking, world } = await heldWorld(VACUOUS);
     await trackPullRequest(tracking, TASK_ID);

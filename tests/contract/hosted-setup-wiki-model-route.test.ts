@@ -57,7 +57,7 @@ async function world(mode: "SETUP_AGENT" | "WIKI_BUILD", egress: "bridge" | "gat
   const git = (...args: string[]) => execFileSync("git", ["-C", directory, "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
   git("init", "-q"); git("add", "package.json"); git("commit", "-qm", "fixture"); const commit = git("rev-parse", "HEAD").trim();
   await mkdir(join(root, ".agentx"));
-  await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({ complete: true, projectRevision: 1, repositories: [{ name: "api", path: "repo/api", defaultBranch: "main", resolvedCommit: commit }] }));
+  await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({ arch: process.arch, complete: true, projectRevision: 1, repositories: [{ name: "api", path: "repo/api", defaultBranch: "main", resolvedCommit: commit }] }));
   const h = createHarness(); h.clock.now = Date.now(); const tokens = signingWorld();
   h.deps.modelAccess = { route: async () => route };
   const caps = new CallbackCapabilities(Buffer.from(h.deps.callbackSigningKey));

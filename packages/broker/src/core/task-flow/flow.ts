@@ -47,7 +47,7 @@ export interface TaskFlow {
   /** One pass of the run-lost watchdog: an operation whose worker machine is lost or unhealthy past the grace period ends INTERRUPTED. */
   sweepRunsOnce(options?: { limit?: number; graceSeconds?: number }): ReturnType<typeof sweepLostRuns>;
   /** Hands pending outbox messages to their queues (call from a timer; a start also relays its own). */
-  relayOnce(options?: { limit?: number }): ReturnType<TaskFlowDeps["outbox"]["relay"]>;
+  relayOnce(options?: { limit?: number; eventLimit?: number }): ReturnType<TaskFlowDeps["outbox"]["relay"]>;
 }
 
 export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
@@ -72,7 +72,7 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
     dispatchOnce: (options) => runDispatchOnce(deps, options),
     sweepOnce: (options) => runDueDispatches(deps, options),
     sweepRunsOnce: (options) => sweepLostRuns(deps, options),
-    relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }) }),
+    relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }), ...(options?.eventLimit === undefined ? {} : { eventLimit: options.eventLimit }) }),
   };
 }
 

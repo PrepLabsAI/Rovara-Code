@@ -1196,9 +1196,8 @@ Measured over tests/contract/company-github-signin.test.ts (33 tests). The mutan
 | M17b, `validBedrockSummary` | the strict word list again | same test | red (1 of 29) |
 | M9s, `recheckBedrock` | a good re-check keeps a call-time refusal marker | same file: "a check again clears a call-time refusal marker..." | red (1 of 29) |
 
-## Product models and stale divergences (Code; append only)
+## Product models (Code; append only)
 
 | Mutant | Change | Killed by | Result |
 | --- | --- | --- | --- |
 | M23, `gatewayBedrockCheck` | the answer is read only for the agents' picks (product models read unavailable) | tests/unit/model-gateway-bedrock-check-company-limit.test.ts: "tells the gateway the connection's product models..." | red (1 of 3) |
-| M25, `runProof` | the stale-divergence check is not run | tests/contract/gateway-catch-up-proof.test.ts: "fails on a divergence record that is Cloud's own pinned blob..." | red (1 of 15) |

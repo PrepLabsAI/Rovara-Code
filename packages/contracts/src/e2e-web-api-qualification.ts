@@ -10,6 +10,10 @@ export const WEB_API_CHALLENGE_LIFETIME_MS = 60 * 60_000;
 
 /** The web/API application runtime profile and the one scope its qualification proves. */
 export const WEB_API_RUNTIME_PROFILE_ID = "linux-arm64-web-api-v1" as const;
+/** The same runtime on a Linux x64 host. A proposal and a challenge may name it from this release on; the broker still issues and reads the arm64 id above until the machines move (the x86 lane). */
+export const WEB_API_X64_RUNTIME_PROFILE_ID = "linux-x64-web-api-v1" as const;
+/** The CPU architecture a web/API profile id names (what the qualified runner must report). */
+export const WEB_API_PROFILE_ARCH = { [WEB_API_RUNTIME_PROFILE_ID]: "arm64", [WEB_API_X64_RUNTIME_PROFILE_ID]: "x64" } as const;
 export const WEB_API_RUNTIME_SCOPE = "application-web-api/v1" as const;
 /** The build commands of `build-imds-denial-v1` and `build-lateral-denial-v1` exit with this code when what they try to reach is unreachable. */
 export const WEB_API_IMDS_DENIAL_EXIT_CODE = 7 as const;
@@ -320,7 +324,7 @@ const ProbeRecordSchema = z.object({
  */
 export const WebApiRuntimeInstallProposalSchema = z.object({
   schemaVersion: z.literal("runtime-installation-proposal/v2"), state: z.literal("READY"),
-  profileId: z.literal(WEB_API_RUNTIME_PROFILE_ID), scope: z.literal(WEB_API_RUNTIME_SCOPE),
+  profileId: z.enum([WEB_API_RUNTIME_PROFILE_ID, WEB_API_X64_RUNTIME_PROFILE_ID]), scope: z.literal(WEB_API_RUNTIME_SCOPE),
   challenge: RuntimeInstallChallengeSchema, createdAt: z.string().datetime(), manifest: RuntimeInstallManifestSchema,
   runnerEnvironment: ProjectSetupRunnerEnvironmentSchema, runnerToolchain: ProjectSetupRunnerToolchainSchema,
   // A record from before the agent probes (M1.3 and M1.4 up to Task 4.4) carries the eleven base probes and no more; one of Task 4.5 up to the private-network probe carries fourteen; the current one carries all of them. Nothing between.
@@ -329,11 +333,11 @@ export const WebApiRuntimeInstallProposalSchema = z.object({
   if (proposal.probes.length !== WEB_API_BASE_PROBE_COUNT && proposal.probes.length !== WEB_API_BEFORE_PRIVATE_NETWORK_PROBE_COUNT && proposal.probes.length !== WEB_API_REQUIRED_PROBES.length) {
     context.addIssue({ code: "custom", path: ["probes"], message: `a qualification holds the ${WEB_API_BASE_PROBE_COUNT} base probes, ${WEB_API_BEFORE_PRIVATE_NETWORK_PROBE_COUNT} or all ${WEB_API_REQUIRED_PROBES.length}, never part of a group` });
   }
-  if (proposal.challenge.profileId !== WEB_API_RUNTIME_PROFILE_ID) context.addIssue({ code: "custom", path: ["challenge", "profileId"], message: "challenge profile must be the web/API runtime profile" });
+  if (proposal.challenge.profileId !== proposal.profileId) context.addIssue({ code: "custom", path: ["challenge", "profileId"], message: "challenge profile must be the web/API runtime profile" });
   if (Date.parse(proposal.createdAt) < Date.parse(proposal.challenge.issuedAt) || Date.parse(proposal.createdAt) >= Date.parse(proposal.challenge.expiresAt)) {
     context.addIssue({ code: "custom", path: ["createdAt"], message: "proposal must be created during its challenge window" });
   }
-  if (proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== "arm64") context.addIssue({ code: "custom", path: ["runnerToolchain"], message: "web/API runtime qualifies only on a Linux ARM64 host" });
+  if (proposal.runnerToolchain.platform !== "linux" || proposal.runnerToolchain.arch !== WEB_API_PROFILE_ARCH[proposal.profileId]) context.addIssue({ code: "custom", path: ["runnerToolchain"], message: "web/API runtime qualifies only on a Linux host of the profile's architecture" });
   if (proposal.runnerEnvironment.arch !== proposal.runnerToolchain.arch || !proposal.runnerEnvironment.os.toLowerCase().startsWith("linux ")
     || proposal.runnerEnvironment.runtime !== `node ${proposal.runnerToolchain.version}`) context.addIssue({ code: "custom", path: ["runnerEnvironment"], message: "runner environment must retain the observed OS release, architecture, and exact Node runtime" });
   const installedApp = proposal.manifest.entries.filter((entry) => entry.path.startsWith(WEB_API_QUALIFICATION_APP_MANIFEST_PREFIX))

@@ -11,9 +11,8 @@ describe("a task on a project that was set up with no automated tests", () => {
   it("starts and is dispatched like any task, with no setup refusal", async () => {
     const h = createHarness();
     await h.registerProject(definition);
-    // The fact is an attribute of the revision row beside the definition.
+    // The fact is the repository's saved Environment's (ENVREC); a row attribute nobody reads any more is not carried to the worker either.
     await h.store.update({ key: projectRevisionKey(IMPLICIT_COMPANY_ID, "payments", 1), ops: [change.set("noAutomatedTests", FACT)] });
-    expect((await h.deps.projects.latest("payments"))?.noAutomatedTests).toEqual(FACT);
     const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Fix the typo in the README" });
     expect(started.task.project).toBe("payments");
     for (let round = 0; round < 6; round += 1) { if ((await h.flow.dispatchOnce({ maxMessages: 10 })).received === 0) break; h.clock.advance(70); }

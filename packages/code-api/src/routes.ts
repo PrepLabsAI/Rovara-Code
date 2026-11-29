@@ -6,6 +6,7 @@
 // reaches a row only with the row's scope; the Rovara CLI's own token reaches every row, as before. Migration plan v3.2, lane ID part 1 (DEC 214 decision 7): named scopes.
 import { z } from "zod";
 import type { ClientScope } from "./scopes.js";
+import { ENVIRONMENT_EXAMPLE, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
 import { ROUTE_NOT_SERVED_MESSAGE } from "./errors.js";
 import { TASK_CHANGES_EXAMPLE, TaskChangesReadSchema } from "./task-changes.js";
 import { TASK_CHECKS_EXAMPLE, TaskChecksReadSchema } from "./task-checks.js";
@@ -73,6 +74,9 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/projects/{project}/machine-size", requires: "full" },
   { method: "GET", path: "/v1/dev/projects/{name}/settings", requires: "full" },
   { method: "PUT", path: "/v1/dev/projects/{name}/settings", requires: "full" },
+  // ENVREC: each repository's saved Environment (the lines that install what it needs and the checks a task is held to). Read by any member of the project; saved by the project's administrator or a company owner or admin.
+  { id: "environment.read", method: "GET", path: "/v1/dev/projects/{project}/environment", requires: "full", response: EnvironmentViewSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: ENVIRONMENT_EXAMPLE } },
+  { id: "environment.save", method: "PUT", path: "/v1/dev/projects/{project}/environment/{repo}", requires: "full", request: EnvironmentSaveRequestSchema, response: EnvironmentSavedSchema, errors: [{ code: "CHANGE_STALE", status: 409 }, { code: "CONFIG_INVALID", status: 400 }, { code: "ENVIRONMENT_UNREADABLE", status: 409 }, { code: "FORBIDDEN", status: 403 }, { code: "NOT_FOUND", status: 404 }, { code: "PROJECT_NOT_FOUND", status: 404 }], example: { request: { expectedRevision: 0, install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }] }, response: { repo: "api", revision: 1, digest: "a".repeat(64) } } },
   // M4a slice 3 (TE-D8): the company administrator's read of every project against the company's bounds.
   { method: "GET", path: "/v1/dev/company/settings-compliance", requires: "full" },
   // DEC 253z, 254a: a person with no company makes their own with an operator's invite code; the web app only (the route checks it).

@@ -8,7 +8,7 @@
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
 import {
-  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
+  EVAL_NOT_RUN_SENTENCES, prVerdictMarkdown, prVerdictOf, redactText, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
 import { boundEvidence } from "./evidence-lines.js";
@@ -17,7 +17,7 @@ import { inertLine } from "./inert-text.js";
 import { setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
-import { testingTableLines } from "./testing-section.js";
+import { plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -58,13 +58,13 @@ export interface LayoutInput {
 
 const plainRows = (rows: readonly TestingRow[]): VerdictCheckRow[] => rows.map((row) => ({ label: row.label, status: row.status, ...(row.reason === undefined ? {} : { reason: row.reason }), ...(row.passedTests === undefined ? {} : { passedTests: row.passedTests }), ...(row.madeByRovara === true ? { madeByRovara: true as const } : {}) }));
 
-/** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and made inert where printed. */
+/** The rows of the checks when the task has no Testing view: one per selected check, from the results recorded for this code. Words are the task's own, redacted and one line, NOT made inert here (the table and the verdict do that once, where they print). */
 export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
   if (workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy)) return [];
   const results = new Map(proofCheckResults(workflow).map((result) => [result.checkId, result]));
   return workflowSelectedChecks(workflow.checkPolicy).map((check): TestingRow => {
-    const label = inertLine(check.label, 120) || check.id;
-    const command = inertLine([check.command.executable, ...check.command.args].join(" "), 120) || "command";
+    const label = plainText(check.label, TESTING_LABEL_MAX) || check.id;
+    const command = plainText([check.command.executable, ...check.command.args].join(" "), TESTING_COMMAND_MAX) || "command";
     const result = results.get(check.id);
     if (result === undefined || result.status === "UNKNOWN") return { label, command, status: "not_run", reason: "check_not_run" };
     if (result.status === "PASS") return { label, command, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) };

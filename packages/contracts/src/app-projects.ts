@@ -1,4 +1,4 @@
-// Plan 2, Task 11: what the app shows of a project (its list and its detail) and what each project role may do. A person's
+// Plan 2, Task 11: what the app shows of a project (its list and its detail). What each project role may do is the capability table's (packages/code-api/src/capabilities.ts). A person's
 // role in a project is `maintainer`, `contributor` or `viewer`; an org owner or admin is a maintainer of every project in their org.
 import { z } from "zod";
 import { SlackChannelIdSchema, SlackTeamIdSchema } from "./browser-ids.js";
@@ -7,32 +7,6 @@ import { ErrorRefSchema } from "./live-interaction.js";
 
 export const ProjectRoleSchema = z.enum(["maintainer", "contributor", "viewer"]);
 export type ProjectRole = z.infer<typeof ProjectRoleSchema>;
-
-/**
- * What a project role may do. A union (not an enum of the schema) so a later plan extends it with its own actions.
- * Plan 3 Task 3b adds the agent actions: manage the project's agents, approve spend and writes, and see spend (maintainers only).
- */
-export type ProjectPermission =
-  | "view"
-  | "start_tasks"
-  | "edit_settings"
-  | "manage_members"
-  | "archive"
-  | "setup_check"
-  | "manage_agents"
-  | "approve_spend"
-  | "approve_writes"
-  | "view_spend";
-
-export const PROJECT_PERMISSIONS: Record<ProjectRole, ReadonlyArray<ProjectPermission>> = {
-  maintainer: ["view", "start_tasks", "edit_settings", "manage_members", "archive", "setup_check", "manage_agents", "approve_spend", "approve_writes", "view_spend"],
-  contributor: ["view", "start_tasks"],
-  viewer: ["view"],
-};
-
-export function projectAllows(role: ProjectRole, action: ProjectPermission): boolean {
-  return PROJECT_PERMISSIONS[role].includes(action);
-}
 
 export const ProjectStatusSchema = z.enum(["active", "archived"]);
 export type ProjectStatus = z.infer<typeof ProjectStatusSchema>;

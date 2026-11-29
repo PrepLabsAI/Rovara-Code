@@ -4,6 +4,7 @@
 //   readers         anyone who may read the task, and a live company admin (the People view; the People function itself decides what is shown).
 // A person who may not read the task gets no standing at all: the surface says "not found", never "not yours", so a task's existence is not told to someone who cannot see it.
 import { AgentXError } from "@agentx/contracts";
+import { can, standingOf as capabilityStandingOf } from "@preplabsai/rovara-code-api";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { loadTaskAsOwner } from "../task-flow/owner-round.js";
 import { decideTaskRead } from "../task-flow/read-rule.js";
@@ -28,15 +29,21 @@ export async function standingOf(deps: TaskFlowDeps, caller: ActionCaller, task:
   return reads ? { kind: "reader" } : undefined;
 }
 
-/** Whether the standing satisfies the rule. `merge`, `take-over` and `held` are the host's own check, run by their entries. */
+/** The capability-table row each named rule is. `merge`, `take-over` and `held` are the host's own check, run by their entries. */
+const RULE_ROW = { owner: "task.act", "owner-or-admin": "task.stop", readers: "task.people_view" } as const;
+
+/** What the table is asked about this standing: the owner rule is the task relation `owner`, a reader is `reader`, and a company admin is an admin (an owner who is also a company admin is both). */
+function tableStanding(standing: Standing) {
+  const admin = standing.kind === "admin" || (standing.kind === "owner" && standing.admin);
+  return capabilityStandingOf({ companyRole: admin ? "admin" : "member", taskRelation: standing.kind === "admin" ? undefined : standing.kind, scriptToken: null });
+}
+
+/** Whether the standing satisfies the rule. A live company admin who is not the owner reads the People view too: the People function itself then decides what they may see (the same one the web calls). */
 export function satisfies(rule: WhoRule, standing: Standing | undefined): boolean {
   if (standing === undefined) return false;
   switch (rule) {
-    case "owner": return standing.kind === "owner";
-    case "owner-or-admin": return standing.kind === "owner" || standing.kind === "admin";
-    // A live company admin who is not the owner reads the People view too: the People function itself then decides what they may see (the same one the web calls).
-    case "readers": return true;
     case "merge": case "take-over": return true;
     case "held": return false;
+    default: return can(tableStanding(standing), RULE_ROW[rule]).allowed;
   }
 }

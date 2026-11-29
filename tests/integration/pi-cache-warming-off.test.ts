@@ -75,7 +75,7 @@ describe("Pi 1.0's prompt-cache warming stays off", () => {
     await mkdir(join(rootPath, ".agentx"));
     await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
       schemaVersion: 2, projectName: "warm", projectRevision: 1, repositories: [], completedSetupSteps: [],
-      readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+      readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
     }));
     const { settingsManager } = await createWorkerResources({ cwd: rootPath, agentDirectory: join(rootPath, ".agentx/pi"), contextFiles: [] });
     expect(settingsManager.getCacheWarmingMode()).toBe("off");

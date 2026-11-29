@@ -2,7 +2,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { RuntimeInstallChallengeSchema, WEB_API_RUNTIME_PROFILE_ID, canonicalJson, type RuntimeInstallChallenge, type WebApiProbeLiveTargets, type WebApiProbeRun } from "@agentx/contracts";
+import { RuntimeInstallChallengeSchema, WEB_API_RUNTIME_PROFILE_ID, isLinuxDockerProfile, canonicalJson, type RuntimeInstallChallenge, type WebApiProbeLiveTargets, type WebApiProbeRun } from "@agentx/contracts";
 import { containedRuntimeProfileForHost } from "./container-envelope.js";
 import { buildDnsFromEnvironment, createProcessDockerCli } from "./host/docker-application-host.js";
 import { webApiLiveTargets } from "./host/web-api-live-targets.js";
@@ -93,7 +93,7 @@ async function qualify(args: readonly string[], deps: QualificationCliDeps, at: 
   at("profile-mismatch");
   // Without --profile the standard P0 qualification runs, exactly as before (its own checks bind it to the challenge's profile).
   const profile = args.includes("--profile") ? option(args, "--profile") : undefined;
-  if (profile !== undefined && profile !== "linux-arm64-docker-v1" && profile !== WEB_API_RUNTIME_PROFILE_ID) throw new Error(`unsupported runtime qualification profile ${profile}`);
+  if (profile !== undefined && !isLinuxDockerProfile(profile) && profile !== WEB_API_RUNTIME_PROFILE_ID) throw new Error(`unsupported runtime qualification profile ${profile}`);
   if (profile !== undefined && challenge.profileId !== profile) throw new Error(`the challenge is for profile ${challenge.profileId}, not ${profile}`);
   let proposal;
   if (profile === WEB_API_RUNTIME_PROFILE_ID) {

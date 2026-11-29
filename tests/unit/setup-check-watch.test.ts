@@ -31,7 +31,7 @@ async function deliveredCheck(h: Harness, project = "payments") {
 
 const workspaceOf = async (h: Harness, workspaceId: string) => (await h.store.get(workspaceKey(COMPANY, workspaceId))) as unknown as WorkspaceRecord;
 const operationOf = async (h: Harness, workspaceId: string, operationId: string) => (await h.store.get(operationKey(COMPANY, workspaceId, operationId))) as unknown as OperationRecord;
-const stateOf = async (h: Harness) => setupStateOf(h.deps, "payments", { revision: 1, setup: [], readiness: [] });
+const stateOf = async (h: Harness) => setupStateOf(h.deps, "payments", { revision: 1 });
 const machineState = async (h: Harness, machineId: string) => (await h.machines.health(machineId)).state;
 
 describe("the setup check's preparation watch (bug A)", () => {

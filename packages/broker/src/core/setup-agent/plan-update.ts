@@ -22,7 +22,7 @@ import { approvedCodingPlan } from "../build-step/plan-input.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { waitingSetupApply, waitingSetupWords, storeSetupCandidate, type SetupApplyDeps } from "./apply.js";
 import { setupPartition } from "./keys.js";
-import { refusedCommand } from "./refused-command.js";
+import { refusedCommand } from "../test-env/refused-command.js";
 
 export const SETUP_UPDATE_STATES = ["offered", "applied", "dismissed"] as const;
 export type SetupUpdateState = (typeof SETUP_UPDATE_STATES)[number];

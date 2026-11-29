@@ -150,6 +150,8 @@ export const AgentXErrorCodeSchema = z.enum([
   "ROUTE_NOT_SERVED",
   // RD-2.0 read rule (403): the person is shown the task but not this part of it (a task shared with them for its summary: the plan, the checks and the code changes are not shown). A client must show it as that one part's words and keep the rest of the page: it is NOT "access lost" (a client that treats every 403 as access lost would wipe the summary the person may read), so a client re-pins and handles it before Code serves it. Appended: no code changes meaning.
   "TASK_PART_NOT_SHOWN",
+  // ENVREC (409, the default status): a repository's saved Environment is damaged and cannot be used. A task never refuses on it (it runs with nothing installed for that repository and says so); the setup check does.
+  "ENVIRONMENT_UNREADABLE",
 ]);
 
 /** A confirmed write whose current task view could not be read; never a pre-commit refusal. */

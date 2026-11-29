@@ -118,8 +118,9 @@ describe("legacy runtime boundary: which roles carry it", () => {
       }
     }
     // #1539: 28 (was 30): the eval batch tick's role and its schedule's role went with the SWE-bench harness.
-    expect(roles).toBe(28);
-    expect([rolesOf("AgentXControlPlane").length, rolesOf("AgentXProductionFoundation").length, rolesOf("AgentXSlackOrchestrator").length]).toEqual([25, 2, 1]);
+    // EVENTS-2: 29 (was 28): the event collector's role, on the control plane.
+    expect(roles).toBe(29);
+    expect([rolesOf("AgentXControlPlane").length, rolesOf("AgentXProductionFoundation").length, rolesOf("AgentXSlackOrchestrator").length]).toEqual([26, 2, 1]);
   });
 
   it("names the worker's instance role, the Slack task role and the Lambda roles among the bounded roles", () => {

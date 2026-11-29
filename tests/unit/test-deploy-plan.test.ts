@@ -476,7 +476,7 @@ describe("liftSynthArguments", () => {
 
 
 const ALL_IDS = [
-  "BrokerE1355FD6", "ChannelApiEventSenderDECD5203", "ChannelApiIngress9235D30E", "DeveloperSignInFunction10B62B05", "DeveloperTaskNotifierFunction551419CC", "DispatcherD4A12972",
+  "BrokerE1355FD6", "ChannelApiEventSenderDECD5203", "ChannelApiIngress9235D30E", "DeveloperSignInFunction10B62B05", "DeveloperTaskNotifierFunction551419CC", "DispatcherD4A12972", "EventLogCollector2D5935DA",
   "OutboxPublisherD572F72E", "SessionsReaper8FEF958E", "SessionsInstanceStateChangeFunctionB24AEB67", "SessionsReconciler4316A0A2", "SessionsSteps3B98DD2B", "SlackIngress5C88FFA0",
 ];
 
@@ -545,8 +545,8 @@ describe("assertOnlyExpectedChanges for every control-plane Lambda (change set d
   const expectation = (logicalIds: readonly string[]) => ({ action: "Modify", logicalIds, allowedAttributes: ["Properties.Code"], allowArnReevaluations: true }) as const;
   // The fixture is a change set recorded from a TEST deploy before spec 062 added the channel API's two Lambdas, so it is judged
   // against the Lambdas it was recorded with. Record it again after the first TEST deploy that has them, and drop this filter. The same holds
-  // for WORKER-DELIVERY-IDENTITY's EC2 state-change Lambda (SessionsInstanceStateChangeFunction), added after the recording.
-  const RECORDED_IDS = ALL_IDS.filter((id) => !id.startsWith("ChannelApi") && !id.startsWith("SessionsInstanceStateChange"));
+  // for WORKER-DELIVERY-IDENTITY's EC2 state-change Lambda (SessionsInstanceStateChangeFunction) and EVENTS-2's event collector, added after the recording.
+  const RECORDED_IDS = ALL_IDS.filter((id) => !id.startsWith("ChannelApi") && !id.startsWith("SessionsInstanceStateChange") && !id.startsWith("EventLog"));
   const all = expectation(RECORDED_IDS);
   const fresh = (): Change[] => structuredClone(live.Changes);
   const find = (changes: Change[], logicalId: string) => changes.find((change) => change.ResourceChange?.LogicalResourceId === logicalId)!.ResourceChange!;

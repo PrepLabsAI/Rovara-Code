@@ -43,7 +43,7 @@ async function reviewWorkspace(edit: { rules: boolean; todo: boolean }) {
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "payments", projectRevision: 1,
     repositories: [{ name: "payments", path: "repo/payments", defaultBranch: "main", resolvedCommit: base, resolvedAt: now, completedAt: now }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: now,
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: now,
   }));
   if (edit.rules) await writeFile(join(directory, "AGENTS.md"), EDITED_RULE);
   if (edit.todo) await writeFile(join(directory, "src/a.ts"), "export const a = 1;\n// TODO: remove this debug hook\n");

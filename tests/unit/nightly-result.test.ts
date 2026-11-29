@@ -1,4 +1,5 @@
 // Recording a night: the baseline, the already-failing and flaky sets, the coverage map bound to its digest, the classification beside the baseline, and the rows of nights that did not finish.
+import { environmentCurrentKey, environmentDigest, environmentRevisionKey } from "../../packages/broker/src/core/environment/store.js";
 import { describe, expect, it } from "vitest";
 import {
   CoverageMapSchema, DocumentStoreError, NIGHTLY_STEP_WORDS, NightlyBaselineSchema, NightlyResultSchema, StoredNightlyHealthSchema, agentXError, orgProjectCatalogKey, projectPk, projectRevisionKey,
@@ -236,7 +237,14 @@ describe("the no-automated-tests exemption, through recordNightlyResult", () => 
   async function nightOf(environmentExtra: Record<string, unknown>, runsTests: boolean, withFact: boolean) {
     const h = await nightlyWorld({}, environmentExtra);
     const definition = { name: PROJECT, revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.", repositories: [{ name: "svc", url: "https://github.com/example/svc.git", path: "service", defaultBranch: "main", credentialRef: "host-app" }] };
-    await h.store.put({ item: { ...projectRevisionKey(ORG, PROJECT, 1), entityType: "PROJECT", definition, ...(withFact ? { noAutomatedTests: FACT } : {}) } });
+    await h.store.put({ item: { ...projectRevisionKey(ORG, PROJECT, 1), entityType: "PROJECT", definition } });
+    if (withFact) {
+      // The fact lives in the repository's saved Environment (no install, no check).
+      const body = { repo: "svc", repoUrl: "https://github.com/example/svc.git", install: [], checks: [] };
+      const digest = environmentDigest(body);
+      await h.store.put({ item: { ...environmentRevisionKey(ORG, PROJECT, "svc", 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: FACT.at, savedBy: { kind: "person", id: "p" }, via: "person", noAutomatedTests: FACT } });
+      await h.store.put({ item: { ...environmentCurrentKey(ORG, PROJECT, "svc"), entityType: "ENV_CURRENT", repo: "svc", revision: 1, digest } });
+    }
     await h.store.put({ item: { ...orgProjectCatalogKey(ORG, PROJECT), entityType: "PROJECT_CATALOG", latestRevision: 1 } });
     const data = result(await started(h), emptyNight(runsTests));
     await recordNightlyResult(h.deps, h.mapStore, { orgId: ORG, project: PROJECT, result: data.result, coverageMap: data.coverageMap });
@@ -246,7 +254,7 @@ describe("the no-automated-tests exemption, through recordNightlyResult", () => 
   it("an environment with no test-kind check and a project with the fact: the empty night is healthy", async () => {
     expect(await nightOf(smokeOnly, false, true)).toMatchObject({ class: "passed" });
   });
-  it("the same night without the fact is not (the fact is read from the project's live revision row)", async () => {
+  it("the same night without the fact is not (the fact is read from the repository's saved Environment)", async () => {
     expect(await nightOf(smokeOnly, false, false)).toMatchObject({ class: "environment", cause: "no_tests_collected" });
   });
   it("an environment WITH a test-kind check and a project with the fact: a test step that collected nothing is still the environment's fault", async () => {

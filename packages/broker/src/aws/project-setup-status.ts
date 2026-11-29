@@ -25,7 +25,7 @@
 import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  OrgIdSchema, ProjectSetupEvalNoneBodySchema, ProjectSetupSkipBodySchema, SETUP_SKIPPABLE_ROWS, SETUP_STATUS_ROWS, SetupJournalEntrySchema, SetupProposalSchema, agentXError, readStoredProject, NoAutomatedTestsSchema, noAutomatedTestsOf, setupResultOf, companyScoped, projectRevisionKey, redactAndCap, workspaceProjectIndexValue,
+  OrgIdSchema, ProjectSetupEvalNoneBodySchema, ProjectSetupSkipBodySchema, SETUP_SKIPPABLE_ROWS, SETUP_STATUS_ROWS, SetupJournalEntrySchema, SetupProposalSchema, agentXError, readStoredProject, setupResultOf, companyScoped, projectRevisionKey, redactAndCap, workspaceProjectIndexValue,
   type DocumentKey, type DocumentStore, type OrgId, type ProjectSetupChecklist, type SetupJournalEntry, type SetupProposal, type SetupApproval, type SetupRowState, type SetupSkippableRow, type SetupStatusRow, type StoredDocument,
   WORKSPACE_PROJECT_INDEX,
 } from "@agentx/contracts";
@@ -33,6 +33,8 @@ import { readModelSelectionPolicy, PolicyUnreadable } from "../core/model-select
 import { SETUP_AGENT_FAILURES, readState } from "../core/setup-agent/agent.js";
 import { earlierApprovalOf, readSetupApply, setupApplyKey } from "../core/setup-agent/apply.js";
 import { setupStateOf } from "../core/setup-agent/check.js";
+import { noAutomatedTestsOfRecords } from "../core/environment/derive.js";
+import { environmentRepositoriesOf } from "../core/environment/store.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { evalDiscoveryKey, readEvalDiscovery } from "../core/setup-agent/eval-discovery.js";
 import { journalKey, setupAgentKey, setupPartition } from "../core/setup-agent/keys.js";
@@ -97,9 +99,7 @@ export interface SetupStatusInput {
   companyId: string;
   project: string;
   /** The project's latest revision row (already checked to be this company's). */
-  definition: { revision: number; repositories?: unknown; readiness?: unknown };
-  /** The revision ROW's no-automated-tests fact (an attribute beside `definition`, DEC 254zzz495), as stored: read through its schema. */
-  noAutomatedTests?: unknown;
+  definition: { revision: number; repositories?: unknown };
   viewer: { companyRole: "owner" | "admin" | "member" | null; projectAdmin: boolean };
   readers: SetupStatusReaders;
 }
@@ -399,12 +399,13 @@ function setupRowState(run: { status: "ready"; proposalWaiting: boolean } | { st
 }
 
 /**
- * DEC 254zzz495 (N3): the approved setup has no test command: the run's end state is "Ready, no automated tests" (a normal end, and still done once approved and checked). Only the approved revision's own fact counts, and only
- * while that revision has no test command (`noAutomatedTestsOf`). Nothing when the setup is not approved yet or the fact does not read.
+ * DEC 254zzz495 (N3): the saved Environment has no test command: the run's end state is "Ready, no automated tests" (a normal end). Only the repositories' own saved fact counts (`noAutomatedTestsOfRecords`: every repository
+ * says so and none has a check). Nothing when a repository has no saved Environment or the fact does not read.
  */
-function noTestsFacts(input: Pick<SetupStatusInput, "definition" | "noAutomatedTests">, approval: SetupApproval): { endState?: "ready_no_tests"; noAutomatedTests?: { at: string; looked: string[] } } {
-  const fact = approval === "approved" ? NoAutomatedTestsSchema.safeParse(input.noAutomatedTests).data : undefined;
-  const noTests = fact === undefined ? undefined : noAutomatedTestsOf({ readiness: input.definition.readiness as readonly unknown[] | undefined, noAutomatedTests: fact });
+async function noTestsFacts(input: Pick<SetupStatusInput, "definition" | "project">, store: DocumentStore, companyId: OrgId, approval: SetupApproval): Promise<{ endState?: "ready_no_tests"; noAutomatedTests?: { at: string; looked: string[] } }> {
+  // As before, the end state waits for the setup to be approved and checked.
+  if (approval !== "approved") return {};
+  const noTests = await noAutomatedTestsOfRecords(store, companyId, input.project, environmentRepositoriesOf(input.definition.repositories));
   return noTests === undefined ? {} : { endState: "ready_no_tests", noAutomatedTests: { at: noTests.at, looked: [...noTests.looked] } };
 }
 
@@ -412,7 +413,7 @@ async function setupRunRow(input: SetupStatusInput, client: Client, companyId: O
   const store = readOnlyStore(client, input.tableName);
   const view = (await readState({ store, companyId, now: input.now }, input.project, input.definition.revision)).view;
   const approval = await approvalRead(input, client, companyId);
-  const approvalFacts = { approval: approval.approval, ...(approval.check === undefined ? {} : { check: approval.check }), ...(approval.approvedAt === undefined ? {} : { approvedAt: approval.approvedAt }), ...noTestsFacts(input, approval.approval) };
+  const approvalFacts = { approval: approval.approval, ...(approval.check === undefined ? {} : { check: approval.check }), ...(approval.approvedAt === undefined ? {} : { approvedAt: approval.approvedAt }), ...await noTestsFacts(input, store, companyId, approval.approval) };
   if (view.status === "none") return { ...setupRowState({ status: "none" }, approval), status: "none", ...approvalFacts };
   const base = { status: view.status, ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }), ...approvalFacts };
   if (view.status === "running") return { state: "running", ...base };

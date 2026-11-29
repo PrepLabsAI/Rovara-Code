@@ -472,7 +472,7 @@ describe("MR1-LIVE: fallback rules", () => {
 
 describe("MR1-LIVE through run-task (production switch)", () => {
   async function prepared(w: { root: string; repositories: Repositories }) {
-    await put(w.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, projectName: "mr1-live", projectRevision: 1, repositories: w.repositories.map((repo) => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })), completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [projectCheckKey(check)], complete: true, updatedAt: new Date().toISOString() }));
+    await put(w.root, ".agentx/preparation-manifest.json", JSON.stringify({ schemaVersion: 2, arch: process.arch, projectName: "mr1-live", projectRevision: 1, repositories: w.repositories.map((repo) => ({ name: repo.repositoryId, path: repo.path, defaultBranch: "main", resolvedCommit: repo.baseCommit })), completedSetupSteps: [], readinessResults: [], readinessCommandKeys: [projectCheckKey(check)], complete: true, updatedAt: new Date().toISOString() }));
     return w.repositories.map((repo) => ({ repositoryId: repo.repositoryId, baseCommitSha: repo.baseCommit }));
   }
   const check = { executable: process.execPath, args: ["-e", "const out = require('fmt-app')(require('lib')); console.log(out, process.cwd().includes('.agentx-check-') ? 'mr1' : 'workspace'); if (out !== 'fmt:[lib]') process.exitCode = 1;"], cwd: "app", timeoutSeconds: 20 };

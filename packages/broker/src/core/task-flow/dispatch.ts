@@ -15,6 +15,7 @@ import {
   EVAL_GATEWAY_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVAL_PROMPT_LOCATIONS_FEATURE, EvalGatewayOriginSchema, EVAL_ROUND_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, ROVARA_SKILLS_FEATURE,
   AGENT_WORKER_OUTDATED,
   AgentXError,
+  agentXError,
   MachineError,
   STANDING_INSTRUCTIONS_FEATURE,
   USAGE_CHECKPOINTS_FEATURE,
@@ -44,6 +45,9 @@ import { beforeMachine, savedEnvBuildFields } from "./saved-env-lease-step.js";
 import type { DispatchMessage } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { registriesForPrepare } from "../project-registries/prepare.js";
+import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
+import { environmentRepositoriesOf } from "../environment/store.js";
+import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
@@ -429,9 +433,37 @@ function onlyPinned<P extends { repositories: ReadonlyArray<{ name: string }> }>
   return repositories.length === 0 ? "none of the project's repositories has a pinned commit" : { ...project, repositories };
 }
 
+/**
+ * The Environment this workspace runs from (ENVREC): the revisions it pinned, or, for a workspace that has no pin (a setup check, a night's run, a rebuild: nothing but a task start pins when it is made), the current ones, pinned
+ * now so every later step of the workspace (a publication, the check's own failing-step words) reads the same revisions. The project's own `setup` and `readiness` lists are never what a worker is sent.
+ */
+export async function environmentFor(deps: TaskFlowDeps, workspace: WorkspaceRecord, definition: ProjectDefinition): Promise<EnvironmentUse> {
+  const repositories = environmentRepositoriesOf(definition.repositories);
+  if (workspace.environmentPin !== undefined) return environmentOfPins(deps.store, deps.companyId, workspace.projectName, workspace.environmentPin, repositories);
+  const use = await environmentAtStart(deps.store, deps.companyId, workspace.projectName, repositories);
+  const key = (await workspaceKeys(deps, workspace.id)).workspaceKey;
+  const written = await deps.store.update({ key, ops: [change.set("environmentPin", use.pins as unknown as JsonValue)], condition: when.and(when.exists("pk"), when.notExists("environmentPin")) }).then((result) => result.applied, () => false);
+  if (written) return use;
+  // Another step pinned first, or the write failed: what is STORED is the truth for every step of this workspace. With no stored pin the operation is redelivered, never run on a pin nobody kept.
+  const stored = (await deps.store.get(key))?.["environmentPin"];
+  if (Array.isArray(stored)) return environmentOfPins(deps.store, deps.companyId, workspace.projectName, stored as unknown as EnvironmentPinRow[], repositories);
+  throw agentXError("RUNTIME_UNAVAILABLE", "the saved setup this workspace runs from could not be pinned right now; trying again");
+}
+
+/** The setup check (strict: no best-effort mode, not read-only) does not run on a saved setup it cannot use; a task never refuses (it installs nothing there and its pull request says so). */
+function unusableEnvironmentWords(spec: OperationRecord["dispatch"], environment: EnvironmentUse): string | undefined {
+  if (spec.payload["setupMode"] !== undefined || spec.payload["readOnly"] === true) return undefined;
+  const unusable = unusableRepositories(environment.pins);
+  return unusable.length === 0 ? undefined : ENVIRONMENT_WORDS.strictUnusable(unusable);
+}
+
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
-  const forWorker = toWorker(definition);
+  // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
+  const environment = await environmentFor(deps, rebuild.workspace, definition);
+  const unusable = unusableEnvironmentWords(spec, environment);
+  if (unusable !== undefined) return unusable;
+  const forWorker = toWorker(withEnvironmentCommands(definition, environment));
   if (typeof forWorker === "string") return forWorker;
   const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features });
   if (typeof registries === "string") return registries;
@@ -540,7 +572,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     if (project === undefined) return "the project revision this task was started on is gone";
     const repository = project.definition.repositories.find((candidate) => candidate.name === payload["repository"]);
     if (repository === undefined) return "the repository to push is not part of the project";
-    const forWorker = toWorker(project.definition);
+    const forWorker = toWorker(withEnvironmentCommands(project.definition, await environmentFor(deps, workspace, project.definition)));
     if (typeof forWorker === "string") return forWorker;
     payload = {
       ...payload,

@@ -5,7 +5,7 @@
 //
 // Per-company isolation: each company runs in its own try/catch, so one company's failure never skips the others, and the order rotates by run so a time budget never defers the same tail
 // companies every time.
-import { CORE_JOB_EVENT_SOURCE, UPKEEP_NIGHT_JOB } from "@agentx/contracts";
+import { CORE_JOB_EVENT_SOURCE, EVENT_STREAM_RELAY_LIMIT, UPKEEP_NIGHT_JOB } from "@agentx/contracts";
 import type { CoreRuntime, CoreServiceName } from "./core-runtime.js";
 
 export type JobTrigger = { kind: "schedule"; rate: string } | { kind: "stream"; on: "outbox-insert" };
@@ -25,8 +25,8 @@ const service = (name: CoreServiceName) => async (runtime: CoreRuntime, budgetMs
 };
 
 export const CORE_JOBS: readonly CoreJob[] = [
-  // The outbox relay. The stream reader runs it on an outbox insert; the schedule is the backstop for a missed insert.
-  { name: "outbox-relay", trigger: { kind: "stream", on: "outbox-insert" }, run: async (runtime) => ({ ...(await runtime.flow.relayOnce()) }) },
+  // The outbox relay. The stream reader runs it on an outbox insert (at most a few event-log rows, so the stream path stays inside its time budget); the schedule is the backstop for a missed insert and the one that retries event rows.
+  { name: "outbox-relay", trigger: { kind: "stream", on: "outbox-insert" }, run: async (runtime) => ({ ...(await runtime.flow.relayOnce({ eventLimit: EVENT_STREAM_RELAY_LIMIT })) }) },
   { name: "outbox-relay-backstop", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.relayOnce()) }) },
   // The recovery sweep over due workflow dispatch rows (laptop: every 2 s).
   { name: "dispatch-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.sweepOnce()) }) },

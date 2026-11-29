@@ -91,7 +91,7 @@ describe("what the model is sent (the real session on the faux model)", () => {
     await writeFile(join(rootPath, "repos/web/AGENTS.md"), "REPO-RULES: run npm test.\n");
     await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
       schemaVersion: 2, projectName: "char", projectRevision: 1, repositories: [{ name: "web", path: "repos/web" }], completedSetupSteps: [],
-      readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+      readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
     }));
     const { modelRuntime, faux } = await fauxModelRuntime();
     const seen: string[] = [];

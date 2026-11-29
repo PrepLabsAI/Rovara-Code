@@ -27,7 +27,6 @@ import {
   StoredNightlyHealthSchema,
   agentXError,
   canonicalJson,
-  noAutomatedTestsOf,
   projectPk,
   when,
   type CoverageMapData,
@@ -46,6 +45,8 @@ import { baselineCacheEnabled } from "./switch.js";
 import { readApprovedTestEnvironment } from "./environment.js";
 import { classifyNightlyHealth } from "./nightly-health.js";
 import { createStoreProjectSource } from "../task-flow/project-source.js";
+import { noAutomatedTestsOfRecords } from "../environment/derive.js";
+import { environmentRepositoriesOf } from "../environment/store.js";
 import { recordNightUnavailable, sameDayRetryOf } from "./night-status.js";
 
 const HOUR_MS = 3_600_000;
@@ -305,7 +306,7 @@ export const hasTestCheck = (environment: { repos: ReadonlyArray<{ checks: Reado
 export async function projectHasNoAutomatedTests(deps: Pick<TestEnvDeps, "store">, orgId: OrgId, project: string): Promise<boolean> {
   try {
     const latest = await createStoreProjectSource(deps.store, orgId).latest(project);
-    return latest !== undefined && noAutomatedTestsOf({ readiness: latest.definition.readiness, noAutomatedTests: latest.noAutomatedTests }) !== undefined;
+    return latest !== undefined && await noAutomatedTestsOfRecords(deps.store, orgId, project, environmentRepositoriesOf(latest.definition.repositories)) !== undefined;
   } catch {
     return false;
   }

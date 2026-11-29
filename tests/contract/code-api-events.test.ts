@@ -1,5 +1,5 @@
 // The formats of the event log's two kinds of entry, in the Code API package (no store, no writer yet). The audit event (AuditEventV2) and the usage event (UsageEventV1) each have a strict
-// schema (what a writer may send) and a tolerant reader (what a client keeps of whatever a newer Code wrote). The formats are NOT frozen until a collector exists.
+// schema (what a writer may send) and a tolerant reader (what a client keeps of whatever a newer Code wrote). The formats are not frozen until the package is published.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -85,7 +85,7 @@ describe("AuditEventV2: the strict schema", () => {
 });
 
 describe("AuditEventV2: a sensitive change carries a fingerprint only", () => {
-  const change = (value: Record<string, unknown>) => withMember(audit(), "change", value);
+  const change = (value: Record<string, unknown>) => withMember(audit(), "changes", [value]);
   it("accepts a plain change with before and after, with or without a fingerprint", () => {
     expect(AuditEventV2Schema.safeParse(change({ key: "setup.limits.minutes", before: "a", after: "b" })).success).toBe(true);
     expect(AuditEventV2Schema.safeParse(change({ key: "setup.limits.minutes", before: null, after: false, fingerprint: HEX })).success).toBe(true);
@@ -105,6 +105,13 @@ describe("AuditEventV2: a sensitive change carries a fingerprint only", () => {
     expect(AuditEventV2Schema.safeParse(change({ key: "k", after: "x".repeat(501) })).success).toBe(false);
     expect(AuditEventV2Schema.safeParse(change({ key: "k", after: { nested: 1 } })).success).toBe(false);
     expect(AuditEventV2Schema.safeParse(change({ key: "K Upper" })).success).toBe(false);
+  });
+  it("keeps every value a whole number (a fraction is written in a unit the key names), and one entry may change at most 20 settings", () => {
+    expect(AuditEventV2Schema.safeParse(change({ key: "k_usd_micros", before: 1_500_000, after: 2_000_000 })).success).toBe(true);
+    expect(AuditEventV2Schema.safeParse(change({ key: "k", after: 0.5 })).success).toBe(false);
+    const many = (count: number) => withMember(audit(), "changes", Array.from({ length: count }, (_, index) => ({ key: `setting_${String(index)}`, after: index })));
+    expect(AuditEventV2Schema.safeParse(many(20)).success).toBe(true);
+    expect(AuditEventV2Schema.safeParse(many(21)).success).toBe(false);
   });
 });
 
@@ -150,8 +157,8 @@ describe("AuditEventV2: the tolerant reader", () => {
   });
 
   it("never shows a value of a sensitive change, even one a bad writer sent", () => {
-    const read = readAuditEvent({ ...audit(), change: { key: "script_token.value", sensitive: true, fingerprint: HEX, before: "old-secret", after: "new-secret" } })!;
-    expect(read.change).toEqual({ key: "script_token.value", sensitive: true, fingerprint: HEX });
+    const read = readAuditEvent({ ...audit(), changes: [{ key: "script_token.value", sensitive: true, fingerprint: HEX, before: "old-secret", after: "new-secret" }] })!;
+    expect(read.changes).toEqual([{ key: "script_token.value", sensitive: true, fingerprint: HEX }]);
     expect(JSON.stringify(read)).not.toMatch(/secret/u);
   });
 
@@ -199,17 +206,18 @@ describe("UsageEventV1: the strict schema", () => {
     expect(JSON.stringify(z.toJSONSchema(UsageEventV1Schema))).not.toMatch(/prevHash|"hash"|"seq"/u);
   });
 
-  it("is an AI call (provider, model, tokens) or machine time (machine size, minutes), never a mix", () => {
+  it("is an AI call (provider, model, tokens) or machine time (machine size, whole seconds), never a mix", () => {
     expect([...USAGE_KINDS]).toEqual(["ai_call", "machine_time"]);
     for (const key of ["provider", "model", "tokens"]) expect(UsageEventV1Schema.safeParse(without(usage(0), key)).success, key).toBe(false);
-    for (const key of ["machineSize", "minutes"]) expect(UsageEventV1Schema.safeParse(without(usage(2), key)).success, key).toBe(false);
+    for (const key of ["machineSize", "seconds"]) expect(UsageEventV1Schema.safeParse(without(usage(2), key)).success, key).toBe(false);
     expect(UsageEventV1Schema.safeParse(withMember(usage(2), "tokens", { input: 1, output: 1 })).success).toBe(false);
-    expect(UsageEventV1Schema.safeParse(withMember(usage(0), "minutes", 3)).success).toBe(false);
+    expect(UsageEventV1Schema.safeParse(withMember(usage(0), "seconds", 3)).success).toBe(false);
     expect(UsageEventV1Schema.safeParse(withMember(usage(0), "kind", "storage")).success).toBe(false);
     expect(UsageEventV1Schema.safeParse(withMember(usage(0), "tokens", { input: -1, output: 0 })).success).toBe(false);
     expect(UsageEventV1Schema.safeParse(withMember(usage(0), "tokens", { input: 1.5, output: 0 })).success).toBe(false);
-    expect(UsageEventV1Schema.safeParse(withMember(usage(2), "minutes", -1)).success).toBe(false);
-    expect(UsageEventV1Schema.safeParse(withMember(usage(2), "minutes", Number.POSITIVE_INFINITY)).success).toBe(false);
+    expect(UsageEventV1Schema.safeParse(withMember(usage(2), "seconds", -1)).success).toBe(false);
+    expect(UsageEventV1Schema.safeParse(withMember(usage(2), "seconds", 1.5)).success).toBe(false);
+    expect(UsageEventV1Schema.safeParse(withMember(usage(2), "seconds", Number.POSITIVE_INFINITY)).success).toBe(false);
   });
 
   it("takes the purposes of the design and scope members project, person, task and run (no team: there are no teams yet)", () => {

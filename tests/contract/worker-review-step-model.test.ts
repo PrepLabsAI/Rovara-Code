@@ -27,7 +27,7 @@ describe("the review step's model in an actual worker invocation", () => {
       await mkdir(join(rootPath, ".agentx"), { recursive: true });
       await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "payments", projectRevision: 1,
         repositories: [{ name: "payments", path: "repo/payments", defaultBranch: "main", resolvedCommit: baseCommitSha, resolvedAt: now, completedAt: now }],
-        completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: now }));
+        completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: now }));
 
       // Like the real adapter, a session reports the model it was created with.
       const created: Array<{ provider: string; modelId: string }> = [];

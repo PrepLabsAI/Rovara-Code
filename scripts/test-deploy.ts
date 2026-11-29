@@ -291,6 +291,7 @@ export const CONTROL_PLANE_LAMBDAS = {
   "slack-ingress": { logicalId: "SlackIngress5C88FFA0", entry: "packages/broker/src/aws/slack-ingress.ts" },
   "developer-sign-in": { logicalId: "DeveloperSignInFunction10B62B05", entry: "packages/broker/src/aws/developer-identity.ts" },
   "developer-task-notifier": { logicalId: "DeveloperTaskNotifierFunction551419CC", entry: "packages/broker/src/aws/developer-task-notifier.ts" },
+  "event-collector": { logicalId: "EventLogCollector2D5935DA", entry: "packages/broker/src/aws/event-collector.ts" },
   "channel-ingress": { logicalId: "ChannelApiIngress9235D30E", entry: "packages/broker/src/aws/channel-api-lambda.ts" },
   "channel-event-sender": { logicalId: "ChannelApiEventSenderDECD5203", entry: "packages/broker/src/aws/channel-events.ts" },
   "sessions-steps": {

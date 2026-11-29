@@ -21,6 +21,7 @@ import type { DeveloperTaskPointerRecord, DeveloperTaskRecord } from "../../deve
 import type { WorkspaceCharge } from "./keys.js";
 import type { SecondReviewOperationPlan } from "../second-review/store.js";
 import type { OperationModelChoice } from "./step-model.js";
+import type { EnvironmentPinRow } from "../environment/derive.js";
 
 /** The task record: Cloud's `DEVTASK#<id>/META` item. `provider` is the identity adapter's name (a string), not Cloud's closed sign-in list. */
 export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
@@ -46,6 +47,8 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   wikiBuild?: WikiBuildWire;
   /** A setup run: the limits it started with. */
   setupAgentLimits?: SetupAgentLimits;
+  /** The Environment of each repository this task started with (the revision it used, or why none): a later save changes the NEXT task, never this one (core/environment/derive.ts). */
+  environmentPin?: EnvironmentPinRow[];
   /** A re-run of a setup run (DEC 254zzz431): what the project's last ended run found, bounded, fixed when the run started (core/setup-agent/carry-over.ts). Absent on a first run. */
   setupAgentCarryOver?: SetupCarryOver;
   /**
@@ -94,6 +97,8 @@ export interface WorkspaceRecord {
   projectRevision: number;
   /** The commit of the project's playbook the task pinned when it started (`StandingInstructionsSeam.pin`): every step of the task reads the file at it. Absent: the head of the default branch. */
   playbookCommit?: string; /** Hosted only (`StandingInstructionsSeam.pinContent`): the project's How we work and the company's rules as they were when the task started; the dispatcher builds every step's block from this, never from a live read. */ standingPin?: Record<string, JsonValue>;
+  /** The Environment this workspace's preparation and publications run from: pinned when the task started, or when the workspace was first dispatched (a setup check, a night's run). */
+  environmentPin?: EnvironmentPinRow[];
   status: WorkspaceStatus;
   /** The one operation that holds the workspace (single writer); null when none does. */
   activeOperationId: string | null;

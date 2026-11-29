@@ -43,6 +43,8 @@ const CODES_IN_ORDER: ReadonlyArray<readonly [string, number]> = [
   ["ROUTE_NOT_SERVED", 404],
   // RD-2.0 read rule (Code API 1.5).
   ["TASK_PART_NOT_SHOWN", 403],
+  // ENVREC (Code API 1.7).
+  ["ENVIRONMENT_UNREADABLE", 409],
 ];
 
 describe("the Code API's refusal codes (moved from contracts, no change)", () => {

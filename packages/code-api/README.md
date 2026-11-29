@@ -3,24 +3,28 @@
 The contracts of Rovara Code's API that a client may build against: the route table (`ROUTES`), the refusal codes and the error envelope (`errors.ts`), the client scopes, and the API version
 (`CODE_API_VERSION`, `CODE_API_MIN_CLIENT`). Browser-safe: no `node:` import, and `zod` is the only peer dependency. Nothing here runs the engine.
 
-Code owns this package. It is published to npm as `@preplabsai/rovara-code-api` with each release, in its own job beside the CLI's, once the one-time npm setup is done (docs/npm-package.md), at the release's version (the tag without its `v`). The npm version names a release of Code; the API's own version is `CODE_API_VERSION`, and a client reads that to know which routes exist.
+Code owns this package. It is not published on its own: each release carries its built files inside the npm package `@preplabsai/rovara-code`, as the `@preplabsai/rovara-code/api` subpath (docs/npm-package.md), at the release's version (the tag without its `v`). The npm version names a release of Code; the API's own version is `CODE_API_VERSION`, and a client reads that to know which routes exist.
 
 ## Install
 
 ```sh
-npm install --save-exact @preplabsai/rovara-code-api zod
+npm install --save-exact @preplabsai/rovara-code zod
 ```
 
 Pin an exact version, never a range: a range lets a later install pick up a Code release your client was not tested against, and the skew rules below assume the client's pin is a version you chose. It loads in a browser bundle as well as in Node (no `node:` import); `zod` (`^4.6.6`) is the one peer dependency.
 
 ```ts
-import { ROUTES, CODE_API_VERSION } from "@preplabsai/rovara-code-api";
-import { agentXError } from "@preplabsai/rovara-code-api/errors";
+import { ROUTES, CODE_API_VERSION } from "@preplabsai/rovara-code/api";
+import { agentXError } from "@preplabsai/rovara-code/api/errors";
 ```
 
-This folder's `package.json` is `private` on purpose, so a hand `npm publish` here cannot work; the tarball comes from `npm run release:pack-code-api` (release.yml's `npm-code-api` job), whose manifest never carries that flag.
+This folder's `package.json` is `private`, with the workspace name `@preplabsai/rovara-code-api`, which the workspace links internally; the CLI's pack script (`scripts/release/pack-cli.ts`) copies its built `dist/` into the CLI tarball under `api/`.
 
-The package ships compiled JavaScript and TypeScript types only (`dist/`), this README and the licence files. It holds the contracts, not the engine: it imports nothing but `zod` and its own files, and none of the broker's or worker's code.
+The subpath ships compiled JavaScript and TypeScript types only. It holds the contracts, not the engine: it imports nothing but `zod` and its own files, and none of the broker's or worker's code.
+
+## Who may do what (`src/capabilities.ts`)
+
+One table of actions and who may take each: company roles, roles in the project asked about, relation to the task asked about, and (for the few rows a script token may reach) the token permission it needs. `standingOf` turns the facts a caller just read into a standing (unknown words hold nothing; a company role that does not parse gives no standing at all; a key is a required input and never defaults to a person) and `can(standing, row, { companyId, project })` answers yes or no. Pure, browser-safe, never throws. A client uses the same table to decide what to show; Code decides what is allowed. Changing who is in a row does not change the API shape; changing the table's types does.
 
 ## The event formats (`src/events/`)
 

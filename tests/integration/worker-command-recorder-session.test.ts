@@ -24,7 +24,7 @@ async function workspace(): Promise<{ rootPath: string; repository: string }> {
   await mkdir(join(rootPath, ".agentx"));
   await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
     schemaVersion: 2, projectName: "rec", projectRevision: 1, repositories: [{ name: "web", path: "repos/web" }], completedSetupSteps: [],
-    readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+    readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
   }));
   await writeFile(join(repository, "src.py"), "a\n");
   await writeFile(join(repository, ".gitignore"), ".pytest_cache/\n");

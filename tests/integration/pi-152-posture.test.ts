@@ -202,7 +202,7 @@ describe("a worker session makes no network call of its own", () => {
     await mkdir(join(rootPath, ".agentx"));
     await writeFile(join(rootPath, ".agentx/preparation-manifest.json"), JSON.stringify({
       schemaVersion: 2, projectName: "posture", projectRevision: 1, repositories: [], completedSetupSteps: [],
-      readinessResults: [], creationIdentity: "fixture", complete: true, updatedAt: new Date().toISOString(),
+      readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
     }));
     // A hostile project folder: the settings would add a package (an install), a model catalog and an extension, if they were read.
     await mkdir(join(rootPath, ".pi"), { recursive: true });

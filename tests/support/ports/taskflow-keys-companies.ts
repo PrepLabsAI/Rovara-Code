@@ -11,7 +11,7 @@ import { buildOperation } from "../../../packages/broker/src/core/task-flow/acce
 import { workspaceOperations } from "../../../packages/broker/src/core/task-flow/reads.js";
 import { readOperation } from "../../../packages/broker/src/core/task-flow/results.js";
 import { runDispatchOnce } from "../../../packages/broker/src/core/task-flow/dispatch.js";
-import type { WorkspaceRecord } from "../../../packages/broker/src/core/task-flow/records.js";
+import { toDocument, type WorkspaceRecord } from "../../../packages/broker/src/core/task-flow/records.js";
 
 // The kit has generic raw ids: reuse them identically in each company's workspace/operation/conversation/request.
 const sharedUuid = (raw: string) => {
@@ -38,7 +38,7 @@ export function taskflowKeysCompanies(perCompanyQueue = false): TwoCompanyIsolat
         ...workspaceProjectIndexAttributes({ orgId: me.orgId, projectName: definition.name, createdAt: at }) };
       const built = buildOperation(h.deps, { workspace, operationId: op, requestId: req, conversationId: conv, kind: "prepare", firstEvent: me.canary,
         dispatch: { kind: "prepare", projectRevision: 1, payload: { pins: [{ repository: me.canary, commit: me.label.toLowerCase().repeat(40) }] } } });
-      expect((await store.transact([{ kind: "put", item: { ...workspace, marker: me.canary } },
+      expect((await store.transact([{ kind: "put", item: { ...toDocument(workspace), marker: me.canary } },
         { kind: "put", item: { ...conversationKey(me.orgId, ws, conv), marker: me.canary } }, ...built.items])).applied).toBe(true);
       await h.deps.outbox.relay({ companyId: me.orgId });
     },

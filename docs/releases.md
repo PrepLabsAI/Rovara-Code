@@ -107,9 +107,8 @@ directly for that environment name would have produced (FR-012).
      publishing needs 11.5.1 or newer, and the pin is the newest 11.x that has been out for two weeks),
      and publishes through npm trusted publishing, which adds provenance. A version already on the
      registry is skipped, not failed. `npm` runs on a GitHub-hosted runner, because npm accepts
-     provenance only from those (#1568).
-   - **npm-code-api-pack** and **npm-code-api**: the same pair for `@preplabsai/rovara-code-api`, in parallel
-     with the CLI's, so a failure there never stops the CLI or the installer.
+     provenance only from those (#1568). The tarball also carries the Code API definitions under
+     `api/`, importable as `@preplabsai/rovara-code/api`; there is no separate package or job for them.
    - **installer-pack** and **installer**: `installer-pack` builds the Launch in AWS button's installer
      (`npm run release:installer`) with no AWS credential, and lists every file with its sha256.
      `installer` is the only job that holds the AWS publish role, and it runs no repository code:
@@ -217,9 +216,8 @@ place; this records what it is, so a change to any piece can be made deliberatel
   disallowed. Trusted publishing matches the repository by name, so a rename means updating it on
   npm and the `repository.url` that `scripts/release/pack-cli.ts` writes. See
   [npm-package.md](npm-package.md).
-  The Code API package `@preplabsai/rovara-code-api` publishes from its own `npm-code-api` job beside the CLI's; its
-  one-time setup (a hand-published first version, then its own Trusted Publisher) is in
-  [npm-package.md](npm-package.md#the-code-api-package).
+  The Code API definitions ship in this same package, as the `@preplabsai/rovara-code/api` subpath
+  ([npm-package.md](npm-package.md#the-code-api-definitions)); they need no setup of their own.
 - **Repository variables** (Settings, Secrets and variables, Actions, Variables):
   `AGENTX_PUBLISH_ROLE_ARN` (the role above), `AGENTX_ECR_PUBLIC_ALIAS=i7z2k3a8`,
   `AGENTX_NPM_PACKAGE=@preplabsai/rovara-code` and `AGENTX_PUBLISH_ENABLED=true`. Setting the last

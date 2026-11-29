@@ -12,6 +12,7 @@ import { priceKey, validEntry, type PriceKey } from "./price-snapshot.js";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { validCaps, type Caps } from "./caps.js";
+import { binding, check, type CapFailure } from "./limits.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 /** The furthest ahead a hold may ask the sweep to wait (ReserveInput.sweepAfter). */
 export const SWEEP_AFTER_MAX_MS = 24 * 60 * 60_000;
@@ -27,20 +28,6 @@ export interface Reservation { readonly id: string; readonly appliedMaxOutputTok
 export interface CapLimit { item: MeterItem; headroomMicros: number }
 export type ReserveResult = { ok: true; reservation: Reservation } | { ok: false; reason: "cap" | "overrun"; item: MeterItem; held: boolean; /** W-STOP: the row with the least headroom (a cap refusal). */ limit?: CapLimit } | { ok: false; reason: "busy"; overrunInFlight?: true };
 
-/**
- * W-STOP: which failing row a refusal names. `failures` are the rows whose cap the call would pass, in the meter's own order (task, person, project, upkeep, company). The binding row is the one with the LEAST headroom among
- * those that fail on SPEND (`held` false); ties go to the narrowest scope (the earlier row). A row that fails only because other calls' holds are open (`held` true) is the temporary answer and never wins over a spend failure;
- * with no spend failure the held row with the least headroom is named (the call may pass when the holds settle). Before this, the LAST failing row that was not held-only won: the broadest, the company month, whenever the
- * task's own limit was over too.
- */
-export function bindingFailure(failures: ReadonlyArray<{ item: MeterItem; held: boolean; headroomMicros: number }>): Extract<ReserveResult, { reason: "cap" | "overrun" }> | undefined {
-  let best: { item: MeterItem; held: boolean; headroomMicros: number } | undefined;
-  for (const failure of failures) {
-    const better = best === undefined || (best.held && !failure.held) || (best.held === failure.held && failure.headroomMicros < best.headroomMicros);
-    if (better) best = failure;
-  }
-  return best === undefined ? undefined : { ok: false, reason: "cap", item: best.item, held: best.held, limit: { item: best.item, headroomMicros: best.headroomMicros } };
-}
 export interface ReserveInput {
   /** One shared in-flight slot per company/source, with a human-cleared stop per route class. */
   customerSource?: CustomerSource;
@@ -251,18 +238,17 @@ export class InMemoryMeter implements Meter {
       const classStop = customerSource === undefined ? undefined : this.#stops.get(this.#sourceKey(scope.iss, scope.cid, customerSource, input.routeClass));
       if (sourceStop?.stopped === true || classStop?.stopped === true) return { ok: false, reason: "overrun", item: "company", held: false };
       if (sourceStop?.inFlight !== undefined) return { ok: false, reason: "busy", overrunInFlight: true };
-      const failures: Array<{ item: MeterItem; held: boolean; headroomMicros: number }> = [];
+      const failures: CapFailure[] = [];
       for (const target of items) {
         const row = this.#row(target, scope);
         if (row.company !== scope.cid) return { ok: false, reason: "busy" };
         if (row.overrun) return { ok: false, reason: "overrun", item: target.item, held: false };
-        if (!Number.isSafeInteger(row.committed + estimateMicros)) return { ok: false, reason: "busy" };
-        if (target.cap !== undefined && (target.cap - estimateMicros < 0 || row.committed > target.cap - estimateMicros)) {
-          failures.push({ item: target.item, held: row.spentMicros <= target.cap - estimateMicros, headroomMicros: target.cap - (row.committed + estimateMicros) });
-        }
+        const failed = check(target.item, target.cap, row, estimateMicros);
+        if (failed === "busy") return { ok: false, reason: "busy" };
+        if (failed !== undefined) failures.push(failed);
       }
       // A permanent (spend) refusal takes precedence over a temporary hold on another item, and the tightest of them is named.
-      const blocked = bindingFailure(failures);
+      const blocked = binding(failures);
       if (blocked !== undefined) return blocked;
       const marker = this.#inFlight.get(companyKey);
       // Expiry frees ONLY the concurrency marker. Open reservations and their rows stay.

@@ -1,0 +1,33 @@
+import type { MeterItem, ReserveResult } from "./meter.js";
+
+/**
+ * The one place a refusal's limit is chosen (W-STOP) and the one cap arithmetic both meters use. It only compares numbers: which rows a call is held to, and their caps, come from the caller.
+ */
+
+/** Narrowest first. Equal headroom names the earlier one here, whatever order the failures arrive in. `upkeep` is its own rank, after `project`, which is the order the meters have always listed their rows in. */
+const TIE_ORDER: readonly MeterItem[] = ["task", "person", "project", "upkeep", "company"];
+
+export interface CapFailure { item: MeterItem; held: boolean; headroomMicros: number }
+
+/**
+ * Whether one row stops a call: `undefined` when it passes (or has no cap), `"busy"` when the row's total with this call is not a safe integer (the caller answers busy, as before), else the failure.
+ * The predicate is exactly the stored-money one (`cap - estimate < 0 || committed > cap - estimate`), which cannot overflow where `committed + estimate > cap` could. `held`: the row would pass on settled spend alone, so only other calls' open holds stop it.
+ */
+export function check(item: MeterItem, cap: number | undefined, row: { committed: number; spentMicros: number }, estimateMicros: number): CapFailure | "busy" | undefined {
+  if (!Number.isSafeInteger(row.committed + estimateMicros)) return "busy";
+  if (cap === undefined || !(cap - estimateMicros < 0 || row.committed > cap - estimateMicros)) return undefined;
+  return { item, held: row.spentMicros <= cap - estimateMicros, headroomMicros: cap - (row.committed + estimateMicros) };
+}
+
+/**
+ * Which failing row a refusal names (W-STOP): among rows that fail on SPEND (`held` false) the one with the LEAST headroom; ties go to the narrowest (`TIE_ORDER`). A row that fails only because other calls' holds are open (`held` true) is
+ * the temporary answer and never wins over a spend failure; with no spend failure the held row with the least headroom is named.
+ */
+export function binding(failures: readonly CapFailure[]): Extract<ReserveResult, { reason: "cap" | "overrun" }> | undefined {
+  let best: CapFailure | undefined;
+  for (const failure of failures) {
+    const better = best === undefined || (best.held && !failure.held) || (best.held === failure.held && (failure.headroomMicros < best.headroomMicros || (failure.headroomMicros === best.headroomMicros && TIE_ORDER.indexOf(failure.item) < TIE_ORDER.indexOf(best.item))));
+    if (better) best = failure;
+  }
+  return best === undefined ? undefined : { ok: false, reason: "cap", item: best.item, held: best.held, limit: { item: best.item, headroomMicros: best.headroomMicros } };
+}

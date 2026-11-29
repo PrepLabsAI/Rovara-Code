@@ -33,6 +33,7 @@ export const CODE_AUDIT_ACTIONS = [
   "context_source.applied",
   "context_source.proposed",
   "context_source.rejected",
+  "environment.saved",
   "eval.health_claimed",
   "eval.health_finished",
   "eval.health_not_run",

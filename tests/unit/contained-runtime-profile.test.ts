@@ -1,5 +1,6 @@
+import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { CONTAINED_IMAGE, containedRuntimeProfileForHost } from "../../packages/verifier/src/container-envelope.js";
+import { CONTAINED_IMAGE, buildCreateArgs, containedRuntimeProfileForHost, pinnedImageMatchesProfile } from "../../packages/verifier/src/container-envelope.js";
 import { evaluateContainedRuntimePrerequisites } from "../../packages/verifier/src/contained-runtime-readiness.js";
 
 describe("trusted contained runtime profiles", () => {
@@ -25,10 +26,27 @@ describe("trusted contained runtime profiles", () => {
     expect(mac).toMatchObject({
       id: "darwin-arm64-colima-v1",
       dockerPath: "/opt/homebrew/bin/docker",
-      dockerHost: "unix:///Users/abhishekgarg/.colima/default/docker.sock",
+      // The person's own Docker socket, under their own home folder: never another person's.
+      dockerHost: `unix://${homedir()}/.colima/default/docker.sock`,
     });
-    expect(containedRuntimeProfileForHost("linux", "x64")).toBeUndefined();
     expect(containedRuntimeProfileForHost("darwin", "x64")).toBeUndefined();
+    expect(containedRuntimeProfileForHost("linux", "riscv64")).toBeUndefined();
+    expect(containedRuntimeProfileForHost("win32", "x64")).toBeUndefined();
+  });
+
+  it("selects the same fixed host layout on Linux x64, and asks Docker for the image of that architecture", () => {
+    const x64 = containedRuntimeProfileForHost("linux", "x64");
+    const layout = (profile: NonNullable<typeof x64>) => ({ ...profile, id: undefined, arch: undefined, imageArchitecture: undefined });
+    expect(x64).toMatchObject({ id: "linux-x64-docker-v1", arch: "x64", imageArchitecture: "amd64", image: CONTAINED_IMAGE });
+    expect(layout(x64!)).toEqual(layout(containedRuntimeProfileForHost("linux", "arm64")!));
+    const input = { name: "agentx-contained-0123456789abcdefabcd", cidfile: "/tmp/ax/cid", sourcePath: "/tmp/ax/source", entry: "candidate.mjs", sourceDigest: "a".repeat(64), nonce: "a".repeat(48) };
+    expect(buildCreateArgs({ ...input, imageArchitecture: "amd64" })).toContain("--platform=linux/amd64");
+    expect(buildCreateArgs({ ...input, imageArchitecture: "arm64" })).toContain("--platform=linux/arm64");
+  });
+
+  it("is ready on a Linux x64 host exactly as on ARM", () => {
+    expect(evaluateContainedRuntimePrerequisites({ profileId: "linux-x64-docker-v1", nodeVersion: "v22.23.2", privatePathsReady: true, pinnedImageReady: true }))
+      .toEqual({ status: "ready", profileId: "linux-x64-docker-v1" });
   });
 
   it("reports missing fixed runtime prerequisites as unavailable", () => {
@@ -56,5 +74,18 @@ describe("trusted contained runtime profiles", () => {
       privatePathsReady: true,
       pinnedImageReady: true,
     })).toEqual({ status: "unavailable", reason: "worker-node-version-mismatch" });
+  });
+
+  it("accepts the pulled image only when its architecture is the one the host's profile expects, both ways", () => {
+    const inspected = (Architecture: string, extra: object = {}) => ({ RepoDigests: [CONTAINED_IMAGE], Os: "linux", Architecture, ...extra });
+    const x64 = containedRuntimeProfileForHost("linux", "x64")!;
+    const arm = containedRuntimeProfileForHost("linux", "arm64")!;
+    expect(pinnedImageMatchesProfile(inspected("amd64"), x64)).toBe(true);
+    expect(pinnedImageMatchesProfile(inspected("arm64"), x64)).toBe(false);
+    expect(pinnedImageMatchesProfile(inspected("arm64"), arm)).toBe(true);
+    expect(pinnedImageMatchesProfile(inspected("amd64"), arm)).toBe(false);
+    expect(pinnedImageMatchesProfile(inspected("amd64", { Os: "windows" }), x64)).toBe(false);
+    expect(pinnedImageMatchesProfile(inspected("amd64", { RepoDigests: ["node@sha256:" + "0".repeat(64)] }), x64)).toBe(false);
+    expect(pinnedImageMatchesProfile(null, x64)).toBe(false);
   });
 });

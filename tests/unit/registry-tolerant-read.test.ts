@@ -174,8 +174,8 @@ describe("a rule that judges input is asked again where the record is used (arch
     }
   });
 
-  it("a task start refuses each, once, before any workspace, and records the refusal", async () => {
-    for (const rule of PROJECT_USE_RULES) {
+  it("a task start refuses each, once, before any workspace, and records the refusal (the command env rule judges the project's old command lists, which nothing reads now: it is not one of them)", async () => {
+    for (const rule of PROJECT_USE_RULES.filter((entry) => entry !== "project_command_env")) {
       const h = createHarness({ audit: "recording" });
       await put(h, "payments", 1, { ...definition, ...BROKEN[rule] });
       await point(h, "payments", 1);
@@ -186,7 +186,7 @@ describe("a rule that judges input is asked again where the record is used (arch
   });
 
   it("the dispatcher's prepare fails the operation with the sentence for a revision pinned before the rule applied, and sends nothing", async () => {
-    for (const rule of PROJECT_USE_RULES.filter((entry) => entry !== "project_external_check")) {
+    for (const rule of PROJECT_USE_RULES.filter((entry) => entry !== "project_external_check" && entry !== "project_command_env")) {
       const h = createHarness();
       await h.registerProject();
       const { task } = await start(h);
@@ -209,7 +209,7 @@ describe("a rule that judges input is asked again where the record is used (arch
 
 describe("publish and maintain are held to the same use rules as prepare (arch rule 8 CAUTION)", () => {
   it("a publication on a revision pinned before the rule applied fails the operation with the rule's sentence and sends nothing to the worker", async () => {
-    for (const rule of PROJECT_USE_RULES.filter((entry) => entry !== "project_external_check")) {
+    for (const rule of PROJECT_USE_RULES.filter((entry) => entry !== "project_external_check" && entry !== "project_command_env")) {
       const { h, caller } = await seed({ workflow: null });
       const publication = await startManualPublication(h.deps, caller, TASK_ID, { requestId: REQUEST_A, title: "Add retry", body: "x", draft: true });
       await put(h, "payments", 1, { ...definition, ...BROKEN[rule] });

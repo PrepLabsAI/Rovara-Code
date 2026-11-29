@@ -316,6 +316,7 @@ async function workspace(): Promise<string> {
       completedSetupSteps: [],
       readinessResults: [],
       creationIdentity: "test",
+      arch: process.arch,
       complete: true,
       updatedAt: new Date().toISOString(),
     }),

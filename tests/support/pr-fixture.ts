@@ -88,7 +88,7 @@ export async function createPrFixture(mode: FixtureMode, options: FixtureOptions
     environmentDigest: `registry.example.test/worker@sha256:${"a".repeat(64)}`,
     repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: preparedCommit,
       resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-    completedSetupSteps: [], readinessResults: [], creationIdentity: "test", complete: true, updatedAt: new Date().toISOString(),
+    completedSetupSteps: [], readinessResults: [], creationIdentity: "test", arch: process.arch, complete: true, updatedAt: new Date().toISOString(),
   }), "utf8");
   const base = { protocolVersion: 1, operationId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), projectRevision: 1, callbackCapability: "c".repeat(64) } as const;
   const maintainInvocation: Extract<WorkerInvocation, { kind: "maintain" }> = { ...base, kind: "maintain", fence: 3, payload: {

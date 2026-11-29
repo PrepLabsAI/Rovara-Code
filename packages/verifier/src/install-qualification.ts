@@ -188,7 +188,8 @@ export async function qualifyInstalledP0Runtime(input: Readonly<{ challenge: Run
 
 /** Linux qualification is bound to the actual EC2 worker's boot-injected workspace and generation. */
 export function assertRuntimeInstallationHostIdentity(profileId: string, challenge: RuntimeInstallChallenge, environment: NodeJS.ProcessEnv): void {
-  if (profileId !== "linux-arm64-docker-v1" && profileId !== WEB_API_RUNTIME_PROFILE_ID) return;
+  // Every Linux profile is bound to the booted worker (the x64 web/API id included, so it is never an unchecked one); only the local Mac profile is not.
+  if (!profileId.startsWith("linux-")) return;
   if (environment.AGENTX_WORKSPACE_ID !== challenge.transportCorrelationId
     || !/^[1-9][0-9]*$/.test(environment.AGENTX_SESSION_GENERATION ?? "")
     || Number(environment.AGENTX_SESSION_GENERATION) !== challenge.generation) throw new Error("runtime qualification challenge does not match the actual boot-injected workspace identity and generation");

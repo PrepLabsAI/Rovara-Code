@@ -625,7 +625,6 @@
     "packages/contracts/src/audit-record-v1.ts": 5,
     "packages/contracts/src/browser-evidence-wire.ts": 54,
     "packages/contracts/src/browser-evidence.ts": 24,
-    "packages/contracts/src/can-decide.ts": 20,
     "packages/contracts/src/channel-command-client.ts": 2,
     "packages/contracts/src/charge-receipt.ts": 32,
     "packages/contracts/src/checks-reply.ts": 10,

@@ -19,6 +19,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.6 (M1 STATUS): the row `tasks.list` (GET /v1/dev/tasks) names itself and carries a tolerant response schema naming each row's `standing` and `statusView` (where the task stands for the reader, and the person-free status line), on `?detail=1` and `?involved=1`.
   // Code first: an older client ignores the members; a client that reads them falls back where a Code without them is live.
   "1.6": "6bf73bb59d5bcb77e7b4ccaf80bd116f7022b0b82789a42a9ea8409aea151fa0",
+  // 1.7 (ENVREC): the rows `environment.read` and `environment.save` (a repository's saved Environment: GET the project's repositories, PUT one repository's lines and checks), and the code ENVIRONMENT_UNREADABLE (409), appended; the save row lists ENVIRONMENT_UNREADABLE and PROJECT_NOT_FOUND among its refusals and takes where the session looked for tests as fixed words (the save time is Code's word). Code first: an older client never calls the rows.
+  "1.7": "06b2d84cdba503188b5422ca679136bb62d8fb9c9a0e308868e4fb405804b3a3",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

@@ -29,6 +29,8 @@ import { stepInstructionLayers, wholeAgentLayers } from "./process-reviewers.js"
 import type { PlaybookReading, PlaybookSource } from "./source.js";
 import { designReviewFileRefusal, readProjectPlaybook, syncProjectPlaybook, type PlaybookSyncResult } from "./store.js";
 import { computeHowWeWork } from "./view.js";
+import { environmentAtStart } from "../environment/derive.js";
+import { environmentRepositoriesOf } from "../environment/store.js";
 
 /** The workflow modes a coding operation runs in. */
 export type PlaybookMode = "UNDERSTAND" | "PLAN" | "PLAN_CRITIQUE" | "IMPLEMENT" | "REVIEW" | "CHECKS" | "FEEDBACK_REVIEW" | "SETUP_DRAFT" | "SETUP_AGENT" | "WIKI_BUILD" | "SPEC_WRITE";
@@ -120,6 +122,9 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
   }
 
   const codeSettingsOf = async (project: string): Promise<CodeSettings> => settings.read(deps.companyId, project);
+  /** The checks of the project's Environment (ENVREC), for the "Required" rows of the check stage. */
+  const environmentChecksOf = async (definition: { name: string; repositories: unknown } | undefined): Promise<Array<{ label: string }>> =>
+    definition === undefined ? [] : (await environmentAtStart(deps.store, deps.companyId, definition.name, environmentRepositoriesOf(definition.repositories))).checks;
 
   return {
     current,
@@ -137,7 +142,7 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       }
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
       return {
-        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, definition: registered?.definition, codeSettings }),
+        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings }),
         file: stateOf(shown),
         playbook: stored,
       };
@@ -148,7 +153,7 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       const registered = await deps.projects.latest(project);
       const file = playbookIsEmpty(parsed.file) ? undefined : parsed.file;
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
-      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, definition: registered?.definition, codeSettings: await codeSettingsOf(project) }) };
+      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, definition: registered?.definition, environmentChecks: await environmentChecksOf(registered?.definition), codeSettings: await codeSettingsOf(project) }) };
     },
     async pin(project) {
       const { reading } = await current(project);

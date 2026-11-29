@@ -53,6 +53,7 @@ import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import {
   HostedSavedEnvRegistryAuthSchema,
   DEFAULT_CODE_SETTINGS,
+  EVENTS_AUDIT_QUEUE, EVENTS_AUDIT_QUEUE_URL_VARIABLE, EVENTS_AUDIT_DEAD_LETTER_URL_VARIABLE, EVENTS_USAGE_QUEUE, EVENTS_USAGE_QUEUE_URL_VARIABLE, EVENTS_USAGE_DEAD_LETTER_URL_VARIABLE,
   CORE_DISPATCH_QUEUE_URL_VARIABLE, CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE, CORE_LESSONS_REFLECT_QUEUE_URL_VARIABLE, CORE_LESSONS_REFLECT_DEAD_LETTER_URL_VARIABLE, LESSONS_REFLECT_QUEUE, evalStandInsOn, codeRepositoriesOf, OrgRoleSchema, AgentXError, agentXError, WIKI_BUILD_WORDS,
   when, isSystemOwnerId, type PolicySource, type AdapterRegistry, type HostedPolicyHookSettings, type ProjectRole, type DocumentStore, type OrgId, type OrgRole, type Principal,
 } from "@agentx/contracts";
@@ -1758,10 +1759,19 @@ export function brokerCoreDispatchQueue(env: NodeJS.ProcessEnv): CodeModuleDeps[
   if (reflectGiven && (!queueUrl(reflectUrl) || !queueUrl(reflectDeadLetterUrl) || reflectUrl.endsWith(".fifo") !== reflectDeadLetterUrl.endsWith(".fifo"))) {
     throw Object.assign(new Error("the broker needs valid core dispatch queue URLs"), { name: "BrokerCoreQueueNotConfigured" });
   }
+  // EVENTS-2: the event log's two queues, declared wherever the install derives their URLs (both of a pair or neither; a URL that is not a queue of the same kind is the same refusal).
+  const eventQueues: Record<string, { url: string; deadLetterUrl: string }> = {};
+  for (const [name, urlVariable, deadVariable] of [[EVENTS_AUDIT_QUEUE, EVENTS_AUDIT_QUEUE_URL_VARIABLE, EVENTS_AUDIT_DEAD_LETTER_URL_VARIABLE], [EVENTS_USAGE_QUEUE, EVENTS_USAGE_QUEUE_URL_VARIABLE, EVENTS_USAGE_DEAD_LETTER_URL_VARIABLE]] as const) {
+    const eventUrl = env[urlVariable];
+    const eventDead = env[deadVariable];
+    if (eventUrl === undefined && eventDead === undefined) continue;
+    if (!queueUrl(eventUrl) || !queueUrl(eventDead) || eventUrl.endsWith(".fifo") !== eventDead.endsWith(".fifo")) throw Object.assign(new Error("the broker needs valid core dispatch queue URLs"), { name: "BrokerCoreQueueNotConfigured" });
+    eventQueues[name] = { url: eventUrl, deadLetterUrl: eventDead };
+  }
   return {
     settings: {
       ...(env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION }),
-      queues: { [CORE_DISPATCH_QUEUE]: { url, deadLetterUrl }, ...(reflectGiven ? { [LESSONS_REFLECT_QUEUE]: { url: reflectUrl as string, deadLetterUrl: reflectDeadLetterUrl as string } } : {}) },
+      queues: { [CORE_DISPATCH_QUEUE]: { url, deadLetterUrl }, ...(reflectGiven ? { [LESSONS_REFLECT_QUEUE]: { url: reflectUrl as string, deadLetterUrl: reflectDeadLetterUrl as string } } : {}), ...eventQueues },
     },
   };
 }

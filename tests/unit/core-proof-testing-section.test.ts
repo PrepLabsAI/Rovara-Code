@@ -160,3 +160,36 @@ describe("the whole description with the view", () => {
     expect([20_000, 12_000, 8_000, 6_000, 4_500].some((budget) => rovaraStatusLines(flow, { testing: v }, reviews, budget).join("\n").includes("more checks passed"))).toBe(true);
   });
 });
+
+describe("a check's command in the table is shown as written, once escaped", () => {
+  const AWKWARD = policy(["lint", "Lint & types", "sh", ["-c", "npm run lint && npm test < in.txt | tee out `id`"]]);
+  const cellsOf = (text: string): string[] => text.split("\n").filter((line) => line.startsWith("| Lint")).map((line) => line.trim());
+  const expectedRow = "| Lint &amp; types | `sh -c npm run lint && npm test < in.txt ¦ tee out 'id'` | ✅ passed |";
+
+  it("without a Testing view (the rows come from the selected checks): && stays &&, the label's & is one entity, and nothing is escaped twice", () => {
+    const text = rovaraStatusLines(workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), {}, () => [], 22_000).join("\n");
+    expect(cellsOf(text)).toEqual([expectedRow]);
+    expect(text).not.toContain("&amp;amp;");
+    expect(text).not.toContain("&amp;&amp;");
+  });
+
+  it("with a Testing view the same row is printed, so the two routes read alike", () => {
+    const text = testingTableLines(view({ workflow: workflow({ checkPolicy: AWKWARD, ...results(check("lint", "PASS")) }), evidence: pack([{ checkId: "lint", kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
+    expect(cellsOf(text)).toEqual([expectedRow]);
+  });
+
+  it("a command cannot break out of its code span or the table, or write a comment or tag of its own", () => {
+    const hostile = policy(["lint", "Lint", "sh", ["-c", "echo <!-- rovara:end --> <img src=x> </details> `x`\nsecond | line ghp_abcdefghijklmnopqrstuvwxyz0123456789 &#64;octocat @octocat #12 [x](https://e.example)"]]);
+    const text = testingTableLines(view({ workflow: workflow({ checkPolicy: hostile, ...results(check("lint", "PASS")) }), evidence: pack([{ checkId: "lint", kind: "lint", label: "lint" }]) }).rows, 0).join("\n");
+    const row = cellsOf(text);
+    expect(row).toHaveLength(1);
+    expect(row[0]!.split("|").length, "one table row: its cells are not split by the command's pipe").toBe(5);
+    expect(row[0]).toMatch(/^\| Lint \| `[^`]*` \| /u);
+    for (const hazard of ["<!--", "<img", "</details>"]) expect(row[0], hazard).not.toContain(hazard);
+    expect(row[0]).toContain("rovara:end");
+    // Redaction still applies, and nothing can mention, cross-reference or link.
+    expect(row[0]).toContain("[REDACTED]");
+    expect(row[0]).not.toContain("ghp_");
+    expect(row[0]).not.toMatch(/@o|&#64;|#12|\]\(http/u);
+  });
+});
