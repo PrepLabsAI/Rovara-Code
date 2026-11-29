@@ -84,14 +84,20 @@ directly for that environment name would have produced (FR-012).
 3. Nothing else happens unless the repository variable `AGENTX_PUBLISH_ENABLED` is exactly `true`.
    It is `true` since v0.1.0; see "Release setup" below.
 4. When publishing is enabled, more jobs run in order:
-   - **images**: builds and pushes the two container images, then reads back the digest the
-     registry itself reports (not just what the build produced) before trusting it.
+   - **executor-build** (only when `AGENTX_PUBLISH_EXECUTOR_IMAGE` is `true`): installs and builds the repository,
+     builds the executor image, smoke-tests it under its production sandbox and hands it to `images` as a file
+     with its sha256 and image ID. It has no `id-token`, so the repository's and its dependencies' code runs
+     with no way to assume the publish role.
+   - **images**: loads the smoke-tested executor image (it requires the file's sha256 and the loaded image ID the
+     build job reported, before the publish role is assumed), builds the other images, pushes them, then reads
+     back the digest the registry itself reports (not just what the build produced) before trusting it. It
+     installs and builds nothing from the repository.
    - **release-build** and **release**: `release-build` holds no write right (`contents: read`): it builds the
-     release directory, verifies it, and hands over the tarball of the whole directory, `release.json`, the
-     tag's release notes and a sha256 list. `release` is the only job with `contents: write`, and it runs no
+     release directory, verifies it, and hands over the tarball of the whole directory, `release.json` and a
+     sha256 list. `release` is the only job with `contents: write`, and it runs no
      repository or dependency code: it checks the files against the list the build job reported and against
-     the exact file set, then creates the GitHub release titled "Rovara X.Y.Z" with the tarball and
-     `release.json` attached.
+     the exact file set (regular files only), then creates the GitHub release titled "Rovara X.Y.Z" with the
+     tarball and `release.json` attached. The release notes are the tag's message, read through the API.
    - **npm-pack** and **npm**: the CLI is packed in one job and published in another. `npm-pack` holds no
      publish right: it runs `npm ci`, the build and `npm run release:pack-cli`, and hands over the one
      tarball and its sha256. `npm` is the only job that holds the npm OIDC token, and it runs no
@@ -112,11 +118,21 @@ directly for that environment name would have produced (FR-012).
      `<version>/packages/<assetId>.zip` first, then `latest/installer.template.json`, which the
      README's button opens. It runs only when `AGENTX_INSTALLER_BUCKET` is set, and after npm, so
      the template's pinned CLI version is always published.
-   - The `images` job is not split: `docker buildx build --push` needs the registry credential in the same
-     step that builds, and the executor image is smoke-tested and pushed as the same loaded image. The job
-     installs and builds the repository before any AWS credential exists, and downloads no tool of its own
-     (the smoke test runs the lockfile's `tsx`, `npx --no-install`). Dockerfile steps run inside the build
-     containers, which are not given the credential.
+   - **What this protects, and what it does not.** A job with `id-token: write` can mint a GitHub OIDC token, for
+     any audience, from its first step on, so any code that runs in such a job (a dependency's install script,
+     a build step, a smoke test) can take over npm trusted publishing or assume the AWS publish role; the same
+     holds for code that runs while a job holds `contents: write`. The build jobs hold neither, so a malicious
+     dependency there gets a read-only token and nothing reusable. It does not protect the release itself
+     against a compromised build: a compromised build job writes both the files and its own job outputs, so the
+     publish job would publish the malicious bytes of that release (with valid provenance). What the second
+     channel (sha256 in the job outputs) does catch is another job in the same run replacing the files. The
+     publish jobs also pass `--ignore-scripts`, check that the npm tarball is one `package/` tree with one
+     `package.json`, restore no cache, and use actions pinned by commit SHA (the tag is named in a comment).
+   - The `images` job still holds `id-token: write` and runs repository Dockerfiles. Their `RUN` steps run
+     inside the build containers, which get neither the runner's environment nor the registry login, and the
+     base images are digest-pinned. The executor image is built, and its repository code runs, in
+     `executor-build`, which has no `id-token`; the base image there is pulled anonymously from ECR Public
+     (one pinned image, once per release).
 5. The version always comes from the tag name. There is no way to type a different version by
    hand, even when re-running the workflow manually. A manual run must still be started from a
    tag, or it fails immediately with a clear error.
@@ -174,13 +190,14 @@ place; this records what it is, so a change to any piece can be made deliberatel
   rejects such a release, so upgrade the CLI before installing or updating from a release newer than
   the one that first publishes the executor. Strictness is deliberate: an image key a CLI does not
   know must not be skipped silently.
-- **The executor image is smoke-tested under its production sandbox before it is published.** The `images` job
-  builds the executor for linux/arm64 into the runner's Docker (`--load`), runs `npx --no-install tsx scripts/executor-smoke.ts <tag>`,
-  and only then pushes that same loaded image (`docker push`), so the published bytes are the smoke-tested bytes; a
-  failing smoke test stops the job before anything is pushed. Before the build it installs and builds the repository
+- **The executor image is smoke-tested under its production sandbox before it is published.** The `executor-build` job
+  builds the executor for linux/arm64 into the runner's Docker (`--load`), runs `npx --no-install tsx scripts/executor-smoke.ts <image>`,
+  and saves that same image; the `images` job loads it, requires the same file hash and image ID, tags it and
+  pushes it (`docker push`), so the published bytes are the smoke-tested bytes; a failing smoke test stops the
+  release before anything is pushed. `executor-build` installs and builds the repository
   and applies the CI-only `kernel.apparmor_restrict_unprivileged_userns=0` sysctl (Ubuntu 24.04 runners block
   unprivileged user namespaces for AppArmor-confined containers; production hosts on Amazon Linux 2023 do not).
-  These steps run before the AWS credentials are configured and only when `AGENTX_PUBLISH_EXECUTOR_IMAGE` is `true`.
+  It runs only when `AGENTX_PUBLISH_EXECUTOR_IMAGE` is `true`, and it has no `id-token`.
   The smoke command has one definition, `scripts/executor-smoke.ts`, shared by that job, the CI `linux-runtime` job and
   `scripts/test-deploy.ts` (through `smokeTestExecutor` in `scripts/release-common.ts`): the image runs with the
   executor container's sandbox and limit flags from `executorContainerArgs` in the verifier (the source the Docker

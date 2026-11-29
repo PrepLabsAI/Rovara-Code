@@ -51,9 +51,9 @@ describe("the release build plan", () => {
     expect(images.steps.find((step) => step.id === "push")?.env?.PUBLISH_WORKER_AMD64).toBe("${{ vars.AGENTX_PUBLISH_WORKER_AMD64 }}");
   });
 
-  it("pushes the worker and slack builds with the plan's platforms and keeps the executor's smoke-tested build arm64 (golden)", () => {
+  it("pushes the worker and slack builds with the plan's platforms and keeps the executor's smoke-tested build (in its own job) arm64 (golden)", () => {
     expect(workflow).toContain('docker buildx build --platform "$platforms" --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$VERSION" --push --metadata-file "$RUNNER_TEMP/$image.json" .');
-    expect(workflow).toContain('docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$VERSION" --load .');
+    expect(workflow).toContain("docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file environments/e2e-executor/Dockerfile --tag agentx-executor:candidate --load .");
     // One build, one digest: no second build or tag per architecture, so the manifest's single worker digest is the index's.
     expect(workflow.match(/docker buildx build/g)).toHaveLength(2);
   });

@@ -154,11 +154,58 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: node scripts/release-ci-proof.ts --gate
 
-  images:
+  # The executor image is built and smoke-tested here, in a job with no id-token: the smoke test runs repository code (`npm ci`, the build, scripts/executor-smoke.ts and
+  # their dependencies), and a step of a job with `id-token: write` can mint an OIDC token and assume the publish role from its first step on, not only after
+  # configure-aws-credentials. The tested image goes to `images` as a file with its image ID; `images` loads it, requires the same ID, and only then pushes it.
+  # Off unless an owner sets AGENTX_PUBLISH_EXECUTOR_IMAGE to true (docs/releases.md). The base image is pulled anonymously from ECR Public here (one digest-pinned FROM, once per release).
+  executor-build:
     needs: test
-    # #1570: `!cancelled()` and the direct need's own result, never the implicit success(): that is false whenever a job earlier in the chain was skipped,
+    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'"
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    timeout-minutes: 30
+    permissions: { contents: read }
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .node-version, cache: npm }
+      - run: npm ci && npm run build
+      # Chromium's own sandbox needs unprivileged user namespaces, which Ubuntu 24.04 blocks for AppArmor-confined containers on the runner (the same CI-only
+      # step as the linux-runtime job in ci.yml); production hosts (Amazon Linux 2023) have no such restriction.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no AppArmor userns restriction on this kernel"
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1.15.0
+      - id: build
+        shell: bash
+        run: |
+          # The executor is built into the local Docker, smoke-tested as the host runs it (Chromium's sandbox on), and that same loaded image is saved: the
+          # published bytes are the smoke-tested bytes. A failing smoke test stops the release before anything is pushed.
+          docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file environments/e2e-executor/Dockerfile --tag agentx-executor:candidate --load .
+          npx --no-install tsx scripts/executor-smoke.ts agentx-executor:candidate
+          mkdir "$RUNNER_TEMP/executor-image"
+          docker save agentx-executor:candidate | gzip > "$RUNNER_TEMP/executor-image/executor.tar.gz"
+          {
+            echo "image_id=$(docker image inspect --format '{{.Id}}' agentx-executor:candidate)"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/executor-image/executor.tar.gz" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: executor-image
+          path: ${{ runner.temp }}/executor-image
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  images:
+    needs: [test, executor-build]
+    # #1570: `!cancelled()` and the direct needs' own results, never the implicit success(): that is false whenever a job earlier in the chain was skipped,
     # and a reused CI proof skips typecheck, lint and test-shards on purpose, which skipped every publishing job while the run showed success (v0.5.3).
-    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    # `executor-build` is skipped on purpose while the executor image is off; with it on, a skipped build must not let the images publish without the executor.
+    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && (needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))"
     runs-on: blacksmith-4vcpu-ubuntu-2404-arm
     # The emulated amd64 build of the worker (only with AGENTX_PUBLISH_WORKER_AMD64) is slower than a native one; bounded so a stuck build cannot hold the release open.
     timeout-minutes: 90
@@ -204,30 +251,43 @@ jobs:
             echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which is not on mainline (compare status: $status). Tag a commit on mainline." >&2
             exit 1
           fi
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
-      # The executor image is smoke-tested before it is pushed (scripts/executor-smoke.ts, the definition CI and test-deploy use), which needs the repository's
-      # dependencies and build. They run here, before any AWS credential exists in the environment, and only when the executor is published.
-      - if: vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'
-        uses: actions/setup-node@v5
-        with: { node-version-file: .node-version, cache: npm }
-      - if: vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'
-        run: npm ci && npm run build
-      # Chromium's own sandbox needs unprivileged user namespaces, which Ubuntu 24.04 blocks for AppArmor-confined containers on the runner (the same CI-only
-      # step as the linux-runtime job in ci.yml); production hosts (Amazon Linux 2023) have no such restriction.
-      - if: vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no AppArmor userns restriction on this kernel"
       # Register amd64 emulation before assuming the publish role, using a pinned binfmt image. Only when the worker's amd64 half is built (see the push step).
       - if: vars.AGENTX_PUBLISH_WORKER_AMD64 == 'true'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with: { platforms: amd64, image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 }
-      - uses: aws-actions/configure-aws-credentials@v5
-        with: { role-to-assume: "${{ vars.AGENTX_PUBLISH_ROLE_ARN }}", aws-region: us-east-1 }
-      - uses: aws-actions/amazon-ecr-login@v2
-        with: { registry-type: public }
       # The runner is arm64, so the worker's linux/amd64 half (DEC 254zm), when it is built, is built under emulation: register amd64 only (arm64 is native here).
       - name: Setup Blacksmith Builder
-        uses: useblacksmith/setup-docker-builder@v1
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1.15.0
+      # The smoke-tested executor image from `executor-build`: the file's sha256 and the loaded image's ID must both be the ones that job reported, before the
+      # publish role is assumed and before anything is pushed. This job installs and builds nothing from the repository.
+      - if: vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: executor-image
+          path: ${{ runner.temp }}/executor-image
+      - name: Load the smoke-tested executor image
+        if: vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'
+        shell: bash
+        env:
+          IMAGE_ID: ${{ needs.executor-build.outputs.image_id }}
+          IMAGE_SHA256: ${{ needs.executor-build.outputs.sha256 }}
+        run: |
+          file="$RUNNER_TEMP/executor-image/executor.tar.gz"
+          if [ "$(ls -A "$RUNNER_TEMP/executor-image")" != "executor.tar.gz" ] || [[ ! "$IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! echo "$IMAGE_SHA256  $file" | sha256sum --check --strict -; then
+            echo "::error::the executor image artifact is not the file the executor-build job reported" >&2
+            exit 1
+          fi
+          gunzip -c "$file" | docker load
+          if [ -z "$IMAGE_ID" ] || [ "$(docker image inspect --format '{{.Id}}' agentx-executor:candidate)" != "$IMAGE_ID" ]; then
+            echo "::error::the loaded executor image is not the image ID the executor-build job smoke-tested ($IMAGE_ID)" >&2
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with: { role-to-assume: "${{ vars.AGENTX_PUBLISH_ROLE_ARN }}", aws-region: us-east-1 }
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+        with: { registry-type: public }
       - id: push
         # Without an explicit shell, GitHub Actions runs a Linux run: step's script as plain
         # `bash -e {0}`, not `bash --noprofile --norc -eo pipefail {0}`: a failing
@@ -243,6 +303,8 @@ jobs:
           # The worker's linux/amd64 half (DEC 254zm) is off until an owner sets this to true (#1563): built under QEMU it took over 20 minutes of `npm ci` and
           # then lost its registry connection (v0.5.1), and no install runs it while ROVARA_MACHINE_SIZE_X86 is off. Off, the worker is one arm64 image, as up to 0.4.0.
           PUBLISH_WORKER_AMD64: ${{ vars.AGENTX_PUBLISH_WORKER_AMD64 }}
+          # The image ID the executor-build job smoke-tested (empty while the executor image is off).
+          EXECUTOR_IMAGE_ID: ${{ needs.executor-build.outputs.image_id }}
         run: |
           VERSION="${VERSION#v}"
           # The executor goes first: its smoke test can fail, and a pushed tag is immutable, so a failure must stop the job before the worker, slack or gateway image is pushed.
@@ -252,7 +314,6 @@ jobs:
           for image in $images; do
             dockerfile=environments/base/Dockerfile
             [ "$image" = slack ] && dockerfile=environments/slack/Dockerfile
-            [ "$image" = executor ] && dockerfile=environments/e2e-executor/Dockerfile
             [ "$image" = gateway ] && dockerfile=environments/model-gateway/Dockerfile
             repo="public.ecr.aws/$ALIAS/agentx-$image"
             # With AGENTX_PUBLISH_WORKER_AMD64, the worker is a multi-architecture image (DEC 254zm): one index digest whose linux/arm64 image is what every
@@ -267,10 +328,13 @@ jobs:
             # With them, a single-platform push is one image manifest and the worker's is an index
             # that lists exactly its platforms.
             if [ "$image" = executor ]; then
-              # The executor is built into the local Docker, smoke-tested as the host runs it (Chromium's sandbox on), and that same loaded image is pushed, so the
-              # published bytes are the smoke-tested bytes. A failing smoke test stops the job before anything is pushed.
-              docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$VERSION" --load .
-              npx --no-install tsx scripts/executor-smoke.ts "$repo:$VERSION"
+              # The executor image was built and smoke-tested by the executor-build job and loaded above; tag and push that same image, and only if it is still the tested one.
+              # A failing smoke test stopped the release before this job started.
+              if [ -z "$EXECUTOR_IMAGE_ID" ] || [ "$(docker image inspect --format '{{.Id}}' agentx-executor:candidate)" != "$EXECUTOR_IMAGE_ID" ]; then
+                echo "::error::the local executor image is not the image ID the executor-build job smoke-tested" >&2
+                exit 1
+              fi
+              docker tag agentx-executor:candidate "$repo:$VERSION"
               digest=$(docker push "$repo:$VERSION" | tee /dev/stderr | sed -n 's/^.*digest: \(sha256:[a-f0-9]\{64\}\).*$/\1/p' | tail -1)
               if [ -z "$digest" ]; then
                 echo "::error::docker push of $repo:$VERSION reported no digest" >&2
@@ -338,16 +402,14 @@ jobs:
           if [ -n "$EXECUTOR" ]; then executor_flag=(--executor-image "$EXECUTOR"); fi
           npm run release:build -- --version "$VERSION" --out "$RUNNER_TEMP/release" --worker-image "$WORKER" --slack-image "$SLACK" --gateway-image "$GATEWAY" "${executor_flag[@]}"
           npm run release:verify -- "$RUNNER_TEMP/release"
-          # The three files the release carries, alone in one folder: the tarball of the whole directory, release.json, and the release notes. gh's
-          # `--notes-from-tag` reads the tag from a local git repository and refuses `--repo`, which the publishing job (no checkout) needs, so the notes are read here,
-          # from this checkout's tag, the same way gh reads them (`git tag --list <tag> --format=%(contents)`), and handed over as a file.
+          # The two files the release carries, alone in one folder: the tarball of the whole directory and release.json. The release notes are read from the tag
+          # by the `release` job itself, through the API.
           out="$RUNNER_TEMP/release-files"
           mkdir "$out"
           (cd "$RUNNER_TEMP/release" && tar -czf "$out/agentx-$VERSION.tar.gz" .)
           cp "$RUNNER_TEMP/release/release.json" "$out/release.json"
-          git tag --list "v$VERSION" --format='%(contents)' > "$out/release-notes.txt"
           # SHA256SUMS lists those files; its own sha256 goes out as a job output, a second channel from the artifact.
-          (cd "$out" && sha256sum agentx-"$VERSION".tar.gz release.json release-notes.txt > SHA256SUMS && echo "sums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT")
+          (cd "$out" && sha256sum agentx-"$VERSION".tar.gz release.json > SHA256SUMS && echo "sums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT")
       - uses: actions/upload-artifact@v4
         with:
           name: release-files
@@ -363,11 +425,11 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions: { contents: write }
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-files
           path: ${{ runner.temp }}/release-files
-      # Exactly the four files, and every one of them matches the manifest the build job reported.
+      # Exactly the three files, SHA256SUMS lists exactly the other two, and every file matches the manifest the build job reported.
       - name: Check the release files
         env:
           VERSION: ${{ github.ref_name }}
@@ -380,20 +442,43 @@ jobs:
             exit 1
           fi
           sha256sum --check --strict SHA256SUMS
-          expected=$(printf '%s\n' "agentx-$VERSION.tar.gz" release-notes.txt release.json SHA256SUMS | LC_ALL=C sort)
+          expected=$(printf '%s\n' "agentx-$VERSION.tar.gz" release.json SHA256SUMS | LC_ALL=C sort)
           found=$(find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)
           if [ "$found" != "$expected" ]; then
             echo "::error::the release artifact is not exactly: $(echo $expected)" >&2
             exit 1
           fi
-          for file in agentx-"$VERSION".tar.gz release-notes.txt release.json SHA256SUMS; do test -f "$file" && test ! -L "$file"; done
+          for file in agentx-"$VERSION".tar.gz release.json SHA256SUMS; do
+            if [ ! -f "$file" ] || [ -L "$file" ]; then
+              echo "::error::$file is not a regular file" >&2
+              exit 1
+            fi
+          done
+          listed=$(sed 's/^[0-9a-f]*  //' SHA256SUMS | LC_ALL=C sort)
+          if [ "$listed" != "$(printf '%s\n' "agentx-$VERSION.tar.gz" release.json | LC_ALL=C sort)" ]; then
+            echo "::error::SHA256SUMS does not list exactly the tarball and release.json" >&2
+            exit 1
+          fi
       - env:
           VERSION: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${VERSION#v}"
           dir="$RUNNER_TEMP/release-files"
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Rovara $VERSION" --notes-file "$dir/release-notes.txt" "$dir/agentx-$VERSION.tar.gz" "$dir/release.json"
+          # The release notes are the tag's message, read from the tag through the API (gh's notes-from-tag flag needs a local git repository and refuses --repo): an
+          # annotated tag gives the tag object's message, a lightweight tag the commit's. A signature block is dropped, as gh does.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq '.object.type + " " + .object.sha')
+          if [ "${ref%% *}" = tag ]; then
+            message=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq .message)
+          else
+            message=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/${ref#* }" --jq .message)
+          fi
+          if [ -z "$message" ]; then
+            echo "::error::v$VERSION has no message to use as the release notes" >&2
+            exit 1
+          fi
+          printf '%s\n' "$message" | sed -e '/^-----BEGIN PGP SIGNATURE-----$/,$d' -e '/^-----BEGIN SSH SIGNATURE-----$/,$d' > "$RUNNER_TEMP/release-notes.txt"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Rovara $VERSION" --notes-file "$RUNNER_TEMP/release-notes.txt" "$dir/agentx-$VERSION.tar.gz" "$dir/release.json"
 
   # The npm packages and the installer are each a pair of jobs: a `*-pack` job that runs the repository's and its dependencies' code (npm ci, build, pack) and holds
   # no publish right, and a publish job that holds the right (npm: an OIDC token; installer: the AWS role) and runs no repository code. The publish job has no
@@ -458,14 +543,14 @@ jobs:
     permissions: { contents: read, id-token: write }
     steps:
       # No checkout here, so the Node version is written out: keep it the same as .node-version (tests/contract/release-workflow.test.ts checks).
-      - uses: actions/setup-node@v5
-        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org" }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
       # Trusted publishing (OIDC, no stored token) needs npm 11.5.1 or newer, which Node 22 does not ship. One exact version, never a range or a tag: 11.21.2 is the
       # newest 11.x that has been out for more than two weeks (11.21.3 is newer than that), and it runs on this Node (^20.17 || >=22.9).
       - run: |
-          npm install -g npm@11.21.2
+          npm install -g --ignore-scripts npm@11.21.2
           test "$(npm --version)" = "11.21.2"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm-cli
           path: ${{ runner.temp }}/npm-cli
@@ -489,6 +574,13 @@ jobs:
             echo "::error::$FILE does not match the sha256 the pack job reported" >&2
             exit 1
           fi
+          # npm unpacks a tarball with its first path part stripped, so a second entry (x/package.json) would be read as the manifest instead of package/package.json:
+          # every entry must be under package/, with no .. part, and package/package.json must be there exactly once.
+          entries=$(tar -tzf "$TARBALL")
+          if printf '%s\n' "$entries" | grep -qv '^package/' || printf '%s\n' "$entries" | grep -Eq '(^|/)\.\.(/|$)' || [ "$(printf '%s\n' "$entries" | grep -cx 'package/package.json')" != 1 ]; then
+            echo "::error::$FILE is not a single package/ tree with one package.json" >&2
+            exit 1
+          fi
           manifest=$(tar -xOzf "$TARBALL" package/package.json | jq -r '"\(.name)@\(.version)"')
           if [ "$manifest" != "$NAME@$VERSION" ]; then
             echo "::error::$FILE holds $manifest, not $NAME@$VERSION" >&2
@@ -504,7 +596,7 @@ jobs:
           fi
           # No provenance flag needed: npm trusted publishing adds provenance automatically for
           # this public repository.
-          npm publish "$TARBALL" --access public
+          npm publish "$TARBALL" --access public --ignore-scripts
 
   # The Code API package (@preplabsai/rovara-code-api), at the same version as the CLI. Its own pair of jobs, after `release` like the CLI's and in parallel with them,
   # and nothing waits on them: a failed package pack or publish (the one-time owner setup in docs/npm-package.md not done yet, a registry blip) must never stop the CLI
@@ -559,12 +651,12 @@ jobs:
     permissions: { contents: read, id-token: write }
     steps:
       # As the CLI's `npm` job: no checkout, the same Node version as .node-version, and the same one exact npm.
-      - uses: actions/setup-node@v5
-        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org" }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
       - run: |
-          npm install -g npm@11.21.2
+          npm install -g --ignore-scripts npm@11.21.2
           test "$(npm --version)" = "11.21.2"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm-code-api
           path: ${{ runner.temp }}/npm-code-api
@@ -586,6 +678,13 @@ jobs:
             echo "::error::$FILE does not match the sha256 the pack job reported" >&2
             exit 1
           fi
+          # npm unpacks a tarball with its first path part stripped, so a second entry (x/package.json) would be read as the manifest instead of package/package.json:
+          # every entry must be under package/, with no .. part, and package/package.json must be there exactly once.
+          entries=$(tar -tzf "$TARBALL")
+          if printf '%s\n' "$entries" | grep -qv '^package/' || printf '%s\n' "$entries" | grep -Eq '(^|/)\.\.(/|$)' || [ "$(printf '%s\n' "$entries" | grep -cx 'package/package.json')" != 1 ]; then
+            echo "::error::$FILE is not a single package/ tree with one package.json" >&2
+            exit 1
+          fi
           manifest=$(tar -xOzf "$TARBALL" package/package.json | jq -r '"\(.name)@\(.version)"')
           if [ "$manifest" != "$NAME@$VERSION" ]; then
             echo "::error::$FILE holds $manifest, not $NAME@$VERSION" >&2
@@ -600,7 +699,7 @@ jobs:
             echo "$NAME@$VERSION is already published; skipping npm publish"
             exit 0
           fi
-          npm publish "$TARBALL" --access public
+          npm publish "$TARBALL" --access public --ignore-scripts
 
   # The Launch in AWS button's installer: its quick-create template and the setup page's code, in the public installer bucket (docs/releases.md, one-time owner setup).
   # `installer-pack` builds the files with no AWS credential; `installer` (after npm, so latest/ never points at a CLI that is not published yet) holds the AWS role,
@@ -651,7 +750,7 @@ jobs:
     timeout-minutes: 10
     permissions: { contents: read, id-token: write }
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: installer
           path: ${{ runner.temp }}/installer
@@ -682,7 +781,7 @@ jobs:
           fi
           grep -qx "$version_pattern/installer\.template\.json" "$RUNNER_TEMP/found.txt"
           grep -qx "latest/installer\.template\.json" "$RUNNER_TEMP/found.txt"
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with: { role-to-assume: "${{ vars.AGENTX_PUBLISH_ROLE_ARN }}", aws-region: us-east-1 }
       - env:
           VERSION: ${{ github.ref_name }}
