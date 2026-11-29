@@ -11,7 +11,7 @@
 //
 // Nothing here knows GitHub: the event, the permission lookup and the reply come from the code host adapter, through the three seams below.
 import {
-  IMPLICIT_COMPANY_ID, companyScoped, isRovareReplyComment, parseRovaraComment, when,
+  companyScoped, isRovareReplyComment, parseRovaraComment, when,
   type ApprovalProof, type DocumentStore, type ExternalAccountRef,
 } from "@agentx/contracts";
 import { CODE_HOST_COMMENT_METHOD } from "../../ports/policy-defaults.js";
@@ -78,7 +78,7 @@ export interface PrCommandWorld {
 }
 
 export type PrCommandOutcome =
-  | { handled: false; reason: "not_a_command" | "not_created" | "bot" | "own_comment" | "gone" | "no_permission" | "duplicate" | "other_command" | "edited" | "other_thread" }
+  | { handled: false; reason: "not_a_command" | "not_created" | "bot" | "own_comment" | "gone" | "no_permission" | "duplicate" | "other_command" | "edited" | "other_thread" | "no_company" }
   | { handled: true; command: "approve" | "changes" | "lesson" | "stop" | "invalid"; result: "done" | LocalActionResult };
 
 export interface PrCommandsOptions {
@@ -109,6 +109,8 @@ export function createPrCommentCommands(options: PrCommandsOptions): { handle(ev
   return {
     async handle(event) {
       if (event.action !== "created") return { handled: false, reason: "not_created" };
+      // A delivery that names no company is refused, never run as the placeholder company (#1650).
+      if (event.companyId === "") return { handled: false, reason: "no_company" };
       const comment = await options.host.lookupComment({ repository: event.repository, number: event.number, commentId: event.commentId });
       if (comment === undefined) return { handled: false, reason: "gone" };
       // Rovara's own replies carry its marker (a host account that is also a person's); the core reads them as Rovara's, wherever the host says they came from.
@@ -124,7 +126,7 @@ export function createPrCommentCommands(options: PrCommandsOptions): { handle(ev
       if (comment.updatedAt !== comment.createdAt && Date.parse(comment.updatedAt) !== Date.parse(comment.createdAt)) return { handled: false, reason: "edited" };
 
       // One comment, one run. The claim is taken first; a failure that the host could retry gives it back.
-      const key = { pk: companyScoped(event.companyId === "" ? IMPLICIT_COMPANY_ID : event.companyId, CLAIMS), sk: `${event.repository}#${event.commentId}` };
+      const key = { pk: companyScoped(event.companyId, CLAIMS), sk: `${event.repository}#${event.commentId}` };
       const claimed = await options.store.put({ item: { ...key, claimedAt: now().toISOString(), expiresAt: Math.floor(now().getTime() / 1000) + claimSeconds }, condition: when.absent() });
       if (!claimed.applied) return { handled: false, reason: "duplicate" };
       try {

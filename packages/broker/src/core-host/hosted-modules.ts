@@ -22,7 +22,7 @@
 //               decides nothing for a person) refuses every proof.
 //
 // Not here: `model-keys` (lane L2b). It stays empty, so the registry refuses the switch by name.
-import auditSinkPlugin from "../plugins/audit-sink/document/module.js";
+import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
   CORE_OUTBOX_STREAM_RELAY_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, change, when,
@@ -692,7 +692,8 @@ export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapter
     }),
     coreAdapter({
       point: "audit-sink", name: "document", owner: OWNER,
-      create: (context, registry) => auditSinkPlugin.create({ defaultCompanyId: context.installCompanyId, settings: {}, registry: registry, now: context.now }),
+      // The sink takes the company from each event; it is built directly, with no install company (#1650).
+      create: (_context, registry) => new DocumentAuditSink({ store: () => registry.require("storage") }),
     }),
   ];
 }

@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { IMPLICIT_COMPANY_ID, LEARNED_CONTEXT_FEATURE, ROVARA_CODE_AGENT_ID, WorkflowSnapshotSchema, change, companyScoped, createCandidateManifest, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, runCostKey, sessionBindingKey, type OrgId, type WorkerMachines, type StoredDocument, type WorkerInvocation } from "@agentx/contracts";
+import { LEARNED_CONTEXT_FEATURE, ROVARA_CODE_AGENT_ID, WorkflowSnapshotSchema, change, companyScoped, createCandidateManifest, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, runCostKey, sessionBindingKey, type OrgId, type WorkerMachines, type StoredDocument, type WorkerInvocation } from "@agentx/contracts";
 import { createBrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { createCoreDispatchHost } from "../../packages/broker/src/aws/worker-machines/core-dispatch-host.js";
@@ -299,7 +299,7 @@ it("runs two companies through start, dispatch, callbacks, broker model access, 
   await h.w.store.put({ item: foreignRow });
   const query = vi.spyOn(h.w.store, "query");
   const jobReport = await h.root.handleEvent({ source: "agentx.core-job", job: "merge-tracking" }) as { companies: Array<{ companyId: string; outcome: string; report: { attempted: number } }> };
-  expect(jobReport.companies.map((entry) => [entry.companyId, entry.outcome, entry.report?.attempted])).toEqual([[IMPLICIT_COMPANY_ID, "ran", 0], [A, "ran", 1], [B, "ran", 1]]);
+  expect(jobReport.companies.map((entry) => [entry.companyId, entry.outcome, entry.report?.attempted])).toEqual([[A, "ran", 1], [B, "ran", 1]]);
   expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toHaveLength(1);
   expect(await h.w.store.get(recoveryRowKey(foreignId))).toEqual(foreignRow);
   for (const companyId of [A, B]) expect(query.mock.calls.find(([input]) => input.pk === companyScoped(companyId, "TIER_CHECKS_DUE"))?.[0].filter).toEqual({ op: "eq", path: ["companyId"], value: companyId });

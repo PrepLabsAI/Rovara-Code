@@ -10880,38 +10880,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
               },
               "Sid": "ReadSlackWorkspaceBindingsAndLinks",
             },
-            {
-              "Action": "dynamodb:Query",
-              "Condition": {
-                "ForAllValues:StringEquals": {
-                  "dynamodb:Attributes": [
-                    "pk",
-                    "sk",
-                    "companyId",
-                  ],
-                },
-                "ForAllValues:StringLike": {
-                  "dynamodb:LeadingKeys": [
-                    "PROJECT#*",
-                  ],
-                },
-                "Null": {
-                  "dynamodb:Attributes": "false",
-                  "dynamodb:LeadingKeys": "false",
-                },
-                "StringEqualsIfExists": {
-                  "dynamodb:Select": "SPECIFIC_ATTRIBUTES",
-                },
-              },
-              "Effect": "Allow",
-              "Resource": {
-                "Fn::GetAtt": [
-                  "State1C20CC9A",
-                  "Arn",
-                ],
-              },
-              "Sid": "ReadProjectCompany",
-            },
           ],
           "Version": "2012-10-17",
         },
@@ -11238,38 +11206,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 ],
               },
               "Sid": "ReadSlackWorkspaceBindingsAndLinks",
-            },
-            {
-              "Action": "dynamodb:Query",
-              "Condition": {
-                "ForAllValues:StringEquals": {
-                  "dynamodb:Attributes": [
-                    "pk",
-                    "sk",
-                    "companyId",
-                  ],
-                },
-                "ForAllValues:StringLike": {
-                  "dynamodb:LeadingKeys": [
-                    "PROJECT#*",
-                  ],
-                },
-                "Null": {
-                  "dynamodb:Attributes": "false",
-                  "dynamodb:LeadingKeys": "false",
-                },
-                "StringEqualsIfExists": {
-                  "dynamodb:Select": "SPECIFIC_ATTRIBUTES",
-                },
-              },
-              "Effect": "Allow",
-              "Resource": {
-                "Fn::GetAtt": [
-                  "State1C20CC9A",
-                  "Arn",
-                ],
-              },
-              "Sid": "ReadProjectCompany",
             },
           ],
           "Version": "2012-10-17",

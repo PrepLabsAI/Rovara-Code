@@ -149,7 +149,7 @@ describe("Secrets Manager secrets: the plug-in", () => {
     const service = new FakeSecretsManager();
     service.set("rovara/github", "token-value");
     const registry = createAdapterRegistry();
-    await loadAdapters(parsePluginConfig({ version: 1, plugins: [{ point: "secrets", name: "aws-secrets-manager", module: "@agentx/broker/plugins/secrets-aws", settings: { region: "us-west-2", profile: "rovara-secrets", namePrefix: "rovara/" } }] }), { registry, importModule: importer(service) });
+    await loadAdapters(parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "secrets", name: "aws-secrets-manager", module: "@agentx/broker/plugins/secrets-aws", settings: { region: "us-west-2", profile: "rovara-secrets", namePrefix: "rovara/" } }] }), { registry, importModule: importer(service) });
     const store = registry.require("secrets");
     expect((await store.read(COMPANY, { awsSecret: "github" }))?.reveal()).toBe("token-value");
     expect(await store.read(COMPANY, { env: "HOME" })).toBeUndefined();

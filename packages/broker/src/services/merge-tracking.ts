@@ -21,7 +21,7 @@ import { collectTrackedFeedback } from "../core/pr-feedback/service.js";
 //
 // Nothing here names a provider; the code host is whatever the repository's record names, and a host that cannot read a merge (`mergeObservation`) is simply never seen merged.
 import {
-  IMPLICIT_COMPANY_ID, OrgIdSchema, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, queryAll, when,
+  OrgIdSchema, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, queryAll, when,
   type Condition, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SWEEP_INTERVAL_MS, type MergeRecoveryResult } from "../core/merge/budget.js";
@@ -408,9 +408,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   // ---- the sweep
 
   let cooldownUntil: number | undefined;
-  const COOLDOWN_KEY = companyId === IMPLICIT_COMPANY_ID
-    ? { pk: "WORKFLOW_MERGE_SWEEP", sk: "COOLDOWN" }
-    : { pk: companyScoped(companyId, "WORKFLOW_MERGE_SWEEP"), sk: "COOLDOWN" };
+  const COOLDOWN_KEY = { pk: companyScoped(companyId, "WORKFLOW_MERGE_SWEEP"), sk: "COOLDOWN" };
   /** The pause a code host asked for is kept, so a restart of `rovara up` inside it does not ask the host again at once. */
   const remember = async (until: number | undefined): Promise<void> => {
     await (until === undefined ? store.delete({ key: COOLDOWN_KEY }) : store.put({ item: { ...COOLDOWN_KEY, entityType: "WORKFLOW_MERGE_SWEEP", until, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(until / 1000) + 86_400 } })).catch(() => undefined);
@@ -498,9 +496,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
    * The tasks the sweep found owing the lighter flow's checks are kept as rows (`TIER_CHECKS_DUE`), so a host that only sweeps (or a short-lived one) still runs the tier pass later. The pass takes them oldest
    * run first (round robin), each with its own allowance and a share of the pass's time; a row goes only once its task was checked (or owes nothing), never before a code host's pause is honoured.
    */
-  const tierDueKey = (taskId: string) => companyId === IMPLICIT_COMPANY_ID
-    ? { pk: "TIER_CHECKS_DUE", sk: `TASK#${taskId}` }
-    : { pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: `TASK#${taskId}` };
+  const tierDueKey = (taskId: string) => ({ pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: `TASK#${taskId}` });
   const markTierDue = async (taskId: string): Promise<void> => {
     await store.put({ item: { ...tierDueKey(taskId), entityType: "TIER_CHECKS_DUE", companyId, taskId, lastRunAt: 0, dueAt: now() }, condition: when.absent() }).catch(() => undefined);
     // A host that sweeps but never runs the tier pass (`tierChecks`) leaves every lighter-flow task held: say so loudly, once per task and hour.
@@ -521,9 +517,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const stallLogged = new Map<string, number>();
   let tierRunning: Promise<number> | undefined;
   const runTierPass = async (): Promise<number> => {
-    const rows = (await queryAll(store, companyId === IMPLICIT_COMPANY_ID
-      ? { pk: "TIER_CHECKS_DUE", sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.or(when.eq("companyId", companyId), when.notExists("companyId")) }
-      : { pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.eq("companyId", companyId) }).catch(() => []))
+    const rows = (await queryAll(store, { pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.eq("companyId", companyId) }).catch(() => []))
       .sort((left, right) => Number(left["lastRunAt"] ?? 0) - Number(right["lastRunAt"] ?? 0));
     const passEnds = now() + TIER_PASS_MAX_MS;
     let ran = 0;
@@ -532,10 +526,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const left = passEnds - now();
       if (left <= 0) break;
       const taskId = typeof row["taskId"] === "string" ? row["taskId"] : "";
-      // Fail closed on legacy, malformed, or foreign rows before reading a task or touching the queue item.
-      // Rows written before tier rows carried a company exist only in the implicit company's shared partition: read them as implicit there (as reads.ts does), never elsewhere.
-      const rowCompany = row["companyId"] === undefined && companyId === IMPLICIT_COMPANY_ID ? IMPLICIT_COMPANY_ID : row["companyId"];
-      if (rowCompany !== companyId) {
+      // Fail closed on legacy, malformed, or foreign rows before reading a task or touching the queue item. A row with no company is no company's (#1650).
+      if (row["companyId"] !== companyId) {
         log({ component: "merge_tracking", event: "tier_checks.unowned_item", companyId, taskId });
         continue;
       }

@@ -89,7 +89,7 @@ it("leaves tier due rows untouched when the pass budget is exhausted", async () 
   expect(await w.h.store.get(key)).toEqual(due);
 });
 
-it("reads a legacy implicit tier row without a company as implicit, only in the implicit partition", async () => {
+it("an old unscoped tier row without a company is no company's: the placeholder company's pass neither reads nor clears it (#1650)", async () => {
   const w = await host();
   const taskId = "66666666-6666-4666-8666-666666666666";
   const key = { pk: "TIER_CHECKS_DUE", sk: `TASK#${taskId}` };
@@ -99,10 +99,10 @@ it("reads a legacy implicit tier row without a company as implicit, only in the 
     flow: w.h.deps, registry: w.registry, companyId: IMPLICIT_COMPANY_ID, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }),
     people: w.people, settings: fixedCodeSettings(), now: () => w.clock.ms, log: (entry) => logged.push(entry),
   });
-  await tracking.tierChecks();
-  // Owned by the implicit company: not reported as unowned; its task does not exist, so the row is cleared rather than held forever.
+  expect(await tracking.tierChecks()).toBe(0);
+  // Only the company's own partition is read: the old unscoped row is never seen, so it is neither reported nor cleared.
   expect(logged).not.toContainEqual(expect.objectContaining({ event: "tier_checks.unowned_item", taskId }));
-  expect(await w.h.store.get(key)).toBeUndefined();
+  expect(await w.h.store.get(key)).toMatchObject({ ...key, taskId });
 });
 
 it("never runs tier checks for a task whose record belongs to another company", async () => {

@@ -51,10 +51,10 @@ describe("core company list paging", () => {
     expect(second.tasks.map((row) => row.title)).toEqual(["row-2"]);
     expect(second.cursor).toBeUndefined();
   });
-  it.each([IMPLICIT_COMPANY_ID, COMPANY_A.orgId])("old rows belong only to implicit company (%s)", async (company) => {
+  it.each([IMPLICIT_COMPANY_ID, COMPANY_A.orgId])("old rows with no company belong to no company (%s, #1650)", async (company) => {
     const { flow, caller, put } = await listing(company);
     await put(1);
-    expect((await flow.list(caller)).tasks.map((row) => row.title)).toEqual(company === IMPLICIT_COMPANY_ID ? ["row-1"] : []);
+    expect((await flow.list(caller)).tasks.map((row) => row.title)).toEqual([]);
   });
   it.each([null, 1, {}, "", "secret-canary"])('refuses malformed stored company %j', async (org) => {
     const { flow, caller, put } = await listing(IMPLICIT_COMPANY_ID);
@@ -79,7 +79,8 @@ describe("workspace operation rows in the same read module", () => {
     }
     expect((await workspaceOperations(a.flow.deps, "shared")).map((row) => row.id)).toEqual(["a"]);
     expect((await workspaceOperations(b.flow.deps, "shared")).map((row) => row.id)).toEqual(["b"]);
-    expect((await workspaceOperations({ ...a.flow.deps, companyId: OrgIdSchema.parse(IMPLICIT_COMPANY_ID) }, "shared")).map((row) => row.id)).toEqual(["old"]);
+    // #1650: an operation row with no company is no company's, the placeholder company's included.
+    expect((await workspaceOperations({ ...a.flow.deps, companyId: OrgIdSchema.parse(IMPLICIT_COMPANY_ID) }, "shared")).map((row) => row.id)).toEqual([]);
   });
 });
 

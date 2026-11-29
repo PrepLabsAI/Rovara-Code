@@ -14,7 +14,7 @@ import { scopedProjectPk, type KeyScope } from "./legacy-key-scope.js";
  *   It also records which setup approval wrote it (`setupApprovedAt`, `setupProposalSha256`), so that registering an older setup can never roll an account back.
  *
  * The definitions are written when a project's setup is registered (the step that makes an approved setup effective), in the transaction that stores the project revision.
- * Everything here is pure: it names the rows, parses what was read, and decides what a registration has to write. The reads and writes are `aws/e2e-account-registry.ts`.
+ * Everything here is pure: it names the rows, parses what was read, and decides what a registration has to write. The reads and writes are `core/e2e/account-registry.ts`.
  * Every lookup is keyed by (applicationId, profileId) and must find exactly one account: an application can have an owner and a viewer, and the first of them is never
  * the answer for the second.
  */

@@ -8,6 +8,7 @@ import { TASK_ID } from "./merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { linkedChangeRequestKey } from "../../packages/broker/src/core/proof/revert/linked-change-requests.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 
 type ServiceWorld = Awaited<ReturnType<typeof host>>;
 export interface FeedbackWorld extends ServiceWorld {
@@ -39,10 +40,11 @@ export async function feedbackWorld(options: Parameters<typeof host>[0] = {}): P
   const task = (await readTask(w.h.deps, TASK_ID))!;
   Object.assign(task, { ownerKey: OWNER_ID, workspaceId: "33333333-3333-4333-8333-333333333333", conversationId: "44444444-4444-4444-8444-444444444444", provider: "local-owner", title: "Fix retry", requestText: "Handle failures safely" });
   await w.h.store.put({ item: toDocument(task) });
-  await w.h.store.put({ item: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META", entityType: "WORKSPACE", id: task.workspaceId, companyId: ORG, orgId: ORG,
+  // #1650: the core reads a workspace only in its company's partition (the unscoped META row is a pointer, never a workspace).
+  await w.h.store.put({ item: { ...workspaceKey(ORG, task.workspaceId), entityType: "WORKSPACE", id: task.workspaceId, companyId: ORG, orgId: ORG,
     ownerKey: OWNER_ID, projectName: "web", projectRevision: 1, status: "READY", activeOperationId: null, fence: 1,
     workspaceProject: "web", workspaceCreatedAt: task.createdAt, createdAt: task.createdAt, updatedAt: task.createdAt } });
-  await w.h.store.put({ item: { pk: `WORKSPACE#${task.workspaceId}`, sk: "DEVELOPER_TASK", entityType: "DEVELOPER_TASK_POINTER", taskId: TASK_ID } });
+  await w.h.store.put({ item: { pk: workspaceKey(ORG, task.workspaceId).pk, sk: "DEVELOPER_TASK", entityType: "DEVELOPER_TASK_POINTER", taskId: TASK_ID } });
   const home = (await w.world.host.repository("web", 1, "app", ORG))!;
   await w.h.store.put({ item: { ...coreTaskMarkKey(TASK_ID), entityType: "TASK_ENGINE", orgId: ORG, taskId: TASK_ID,
     coreEngine: { engine: "core", areas: { flow: "core", build: "core", merge: "core" }, flags: "on", stampedAt: new Date(w.clock.ms).toISOString() } } });

@@ -1,28 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it } from "vitest";
-import { E2E_MODEL_ROUTE_DEFAULT_BUDGETS, e2eApplicationAccountDefinitionDigest, OrgIdSchema, type E2EModelDayBudgetRequest } from "@agentx/contracts";
-import { planSyntheticAccountWrites } from "../../packages/broker/src/e2e/application-account-registry.js";
-import { planSetupAccountWrites, readAccountRegistryEntries } from "../../packages/broker/src/aws/e2e-account-registry.js";
+import { E2E_MODEL_ROUTE_DEFAULT_BUDGETS, OrgIdSchema, type E2EModelDayBudgetRequest } from "@agentx/contracts";
 import { handleE2EModelBudgetCallback, type E2EModelBudgetDependencies, type E2EModelBudgetOperation } from "../../packages/broker/src/e2e/model-budget-endpoint.js";
 import { createBrokerE2EDayBudget } from "../../packages/broker/src/e2e/model-route-registry.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
-import { NOW as PLAN_NOW, snapshotOf } from "../support/e2e-application-plan-fixtures.js";
-import { ORDERS_APPLICATION_ID, contractOf, ordersManifestWith, withOwnerB, withViewerRole } from "../support/e2e-account-registry-fixtures.js";
 import { TEST_ORG, testProjectPk } from "../support/orgs.js";
 
-// Before 744b6e68 the production E2E account registry and AI navigation day budgets sat under the unscoped partition `PROJECT#<name>`; now they sit under
+// Before 744b6e68 the production E2E AI navigation day budgets sat under the unscoped partition `PROJECT#<name>`; now they sit under
 // `ORG#<org>#PROJECT#<name>`. Rows that were written before the move must still be read, and an open budget reservation must still settle, for Code's one implicit
 // company; another company must never read them; and every new row goes under the new key.
 
-void PLAN_NOW;
 const TABLE = "state";
 const LEGACY_PK = "PROJECT#payments";
 const OTHER_ORG = OrgIdSchema.parse("org_bbbbbbbbbbbbbbbbbbbb");
-const T0 = Date.parse("2026-10-01T00:00:00.000Z");
-const T1 = "2026-10-01T00:00:00.000Z";
-const T2 = "2026-10-02T00:00:00.000Z";
-const SHA = "a".repeat(64);
 
 /** A client that remembers every key it was asked to read, so a test can show which partitions a call touched. */
 function spied(db: FakeDynamoDb) {
@@ -35,67 +25,6 @@ function spied(db: FakeDynamoDb) {
   return { reads, store: { documentClient: { send } as never, tableName: TABLE } };
 }
 const touchedLegacy = (reads: Array<{ pk: string }>) => reads.some((read) => read.pk === LEGACY_PK);
-
-describe("the account registry across the key move", () => {
-  const four = contractOf(ordersManifestWith(withOwnerB));
-  const changed = contractOf(ordersManifestWith((e2e) => { withOwnerB(e2e); withViewerRole("auditor")(e2e); }));
-  const snapshotOfContract = (...edits: Array<(e2e: Parameters<typeof withOwnerB>[0]) => void>) =>
-    snapshotOf({ "package.json": ordersManifestWith((e2e) => { withOwnerB(e2e); for (const edit of edits) edit(e2e); }) });
-
-  /** The rows the old layout held for the four synthetic profiles of the fixture contract at revision 1, under the unscoped partition. */
-  function seedLegacy(db: FakeDynamoDb, now = T0) {
-    const writes = planSyntheticAccountWrites({ contract: four, applicationId: ORDERS_APPLICATION_ID, prior: [], now, setup: { approvedAt: T1 } });
-    for (const write of writes) {
-      const { applicationId, profileId, revision } = write.definition;
-      db.set({ pk: LEGACY_PK, sk: `E2E_ACCOUNT#${applicationId}#${profileId}#REV#${revision}`, entityType: "E2E_ACCOUNT", ...write.definition });
-      db.set({ pk: LEGACY_PK, sk: `E2E_ACCOUNT_LATEST#${applicationId}#${profileId}`, entityType: "E2E_ACCOUNT_LATEST", ...write.latest, setupApprovedAt: T1, setupProposalSha256: SHA });
-    }
-    return writes;
-  }
-  const scopedLatest = (profile: string) => ({ pk: testProjectPk("payments"), sk: `E2E_ACCOUNT_LATEST#${ORDERS_APPLICATION_ID}#${profile}` });
-  const transact = (db: FakeDynamoDb, items: unknown[]) => db.send(new TransactWriteCommand({ TransactItems: items as never }));
-
-  it("prefers the new key: a row under the scoped partition is the one read, and the old revision is ignored", async () => {
-    const db = new FakeDynamoDb();
-    seedLegacy(db);
-    const viewer = planSyntheticAccountWrites({ contract: changed, applicationId: ORDERS_APPLICATION_ID, prior: [], now: T0 + 1000, setup: { approvedAt: T2 } }).find((write) => write.definition.profileId === "orders-viewer")!;
-    const revision2 = { ...viewer.definition, revision: 2 };
-    db.set({ ...scopedLatest("orders-viewer"), entityType: "E2E_ACCOUNT_LATEST", revision: 2, definitionDigest: e2eApplicationAccountDefinitionDigest(revision2) });
-    db.set({ pk: testProjectPk("payments"), sk: `E2E_ACCOUNT#${ORDERS_APPLICATION_ID}#orders-viewer#REV#2`, entityType: "E2E_ACCOUNT", ...revision2 });
-    const read = await readAccountRegistryEntries({ documentClient: { send: db.send } as never, tableName: TABLE }, TEST_ORG, "payments", [{ applicationId: ORDERS_APPLICATION_ID, profileId: "orders-viewer" }]);
-    expect(read.corrupt).toEqual([]);
-    expect(read.entries.map((entry) => entry.definition.revision)).toEqual([2]);
-    expect(read.entries[0]!.legacy).toBeUndefined();
-  });
-
-  it("does not fall back to the old key when the new row exists but cannot be read: the account is reported unreadable", async () => {
-    const db = new FakeDynamoDb();
-    seedLegacy(db);
-    db.set({ ...scopedLatest("orders-viewer"), entityType: "E2E_ACCOUNT_LATEST", revision: "garbage" });
-    const read = await readAccountRegistryEntries({ documentClient: { send: db.send } as never, tableName: TABLE }, TEST_ORG, "payments", [{ applicationId: ORDERS_APPLICATION_ID, profileId: "orders-viewer" }]);
-    expect(read.entries).toEqual([]);
-    expect(read.corrupt).toEqual([expect.objectContaining({ profileId: "orders-viewer" })]);
-  });
-
-  it("still reads an account's older revisions from the old key once its newest revision is under the new key (a task pinned to an older project revision keeps its definition)", async () => {
-    const db = new FakeDynamoDb();
-    const written = seedLegacy(db);
-    const viewer1 = written.find((write) => write.definition.profileId === "orders-viewer")!;
-    const plan = await planSetupAccountWrites({ documentClient: { send: db.send } as never, tableName: TABLE }, { orgId: TEST_ORG, projectId: "payments", snapshot: snapshotOfContract(withViewerRole("auditor")), setup: { approvedAt: T2, proposalSha256: SHA }, now: T0 + 86_400_000 });
-    await transact(db, plan.items);
-    const read = await readAccountRegistryEntries({ documentClient: { send: db.send } as never, tableName: TABLE }, TEST_ORG, "payments", [{ applicationId: ORDERS_APPLICATION_ID, profileId: "orders-viewer" }], { earlierFor: () => true });
-    expect(read.entries[0]!.definition.revision).toBe(2);
-    expect(read.entries[0]!.earlier).toEqual([viewer1.definition]);
-    // Company B, with its own revision 2 of the same-named account, gets none of company A's old revision 1 as an earlier definition.
-    const bPk = `ORG#${OTHER_ORG}#PROJECT#payments`;
-    const viewer2 = read.entries[0]!;
-    db.set({ pk: bPk, sk: `E2E_ACCOUNT_LATEST#${ORDERS_APPLICATION_ID}#orders-viewer`, entityType: "E2E_ACCOUNT_LATEST", ...viewer2.latest, setupApprovedAt: T2, setupProposalSha256: SHA });
-    db.set({ pk: bPk, sk: `E2E_ACCOUNT#${ORDERS_APPLICATION_ID}#orders-viewer#REV#2`, entityType: "E2E_ACCOUNT", ...viewer2.definition });
-    const other = await readAccountRegistryEntries({ documentClient: { send: db.send } as never, tableName: TABLE }, OTHER_ORG, "payments", [{ applicationId: ORDERS_APPLICATION_ID, profileId: "orders-viewer" }], { earlierFor: () => true });
-    expect(other.entries[0]!.definition.revision).toBe(2);
-    expect(other.entries[0]!.earlier).toEqual([]);
-  });
-});
 
 describe("the AI navigation day budget across the key move", () => {
   const DAY = Date.parse("2026-10-21T10:00:00.000Z");

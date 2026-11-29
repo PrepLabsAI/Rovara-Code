@@ -1,4 +1,5 @@
 import { IMPLICIT_COMPANY_ID as T1_COMPANY } from "@agentx/contracts";
+import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 /* eslint-disable @typescript-eslint/no-unsafe-assignment -- rows read back from the store are free-form JSON. */
 // The setup agent's stores and rules, on the in-memory document store: the person's commands, the websites a run asks for, the journal, what a proposal's commands become, and the status of a setup check.
 import { randomUUID } from "node:crypto";
@@ -293,8 +294,8 @@ describe("the status of a project's setup check", () => {
   async function world(status: string, extra: Record<string, unknown> = {}, operations: Array<Record<string, unknown>> = []) {
     const store = new MemoryDocumentStore();
     const workspaceId = randomUUID();
-    await store.put({ item: { pk: `WORKSPACE#${workspaceId}`, sk: "META", status, ...extra } });
-    operations.forEach((operation, index) => void store.put({ item: { pk: `WORKSPACE#${workspaceId}`, sk: `OPERATION#${String(index)}`, ...operation } }));
+    await store.put({ item: { pk: workspacePartition(T1_COMPANY, workspaceId), companyId: T1_COMPANY, sk: "META", status, ...extra } });
+    operations.forEach((operation, index) => void store.put({ item: { pk: workspacePartition(T1_COMPANY, workspaceId), companyId: T1_COMPANY, sk: `OPERATION#${String(index)}`, ...operation } }));
     return { store, workspaceId };
   }
   const now = Date.parse("2026-11-10T12:00:00Z");

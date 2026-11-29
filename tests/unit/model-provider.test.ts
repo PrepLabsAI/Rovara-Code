@@ -98,7 +98,7 @@ describe("the module helper", () => {
     expect(plugin).toMatchObject({ point: "model-provider", name: "company-gateway" });
     const registry = createAdapterRegistry();
     await loadAdapters(
-      PluginConfigSchema.parse({ version: 1, plugins: [{ point: "model-provider", name: "company-gateway", module: "./gateway.mjs", settings: { address: "https://other.example.test/v2", defaultModel: "house-model", prices: { currency: "USD", models: { "house-model": { inputMicrosPerMillionTokens: 5, outputMicrosPerMillionTokens: 6 } } } } }] }),
+      PluginConfigSchema.parse({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "model-provider", name: "company-gateway", module: "./gateway.mjs", settings: { address: "https://other.example.test/v2", defaultModel: "house-model", prices: { currency: "USD", models: { "house-model": { inputMicrosPerMillionTokens: 5, outputMicrosPerMillionTokens: 6 } } } } }] }),
       { registry, importModule: async () => ({ plugin }) },
     );
     const provider = registry.require("model-provider", "company-gateway");
@@ -111,7 +111,7 @@ describe("the module helper", () => {
     for (const settings of [{ signIn: { kind: "none" } }, { address: "http://models.example.test" }, { apiKey: "inline" }]) {
       const registry = createAdapterRegistry();
       await expect(loadAdapters(
-        PluginConfigSchema.parse({ version: 1, plugins: [{ point: "model-provider", name: "company-gateway", module: "./gateway.mjs", settings }] }),
+        PluginConfigSchema.parse({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "model-provider", name: "company-gateway", module: "./gateway.mjs", settings }] }),
         { registry, importModule: async () => ({ plugin }) },
       ), JSON.stringify(settings)).rejects.toMatchObject({ code: expect.stringMatching(/create_failed|bad_config/u) as string });
     }
@@ -142,13 +142,13 @@ describe("Bedrock as a normal provider", () => {
   it("is loaded from a config entry with a region, and refuses a bad region", async () => {
     const registry = createAdapterRegistry();
     await loadAdapters(
-      PluginConfigSchema.parse({ version: 1, plugins: [{ point: "model-provider", name: "amazon-bedrock", module: "./bedrock.mjs", settings: { region: "eu-west-1", profile: "rovara-bedrock", defaultModel: "anthropic.claude-test-v1:0" } }] }),
+      PluginConfigSchema.parse({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "model-provider", name: "amazon-bedrock", module: "./bedrock.mjs", settings: { region: "eu-west-1", profile: "rovara-bedrock", defaultModel: "anthropic.claude-test-v1:0" } }] }),
       { registry, importModule: async () => ({ plugin: bedrockModelProviderPlugin({ credentials }) }) },
     );
     expect(registry.require("model-provider", "amazon-bedrock")).toMatchObject({ address: "https://bedrock-runtime.eu-west-1.amazonaws.com", defaultModel: "anthropic.claude-test-v1:0" });
     const bad = createAdapterRegistry();
     await expect(loadAdapters(
-      PluginConfigSchema.parse({ version: 1, plugins: [{ point: "model-provider", name: "amazon-bedrock", module: "./bedrock.mjs", settings: { region: "somewhere", profile: "rovara-bedrock" } }] }),
+      PluginConfigSchema.parse({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "model-provider", name: "amazon-bedrock", module: "./bedrock.mjs", settings: { region: "somewhere", profile: "rovara-bedrock" } }] }),
       { registry: bad, importModule: async () => ({ plugin: bedrockModelProviderPlugin({ credentials }) }) },
     )).rejects.toMatchObject({ code: "bad_config" });
   });
@@ -163,7 +163,7 @@ describe("Bedrock as a normal provider", () => {
 describe("Bedrock needs an AWS identity the owner named (review M1)", () => {
   const credentials = async () => ({ accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-never-real" });
   const load = (settings: Record<string, unknown>) => loadAdapters(
-    PluginConfigSchema.parse({ version: 1, plugins: [{ point: "model-provider", name: "amazon-bedrock", module: "./bedrock.mjs", settings }] }),
+    PluginConfigSchema.parse({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "model-provider", name: "amazon-bedrock", module: "./bedrock.mjs", settings }] }),
     { registry: createAdapterRegistry(), importModule: async () => ({ plugin: bedrockModelProviderPlugin({ credentials }) }) },
   );
   const role = "arn:aws:iam::123456789012:role/rovara-bedrock";
@@ -281,7 +281,7 @@ describe("provider ids and AWS hosts (review L4, L6)", () => {
   it("refuses to move a built-in's address through the settings", async () => {
     const registry = createAdapterRegistry();
     await expect(loadAdapters(
-      PluginConfigSchema.parse({ version: 1, plugins: [{ point: "model-provider", name: "anthropic", module: "./a.mjs", settings: { address: "https://elsewhere.example.test" } }] }),
+      PluginConfigSchema.parse({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: [{ point: "model-provider", name: "anthropic", module: "./a.mjs", settings: { address: "https://elsewhere.example.test" } }] }),
       { registry, importModule: async () => ({ plugin: modelProviderPlugin(ANTHROPIC_PROVIDER) }) },
     )).rejects.toMatchObject({ code: "bad_config" });
   });

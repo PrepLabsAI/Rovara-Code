@@ -87,12 +87,12 @@ describe("the audit read: one company only", () => {
     expect(page.skipped).toBe(4);
   });
 
-  it("gives an old row with no company to the implicit company only", async () => {
+  it("gives an old row with no company to no company, the placeholder one included (#1650)", async () => {
     const store = newStore();
     await plantAuditRow(store, COMPANY_A, "evt_old_a", {});
     await plantAuditRow(store, IMPLICIT_COMPANY_ID, "evt_old_implicit", {});
     expect(ids(await readCompanyAudit(store, COMPANY_A, {}))).toEqual([]);
-    expect(ids(await readCompanyAudit(store, IMPLICIT_COMPANY_ID, {}))).toEqual(["evt_old_implicit"]);
+    expect(ids(await readCompanyAudit(store, IMPLICIT_COMPANY_ID, {}))).toEqual([]);
   });
 
   it("reads a company named `orgId` on a row the hosted product wrote, the same way", async () => {

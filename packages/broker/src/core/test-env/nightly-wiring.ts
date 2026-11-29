@@ -7,7 +7,7 @@
 //   - the coverage maps live in the `object-storage` port (`createObjectMapStore`), one object per digest under a prefix of the company and project, so a project's maps are one prefix.
 import { createHash } from "node:crypto";
 import {
-  CoverageMapSchema, ObjectConflictError, canonicalJson, IMPLICIT_COMPANY_ID, OrgIdSchema,
+  CoverageMapSchema, ObjectConflictError, canonicalJson, OrgIdSchema,
   type DueSchedule, type ObjectStorage, type OrgId, type ScheduleSubscription, type Scheduler, type TestEnvironment,
 } from "@agentx/contracts";
 import type { TestEnvDeps } from "./deps.js";
@@ -107,7 +107,7 @@ export function createProjectCompanyResolver(readProject: (project: string) => P
   return async (project) => {
     const record = await readProject(project);
     if (record === undefined) return undefined;
-    if (!Object.hasOwn(record, "companyId")) return IMPLICIT_COMPANY_ID;
+    // A project record with no company resolves to none, never the placeholder company (#1650).
     const company = OrgIdSchema.safeParse(record.companyId);
     return company.success ? company.data : undefined;
   };

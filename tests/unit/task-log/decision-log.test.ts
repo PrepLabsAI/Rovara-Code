@@ -17,10 +17,10 @@ function waiting(): WorkflowSnapshot {
   });
 }
 
-async function decide(outcome: "approve" | "request_changes" | "reject", method?: string, org: OrgId | null = IMPLICIT_COMPANY_ID) {
+async function decide(outcome: "approve" | "request_changes" | "reject", method?: string, org: OrgId = IMPLICIT_COMPANY_ID) {
   const workflow = waiting();
   const store = new MemoryDocumentStore();
-  await store.put({ item: { ...workflowTaskKey(TASK), ...(org === null ? {} : { orgId: org }), project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
+  await store.put({ item: { ...workflowTaskKey(TASK), orgId: org, project: "web", workflow: JSON.parse(JSON.stringify(workflow)) as JsonValue } });
   const subject = createWorkflowDocumentSubject({ store, riskOf: () => "low" });
   const loaded = (await subject.load(IMPLICIT_COMPANY_ID, TASK))!;
   const attempt = {
@@ -56,7 +56,9 @@ describe("a decision is in the task log, in its own transaction", () => {
     expect(second.key).toBe(first.key);
   });
 
-  it("writes none for a task that names no company", async () => {
-    expect(logRows(await decide("approve", undefined, null))).toEqual([]);
+  it("writes none for a task that names no company: such a task does not load, so nothing is decided (#1650)", async () => {
+    const store = new MemoryDocumentStore();
+    await store.put({ item: { ...workflowTaskKey(TASK), project: "web", workflow: JSON.parse(JSON.stringify(waiting())) as JsonValue } });
+    expect(await createWorkflowDocumentSubject({ store, riskOf: () => "low" }).load(IMPLICIT_COMPANY_ID, TASK)).toBeUndefined();
   });
 });

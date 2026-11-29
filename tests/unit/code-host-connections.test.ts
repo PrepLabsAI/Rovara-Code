@@ -16,7 +16,7 @@ function connection(name: string, provider: string, isDefault = false): CodeHost
   return Object.assign(Object.create(new FakeCodeHost(fakeModel())) as CodeHost, { kind: name, provider, ...(isDefault ? { defaultConnection: true } : {}) });
 }
 const entries = (...points: Array<[string, string, string, Record<string, unknown>?]>) =>
-  parsePluginConfig({ version: 1, plugins: points.map(([point, name, module, settings]) => ({ point, name, module, settings: settings ?? {} })) });
+  parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: points.map(([point, name, module, settings]) => ({ point, name, module, settings: settings ?? {} })) });
 const importerOf = (modules: Record<string, unknown>): ModuleImporter => async (specifier) => {
   if (!(specifier in modules)) throw new Error("no such module");
   return { plugin: modules[specifier] };

@@ -89,7 +89,7 @@ describe("Slack company mode (18a; #1614: always on)", () => {
     expect(others[0]![1].Condition).toBeUndefined();
   });
 
-  it("gives the Slack Lambda and the channel API reads only: bindings, the company link row, project revisions, memberships and the token", () => {
+  it("gives the Slack Lambda and the channel API reads only: bindings, the company link row, memberships and the token; no unscoped PROJECT#* query (#1650)", () => {
     const state = tableArn(named, "State");
     const signIn = tableArn(named, "DeveloperSignInTable");
     for (const [consumer, fn] of [["SlackIngress", "SlackIngress"], ["ChannelApi", "ChannelApiIngress"]] as const) {
@@ -98,9 +98,6 @@ describe("Slack company mode (18a; #1614: always on)", () => {
       expect(statementsOf(policy(named, consumer))).toStrictEqual([
         TOKENS,
         reads("ReadSlackWorkspaceBindingsAndLinks", state, [...BINDINGS, "ORG#*#CHANNEL_LINK#slack/*"]),
-        { Sid: "ReadProjectCompany", Effect: "Allow", Action: "dynamodb:Query", Resource: state,
-          Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["PROJECT#*"] }, "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "companyId"] },
-            StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" }, Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" } } },
       ]);
       expect(roleOf(policy(named, `${consumer}Members`))).toEqual([role]);
       expect(statementsOf(policy(named, `${consumer}Members`))).toStrictEqual([reads("ReadCompanyMemberships", signIn, ["COMPANY_MEMBER#*"])]);

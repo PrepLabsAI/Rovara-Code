@@ -1,6 +1,6 @@
 // W1: the merge-tracking sweep's budgets, fairness, settle and rate-limit rules. The three reads of a row (verify, feedback, reconcile) are replaced by hooks so a test can make any of them stall, fail or answer.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HostRateLimitError, change, type ReadBudget } from "@agentx/contracts";
+import { HostRateLimitError, change, companyScoped, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
@@ -303,7 +303,7 @@ it("pauses the background sweep at the rate-limit reserve (5 % of the limit, at 
     if (paused) {
       expect(w.entries.find((entry) => entry["event"] === "sweep.rate_reserve")).toMatchObject({ resetAt });
       // The pause is kept, so the next pass (even a new process) does not ask GitHub again before the reset.
-      expect(await w.h.store.get({ pk: "WORKFLOW_MERGE_SWEEP", sk: "COOLDOWN" })).toMatchObject({ until: resetAt });
+      expect(await w.h.store.get({ pk: companyScoped(ORG, "WORKFLOW_MERGE_SWEEP"), sk: "COOLDOWN" })).toMatchObject({ until: resetAt });
       expect(await w.tracking.sweep({ budgetMs: 2_000 })).toEqual({ attempted: 0 });
     }
   }

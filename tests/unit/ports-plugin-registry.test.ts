@@ -10,7 +10,7 @@ import {
   NO_CHECK_RUNNER_MESSAGE, NO_CODE_HOST_MESSAGE, NO_HOST_MESSAGE, NO_TRACKER_MESSAGE, assertRepositoryHostsKnown, checkRunnerForKind, checkRunnerKinds, codeHostForKind, codeHostForRecord,
   codeHostForRepository, codeHostKinds, trackerForKind, trackerKinds,
 } from "../../packages/broker/src/plugins/routing.js";
-import { SECRET_FILE_MAX_BYTES, SecretSourceSchema, secretReader } from "../../packages/broker/src/plugins/module-support.js";
+import { SECRET_FILE_MAX_BYTES, SecretSourceSchema, contextSecretReader, type SecretSource } from "../../packages/broker/src/plugins/module-support.js";
 import { codeBuildPlugin } from "../../packages/broker/src/plugins/check-runner/codebuild/plugin.js";
 import { githubActionsPlugin } from "../../packages/broker/src/plugins/check-runner/github-actions/plugin.js";
 import { githubCodeHostPlugin } from "../../packages/broker/src/plugins/code-host/github/plugin.js";
@@ -25,7 +25,7 @@ const importerOf = (modules: Record<string, unknown>): ModuleImporter => async (
   return { plugin: modules[specifier] };
 };
 const entries = (...points: Array<[string, string, string, Record<string, unknown>?]>) =>
-  parsePluginConfig({ version: 1, plugins: points.map(([point, name, module, settings]) => ({ point, name, module, settings: settings ?? {} })) });
+  parsePluginConfig({ version: 1, companyId: "org_testaaaaaaaaaaaaaaaa", plugins: points.map(([point, name, module, settings]) => ({ point, name, module, settings: settings ?? {} })) });
 
 /** The same fake host under another name: a second provider that the core has never heard of. */
 function hostCalled(kind: string, host: CodeHost): CodeHost {
@@ -150,6 +150,12 @@ describe("loading code hosts, trackers and check runners from the plug-in config
 describe("the settings helpers of the plug-in modules", () => {
   const fixtureDir = async () => realpath(await mkdtemp(join(tmpdir(), "rovara-l2-")));
   const secretValue = ["fixture", "signing", "value"].join("-");
+  // A plug-in's own secret, read with no `secrets` adapter registered (Code's own reader), under the config's company.
+  const secretReader = (source: SecretSource, environment?: NodeJS.ProcessEnv) => contextSecretReader({ registry: createAdapterRegistry(), defaultCompanyId: "org_testaaaaaaaaaaaaaaaa" }, source, environment);
+
+  it("refuses to read a plug-in secret under no company (#1650)", () => {
+    expect(() => contextSecretReader({ registry: createAdapterRegistry(), defaultCompanyId: "" }, { env: "L2_SECRET" }, {})).toThrowError(expect.objectContaining({ code: "bad_config" }));
+  });
 
   it("reads a secret from an environment variable by name, each time, and says nothing about the name's absence beyond one sentence", async () => {
     const environment: NodeJS.ProcessEnv = { L2_SECRET: ` ${secretValue}\n` };
