@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, type OrgId } from "@agentx/contracts";
 import {
-  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelKey, companyEngineModelStartCheck, installEngineModel, readCompanyEngineModel,
+  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelKey, companyEngineModelStartCheck, installEngineModel, offeredEngineModels, readCompanyEngineModel,
 } from "../../packages/broker/src/core-host/company-engine-model.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
@@ -115,5 +115,13 @@ describe("a task start (the core's startTask with the check wired)", () => {
     // B: no own model, the gateway is not asked for B, and its task starts.
     await expect(start(b)).resolves.toMatchObject({ duplicate: false });
     expect(offered.mock.calls).toEqual([[A]]);
+  });
+});
+
+describe("the models a company may pick as its engine model", () => {
+  const routed = (modelId: string) => ({ model: modelId, identity: { provider: "openrouter", sourceId: "src-1", connectionRevision: "rev-1", modelId } });
+  it("leaves out an OpenRouter variant name (vendor/model:free): the stack's own model pattern cannot hold it, so it would be offered and then refused", async () => {
+    const list = { version: 1, models: [{ model: "claude-sonnet-5-5" }, routed("vendor/plain"), routed("vendor/m:free"), routed("openrouter/auto"), routed("vendor/m:thinking")] };
+    expect(await offeredEngineModels(async () => list, A)).toEqual(["claude-sonnet-5-5", "vendor/plain", "openrouter/auto"]);
   });
 });
