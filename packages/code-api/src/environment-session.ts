@@ -134,7 +134,7 @@ export const EnvironmentRunViewSchema = z.object({
   summary: SessionSummarySchema.optional().catch(undefined),
   /** The end of the run in fixed words: set once the run is not going. */
   report: SessionReportSchema.optional().catch(undefined),
-  /** Press Continue to run only the repositories that are not ready; derived from the rows. */
+  /** Press Continue to run the repositories that are not finished; derived from the rows. `repos` is AT LEAST what a Continue runs (a ready repository whose code, saved setup or machine image changed runs too): the start's answer (`repos`, `carried`) is the truth. */
   continue: z.object({ available: z.boolean(), repos: z.array(z.string()).default([]) }).passthrough().default({ available: false, repos: [] }),
   /** The AI spent in this run, and in the earlier runs this one continued (a chain of presses shows what each cost). */
   cost: z.object({ aiCents: z.number().int().min(0), earlierAiCents: z.number().int().min(0).optional().catch(undefined) }).passthrough().default({ aiCents: 0 }),
@@ -276,6 +276,6 @@ export const ENVIRONMENT_SESSION_EXAMPLE: EnvironmentRunView = {
     draft: { install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json" } }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "scan", detector: "node", file: "package.json" } }] }, asks: [], notes: [], aiCents: 0,
   }],
   promptLocations: [], summary: { ready: 1, worksWithLimits: 0, needsYou: 0, failed: 0, notStarted: 0, gettingReady: 0, total: 1, headline: SESSION_HEADLINES.all(1) },
-  report: { headline: SESSION_HEADLINES.all(1), validation: [{ repo: "api", install: "passed", checks: { passed: 0, failed: 0, slow: 0, notRun: 1, total: 1 }, cleanCopy: "checked", sources: "2 from CI" }], actionRequired: [{ repo: "api", fix: "save", words: SESSION_FIX_WORDS.save }] },
+  report: { headline: SESSION_HEADLINES.all(1), validation: [{ repo: "api", install: "passed", checks: { passed: 0, failed: 0, slow: 0, notRun: 1, total: 1 }, cleanCopy: "checked", sources: "2 found in the repository's files" }], actionRequired: [{ repo: "api", fix: "save", words: SESSION_FIX_WORDS.save }] },
   continue: { available: false, repos: [] }, cost: { aiCents: 0 },
 };

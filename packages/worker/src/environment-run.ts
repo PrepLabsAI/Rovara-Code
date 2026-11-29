@@ -25,6 +25,7 @@ import { createRunContext, type RunContext } from "./environment-run-context.js"
 import { runRepo } from "./environment-run-repo.js";
 import { inspectRepository } from "./private-install-plan.js";
 import type { PromptLocationItem } from "./environment-run-locations.js";
+import type { SetupJournalEntry } from "@agentx/contracts";
 import type { PiSessionHandle } from "./pi-session.js";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
@@ -73,6 +74,8 @@ export interface EnvironmentRunInput {
   price: ModelPrice | undefined;
   repositories: readonly SetupManifestRepository[];
   commits: SetupCommits;
+  /** The image this machine runs on (the worker image it was launched with). Told to the broker at the start so each row says which image proved it; absent: not told. */
+  image?: string | undefined;
   environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "draft" | "scan" | "none" }>; note?: { text: string; sender: string } | undefined };
   /** What the clone-only preparation's private install step recorded for each repository (the manifest's `privateInstall`): a repository naming GitHub Packages with no entry there was offered no package token. */
   privateInstall?: ReadonlyArray<{ repo: string; outcome?: string | undefined }> | undefined;
@@ -100,6 +103,8 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
   const heartbeat = startHeartbeat(ctx);
   try {
     await input.ports.progress("Getting ready started.");
+    // Best effort: an older broker does not know the kind and refuses it, and the run goes on (its rows then carry no image, so a Continue runs them again).
+    if (input.image !== undefined) await input.ports.callback({ kind: "image", image: input.image }).catch(() => undefined);
     await readBeforeAnyCommand(ctx, planned);
     const reported = await runPlanned(ctx, planned);
     if (!ctx.state.cancelled) await reportUnreached(ctx, planned.filter((repository) => !reported.has(repository.name)));
@@ -204,7 +209,7 @@ async function sendJournal(ctx: RunContext): Promise<void> {
   const seen = ctx.seenHosts;
   while (ctx.pending.length > 0) {
     const batch = ctx.pending.slice(0, 20);
-    await ctx.input.ports.callback({ kind: "journal", entries: batch });
+    await sendBatch(ctx, batch);
     ctx.pending.splice(0, batch.length);
     for (const host of batch.flatMap((entry) => entry.blockedHosts.map((name) => ({ name, n: entry.n })))) {
       if (seen.has(host.name)) continue;
@@ -212,6 +217,20 @@ async function sendJournal(ctx: RunContext): Promise<void> {
       if (ctx.governor.requestHost(host.name) === "new") await ctx.input.ports.callback({ kind: "host", host: host.name, journalN: host.n }).catch(() => undefined);
     }
   }
+}
+
+const withoutRepo = (entries: readonly SetupJournalEntry[]): SetupJournalEntry[] => entries.map((entry) => { const { repo, ...rest } = entry; void repo; return rest; });
+
+/**
+ * One batch of the journal. Each command says which repository it ran in (`repo`). A broker one release older reads an entry strictly and refuses one that carries it, and says how many it refused: then the entries it refused
+ * are sent again without `repo`, and the rest of this run's commands leave it out, so the Terminal still has every command (only ungrouped).
+ */
+async function sendBatch(ctx: RunContext, batch: readonly SetupJournalEntry[]): Promise<void> {
+  const call = async (entries: readonly SetupJournalEntry[]) => (await ctx.input.ports.callback({ kind: "journal", entries })) as { refused?: unknown } | undefined;
+  const first = await call(ctx.state.plainJournal === true ? withoutRepo(batch) : batch);
+  if (ctx.state.plainJournal === true || typeof first?.refused !== "number" || first.refused <= 0 || !batch.some((entry) => entry.repo !== undefined)) return;
+  ctx.state.plainJournal = true;
+  await call(withoutRepo(batch));
 }
 
 async function teardown(ctx: RunContext, heartbeat: ReturnType<typeof setInterval>): Promise<void> {

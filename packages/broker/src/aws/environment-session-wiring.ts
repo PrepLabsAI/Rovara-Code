@@ -1,6 +1,6 @@
 // The deployment's seams for the Get ready session (SESSION-1): the project's code repositories with their code hosts (the same list the answers and the scan read), the heads the run is pinned to, and the scan of one
 // repository through SCAN's memo, which the worker's `repo_result` callback uses to assign each line's source.
-import { codeRepositoriesOf, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { WORKER_SETTING_PARAMETERS, codeRepositoriesOf, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { codeHostForRecord } from "../plugins/routing.js";
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../core/environment/scan.js";
@@ -8,8 +8,23 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 
 export type SessionRepositories = (companyId: OrgId, project: string) => Promise<{ handles: readonly ScanRepositoryHandle[]; names: readonly string[] } | undefined>;
 
-/** The digest of the machine image a run's commands run in (`AGENTX_SANDBOX_IMAGE`, `repo@sha256:<digest>`), or undefined when the install names no pinned image: a Continue keeps a proved row only on the same one. */
-export const sessionImageOf = (env: Readonly<Record<string, string | undefined>>): string | undefined => /@(sha256:[a-f0-9]{64})$/u.exec(env["AGENTX_SANDBOX_IMAGE"] ?? "")?.[1];
+/**
+ * The image workers run on now: the install's worker image setting (SSM `<settings prefix>worker-image`, read through the broker's own parameter reader; it is the value every worker machine is launched with and reports
+ * as its own image). Read at most once a minute. A broker that cannot name the prefix or read the setting answers undefined, and a Continue then keeps nothing. A laptop install (no SSM) names it by `AGENTX_SANDBOX_IMAGE`.
+ */
+export function workerImageSource(input: { env: Readonly<Record<string, string | undefined>>; read?: ((names: readonly string[]) => Promise<ReadonlyMap<string, string>>) | undefined; now?: () => number }): () => Promise<string | undefined> {
+  const prefix = input.env["AGENTX_E2E_AGENT_SETTINGS_PREFIX"];
+  const now = input.now ?? Date.now;
+  let cached: { at: number; value: string | undefined } | undefined;
+  return async () => {
+    if (prefix === undefined || prefix === "" || input.read === undefined) return input.env["AGENTX_SANDBOX_IMAGE"] || undefined;
+    if (cached !== undefined && now() - cached.at < 60_000) return cached.value;
+    const name = `${prefix}${WORKER_SETTING_PARAMETERS.workerImage}`;
+    const value = await input.read([name]).then((found) => found.get(name), () => undefined);
+    cached = { at: now(), value: value === undefined || value === "" ? undefined : value };
+    return cached.value;
+  };
+}
 
 /** The project's code repositories of THIS company, each with its code host. A repository whose host cannot be resolved throws: the caller answers unavailable, never over a shorter list. */
 export function sessionRepositories(input: { companyId: OrgId; projects: Pick<TaskFlowDeps["projects"], "latest">; registry: Parameters<typeof codeHostForRecord>[0] }): SessionRepositories {

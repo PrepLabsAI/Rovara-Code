@@ -28,6 +28,8 @@ export interface RunState {
   cancelled: boolean;
   /** The repository the run is working on now: each command it journals says so. */
   repo?: string | undefined;
+  /** Set once a broker refused journal entries that carry `repo`: the rest of the run leaves it out. */
+  plainJournal?: boolean | undefined;
   /** Set when the gateway or the model refused the AI (a company with no monthly limit, a spent limit): no further AI attempt in this run. */
   aiStop?: AiOff | undefined;
   /** Where the current repository's AI spend started, and whether its own cap stopped it (the next turn could have cost more than was left). */

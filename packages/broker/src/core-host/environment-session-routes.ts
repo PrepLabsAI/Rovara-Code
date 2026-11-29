@@ -26,7 +26,7 @@ import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, auditEvent, standingOf, ty
 export interface HostedSessionWiring {
   repositories: SessionRepositories;
   /** The digest of the machine image the proof runs on now, or undefined when the install names none. */
-  image?: (() => string | undefined) | undefined;
+  image?: (() => Promise<string | undefined> | string | undefined) | undefined;
 }
 
 export interface HostedSessionInput {

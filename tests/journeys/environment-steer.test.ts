@@ -95,6 +95,19 @@ describe("a message from a project administrator to a running Get ready run", ()
     expect(await w.queued()).toBe(0);
   });
 
+  it("is answered in session words that read right: the event says what happened to the message and nothing about its text", async () => {
+    const w = await world({ answer: { accepted: true, outcome: "held" } });
+    await w.told(OWNER, 7, "secret words here");
+    const said = (await readSessionEvents(w.store, ORG, SESSION)).events.map((event) => event.text);
+    expect(said).toContain("Rovara Code got Owner's message (kept for the next fix).".replace("Owner", OWNER.displayName));
+    expect(JSON.stringify(said)).not.toContain("secret words");
+  });
+
+  it("says in its own words when the worker did not answer in time: it may still have been taken, so look before sending again", async () => {
+    const w = await world({ answer: { accepted: true, outcome: "not_ready" } });
+    expect(await w.told(OWNER, 8)).toMatchObject({ message: { delivery: { state: "not_delivered", reason: RUN_MESSAGE_WORDS.unconfirmed } } });
+  });
+
   it("is refused in fixed words, not left queued, when the run already holds all the messages it keeps", async () => {
     const w = await world({ answer: { accepted: true, outcome: "full" } });
     expect(await w.told(OWNER, 4)).toMatchObject({ status: "done", message: { delivery: { state: "not_delivered", reason: RUN_MESSAGE_WORDS.full } } });

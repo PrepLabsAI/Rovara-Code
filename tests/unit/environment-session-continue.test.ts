@@ -8,13 +8,12 @@ import { describe, expect, it } from "vitest";
 import { environmentRunFeatures } from "@agentx/contracts";
 import { EnvironmentSessionStartRequestSchema, continueFor, todosOf } from "@preplabsai/rovara-code-api";
 import { readEnvironmentSession, startEnvironmentSession, startLinesFor, cleanNote } from "../../packages/broker/src/core/environment/session.js";
-import { CARRY_MAX_BYTES, planCarry } from "../../packages/broker/src/core/environment/session-carry.js";
+import { CARRY_MAX_BYTES, planCarry, recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
 import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { COMMIT_API, COMMIT_WEB, PROJECT, REQUEST, REQUEST_2, REQUEST_3, SENDER, report, world, type World } from "../support/environment-session-world.js";
+import { COMMIT_API, COMMIT_WEB, PROJECT, REQUEST, REQUEST_2, REQUEST_3, SENDER, WORKER_IMAGE, report, world, type World } from "../support/environment-session-world.js";
 
-const IMAGE_A = `sha256:${"1".repeat(64)}`;
-const IMAGE_B = `sha256:${"2".repeat(64)}`;
+const IMAGE_B = `registry.test/worker@sha256:${"2".repeat(64)}`;
 
 /** A first run in which `api` was proved and the run was stopped before `web` finished. */
 async function stoppedAfterApi(w: World, apiRow: Record<string, unknown> = {}) {
@@ -63,7 +62,7 @@ describe("Continue after a stop", () => {
     ["a person saved a setup after the earlier run", async (w: World) => { await w.save("api", 0, ["npm ci"]); }],
     ["the machine image changed", async (w: World) => { w.image.value = IMAGE_B; }],
   ])("runs the repository again when %s", async (_why, change) => {
-    const w = await world({ image: IMAGE_A });
+    const w = await world();
     const first = await stoppedAfterApi(w);
     await change(w);
     const cont = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST_2, continueOf: first });
@@ -83,8 +82,38 @@ describe("Continue after a stop", () => {
     expect(cont.started.repos.map((repo) => repo.repo)).toEqual(["api", "web"]);
   });
 
+  it("runs it again when the machine that proved it ran on another image than workers use now (a warm machine from before a release)", async () => {
+    const w = await world({ machine: IMAGE_B });
+    const first = await stoppedAfterApi(w);
+    expect((await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST_2, continueOf: first })).started.repos.map((repo) => repo.repo)).toEqual(["api", "web"]);
+  });
+
+  it("keeps nothing when nobody can say what image workers use now, or the proof never said what machine it ran on (an install that cannot name its image must not call an old proof Ready)", async () => {
+    const unknownNow = await world({ image: undefined, machine: IMAGE_B });
+    const firstA = await stoppedAfterApi(unknownNow);
+    expect((await startEnvironmentSession(unknownNow.deps, PROJECT, { requestId: REQUEST_2, continueOf: firstA })).started.carried).toBeUndefined();
+    const unknownMachine = await world({ machine: undefined });
+    const firstB = await stoppedAfterApi(unknownMachine);
+    expect((await startEnvironmentSession(unknownMachine.deps, PROJECT, { requestId: REQUEST_2, continueOf: firstB })).started.carried).toBeUndefined();
+    const neither = await world({ image: undefined, machine: undefined });
+    const firstC = await stoppedAfterApi(neither);
+    expect((await startEnvironmentSession(neither.deps, PROJECT, { requestId: REQUEST_2, continueOf: firstC })).started.carried).toBeUndefined();
+  });
+
+  it("takes the row's image from what the worker said about its machine, once, and only a plain image name", async () => {
+    const w = await world({ machine: undefined });
+    const run = (await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST })).started;
+    const say = (image: unknown) => recordRunImage({ store: w.store }, w.scope(run.taskId), { kind: "image", image });
+    expect(await say("not a plain image name")).toEqual({ stored: false });
+    expect(await say(WORKER_IMAGE)).toEqual({ stored: true });
+    await say(IMAGE_B);
+    await w.record(run.taskId, report("api", COMMIT_API));
+    const row = (await w.store.get(environmentRepoRowKey(w.scope(run.taskId), "api")))?.["row"] as { image?: string };
+    expect(row.image).toBe(WORKER_IMAGE);
+  });
+
   it("keeps it when nothing changed, on the same machine image", async () => {
-    const w = await world({ image: IMAGE_A });
+    const w = await world();
     const cont = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST_2, continueOf: await stoppedAfterApi(w) });
     expect(cont.started.carried).toEqual([{ repo: "api" }]);
   });
@@ -164,13 +193,20 @@ describe("how many rows a start keeps", () => {
   it("keeps at most what fits beside the start's own items; the rest run again, so nothing is lost for being large", () => {
     const rows = new Map<string, Record<string, unknown>>();
     const repositories = Array.from({ length: 32 }, (_, index) => ({ repo: `repo-${index}`, head: "a".repeat(40), revision: 0 }));
-    for (const entry of repositories) rows.set(entry.repo, { outcome: "ok", verified: true, commit: entry.head, install: ["x".repeat(300_000)] });
-    const carried = planCarry({ repositories, earlier: { taskId: "t1", rows }, forced: new Set(), image: undefined });
+    for (const entry of repositories) rows.set(entry.repo, { outcome: "ok", verified: true, commit: entry.head, image: "img", install: ["x".repeat(300_000)] });
+    const carried = planCarry({ repositories, earlier: { taskId: "t1", rows }, forced: new Set(), image: "img" });
     expect(carried.length).toBeGreaterThan(0);
     expect(JSON.stringify(carried.map((entry) => entry.row)).length).toBeLessThanOrEqual(CARRY_MAX_BYTES + carried.length * 4);
     expect(carried.length).toBeLessThan(32);
     const small = new Map([...rows].map(([repo, row]) => [repo, { ...row, install: ["npm ci"] }]));
-    expect(planCarry({ repositories, earlier: { taskId: "t1", rows: small }, forced: new Set(), image: undefined }).length).toBeLessThanOrEqual(24);
+    expect(planCarry({ repositories, earlier: { taskId: "t1", rows: small }, forced: new Set(), image: "img" }).length).toBeLessThanOrEqual(24);
+  });
+
+  it("counts the bytes a row takes, not its characters: rows of three-byte characters are cut by what they weigh", () => {
+    const repositories = Array.from({ length: 4 }, (_, index) => ({ repo: `repo-${index}`, head: "a".repeat(40), revision: 0 }));
+    const rows = new Map(repositories.map((entry) => [entry.repo, { outcome: "ok", verified: true, commit: entry.head, image: "img", install: ["€".repeat(200_000)] }]));
+    // Four rows are 800,000 characters but 2.4 MB of UTF-8: only what fits in a megabyte of bytes is kept.
+    expect(planCarry({ repositories, earlier: { taskId: "t1", rows }, forced: new Set(), image: "img" })).toHaveLength(1);
   });
 });
 

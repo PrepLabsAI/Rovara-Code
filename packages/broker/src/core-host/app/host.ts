@@ -84,7 +84,7 @@ async function takeToken(deps: TaskFlowDeps, taskId: string, nowMs: number): Pro
 
 /** The fixed sentence a message to a Get ready run is answered when it was not taken, by why. */
 const NOT_TAKEN_WORDS: Readonly<Record<LiveSteerResult, string>> = {
-  steered: "", held: "", full: RUN_MESSAGE_WORDS.full, not_ready: RUN_MESSAGE_WORDS.preparing, no_step: RUN_MESSAGE_WORDS.notTaking, old_worker: RUN_MESSAGE_WORDS.notTaking, failed: RUN_MESSAGE_WORDS.notTaking,
+  steered: "", held: "", full: RUN_MESSAGE_WORDS.full, not_ready: RUN_MESSAGE_WORDS.unconfirmed, no_step: RUN_MESSAGE_WORDS.notTaking, old_worker: RUN_MESSAGE_WORDS.notTaking, failed: RUN_MESSAGE_WORDS.notTaking,
 };
 
 /**

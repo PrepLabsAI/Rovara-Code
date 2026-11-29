@@ -159,7 +159,7 @@ export async function runEnvironmentInvocation(
   const price = metered && environmentRun.ai !== "off" ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
   const result = await runEnvironmentSession({
     rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
-    environmentRun, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall,
+    environmentRun, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall,
     ports: {
       startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
       createSandbox: (network, spec) => (sharedNetwork !== undefined

@@ -5,7 +5,7 @@ import { projectMetaKey, type OrgId } from "@agentx/contracts";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { recordRepoResult, type EnvironmentSessionDeps } from "../../packages/broker/src/core/environment/session.js";
-import { carryItems } from "../../packages/broker/src/core/environment/session-carry.js";
+import { carryItems, recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { TEST_COMPANY } from "./test-owner.js";
 
@@ -26,7 +26,9 @@ export const scanOf = (commit: string, extra: Record<string, unknown> = {}) => (
   checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "ci", file: ".github/workflows/ci.yml", quote: "run: npm test" } }], ...extra,
 });
 
-export interface WorldOptions { scan?: unknown; starts?: string[]; image?: string | undefined }
+/** The image workers run on in the tests' installs, unless a test says otherwise. */
+export const WORKER_IMAGE = `registry.test/worker@sha256:${"1".repeat(64)}`;
+export interface WorldOptions { scan?: unknown; starts?: string[]; /** The install's worker image setting now (default: one image; `undefined` explicitly: not known). */ image?: string | undefined; /** The image of the machine that runs the runs (default: the setting's); `undefined`: the worker never says. */ machine?: string | undefined }
 
 export async function world(options: WorldOptions = {}) {
   const store = new MemoryDocumentStore();
@@ -34,7 +36,8 @@ export async function world(options: WorldOptions = {}) {
   const cancelled: string[] = [];
   const started: Array<{ requestId: string }> = [];
   const heads = new Map([["api", COMMIT_API], ["web", COMMIT_WEB]]);
-  const image = { value: options.image };
+  const image = { value: "image" in options ? options.image : WORKER_IMAGE };
+  const machine = { value: "machine" in options ? options.machine : image.value };
   let scans = 0;
   let clock = NOW;
   const byRequest = new Map<string, string>();
@@ -67,7 +70,11 @@ export async function world(options: WorldOptions = {}) {
     },
   };
   const scope = (taskId: string) => ({ orgId: ORG, project: PROJECT, taskId });
-  const record = (taskId: string, body: unknown) => recordRepoResult({ store, now: () => clock, scan: deps.scan }, scope(taskId), body);
+  const record = async (taskId: string, body: unknown) => {
+    // The worker names the image of its machine at the start of every run (the `image` callback).
+    if (machine.value !== undefined) await recordRunImage({ store }, scope(taskId), { kind: "image", image: machine.value });
+    return recordRepoResult({ store, now: () => clock, scan: deps.scan }, scope(taskId), body);
+  };
   /** The run ends the way a stop or a finish does: the task is closed and says how it ended. */
   const end = async (taskId: string, status: "done" | "stopped" | "failed" = "stopped") => {
     const task = (await store.get(taskKey(taskId)))!;
@@ -78,7 +85,7 @@ export async function world(options: WorldOptions = {}) {
     clock += 60_000;
     return saveEnvironment({ store, now: () => clock }, { orgId: ORG, project: PROJECT, repository: { name: repo, url: REPOSITORIES[repo], path: `repo/${repo}` }, by: "p1", body: { expectedRevision, install: install.map((text) => ({ text })), checks: checks.map(([id, text]) => ({ id, label: id, text })) } });
   };
-  return { store, deps, started, cancelled, heads, image, scans: () => scans, scope, record, end, save, advance: (ms: number) => { clock += ms; }, now: () => clock };
+  return { store, deps, started, cancelled, heads, image, machine, scans: () => scans, scope, record, end, save, advance: (ms: number) => { clock += ms; }, now: () => clock };
 }
 export type World = Awaited<ReturnType<typeof world>>;
 

@@ -62,7 +62,7 @@ export function messageOf(item: Record<string, unknown> | undefined, session: { 
 const answerText = (session: AgentSessionRecord, author: string, answer: SteerAnswer): string => {
   const agent = session.agent?.name ?? THE_AGENT;
   if (answer.state === "not_delivered") return `${agent} can't take messages right now: ${answer.reason}.`;
-  return answer.reason === undefined ? `${agent} got ${author}'s message.` : `${agent} got ${author}'s message and ${answer.reason}.`;
+  return answer.reason === undefined ? `${agent} got ${author}'s message.` : `${agent} got ${author}'s message (${answer.reason}).`;
 };
 
 /** What a queued message is answered: taken (a delivery may say how, in fixed words: "kept for the next fix") or not taken, with the reason. */

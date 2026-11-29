@@ -37,8 +37,6 @@ export interface EnvironmentRunDescriptor {
   continueOf?: string;
   carried?: Array<{ repo: string; commit: string; from: string }>;
   earlierAiCents?: number;
-  /** The machine image the proof runs on, as the broker knows it at the start (a Continue keeps a row only on the same one). Absent when the install does not name one. */
-  image?: string;
   /** What the person typed with the press, with the fixed label the AI knows them by. */
   note?: { text: string; sender: string };
 }
@@ -95,6 +93,8 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** SESSION-1: a Get ready session's descriptor (which repositories, the commit each was pinned at, where each started from). Set once at the start. */
   environmentRun?: EnvironmentRunDescriptor;
   /** SESSION-1: how a Get ready session ended (the fixed sentence for a failure). Written once with `agentRunEnd`. */
+  /** SESSION-2: the image of the machine that ran this Get ready run, as the worker said at its start (`image` callback). Each row copies it; a Continue keeps a row only on the image workers use now. */
+  environmentRunImage?: string;
   environmentRunEnd?: { status: "done" | "stopped" | "failed"; stop?: string; failure?: string; at: string };
   /** The end of a setup run, written once with its result. */
   agentRunEnd?: { state: string; at: string };
