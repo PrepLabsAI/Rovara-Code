@@ -14,10 +14,10 @@ export const stopOfEnd = (reported: Stop | undefined, operation: { stopReason?: 
   reported ?? (isSpendStopCode(operation.stopReason) ? spendStopOf(operation.stopReason) : undefined);
 
 /** The stop recorded on an ended operation (`stopLimit`), as a field to spread into what the handlers of its end are given. */
-export const recordedStopOf = (operation: { stopLimit?: string | undefined }): { stop?: Stop } => {
-  const stop = readStop({ limit: operation.stopLimit });
+export const recordedStopOf = (operation: { stopLimit?: string | undefined; stopOverMicros?: number | undefined }): { stop?: Stop } => {
+  const stop = readStop({ limit: operation.stopLimit, overMicros: operation.stopOverMicros });
   return stop === undefined || operation.stopLimit === undefined ? {} : { stop };
 };
 
 /** The write that keeps an end's stop on the operation (`stopLimit`, beside `stopReason`); none when there is no stop. */
-export const stopOps = (stop: Stop | undefined): Array<ReturnType<typeof change.set>> => (stop === undefined ? [] : [change.set("stopLimit", stop.limit)]);
+export const stopOps = (stop: Stop | undefined): Array<ReturnType<typeof change.set>> => (stop === undefined ? [] : [change.set("stopLimit", stop.limit), ...(stop.overMicros === undefined ? [] : [change.set("stopOverMicros", stop.overMicros)])]);

@@ -70,3 +70,45 @@ describe("a stop's words as the sentence after \"Rovara stopped this run.\"", ()
     for (const limit of [...BUDGET_LIMIT_KINDS, "other"]) expect(stopSentence(budgetExhaustedWords(limit))).not.toMatch(/^stopped:/iu);
   });
 });
+
+// OPENROUTER-LIVE PR3b: a call on the customer's own key is checked after it runs, so a limit can be passed by what that call cost. The typed stop carries by how much, and its words say it.
+describe("a stop that was passed by a call checked after it ran", () => {
+  it("reads the figure tolerantly: a whole number of micro-dollars on a limit a customer sets, nothing else", () => {
+    expect(readStop({ limit: "task", overMicros: 4_200_000 })).toEqual({ limit: "task", overMicros: 4_200_000 });
+    for (const overMicros of [-1, 1.5, "7", Number.NaN, 2e12, null]) expect(readStop({ limit: "task", overMicros })).toEqual({ limit: "task" });
+    expect(readStop({ limit: "from-the-future", overMicros: 5 })).toEqual({ limit: "other" });
+  });
+
+  it("the task's own words say the task went over (rounded up to the cent); the others say the limit was passed by the last call; both say the cost was not known in advance and what to do", () => {
+    expect(stopWords({ limit: "task", overMicros: 4_200_001 })).toBe("Stopped: this task went $4.21 over its limit because the last call's cost wasn't known in advance. A project admin, or a company owner or admin, can raise it on Spending limits; then choose Continue to resume.");
+    for (const limit of ["project", "org", "member"] as const) {
+      expect(stopWords({ limit, overMicros: 50_000 })).toBe("Stopped: your limit was passed by $0.05 by the last call, whose cost wasn't known in advance. A company owner or admin can raise it on Spending limits; then choose Continue to resume.");
+    }
+    expect(stopWords({ limit: "task", overMicros: 0 })).toContain("went $0.00 over");
+  });
+
+  it("without a figure, or on a limit with no such words, the words are the limit's own (unchanged)", () => {
+    for (const limit of BUDGET_LIMIT_KINDS) expect(stopWords({ limit })).toBe(budgetExhaustedWords(limit));
+    expect(stopWords({ limit: "company_day", overMicros: 5 })).toBe(budgetExhaustedWords("company_day"));
+    expect(stopWords({ limit: "other", overMicros: 5 })).toBe(BUDGET_EXHAUSTED_FAILURE_MESSAGE);
+  });
+
+  it("a workflow blocked with these words keeps its typed stop (the figure is stored with it), and a different block drops it", () => {
+    const now = "2026-11-29T00:00:00.000Z";
+    const stop = { limit: "task" as const, overMicros: 4_200_000 };
+    const running = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId: "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e6", ownerId: "a".repeat(64), now }), state: "RUNNING" });
+    const blocked = blockWorkflow(running, stopWords(stop), now, { stop });
+    expect(blocked.stop).toEqual(stop);
+    expect(workflowStopOf(blocked)).toEqual(stop);
+    expect(workflowStopOf({ ...blocked, blockReason: stopWords({ limit: "task" }) })).toBeUndefined();
+    expect(WorkflowSnapshotSchema.parse(blocked).stop).toEqual(stop);
+  });
+
+  it("the model runtime's error carries it: the message is the over-limit words and the stop has the figure", () => {
+    const error = new ModelBudgetExhaustedError("task", 4_200_000);
+    expect(error.message).toBe(stopWords({ limit: "task", overMicros: 4_200_000 }));
+    expect(error.stop).toEqual({ limit: "task", overMicros: 4_200_000 });
+    expect(new ModelBudgetExhaustedError("task").stop).toEqual({ limit: "task" });
+    expect(new ModelBudgetExhaustedError("other", 5).stop).toEqual({ limit: "other" });
+  });
+});

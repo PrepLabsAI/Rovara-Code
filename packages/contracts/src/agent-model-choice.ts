@@ -55,7 +55,7 @@ export const OfferedAgentModelsSchema = z.object({
   reviewerAccess: z.object({
     companyId: OrgIdSchema,
     companyLimitUsd: z.number().finite().min(0).max(1_000_000),
-    models: z.array(z.object({ model: z.string().regex(AGENT_MODEL_NAME), provider: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u) }).strict()).max(REVIEWER_ACCESS_MODELS_MAX),
+    models: z.array(z.object({ model: z.string().regex(AGENT_MODEL_NAME), provider: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u), ownKey: z.literal(true).optional() }).strict()).max(REVIEWER_ACCESS_MODELS_MAX),
   }).strict().optional(),
 }).strict().superRefine((list, context) => {
   if (new Set(list.models.map((entry) => entry.model)).size !== list.models.length) context.addIssue({ code: "custom", path: ["models"], message: "a model is listed once" });
