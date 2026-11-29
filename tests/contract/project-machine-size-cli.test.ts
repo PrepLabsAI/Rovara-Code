@@ -1,10 +1,9 @@
-// #1704: `rovara project machine-size <project>` against a scripted broker: feature-on card (with and without card lines,
-// peak memory present and absent), feature-off (NOT_AVAILABLE_HERE -> answer, exit 0), --json, no `set` subcommand, and refusals in the server's own words.
+// #1704: `rovara project machine-size <project>` against a scripted broker (the MEASURE answer: the pick and why, the suggested and chosen sizes, the x86 sizes offered; peak memory present and absent), feature-off (NOT_AVAILABLE_HERE -> answer, exit 0), --json, no `set` subcommand, and refusals in the server's own words.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MACHINE_STORED_ONLY_LINE, NOT_IN_A_COMPANY_MESSAGE } from "@agentx/contracts";
+import { NOT_IN_A_COMPANY_MESSAGE, machineReasonWords } from "@agentx/contracts";
 import { developerTokenKey, saveDeveloperEnvironment } from "../../packages/cli/src/developer/config.js";
 import { createCliProgram, executeCli } from "../../packages/cli/src/main.js";
 import { InMemoryTokenStore } from "../../packages/cli/src/token-store.js";
@@ -16,38 +15,35 @@ const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 
 const CHOICES = [
-  { id: "arm64-2-8", label: "ARM, 2 vCPU, 8 GB", costNote: "The standard size, about $0.09 an hour." },
-  { id: "arm64-4-16", label: "ARM, 4 vCPU, 16 GB", costNote: "About 2 times the cost of the standard size, about $0.17 an hour." },
-  { id: "x86_64-4-16", label: "x86, 4 vCPU, 16 GB", costNote: "About 2.5 times the cost of the standard size, about $0.22 an hour." },
+  { id: "x86_64-2-8", label: "x86, 2 vCPU, 8 GB", costNote: "The standard size, about $0.11 an hour." },
+  { id: "x86_64-4-16", label: "x86, 4 vCPU, 16 GB", costNote: "About 2 times the cost of the standard size, about $0.22 an hour." },
+  { id: "x86_64-8-32", label: "x86, 8 vCPU, 32 GB", costNote: "About 4 times the cost of the standard size, about $0.43 an hour." },
 ];
+/** The line the hosted route sends (`MACHINE_SIZE_LINE` in packages/broker/src/aws/developer-routes.ts). */
+const STORED_ONLY_LINE = "The next task of this project starts on the size shown as the pick. A chosen size is always used.";
 
-/** Exact hosted route response shape from packages/broker/src/aws/developer-routes.ts (`formatMachineSizeResponse`). */
+/** Exact hosted route response shape from packages/broker/src/aws/developer-routes.ts (`formatMachineSizeResponse`): a project admin chose 2/8; Rovara's own pick would be 4/16. */
 const HOSTED_MEASURED = {
   measuredPeakMemoryMiB: 6144,
   testTimeMs: 120_000,
-  suggestedSize: "arm64-4-16",
-  currentSize: "arm64-2-8",
-  storedOnlyLine: MACHINE_STORED_ONLY_LINE,
+  suggestedSize: "x86_64-4-16",
+  currentSize: "x86_64-2-8",
+  storedOnlyLine: STORED_ONLY_LINE,
   choices: CHOICES,
+  pick: { size: "x86_64-2-8", reason: { code: "admin_override" }, reasonWords: machineReasonWords("x86_64-2-8", { code: "admin_override" }) },
+  measuredRuns: 5,
 };
 
+/** A project nobody has measured and nobody chose for: the standard 2 vCPU / 8 GB size. */
 const HOSTED_UNMEASURED = {
   measuredPeakMemoryMiB: null,
   testTimeMs: null,
-  suggestedSize: null,
+  suggestedSize: "x86_64-2-8",
   currentSize: null,
-  storedOnlyLine: MACHINE_STORED_ONLY_LINE,
+  storedOnlyLine: STORED_ONLY_LINE,
   choices: CHOICES,
-};
-
-const CARD_WITH_LINES = {
-  ...HOSTED_MEASURED,
-  lines: [
-    "Suggested machine: ARM, 4 vCPU, 16 GB",
-    "Why: peak memory 6144 MiB; memory headroom 1.5x; peak memory includes file cache; suite 2 min; current chip retained; an ARM run does not prove x86 compatibility",
-    "Your choice: ARM, 2 vCPU, 8 GB",
-    MACHINE_STORED_ONLY_LINE,
-  ],
+  pick: { size: "x86_64-2-8", reason: { code: "unmeasured_default", runs: 0 }, reasonWords: machineReasonWords("x86_64-2-8", { code: "unmeasured_default", runs: 0 }) },
+  measuredRuns: 0,
 };
 
 type Call = { method: string; path: string; authorization: string | null };
@@ -86,38 +82,40 @@ describe("rovara project machine-size", () => {
     expect(h.errors()).toBe("");
     expect(h.text()).toBe([
       "Machine size for payments:",
-      "  Suggested size: arm64-4-16 (ARM, 4 vCPU, 16 GB)",
-      "  Chosen size: arm64-2-8 (ARM, 2 vCPU, 8 GB)",
+      "  Next task starts on: x86_64-2-8 (x86, 2 vCPU, 8 GB)",
+      "  A project admin chose this size (x86, 2 vCPU, 8 GB).",
+      "  Suggested size: x86_64-4-16 (x86, 4 vCPU, 16 GB)",
+      "  Chosen size: x86_64-2-8 (x86, 2 vCPU, 8 GB)",
+      "  Measured runs: 5",
       "  Measured peak memory: 6144 MiB",
       "  Measured test time: 2 min",
-      `  ${MACHINE_STORED_ONLY_LINE}`,
+      `  ${STORED_ONLY_LINE}`,
       "Offered sizes:",
-      "  * arm64-2-8  ARM, 2 vCPU, 8 GB — The standard size, about $0.09 an hour.",
-      "    arm64-4-16  ARM, 4 vCPU, 16 GB — About 2 times the cost of the standard size, about $0.17 an hour. (suggested)",
-      "    x86_64-4-16  x86, 4 vCPU, 16 GB — About 2.5 times the cost of the standard size, about $0.22 an hour.",
+      "  * x86_64-2-8  x86, 2 vCPU, 8 GB — The standard size, about $0.11 an hour.",
+      "    x86_64-4-16  x86, 4 vCPU, 16 GB — About 2 times the cost of the standard size, about $0.22 an hour. (suggested)",
+      "    x86_64-8-32  x86, 8 vCPU, 32 GB — About 4 times the cost of the standard size, about $0.43 an hour.",
       "Change the machine size on the Rovara web page.",
       "",
     ].join("\n"));
   });
 
-  it("prints card lines (headline, reasons, choice) without repeating the stored-only line when present", async () => {
-    const h = await cli(() => ({ body: CARD_WITH_LINES }));
+  it("says why the next task gets its size, in the server's own words, for a pick Rovara made from measured runs", async () => {
+    const reason = { code: "measured_memory", runs: 4, peakMemoryMiB: 9000 } as const;
+    const h = await cli(() => ({ body: { ...HOSTED_MEASURED, currentSize: null, pick: { size: "x86_64-4-16", reason, reasonWords: machineReasonWords("x86_64-4-16", reason) } } }));
     expect(await h.run(["project", "machine-size", "payments"]), h.errors()).toBe(0);
     const output = h.text();
-    expect(output).toContain("  Suggested machine: ARM, 4 vCPU, 16 GB");
-    expect(output).toContain("  Why: peak memory 6144 MiB; memory headroom 1.5x; peak memory includes file cache; suite 2 min; current chip retained; an ARM run does not prove x86 compatibility");
-    expect(output).toContain("  Your choice: ARM, 2 vCPU, 8 GB");
-    expect(output).toContain("  Suggested size: arm64-4-16 (ARM, 4 vCPU, 16 GB)");
-    expect(output).toContain("  Chosen size: arm64-2-8 (ARM, 2 vCPU, 8 GB)");
-    expect(output).toContain("  Measured peak memory: 6144 MiB");
-    expect(output.split(MACHINE_STORED_ONLY_LINE)).toHaveLength(2);
+    expect(output).toContain("  Next task starts on: x86_64-4-16 (x86, 4 vCPU, 16 GB)");
+    expect(output).toContain("  Based on 4 recent runs (typical peak 8.8 GB), this project needs more memory than the standard size: x86, 4 vCPU, 16 GB.");
+    expect(output).toContain("  Chosen size: none yet");
   });
 
-  it("omits measured peak memory and test time when absent, and shows none for unmeasured/unchosen sizes", async () => {
+  it("omits measured peak memory and test time when absent, and shows the standard size and no choice for an unmeasured, unchosen project", async () => {
     const h = await cli(() => ({ body: HOSTED_UNMEASURED }));
     expect(await h.run(["project", "machine-size", "payments"]), h.errors()).toBe(0);
     const output = h.text();
-    expect(output).toContain("  Suggested size: none (not measured)");
+    expect(output).toContain("  Next task starts on: x86_64-2-8 (x86, 2 vCPU, 8 GB)");
+    expect(output).toContain("  Not enough measured runs yet, so this project starts on the standard size (x86, 2 vCPU, 8 GB).");
+    expect(output).toContain("  Suggested size: x86_64-2-8 (x86, 2 vCPU, 8 GB)");
     expect(output).toContain("  Chosen size: none yet");
     expect(output).not.toContain("Measured peak memory");
     expect(output).not.toContain("Measured test time");
