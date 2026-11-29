@@ -9,7 +9,7 @@ import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
 import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
 import {
-  PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes,
+  PLAN_AUTO_REVISIONS_MAX, PLAN_REVISION_FINDINGS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, planRevisionFindings, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes,
   type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
 } from "../../developer/plan-self-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -54,8 +54,12 @@ export async function processPlanAnswer(
   // The automatic second run is spent once per document version (the version being written); an unreadable answer shares it with a plan the self-check sends back.
   const version = workflow.artifacts.filter((entry) => entry.type === kind).length + 1;
   const used = planRevisionsUsed(task.planSelfCheck, kind, version);
+  const revisedFor = planRevisionFindings(task.planSelfCheck, kind, version);
   const revisionLeft = used < PLAN_AUTO_REVISIONS_MAX && deps.planSelfCheck !== false;
-  const askAgain = (prompt: string): StepOutcome => ({ kind: "plan_again", prompt, selfCheck: { artifactType: kind, version, used: used + 1 } satisfies PlanSelfCheckState });
+  // The findings a revision was spent on go with the state, so the plan the revision produces can say why the first answer was sent back.
+  const askAgain = (prompt: string, revised: readonly PlanQualityFinding[] = []): StepOutcome => ({
+    kind: "plan_again", prompt, selfCheck: { artifactType: kind, version, used: used + 1, ...(revised.length === 0 ? {} : { revised: revised.slice(0, PLAN_REVISION_FINDINGS_MAX) }) } satisfies PlanSelfCheckState,
+  });
   const unreadable = (errors: string[]): StepOutcome => revisionLeft
     ? askAgain(planUnreadablePrompt(errors))
     : { kind: "plan_unreadable", errors: errors.slice(0, PLAN_UNREADABLE_ERRORS_MAX), category: planUnreadableCategory(errors), ...(used > 0 ? { autoRetried: true as const } : {}) };
@@ -102,7 +106,7 @@ export async function processPlanAnswer(
     }
     // Every Code planner is asked for the plan-quality members (the prompt carries the guidance), so every revisable finding counts.
     const revisable = autoRevisableFindings(findings, true);
-    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable));
+    if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), revisable);
   }
 
   const prefix = planDocumentPrefix(task, answer.artifact.id);
@@ -111,7 +115,7 @@ export async function processPlanAnswer(
   try {
     const record = PlanSelfCheckRecordSchema.parse({
       schemaVersion: 1, status: skipped === undefined ? "checked" : "not-checked", ...(skipped === undefined ? {} : { reason: skipped }), artifactId: answer.artifact.id, artifactSha256: sha256Of(read.canonical),
-      checkedAt: iso(deps), findings, notes, autoRevisions: used, ...(tried.length === 0 ? {} : { tried }),
+      checkedAt: iso(deps), findings, notes, autoRevisions: used, revisedFor, ...(tried.length === 0 ? {} : { tried }),
     });
     await putOnce(blobs, planSelfCheckKey(prefix), JSON.stringify(record), "application/json");
   } catch (error) {

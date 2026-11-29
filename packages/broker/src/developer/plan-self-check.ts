@@ -18,7 +18,7 @@ const ARTIFACT_TYPES = ["requirements", "design", "plan"] as const;
 export type PlanSelfCheckArtifactType = (typeof ARTIFACT_TYPES)[number];
 
 /** The most findings kept from a revision (the revision prompt names this many). */
-const PLAN_REVISION_FINDINGS_MAX = 8;
+export const PLAN_REVISION_FINDINGS_MAX = 8;
 
 /** Kept on the task record: which document version the automatic revision budget is for, and how much of it is spent. */
 export const PlanSelfCheckStateSchema = z.object({
@@ -30,6 +30,12 @@ export const PlanSelfCheckStateSchema = z.object({
   revised: z.array(PlanQualityFindingSchema).max(PLAN_REVISION_FINDINGS_MAX).optional(),
 }).strict();
 export type PlanSelfCheckState = z.infer<typeof PlanSelfCheckStateSchema>;
+
+/** The findings the revision of this document version was spent on; none (undefined) for a retry of an unreadable answer, another version's budget, or no budget. */
+export function planRevisionFindings(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): PlanQualityFinding[] | undefined {
+  const parsed = PlanSelfCheckStateSchema.safeParse(state);
+  return parsed.success && parsed.data.artifactType === artifactType && parsed.data.version === version ? parsed.data.revised : undefined;
+}
 
 /** The automatic revisions already spent on the version being written. A budget for another version (or none) is unspent. */
 export function planRevisionsUsed(state: unknown, artifactType: PlanSelfCheckArtifactType, version: number): number {
