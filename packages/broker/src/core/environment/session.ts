@@ -74,19 +74,7 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
   }
   await deps.requireNewWork?.(project);
   if (before.view.status === "running") throw agentXError("WORKSPACE_BUSY", SETUP_AGENT_BUSY);
-  const repositories = environmentRepositoriesOf(latest.definition.repositories);
-  const asked = parsed.data.repos;
-  const chosen = asked === undefined ? repositories : repositories.filter((repository) => asked.includes(repository.name));
-  if (chosen.length === 0 || (asked !== undefined && chosen.length !== new Set(asked).size)) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
-  let heads: ReadonlyMap<string, string>;
-  try { heads = await deps.heads(project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read the project's repositories just now. Try again."); }
-  const repos: Descriptor["repos"] = [];
-  for (const repository of chosen) {
-    const commit = heads.get(repository.name);
-    if (commit === undefined || !/^[a-f0-9]{40,64}$/u.test(commit)) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read the project's repositories just now. Try again.");
-    const saved = await readEnvironment(deps.store, deps.companyId, project, repository);
-    repos.push({ repo: repository.name, commit, startedFrom: saved.state === "set_up" ? "record" : "scan" });
-  }
+  const repos = await pinnedRepos(deps, project, latest.definition.repositories, parsed.data.repos);
   const environment: Descriptor = { reason: before.pointer === undefined ? "first" : "again", repos };
   let taskId: string;
   try {
@@ -97,6 +85,23 @@ export async function startEnvironmentSession(deps: EnvironmentSessionDeps, proj
     throw error;
   }
   return { status: 202, started: await startedOf(deps, project, taskId) };
+}
+
+/** The repositories the run covers (all code repositories, or the ones named), each pinned at its head now and marked by where it starts from. */
+async function pinnedRepos(deps: EnvironmentSessionDeps, project: string, stored: unknown, asked: readonly string[] | undefined): Promise<Descriptor["repos"]> {
+  const repositories = environmentRepositoriesOf(stored);
+  const chosen = asked === undefined ? repositories : repositories.filter((repository) => asked.includes(repository.name));
+  if (chosen.length === 0 || (asked !== undefined && chosen.length !== new Set(asked).size)) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
+  const unreadable = () => agentXError("RUNTIME_UNAVAILABLE", "Rovara could not read the project's repositories just now. Try again.");
+  const heads = await deps.heads(project).catch(() => { throw unreadable(); });
+  const pinned: Descriptor["repos"] = [];
+  for (const repository of chosen) {
+    const commit = heads.get(repository.name);
+    if (commit === undefined || !/^[a-f0-9]{40,64}$/u.test(commit)) throw unreadable();
+    const saved = await readEnvironment(deps.store, deps.companyId, project, repository);
+    pinned.push({ repo: repository.name, commit, startedFrom: saved.state === "set_up" ? "record" : "scan" });
+  }
+  return pinned;
 }
 
 async function startedOf(deps: EnvironmentSessionDeps, project: string, taskId: string): Promise<EnvironmentSessionStarted> {
@@ -241,6 +246,26 @@ function sourceFrom(scan: ScanRepo | undefined, text: string, where: "install" |
   return { kind: source.kind, ...(typeof source.detector === "string" ? { detector: source.detector } : {}), ...(typeof source.file === "string" ? { file: source.file } : {}), ...(quote === undefined ? {} : { quote }) };
 }
 
+/** The scan of the row's repository through the memo; one of another commit, or not `read`, says nothing about this row's lines. */
+async function scanOfRow(deps: Pick<RepoResultDeps, "scan">, run: RunScope, body: Pick<RepoResultBody, "repo" | "commit">): Promise<ScanRepo | undefined> {
+  const scan = await Promise.resolve(deps.scan?.(run.project, body.repo)).catch(() => undefined);
+  return scan !== undefined && scan.commit === body.commit && scan.state === "read" ? scan : undefined;
+}
+
+/** Each reported line with the broker's source (see the file header); a line a non-person source may not hold is dropped with a fixed note. */
+function assignSources(scan: ScanRepo | undefined, body: RepoResultBody, repositoryPath: string) {
+  const notes = [...body.notes.map((note) => redactText(note))];
+  let refused = false;
+  const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: Source }> => {
+    const source = sourceFrom(scan, line.text, where);
+    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...line, source }];
+    refused = true; notes.push(left); return [];
+  };
+  const install = body.install.flatMap((line) => keep(line, "install", "An install line was left out because it is not a plain command."));
+  const checks = body.checks.flatMap((check) => keep(check, "checks", "A check was left out because it is not a plain command."));
+  return { install, checks, notes, refused };
+}
+
 export interface RepoResultDeps { store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined }
 
 /**
@@ -254,23 +279,7 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   const task = (await deps.store.get(taskKey(run.taskId))) as (StoredDocument & Partial<TaskRecord>) | undefined;
   const pinned = task?.environmentRun?.repos.find((entry) => entry.repo === body.repo);
   if (pinned === undefined || pinned.commit !== body.commit) throw agentXError("CONFIG_INVALID", "the repository result is not for a repository this run was pinned to");
-  const repositoryPath = `repo/${body.repo}`;
-  let scan: ScanRepo | undefined;
-  try { scan = await deps.scan?.(run.project, body.repo); } catch { scan = undefined; }
-  // A scan of another commit says nothing about this row's lines.
-  if (scan !== undefined && (scan.commit !== body.commit || scan.state !== "read")) scan = undefined;
-  const notes = [...body.notes.map((note) => redactText(note))];
-  let refused = false;
-  const install = body.install.flatMap((line) => {
-    const source = sourceFrom(scan, line.text, "install");
-    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ text: line.text, source }];
-    refused = true; notes.push("An install line was left out because it is not a plain command."); return [];
-  });
-  const checks = body.checks.flatMap((check) => {
-    const source = sourceFrom(scan, check.text, "checks");
-    if (source.kind !== "agent" || !("problem" in lineProblem(check.text, repositoryPath, false))) return [{ ...check, source }];
-    refused = true; notes.push("A check was left out because it is not a plain command."); return [];
-  });
+  const { install, checks, notes, refused } = assignSources(await scanOfRow(deps, run, body), body, `repo/${body.repo}`);
   // A line the scan reported is plain by construction; the worker's own lines are checked again here.
   const verified = body.verified && !refused;
   const row = {

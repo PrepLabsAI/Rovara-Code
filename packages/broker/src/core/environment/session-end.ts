@@ -20,25 +20,33 @@ type End = NonNullable<TaskRecord["environmentRunEnd"]>;
 
 /** The end of the run, pure: which word and which fixed sentence. */
 export function environmentRunEndOf(task: Pick<TaskRecord, "setupAgentStop">, operation: { kind: string }, outcome: EnvironmentRunEndOutcome, at: string): End {
-  const failed = (stop: string, failure: string): End => ({ status: "failed", stop, failure, at });
-  if (operation.kind === "prepare") return failed("infrastructure", SETUP_AGENT_FAILURES.machine);
+  if (operation.kind === "prepare") return failedEnd("infrastructure", SETUP_AGENT_FAILURES.machine, at);
   // A person's Stop is the only cancel that reads as one; any other cancel is a run that could not go on.
   if (task.setupAgentStop !== undefined && (outcome.status === "CANCELLED" || outcome.status === "SUCCEEDED")) return { status: "stopped", stop: "stopped_by_person", failure: SETUP_AGENT_FAILURES.stopped_by_person, at };
-  if (outcome.status !== "SUCCEEDED") {
-    const refused = outcome.status === "FAILED" ? refusalOf(outcome.error) : undefined;
-    if (refused !== undefined) return failed("infrastructure", SETUP_AGENT_FAILURES[refused]);
-    const gateway = outcome.status === "FAILED" ? gatewayStopOfText(outcome.error) : undefined;
-    if (gateway !== undefined) return failed("infrastructure", SETUP_AGENT_FAILURES[gateway]);
-    if (outcome.status !== "CANCELLED" && outcome.stop !== undefined) return failed("budget_used", stopWords(outcome.stop));
-    return failed("infrastructure", SETUP_AGENT_FAILURES.infrastructure);
-  }
-  const answer = typeof outcome.result === "object" && outcome.result !== null ? (outcome.result as { environmentRunSummary?: unknown }).environmentRunSummary : undefined;
+  return outcome.status === "SUCCEEDED" ? endOfAnswer(outcome.result, at) : endOfFailure(outcome, at);
+}
+
+const failedEnd = (stop: string, failure: string, at: string): End => ({ status: "failed", stop, failure, at });
+
+/** A run that did not finish by itself: a refusal the worker made in a fixed sentence, a gateway stop, a spent limit (typed, never read from text), else "could not go on". */
+function endOfFailure(outcome: EnvironmentRunEndOutcome, at: string): End {
+  const refused = outcome.status === "FAILED" ? refusalOf(outcome.error) : undefined;
+  if (refused !== undefined) return failedEnd("infrastructure", SETUP_AGENT_FAILURES[refused], at);
+  const gateway = outcome.status === "FAILED" ? gatewayStopOfText(outcome.error) : undefined;
+  if (gateway !== undefined) return failedEnd("infrastructure", SETUP_AGENT_FAILURES[gateway], at);
+  if (outcome.status !== "CANCELLED" && outcome.stop !== undefined) return failedEnd("budget_used", stopWords(outcome.stop), at);
+  return failedEnd("infrastructure", SETUP_AGENT_FAILURES.infrastructure, at);
+}
+
+/** The worker's own small summary, read strictly: `done`, or a limit it met (anything unreadable is "unreadable"). */
+function endOfAnswer(result: unknown, at: string): End {
+  const answer = typeof result === "object" && result !== null ? (result as { environmentRunSummary?: unknown }).environmentRunSummary : undefined;
   const summary = EnvironmentRunSummarySchema.safeParse(answer);
-  if (!summary.success) return failed("infrastructure", SETUP_AGENT_FAILURES.unreadable);
+  if (!summary.success) return failedEnd("infrastructure", SETUP_AGENT_FAILURES.unreadable, at);
   const { stop, cannot } = summary.data;
   if (stop === "done") return { status: "done", stop, at };
-  if (cannot !== undefined && cannot in SETUP_AGENT_FAILURES) return failed("infrastructure", SETUP_AGENT_FAILURES[cannot as keyof typeof SETUP_AGENT_FAILURES]);
-  return failed(stop, stop === "changed_repository_files" ? SETUP_AGENT_FAILURES.changed_repository_files : SETUP_AGENT_FAILURES[stop]);
+  if (cannot !== undefined && cannot in SETUP_AGENT_FAILURES) return failedEnd("infrastructure", SETUP_AGENT_FAILURES[cannot as keyof typeof SETUP_AGENT_FAILURES], at);
+  return failedEnd(stop, SETUP_AGENT_FAILURES[stop], at);
 }
 
 /** Keeps the end once on the task (`setIfAbsent`: a repeat of the worker's result changes nothing). A task that is not an environment run, or an operation that is not the run's own, writes nothing. */

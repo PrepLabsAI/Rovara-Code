@@ -118,20 +118,22 @@ export function repoReadiness(input: { row?: { outcome?: string | undefined; ver
  */
 export function todosOf(input: { status: (typeof SESSION_STATUSES)[number]; repos: ReadonlyArray<{ repo: string; hasRow: boolean; fixed?: boolean }> }): SessionTodo[] {
   const running = input.status === "running";
-  const ended = (hasRow: boolean): SessionTodo["state"] => (hasRow ? "done" : "skipped");
-  const todos: SessionTodo[] = [];
-  const anyRow = input.repos.some((repo) => repo.hasRow);
-  todos.push({ id: "scan", label: "Read each repository's own files and CI", state: anyRow || !running ? "done" : "doing" });
-  let current = running; // the first repository without a row is the one being worked on
-  for (const repo of input.repos) {
-    const state = repo.hasRow ? "done" : running ? (current ? "doing" : "todo") : "skipped";
-    if (!repo.hasRow && running && current) current = false;
-    todos.push({ id: `install:${repo.repo}`, label: `Run the install lines of ${repo.repo}`, state });
-    if (repo.fixed === true) todos.push({ id: `fix:${repo.repo}`, label: `Fix what failed in ${repo.repo}`, state: "done" });
-    todos.push({ id: `verify:${repo.repo}`, label: `Check ${repo.repo} on a clean copy`, state: repo.hasRow ? "done" : state === "doing" ? "todo" : running ? "todo" : ended(repo.hasRow) });
-  }
-  todos.push({ id: "report", label: "Report what is ready", state: input.status === "done" ? "done" : running && input.repos.length > 0 && input.repos.every((repo) => repo.hasRow) ? "doing" : running ? "todo" : "skipped" });
-  return todos;
+  // The first repository without a row is the one being worked on.
+  const current = running ? input.repos.findIndex((repo) => !repo.hasRow) : -1;
+  const stateOf = (index: number, hasRow: boolean, working: SessionTodo["state"]): SessionTodo["state"] => (hasRow ? "done" : !running ? "skipped" : index === current ? working : "todo");
+  const perRepo = input.repos.flatMap((repo, index): SessionTodo[] => [
+    { id: `install:${repo.repo}`, label: `Run the install lines of ${repo.repo}`, state: stateOf(index, repo.hasRow, "doing") },
+    ...(repo.fixed === true ? [{ id: `fix:${repo.repo}`, label: `Fix what failed in ${repo.repo}`, state: "done" as const }] : []),
+    { id: `verify:${repo.repo}`, label: `Check ${repo.repo} on a clean copy`, state: stateOf(index, repo.hasRow, "todo") },
+  ]);
+  const scan: SessionTodo = { id: "scan", label: "Read each repository's own files and CI", state: input.repos.some((repo) => repo.hasRow) || !running ? "done" : "doing" };
+  return [scan, ...perRepo, { id: "report", label: "Report what is ready", state: reportState(input.status, input.repos.length > 0 && input.repos.every((repo) => repo.hasRow)) }];
+}
+
+function reportState(status: (typeof SESSION_STATUSES)[number], allRows: boolean): SessionTodo["state"] {
+  if (status === "done") return "done";
+  if (status !== "running") return "skipped";
+  return allRows ? "doing" : "todo";
 }
 
 export const ENVIRONMENT_SESSION_EXAMPLE: EnvironmentRunView = {
