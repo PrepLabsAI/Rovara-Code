@@ -5,6 +5,7 @@ import { denyNetwork } from "./model-gateway-no-network.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
+import { binding } from "../../packages/model-gateway/src/limits.js";
 import { InMemoryMeter, type Meter, type MeterScope, type ReserveResult } from "../../packages/model-gateway/src/meter.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -103,5 +104,20 @@ describe("raising a cap never turns a pass into a stop (property, in-memory mete
       const second = await (await build()).reserve({ scope, caps: larger, estimateMicros: estimate });
       if (first.ok) expect(second.ok, `round ${String(round)}: caps ${JSON.stringify(caps)} passed, ${JSON.stringify(larger)} stopped`).toBe(true);
     }
+  });
+});
+
+describe("the tie order is written down, not an accident of row order", () => {
+  const rows = ["task", "person", "project", "upkeep", "company"] as const;
+  const tie = (item: (typeof rows)[number], held = false) => ({ item, held, headroomMicros: -2 });
+  it("at equal headroom the narrower row is named, for every pair of rows, in either input order", () => {
+    rows.forEach((narrower, i) => rows.slice(i + 1).forEach((broader) => {
+      expect(binding([tie(narrower), tie(broader)])?.item, `${narrower} before ${broader}`).toBe(narrower);
+      expect(binding([tie(broader), tie(narrower)])?.item, `${broader} listed first`).toBe(narrower);
+    }));
+  });
+  it("the same order holds among rows that fail only because other calls' holds are open", () => {
+    expect(binding([tie("company", true), tie("project", true)])).toMatchObject({ item: "project", held: true });
+    expect(binding([tie("project", true), tie("company", true)])).toMatchObject({ item: "project", held: true });
   });
 });
