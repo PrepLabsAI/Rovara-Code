@@ -338,6 +338,11 @@ class SeededPreparationFailure extends Error {
   constructor(readonly step: "checkout" | "setup", readonly original: unknown) { super(original instanceof Error ? original.message : "workspace preparation failed"); }
 }
 
+/** The private install step's `registriesWithheld` flag, present only when the broker withheld the company's registries. */
+function withheldFlag(options: PrepareWorkspaceOptions): { registriesWithheld?: true } {
+  return options.registriesWithheld === true ? { registriesWithheld: true } : {};
+}
+
 async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<PreparationManifest> {
   const project = StoredProjectDefinitionSchema.parse(options.project);
   const rootPath = resolve(options.rootPath);
@@ -483,7 +488,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // Private packages P2a: the install container, after the clone and the meta repository and before anything of the repository runs (a devcontainer, test services, a setup or readiness command, any sandbox).
     manifest = await writeManifest(canonicalRoot, withoutFailure({
       ...manifest,
-      ...await runPrivateInstallStep({ options: options.privateInstall, readOnly, rootPath: canonicalRoot, repositories: project.repositories, registries: companyRegistries, ...(options.registriesWithheld === true ? { registriesWithheld: true as const } : {}), hasDevcontainer: target !== undefined, previous: manifest.privateInstall, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic }),
+      ...await runPrivateInstallStep({ options: options.privateInstall, readOnly, rootPath: canonicalRoot, repositories: project.repositories, registries: companyRegistries, ...withheldFlag(options), hasDevcontainer: target !== undefined, previous: manifest.privateInstall, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic }),
     }));
 
     if (readOnly) {

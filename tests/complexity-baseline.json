@@ -984,7 +984,7 @@
     "packages/worker/src/knowledge/session.ts": 20,
     "packages/worker/src/knowledge/skills.ts": 39,
     "packages/worker/src/knowledge/source.ts": 13,
-    "packages/worker/src/main.ts": 41,
+    "packages/worker/src/main.ts": 39,
     "packages/worker/src/maintain-pull-request.ts": 81,
     "packages/worker/src/model-bridge-ledger.ts": 2,
     "packages/worker/src/model-bridge.ts": 63,
