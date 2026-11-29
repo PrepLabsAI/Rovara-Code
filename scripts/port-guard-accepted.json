@@ -3,12 +3,6 @@
   "comment": "Findings the port guard accepts, each pinned to one file's exact content (its git blob id at the tip): any change to the file flags it again, and an entry whose file changed or is gone is itself a finding (accepted-stale). Only cloud-aws and secret findings can be listed. CI reads this file from code/next, never from the pull request. Editing it is a guard edit, reviewed by hand.",
   "accepted": [
     {
-      "path": "packages/broker/src/aws/channel-api-lambda.ts",
-      "rule": "cloud-aws",
-      "blob": "c74edd8c4fa4140ce60c101d71765aa32bfd62e0",
-      "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
-    },
-    {
       "path": "packages/broker/src/aws/channel-commands.ts",
       "rule": "cloud-aws",
       "blob": "11d7bf99d9030d0fcdd131f5aa28adc4c326b0ca",
@@ -31,18 +25,6 @@
       "rule": "cloud-aws",
       "blob": "eb4c09255d3468bfb08d4b16d183f5444dcb59b1",
       "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync); re-pinned to #1036's version (the Slack thread_messages read, L4-SRC-SL) by owner DEC 254zzz44"
-    },
-    {
-      "path": "packages/broker/src/aws/slack-channel-presses.ts",
-      "rule": "cloud-aws",
-      "blob": "27c2d787f6be2e60e0368815489c9527827936fb",
-      "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
-    },
-    {
-      "path": "packages/broker/src/aws/slack-channel-router.ts",
-      "rule": "cloud-aws",
-      "blob": "74927e4f5ee17999b1d82046e3b1caaa1bee3d4c",
-      "reason": "owner decision 2026-11-12: AWS files already public on mainline (spec 062, brought in by the mainline sync)"
     },
     {
       "path": "packages/broker/src/aws/slack-directory-channel.ts",
@@ -69,16 +51,10 @@
       "reason": "owner decision 2026-11-12: AWS files already public on mainline (DEC 137; byte-identical to mainline 508fea812, brought in by the mainline sync)"
     },
     {
-      "path": "tests/contract/sign-in-access-check.test.ts",
+      "path": "tests/contract/init-ui-cli.test.ts",
       "rule": "secret",
-      "blob": "b2273085a7d0453705661b8cf04039a400b2bd7c",
-      "reason": "mainline commit fcc0206a, fake test value"
-    },
-    {
-      "path": "tests/contract/sign-in-client-flows.test.ts",
-      "rule": "secret",
-      "blob": "1102194a5b90f91e0c4a401a5fae376121d3ab85",
-      "reason": "mainline commit f435d777, fake test value"
+      "blob": "d8ecbae8a877d19ab98eedda88e294809a4abbba",
+      "reason": "mainline commit 92a470de, fake test value (history only: #1649 left the harness's fake Slack client secret literal beside a variable named secret; the tip already uses the SLACK_CLIENT_SECRET constant, f281da806; public history cannot be rewritten)"
     }
   ]
 }
