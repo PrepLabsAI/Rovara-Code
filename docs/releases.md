@@ -86,8 +86,12 @@ directly for that environment name would have produced (FR-012).
 4. When publishing is enabled, more jobs run in order:
    - **images**: builds and pushes the two container images, then reads back the digest the
      registry itself reports (not just what the build produced) before trusting it.
-   - **release**: builds the release directory, verifies it, and creates a GitHub release titled
-     "Rovara X.Y.Z" with `release.json` and a tarball of the whole directory attached.
+   - **release-build** and **release**: `release-build` holds no write right (`contents: read`): it builds the
+     release directory, verifies it, and hands over the tarball of the whole directory, `release.json`, the
+     tag's release notes and a sha256 list. `release` is the only job with `contents: write`, and it runs no
+     repository or dependency code: it checks the files against the list the build job reported and against
+     the exact file set, then creates the GitHub release titled "Rovara X.Y.Z" with the tarball and
+     `release.json` attached.
    - **npm-pack** and **npm**: the CLI is packed in one job and published in another. `npm-pack` holds no
      publish right: it runs `npm ci`, the build and `npm run release:pack-cli`, and hands over the one
      tarball and its sha256. `npm` is the only job that holds the npm OIDC token, and it runs no
@@ -112,8 +116,7 @@ directly for that environment name would have produced (FR-012).
      step that builds, and the executor image is smoke-tested and pushed as the same loaded image. The job
      installs and builds the repository before any AWS credential exists, and downloads no tool of its own
      (the smoke test runs the lockfile's `tsx`, `npx --no-install`). Dockerfile steps run inside the build
-     containers, which are not given the credential. The `release` job (the GitHub release) still builds
-     the repository with `contents: write`.
+     containers, which are not given the credential.
 5. The version always comes from the tag name. There is no way to type a different version by
    hand, even when re-running the workflow manually. A manual run must still be started from a
    tag, or it fails immediately with a clear error.
@@ -239,7 +242,7 @@ place; this records what it is, so a change to any piece can be made deliberatel
   images job, are not run again, and their results are reused.
 - If only the npm job failed, "Re-run failed jobs" simply retries the publish from the tarball the
   pack job already made (the artifacts are kept 7 days; after that, re-run the whole workflow from the
-  tag). The same holds for the Code API package and the installer upload. Nothing else runs again.
+  tag). The same holds for the GitHub release, the Code API package and the installer upload. Nothing else runs again.
 - The one case that needs cleanup: the release job itself failing after it created the GitHub
   release (`gh release create` is its last step, so this is rare). A re-run then reports that the
   release already exists. `gh release create` publishes a real release, not a draft. To redo that

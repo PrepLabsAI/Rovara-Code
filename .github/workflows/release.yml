@@ -304,12 +304,17 @@ jobs:
             echo "$image=$repo@$registry_digest" >> "$GITHUB_OUTPUT"
           done
 
-  release:
+  # The GitHub release is a pair of jobs like the npm packages and the installer below: `release-build` runs the repository's and its dependencies' code and holds no
+  # write right (`contents: read`); `release` holds `contents: write`, runs no repository code (no checkout, no `npm ci`, no build, no cache) and only creates the release
+  # from the files the build job prepared, after checking them against the build job's own output.
+  release-build:
     needs: images
     # #1570: as `images`, on the direct need's result.
     if: "!cancelled() && needs.images.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
     runs-on: blacksmith-4vcpu-ubuntu-2604
-    permissions: { contents: write }
+    permissions: { contents: read }
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
@@ -320,21 +325,75 @@ jobs:
       # output, which is gitignored: without this, a fresh checkout fails with
       # ERR_MODULE_NOT_FOUND before release:build even starts.
       - run: npm run build
-      - env:
+      - id: build
+        env:
           VERSION: ${{ github.ref_name }}
           WORKER: ${{ needs.images.outputs.worker }}
           SLACK: ${{ needs.images.outputs.slack }}
           EXECUTOR: ${{ needs.images.outputs.executor }}
           GATEWAY: ${{ needs.images.outputs.gateway }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${VERSION#v}"
           executor_flag=()
           if [ -n "$EXECUTOR" ]; then executor_flag=(--executor-image "$EXECUTOR"); fi
           npm run release:build -- --version "$VERSION" --out "$RUNNER_TEMP/release" --worker-image "$WORKER" --slack-image "$SLACK" --gateway-image "$GATEWAY" "${executor_flag[@]}"
           npm run release:verify -- "$RUNNER_TEMP/release"
-          (cd "$RUNNER_TEMP/release" && tar -czf "$RUNNER_TEMP/agentx-$VERSION.tar.gz" .)
-          gh release create "v$VERSION" --verify-tag --title "Rovara $VERSION" --notes-from-tag "$RUNNER_TEMP/agentx-$VERSION.tar.gz" "$RUNNER_TEMP/release/release.json"
+          # The three files the release carries, alone in one folder: the tarball of the whole directory, release.json, and the release notes. gh's
+          # `--notes-from-tag` reads the tag from a local git repository and refuses `--repo`, which the publishing job (no checkout) needs, so the notes are read here,
+          # from this checkout's tag, the same way gh reads them (`git tag --list <tag> --format=%(contents)`), and handed over as a file.
+          out="$RUNNER_TEMP/release-files"
+          mkdir "$out"
+          (cd "$RUNNER_TEMP/release" && tar -czf "$out/agentx-$VERSION.tar.gz" .)
+          cp "$RUNNER_TEMP/release/release.json" "$out/release.json"
+          git tag --list "v$VERSION" --format='%(contents)' > "$out/release-notes.txt"
+          # SHA256SUMS lists those files; its own sha256 goes out as a job output, a second channel from the artifact.
+          (cd "$out" && sha256sum agentx-"$VERSION".tar.gz release.json release-notes.txt > SHA256SUMS && echo "sums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: release-build
+    # #1570: as `images`, on the direct need's result (`release-build` itself needs `images` and the same variable).
+    if: "!cancelled() && needs.release-build.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+      # Exactly the four files, and every one of them matches the manifest the build job reported.
+      - name: Check the release files
+        env:
+          VERSION: ${{ github.ref_name }}
+          SUMS: ${{ needs.release-build.outputs.sums }}
+        run: |
+          VERSION="${VERSION#v}"
+          cd "$RUNNER_TEMP/release-files"
+          if [[ ! "$SUMS" =~ ^[0-9a-f]{64}$ ]] || ! echo "$SUMS  SHA256SUMS" | sha256sum --check --strict -; then
+            echo "::error::SHA256SUMS does not match the sha256 the build job reported" >&2
+            exit 1
+          fi
+          sha256sum --check --strict SHA256SUMS
+          expected=$(printf '%s\n' "agentx-$VERSION.tar.gz" release-notes.txt release.json SHA256SUMS | LC_ALL=C sort)
+          found=$(find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)
+          if [ "$found" != "$expected" ]; then
+            echo "::error::the release artifact is not exactly: $(echo $expected)" >&2
+            exit 1
+          fi
+          for file in agentx-"$VERSION".tar.gz release-notes.txt release.json SHA256SUMS; do test -f "$file" && test ! -L "$file"; done
+      - env:
+          VERSION: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${VERSION#v}"
+          dir="$RUNNER_TEMP/release-files"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Rovara $VERSION" --notes-file "$dir/release-notes.txt" "$dir/agentx-$VERSION.tar.gz" "$dir/release.json"
 
   # The npm packages and the installer are each a pair of jobs: a `*-pack` job that runs the repository's and its dependencies' code (npm ci, build, pack) and holds
   # no publish right, and a publish job that holds the right (npm: an OIDC token; installer: the AWS role) and runs no repository code. The publish job has no

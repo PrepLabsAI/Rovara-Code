@@ -61,8 +61,8 @@ describe("release workflow", () => {
     const wf = await workflow();
     // #1570: each publishing job waits on its direct need's own result, never on the implicit success(), which is false whenever an earlier job in the
     // chain was skipped (a reused CI proof skips typecheck, lint and test-shards on purpose). A failed, skipped or cancelled direct need still stops it.
-    // The npm packages and the installer are each a pack job (no publish right) and a publish job behind it; the pack jobs wait on `release`.
-    const chain = { images: "test", release: "images", "npm-pack": "release", npm: "npm-pack", "npm-code-api-pack": "release", "npm-code-api": "npm-code-api-pack", "installer-pack": "release" } as const;
+    // The GitHub release, the npm packages and the installer are each a build job (no publish right) and a publish job behind it; the pack jobs wait on `release`.
+    const chain = { images: "test", "release-build": "images", release: "release-build", "npm-pack": "release", npm: "npm-pack", "npm-code-api-pack": "release", "npm-code-api": "npm-code-api-pack", "installer-pack": "release" } as const;
     for (const [name, need] of Object.entries(chain)) {
       expect(wf.jobs[name]?.needs, name).toBe(need);
       const condition = wf.jobs[name]?.if ?? "";
@@ -170,16 +170,16 @@ describe("release workflow", () => {
     expect(wf.jobs["npm-code-api"]?.permissions).toEqual({ contents: "read", "id-token": "write" });
     expect(wf.jobs.installer?.permissions).toEqual({ contents: "read", "id-token": "write" });
     // The jobs that run the repository's and its dependencies' code to prepare a publish hold no publish right: no OIDC token, no AWS role.
-    for (const name of ["npm-pack", "npm-code-api-pack", "installer-pack"]) {
+    for (const name of ["release-build", "npm-pack", "npm-code-api-pack", "installer-pack"]) {
       expect(wf.jobs[name]?.permissions, name).toEqual({ contents: "read" });
       expect(wf.jobs[name]?.steps.some((s) => s.uses?.startsWith("aws-actions/")), name).toBe(false);
     }
   });
 
-  it("gives the jobs that hold npm's or AWS's publish right no repository or dependency code: no checkout, no install, no build, no cache, and the pack job's artifact checked before use", async () => {
+  it("gives the jobs that hold the GitHub release's write right, npm's or AWS's publish right no repository or dependency code: no checkout, no install, no build, no cache, and the pack job's artifact checked before use", async () => {
     const wf = await workflow();
     const nodeVersion = (await readFile(".node-version", "utf8")).trim();
-    for (const name of ["npm", "npm-code-api", "installer"]) {
+    for (const name of ["release", "npm", "npm-code-api", "installer"]) {
       const steps = wf.jobs[name]!.steps;
       expect(steps.some((s) => s.uses?.startsWith("actions/checkout")), name).toBe(false);
       // The one pinned npm install is the only thing these jobs install.
@@ -202,6 +202,20 @@ describe("release workflow", () => {
       expect(step.run!.indexOf("sha256sum --check"), publish).toBeLessThan(step.run!.indexOf("npm publish"));
       expect(step.run, publish).not.toContain("*.tgz");
     }
+    // The release job checks the build job's files (its sums output, then the exact file set) and then runs only `gh release create`, against the repository by name.
+    const releaseSteps = wf.jobs.release!.steps;
+    const releaseCheck = releaseSteps.findIndex((s) => s.name === "Check the release files");
+    const releaseCreate = releaseSteps.findIndex((s) => (s.run ?? "").includes("gh release create"));
+    expect(releaseCheck).toBeGreaterThanOrEqual(0);
+    expect(releaseCheck).toBeLessThan(releaseCreate);
+    expect(releaseSteps[releaseCheck]!.env?.SUMS).toBe("${{ needs.release-build.outputs.sums }}");
+    expect(releaseSteps[releaseCheck]!.run).toContain("sha256sum --check --strict SHA256SUMS");
+    const create = releaseSteps[releaseCreate]!.run!;
+    expect(create).toContain('--repo "$GITHUB_REPOSITORY"');
+    expect(create).toContain("--verify-tag");
+    expect(create).toContain('--notes-file "$dir/release-notes.txt"');
+    expect(create).not.toContain("--notes-from-tag");
+    expect(releaseSteps.slice(releaseCreate + 1)).toEqual([]);
     const installerSteps = wf.jobs.installer!.steps;
     const checkIndex = installerSteps.findIndex((s) => s.name === "Check the installer files");
     const credentialsIndex = installerSteps.findIndex((s) => s.uses?.startsWith("aws-actions/configure-aws-credentials"));
@@ -251,9 +265,13 @@ describe("release workflow", () => {
     expect(push).toContain("exit 1");
     expect(push).toContain("@$registry_digest");
 
-    const release = wf.jobs.release!.steps.map((s) => s.run ?? "").join("\n");
+    const release = wf.jobs["release-build"]!.steps.map((s) => s.run ?? "").join("\n");
+    const createRelease = wf.jobs.release!.steps.map((s) => s.run ?? "").join("\n");
     expect(release.indexOf("release:verify")).toBeGreaterThan(release.indexOf("release:build"));
-    expect(release.indexOf("gh release create")).toBeGreaterThan(release.indexOf("release:verify"));
+    // The release is created by the other job, and only from what the verified build left behind.
+    expect(release).not.toContain("gh release create");
+    expect(wf.jobs.release!.needs).toBe("release-build");
+    expect(createRelease).toContain("gh release create");
     expect(release).toContain('--worker-image "$WORKER"');
     // The browser executor ships with every release, built for linux/arm64 from its own Dockerfile and pinned by the same
     // registry-confirmed digest as the worker, and recorded in release.json for the runtime stack to take.
@@ -266,13 +284,14 @@ describe("release workflow", () => {
     // The flag is passed only when the images job produced an executor digest.
     expect(release).toContain('if [ -n "$EXECUTOR" ]; then executor_flag=(--executor-image "$EXECUTOR"); fi');
     expect(release).toContain('"${executor_flag[@]}"');
-    expect(wf.jobs.release!.steps.some((s) => s.env?.EXECUTOR === "${{ needs.images.outputs.executor }}")).toBe(true);
+    expect(wf.jobs["release-build"]!.steps.some((s) => s.env?.EXECUTOR === "${{ needs.images.outputs.executor }}")).toBe(true);
     // Issue #1554: the self-hosted Model Gateway image ships with every release (linux/arm64) and is passed to release:build.
     expect(wf.jobs.images!.outputs?.gateway).toBe("${{ steps.push.outputs.gateway }}");
     expect(push).toContain("environments/model-gateway/Dockerfile");
     expect(release).toContain('--gateway-image "$GATEWAY"');
-    expect(wf.jobs.release!.steps.some((s) => s.env?.GATEWAY === "${{ needs.images.outputs.gateway }}")).toBe(true);
+    expect(wf.jobs["release-build"]!.steps.some((s) => s.env?.GATEWAY === "${{ needs.images.outputs.gateway }}")).toBe(true);
     expect(wf.jobs.release!.steps.some((s) => s.env?.GH_TOKEN === "${{ github.token }}")).toBe(true);
+    expect(wf.jobs["release-build"]!.steps.some((s) => s.env?.GH_TOKEN !== undefined)).toBe(false);
   });
 
   it("smoke-tests the executor image under its production sandbox before it is pushed, and pushes the very image it tested", async () => {
@@ -431,7 +450,7 @@ describe("release workflow", () => {
 
   it("does not persist a git credential after checkout in every job that checks out", async () => {
     const wf = await workflow();
-    for (const name of ["images", "release", "npm-pack", "npm-code-api-pack", "installer-pack"]) {
+    for (const name of ["images", "release-build", "npm-pack", "npm-code-api-pack", "installer-pack"]) {
       const checkout = wf.jobs[name]!.steps.find((s) => s.uses?.startsWith("actions/checkout"));
       expect(checkout, name).toBeDefined();
       expect(checkout!.with?.["persist-credentials"], name).toBe(false);
