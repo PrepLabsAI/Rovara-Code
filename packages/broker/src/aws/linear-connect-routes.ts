@@ -18,7 +18,7 @@
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { sessionBindingOf } from "../developer/session-binding.js";
-import { agentXError, AgentXError, AgentXNameSchema, ON_THE_WEBSITE_MESSAGE, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
+import { routeNotServed, agentXError, AgentXError, AgentXNameSchema, ON_THE_WEBSITE_MESSAGE, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -167,9 +167,9 @@ export async function routeLinearConnect(ctx: LinearConnectContext, caller: Deve
   if (url.pathname === LINEAR_CONNECT_PATH) {
     if (request.method === "GET") return readStatus(ctx, member.companyId);
     if (request.method === "DELETE") return disconnect(ctx, member, caller.developerId, caller.webApp === true);
-    throw agentXError("NOT_FOUND", "not found");
+    throw routeNotServed("not found");
   }
-  if (request.method !== "POST") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "POST") throw routeNotServed("not found");
 
   if (url.pathname === CONNECT) {
     if (!isAdmin(member)) throw agentXError("FORBIDDEN", CONNECT_ADMIN_ONLY);
@@ -204,7 +204,7 @@ export async function routeLinearConnect(ctx: LinearConnectContext, caller: Deve
     await sweepLinksOnFirstConnect(ctx, member.companyId, outcome.outcome);
     return { status: "connected" as const, reconnected: outcome.outcome === "reconnected", workspace: { id: workspace.id, name: workspace.name, urlKey: workspace.urlKey } };
   }
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 /** Any member: the company's connection, who connected it and when. No token, ever; a name only of someone still in the company. */
@@ -260,7 +260,7 @@ async function companyTeams(ctx: LinearConnectContext, companyId: string) {
  * a missing one are the same 404; a project member who is not its admin gets the fixed 403.
  */
 async function projectRoute(ctx: LinearConnectContext, member: z.infer<typeof Membership>, personId: string, rawProject: string, request: AdaptedHttpRequest): Promise<unknown> {
-  if (request.method !== "GET" && request.method !== "PUT" && request.method !== "DELETE") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "GET" && request.method !== "PUT" && request.method !== "DELETE") throw routeNotServed("not found");
   let project: string;
   try { project = decodeURIComponent(rawProject); } catch { throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);

@@ -10,7 +10,7 @@
 //      pull request path is gone) is 202 IGNORED with no read or write.
 //
 // A delivery that fails step 1 or 3 does no work and no write. Everything signed that maps to nothing is 202 (GitHub's delivery list stays clean); a bad signature stays 403 (the attack signal, alarmed).
-import { AgentXError } from "@agentx/contracts";
+import { errorBody, AgentXError } from "@agentx/contracts";
 import { verifyGithubWebhookSignature } from "../plugins/code-host/github/signature.js";
 import { GITHUB_CORE_EVENTS, isGithubCoreEvent, receiveCoreGithubWebhook, type GithubCoreWebhookInput } from "./github-core-webhooks.js";
 import { isGithubInstallationEvent } from "./github-lifecycle.js";
@@ -42,7 +42,7 @@ export interface GithubWebhookRouteInput {
 
 export interface GithubWebhookRouteAnswer { status: number; body: unknown }
 
-const failure = (status: number, code: string, message: string): GithubWebhookRouteAnswer => ({ status, body: { error: { code, message } } });
+const failure = (status: number, code: string, message: string): GithubWebhookRouteAnswer => ({ status, body: errorBody({ code, message }) });
 const NOT_CONFIGURED = (): GithubWebhookRouteAnswer => failure(503, "RUNTIME_UNAVAILABLE", "GitHub webhook handling is not configured");
 
 /** Shape checks that read nothing: undefined when the request is well formed. `reason` is the metric word (a missing or malformed signature counts as an invalid one: the attack signal). */

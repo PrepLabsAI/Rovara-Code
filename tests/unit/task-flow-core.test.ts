@@ -182,7 +182,7 @@ describe("the task routes", () => {
     const taskId = (created?.body as { task: { taskId: string } }).task.taskId;
     expect((await handleTaskRoute(h.flow, { method: "POST", path: "/v1/dev/tasks", body, caller: h.owner }))?.status).toBe(200);
     expect((await handleTaskRoute(h.flow, { method: "GET", path: `/v1/dev/tasks/${taskId}`, caller: h.owner }))?.status).toBe(200);
-    expect(await handleTaskRoute(h.flow, { method: "GET", path: `/v1/dev/tasks/${taskId}`, caller: h.guest })).toEqual({ status: 404, body: { error: { code: "TASK_NOT_FOUND", message: "no such task" } } });
+    expect(await handleTaskRoute(h.flow, { method: "GET", path: `/v1/dev/tasks/${taskId}`, caller: h.guest })).toEqual({ status: 404, body: { error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } } });
     expect(((await handleTaskRoute(h.flow, { method: "GET", path: "/v1/dev/tasks", caller: h.owner }))?.body as { tasks: unknown[] }).tasks).toHaveLength(1);
     expect(((await handleTaskRoute(h.flow, { method: "POST", path: `/v1/dev/tasks/${taskId}/close`, caller: h.owner }))?.body as { task: { status: string } }).task.status).toBe("CLOSED");
     expect((await handleTaskRoute(h.flow, { method: "POST", path: "/v1/dev/tasks", body: "{not json", caller: h.owner }))?.status).toBe(400);

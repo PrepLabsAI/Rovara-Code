@@ -10,7 +10,7 @@
 //   - A company owner or admin, or the project's administrator, sees the list and may dismiss. `canStart` is true only when that person ALSO holds the right to start work on the project (the engine's `mayStart`, then the
 //     start's own check): a company admin with no grant on the project sees and dismisses, and gets the fixed 403 on Start. The work is the presser's: they start it, they pay.
 //   - A ticket id that is not this project's waiting ticket (another project's, another company's, started, unknown) is one 404. Fixed words throughout, never the request's own.
-import { AgentXError, INTAKE_WAIT_REASON_WORDS, IntakeDismissBodySchema, IntakeStartBodySchema, WikiProjectSchema, agentXError, type IntakeWaitingList, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, INTAKE_WAIT_REASON_WORDS, IntakeDismissBodySchema, IntakeStartBodySchema, WikiProjectSchema, agentXError, type IntakeWaitingList, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import type { SetupRunStanding } from "./setup-run-routes.js";
@@ -50,7 +50,7 @@ export function isIntakePath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const manages = (standing: SetupRunStanding): boolean => standing?.access === "manage" && (standing.basis === "company-owner" || standing.basis === "company-admin" || standing.basis === "project-admin");
 
 export interface HostedIntakeAppInput {
@@ -122,7 +122,7 @@ export async function routeHostedIntake(input: HostedIntakeAppInput): Promise<Br
     const act = ACT_PATH.exec(input.path);
     const list = act === null ? LIST_PATH.exec(input.path) : null;
     const rawProject = (act ?? list)?.[1];
-    if (rawProject === undefined) throw agentXError("NOT_FOUND", "route not found");
+    if (rawProject === undefined) throw routeNotServed();
     const project = await projectOfRequest(input, rawProject);
     return act === null ? await listFor(input, project) : await actOn(input, project, act[2]!, act[3]!);
   } catch (error) {

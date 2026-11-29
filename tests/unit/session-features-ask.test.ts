@@ -95,6 +95,8 @@ describe("asking about a task", () => {
     const w = await world();
     await expect(w.ask.submit(OWNER, ORG, "ses_00000000000000000000", { requestId: REQ(8), question: "q" })).rejects.toThrow("There is no such session.");
     await expect(w.ask.submit(stranger, ORG, SESSION, { requestId: REQ(8), question: "q" })).rejects.toThrow("There is no such session.");
+    // M1 ERRORS: a client tells it apart by its reason, not by its words.
+    await expect(w.ask.submit(stranger, ORG, SESSION, { requestId: REQ(8), question: "q" })).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "no_such_session" } });
     await expect(w.ask.submit(OWNER, ORG, SESSION, { requestId: "not-a-uuid", question: "q" })).rejects.toThrow("an ask needs a request ID");
     await expect(w.ask.submit(OWNER, ORG, SESSION, { requestId: REQ(8), question: "x".repeat(1_001) })).rejects.toThrow("an ask needs a request ID");
     await expect(w.ask.submit(OWNER, ORG, SESSION, { requestId: REQ(8), question: "q", extra: 1 })).rejects.toThrow("an ask needs a request ID");
@@ -252,8 +254,8 @@ describe("what an Ask costs", () => {
 
   it("is off with its flip-back setting: the routes answer not found as if they did not exist", async () => {
     const w = await world({ enabled: false });
-    await expect(w.ask.submit(OWNER, ORG, SESSION, { requestId: REQ(26), question: "q" })).rejects.toThrow("route not found");
-    await expect(w.ask.status(OWNER, ORG, SESSION, "ask_00000000000000000000")).rejects.toThrow("route not found");
+    await expect(w.ask.submit(OWNER, ORG, SESSION, { requestId: REQ(26), question: "q" })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: route not found", detail: { reason: "route_not_served" } });
+    await expect(w.ask.status(OWNER, ORG, SESSION, "ask_00000000000000000000")).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: route not found", detail: { reason: "route_not_served" } });
   });
 });
 

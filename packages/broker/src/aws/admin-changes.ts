@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import {
+  routeNotServed,
   ADMIN_CHANGE_APPLYING_STALE_MS, ADMIN_CHANGE_EFFECT_MAX, ADMIN_CHANGE_ENDED, ADMIN_CHANGE_UNEXPECTED_MESSAGE, adminChangeFailedMessage, SlackChannelIdSchema, ADMIN_LIST_MAX, ADMIN_CHANGE_TTL_MS, AdminChangeOutcomeSchema, AdminChangePendingRecordSchema, AgentXError, AgentXErrorCodeSchema,
   ApplyAdminChangeRequestSchema, ConfigChangeOutcomeRequestSchema, DeclineAdminChangeRequestSchema, RecordConfigChangeRequestSchema, SECRET_CONFIG_ERROR_MESSAGE, SECRET_CONFIG_KEYS, INDEX_EXPIRY_ATTRIBUTE, ProposeAdminChangeRequestSchema, SlackUserIdSchema,
   adminChangeItemExpiresAt, adminChangeKey, adminChangeRequestKey, agentXError, outcomeOfStatus, redactSecrets, redactText,
@@ -839,5 +840,5 @@ async function routeChange(deps: AdminChangeDependencies, identity: Authenticate
     if (request.method === "POST" && match?.[2] === "decline") return decline(deps, identity, changeId, request.body);
     if (request.method === "POST" && match?.[2] === "outcome") return recordConfigOutcome(deps, identity, changeId, request.body);
   }
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }

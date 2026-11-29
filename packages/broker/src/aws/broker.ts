@@ -31,7 +31,7 @@ import { machineSizePicker, optionalPicker } from "./worker-machines/machine-siz
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
 import { selectE2EExecutionPlan } from "@agentx/contracts/e2e-execution-plan";
 import { compileE2EScenarios, collectE2EActualCliRun, e2eSnapshotSourceDigest, parseE2EFirstPartyCapture, e2ePrivateTransferMaxBytes } from "@agentx/verifier";
 import type { AuthenticatedIdentity } from "../auth.js";
@@ -57,7 +57,7 @@ import { unsupportedThinkingLevels } from "@agentx/model-runtime/thinking-levels
 import { executeGitHubTool, toGitHubCatalog, type GitHubMcpDependencies } from "../github-mcp.js";
 import { DynamoConnectorLedger, GITHUB_LEDGER } from "./connector-ledger.js";
 import { observeConnectorRoute } from "./connector-metrics.js";
-import { attributionDroppedLog, callConnector, connectorCatalogKey, discoverConnector, discoverLegacyGitHubScope, stripCode, type ConnectorContextBase } from "./connector-routes.js";
+import { attributionDroppedLog, callConnector, connectorCatalogKey, discoverConnector, discoverLegacyGitHubScope, type ConnectorContextBase } from "./connector-routes.js";
 import { resolveConnectors, BUILT_IN_CONNECTOR_TYPES, type ConnectorTypeContext, type ResolvedConnector } from "./connector-types.js";
 import { secretsManagerSource } from "./credentials.js";
 import { secretsManagerAdapterSecrets } from "./channel-adapters.js";
@@ -665,7 +665,7 @@ function webhookGithubBindings(dependencies: AwsBrokerDependencies): GithubInsta
 }
 
 async function routeGithubWebhook(dependencies: AwsBrokerDependencies, request: BrokerHttpRequest): Promise<ReturnType<typeof json>> {
-  if (request.method !== "POST") return json({ error: { code: "NOT_FOUND", message: "route not found" } }, request.requestId, 404);
+  if (request.method !== "POST") return json(errorBody(routeNotServed()), request.requestId, 404);
   const bindings = webhookGithubBindings(dependencies);
   // Webhook lane W0: the route's front half (shape, secret, HMAC over the raw body, then the core branch) is aws/github-webhook-route.ts; the installation lifecycle handler runs with the secret that verified.
   const answer = await handleGithubWebhookRoute({
@@ -688,7 +688,7 @@ async function dispatchReviewHttpRoute(
   if (url.pathname.startsWith("/review/") && !dependencies.developer && dependencies.linking) {
     return await routeLinkingRequest(linkingRouteDependencies(dependencies, dependencies.linking), request, url) as { statusCode: number; headers: Record<string, string>; body: string };
   }
-  if (!url.pathname.startsWith("/review/") || !dependencies.developer) throw agentXError("NOT_FOUND", "route not found");
+  if (!url.pathname.startsWith("/review/") || !dependencies.developer) throw routeNotServed();
   return await routeDeveloperRequest({
     ...(dependencies.developer.companies === undefined ? {} : { companies: dependencies.developer.companies }),
     ...(core?.lessons === undefined ? {} : { lessons: core.lessons }),
@@ -739,7 +739,7 @@ async function dispatchDevAndAppHttpRoute(
 ): Promise<{ statusCode: number; headers: Record<string, string>; body: string } | undefined> {
   if (url.pathname.startsWith("/v1/service/")) return await routeServiceRequest(dependencies, tasks, request, url);
   if (url.pathname.startsWith("/v1/app/") && (routeKey === CORE_APP_ROUTE_KEY || dependencies.developer?.coreApp !== undefined)) {
-    if (dependencies.developer?.coreApp === undefined) throw agentXError("NOT_FOUND", "route not found");
+    if (dependencies.developer?.coreApp === undefined) throw routeNotServed();
     return await routeAppRequest({ ...(dependencies.developer.companies === undefined ? {} : { companies: dependencies.developer.companies }), documentClient: dependencies.documentClient, tableName: dependencies.tableName, developer: dependencies.developer, now: Date.now }, request, url);
   }
   if (!url.pathname.startsWith("/v1/dev/")) return undefined;
@@ -796,12 +796,12 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
     const request = adaptHttpApiEvent(event as HttpApiV2Event);
     try {
       // Checked on the raw path, before URL parsing normalizes it (D17).
-      if (DOT_SEGMENT.test((event as HttpApiV2Event).rawPath ?? "/")) throw agentXError("NOT_FOUND", "route not found");
+      if (DOT_SEGMENT.test((event as HttpApiV2Event).rawPath ?? "/")) throw routeNotServed();
       const url = new URL(request.path, "https://agentx.invalid");
       const routeKey = (event as HttpApiV2Event).routeKey;
       if (routeKey === FEEDBACK_REVIEW_ROUTE_KEY) return await dispatchReviewHttpRoute(core, dependencies, tasks, request, url);
-      if (routeKey === DEVELOPER_ROUTE_KEY && !url.pathname.startsWith("/v1/dev/")) throw agentXError("NOT_FOUND", "route not found");
-      if (routeKey === CORE_APP_ROUTE_KEY && !url.pathname.startsWith("/v1/app/")) throw agentXError("NOT_FOUND", "route not found");
+      if (routeKey === DEVELOPER_ROUTE_KEY && !url.pathname.startsWith("/v1/dev/")) throw routeNotServed();
+      if (routeKey === CORE_APP_ROUTE_KEY && !url.pathname.startsWith("/v1/app/")) throw routeNotServed();
       const handled = await dispatchPreAuthHttpRoute(dependencies, request, url, preAuthHooks)
         ?? await dispatchWorkerInternalHttpRoute(core, dependencies, request, url)
         ?? await dispatchDevAndAppHttpRoute(core, dependencies, tasks, routeKey, request, url);
@@ -814,7 +814,7 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
       return await dispatchAdminHttpRoute(dependencies, identity, request, url, adminHooks);
     } catch (error) {
       if (error instanceof AgentXError) {
-        return json({ error: { code: error.code, message: stripCode(error.message, error.code) } }, request.requestId, error.statusCode);
+        return json(errorBody(error), request.requestId, error.statusCode);
       }
       return unexpectedErrorAnswer(error, request.requestId);
     }
@@ -865,7 +865,7 @@ async function handleCoreTaskLegacyPressError(
     console.log(JSON.stringify({ component: "broker", event: "slack.core_press_refused", taskId: event.taskId, requestId: event.requestId, errorCode: error.code }));
     if (message !== undefined) return await refuse(message);
     await recordRetiredSlackButtonNote(dependencies, event, attemptId, undefined, SLACK_PRESS_NOT_SAVED, false);
-    return json({ error: { code: error.code, message: stripCode(error.message, error.code) } }, "slack-ingress", error.statusCode >= 500 ? error.statusCode : 500);
+    return json(errorBody(error), "slack-ingress", error.statusCode >= 500 ? error.statusCode : 500);
   }
   console.log(JSON.stringify({ component: "broker", event: "slack.core_press_failed", taskId: event.taskId, requestId: event.requestId, errorName: error instanceof Error ? error.name : "unknown" }));
   await recordRetiredSlackButtonNote(dependencies, event, attemptId, undefined, SLACK_PRESS_NOT_SAVED, false);
@@ -937,7 +937,7 @@ function replyNotSavedAnswer(error: unknown, event: { taskId: string; eventId: s
   const at = thrownAt(error);
   console.log(JSON.stringify({ component: "broker", event: "slack.thread_reply_not_saved", taskId: event.taskId, eventId: event.eventId,
     name: error instanceof Error ? error.name : "unknown", ...(at === undefined ? {} : { at }) }));
-  return json({ error: { code: "RUNTIME_UNAVAILABLE", message: "the reply could not be saved; Slack will retry it" } }, "slack-ingress", 503);
+  return json(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "the reply could not be saved; Slack will retry it" }), "slack-ingress", 503);
 }
 
 /**
@@ -951,16 +951,16 @@ function unexpectedErrorAnswer(error: unknown, requestId: string): { statusCode:
   // may name the admin's own values, such as a repository name. A CredentialUnavailable is too: it
   // names only credential references and secret names, never a secret.
   if (error instanceof ZodError || error instanceof CredentialUnavailable) {
-    return json({ error: { code: "CONFIG_INVALID", message: error.message } }, requestId, 400);
+    return json(errorBody({ code: "CONFIG_INVALID", message: error.message }), requestId, 400);
   }
   const name = error instanceof Error ? error.name : "unknown";
   if (isTemporaryAwsError(error)) {
     console.log(JSON.stringify({ component: "broker", event: "aws.temporary_error", requestId, name }));
-    return json({ error: { code: "RUNTIME_UNAVAILABLE", message: AWS_TEMPORARY_MESSAGE } }, requestId, 503);
+    return json(errorBody({ code: "RUNTIME_UNAVAILABLE", message: AWS_TEMPORARY_MESSAGE }), requestId, 503);
   }
   const at = thrownAt(error);
   console.log(JSON.stringify({ component: "broker", event: "request.unexpected_error", requestId, name, ...(at === undefined ? {} : { at }) }));
-  return json({ error: { code: "CONFIG_INVALID", message: UNEXPECTED_REQUEST_MESSAGE } }, requestId, 400);
+  return json(errorBody({ code: "CONFIG_INVALID", message: UNEXPECTED_REQUEST_MESSAGE }), requestId, 400);
 }
 
 function matchesConnectorVerb(method: string, action: string | undefined): boolean {
@@ -1122,7 +1122,7 @@ async function routeWorkspaceRequest(
   if (resource !== undefined) return resource;
   const operation = await routeWorkspaceOperationRequest(dependencies, request, url, identity);
   if (operation !== undefined) return operation;
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }
 
 /** Workspace ownership, channel binding and membership, then the project's latest revision, which configures at least one connector. */
@@ -2281,7 +2281,7 @@ async function newWorkspacePreparation(
 /** The service routes' caller must be the Slack orchestrator's role. */
 function requireSlackServiceRole(dependencies: AwsBrokerDependencies, request: AdaptedHttpRequest): void {
   const configuration = dependencies.slack;
-  if (!configuration) throw agentXError("NOT_FOUND", "route not found");
+  if (!configuration) throw routeNotServed();
   if (!request.iamPrincipalArn || !isAssumedRoleOf(request.iamPrincipalArn, configuration.orchestratorRoleArn)) {
     throw agentXError("FORBIDDEN", "only the Slack orchestrator role may call service routes");
   }
@@ -7503,7 +7503,7 @@ async function developerRouteResponse(request: AdaptedHttpRequest, url: URL, wor
     return selectedRead ? serverReadJson(value) : json(value, request.requestId);
   } catch (error) {
     if (!selectedRead) throw error;
-    if (error instanceof AgentXError) return serverReadJson({ error: { code: error.code, message: stripCode(error.message, error.code) } }, error.statusCode);
-    return serverReadJson({ error: { code: "RUNTIME_UNAVAILABLE", message: request.method === "GET" ? "Start status is unavailable." : "GitHub disconnect preview is unavailable." } }, 503);
+    if (error instanceof AgentXError) return serverReadJson(errorBody(error), error.statusCode);
+    return serverReadJson(errorBody({ code: "RUNTIME_UNAVAILABLE", message: request.method === "GET" ? "Start status is unavailable." : "GitHub disconnect preview is unavailable." }), 503);
   }
 }

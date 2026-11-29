@@ -317,9 +317,9 @@ describe("POST /v1/dev/company (DEC 253z, 254a)", () => {
     const { access: token } = await w.signIn("new");
     const { companies: _c, ...off } = w.routes; void _c;
     const request = { method: "POST", path: "/v1/dev/company", headers: { authorization: `Bearer ${token}` }, requestId: "r", body: JSON.stringify({ name: "Acme", inviteCode: "x" }) };
-    await expect(routeDeveloperRequest(off, request, new URL("/v1/dev/company", "https://b.example.test"))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(routeDeveloperRequest(off, request, new URL("/v1/dev/company", "https://b.example.test"))).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "route_not_served" } });
     const { companySelfCreate: _s, ...developer } = w.routes.developer; void _s;
-    await expect(routeDeveloperRequest({ ...w.routes, developer }, request, new URL("/v1/dev/company", "https://b.example.test"))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(routeDeveloperRequest({ ...w.routes, developer }, request, new URL("/v1/dev/company", "https://b.example.test"))).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "route_not_served" } });
     expect((await w.call("GET", "/v1/dev/company", token)).status).toBe(404);
   });
 

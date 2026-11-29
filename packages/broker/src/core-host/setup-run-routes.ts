@@ -38,7 +38,7 @@
 //     transaction; the others' before the act, so nothing is done when the record cannot be written.
 //   - A start needs the company on the core for NEW tasks and the install's model gateway (which meters the run); otherwise a fixed 503 and nothing is written.
 //   - Bodies are the core's strict schemas (a request id and nothing else for start and stop: limits, payer and goal never come from the client).
-import { AgentXError, SetupHostSchema, agentXError, isSystemOwnerId, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, SetupHostSchema, agentXError, isSystemOwnerId, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { startTask } from "../core/task-flow/start.js";
@@ -185,7 +185,7 @@ export function isSetupRunPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", SETUP_RUN_PROJECT_NOT_FOUND);
 
 /** The project's name from the path: a malformed escape or name is a project that does not exist. */
@@ -430,7 +430,7 @@ async function limitsRoute(input: HostedSetupRunInput, standing: SetupRunStandin
 export async function routeHostedSetupRun(input: HostedSetupRunInput): Promise<BrokerResponse> {
   try {
     const match = SETUP_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     const project = projectOf(match[1]!);
     const tail = match[2];
     const standing = await standingOf(input, project);
@@ -527,7 +527,7 @@ export async function routeHostedSetupRun(input: HostedSetupRunInput): Promise<B
       if (state.pointer === undefined) return json(200, { status: state.view.status, entries: [], hostAsks: asks });
       return json(200, { status: state.view.status, entries: await readSetupJournal({ store: flow.store }, { orgId: companyId, project, taskId: state.pointer.taskId }, after), hostAsks: asks });
     }
-    if (input.request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "POST") throw routeNotServed();
     // Every change: only a person who manages the project's setup. The one exception is the wrapper card's "Check now" (a read of the default branch, which writes nothing): any member who can see the project may ask it.
     if (standing.access !== "manage" && tail === "eval-wrapper") return await evalWrapperAct(input, project, undefined, bodyOf(input.request));
     if (standing.access !== "manage") throw agentXError("FORBIDDEN", SETUP_RUN_NOT_ALLOWED);
@@ -607,7 +607,7 @@ export async function routeHostedSetupRun(input: HostedSetupRunInput): Promise<B
       const answer = await stopSetupAgent(deps, project, body, personId);
       return json(answer.status, { ...answer.view, canManage: true });
     }
-    throw agentXError("NOT_FOUND", "route not found");
+    throw routeNotServed();
   } catch (error) {
     if (error instanceof AgentXError) {
       // The core names a missing project with its name; here every missing or unseen project reads the same.
@@ -640,7 +640,7 @@ export function isSetupCheckPath(path: string, method: string): boolean {
 export async function routeHostedSetupCheck(input: HostedSetupRunInput): Promise<BrokerResponse> {
   try {
     const match = SETUP_CHECK_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!PROJECT_NAME.test(project)) throw notFound();
@@ -656,7 +656,7 @@ export async function routeHostedSetupCheck(input: HostedSetupRunInput): Promise
       const repair = await setupRepairViewOf({ flow, store: flow.store, companyId, now: input.now }, project, { canManage }).catch(() => undefined);
       return json(200, { ...(await setupStateOf(flow, project, latest.definition)), canManage, ...(repair === undefined ? {} : { repair }), ...(await setupWarningFields(flow, project)) });
     }
-    if (input.request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "POST") throw routeNotServed();
     if (standing.access !== "manage") throw agentXError("FORBIDDEN", SETUP_RUN_NOT_ALLOWED);
     const body = parsed(SetupCheckBodySchema, bodyOf(input.request));
     if (match[2] !== undefined) {

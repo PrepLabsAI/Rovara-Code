@@ -10,7 +10,7 @@ import {
   INDEX_EXPIRY_ATTRIBUTE, PRESENCE_TTL_SECONDS, PRESENCE_VIEWERS_MAX, SESSION_FOLLOWERS_MAX, SESSION_RETENTION_DAYS, SessionOwnerSchema, agentSessionKey, agentXError, change, cleanSessionName, livePresenceKey, when,
   type AgentSessionRecord, type DocumentStore, type OrgId, type Principal, type SessionId, type SessionLevel, type SessionOwner, type TransactItem,
 } from "@agentx/contracts";
-import { sessionAccessOf, localOwnerMembers, sessionPersonOf, type SessionMembers } from "./access.js";
+import { noSuchSession, sessionAccessOf, localOwnerMembers, sessionPersonOf, type SessionMembers } from "./access.js";
 import { developerIdOf } from "./create.js";
 import { SessionStore } from "./store.js";
 
@@ -37,7 +37,7 @@ const endedExpiry = (session: AgentSessionRecord): number | undefined => (sessio
 
 /** The session the person may view, and whether they own it; a session they may not view reads as missing. */
 async function viewable(deps: FollowerDependencies, principal: Principal, orgId: OrgId, sessionId: SessionId): Promise<{ session: AgentSessionRecord; owner: boolean }> {
-  const missing = agentXError("NOT_FOUND", "There is no such session.");
+  const missing = noSuchSession();
   if (principal.companyId !== orgId) throw missing;
   const session = await new SessionStore(deps.store).get(orgId, sessionId);
   if (session === undefined) throw missing;

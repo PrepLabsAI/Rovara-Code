@@ -13,6 +13,7 @@
 // are validated strictly here first; every refusal is fixed words that never echo what was sent.
 import { z } from "zod";
 import {
+  routeNotServed,
   LinkableSignInMethodSchema, SIGN_IN_LINK_TEXT, SignInLinkFinishBodySchema, SignInLinkStartBodySchema, agentXError,
   type SignInLinkFinishRequest, type SignInLinkFinishResponse, type SignInLinkRefusal, type SignInLinkStartRequest, type SignInLinkStartResponse,
   type SignInLinksListRequest, type SignInLinksListResponse, type SignInUnlinkRequest, type SignInUnlinkResponse,
@@ -57,7 +58,7 @@ function okOrRefused<T extends { ok: true }>(answer: T | SignInLinkRefusal): Omi
 export async function routeSignInLinks(forward: SignInLinkForward | undefined, caller: { developerId: string; sessionId: string }, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   if (forward === undefined) throw agentXError("NOT_FOUND", NOT_SET_UP);
   const match = SIGN_INS.exec(url.pathname);
-  if (match === null) throw agentXError("NOT_FOUND", "route not found");
+  if (match === null) throw routeNotServed();
   // A session that is not a sign-in session (a registered service's own token has none) never reaches DeveloperIdentity.
   if (caller.sessionId === "") throw agentXError("AUTH_REQUIRED", SIGN_IN_LINK_TEXT.signedOut);
   const { developerId, sessionId } = caller;
@@ -91,7 +92,7 @@ export async function routeSignInLinks(forward: SignInLinkForward | undefined, c
     okOrRefused(await forward({ kind: "sign-in-unlink", developerId, sessionId, personDeveloperId, method: method.data }));
     return { removed: true };
   }
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }
 
 /** The forward through the sign-in Lambda (as the other DeveloperIdentity requests): a fault or a reply that does not read is `unavailable`. */

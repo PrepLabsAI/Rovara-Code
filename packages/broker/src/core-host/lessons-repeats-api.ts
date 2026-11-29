@@ -9,7 +9,7 @@
 // lessons and log; another company's project, or one the person is not on, is "No such project."; refusals are fixed words, nothing a caller sent is echoed. Nothing here writes, so nothing is audited.
 // Bounded: one project's measure is held to the measure's own limits (2,000 corrections, 500 lessons, a matcher-call cap); the company's sum reads at most `COMPANY_PROJECTS_MAX` projects and stops
 // starting new ones after `deadlineMs`, and says `truncated` when either cut it short.
-import { AgentXError, AgentXNameSchema, OrgIdSchema, OrgRoleSchema, agentXError, type OrgId, type OrgRole } from "@agentx/contracts";
+import { AgentXError, AgentXNameSchema, OrgIdSchema, OrgRoleSchema, agentXError, routeNotServed, type OrgId, type OrgRole } from "@agentx/contracts";
 import { z } from "zod";
 import { correctionLogSource, readSignatureKey, signatureMatcher } from "../lessons/correction-log.js";
 import type { HostedLessonPeople } from "../lessons/hosted-people.js";
@@ -85,7 +85,7 @@ const countsOf = (month: string, m: Pick<SameMistakeTwice, "repeats" | "correcti
 export function createLessonsRepeatsApi(options: LessonsRepeatsOptions): LessonsRepeatsApi {
   async function answer(request: LessonsRepeatsRequest, caller: LessonsRepeatsCaller): Promise<unknown> {
     const projectMatch = PROJECT_PATH.exec(request.path);
-    if ((projectMatch === null && request.path !== COMPANY_PATH) || request.method !== "GET") throw notFound("route not found");
+    if ((projectMatch === null && request.path !== COMPANY_PATH) || request.method !== "GET") throw routeNotServed();
     // The switch first: off reads nothing at all, not even who is asking.
     if (options.lessonsSwitch.mode === "off") throw agentXError("LESSONS_SWITCHED_OFF", LESSONS_OFF);
     let found: unknown;

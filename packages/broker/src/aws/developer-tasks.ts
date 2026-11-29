@@ -17,7 +17,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 
 import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { AGENTX_CLI_CLIENT_ID, AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
+import { routeNotServed, AGENTX_CLI_CLIENT_ID, AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
 import { z } from "zod";
 import { TaskRowStandingSchema } from "@preplabsai/rovara-code-api";
 import { channelLabel, decideMode, type BoundChannel } from "../developer/share.js";
@@ -1544,9 +1544,9 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
   // Lane E2: a task's route goes by the task's stored engine. A task the core owns is answered by the core's own handlers (or refused), never by the readers below.
   // Matched by string, not by a path pattern, so the route inventory (named-scopes) reads no new route here.
   const entry = parseTaskEntryRoute(url.pathname);
-  if (entry === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (entry === undefined) throw routeNotServed();
   // A method the route table has no row for is not a route here either (developer-routes.ts refuses it before sign-in; this keeps the router's own answer the same).
-  if (!TASK_ROUTE_PATTERNS.some((pattern) => pattern.test(url.pathname)) || devRouteOf(request.method, url.pathname) === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (!TASK_ROUTE_PATTERNS.some((pattern) => pattern.test(url.pathname)) || devRouteOf(request.method, url.pathname) === undefined) throw routeNotServed();
   const entryTaskId = safeDecode(entry.taskIdSegment);
   if (await isCoreTask(deps, entryTaskId)) return serveCoreTaskRoute(deps.coreTasks, request, caller, entryTaskId, () => Promise.resolve(answerAsMissing(entryTaskId)));
   // A task the retired spec 056 workflow started has no reader any more: it answers exactly like a missing task.

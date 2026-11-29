@@ -84,7 +84,7 @@ describe("DEC 254zzz39 (6): the task owner accepts a SECURITY finding on the web
     // The old workflow route is an API token's: it never accepts a security finding, whoever calls it.
     const token = await routes.route(post(`/v1/dev/tasks/${taskId}/workflow/review-findings`, acceptSecurity(revision)), page);
     expect(token?.statusCode).toBe(403);
-    expect(errorOf(token)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE });
+    expect(errorOf(token)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE, reason: "security_accept_on_page" });
     const accepted = await routes.route(post(PAGE(taskId), acceptSecurity(revision)), page);
     expect(accepted?.statusCode).toBe(200);
     const view = JSON.parse(accepted!.body) as { task: { taskId: string; workflow?: { revision: number; stage: string } } };
@@ -102,10 +102,10 @@ describe("DEC 254zzz39 (6): the task owner accepts a SECURITY finding on the web
     for (const caller of [{ ...own }, { ...own, webApp: undefined }, { ...own, webApp: "true" as never }] as DeployedCaller[]) {
       const answer = await routes.route(post(PAGE(taskId), acceptSecurity(revision)), caller);
       expect(answer?.statusCode).toBe(403);
-      expect(errorOf(answer)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE });
+      expect(errorOf(answer)).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE, reason: "security_accept_on_page" });
     }
     // The same answer for a task id that does not exist: the refusal tells nothing about the task.
-    expect(errorOf(await routes.route(post(PAGE(randomUUID()), acceptSecurity(revision)), own))).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE });
+    expect(errorOf(await routes.route(post(PAGE(randomUUID()), acceptSecurity(revision)), own))).toEqual({ code: "FORBIDDEN", message: SECURITY_ACCEPT_ON_THE_PAGE, reason: "security_accept_on_page" });
     expect(read.mock.calls.filter(([key]) => JSON.stringify(key).includes(taskId))).toEqual([]);
     expect(JSON.stringify(await world.store.get(taskKey(taskId)))).toBe(before);
   });

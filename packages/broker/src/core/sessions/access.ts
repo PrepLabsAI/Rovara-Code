@@ -95,7 +95,9 @@ const isAdminRole = (role: SessionCompanyRole): boolean => role === "owner" || r
 const isWriterRole = (role: SessionCompanyRole): boolean => role !== "auditor";
 /** The project roles that may ask about a task they can view (decisions 103, 104). */
 const ASKING_ROLES: ReadonlySet<SessionProjectRole> = new Set(["maintainer", "contributor", "collaborator"]);
-const notFound = () => agentXError("NOT_FOUND", SESSION_NOT_FOUND_TEXT);
+/** The one refusal for a session that is not there or not the caller's to see: NOT_FOUND with reason `no_such_session`, so a client tells it from any other 404 by the reason and never by the sentence. */
+export const noSuchSession = () => agentXError("NOT_FOUND", SESSION_NOT_FOUND_TEXT, { reason: "no_such_session" });
+const notFound = noSuchSession;
 
 type Item = Record<string, unknown>;
 

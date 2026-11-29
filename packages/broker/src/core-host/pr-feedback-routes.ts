@@ -1,5 +1,5 @@
 // Existing developer feedback contracts, shared by the laptop and hosted broker.
-import { AgentXError, WorkflowTransitionError, agentXError } from "@agentx/contracts";
+import { errorBody, AgentXError, WorkflowTransitionError, agentXError } from "@agentx/contracts";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { readPrFeedbackView } from "./pr-feedback-view.js";
@@ -55,7 +55,7 @@ export function createPrFeedbackRoutes(deps: TaskFlowDeps, view: FeedbackView) {
     const match = (request.method === "GET" ? READ : ACTION).exec(path)!;
     const refuse = (error: unknown): BrokerResponse => {
       const refusal = error instanceof WorkflowTransitionError ? agentXError("CONFIG_INVALID", error.message) : error;
-      if (refusal instanceof AgentXError) return json(refusal.statusCode, { error: { code: refusal.code, message: refusal.message.slice(refusal.code.length + 2) } });
+      if (refusal instanceof AgentXError) return json(refusal.statusCode, errorBody(refusal));
       throw error;
     };
     let result: Awaited<ReturnType<typeof act>>;

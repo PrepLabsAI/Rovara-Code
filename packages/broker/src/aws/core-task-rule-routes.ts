@@ -12,6 +12,7 @@
 // Before any of this, the core has read the task from the caller's OWN company (live membership, never the request) and refused anyone else as a missing task (core-host/dev-routes.ts). The person is the one the
 // broker's sign-in vouched for (the core's principal, whose id is the developer id on a deployed install); a script token never reaches here.
 import {
+  routeNotServed,
   DEVELOPER_EVENTS_DEFAULT, DEVELOPER_EVENTS_MAX, DEVELOPER_EVENT_TEXT_MAX, TaskPeopleAddRequestSchema, type TaskPeopleView, TaskPeopleRoleRequestSchema, TaskPeopleTakeOwnershipRequestSchema, agentXError, redactText,
   type DeveloperTaskEvent, type DocumentStore, type OrgId, type TaskLogEntry, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -221,7 +222,7 @@ export function createCoreTaskRuleRoutes(depsFor: (person: { developerId: string
     },
     async route(input) {
       const served = coreTaskRuleOf(input.path, input.request.method);
-      if (served === undefined) throw agentXError("NOT_FOUND", "route not found");
+      if (served === undefined) throw routeNotServed();
       const { taskId, rest } = served;
       const task = input.task as unknown as DeveloperTaskRecord;
       // The core read the task from this company; it is checked once more here, so nothing below can act on another company's task.

@@ -22,7 +22,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { SESSION_BINDING_PATTERN, sameSessionBinding, sessionBindingOf } from "../developer/session-binding.js";
-import { agentXError, ON_THE_WEBSITE_MESSAGE, companyLog, OrgIdSchema, SlackTeamIdSchema, SlackUserIdSchema } from "@agentx/contracts";
+import { routeNotServed, agentXError, ON_THE_WEBSITE_MESSAGE, companyLog, OrgIdSchema, SlackTeamIdSchema, SlackUserIdSchema } from "@agentx/contracts";
 import { slackChannelBindingPkFor } from "./slack-company-layout.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -423,10 +423,10 @@ async function readConnection(ctx: SlackInstallContext, companyId: string): Prom
 export async function routeSlackInstall(ctx: SlackInstallContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const member = await liveMembership(ctx, caller, companyId);
   if (url.pathname === SLACK_INSTALL_PATH) {
-    if (request.method !== "GET") throw agentXError("NOT_FOUND", "not found");
+    if (request.method !== "GET") throw routeNotServed("not found");
     return readConnection(ctx, member.companyId);
   }
-  if (request.method !== "POST") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "POST") throw routeNotServed("not found");
   if (url.pathname === START) {
     if (!isAdmin(member)) throw agentXError("FORBIDDEN", SLACK_ADMIN_ONLY);
     const parsed = StartBody.safeParse(body(request));
@@ -449,7 +449,7 @@ export async function routeSlackInstall(ctx: SlackInstallContext, caller: Develo
     return complete(ctx, member, caller, request);
   }
   if (url.pathname === DISCONNECT) return disconnect(ctx, member, caller, request);
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 // ---- Slack's app_uninstalled / tokens_revoked (https://docs.slack.dev/reference/events/app_uninstalled, .../tokens_revoked) -------------------------------------------

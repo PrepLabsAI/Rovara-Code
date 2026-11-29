@@ -92,7 +92,7 @@ describe("person erase route", () => {
     const member = setup({ standing: async () => "member" });
     expect(await answer(member)).toEqual({ status: 403, body: { error: { code: "FORBIDDEN", message: ERASE_REMOVE_FIRST } } });
     const stranger = setup({ standing: async () => "unknown" });
-    expect(await answer(stranger)).toEqual({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found" } } });
+    expect(await answer(stranger)).toEqual({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
     for (const standing of [async () => { throw new Error(TARGET); }, async () => "junk" as never]) {
       const s = setup({ standing });
       const got = await answer(s);

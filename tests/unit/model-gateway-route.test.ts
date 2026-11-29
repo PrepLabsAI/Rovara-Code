@@ -30,7 +30,7 @@ async function world(enabled = true) {
 describe("model access route", () => {
   it("golden: feature off retains the exact response bytes", async () => {
     const w = await world(false);
-    expect(await w.call()).toEqual({ statusCode: 404, headers: { "content-type": "application/json" }, body: '{"error":{"code":"NOT_FOUND","message":"route not found"}}' });
+    expect(await w.call()).toEqual({ statusCode: 404, headers: { "content-type": "application/json" }, body: '{"error":{"code":"NOT_FOUND","message":"route not found","reason":"route_not_served"}}' });
     // Deliberate change (core callback route fix): `e2e-admission` and `e2e-evidence` used to answer 404 "route not found" because the route pattern had no digits, so a worker's browser-round callbacks never
     // reached the callback service. They are routed like every other served action now: without a capability, the same 409 as the rest.
     for (const action of ["events", "artifacts", "heartbeat", "result", "candidate-export", "candidate-build-source", "baseline-source", "e2e-admission", "e2e-evidence", "pull-request", "pull-request-update", "setup-agent", "model-access"]) {

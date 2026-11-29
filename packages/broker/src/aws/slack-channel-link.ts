@@ -20,6 +20,7 @@ import { randomBytes } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
+  routeNotServed,
   agentXError, AgentXNameSchema, channelBindingAttributes, companyLog, OrgIdSchema, SLACK_CHANNEL, SlackChannelIdSchema, SlackTeamIdSchema,
 } from "@agentx/contracts";
 import { projectGrant } from "./admin-actions.js";
@@ -435,11 +436,11 @@ function linkAnswer(outcome: LinkOutcome) {
 export async function routeSlackChannelLink(ctx: SlackChannelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const linker = await liveLinker(ctx, caller, companyId);
   if (url.pathname === SLACK_CHANNELS_PATH) {
-    if (request.method !== "GET") throw agentXError("NOT_FOUND", "not found");
+    if (request.method !== "GET") throw routeNotServed("not found");
     return listChannels(ctx, linker, url);
   }
   const match = PROJECT_CHANNEL.exec(url.pathname);
-  if (match === null) throw agentXError("NOT_FOUND", "not found");
+  if (match === null) throw routeNotServed("not found");
   let project: string;
   try { project = decodeURIComponent(match[1]!); } catch { throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
@@ -449,10 +450,10 @@ export async function routeSlackChannelLink(ctx: SlackChannelContext, caller: De
     if (!body.success) throw agentXError("CONFIG_INVALID", "linking a Slack channel takes {\"channelId\": \"C...\"}");
     return linkAnswer(await linkChannel(ctx, linker, project, body.data.channelId, "web"));
   }
-  if (check) throw agentXError("NOT_FOUND", "not found");
+  if (check) throw routeNotServed("not found");
   if (request.method === "GET") return readProjectChannel(ctx, linker, project);
   if (request.method === "DELETE") return unlinkProject(ctx, linker, project, "web");
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 /**
@@ -461,7 +462,7 @@ export async function routeSlackChannelLink(ctx: SlackChannelContext, caller: De
  */
 export async function routeSlackProjectBinding(ctx: SlackChannelStore & { log: (entry: Record<string, unknown>) => void }, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const match = PROJECT_BINDING.exec(url.pathname);
-  if (match === null || request.method !== "PUT") throw agentXError("NOT_FOUND", "not found");
+  if (match === null || request.method !== "PUT") throw routeNotServed("not found");
   let project: string; let team: string; let channel: string;
   try { [project, team, channel] = [decodeURIComponent(match[1]!), decodeURIComponent(match[2]!), decodeURIComponent(match[3]!)]; } catch { throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);

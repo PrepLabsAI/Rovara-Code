@@ -26,6 +26,8 @@ export interface ModelSelectionSeams {
   servable(): Promise<ModelIdentifier[]>;
   /** Whether a call to this model can be made now: its provider has a sign-in on this computer and speaks a format. */
   canServe(model: ModelIdentifier): Promise<boolean>;
+  /** Asked only after `canServe` said no: whether the list of models could not be read (so the model may well be offered) rather than read and not holding it. Absent: the model is not offered. */
+  listUnreadable?(): Promise<boolean>;
   /** The model the install runs its steps on when nothing is set (the owner's `model` setting, else the first provider with a key). */
   installModel(): Promise<ModelIdentifier | undefined>;
   /** How a call to the model reaches it (the proxy alias and the request format). Undefined: it cannot be routed. */
@@ -74,7 +76,19 @@ export interface StepModel {
 export type StepChoice = { ok: true; step: StepModel } | { ok: false; code: StageModelRefusalCode | "NO_MODEL"; words: string };
 
 export type ChangeFailure = "reauth_required" | "stale" | "invalid" | "model_unavailable" | "same_model" | "second_person_required" | "approval_unavailable" | "settings_unreadable";
-export type ChangeResult = { ok: true; revision: number; lessSafe: string[] } | { ok: false; code: ChangeFailure; words: string };
+/** `cause` (only on `model_unavailable`, and only when the model could not be called at all): `not_offered` (the list was read and the model is not on it) or `list_unreadable` (it could not be read). */
+export type ModelUnavailableCause = "not_offered" | "list_unreadable";
+/** Said once `canServe` has said no: the list could not be read, or it was read and the model is not on it (a seam that cannot tell says the latter). */
+async function unavailable(deps: ModelSelectionDependencies, ctx: { capApplies: boolean }, model: ModelIdentifier, callable: boolean): Promise<ChangeResult> {
+  const cause = callable ? undefined : await whyNotCallable(deps.seams);
+  const words = deps.words?.unavailable?.(label(model), ctx.capApplies) ?? `${label(model)} cannot be called on this computer now: its provider has no sign-in here${ctx.capApplies ? ", or it has no price while a run limit is held" : ""}.`;
+  return { ok: false, code: "model_unavailable", ...(cause === undefined ? {} : { cause }), words };
+}
+async function whyNotCallable(seams: ModelSelectionSeams): Promise<ModelUnavailableCause> {
+  const unreadable = await (seams.listUnreadable?.() ?? Promise.resolve(false)).catch(() => true);
+  return unreadable ? "list_unreadable" : "not_offered";
+}
+export type ChangeResult = { ok: true; revision: number; lessSafe: string[] } | { ok: false; code: ChangeFailure; words: string; cause?: ModelUnavailableCause };
 
 export interface ModelSelectionService {
   choose(input: {
@@ -284,7 +298,7 @@ export function createModelSelection(deps: ModelSelectionDependencies): ModelSel
         for (const model of named) {
           const callable = await deps.seams.canServe(model).catch(() => false);
           if (!callable || (ctx.capApplies && !pricedInDollars(model))) {
-            return { ok: false, code: "model_unavailable", words: deps.words?.unavailable?.(label(model), ctx.capApplies) ?? `${label(model)} cannot be called on this computer now: its provider has no sign-in here${ctx.capApplies ? ", or it has no price while a run limit is held" : ""}.` };
+            return await unavailable(deps, ctx, model, callable);
           }
         }
       }

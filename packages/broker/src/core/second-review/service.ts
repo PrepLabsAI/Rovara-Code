@@ -5,6 +5,7 @@ import { companyChangeFeed } from "../../ports/company-change-feed.js";
 // What a change here needs (and why it is not a route): choosing the model, setting the mode, withdrawing evidence and acknowledging that a second review did not run are the OWNER's acts, made on the local page in
 // the owner's own browser session. A caller that only holds the API token (the CLI, an MCP tool) may read the state and open the page; it can never change them.
 import {
+  routeNotServed,
   agentXError, configuredSecondReviewMode, narrowedSecondReviewModels, SecondReviewModelListSchema, secondReviewModelKey,
   type AcceptedFindingRef, type ApprovalProof, type ModelIdentifier, type Principal, type SecondReviewContext, type SecondReviewMode, type SecondReviewModelRef, type SecondReviewState,
 } from "@agentx/contracts";
@@ -208,8 +209,8 @@ export function createSecondReview(deps: SecondReviewDeps): SecondReview {
 
     async apply(principal, body, options = {}) {
       const fresh = options.fresh !== false;
-      if (!isSecondReviewEnabled(deps)) throw agentXError("NOT_FOUND", "route not found");
-      if (principal.companyId !== deps.companyId) throw agentXError("NOT_FOUND", "route not found");
+      if (!isSecondReviewEnabled(deps)) throw routeNotServed();
+      if (principal.companyId !== deps.companyId) throw routeNotServed();
       const admin = may(principal);
       // Everything here is the owner's: Code has one company and one person who administers it (a project's maintainer is that person).
       if (!admin) throw agentXError("FORBIDDEN", "Only the company's owner can change this.");

@@ -14,6 +14,7 @@
 import { z } from "zod";
 import { verifyLinearSignature } from "../plugins/tracker/linear/webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
+import { errorBody, type ErrorEnvelope } from "@agentx/contracts";
 
 export const LINEAR_WEBHOOK_PATH = "/v1/linear/webhooks";
 /** How far `webhookTimestamp` may be from now. */
@@ -41,13 +42,13 @@ export interface LinearWebhookWiring {
   log: (entry: Record<string, unknown>) => void;
 }
 
-export type LinearWebhookAnswer = { status: 200; body: { ok: true } } | { status: 401; body: { error: { code: "CALLBACK_FORBIDDEN"; message: string } } } | { status: 503; body: { error: { code: "RUNTIME_UNAVAILABLE"; message: string } } };
+export type LinearWebhookAnswer = { status: 200; body: { ok: true } } | { status: 401 | 503; body: ErrorEnvelope };
 
 export const WEBHOOK_REFUSED = "the delivery is not a valid Linear app delivery";
 export const WEBHOOK_NOT_SET_UP = "Linear app webhooks are not set up";
 const OK: LinearWebhookAnswer = { status: 200, body: { ok: true } };
-const refused = (): LinearWebhookAnswer => ({ status: 401, body: { error: { code: "CALLBACK_FORBIDDEN", message: WEBHOOK_REFUSED } } });
-const unavailable = (): LinearWebhookAnswer => ({ status: 503, body: { error: { code: "RUNTIME_UNAVAILABLE", message: WEBHOOK_NOT_SET_UP } } });
+const refused = (): LinearWebhookAnswer => ({ status: 401, body: errorBody({ code: "CALLBACK_FORBIDDEN", message: WEBHOOK_REFUSED }) });
+const unavailable = (): LinearWebhookAnswer => ({ status: 503, body: errorBody({ code: "RUNTIME_UNAVAILABLE", message: WEBHOOK_NOT_SET_UP }) });
 
 const Id = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
 const Envelope = z.object({ type: z.string().max(64), action: z.string().max(64), organizationId: Id, webhookTimestamp: z.number().int().positive() }).passthrough();

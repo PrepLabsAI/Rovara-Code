@@ -5,7 +5,7 @@
 // it idempotent; the role seen and the successor are fenced at the commit; the last owner is never removed; a hand-over too big for one transaction is refused first.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { AgentXError, PEOPLE_CHANGE_CLIENTS_MESSAGE, agentDirectoryKey, agentKey, chainDirectoryKey, chainKey } from "@agentx/contracts";
+import { AgentXError, PEOPLE_CHANGE_CLIENTS_MESSAGE, errorBody, agentDirectoryKey, agentKey, chainDirectoryKey, chainKey } from "@agentx/contracts";
 import { auditEventOfRow } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
@@ -27,7 +27,7 @@ const NAMES: Record<string, string> = { [OWNER]: "Olive", [ADMIN]: "Ada", [LEAVE
 const CANARY = "leak-canary-84";
 const TASK1 = "11111111-1111-4111-8111-111111111111", TASK2 = "22222222-2222-4222-8222-222222222222", TASK3 = "33333333-3333-4333-8333-333333333333";
 const MEMBERS = "/v1/dev/company/members";
-const refusal = (status: number, code: string, message: string) => ({ status, body: { error: { code, message } } });
+const refusal = (status: number, code: string, message: string, reason?: string) => ({ status, body: { error: { code, message, ...(reason === undefined ? {} : { reason }) } } });
 const identity = (developerId: string) => ({ developerId, name: NAMES[developerId]!, method: "oidc" as const, issuer: "https://idp.example.test", subject: `sub-${developerId.slice(0, 6)}` });
 
 function world(options: { tasks?: boolean } = {}) {
@@ -78,7 +78,7 @@ function world(options: { tasks?: boolean } = {}) {
       return { status: 200, body: await routeCompanyMembers(ctx, { caller: { developerId: caller, sessionId: `s-${caller.slice(0, 4)}`, amr: "slack", name: NAMES[caller]! }, companyId, mayChange }, request, new URL(path, "https://broker.example.test")) as Record<string, unknown> };
     } catch (error) {
       if (!(error instanceof AgentXError)) throw error;
-      return { status: error.statusCode, body: { error: { code: error.code, message: error.message.slice(error.code.length + 2) } } as Record<string, unknown> };
+      return { status: error.statusCode, body: errorBody(error) as unknown as Record<string, unknown> };
     }
   };
   const remove = (id: string, body: Record<string, unknown>) => call("POST", `${MEMBERS}/${id}/removal`, body);
@@ -359,7 +359,7 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
     expect(h.audits(A)).toHaveLength(1);
     // Back in the company since: the finish request's replay finishes nothing for them now.
     h.as(OWNER); h.join(LEAVER, A, "member");
-    expect(await h.finish(LEAVER, { requestId, successorId: ADMIN })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER));
+    expect(await h.finish(LEAVER, { requestId, successorId: ADMIN })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER, "no_pending_handover"));
   });
 
   it("only from the website or the CLI, only an owner or admin, only in the person's own company, only for a removed person with a hand-over waiting", async () => {
@@ -372,10 +372,10 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
     expect(await web.finish(LEAVER, body())).toEqual(refusal(404, "NOT_FOUND", MEMBER_NOT_FOUND));
     expect((await web.pending()).body["handovers"]).toEqual([]);
     web.join(PEER, A, "member"); web.as(PEER);
-    expect(await web.finish(LEAVER, body())).toEqual(refusal(404, "NOT_FOUND", NOT_FOUND));
+    expect(await web.finish(LEAVER, body())).toEqual(refusal(404, "NOT_FOUND", NOT_FOUND, "not_admin"));
     expect((await web.pending()).status).toBe(404);
     web.as(ADMIN);
-    expect(await web.finish(OWNER, body())).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER));
+    expect(await web.finish(OWNER, body())).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER, "no_pending_handover"));
     for (const bad of [{}, { requestId: CANARY, successorId: ADMIN }, { requestId: randomUUID(), successorId: CANARY }, { requestId: randomUUID(), successorId: ADMIN, companyId: B }]) {
       const answer = await web.finish(LEAVER, bad);
       expect(answer).toEqual(refusal(400, "CONFIG_INVALID", FINISH_BODY)); expect(JSON.stringify(answer)).not.toContain(CANARY);
@@ -387,13 +387,13 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
   it("a person back in the company, or a pending row whose removal already finished, has nothing to finish", async () => {
     const h = world(); const removal = await stuck(h);
     h.join(LEAVER, A, "member");
-    expect(await h.finish(LEAVER, { requestId: randomUUID(), successorId: ADMIN })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER));
+    expect(await h.finish(LEAVER, { requestId: randomUUID(), successorId: ADMIN })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER, "no_pending_handover"));
     expect(h.ownerOf(agentKey(A, "agt_one", "META"))).toBe(LEAVER);
     h.join(LEAVER, A, "member", { revokedAt: TIME, revokedBy: ADMIN });
     expect((await h.finish(LEAVER, { requestId: randomUUID(), successorId: ADMIN })).status).toBe(200);
     // A pending row left pointing at the finished removal is never finished again.
     h.db.set({ ...pendingHandOverKey(A, LEAVER), entityType: "COMPANY_MEMBER_HANDOVER_PENDING", companyId: A, leaverId: LEAVER, removalId: removal.requestId });
-    expect(await h.finish(LEAVER, { requestId: randomUUID(), successorId: OWNER })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER));
+    expect(await h.finish(LEAVER, { requestId: randomUUID(), successorId: OWNER })).toEqual(refusal(404, "NOT_FOUND", NO_PENDING_HANDOVER, "no_pending_handover"));
     expect(h.ownerOf(agentKey(A, "agt_one", "META"))).toBe(ADMIN);
   });
 
@@ -402,7 +402,7 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
     const key = memberRemovalKey(A, removal.requestId);
     h.db.set({ ...h.db.get(key.pk, key.sk)!, startedAt: new Date(NOW - 30_000).toISOString() });
     h.as(OWNER);
-    expect(await h.finish(LEAVER, { requestId: randomUUID(), successorId: OWNER })).toEqual(refusal(409, "CHANGE_STALE", HANDOVER_IN_PROGRESS));
+    expect(await h.finish(LEAVER, { requestId: randomUUID(), successorId: OWNER })).toEqual(refusal(409, "CHANGE_STALE", HANDOVER_IN_PROGRESS, "handover_in_progress"));
     h.as(ADMIN);
     expect((await h.finish(LEAVER, { requestId: randomUUID(), successorId: ADMIN })).status).toBe(200);
     // A STARTED record whose revoke never happened (the person is still a member) is not offered.
@@ -428,7 +428,7 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
     expect((await h.remove(OWNER2, { requestId: randomUUID(), expectedRole: "owner", successorId: PEER })).status).toBe(409);
     h.ctx.members = helper;
     h.as(ADMIN);
-    expect(await h.finish(OWNER2, { requestId: randomUUID(), successorId: ADMIN })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
+    expect(await h.finish(OWNER2, { requestId: randomUUID(), successorId: ADMIN })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY, "owner_only"));
     h.as(OWNER);
     expect((await h.finish(OWNER2, { requestId: randomUUID(), successorId: OWNER })).status).toBe(200);
     expect(h.ownerOf(agentKey(A, "agt_o", "META"))).toBe(OWNER);
@@ -489,8 +489,8 @@ describe("the workspace slot moves to the successor with each task (TASK-TAKEOVE
     const over = world();
     for (let n = 1; n <= 16; n++) slotted(over, taskId(n));
     counters(over, 16, 0, 16);
-    expect(await over.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK));
-    expect(await over.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG));
+    expect(await over.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK, "too_much_work"));
+    expect(await over.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
     expect(over.revoked(LEAVER)).toBe(false);
     expect(over.db.get(LEAVER_LIMIT, "MEMBER")).toMatchObject({ count: 16 });
   });
@@ -512,16 +512,16 @@ describe("bounds", () => {
   it("open tasks count toward the one transaction BEFORE anyone is removed (review H1)", async () => {
     const h = world();
     for (let i = 0; i < 25; i++) h.task(`${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`);
-    expect(await h.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK));
-    expect(await h.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG));
+    expect(await h.preview(LEAVER, PEER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK, "too_much_work"));
+    expect(await h.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member", successorId: PEER })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
     expect(h.revoked(LEAVER)).toBe(false); expect(h.forwarded).toEqual([]); expect(h.registered).toEqual([]);
   });
 
   it("a hand-over larger than one transaction is refused BEFORE anyone is removed", async () => {
     const h = world();
     for (let i = 0; i < HANDOVER_LIMITS.transactionSteps; i++) h.agent(A, `agt_${String(i).padStart(3, "0")}`, LEAVER);
-    expect(await h.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member" })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG));
-    expect(await h.preview(LEAVER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK));
+    expect(await h.remove(LEAVER, { requestId: randomUUID(), expectedRole: "member" })).toEqual(refusal(400, "CONFIG_INVALID", HANDOVER_TOO_BIG, "too_much_work"));
+    expect(await h.preview(LEAVER)).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK, "too_much_work"));
     expect(h.revoked(LEAVER)).toBe(false); expect(h.forwarded).toEqual([]);
     expect(h.ownerOf(agentKey(A, "agt_000", "META"))).toBe(LEAVER);
   });

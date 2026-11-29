@@ -85,7 +85,7 @@ describe("who may read and change it (a live company owner or admin only)", () =
 
   it("an unknown method or path under the handler is route-not-found", async () => {
     const w = control();
-    expect(errorOf(await w.call("POST"))).toEqual({ code: "NOT_FOUND", message: "route not found" });
+    expect(errorOf(await w.call("POST"))).toEqual({ code: "NOT_FOUND", message: "route not found", reason: "route_not_served" });
     expect(errorOf(await w.call("GET", undefined, { path: "/v1/app/company/other" })).code).toBe("NOT_FOUND");
   });
 });

@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
-import { CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgScoped, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
+import { routeNotServed, CompanyEngineModelBodySchema, agentXError, companyLog, OrgIdSchema, orgScoped, orgSettingsKey, type CompanyEngineModelView } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -73,7 +73,7 @@ const viewOf = (own: string | undefined, install: string | undefined, offered: s
 };
 
 export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<unknown> {
-  if (request.method !== "GET" && request.method !== "PUT") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "GET" && request.method !== "PUT") throw routeNotServed("not found");
   const member = await liveMembership(ctx, caller, companyId);
   const company = member.companyId;
   const reader = { get: async (key: { pk: string; sk: string }) => (await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: key, ConsistentRead: true })) as { Item?: Record<string, unknown> }).Item };

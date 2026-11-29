@@ -18,7 +18,7 @@
 //   - Every change is audited BEFORE it is made (the ledger records who and the new value; the stored row names no person); no record, no change.
 //   - It does NOT depend on the lessons switch: a company that wants its knowledge to stay in Rovara can say so whether or not lessons are on (the wiki tools gate reads the same row either way).
 //   - Refusals are fixed words; nothing a caller sent is echoed, and nothing about a store fault leaks.
-import { AgentXError, AgentXNameSchema, LocalToolsCompanyBodySchema, LocalToolsProjectBodySchema, OrgIdSchema, OrgRoleSchema, agentXError, type AuditSink, type DocumentStore, type LocalToolsState, type OrgId, type OrgRole, type ProjectRole } from "@agentx/contracts";
+import { routeNotServed, AgentXError, AgentXNameSchema, LocalToolsCompanyBodySchema, LocalToolsProjectBodySchema, OrgIdSchema, OrgRoleSchema, agentXError, type AuditSink, type DocumentStore, type LocalToolsState, type OrgId, type OrgRole, type ProjectRole } from "@agentx/contracts";
 import { lessonAuditSink } from "../lessons/audit-sink.js";
 import { DocumentLocalToolsSettings, documentLearningSettings } from "../lessons/document-settings.js";
 import { readLocalToolsState, setCompanyLocalTools, setProjectLocalTools, type LocalToolsSetResult } from "../lessons/local-tools-setting.js";
@@ -76,7 +76,7 @@ export function createKnowledgeSwitchApi(options: KnowledgeSwitchOptions): Knowl
 
   async function answer(request: KnowledgeSwitchRequest, caller: KnowledgeSwitchCaller): Promise<KnowledgeSwitchAnswer> {
     const projectMatch = PROJECT_PATH.exec(request.path);
-    if ((request.path !== KNOWLEDGE_SWITCH_COMPANY_PATH && projectMatch === null) || (request.method !== "GET" && request.method !== "PUT")) throw agentXError("NOT_FOUND", "route not found");
+    if ((request.path !== KNOWLEDGE_SWITCH_COMPANY_PATH && projectMatch === null) || (request.method !== "GET" && request.method !== "PUT")) throw routeNotServed();
     if (caller.scriptToken !== undefined) throw agentXError("FORBIDDEN", NOT_FOR_SCRIPT_TOKENS);
     // Owner DEC 254zzz99: both PUTs (opening or closing knowledge to tools) need the website's own client; the reads do not.
     if (request.method === "PUT" && caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE);

@@ -118,7 +118,7 @@ describe("POST /v1/dev/tasks/{id}/cancel on a core task", () => {
     const before = await rows();
     const answer = await cancel(commenter);
     expect(answer?.statusCode).toBe(403);
-    expect(parsed(answer).error).toEqual({ code: "FORBIDDEN", message: STOP_NOT_YOURS });
+    expect(parsed(answer).error).toEqual({ code: "FORBIDDEN", message: STOP_NOT_YOURS, reason: "not_yours", writes: "none" });
     expect(await rows()).toBe(before);
     expect(await operationStatus()).not.toBe("CANCELLED");
   });

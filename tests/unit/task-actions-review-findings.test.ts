@@ -135,7 +135,7 @@ describe("who accepted, and by what way (DECISIONS 201)", () => {
     expect(await h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: `FINDING_ACCEPT#${REQUEST_A}` })).toBeUndefined();
     // A security finding accepted with the token: refused in fixed words, and nothing is written.
     const before = await stateOf(h);
-    await expect(post(acceptAll())).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(SECURITY_ACCEPT_ON_THE_PAGE) as string });
+    await expect(post(acceptAll())).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining(SECURITY_ACCEPT_ON_THE_PAGE) as string, detail: { reason: "security_accept_on_page" } });
     expect(await stateOf(h)).toEqual(before);
     await post(request([answer(parserId, "ACCEPT"), answer(tokenId, "FIX", "Remove the log line.")]));
     expect(await h.store.get({ pk: `DEVTASK#${TASK_ID}`, sk: `FINDING_ACCEPT#${REQUEST_A}` })).toMatchObject({ personId: "local-owner", method: "api-token", fingerprints: [parserId] });

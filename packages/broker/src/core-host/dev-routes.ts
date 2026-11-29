@@ -4,7 +4,7 @@ import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-rou
 import { committedResponse } from "../core/task-flow/committed-response.js";
 import type { WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
-import { PullRequestResultSchema, rowStandingOf } from "@agentx/contracts";
+import { routeNotServed, errorBody, PullRequestResultSchema, rowStandingOf } from "@agentx/contracts";
 import type { OperationRecord } from "../core/task-flow/records.js";
 import { startManualPublication } from "../core/task-flow/manual-publication.js";
 import { shareTask } from "../core/task-flow/share.js";
@@ -322,11 +322,11 @@ export interface SlackThreadAnswer {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const ORG_ID = /^org_[0-9a-z]{20}$/u;
 /** A token id from the path; a malformed escape is a token that does not exist. */
 function tokenIdOf(raw: string): string {
-  try { return decodeURIComponent(raw); } catch { throw agentXError("NOT_FOUND", "route not found"); }
+  try { return decodeURIComponent(raw); } catch { throw routeNotServed(); }
 }
 
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
@@ -356,7 +356,7 @@ function decisionCallerOf(caller: DeployedCaller, companyId: string): DeployedDe
   return { orgId: companyId, developerId: developerIdOf(caller.principal), principal, ...(caller.webApp === true ? { webApp: true } : {}) };
 }
 
-const unauthenticated = (): BrokerResponse => json(401, { error: { code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN } });
+const unauthenticated = (): BrokerResponse => json(401, errorBody({ code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN }));
 
 /** A request body as JSON, whatever its shape (the caller's schema judges it); text that is not JSON is a fixed refusal. */
 function jsonBodyOf(request: BrokerRequest): unknown {
@@ -381,7 +381,7 @@ async function sessionAnswer(target: Mounted, request: BrokerRequest, caller: Ta
     const body = bodyOf(request);
     if (["expectedPreviewDigest", "discard_unpublished", "discardUnpublished"].some((field) => Object.hasOwn(body, field))) throw agentXError("RUNTIME_UNAVAILABLE", "Guarded close and discarding unpublished work are not available yet.");
   }
-  return (await target.sessions(request, caller)) ?? errorAnswer(agentXError("NOT_FOUND", "route not found"));
+  return (await target.sessions(request, caller)) ?? errorAnswer(routeNotServed());
 }
 
 
@@ -619,7 +619,7 @@ async function feedbackAnswer(target: Mounted, request: BrokerRequest, taskCalle
 function taskSurfaceAnswer(target: Mounted, request: BrokerRequest, taskCaller: TaskCaller, caller: DeployedCaller, membership: CompanyMembership): Promise<BrokerResponse | undefined> | undefined {
   const path = request.path.split("?")[0]!;
   if (isPrFeedbackPath(path, request.method)) return feedbackAnswer(target, request, taskCaller, caller, membership);
-  // RD-2.0: the task page's new reads (spec, checks, changes, timeline), one mount; each answers ROUTE_NOT_SERVED until its lane fills its handler (task-screen-routes.ts).
+  // RD-2.0: the task page's new reads (spec, checks, changes, timeline), one mount; each answers the code ROUTE_NOT_SERVED (the stub reads' own answer, not the NOT_FOUND + reason `route_not_served` of an unmatched route) until its lane fills its handler (task-screen-routes.ts).
   const screen = taskScreenRoute(path, request.method);
   if (screen !== undefined) return routeTaskScreen({ flow: target.runtime.flow, blobs: target.blobs, caller: taskCaller, request, ...(target.wiring.taskRules === undefined ? {} : { taskRules: target.wiring.taskRules }), authorize: (read, task, seams) => decideRead(target, caller, membership.role, { read, task, ...(seams === undefined ? {} : { seams }) }), decide: (read) => decideRead(target, caller, membership.role, { read, taskId: screen.taskId }) }, screen);
   // RD-2d: the file behind a link of the checks read (GET /v1/app/tasks/{taskId}/evidence/{sha256}): task-evidence-file-routes.ts holds every rule.
@@ -699,7 +699,7 @@ function isScriptTokenHiddenTaskRoute(path: string, method: string): boolean {
 function scriptTokenPreCheck(caller: DeployedCaller, path: string, method: string): BrokerResponse | undefined {
   if (caller.scriptToken === undefined) return undefined;
   // Answering the agent or acting on a task is never a script token's, and its answer must not tell a token which task ids exist: it reads like a missing task (the boundary's own answer).
-  if (isScriptTokenHiddenTaskRoute(path, method)) return errorAnswer(agentXError("NOT_FOUND", "route not found"));
+  if (isScriptTokenHiddenTaskRoute(path, method)) return errorAnswer(routeNotServed());
   // A task's proof index is refused to a script token too, but only AFTER the task is looked up: refusing it here, by path alone, told another company's token that the id is a real task (403) where an
   // id with no task reads as a missing task (404). Every other path left here names no task id.
   if (!TASK_READ.test(path) && !TASK_EVIDENCE.test(path) && scriptTokenRoute(method, path)?.permission !== "wiki") {
@@ -813,7 +813,7 @@ async function handleTaskRule(ctx: RouteContext, taskId: string): Promise<Broker
 
 async function handleTaskPageFindings(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
   // The web page's own act: anyone else (the CLI's token, an AI tool's, another full-access client) is refused before anything is read, whatever they sent.
-  if (ctx.caller.webApp !== true) throw agentXError("FORBIDDEN", SECURITY_ACCEPT_ON_THE_PAGE);
+  if (ctx.caller.webApp !== true) throw agentXError("FORBIDDEN", SECURITY_ACCEPT_ON_THE_PAGE, { reason: "security_accept_on_page" });
   // Served only with the owner moves' own wiring (the money cap and the company's owner rule); otherwise fixed words, the same for every task id.
   const actions = requireWired(ctx.target.actions);
   // The task's owner (or a People co-owner) only: anyone else, another company's task, or none, reads "no such task" whatever they sent.
@@ -866,7 +866,7 @@ async function handleDecisionRoute(ctx: RouteContext): Promise<BrokerResponse> {
   const url = new URL(ctx.request.path, "http://core");
   const decisionCaller = decisionCallerOf(ctx.caller, ctx.companyId);
   const reply = await routeDecisionCards(decisions, decisionCaller, { method: ctx.request.method, pathname: ctx.path, searchParams: url.searchParams, body });
-  if (reply === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (reply === undefined) throw routeNotServed();
   return json(reply.statusCode, reply.body);
 }
 
@@ -1112,7 +1112,7 @@ async function handleScriptTokenRoute(ctx: RouteContext): Promise<RouteOutcome> 
   const tokens = SCRIPT_TOKENS.exec(ctx.path);
   if (tokens === null) return UNMATCHED;
   const enabled = ctx.target.wiring.scriptTokens?.enabled ?? (() => scriptTokensEnabled());
-  if (ctx.target.wiring.scriptTokens === undefined || !enabled()) throw agentXError("NOT_FOUND", "route not found");
+  if (ctx.target.wiring.scriptTokens === undefined || !enabled()) throw routeNotServed();
   const audit = auditOf(ctx.target, ctx.caller);
   const deps = { store: ctx.target.runtime.flow.deps.store, audit, now: () => nowOf(ctx.target) };
   // Read live for this request: the role controls creation and whether list/revoke reach every company token or only the caller's own.
@@ -1120,7 +1120,7 @@ async function handleScriptTokenRoute(ctx: RouteContext): Promise<RouteOutcome> 
   if (tokens[1] === undefined && ctx.request.method === "POST") return await handleCreateScriptToken(ctx, deps, scriptCaller);
   if (tokens[1] === undefined && ctx.request.method === "GET") return json(200, { canCreate: scriptCaller.orgRole === "owner" || scriptCaller.orgRole === "admin", tokens: await listScriptTokens(deps, scriptCaller, async (developerId) => (developerId === scriptCaller.developerId ? ctx.caller.principal.displayName : undefined)) });
   if (tokens[1] !== undefined && ctx.request.method === "POST") return json(200, { token: await revokeScriptToken(deps, scriptCaller, tokenIdOf(tokens[1])) });
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }
 
 const ROUTE_HANDLERS: readonly RouteHandler[] = [

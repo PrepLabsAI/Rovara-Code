@@ -220,7 +220,37 @@ export type TaskActionRefusalReason = (typeof TASK_ACTION_REFUSAL_REASONS)[numbe
  * `none`: nothing was written. `maybe`: check the task before pressing again. `done`: it is already committed. An error that names none is `maybe` (fail safe).
  */
 export type TaskActionWrites = "none" | "maybe" | "done";
-export interface AgentXErrorDetail { reason?: TaskActionRefusalReason; writes?: TaskActionWrites }
+
+/**
+ * M1 ERRORS: the stable reasons beside a code that tell apart two causes of one code, beyond the task actions' (those stay in TASK_ACTION_REFUSAL_REASONS, a subset of ErrorReason). A client picks its
+ * words by `code` + `reason` and never reads the sentence. Append-only: no reason changes meaning.
+ * Company people: `own_membership` (a person may not change or remove themselves here), `owner_only` (only an owner may change or remove an owner), `not_admin` (the caller is not an owner or admin of
+ * the company: for a route that hides itself it is a plain 404, for a visible one a 403), `handover_in_progress` (the removal's own remover is still finishing it), `no_pending_handover` (nothing waits to be
+ * finished), `too_much_work` (the person has more work than one preview or hand-over can take).
+ * Sessions: `no_such_session` (the session does not exist or is not the caller's to see). Task actions: `security_accept_on_page` (accepting a security finding is the Rovara web page's own act).
+ * Models: `same_model` (a checking step set to the model of the step it checks), `second_person_required` (the change needs a different person to confirm), `model_not_offered` (the model is not on the company's
+ * list), `models_unavailable` (the company's list could not be read).
+ * Routes: `route_not_served` (no such route, or not wired here: the answer keeps its old code NOT_FOUND and its old words, which today's Cloud reads, and adds this reason).
+ */
+export const GENERAL_ERROR_REASONS = [
+  "own_membership", "owner_only", "not_admin", "handover_in_progress", "no_pending_handover", "too_much_work",
+  "no_such_session", "security_accept_on_page",
+  "same_model", "second_person_required", "model_not_offered", "models_unavailable",
+  "route_not_served",
+] as const;
+export type GeneralErrorReason = (typeof GENERAL_ERROR_REASONS)[number];
+/** Every reason Code puts on a refusal. A client reads `reason` as a plain string (a newer Code may send one this build does not know); `isKnownReason` narrows it. */
+export const ERROR_REASONS = [...TASK_ACTION_REFUSAL_REASONS, ...GENERAL_ERROR_REASONS] as const;
+export type ErrorReason = TaskActionRefusalReason | GeneralErrorReason;
+/** Whether a reason is one of the task actions' (a surface that words task-action refusals reads only these). */
+export function isTaskActionRefusalReason(reason: string | undefined): reason is TaskActionRefusalReason {
+  return reason !== undefined && (TASK_ACTION_REFUSAL_REASONS as readonly string[]).includes(reason);
+}
+export function isKnownReason(reason: string): reason is ErrorReason {
+  return (ERROR_REASONS as readonly string[]).includes(reason);
+}
+
+export interface AgentXErrorDetail { reason?: ErrorReason; writes?: TaskActionWrites }
 
 export class AgentXError extends Error {
   constructor(
@@ -258,6 +288,19 @@ export function errorStatus(code: AgentXErrorCode): number {
 
 export function agentXError(code: AgentXErrorCode, message: string, detail?: AgentXErrorDetail): AgentXError {
   return new AgentXError(code, message, errorStatus(code), detail);
+}
+
+/**
+ * The unmatched or not-wired route's refusal. It keeps the wire code NOT_FOUND and the words the route always said ("route not found", or the route family's own "not found"), because a Cloud already
+ * running reads that pair, and adds `reason: "route_not_served"` for a Cloud that reads reasons. (The code ROUTE_NOT_SERVED is the not-yet-filled reads' own answer and is not used here.)
+ */
+export function routeNotServed(words = "route not found"): AgentXError {
+  return agentXError("NOT_FOUND", words, { reason: "route_not_served" });
+}
+
+/** The sentence of a refusal without its `CODE: ` prefix (what `message` carries on the wire). */
+export function errorMessageOf(error: { code: string; message: string }): string {
+  return error.message.startsWith(`${error.code}: `) ? error.message.slice(error.code.length + 2) : error.message;
 }
 
 /**
@@ -313,6 +356,29 @@ export const ErrorEnvelopeSchema = z.object({
   }),
 });
 export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
+
+/**
+ * The ONE builder of a refusal's HTTP body: `{ error: { code, message, reason?, writes? } }`. Every HTTP serializer calls it, so no route builds its own body and none can leave out the `reason`
+ * a throw site set. Given an AgentXError it takes the code, the sentence (without its `CODE: ` prefix) and the error's `detail`; given a plain `{ code, message, reason?, writes? }` (a refusal that is
+ * not an AgentXError, such as the sign-in-ended answer) it uses those. `reason` and `writes` appear only when set.
+ */
+export function errorBody(error: AgentXErrorShape | PlainRefusal): ErrorEnvelope {
+  // Duck-typed, not `instanceof`: an AgentXError built by another copy of this module (or any object shaped like one: a string `code` and `message`, a numeric `statusCode`, an optional `detail`) is read the same way.
+  const parts: PlainRefusal = isAgentXErrorShape(error)
+    ? { code: error.code, message: errorMessageOf(error), ...(error.detail?.reason === undefined ? {} : { reason: error.detail.reason }), ...(error.detail?.writes === undefined ? {} : { writes: error.detail.writes }) }
+    : error;
+  return { error: { code: parts.code, message: parts.message, ...(parts.reason === undefined ? {} : { reason: parts.reason }), ...(parts.writes === undefined ? {} : { writes: parts.writes }) } };
+}
+
+/** A refusal that is not an AgentXError, as errorBody takes it. */
+export interface PlainRefusal { code: string; message: string; reason?: ErrorReason; writes?: ErrorWrites }
+
+function isAgentXErrorShape(error: AgentXErrorShape | PlainRefusal): error is AgentXErrorShape {
+  return typeof (error as { statusCode?: unknown }).statusCode === "number";
+}
+
+/** What errorBody reads of an AgentXError (or anything shaped like one). */
+export interface AgentXErrorShape { code: string; message: string; statusCode: number; detail?: AgentXErrorDetail }
 
 /** Whether a code read off the wire is one this build knows. */
 export function isKnownCode(code: string): code is AgentXErrorCode {

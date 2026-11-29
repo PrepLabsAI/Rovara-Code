@@ -14,7 +14,7 @@
 //  - Disputed: a mark still open after the page was written again (the rewrite made the same claim, so it stays hidden). Maintainers only.
 //  - A repository no longer in the project has its pages deleted before anything is read or written (`pruneRepositories`), as on the read routes.
 //  - Refusals are fixed words; nothing a caller sent is echoed; a store fault is a fixed 503.
-import {
+import { routeNotServed, errorBody,
   WIKI_ACTION_FAILED, WIKI_BAD_REQUEST, WIKI_DISPUTED_MAX, WIKI_LESSONS_OFF, WIKI_LESSON_REFUSED, WIKI_NEEDS_MAINTAINER, WIKI_NEEDS_WORKING_ROLE, WIKI_NOT_A_RULE, WIKI_NOTE_NOT_FOUND, WIKI_NOTE_NOT_YOURS,
   WIKI_NO_SUCH_CLAIM, WIKI_PAGE_NOT_FOUND, WIKI_PROJECT_NOT_FOUND, WIKI_TOO_MANY, WIKI_UNAVAILABLE,
   WikiAddNoteRequestSchema, WikiCorrectionsResponseSchema, WikiDisputedResponseSchema, WikiIdSchema, WikiMarkWrongRequestSchema, WikiMarkedResponseSchema, WikiNoBodySchema, WikiNoteAddedResponseSchema,
@@ -81,7 +81,7 @@ export function isWikiCorrectionPath(path: string, method: string): boolean {
 
 const BODY_MAX = 16_384;
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const projectNotFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_PROJECT_NOT_FOUND);
 const pageNotFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_PAGE_NOT_FOUND);
 const noteNotFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_NOTE_NOT_FOUND);
@@ -117,7 +117,7 @@ export async function routeHostedWikiCorrections(input: HostedWikiCorrectionsInp
   try {
     const route = ROUTES.find((candidate) => candidate.method === input.request.method && candidate.pattern.test(input.path));
     const match = route?.pattern.exec(input.path);
-    if (route === undefined || match === null || match === undefined) throw agentXError("NOT_FOUND", "route not found");
+    if (route === undefined || match === null || match === undefined) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw projectNotFound(); }
     if (!WikiProjectSchema.safeParse(project).success) throw projectNotFound();

@@ -134,7 +134,9 @@ describe("every /v1/dev route the broker registers", () => {
         try {
           await routeDeveloperTaskRequest(trap, caller, { method, path: concrete, headers: {}, requestId: "r" }, new URL(concrete, "https://h.invalid"));
         } catch (error) {
-          served = !((error as { code?: string }).code === "NOT_FOUND" && (error as Error).message.includes("route not found"));
+          const refused = error as { code?: string; message?: string; detail?: { reason?: string } };
+          // Unserved by the old words (NOT_FOUND "route not found") or by the reason: a site that forgets one is still caught.
+          served = !((refused.code === "NOT_FOUND" && (refused.message ?? "").includes("route not found")) || refused.detail?.reason === "route_not_served");
         }
         const row = devRouteOf(method, concrete);
         if (row !== undefined) expect(served, `${method} ${path} has a row but the task router does not serve it`).toBe(true);
@@ -305,12 +307,12 @@ describe("the developer API with a scoped client's token (production, spec 064)"
     expect((await call("GET", "/v1/dev/projects", await scoped("tasks:read"))).status).toBe(200);
     expect((await call("PUT", "/v1/dev/me/name", await scoped("tasks:read"))).body.error?.message).toBe(scopeRefusal(devRouteOf("PUT", "/v1/dev/me/name")!));
     expect((await call("GET", "/v1/dev/workspaces", await scoped("tasks:read"))).body.error?.message).toBe(scopeRefusal(devRouteOf("GET", "/v1/dev/workspaces")!));
-    expect(await call("GET", "/v1/dev/tasks", await scoped("tasks:read"))).toMatchObject({ status: 404, body: { error: { message: "route not found" } } });
-    expect(await call("GET", "/v1/dev/nothing", await cli())).toMatchObject({ status: 404, body: { error: { message: "route not found" } } });
+    expect(await call("GET", "/v1/dev/tasks", await scoped("tasks:read"))).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
+    expect(await call("GET", "/v1/dev/nothing", await cli())).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
     expect((await call("GET", "/v1/dev/projects", await cli())).status).toBe(200);
     // A path under a route it serves, with no row of its own, is refused before anyone is authenticated.
     for (const [method, path] of [["GET", "/v1/dev/channel-links/slack/T1/U1"], ["DELETE", "/v1/dev/channel-links"], ["POST", "/v1/dev/me/name"]] as const) {
-      expect(await call(method, path), `${method} ${path}`).toMatchObject({ status: 404, body: { error: { message: "route not found" } } });
+      expect(await call(method, path), `${method} ${path}`).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
     }
   });
 });

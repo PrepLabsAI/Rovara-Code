@@ -3,6 +3,7 @@ import { ContinueDeveloperTaskRequestSchema, OUTBOX_PENDING_INDEX, agentXError, 
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { CLOSED_TASK, loadTaskAsOwner, parseBody, type OwnerActing } from "./owner-round.js";
 import { taskKey } from "./keys.js";
+import { taskNotFound } from "./access.js";
 import { readWorkspace } from "./stage-machine.js";
 import { readOperation } from "./results.js";
 import { iso, hashJson } from "./support.js";
@@ -13,7 +14,7 @@ const conflict = (): never => { throw agentXError("IDEMPOTENCY_CONFLICT", "this 
 
 export async function resumeAccessPausedDispatch(deps: TaskFlowDeps, caller: TaskCaller, taskId: string, value: unknown): Promise<boolean> {
   const { task, acting } = await loadTaskAsOwner(deps, caller, taskId);
-  if (caller.principal.companyId !== deps.companyId || task.companyId !== deps.companyId) throw agentXError("TASK_NOT_FOUND", "no such task");
+  if (caller.principal.companyId !== deps.companyId || task.companyId !== deps.companyId) throw taskNotFound();
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", CLOSED_TASK);
   const request = parseBody(ContinueDeveloperTaskRequestSchema, retryValue(value));
   const auditKey = { pk: taskKey(taskId).pk, sk: `TASK_ACCESS_RETRY#${request.requestId}` };

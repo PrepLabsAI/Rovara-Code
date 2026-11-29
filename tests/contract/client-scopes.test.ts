@@ -221,6 +221,7 @@ describe("the client routes are always on (DEC 254zzz81: the SIGN_IN_CLIENT_ROUT
     // No route answers the old switch's "route not found": the project read reaches the project check, the members list answers.
     const read = await call("GET", "/v1/dev/client/projects/payments", bearer);
     expect(JSON.stringify(read.body)).not.toContain("route not found");
+    expect(JSON.stringify(read.body)).not.toContain("route_not_served");
     expect((await call("GET", "/v1/dev/client/projects/payments/members", bearer)).status).toBe(200);
     // Without a token every row still refuses (401), switch or not.
     expect((await call("GET", "/v1/dev/client/projects/payments", "Bearer not-a-token")).status).toBe(401);

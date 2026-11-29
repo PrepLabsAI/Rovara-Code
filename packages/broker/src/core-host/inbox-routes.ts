@@ -3,7 +3,7 @@
 //
 // The company is the live membership's (the host mounts this per company and checks the principal is that company's); the person is the verified principal's. Nothing about who or which company comes from a query or
 // a body. Every row is checked again against the person's session access now (`core/notify/inbox.ts`), so a person who lost access reads nothing. Refusals are fixed words that echo nothing.
-import { agentXError } from "@agentx/contracts";
+import { routeNotServed, errorBody, agentXError } from "@agentx/contracts";
 import { listInbox, markInboxRead } from "../core/notify/inbox.js";
 import { writeNotifyPrefs } from "../core/notify/prefs.js";
 import { verifyUnsubscribeToken } from "../core/notify/unsubscribe-token.js";
@@ -45,7 +45,7 @@ export function createInboxRoutes(deps: InboxRoutesDeps): (request: BrokerReques
     const url = new URL(request.path, "http://core");
     if (!INBOX_PATH.test(url.pathname)) return undefined;
     // The host mounts one runtime per company the caller's membership names; a principal of any other company is never served from it.
-    if (caller.principal.companyId !== deps.companyId) return json(401, { error: { code: "UNAUTHENTICATED", message: INBOX_SIGN_IN_AGAIN } });
+    if (caller.principal.companyId !== deps.companyId) return json(401, errorBody({ code: "UNAUTHENTICATED", message: INBOX_SIGN_IN_AGAIN }));
     const who = { companyId: deps.companyId, developerId: developerIdOf(caller.principal) };
     if (url.pathname === "/v1/app/notify/unsubscribe") {
       if (request.method !== "POST") return undefined;
@@ -87,8 +87,8 @@ export function createInboxRoutes(deps: InboxRoutesDeps): (request: BrokerReques
   };
 }
 
-/** The host's one line for an inbox path: not wired (no session members) is the fixed "not on the core yet"; a method this route does not own is the old broker's answer ("route not found"). */
+/** The host's one line for an inbox path: not wired (no session members) is the fixed "not on the core yet"; a method this route does not own is the unmatched route's answer (NOT_FOUND "route not found" with reason `route_not_served`). */
 export async function inboxAnswer(routes: ReturnType<typeof createInboxRoutes> | undefined, request: BrokerRequest, caller: TaskCaller): Promise<BrokerResponse> {
   if (routes === undefined) throw agentXError("NOT_FOUND", "That is not on the core engine on this install yet.");
-  return (await routes(request, caller)) ?? json(404, { error: { code: "NOT_FOUND", message: "route not found" } });
+  return (await routes(request, caller)) ?? json(404, errorBody(routeNotServed()));
 }

@@ -2,7 +2,7 @@
 // Slack account to the linked Rovara person with its one resolver (`companySlackCaller`) and asks the core (`CoreTaskEntry.taskAction`), which resolves the account AGAIN, judges the press (who, when, revision, confirm digest) and binds the
 // surface from the verified Slack conversation (`via`), never from this event. This file only validates the event's shape, maps it, and answers: every expected answer (done, refused, a form to show) is a 200 with its status, so Slack is
 // never asked to retry it; a throw means nothing was done and is a 503 the Lambda tells the person about ("press again"). No HTTP request is made or faked.
-import { ActionValuesSchema, ActorRefSchema, ConversationRefSchema, SLACK_CHANNEL, SlackThreadSchema, SlackUserIdSchema } from "@agentx/contracts";
+import { errorBody, ActionValuesSchema, ActorRefSchema, ConversationRefSchema, SLACK_CHANNEL, SlackThreadSchema, SlackUserIdSchema } from "@agentx/contracts";
 import { z } from "zod";
 import type { CoreTaskEntry } from "./engine-boundary.js";
 import type { TaskActionAnswer } from "../core-host/task-action-routes.js";
@@ -43,6 +43,6 @@ export async function answerSlackTaskAction(
     try { caller = await callerOf(thread.data, user.data); } catch { return answer({ notLinked: true }); }
     return answer(await entry.taskAction({ developerId: caller.developerId, sessionId: caller.sessionId, name: caller.name }, press));
   } catch {
-    return { statusCode: 503, headers, body: JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE", message: "The press was not taken." } }) };
+    return { statusCode: 503, headers, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "The press was not taken." })) };
   }
 }

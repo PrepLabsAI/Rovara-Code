@@ -11,6 +11,7 @@
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import type { z } from "zod";
 import {
+  routeNotServed,
   agentXError, COMPANY_EGRESS_ADDRESSES_PATH, EGRESS_ADDRESSES_ADMIN_ONLY, EGRESS_ADDRESSES_UNAVAILABLE, OrgIdSchema, parseEgressAddresses, type CompanyEgressAddressesView,
 } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
@@ -47,7 +48,7 @@ async function liveMembership(ctx: CompanyEgressContext, caller: DeveloperCaller
 }
 
 export async function routeCompanyEgress(ctx: CompanyEgressContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<CompanyEgressAddressesView> {
-  if (request.method !== "GET") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "GET") throw routeNotServed("not found");
   const member = await liveMembership(ctx, caller, companyId);
   // The live role first: nobody learns more than "owner or admin".
   if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", EGRESS_ADDRESSES_ADMIN_ONLY);

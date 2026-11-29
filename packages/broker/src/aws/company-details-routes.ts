@@ -12,7 +12,7 @@
 //   - Every refusal is fixed words: no name, company id or cause is echoed. Log lines carry the event and opaque ids only.
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { CompanyRenameBodySchema, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, OrgIdSchema, agentXError, companyLog, companyScoped, type CompanyDetailsView } from "@agentx/contracts";
+import { routeNotServed, CompanyRenameBodySchema, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, OrgIdSchema, agentXError, companyLog, companyScoped, type CompanyDetailsView } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import type { ChannelMembersInvokeResult, DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -91,7 +91,7 @@ function bodyOf(request: AdaptedHttpRequest): unknown {
 }
 
 export async function routeCompanyDetails(ctx: CompanyDetailsContext, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<CompanyDetailsView> {
-  if (request.method !== "GET" && request.method !== "PUT") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "GET" && request.method !== "PUT") throw routeNotServed("not found");
   const member = await liveMembership(ctx, caller);
   if (request.method === "GET") return await viewOf(ctx, member);
 

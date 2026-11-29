@@ -9,7 +9,7 @@
 //  - A script token never reaches this route (APP_ROUTES `requires: "full"`); `wiki_ask` for MCP (M1) brings its own permission.
 //  - The model is the company's answers purpose through the gateway (L4-E). Until that is wired the deployment passes none, and the answer is the fixed "answers are not set up here yet" outcome.
 //  - Refusals are fixed words; nothing a caller sent is echoed, and a fault is a fixed 503.
-import { ANSWER_FEEDBACK_WORDS, ANSWER_WORDS, AgentXError, NotRightBodySchema, NotRightResponseSchema, WikiIdSchema, WikiProjectSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, ANSWER_FEEDBACK_WORDS, ANSWER_WORDS, AgentXError, NotRightBodySchema, NotRightResponseSchema, WikiIdSchema, WikiProjectSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { pressNotRight } from "../core/answers/feedback.js";
 import { createAnswerService, type AnswerService, type AnswerServiceDeps } from "../core/answers/service.js";
@@ -57,7 +57,7 @@ export function isAnswersPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 /**
  * The answer service of one member company on the deployed core: that company's own store, wiki and code, the person's live role on the project (any role asks), and the company's answers model through the
@@ -105,7 +105,7 @@ async function routeHostedQuestion(input: HostedAnswersInput): Promise<BrokerRes
   };
   try {
     const match = input.request.method === "POST" ? ANSWERS_PATH.exec(input.path) : null;
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw agentXError("NOT_FOUND", ANSWER_WORDS.projectNotFound); }
     let body: unknown;

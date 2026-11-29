@@ -132,7 +132,7 @@ describe("hosted Merge button: who may merge", () => {
     const h = await hosted();
     const stranger = await h.call("POST", h.press(), { person: STRANGER });
     await h.world.store.delete({ key: taskRecordKey(TASK_ID) });
-    expect(stranger).toEqual({ status: 404, body: { error: { code: "TASK_NOT_FOUND", message: "no such task" } } });
+    expect(stranger).toEqual({ status: 404, body: { error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } } });
     expect(await h.call("POST", h.press())).toEqual(stranger);
     expect(h.merges).toEqual([]);
   });
@@ -140,7 +140,7 @@ describe("hosted Merge button: who may merge", () => {
   it("another company's member, even its admin, reads 'no such task'; nothing is sent", async () => {
     const h = await hosted();
     for (const request of [() => h.call("POST", h.press(), { company: OTHER_COMPANY, role: "admin", person: ADMIN }), () => h.call("GET", undefined, { company: OTHER_COMPANY, role: "admin", person: ADMIN }), () => h.call("POST", h.press(), { principalCompany: OTHER_COMPANY, role: "admin" })]) {
-      expect((await request()).body).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task" } });
+      expect((await request()).body).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } });
     }
     expect(h.merges).toEqual([]);
   });

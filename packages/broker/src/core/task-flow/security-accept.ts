@@ -21,5 +21,5 @@ export function acceptedOfRole(workflow: WorkflowSnapshot, request: WorkflowReso
 export function requirePageForSecurityAccept(caller: TaskCaller, via: FindingAcceptMethod, workflow: WorkflowSnapshot, request: WorkflowResolveFindingsInput): void {
   if (acceptedOfRole(workflow, request, "SECURITY") === 0) return;
   // A script token, an API token's route (the laptop's, the CLI's, an AI tool's), or any client but the web app's own is never the page.
-  if (caller.scriptToken !== undefined || via !== "page" || caller.webApp !== true) throw agentXError("FORBIDDEN", SECURITY_ACCEPT_ON_THE_PAGE);
+  if (caller.scriptToken !== undefined || via !== "page" || caller.webApp !== true) throw agentXError("FORBIDDEN", SECURITY_ACCEPT_ON_THE_PAGE, { reason: "security_accept_on_page" });
 }

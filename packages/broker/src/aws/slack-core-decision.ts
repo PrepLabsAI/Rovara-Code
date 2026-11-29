@@ -2,7 +2,7 @@
 // and that the clicking account is a linked member of the workspace's company, and hands the press here (the ONE new route of this lane: `source: "agentx.slack-ingress"`, `action: "core-plan-press"`, never an HTTP request). This asks
 // the core, as the Slack person's linked Rovara person, and the rule is the core's alone (the account, the workspace, the card, the risk, the person's authority; and again in the approvers' `chat-slack` method). A refusal is a fixed
 // answer and writes nothing. `undefined` from the entry (a deployment that serves no chat decision) is a refusal, never a decision.
-import { ActorRefSchema, ConversationRefSchema, SLACK_CHANNEL, SlackThreadSchema, SlackUserIdSchema } from "@agentx/contracts";
+import { errorBody, ActorRefSchema, ConversationRefSchema, SLACK_CHANNEL, SlackThreadSchema, SlackUserIdSchema } from "@agentx/contracts";
 import { z } from "zod";
 import type { CoreEntryCaller, CoreTaskEntry } from "./engine-boundary.js";
 
@@ -65,6 +65,6 @@ export async function answerSlackCorePress(
     const answer: SlackCorePressAnswer = !thread.success || !user.success ? { status: "refused", reason: "invalid" } : await slackCorePress(entry, event, { caller: () => callerOf(thread.data, user.data) });
     return { statusCode: 200, headers, body: JSON.stringify(answer) };
   } catch {
-    return { statusCode: 503, headers, body: JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE", message: "The press was not taken." } }) };
+    return { statusCode: 503, headers, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "The press was not taken." })) };
   }
 }

@@ -193,7 +193,7 @@ describe("the developer check on every /v1/dev request (FR-009, R12, R13)", () =
   ])("answers 404 for %s, a path with dot segments, before anything normalizes it", async (rawPath) => {
     const response = await handler({ rawPath, headers: { authorization: await bearer(claims()) }, requestContext: { requestId: "r", http: { method: "GET" }, authorizer: { jwt: { claims: { iss: adminIssuer, sub: "admin-subject", groups: ["admins"] } } } } });
     expect(response.statusCode).toBe(404);
-    expect(JSON.parse(response.body)).toMatchObject({ error: { code: "NOT_FOUND" } });
+    expect(JSON.parse(response.body)).toMatchObject({ error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } });
   });
 
   it("routes by API Gateway's route key: the /v1/dev route never reaches another handler", async () => {

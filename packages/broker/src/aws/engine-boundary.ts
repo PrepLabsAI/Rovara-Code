@@ -15,7 +15,7 @@ import { logWorkspacePointerIntegrity } from "../core/task-flow/workspace-pointe
 // and is kept (bounded) per state table client. A verdict about an id with no task behind it is never kept, except `core` (a mark, once there, stays).
 import { randomUUID } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { AgentXErrorCodeSchema, OrgIdSchema, agentXError, type ActorRef, type ConversationRef, type DeveloperSignInMethod } from "@agentx/contracts";
+import { errorBody, AgentXErrorCodeSchema, OrgIdSchema, agentXError, type ActorRef, type ConversationRef, type DeveloperSignInMethod } from "@agentx/contracts";
 import { workspaceKey, taskPointerKey as scopedTaskPointerKey } from "../core/task-flow/keys.js";
 import { setupCheckRecordKey } from "../core/setup-agent/check.js";
 import { coreTaskMarkKey, coreTaskMarkOf, type CoreTaskMark } from "../core-host/core-task-mark.js";
@@ -354,8 +354,8 @@ export function coreTaskEntryFrom(
       // A start by a person the mapping names no company for is not the core's: the old start answers it, as before. A mapping that failed refuses it.
       if (deployed === undefined && !unreadable && isStart(request)) return undefined;
       // A membership read that FAILED is not "no membership": the retryable 503 (membership-read.ts), which a caller never reads as "sign in again" or "no such task".
-      if (unreadable) return { statusCode: 503, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE", message: MEMBERSHIP_READ_FAILED_WORDS } }) };
-      if (deployed === undefined) return { statusCode: 401, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Sign in again." } }) };
+      if (unreadable) return { statusCode: 503, headers: { "content-type": "application/json" }, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: MEMBERSHIP_READ_FAILED_WORDS })) };
+      if (deployed === undefined) return { statusCode: 401, headers: { "content-type": "application/json" }, body: JSON.stringify(errorBody({ code: "UNAUTHENTICATED", message: "Sign in again." })) };
       return await routes.route(request, deployed);
     },
   };

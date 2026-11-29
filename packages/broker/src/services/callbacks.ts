@@ -10,7 +10,7 @@ import { locateWorkspace, workspaceKeys } from "../core/task-flow/workspace-loca
 // A plan the worker saves as `plan.md` is read by `core/plan` (a structured plan, the default) or kept as a Markdown plan (an install that asks for Markdown).
 import type { ObjectStorage } from "@agentx/contracts";
 import { createHash, randomUUID } from "node:crypto";
-import {
+import { routeNotServed, errorBody,
   AgentXError, DESIGN_REVIEW_ARTIFACT, EVAL_HEALTH_RESULT_MAX_BYTES, EVAL_HEALTH_RESULT_PATH, EVAL_PLAN_DELIVERY_ACTION, PrepareEvalHealthSchema, EVAL_PLAN_DELIVERY_REQUEST_MAX_BYTES, INDEX_EXPIRY_ATTRIBUTE, ObjectConflictError, UNDERSTAND_ARTIFACT_NAME, WorkflowArtifactSchema, WorkflowReviewBaseSchema, agentXError, change, readIntentArtifact, when,
 } from "@agentx/contracts";
 import { CallbackCapabilities, type CallbackAction } from "../callbacks.js";
@@ -395,7 +395,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       // The same tools as one MCP server for the agent's own MCP client: the exact path, POST only, the bearer the operation's own capability.
       if (request.method === "POST" && request.path === GATEWAY_MCP_PATH) return await handleGatewayMcp(deps.flow, capabilities, deps.contextSources, request);
       const match = ROUTE.exec((request.path.split("?")[0]) ?? "");
-      if (request.method !== "POST" || match === null) throw agentXError("NOT_FOUND", "route not found");
+      if (request.method !== "POST" || match === null) throw routeNotServed();
       const [, workspaceId, operationId, action] = match as unknown as [string, string, string, string];
       // The two routes the worker's own grant is the proof for (no capability): a repository credential, and a project's package registry credential (core/project-registries).
       const grantRoute = GRANT_ROUTES.get(action);
@@ -512,9 +512,9 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       return json(200, { ok: true, duplicate: recorded.duplicate });
     } catch (error) {
       if (error instanceof AgentXError) savedResult = error.code;
-      if (error instanceof AgentXError) return json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+      if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
       if (savedRoute === undefined) deps.flow.log?.({ component: "callbacks", event: "callback_failed", error: error instanceof Error ? error.name : "unknown" });
-      return json(500, { error: { code: "INTERNAL", message: "the callback could not be recorded" } });
+      return json(500, errorBody({ code: "INTERNAL", message: "the callback could not be recorded" }));
     } finally {
       // Only fixed route words, the validated operation id and a fixed outcome: no body, grants, tokens or error messages.
       if (savedRoute !== undefined) deps.flow.log?.({ component: "callbacks", event: "saved_env.callback", route: savedMatch![3], operationId: savedMatch![2], result: savedResult });

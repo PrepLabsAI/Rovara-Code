@@ -11,7 +11,7 @@
 //   POST /v1/dev/projects/{project}/lessons/check-drafts/{draftId}/dismiss       {}                                            a person who decides drops a draft
 //   POST /v1/dev/projects/{project}/lessons/rules/{ruleId}/retire                {}                                            a person who decides takes a team rule out of use at once (audited first)
 // Nothing here starts a task. A draft is text; the person starts the work in the usual place and tells Rovara which task it was.
-import { agentXError, type AgentXError, type OrgId } from "@agentx/contracts";
+import { routeNotServed, agentXError, type AgentXError, type OrgId } from "@agentx/contracts";
 import { z } from "zod";
 import { approveAfterSettle, settleBothPlaces } from "../lessons/settle-both.js";
 import { GRADUATION_TARGETS, graduateLesson, graduationLater, weeklyCard, type GraduateDeps } from "../lessons/graduate.js";
@@ -113,7 +113,7 @@ export async function answerGraduation(request: LessonsApiRequest, match: RegExp
   const deps = depsOf(ctx, request.method !== "GET");
   const where = { workspaceId: companyId, project };
   const method = request.method;
-  const need = (expected: "GET" | "POST"): void => { if (method !== expected) throw agentXError("NOT_FOUND", "route not found"); };
+  const need = (expected: "GET" | "POST"): void => { if (method !== expected) throw routeNotServed(); };
   try {
     if (graduation !== undefined) {
       need("GET");
@@ -172,7 +172,7 @@ export async function answerGraduation(request: LessonsApiRequest, match: RegExp
       if (moved !== "moved") throw agentXError("IDEMPOTENCY_CONFLICT", "That draft was already started or dropped.");
       return { project, draftId, status: "dismissed" };
     }
-    if (rawLesson === undefined) throw agentXError("NOT_FOUND", "route not found");
+    if (rawLesson === undefined) throw routeNotServed();
     const lessonId = rawLesson;
     if (lessonAction === "graduate-later") {
       bodyOf(EmptyBody, request.body, "this takes no fields");

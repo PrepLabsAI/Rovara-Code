@@ -14,6 +14,7 @@
 // `rovara up` answers GET and POST only, so a replace is a POST here; the function takes PUT too (the hosted product's verb) so one body and one handler serve both.
 // An unknown project answers the same 404 as a missing one. The ticket's words are shown as text only; nothing here builds a link from them.
 import {
+  errorBody,
   AgentXError, IntakeChannelRefSchema, IntakeDismissBodySchema, IntakeSourceErrorSchema, IntakeStartBodySchema, TicketUpdatesPutBodySchema, agentXError,
   type AdapterRegistry, type HostScope, type IntakeSourceView, type IntakeWaitingItem, type OrgId, type Principal, type Tracker,
 } from "@agentx/contracts";
@@ -214,7 +215,7 @@ export function createLocalIntake(deps: LocalIntakeDeps): LocalIntake {
       try {
         return await serve(request, caller, match);
       } catch (error) {
-        if (error instanceof AgentXError) return json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+        if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
         throw error;
       }
     },

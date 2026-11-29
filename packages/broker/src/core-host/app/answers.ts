@@ -8,13 +8,14 @@ import { commitWorkflow, runDispatchRow } from "../../core/task-flow/stage-machi
 import { iso } from "../../core/task-flow/support.js";
 import { SURFACE_OF_ANSWER_SOURCE, answerEntriesOf } from "../../core/task-log/entries.js";
 import { taskLogItems } from "../../core/task-log/store.js";
+import { noSuchSession } from "../../core/sessions/access.js";
 
 export async function answerUnderstandQuestions(
   deps: TaskFlowDeps, input: { taskId: string; round: number; answers: unknown; by: { name: string; personId?: string }; source: "app" | "cli" | "mcp"; expectedRevision?: number },
 ): Promise<void> {
   const task = await readTask(deps, input.taskId);
   const workflow = task?.workflow;
-  if (task === undefined || workflow === undefined) throw agentXError("NOT_FOUND", "There is no such session.");
+  if (task === undefined || workflow === undefined) throw noSuchSession();
   if (task.closedAt !== undefined) throw agentXError("CONFIG_INVALID", "This task is closed, so it takes no more answers.");
   const now = iso(deps);
   const next = answerIntentQuestions(workflow, {

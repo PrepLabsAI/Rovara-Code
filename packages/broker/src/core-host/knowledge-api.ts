@@ -17,7 +17,7 @@
 //     project, a project the person is not on, and a project that does not exist all answer "No such project." (the same words, so project names cannot be probed).
 //   - The switch (`ROVARA_CORE_LESSONS`) is read like the lessons API's: where it does not cover the company, the answer is the laptop's fixed "off" answer, and nothing is read.
 //   - Refusals are fixed words; nothing a caller sent is echoed.
-import { AgentXError, AgentXNameSchema, OrgIdSchema, OrgRoleSchema, agentXError, type AuditSink, type DocumentStore, type IdentityProvider, type OrgId, type OrgRole } from "@agentx/contracts";
+import { AgentXError, AgentXNameSchema, routeNotServed, OrgIdSchema, OrgRoleSchema, agentXError, type AuditSink, type DocumentStore, type IdentityProvider, type OrgId, type OrgRole } from "@agentx/contracts";
 import { queueAdminNotice } from "../core/notify/attention.js";
 import { authenticateScriptToken } from "../core/script-tokens/authenticate.js";
 import { parseScriptTokenHeader } from "../core/script-tokens/token-format.js";
@@ -33,7 +33,6 @@ import { rethrowMembershipReadFailure } from "../core/membership-read.js";
 const SIGN_IN_AGAIN = "Sign in again.";
 const UNAVAILABLE = "Rovara can't read lessons right now. Try again.";
 const NO_SUCH_PROJECT = "No such project.";
-const ROUTE_NOT_FOUND = "route not found";
 /** At most this many people's names are looked up in one call (the laptop's limit): over it, nothing is returned. */
 const MAX_NAME_LOOKUPS = 300;
 
@@ -93,7 +92,7 @@ export interface KnowledgeApi {
 export function knowledgeSwitchedOff(request: Pick<KnowledgeRequest, "method" | "path">, now: number): unknown {
   const tool = knowledgeToolOf(request.method, request.path);
   const match = KNOWLEDGE_API.exec(request.path);
-  if (tool === undefined || match === null) throw agentXError("NOT_FOUND", ROUTE_NOT_FOUND);
+  if (tool === undefined || match === null) throw routeNotServed();
   let project: string;
   try { project = decodeURIComponent(match[1]!); } catch { throw agentXError("NOT_FOUND", NO_SUCH_PROJECT); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", NO_SUCH_PROJECT);
@@ -188,7 +187,7 @@ export function createKnowledgeApi(options: KnowledgeApiOptions): KnowledgeApi {
   async function answer(request: KnowledgeRequest, caller: KnowledgeCaller): Promise<unknown> {
     const tool = knowledgeToolOf(request.method, request.path);
     const match = KNOWLEDGE_API.exec(request.path);
-    if (tool === undefined || match === null) throw notFound(ROUTE_NOT_FOUND);
+    if (tool === undefined || match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(NO_SUCH_PROJECT); }
     if (!AgentXNameSchema.safeParse(project).success) throw notFound(NO_SUCH_PROJECT);

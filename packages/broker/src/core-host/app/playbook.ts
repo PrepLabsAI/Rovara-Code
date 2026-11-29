@@ -9,14 +9,14 @@
 //   PUT  /v1/app/projects/{p}/playbook        refused in words: Cloud's editor (the server takes GET and POST only, so a POST is refused too)
 //   GET  /v1/local/playbook/{p}               the view, the file's state and the stored playbook
 //   POST /v1/local/playbook/{p}/check         `{ text }`: what a draft would make, or what is wrong with it; nothing is written
-import { AgentXError, HowWeWorkViewSchema, PLAYBOOK_FILE_MAX_BYTES, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, HowWeWorkViewSchema, PLAYBOOK_FILE_MAX_BYTES, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { HowWeWorkPageData } from "../../core/page-views.js";
 import type { PlaybookService } from "../../core/playbook/service.js";
 import type { BrokerRequest, BrokerResponse } from "../../handler.js";
 import { listProjects } from "./projects.js";
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 export const EDIT_THE_FILE = "How we work is a file in the project's repository: edit .rovara/playbook.yaml and open a pull request. The web editor is a Cloud feature.";
 const PROJECT = "[A-Za-z0-9][A-Za-z0-9._-]{0,99}";
@@ -62,19 +62,19 @@ export function createLocalPlaybook(options: LocalPlaybookOptions): LocalPlayboo
           const project = app[1]!;
           // The local server answers GET and POST only, so the editor's PUT never arrives; a POST is refused in the same words.
           if (app[2] === "playbook" && (request.method === "PUT" || request.method === "POST")) throw agentXError("NOT_AVAILABLE_HERE", EDIT_THE_FILE);
-          if (request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
+          if (request.method !== "GET") throw routeNotServed();
           const state = await playbook.state(project);
           if (app[2] === "how-we-work") return json(200, HowWeWorkViewSchema.parse(state.view));
           return json(200, { playbook: state.playbook });
         }
         const project = local![1]!;
         if (local![2] === "check") {
-          if (request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+          if (request.method !== "POST") throw routeNotServed();
           const text = (bodyOf(request) as { text?: unknown }).text;
           if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > PLAYBOOK_FILE_MAX_BYTES * 2) throw agentXError("CONFIG_INVALID", "text: send the file's text, at most twice the size the file may have");
           return json(200, await playbook.preview(project, text));
         }
-        if (request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
+        if (request.method !== "GET") throw routeNotServed();
         return json(200, await playbook.state(project));
       } catch (error) {
         if (error instanceof AgentXError) return errorAnswer(error);

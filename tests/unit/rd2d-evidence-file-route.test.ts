@@ -251,7 +251,7 @@ describe("the task read's own rule first: every one who may not read the task ge
     expect((await w.read(owner, taskId, tail.sha256))?.statusCode).toBe(200);
     const blind = await w.readOnLaptop(owner, taskId, tail.sha256);
     expect(blind?.statusCode).toBe(404);
-    expect(codeOf(blind)).toEqual({ code: "TASK_NOT_FOUND", message: "no such task" });
+    expect(codeOf(blind)).toEqual({ code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" });
     // The function itself, on the decision's own part: nothing of the pack or the store is touched when code details are refused.
     const runtime = await w.app.runtimeFor(FAKE_COMPANY);
     const record = (await readTask(runtime.flow.deps, taskId))!;

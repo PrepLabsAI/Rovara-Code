@@ -9,7 +9,7 @@
 //   - The company and the role are the caller's LIVE membership (the dev routes' `companyOf`, read for this request), never a header, query, body or token claim. A script token never reaches this route.
 //   - No route, in this file or anywhere, answers the stored token. The PUT body holds it once; nothing logs a body, an error says fixed words, and the answer is the status line.
 //   - The audit record names the person, the host and the scopes, never the value; it is written before the secret changes.
-import { AgentXError, COMPANY_PACKAGE_REGISTRIES_PATH, COMPANY_REGISTRY_WORDS, agentXError, type AuditEvent, type AuditSink, type JsonObject, type OrgId, type OrgRole } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, COMPANY_PACKAGE_REGISTRIES_PATH, COMPANY_REGISTRY_WORDS, agentXError, type AuditEvent, type AuditSink, type JsonObject, type OrgId, type OrgRole } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { companyRegistriesView, deleteCompanyRegistryToken, putCompanyRegistryToken, type RegistryControlDeps, type RegistrySecretStore } from "../core/project-registries/company-registry-control.js";
@@ -43,7 +43,7 @@ export function isPackageRegistriesPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 function bodyOf(request: BrokerRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
@@ -65,12 +65,12 @@ export async function routeHostedPackageRegistries(input: HostedPackageRegistrie
         await input.audit.record(event);
       },
     };
-    if (input.path !== COMPANY_PACKAGE_REGISTRIES_PATH) throw agentXError("NOT_FOUND", "route not found");
+    if (input.path !== COMPANY_PACKAGE_REGISTRIES_PATH) throw routeNotServed();
     switch (input.request.method) {
       case "GET": return json(200, await companyRegistriesView(deps));
       case "PUT": return json(200, await putCompanyRegistryToken(deps, () => bodyOf(input.request)));
       case "DELETE": return json(200, await deleteCompanyRegistryToken(deps, () => bodyOf(input.request)));
-      default: throw agentXError("NOT_FOUND", "route not found");
+      default: throw routeNotServed();
     }
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);

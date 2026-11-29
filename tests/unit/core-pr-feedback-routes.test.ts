@@ -157,13 +157,13 @@ it.each(feedbackActions.flatMap(route => refusalCases.map(kind => ({ route, kind
     };
     const response = await routes({ method: "POST", path: `/v1/dev/tasks/${w.task.taskId}/workflow/${route}`, headers: {}, body: JSON.stringify(body) }, caller);
     const bindingRefusal = kind === "unknown-card" || kind === "stale-card" || kind === "cross-task-card";
-    const expected = !bindingRefusal ? { status: 404, code: "TASK_NOT_FOUND", message: "no such task" }
+    const expected: { status: number; code: string; message: string; reason?: string; writes?: string } = !bindingRefusal ? { status: 404, code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" }
       : kind === "cross-task-card" ? { status: 400, code: "CONFIG_INVALID", message: "workflow snapshot is invalid" }
-      : route === "keep-pull-requests" ? { status: 409, code: "IDEMPOTENCY_CONFLICT", message: "The feedback card changed. Refresh the task." }
+      : route === "keep-pull-requests" ? { status: 409, code: "IDEMPOTENCY_CONFLICT", message: "The feedback card changed. Refresh the task.", reason: "stale", writes: "none" }
       : { status: 400, code: "CONFIG_INVALID", message: route === "feedback-decision"
         ? "feedback finding decision is stale, incomplete or already used" : "this PR feedback review is not a failed review waiting for a retry" };
     expect(response?.statusCode).toBe(expected.status);
-    expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: expected.code, message: expected.message } });
+    expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: expected.code, message: expected.message, ...(expected.reason === undefined ? {} : { reason: expected.reason, writes: expected.writes }) } });
     for (const write of writes) expect(write).not.toHaveBeenCalled();
     for (const path of paths) expect(path).not.toHaveBeenCalled();
     if (!bindingRefusal) {
@@ -211,7 +211,7 @@ it.each(feedbackActions)("mounted %s rechecks revoked ownership before the final
   w.put.mockClear();
   const response = await routes({ method: "POST", path: `/v1/dev/tasks/${task.taskId}/workflow/${route}`, headers: {}, body: JSON.stringify(body) }, w.h.owner);
   expect(response?.statusCode).toBe(404);
-  expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task" } });
+  expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } });
   expect(ownerActing).toHaveBeenCalledTimes(2);
   for (const write of writes) expect(write).not.toHaveBeenCalled();
   expect(start).not.toHaveBeenCalled(); expect(queue).not.toHaveBeenCalled();
@@ -228,7 +228,7 @@ it("mounted feedback-retry rechecks revoked ownership before reading a failed co
   w.put.mockClear();
   const response = await routes({ method: "POST", path: `/v1/dev/tasks/${w.task.taskId}/workflow/feedback-retry`, headers: {}, body: JSON.stringify({ reviewDigest: w.request.reviewDigest }) }, w.h.owner);
   expect(response?.statusCode).toBe(404);
-  expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task" } });
+  expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } });
   expect(ownerActing).toHaveBeenCalledTimes(3);
   expect(transact).toHaveBeenCalledTimes(1);
   for (const write of writes) expect(write).not.toHaveBeenCalled();
@@ -295,7 +295,7 @@ it.each(["missing", "another-company", "cannot-act"])("feedback approval keeps t
   const transact = vi.spyOn(w.h.store, "transact"), admit = vi.spyOn(w.h.deps.admission, "admit");
   const response = await routes({ method: "POST", path: `/v1/dev/tasks/${taskId}/workflow/feedback-decision`, headers: {}, body: JSON.stringify(w.request) }, caller);
   expect(response?.statusCode).toBe(404);
-  expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task" } });
+  expect(JSON.parse(response!.body) as unknown).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } });
   expect(transact).not.toHaveBeenCalled();
   expect(admit).not.toHaveBeenCalled();
 });
