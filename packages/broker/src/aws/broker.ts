@@ -248,11 +248,10 @@ const LINKING_CHANGE_KINDS: ReadonlySet<string> = new Set(["register_sign_in_cli
  * legacy deployment's linking sign-in serves them too, for the sign-in client kinds alone.
  */
 /**
- * Where an admin change's audit event goes: the State table, attributed to the install's own company (an admin change is the install's, not a company's; the install's company is its setting in the sign-in table). Absent without a sign-in table;
+ * Where an admin change's audit event goes: the State table, attributed to the install's own company (an admin change is the install's, not a company's; the install's company is its setting in the sign-in table). The sign-in table is the sign-in dependencies' own (no new environment read). Absent without a sign-in table;
  * a read that fails or an install with no company yet skips the event (the change itself is never held up by its audit event's company).
  */
-function installCompanyEvents(dependencies: AwsBrokerDependencies): AdminChangeDependencies["events"] {
-  const signInTable = process.env.DEVELOPER_SIGNIN_TABLE_NAME ?? "";
+function installCompanyEvents(dependencies: AwsBrokerDependencies, signInTable: string): AdminChangeDependencies["events"] {
   if (signInTable === "") return undefined;
   return {
     stateTableName: dependencies.tableName,
@@ -271,7 +270,7 @@ function adminChangeDependencies(dependencies: AwsBrokerDependencies, reads: Adm
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "broker", ...entry }));
   const reader = adminReader(reads);
   const now = dependencies.adminChanges?.now ?? Date.now;
-  const adminEvents = dependencies.adminChanges?.events ?? installCompanyEvents(dependencies);
+  const adminEvents = dependencies.adminChanges?.events ?? installCompanyEvents(dependencies, developer.signInTableName);
   return {
     documentClient: dependencies.documentClient,
     tableName: dependencies.tableName,
