@@ -15,6 +15,7 @@ import {
   EVAL_GATEWAY_FEATURE, EVAL_PLAN_DELIVERY_ACTION, EVAL_PROMPT_LOCATIONS_FEATURE, EvalGatewayOriginSchema, EVAL_ROUND_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, ROVARA_SKILLS_FEATURE,
   AGENT_WORKER_OUTDATED,
   AgentXError,
+  agentXError,
   MachineError,
   STANDING_INSTRUCTIONS_FEATURE,
   USAGE_CHECKPOINTS_FEATURE,
@@ -44,6 +45,9 @@ import { beforeMachine, savedEnvBuildFields } from "./saved-env-lease-step.js";
 import type { DispatchMessage } from "./accept.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { registriesForPrepare } from "../project-registries/prepare.js";
+import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
+import { environmentRepositoriesOf } from "../environment/store.js";
+import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
@@ -429,6 +433,23 @@ function onlyPinned<P extends { repositories: ReadonlyArray<{ name: string }> }>
   return repositories.length === 0 ? "none of the project's repositories has a pinned commit" : { ...project, repositories };
 }
 
+/**
+ * The Environment this workspace runs from (ENVREC): the revisions it pinned, or, for a workspace that has no pin (a setup check, a night's run, a rebuild: nothing but a task start pins when it is made), the current ones, pinned
+ * now so every later step of the workspace (a publication, the check's own failing-step words) reads the same revisions. The project's own `setup` and `readiness` lists are never what a worker is sent.
+ */
+export async function environmentFor(deps: TaskFlowDeps, workspace: WorkspaceRecord, definition: ProjectDefinition): Promise<EnvironmentUse> {
+  const repositories = environmentRepositoriesOf(definition.repositories);
+  if (workspace.environmentPin !== undefined) return environmentOfPins(deps.store, deps.companyId, workspace.projectName, workspace.environmentPin, repositories);
+  const use = await environmentAtStart(deps.store, deps.companyId, workspace.projectName, repositories);
+  const key = (await workspaceKeys(deps, workspace.id)).workspaceKey;
+  const written = await deps.store.update({ key, ops: [change.set("environmentPin", use.pins as unknown as JsonValue)], condition: when.and(when.exists("pk"), when.notExists("environmentPin")) }).then((result) => result.applied, () => false);
+  if (written) return use;
+  // Another step pinned first, or the write failed: what is STORED is the truth for every step of this workspace. With no stored pin the operation is redelivered, never run on a pin nobody kept.
+  const stored = (await deps.store.get(key))?.["environmentPin"];
+  if (Array.isArray(stored)) return environmentOfPins(deps.store, deps.companyId, workspace.projectName, stored as unknown as EnvironmentPinRow[], repositories);
+  throw agentXError("RUNTIME_UNAVAILABLE", "the saved setup this workspace runs from could not be pinned right now; trying again");
+}
+
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
   const forWorker = toWorker(definition);
@@ -511,11 +532,15 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   if (spec.kind === "prepare") {
     const project = await deps.projects.revision(workspace.projectName, workspace.projectRevision);
     if (project === undefined) return "the project revision this task was started on is gone";
+    const environment = await environmentFor(deps, workspace, project.definition);
+    // The setup check (strict: no best-effort mode) does not run on a saved setup it cannot use; a task never refuses (it installs nothing there and its pull request says so).
+    const unusable = spec.payload["setupMode"] === undefined && spec.payload["readOnly"] !== true ? unusableRepositories(environment.pins) : [];
+    if (unusable.length > 0) return ENVIRONMENT_WORDS.strictUnusable(unusable);
     // A1: the project's private package registries (where they are, never a credential), for the PREPARE only: the run of the approved setup and readiness commands. A preparation that only reads carries none; a task, a publication and
     // a push (below, and every other kind) never do. The worker asks for each credential by name, with the preparation's own grant (core/project-registries/exchange.ts). A worker that cannot take the field is refused: setup would
     // otherwise run without the registry and fail on a 401. An install that cannot serve them (or a CodeArtifact registry its rules refuse) ends the preparation with a fixed sentence.
     // A pinned preparation reads exactly the repositories it pinned (see `onlyPinned`); the registries are the project's own.
-    const prepared = await preparedProject(deps, project.definition, spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
+    const prepared = await preparedProject(deps, withEnvironmentCommands(project.definition, environment), spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
     if (typeof prepared === "string") return prepared;
     const { forWorker, registries, rebuildBuild } = prepared;
     // L4-NETG follow-up (DEC 254zzz90): the exact S3 hosts the project's allowed websites name, for a worker that lists the feature and only when there are some. The gateway-mode worker publishes them to its host's egress gateway; the allowed
@@ -540,7 +565,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     if (project === undefined) return "the project revision this task was started on is gone";
     const repository = project.definition.repositories.find((candidate) => candidate.name === payload["repository"]);
     if (repository === undefined) return "the repository to push is not part of the project";
-    const forWorker = toWorker(project.definition);
+    const forWorker = toWorker(withEnvironmentCommands(project.definition, await environmentFor(deps, workspace, project.definition)));
     if (typeof forWorker === "string") return forWorker;
     payload = {
       ...payload,

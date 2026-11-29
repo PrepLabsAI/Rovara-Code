@@ -10,6 +10,10 @@ import { z } from "zod";
 
 /** The most lines and checks one repository's record holds, and the longest line (a save above them is refused; a stored record is read whatever its size). */
 export const ENVIRONMENT_LIMITS = { install: 64, checks: 32, lineChars: 1024, labelChars: 80 } as const;
+/** What all of a project's repositories may hold together: the worker takes at most 64 setup steps, and the workflow at most 32 required checks beside the project's own optional ones. A save that would go over is refused; a task that finds a project over (records saved before a limit) leaves out the repositories that do not fit and says so. */
+export const ENVIRONMENT_PROJECT_LIMITS = { install: 64, checks: 32 } as const;
+/** Where the Get ready session may say it looked for tests (fixed words; the contract's list). */
+export const ENVIRONMENT_TEST_PLACES = ["pytest_config", "tests_folder", "test_py_files", "conftest", "package_scripts", "js_test_files", "go_test_files", "java_src_test", "makefile", "ci_workflows", "readme"] as const;
 
 /** What a check is for (the contract's check kinds). A check with none is any command the project wants run. */
 export const ENVIRONMENT_CHECK_KINDS = ["test", "lint", "typecheck", "security", "migration", "build", "smoke", "other"] as const;
@@ -18,7 +22,7 @@ export const ENVIRONMENT_SOURCE_KINDS = ["scan", "ci", "agent", "person", "learn
 /** Who or what saved a revision, and through which door. */
 export const ENVIRONMENT_SAVED_VIA = ["person", "auto_save", "session", "cli"] as const;
 /** How a repository stands for the person reading it. `address_changed` means the project's repository is now at another address than the record was made for: the record is not used. */
-export const ENVIRONMENT_STATES = ["set_up", "not_set_up", "unreadable", "address_changed"] as const;
+export const ENVIRONMENT_STATES = ["set_up", "not_set_up", "unreadable", "address_changed", "too_large"] as const;
 export type EnvironmentState = (typeof ENVIRONMENT_STATES)[number];
 
 /** The sentences the Environment says in fixed words (a task's pull request and a client's tab use these). */
@@ -27,11 +31,13 @@ export const ENVIRONMENT_WORDS = {
   notSetUp: "No setup is saved for this repository yet. Run Get ready to save one.",
   unreadable: "The saved setup for this repository could not be read.",
   addressChanged: "This repository is at another address than the one its saved setup was made for.",
+  tooLarge: (field: string) => `The project's repositories together would hold more ${field} than a task can run; remove some from the other repositories first.`,
   projectGone: "The project is not active, so nothing was saved.",
   invalid: "The Environment is not valid.",
   strictUnusable: (repos: readonly string[]) => `The saved setup for ${list(repos)} could not be used, so the setup was not checked.`,
   prNotSetUp: (repos: readonly string[]) => `No setup is saved for ${list(repos)}, so nothing was installed there before this work started.`,
   prUnreadable: (repos: readonly string[]) => `The saved setup for ${list(repos)} could not be read, so nothing was installed there before this work started.`,
+  prTooLarge: (repos: readonly string[]) => `The saved setup for ${list(repos)} was left out because the project's saved setups together hold more than a task can run, so nothing was installed there before this work started.`,
   prAddressChanged: (repos: readonly string[]) => `The saved setup for ${list(repos)} was made for another repository address, so nothing was installed there before this work started.`,
 } as const;
 function list(repos: readonly string[]): string {
@@ -128,7 +134,8 @@ export const EnvironmentSaveRequestSchema = z.object({
   expectedRevision: z.number().int().min(0),
   install: z.array(SaveLine).max(ENVIRONMENT_LIMITS.install),
   checks: z.array(SaveCheck).max(ENVIRONMENT_LIMITS.checks),
-  noAutomatedTests: z.object({ at: z.string().datetime(), looked: z.array(z.string().max(40)).max(20) }).optional(),
+  /** "The code has no automated tests", with where the session looked. When it was saved is Code's word (the save's own time), never the caller's. */
+  noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).optional(),
 });
 export type EnvironmentSaveRequest = z.infer<typeof EnvironmentSaveRequestSchema>;
 

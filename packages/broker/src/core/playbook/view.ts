@@ -50,10 +50,9 @@ const sameJson = (left: unknown, right: unknown): boolean => JSON.stringify(left
 interface Inputs {
   running: RunningProcess;
   definition: StoredProjectDefinition | undefined;
+  environmentChecks: ReadonlyArray<{ label: string }>;
   codeSettings: CodeSettings;
 }
-
-const commandLabel = (command: { executable: string; args: string[] }): string => clip(fit(`${command.executable} ${command.args.join(" ")}`.trim()), 80);
 
 type StepSettings = { model?: { provider: string; modelId: string; thinkingLevel?: string } | null; thinkingLevel?: string | null; tools?: string[]; differentCompanyFrom?: string | null; instructions?: InstructionLayer[] };
 
@@ -71,7 +70,7 @@ const READ_ONLY_KINDS = new Set<string>(["plan", "plan_critic", "review"]);
 const CANNOT_WRITE_KINDS = new Set<string>(["plan", "plan_critic", "review", "agent", "approval"]);
 
 function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
-  const { running, definition, codeSettings } = inputs;
+  const { running, definition, environmentChecks, codeSettings } = inputs;
   const { recipe, base, overlay } = running;
   const settings = step.settings as StepSettings;
   const baseSettings = base.steps.find((candidate) => candidate.id === step.id)?.settings as StepSettings | undefined;
@@ -106,7 +105,7 @@ function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
   const approves: Array<Marked<string>> = [];
 
   if (step.kind === "check") {
-    for (const command of definition?.readiness ?? []) checked.push(project(`Required: ${commandLabel(command)}`));
+    for (const check of environmentChecks) checked.push(project(`Required: ${clip(fit(check.label), 80)}`));
     if (definition !== undefined) for (const optional of developerTaskPolicy(definition).optionalWorkflowChecks ?? []) checked.push(project(`Optional: ${line(optional.label)}`));
     const capture = definition?.e2e?.capture;
     if (capture !== undefined) {
@@ -151,6 +150,8 @@ export interface HowWeWorkInput {
   playbookRevision: number;
   file: PlaybookFile | undefined;
   definition: StoredProjectDefinition | undefined;
+  /** The checks of the project's Environment, in the order they run (their labels are what the page lists as required). */
+  environmentChecks?: ReadonlyArray<{ label: string }>;
   codeSettings: CodeSettings;
 }
 
@@ -161,7 +162,7 @@ export interface HowWeWorkInput {
 export function computeHowWeWork(input: HowWeWorkInput): HowWeWorkView {
   const running = runningProcessOf(input.file);
   if (running.recipe.steps.length === 0) throw agentXError("CONFIG_INVALID", "this project's process has no stages");
-  const inputs: Inputs = { running, definition: input.definition, codeSettings: input.codeSettings };
+  const inputs: Inputs = { running, definition: input.definition, environmentChecks: input.environmentChecks ?? [], codeSettings: input.codeSettings };
   return {
     project: input.project,
     playbookRevision: input.playbookRevision,

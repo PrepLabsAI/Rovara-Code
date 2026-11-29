@@ -7,14 +7,13 @@
 // Who set each line is Code's word, never the caller's: a line identical to one in the revision the save was made from keeps that line's source; every other line is `person`. The person route is the only door open now;
 // auto-save and the Get ready session add theirs with their own rules (SAVE, SESSION), so `via` is `person` and nothing else is accepted here.
 import {
-  agentXError, canonicalJson, inlineEnvEntries, parseCommandLine, projectCommandEnvProblems, projectMetaKey, shellLineOf, when,
+  agentXError, canonicalJson, inlineEnvEntries, parseCommandLine, projectCommandEnvProblems, projectMetaKey, redactText, remoteCodeReason, shellLineOf, when,
   type AgentXError, type AuditSink, type DocumentStore, type OrgId, type TransactItem,
 } from "@agentx/contracts";
-import { ENVIRONMENT_LIMITS, ENVIRONMENT_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
+import { ENVIRONMENT_LIMITS, ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
 import { projectIncarnationSettlement, requireProjectIncarnation } from "../project-incarnation.js";
-import { refusedCommand } from "../test-env/refused-command.js";
 import {
-  ENVIRONMENT_STEP_SECONDS, environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironmentPointer, readEnvironmentRevision,
+  ENVIRONMENT_STEP_SECONDS, environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironment, readEnvironmentPointer, readEnvironmentRevision,
   type EnvironmentRepository,
 } from "./store.js";
 
@@ -28,7 +27,7 @@ const invalid = (message: string): AgentXError => agentXError("CONFIG_INVALID", 
 
 export async function saveEnvironment(
   deps: SaveEnvironmentDeps,
-  input: { orgId: OrgId; project: string; repository: EnvironmentRepository; by: string; body: unknown },
+  input: { orgId: OrgId; project: string; repository: EnvironmentRepository; /** Every repository of the project that a worker clones as code (this one included): the project-wide limits count them all. */ repositories?: readonly EnvironmentRepository[]; by: string; body: unknown },
 ): Promise<EnvironmentSaved> {
   const parsed = EnvironmentSaveRequestSchema.safeParse(input.body);
   if (!parsed.success) {
@@ -69,13 +68,19 @@ export async function saveEnvironment(
     checks.push({ ...check, source });
   });
 
+  // The worker and the workflow take a bounded number of setup steps and checks for the WHOLE project: a save that would take the project over (and adds to this repository's own share) is refused with the field named.
+  const others = await Promise.all((input.repositories ?? []).filter((candidate) => candidate.name !== repo).map((candidate) => readEnvironment(deps.store, orgId, project, candidate)));
+  const otherInstall = others.reduce((sum, read) => sum + (read.revision?.install.length ?? 0), 0), otherChecks = others.reduce((sum, read) => sum + (read.revision?.checks.length ?? 0), 0);
+  if (otherInstall + install.length > ENVIRONMENT_PROJECT_LIMITS.install && install.length > (parent?.install.length ?? 0)) throw invalid(ENVIRONMENT_WORDS.tooLarge("install lines"));
+  if (otherChecks + checks.length > ENVIRONMENT_PROJECT_LIMITS.checks && checks.length > (parent?.checks.length ?? 0)) throw invalid(ENVIRONMENT_WORDS.tooLarge("checks"));
+
   const revision = currentNumber + 1;
   const body = { repo, repoUrl: repository.url, ...(repository.githubRepositoryId === undefined ? {} : { githubRepositoryId: repository.githubRepositoryId }), install, checks };
   const digest = environmentDigest(body);
   const savedAt = new Date(deps.now()).toISOString();
   const row = {
     ...environmentRevisionKey(orgId, project, repo, revision), entityType: "ENV_REVISION", orgId, project, ...body, revision, parent: currentNumber, digest, savedAt,
-    savedBy: { kind: "person", id: input.by }, via: "person", ...(request.noAutomatedTests === undefined || checks.length > 0 ? {} : { noAutomatedTests: request.noAutomatedTests }),
+    savedBy: { kind: "person", id: input.by }, via: "person", ...(request.noAutomatedTests === undefined || checks.length > 0 ? {} : { noAutomatedTests: { at: savedAt, looked: request.noAutomatedTests.looked } }),
   };
   if (Buffer.byteLength(canonicalJson(row), "utf8") > ENVIRONMENT_ROW_MAX_BYTES) throw invalid("environment: this is too large to save");
 
@@ -94,7 +99,12 @@ export async function saveEnvironment(
     }) ?? []),
   ];
   const written = await deps.store.transact(items);
-  if (!written.applied) throw agentXError("CHANGE_STALE", ENVIRONMENT_WORDS.stale);
+  if (!written.applied) {
+    // Lost to another save, or the project stopped being active between the read and the commit: the second is not "stale".
+    const latest = await deps.store.get(projectMetaKey(orgId, project));
+    try { projectIncarnationSettlement(orgId, project, latest, requireProjectIncarnation(orgId, project, latest)); } catch { throw agentXError("PROJECT_NOT_FOUND", ENVIRONMENT_WORDS.projectGone); }
+    throw agentXError("CHANGE_STALE", ENVIRONMENT_WORDS.stale);
+  }
   return { repo, revision, digest };
 }
 
@@ -115,6 +125,8 @@ function refuseLine(text: string, repository: EnvironmentRepository, source: Env
   try { command = parseCommandLine(text, repository.path, ENVIRONMENT_STEP_SECONDS); } catch { throw invalid(`${field}: this is not one plain command line`); }
   const env = Object.fromEntries(inlineEnvEntries(text).map((word) => [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)]));
   if (projectCommandEnvProblems(env).length > 0) throw invalid(`${field}: it sets an environment variable the system owns or that looks like a secret`);
-  if (source.kind !== "person" && refusedCommand(command)) throw invalid(`${field}: it downloads and runs code, or holds a secret`);
+  // A secret is refused whoever typed it (the line is stored for good, shown to every member and sent to every worker); downloading and running code only from a line that was not typed by a person.
+  if (redactText(text) !== text) throw invalid(`${field}: it holds a secret`);
+  if (source.kind !== "person" && remoteCodeReason(text) !== undefined) throw invalid(`${field}: it downloads and runs code`);
   return command;
 }

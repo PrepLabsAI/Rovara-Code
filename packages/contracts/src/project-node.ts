@@ -681,7 +681,7 @@ export function workerProjectDefinition<Definition extends object>(definition: D
   return rest as Omit<Definition, "network" | "origins" | "specTarget" | "registries" | "generalFakes" | "afterMergeWatch" | "promptLocations">;
 }
 
-function isPureMetaRepository(entry: unknown): boolean {
+export function isPureMetaRepository(entry: unknown): boolean {
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
   const repository = entry as { role?: unknown; alsoCode?: unknown };
   return repository.role === "meta" && repository.alsoCode !== true;

@@ -6,7 +6,6 @@ import { TestEnvironmentBodySchema, projectPk, type StoredDocument, type Transac
 import { testEnvPlanFor } from "../../packages/broker/src/core/test-env/task-plan.js";
 import { testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
 import { UNUSED_WORDS, environmentUnusedReason, readTestEnvPin, testEnvPinItem, testEnvironmentForStart, usableTestEnvironment } from "../../packages/broker/src/core/test-env/usable.js";
-import { taskWorkflowCheckPolicy } from "../../packages/broker/src/core/task-flow/check-policy.js";
 import { BENCH_ORG, bench } from "../support/test-env-bench.js";
 
 /** The row a task start would write for its pin. */
@@ -130,16 +129,6 @@ describe("the task's pin", () => {
     await h.store.put({ item: { ...item, unused: "something_else" } });
     expect(await readTestEnvPin(h.deps, ORG, PROJECT, "t3")).toBeUndefined();
     expect(testEnvPinItem({ orgId: ORG, project: PROJECT, taskId: "x", nowMs: 0 })).toBeUndefined();
-  });
-});
-
-describe("the checks a task is held to", () => {
-  const project = { readiness: [cmd("make", ["old-test"]), cmd("pytest", ["-q"])] } as never;
-
-  it("are the environment's checks first, with their kinds, then any readiness command the environment does not run", () => {
-    const policy = taskWorkflowCheckPolicy(project, body());
-    expect(policy.required.map((check) => [check.id, check.command.executable, check.kind])).toEqual([["required-1", "pytest", "test"], ["required-2", "ruff", "lint"], ["required-3", "make", undefined]]);
-    expect(policy.required[0]!.label).toBe("Unit tests");
   });
 });
 

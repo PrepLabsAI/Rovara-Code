@@ -1518,15 +1518,15 @@ async function loadClientSetupStatusProject(
   personId: string,
   rawProject: string,
   companyId: string | undefined,
-): Promise<{ project: string; revision: number; definition: { revision: number; repositories?: unknown; readiness?: unknown }; noAutomatedTests?: unknown }> {
+): Promise<{ project: string; revision: number; definition: { revision: number; repositories?: unknown } }> {
   let project: string;
   try { project = decodeURIComponent(rawProject); } catch { throw agentXError("NOT_FOUND", "project not found"); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", "project not found");
   // The revision from the company's own partition. #1650: no company is refused.
-  const row = await namedCompanyLatestRevisionRow(scopeClient, deps.tableName, requireNamedCompany(companyId), project) as { definition?: { revision?: unknown; repositories?: unknown; readiness?: unknown }; noAutomatedTests?: unknown } | undefined;
+  const row = await namedCompanyLatestRevisionRow(scopeClient, deps.tableName, requireNamedCompany(companyId), project) as { definition?: { revision?: unknown; repositories?: unknown } } | undefined;
   const definition = row?.definition;
   if (row === undefined || definition === undefined || typeof definition.revision !== "number") throw agentXError("NOT_FOUND", "project not found");
-  return { project, revision: definition.revision, definition: { revision: definition.revision, repositories: definition.repositories, readiness: definition.readiness }, noAutomatedTests: row?.noAutomatedTests };
+  return { project, revision: definition.revision, definition: { revision: definition.revision, repositories: definition.repositories } };
 }
 
 async function resolveSetupStatusPermissions(
@@ -1588,7 +1588,7 @@ async function routeClientSetupStatus(deps: DeveloperRouteDependencies, request:
   if (change === "/skips") return applyClientSetupSkip(deps, scope, person, loaded, companyId, mayChange, request);
   if (request.method !== "GET") throw routeNotServed();
   const status = await readProjectSetupStatus({
-    documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, definition: loaded.definition, noAutomatedTests: loaded.noAutomatedTests,
+    documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, definition: loaded.definition,
     viewer: { companyRole: role ?? null, projectAdmin },
     readers: { channels: () => projectChannelLinks({ ...deps, documentClient: scope.client }, loaded.project, companyId), ...linearTeamReader(deps, companyId, loaded.project) },
   });
