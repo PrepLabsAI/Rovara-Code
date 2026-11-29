@@ -4,7 +4,7 @@
 // optional time split and send-back counts shown only when known (blank when absent, never zero); titles printed strictly as plain text.
 import {
   AgentXNameSchema, CLI_COMMAND_NAME, COMPANY_REPORT_TASKS_PATH, REPORT_ORIGINS, REPORT_PAGE_MAX, REPORT_PATHS, REPORT_STATES, ReportTasksResponseSchema, agentXError, formatUsdMicrodollars,
-  type ReportOrigin, type ReportState, type ReportTaskRow, type ReportTasksQuery, type ReportTasksResponse,
+  type ReportTaskRow, type ReportTasksQuery, type ReportTasksResponse,
 } from "@agentx/contracts";
 import type { DeveloperSessionDeps } from "../developer/session.js";
 import { appRequest, result, terminalSafe, type AppResult, type Body } from "../session/app-request.js";
@@ -80,43 +80,52 @@ function parseLimit(value: string | undefined): number | undefined {
   return parsed;
 }
 
-/** Validates CLI flags locally before any network call and builds the route's query object. */
-export function parseReportTasksQuery(flags: ReportTasksFlags, now = Date.now()): ReportTasksQuery {
-  const from = flags.from === undefined ? undefined : parseReportTime(flags.from, "--from", now);
-  const to = flags.to === undefined ? undefined : parseReportTime(flags.to, "--to", now);
-  const cursor = flags.cursor === undefined ? undefined : flags.cursor.trim();
-  if (cursor !== undefined && (cursor === "" || cursor.length > CURSOR_MAX)) {
+function parseCursor(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.length > CURSOR_MAX) {
     throw agentXError("CONFIG_INVALID", `--cursor must be a non-empty cursor of at most ${CURSOR_MAX} characters`);
   }
-  if (from !== undefined && cursor !== undefined) {
-    throw agentXError("CONFIG_INVALID", "give --from or --cursor, not both");
-  }
+  return trimmed;
+}
+
+function parseProjectName(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const parsed = AgentXNameSchema.safeParse(value.trim());
+  if (!parsed.success) throw agentXError("CONFIG_INVALID", "--project-name must be a project name: a lowercase letter, then up to 62 lowercase letters, digits or hyphens");
+  return parsed.data;
+}
+
+function validateRange(from: string | undefined, to: string | undefined, cursor: string | undefined): void {
+  if (from !== undefined && cursor !== undefined) throw agentXError("CONFIG_INVALID", "give --from or --cursor, not both");
   if (from === undefined && cursor === undefined) {
     throw agentXError("CONFIG_INVALID", "give --from <time> (for example 2026-11-01 or 2026-11-01T00:00:00.000Z), or --cursor <cursor> to continue a report");
   }
   if (from !== undefined && to !== undefined && Date.parse(from) > Date.parse(to)) {
     throw agentXError("CONFIG_INVALID", "--from must not be after --to");
   }
-  let project: string | undefined;
-  if (flags.projectName !== undefined) {
-    const parsed = AgentXNameSchema.safeParse(flags.projectName.trim());
-    if (!parsed.success) throw agentXError("CONFIG_INVALID", "--project-name must be a project name: a lowercase letter, then up to 62 lowercase letters, digits or hyphens");
-    project = parsed.data;
-  }
-  const origin: ReportOrigin | undefined = parseEnum(flags.origin, REPORT_ORIGINS, "--origin");
-  const state: ReportState | undefined = parseEnum(flags.state, REPORT_STATES, "--state");
-  const path: (typeof REPORT_PATHS)[number] | undefined = parseEnum(flags.path, REPORT_PATHS, "--path");
-  const limit = parseLimit(flags.limit);
-  return {
-    ...(from === undefined ? {} : { from }),
-    ...(to === undefined ? {} : { to }),
-    ...(project === undefined ? {} : { project }),
-    ...(origin === undefined ? {} : { origin }),
-    ...(state === undefined ? {} : { state }),
-    ...(path === undefined ? {} : { path }),
-    ...(limit === undefined ? {} : { limit }),
-    ...(cursor === undefined ? {} : { cursor }),
-  };
+}
+
+function omitUndefined<T extends Record<string, unknown>>(entries: T): Partial<T> {
+  return Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined)) as Partial<T>;
+}
+
+/** Validates CLI flags locally before any network call and builds the route's query object. */
+export function parseReportTasksQuery(flags: ReportTasksFlags, now = Date.now()): ReportTasksQuery {
+  const from = flags.from === undefined ? undefined : parseReportTime(flags.from, "--from", now);
+  const to = flags.to === undefined ? undefined : parseReportTime(flags.to, "--to", now);
+  const cursor = parseCursor(flags.cursor);
+  validateRange(from, to, cursor);
+  return omitUndefined({
+    from,
+    to,
+    project: parseProjectName(flags.projectName),
+    origin: parseEnum(flags.origin, REPORT_ORIGINS, "--origin"),
+    state: parseEnum(flags.state, REPORT_STATES, "--state"),
+    path: parseEnum(flags.path, REPORT_PATHS, "--path"),
+    limit: parseLimit(flags.limit),
+    cursor,
+  });
 }
 
 /** #1708: the broker adds its request's id to every answer; the response schema is strict and holds only the route's own fields. */
