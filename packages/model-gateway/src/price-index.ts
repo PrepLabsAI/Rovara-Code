@@ -104,10 +104,15 @@ export class SnapshotPriceSource implements PriceSource {
     keys.delete(identityKey(provider, model));
     return dearestMediaRates([...own, ...[...keys].flatMap((key) => this.#media.get(key) ?? [])]);
   }
+  /** Whether the live OpenRouter list holds a model the gateway admits (run prices can be signed for it). */
+  #openRouterReady(): boolean {
+    const rows = this.options.openRouter;
+    return rows?.entries().some((entry) => openRouterAdmitted(openRouterPolicyOf(rows, entry.id), rows.unpricedAdmitted)) === true;
+  }
   runPriceSnapshotVersion(): number | undefined {
-    // Run prices can be signed for OpenRouter models once the live list holds a model the gateway admits (no age limit on the list).
-    if (this.options.openRouter?.entries().some((entry) => openRouterAdmitted(openRouterPolicyOf(this.options.openRouter, entry.id), this.options.openRouter?.unpricedAdmitted)) === true) return this.#snapshot?.version ?? 1;
-    if (this.#snapshot === undefined) return undefined;
+    // The signal the release checks read: ready only while the AWS/LiteLLM snapshot is fresh. The live OpenRouter list never ages, so it must NOT make a stale snapshot look ready; it only makes an install that has
+    // no snapshot at all (OpenRouter alone) ready.
+    if (this.#snapshot === undefined) return this.#openRouterReady() ? 1 : undefined;
     const now = this.#now();
     const sources = [this.#snapshot.sources.aws, this.#snapshot.sources.litellm];
     return sources.some(s => s !== undefined && s.count > 0 && s.fetchedAt <= now && now - s.fetchedAt < STALE_ALARM_MS) ? this.#snapshot.version : undefined;

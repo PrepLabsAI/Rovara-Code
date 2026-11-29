@@ -9,8 +9,11 @@ const TIE_ORDER: readonly MeterItem[] = ["task", "person", "project", "upkeep", 
 
 /** The cap a settle may latch the row at: none for a spend-first hold (the next call is stopped by the one-micro fit, and a raised limit frees the row at once). */
 export const latchCap = (fit: Fit | undefined, cap: number | undefined): number | undefined => fit === "spend-first" ? undefined : cap;
-/** Whether a settle that takes a row's spend to `spent` sets the sticky overrun latch. */
-export const latches = (fit: Fit | undefined, cap: number | undefined, spent: number): boolean => { const limit = latchCap(fit, cap); return limit !== undefined && spent > limit; };
+/**
+ * Whether a settle that takes a row's spend from `before` to `after` sets the sticky overrun latch: only a reserve-first settle whose OWN spend crosses the cap, or one landing on a row that is already latched (which keeps
+ * the latch shared). A row past its cap only because a spend-first call went over (`latched` false) is stopped by the one-micro fit and freed by raising the limit, so a reserve-first settle landing on it does not latch it.
+ */
+export const latches = (fit: Fit | undefined, cap: number | undefined, before: number, after: number, latched: boolean): boolean => { const limit = latchCap(fit, cap); return limit !== undefined && after > limit && (latched || before <= limit); };
 export interface CapFailure { item: MeterItem; held: boolean; headroomMicros: number; /** What the row has spent and its cap (P10): a refusal after spending says by how much it went over, from these two, never from `headroomMicros` (which counts other calls' open holds). */ spentMicros: number; capMicros: number }
 
 /**

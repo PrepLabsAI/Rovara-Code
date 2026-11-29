@@ -450,7 +450,7 @@ export class DynamoMeter implements Meter {
         const row = rowOf(stored[i], target, hold.scope.cid);
         if (stored[i] === undefined || row.company !== hold.scope.cid || ![row.committed - hold.estimate + actualMicros, row.spentMicros + spend, row.estimatedMicros + extraEstimated].every(whole) || row.reservedMicros < hold.estimate) throw new Error("settlement unavailable");
         // A spend-first hold records the true bill above the cap and sets no latch (and so needs no "spent <= cap - actual" condition): the next call is stopped by the one-micro fit.
-        const capOverrun = latches(hold.fit, target.cap, row.spentMicros + spend);
+        const capOverrun = latches(hold.fit, target.cap, row.spentMicros, row.spentMicros + spend, row.overrun);
         const overrun = row.overrun || capOverrun;
         const overrunOwner = capOverrun ? estimated !== undefined && (!row.overrun || row.overrunOwner === callKey) ? callKey : "" : row.overrunOwner;
         const delta = actualMicros - hold.estimate;
@@ -462,7 +462,7 @@ export class DynamoMeter implements Meter {
             `${e.name("company")} = ${e.value(hold.scope.cid)}`, `${e.name("overrun")} = ${e.value(row.overrun)}`, row.overrunOwner === undefined ? `attribute_not_exists(${e.name("overrunOwner")})` : `${e.name("overrunOwner")} = ${e.value(row.overrunOwner)}`, `${e.name("reservedMicros")} >= ${e.value(hold.estimate)}`,
             `${e.name("spentMicros")} <= ${e.value(MAX - actualMicros)}`, `${e.name("estimatedMicros")} <= ${e.value(MAX - extraEstimated)}`,
             `${e.name("committed")} >= ${e.value(Math.max(0, -delta))}`, `${e.name("committed")} <= ${e.value(MAX - Math.max(0, delta))}`,
-            ...(overrun || target.cap === undefined || hold.fit === "spend-first" ? [] : [`${e.name("spentMicros")} <= ${e.value(target.cap - actualMicros)}`]),
+            ...(overrun || target.cap === undefined || hold.fit === "spend-first" || row.spentMicros > target.cap ? [] : [`${e.name("spentMicros")} <= ${e.value(target.cap - actualMicros)}`]),
           ].join(" AND ") };
       });
       actions.push({ kind: "Update", table: this.#t.meter, key: { pk, sk: `HOLD#${id}` },
@@ -542,7 +542,7 @@ export class DynamoMeter implements Meter {
       const actions: TransactAction[] = targets.map((t, i) => {
         const row = rowOf(rows[i], t, r.companyId);
         if (row.company !== r.companyId || ![row.spentMicros + spendDelta, row.committed + delta, row.estimatedMicros + estimatedDelta, row.reservedMicros - release, ...(t.item === "company" ? [(row.provisionalMicros ?? 0) + provisionalDelta] : [])].every(whole)) throw new Error("charge accounting unavailable");
-        const latched = latches(stored.fit === "spend-first" ? "spend-first" : undefined, t.cap, row.spentMicros + spendDelta);
+        const latched = latches(stored.fit === "spend-first" ? "spend-first" : undefined, t.cap, row.spentMicros, row.spentMicros + spendDelta, row.overrun);
         return { kind: "Update", table: this.#table(t), key: { pk, sk: t.sk }, condition: e => `${e.name("overrun")} = ${e.value(row.overrun)} AND ` + ["spentMicros", "estimatedMicros", "reservedMicros", "committed"].map(k => `${e.name(k)} = ${e.value(row[k as "spentMicros" | "estimatedMicros" | "reservedMicros" | "committed"])}`).join(" AND "),
           update: e => `SET ${e.name("spentMicros")} = ${e.value(row.spentMicros + spendDelta)}, ${e.name("estimatedMicros")} = ${e.value(row.estimatedMicros + estimatedDelta)}, ${e.name("reservedMicros")} = ${e.value(row.reservedMicros - release)}, ${e.name("committed")} = ${e.value(row.committed + delta)},${t.item === "company" && stored.estimateBasis !== undefined ? ` ${e.name("provisionalMicros")} = ${e.value((row.provisionalMicros ?? 0) + provisionalDelta)},` : ""} ${e.name("overrun")} = ${e.value(row.overrun || latched)}${latched ? `, ${e.name("overrunOwner")} = ${e.value("")}` : ""}` };
       });

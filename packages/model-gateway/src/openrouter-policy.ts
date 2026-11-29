@@ -202,7 +202,7 @@ export function openRouterRequest(body: Record<string, unknown>, policy: OpenRou
  const output = openRouterDecimal(policy.pricing.completion) >= openRouterDecimal(policy.pricing.internal_reasoning) ? policy.pricing.completion : policy.pricing.internal_reasoning;
  const maxPrice = policy.class === "unknown" ? undefined : { prompt: wireNumber(perMillionPrice(policy.pricing.prompt)), completion: wireNumber(perMillionPrice(output)), request: wireNumber(policy.pricing.request) };
  return { ...body, usage: { include: true },
-  provider: { allow_fallbacks: OPENROUTER_ALLOW_FALLBACKS, require_parameters: true, ...(policy.class === "free" ? {} : { data_collection: "deny" }), ...(maxPrice === undefined ? {} : { max_price: maxPrice }) } };
+  provider: { allow_fallbacks: OPENROUTER_ALLOW_FALLBACKS, require_parameters: true, ...(variantOf(policy.model) === "free" ? {} : { data_collection: "deny" }), ...(maxPrice === undefined ? {} : { max_price: maxPrice }) } };
 }
 /** Every prompt token may be a priced cache write; cache reads never make the hold smaller.
  * An absent write fee is zero only with the no-write promise; unexpected reported writes retain the hold/debit provisionally and stop the source.
