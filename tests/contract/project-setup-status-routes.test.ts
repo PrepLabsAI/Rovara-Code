@@ -1,5 +1,6 @@
 // Guided onboarding PR 8: `GET /v1/dev/client/projects/{project}/setup-status` and `PUT .../setup-status/skips`.
 // Each row's state comes from fixture records; two companies never read or change each other's project; a member reads but cannot set skips; the existing route table is unchanged.
+import { eventsOf } from "../support/staged-events.js";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -882,11 +883,11 @@ describe("who may read, and which company's project it is", () => {
     h.join(CAT, B, "owner"); h.project("beta", B);
     h.db.set({ ...setupSkipsKey(B, "beta"), entityType: "PROJECT_SETUP_SKIPS", companyId: B, project: "beta", skipped: ["linear"], revision: 1 });
     const before = structuredClone(h.db.get(setupSkipsKey(B, "beta").pk, "META"));
-    const logs = h.db.find((item) => item.entityType === "COMPANY_LOG").length;
+    const logs = eventsOf(h.db).length;
     expect(await h.call("PUT", SKIPS("beta"), { row: "linear", skipped: false })).toEqual(NOT_FOUND);
     expect(await h.call("PUT", SKIPS("beta"), { row: "invites", skipped: true })).toEqual(NOT_FOUND);
     expect(h.db.get(setupSkipsKey(B, "beta").pk, "META")).toEqual(before);
-    expect(h.db.find((item) => item.entityType === "COMPANY_LOG").length).toBe(logs);
+    expect(eventsOf(h.db).length).toBe(logs);
     // A record filed under A's own key but naming B is refused, never applied.
     h.db.set({ ...setupSkipsKey(A, "alpha"), entityType: "PROJECT_SETUP_SKIPS", companyId: B, project: "alpha", skipped: ["linear"], revision: 1 });
     expect(await h.call("GET", PATH())).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
@@ -938,10 +939,9 @@ describe("setting a skipped optional row", () => {
   it("each change writes an audit row naming the person, in the same transaction; a repeat writes nothing", async () => {
     const h = companyA();
     await h.call("PUT", SKIPS(), { row: "linear", skipped: true });
-    const logs = () => h.db.find((item) => item.entityType === "COMPANY_LOG" && item.event === "project_setup_skip_changed");
+    const logs = () => eventsOf(h.db, "project.setup_skip_changed");
     expect(logs()).toHaveLength(1);
-    expect(logs()[0]).toMatchObject({ companyId: A, personId: ADA, projectName: "alpha", row: "linear", skipped: true });
-    expect(String(logs()[0]!.pk).startsWith(`ORG#${A}#`)).toBe(true);
+    expect(logs()[0]).toMatchObject({ company: A, actor: { type: "person", id: ADA }, scope: { project: "alpha" }, changes: [{ key: "row", after: "linear" }, { key: "skipped", after: true }] });
     const record = h.db.get(setupSkipsKey(A, "alpha").pk, "META");
     expect(await h.call("PUT", SKIPS(), { row: "linear", skipped: true })).toMatchObject({ status: 200, body: { skippedRows: ["linear"] } });
     expect(logs()).toHaveLength(1);
@@ -956,11 +956,11 @@ describe("setting a skipped optional row", () => {
   it("a change that loses a race is refused whole: no skip record change and no audit row", async () => {
     const h = companyA();
     await h.call("PUT", SKIPS(), { row: "linear", skipped: true });
-    const logs = h.db.find((item) => item.entityType === "COMPANY_LOG").length;
+    const logs = eventsOf(h.db).length;
     h.db.injectFault({ command: "TransactWriteCommand", error: { name: "TransactionCanceledException", cancellationReasons: [{ Code: "ConditionalCheckFailed" }, { Code: "None" }] } });
     expect(await h.call("PUT", SKIPS(), { row: "invites", skipped: true })).toEqual({ status: 409, body: error("CHANGE_STALE", SETUP_SKIPS_STALE) });
     expect(h.db.get(setupSkipsKey(A, "alpha").pk, "META")).toMatchObject({ skipped: ["linear"], revision: 1 });
-    expect(h.db.find((item) => item.entityType === "COMPANY_LOG").length).toBe(logs);
+    expect(eventsOf(h.db).length).toBe(logs);
   });
 
   it("a stale write really is refused by the revision condition (a second writer got there first)", async () => {
@@ -1101,7 +1101,8 @@ describe("a setup run whose worker stopped talking (L4-T5)", () => {
 });
 
 describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
-  const audits = (h: Harness) => h.db.find((row) => row.entityType === "COMPANY_LOG" && row.event === "project_setup_eval_none_changed");
+  const audits = (h: Harness) => eventsOf(h.db, "project.setup_eval_none_changed");
+  const fact = (event: ReturnType<typeof audits>[number], key: string) => event.changes?.find((one) => one.key === key)?.after;
   const record = (h: Harness, company = A, project = "alpha") => h.db.get(setupEvalNoneKey(company, project).pk, setupEvalNoneKey(company, project).sk);
 
   it("an admin confirms no evals for the finished setup run: the row is done and the first task can start; a repeat writes nothing", async () => {
@@ -1118,7 +1119,7 @@ describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
     expect(body.progress.nextRequired).toBe("firstTask");
     expect(body.firstTask.canStart).toBe(true);
     expect(record(h)).toMatchObject({ entityType: "PROJECT_SETUP_EVAL_NONE", companyId: A, project: "alpha", taskId: task, revision: 1, confirmedBy: ADA });
-    expect(audits(h)).toEqual([expect.objectContaining({ pk: `ORG#${A}#COMPANY_LOG`, companyId: A, personId: ADA, projectName: "alpha", noEvals: true, taskId: task })]);
+    expect(audits(h)).toEqual([expect.objectContaining({ company: A, actor: { type: "person", id: ADA }, scope: { project: "alpha" }, changes: [{ key: "no_evals", after: true }, { key: "task_id", after: task }] })]);
     const before = JSON.stringify(h.db.find(() => true));
     expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual(answer);
     expect(JSON.stringify(h.db.find(() => true))).toBe(before);
@@ -1180,7 +1181,7 @@ describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
     expect((await h.ok()).viewer.canSkip).toBe(false);
     h.grant(BEN, "alpha", "administrator");
     expect((await h.call("PUT", EVAL_NONE(), { noEvals: true })).status).toBe(200);
-    expect(audits(h)[0]).toMatchObject({ personId: BEN });
+    expect(audits(h)[0]).toMatchObject({ actor: { type: "person", id: BEN } });
     h.grant(BEN, "alpha", "developer");
     expect((await h.call("PUT", EVAL_NONE(), { noEvals: false })).status).toBe(403);
   });
@@ -1205,7 +1206,7 @@ describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
     expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
     expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 200, body: { project: "alpha", noEvals: true, taskId: second } });
     expect(record(h)).toMatchObject({ taskId: second, revision: 2 });
-    expect(audits(h).map((row) => String(row.taskId)).sort()).toEqual([first, second].sort());
+    expect(audits(h).map((row) => String(fact(row, "task_id"))).sort()).toEqual([first, second].sort());
     expect((await h.ok()).evalConfirm.state).toBe("done");
     // A run that is still going (or failed) after the answer: not done.
     setupRun(h, A, "alpha", undefined, second);
@@ -1218,8 +1219,8 @@ describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
     await h.call("PUT", EVAL_NONE(), { noEvals: true });
     expect(await h.call("PUT", EVAL_NONE(), { noEvals: false })).toEqual({ status: 200, body: { project: "alpha", noEvals: false, taskId: null } });
     expect(record(h)).toBeUndefined();
-    expect(audits(h).map((row) => row.noEvals)).toEqual(expect.arrayContaining([true, false]));
-    expect(audits(h).find((row) => row.noEvals === false)).toMatchObject({ taskId: task });
+    expect(audits(h).map((row) => fact(row, "no_evals"))).toEqual(expect.arrayContaining([true, false]));
+    expect(fact(audits(h).find((row) => fact(row, "no_evals") === false)!, "task_id")).toBe(task);
     expect((await h.ok()).evalConfirm).toEqual({ state: "done", report: "none" });
     const before = JSON.stringify(h.db.find(() => true));
     expect((await h.call("PUT", EVAL_NONE(), { noEvals: false })).status).toBe(200);
@@ -1252,7 +1253,7 @@ describe("\"no evals\" for the eval confirm row (L2-5 c)", () => {
     h.db.set({ ...(record(h, B, "beta") as object), ...setupEvalNoneKey(A, "alpha") });
     expect(await h.call("GET", PATH())).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
     expect(await h.call("PUT", EVAL_NONE(), { noEvals: true })).toEqual({ status: 503, body: error("RUNTIME_UNAVAILABLE", SETUP_STATUS_UNREADABLE) });
-    expect(audits(h).filter((row) => row.companyId === A)).toEqual([]);
+    expect(audits(h).filter((row) => row.company === A)).toEqual([]);
   });
 
   it("a change that loses a race is refused whole (revision condition): no record change and no audit row", async () => {

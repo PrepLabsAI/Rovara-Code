@@ -105,7 +105,7 @@ describe("the sign-in function's company grants (DEC 254zzz33)", () => {
   it("(5) the operator's company import undo deletes exactly the imported rows: allowed now, refused before", async () => {
     const db = new FakeDynamoDb({ seed: 5 });
     const seen: Seen = [];
-    const store = new CompanyImportStore({ documentClient: underSignInRole(db, now, "signin", seen), tableName: "signin", now: () => Date.parse("2026-11-18T10:00:00.000Z") });
+    const store = new CompanyImportStore({ documentClient: underSignInRole(db, now, "signin", seen), tableName: "signin", stateTableName: "State", now: () => Date.parse("2026-11-18T10:00:00.000Z") });
     const OWNER = "1".repeat(64), OTHER = "2".repeat(64);
     for (const [company, personId] of [[COMPANY_A.orgId, OWNER], [COMPANY_B.orgId, OTHER]] as const) {
       expect(await store.importCompany({ kind: "company-import", companyId: company, name: `Co ${company}`, writeCompany: true, members: [{ personId, role: "owner", joinedAt: "2026-11-01T00:00:00.000Z" }], createdBy: OWNER })).toMatchObject({ ok: true, rows: 1, company: true });

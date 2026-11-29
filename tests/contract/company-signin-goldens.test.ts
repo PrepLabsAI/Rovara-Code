@@ -56,7 +56,7 @@ const client = { clientId: "golden-web", name: "Golden", audience: "golden-web",
 export const GOLDEN_NAMES = ["slack", "oidc-admin", "registered-client", "browser", "wrong-team", "revoked-developer", "removed-client", "client-planners", "access-token", "access-id", "discovery", "configuration"] as const;
 async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): Promise<unknown> {
   const h = world();
-  if (enabled) h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  if (enabled) h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   const responses: unknown[] = [];
   if (name === "discovery" || name === "configuration") {
     responses.push(await h.http(httpEvent("GET", name === "discovery" ? "/v1/auth/.well-known/openid-configuration" : "/v1/auth/.well-known/agentx-configuration")));

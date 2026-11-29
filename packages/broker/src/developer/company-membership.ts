@@ -1,11 +1,13 @@
 // Sign-in-table membership, preapprovals and operator writes. No token claim is authority.
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import type { CapabilityId } from "@preplabsai/rovara-code-api";
 import { IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, companyScoped } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
 import { emailIndexKey } from "./store.js";
+import { COMPANY_EVENT_ACTIONS, change, companyEventStep, type CompanyEvent } from "../events/company-events.js";
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { CompanyMember, CompanyMemberRefusal, MemberListInput, MEMBER_CHANGED, MEMBER_LAST_OWNER, MEMBER_REVOKED, MEMBER_ONLY_OWNER, MEMBER_SUCCESSOR_INVALID, memberCursor, memberCursorPerson } from "./company-member-contract.js";
 import { CompanyIssuerRecord, CompanyIssuerSettings, companyIssuerKey } from "./company-issuer.js";
 import { roleMay } from "./role-may.js";
@@ -46,6 +48,15 @@ export const CompanyInviteLink = z.object({
 type Member = z.infer<typeof CompanyMember>;
 export const companyMemberKey = (companyId: string, personId: string) => ({ pk: companyScoped(OrgIdSchema.parse(companyId), "MEMBERS"), sk: `MEMBER#${CompanyPersonId.parse(personId)}` });
 export type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
+/**
+ * What the member operator events (`company-member-<word>`) are called in the audit trail, by their last word; the other events' names are in events/company-events.ts. Keyed by the word, not the whole kind: the member boundary
+ * ratchet (tests/support/company-member-boundary.ts) lets only the schema, the dispatcher and the member helper name a member kind.
+ */
+const MEMBER_WORD_ACTIONS = { "role-set": "member.role_changed", revoke: "member.revoked", restore: "member.restored", list: "company.members_listed" } as const;
+const actionOf = (event: string): CodeAuditAction | undefined => {
+  const [, scope, ...rest] = event.split("-");
+  return scope === "member" ? (MEMBER_WORD_ACTIONS as Record<string, CodeAuditAction>)[rest.join("-")] : (COMPANY_EVENT_ACTIONS as Record<string, CodeAuditAction>)[event];
+};
 /** `viaPreapproval`: DEC 254b (f), this very call wrote the membership by consuming a live pre-approval (never an existing member or a lost race). */
 /**
  * DEC 254zzz84 (5): what a removal with a hand-over fences inside the removal's own transaction: the role the remover saw (the target's snapshot CAS
@@ -73,7 +84,7 @@ function changesOwners(previous: Member, next: Member): boolean {
 
 /** One bounded operation, using the host's existing request timeout. No detached I/O. */
 export class CompanySignInStore {
-  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number }) {}
+  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number; /** The State table: where each change's audit event is staged (the table the relay reads). A store without it refuses to write. */ stateTableName?: string }) {}
   private iso() { return new Date(this.input.now()).toISOString(); }
   private seconds() { return Math.floor(this.input.now() / 1000); }
   async read(key: { pk: string; sk: string }): Promise<unknown> {
@@ -191,13 +202,26 @@ export class CompanySignInStore {
     if (!link.success || link.data.companyId !== companyId || link.data.status !== "live" || link.data.expiresAt <= this.seconds()) return undefined;
     return link.data;
   }
-  /** Every mutation and its durable log commit together. Logs contain only fixed events and opaque ids. */
+  /**
+   * Every mutation and its audit event commit together (EVENTS-3: the event is an outbox row in the State table, in this same transaction; it was a `COMPANY_LOG` row of this table). Events carry only fixed words and opaque ids.
+   * `personId`: for a member change the person it was done to (the actor is `memberAudit.createdBy`); for any other event the person who did it.
+   */
   async operatorWrite(companyId: string, event: string, writes: Write[], personId?: string, memberAudit?: { createdBy: string; createdAt: string; fromRole: Member["role"]; toRole: Member["role"]; ownerOverride?: true; successorId?: string }): Promise<void> {
     // At most 5: a member write, its mirror, the actor's check, the last-owner witness and (DEC 254zzz84 (5)) a removal's successor.
-    if (!OrgIdSchema.safeParse(companyId).success || !/^company-[a-z-]+$/.test(event) || writes.length > 5) throw unavailable();
-    await this.input.documentClient.send(new TransactWriteCommand({ TransactItems: [...writes, { Put: {
-      TableName: this.input.tableName, Item: { pk: companyScoped(companyId, "COMPANY_LOG"), sk: `${this.iso()}#${randomUUID()}`, entityType: "COMPANY_LOG", event, companyId, ...(personId === undefined ? {} : { personId }), ...memberAudit }, ConditionExpression: "attribute_not_exists(pk)",
-    } }] }));
+    if (!OrgIdSchema.safeParse(companyId).success || !/^company-[a-z-]+$/.test(event) || actionOf(event) === undefined || writes.length > 5) throw unavailable();
+    // The event must land in the State table, the one the relay reads: a store built without it refuses to write rather than lose the event.
+    if (this.input.stateTableName === undefined) throw unavailable();
+    const step = companyEventStep(this.input.stateTableName, {
+      action: actionOf(event)!, company: companyId, at: memberAudit?.createdAt ?? this.iso(), actor: memberAudit?.createdBy ?? personId,
+      ...(memberAudit === undefined || personId === undefined ? {} : { people: [personId] }),
+      ...(memberAudit === undefined ? {} : { changes: [...change("role", memberAudit.toRole, memberAudit.fromRole), ...(memberAudit.ownerOverride === true ? change("owner_override", true) : []), ...change("successor_id", memberAudit.successorId)] }),
+    });
+    await this.input.documentClient.send(new TransactWriteCommand({ TransactItems: [...writes, step] }));
+  }
+  /** One company event as a raw step for another write site's own transaction in the sign-in table (invites, sign-in links): the event lands in the State table, which the relay reads. */
+  eventStep(input: CompanyEvent): Write {
+    if (this.input.stateTableName === undefined) throw unavailable();
+    return companyEventStep(this.input.stateTableName, input);
   }
   async create(companyId: string, name: string, email: string, hours: number): Promise<void> {
     const record = CompanyRecord.parse({ entityType: "COMPANY", companyId, name, status: "active", createdAt: this.iso(), createdBy: "operator" });

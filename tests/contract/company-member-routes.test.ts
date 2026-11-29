@@ -45,7 +45,7 @@ function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boole
     db.set({ pk: `SESSION#${SESSIONS[id]}`, sk: "META", sessionId: SESSIONS[id], developerId: id, amr: "slack", ...(options.cli === true ? {} : { clientId: "web-app" }), startedAt: new Date(NOW - 60_000).toISOString(), endsAt: NOW / 1000 + 3600 });
   }
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(MEMBER, A, "member"); join(OTHER, B, "admin");
-  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const forwarded: Array<Record<string, unknown>> = [];
   const invoke = async (payload: Uint8Array) => {
     const event = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>; forwarded.push(event);

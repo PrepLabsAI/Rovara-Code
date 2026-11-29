@@ -5,7 +5,7 @@ import { readingMembership } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { CompanySelfServeNameSchema, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteExpiryHoursSchema, OrgIdSchema, companyInviteCodeId, companyScoped, type CompanyInviteList, type CompanyInviteView } from "@agentx/contracts";
+import { CompanySelfServeNameSchema, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteExpiryHoursSchema, OrgIdSchema, companyInviteCodeId, type CompanyInviteList, type CompanyInviteView } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
 import { CompanyPersonId, CompanyRecord, companyKey, generateCompanyId, type CompanySignInStore } from "./company-membership.js";
 
@@ -181,8 +181,8 @@ export class CompanyInviteStore {
         // One company per person (DEC 253z): the membership row is the person's, whatever company.
         { Put: { TableName: this.input.tableName, Item: { ...membershipKey(personId), ...membership }, ConditionExpression: "attribute_not_exists(pk)" } },
         this.input.company.memberMirror(membership),
-        { Put: { TableName: this.input.tableName, ConditionExpression: "attribute_not_exists(pk)",
-          Item: { pk: companyScoped(companyId, "COMPANY_LOG"), sk: `${at}#${randomUUID()}`, entityType: "COMPANY_LOG", event: "company-self-create", companyId, personId } } },
+        // The audit event of the new company (an outbox row in the State table, in this same transaction).
+        this.input.company.eventStep({ action: "company.self_created", company: companyId, at, actor: personId, people: [personId] }),
         this.audit("company-invite-use", { codeId, createdBy: personId, companyId, personId }),
         // The switch is checked again inside the transaction: closing it races no create.
         { ConditionCheck: { TableName: this.input.tableName, Key: SELF_SERVE_KEY, ConditionExpression: "attribute_not_exists(pk) OR #open = :true", ExpressionAttributeNames: { "#open": "open" }, ExpressionAttributeValues: { ":true": true } } },

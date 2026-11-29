@@ -1,5 +1,6 @@
 // #1613: GET/PUT /v1/dev/company/details through the real developer dispatcher, the real membership reader and, for the rename, the real sign-in service's company store
 // (company-operator.ts `company-rename`) over the same SDK double. Two companies throughout: the company is always the caller's live membership.
+import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it } from "vitest";
 import { CompanyDetailsViewSchema, IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
@@ -16,7 +17,7 @@ type Answer = Record<string, unknown> & { error: { code: string; message: string
 function world(options: { rename?: boolean } = {}) {
   const h = companyRouteHarness();
   const logs: Array<Record<string, unknown>> = [];
-  const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", now: () => Date.parse(TIME) });
+  const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", stateTableName: "State", now: () => Date.parse(TIME) });
   h.deps.companies = companyMembershipFromDynamo(h.db, "SignIn");
   if (options.rename !== false) {
     h.deps.developer.companyRename = async (input) => {
@@ -43,7 +44,7 @@ function world(options: { rename?: boolean } = {}) {
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Answer, raw: answer.body };
   };
   const nameOf = (companyId: string) => h.db.get(companyKey(companyId).pk, "META")?.["name"];
-  const renameLogs = () => h.db.find((item) => item["entityType"] === "COMPANY_LOG" && item["event"] === "company-rename");
+  const renameLogs = () => eventsOf(h.db, "company.renamed");
   return { h, logs, member, signedInAs, call, nameOf, renameLogs };
 }
 
@@ -90,7 +91,7 @@ describe("PUT /v1/dev/company/details", () => {
     expect(viewOf(renamed.body)).toEqual({ companyId: A, name: "Acme Corp", role: "owner", members: 2 });
     expect(w.nameOf(A)).toBe("Acme Corp");
     expect(w.nameOf(B)).toBe("Other Co");
-    expect(w.renameLogs()).toEqual([expect.objectContaining({ companyId: A, personId: PERSON })]);
+    expect(w.renameLogs()).toEqual([expect.objectContaining({ company: A, actor: { type: "person", id: PERSON } })]);
     expect(JSON.stringify(w.renameLogs())).not.toContain("Acme");
     expect(JSON.stringify(w.logs)).not.toContain("Acme");
     expect(viewOf((await w.call("GET")).body).name).toBe("Acme Corp");
@@ -134,7 +135,7 @@ describe("PUT /v1/dev/company/details", () => {
 });
 
 describe("the sign-in service's company-rename", () => {
-  const setUp = () => { const w = world(); return { w, store: new CompanySignInStore({ documentClient: w.h.db, tableName: "SignIn", now: () => Date.parse(TIME) }) }; };
+  const setUp = () => { const w = world(); return { w, store: new CompanySignInStore({ documentClient: w.h.db, tableName: "SignIn", stateTableName: "State", now: () => Date.parse(TIME) }) }; };
   const rename = (store: CompanySignInStore, event: Record<string, unknown>) => companyOperator({ store, now: () => Date.parse(TIME), log: () => undefined }, { kind: "company-rename", ...event });
 
   it("checks the named actor itself: a plain member, a removed person or another company's admin changes nothing", async () => {

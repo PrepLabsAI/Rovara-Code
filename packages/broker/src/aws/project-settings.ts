@@ -1,5 +1,6 @@
 // M4a: Code owns PROJECT_SETTINGS. The engine reads these rows only through PolicySource.
-import { randomUUID } from "node:crypto";
+import { change, companyEventStep } from "../events/company-events.js";
+
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
@@ -205,6 +206,13 @@ function onlyBudgetChanges(current: SettingsRow | undefined, input: z.infer<type
   return true;
 }
 
+interface SettingChange { field: string; before: unknown; after: unknown; chosenBefore?: unknown; chosenAfter?: unknown }
+/** What the audit event of a settings change shows: each field before and after (and the person's own choice where a company bound hides it), the preset when a pinned level hides its change, the revision and a non-default basis. */
+function settingsEventChanges(changes: readonly SettingChange[], preset: { presetBefore?: string | null; presetAfter?: string | null }, revision: number, basis: string | undefined): ReturnType<typeof change> {
+  const chosen = (entry: SettingChange) => (entry.chosenAfter === undefined && entry.chosenBefore === undefined ? [] : change(`${entry.field}_chosen`, entry.chosenAfter, entry.chosenBefore));
+  return [...changes.flatMap((entry) => [...change(entry.field, entry.after, entry.before), ...chosen(entry)]), ...(preset.presetBefore === undefined ? [] : change("preset", preset.presetAfter, preset.presetBefore)), ...change("revision", revision), ...(basis === "project-admin" ? [] : change("basis", basis))];
+}
+
 async function checkedSettingsRoute(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, encodedName: string) {
   const budget = boundedCompanyReads(deps.documentClient);
   const client = budget.client;
@@ -295,8 +303,8 @@ async function checkedSettingsRoute(deps: DeveloperRouteDependencies, caller: De
       { Put: { TableName: deps.tableName, Item: { ...projectSettingsKey(companyId, projectName), entityType: "PROJECT_SETTINGS", ...row },
         ConditionExpression: input.expectedRevision === 0 ? "attribute_not_exists(pk)" : "#revision = :expected",
         ...(input.expectedRevision === 0 ? {} : { ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":expected": input.expectedRevision } }) } },
-      { Put: { TableName: deps.tableName, Item: { pk: companyScoped(companyId, "COMPANY_LOG"), sk: `${row.updatedAt}#${randomUUID()}`, entityType: "COMPANY_LOG",
-        event: "project_settings_changed", companyId, personId: caller.developerId, projectName, changes, revision: row.revision, ...presetNamed, ...(basis === "project-admin" ? {} : { basis }) }, ConditionExpression: "attribute_not_exists(pk)" } },
+      // The audit event of the change (an outbox row in this State table, in this same transaction): what applies before and after, and where a company bound hides the person's choice, the choice itself.
+      companyEventStep(deps.tableName, { action: "project.settings_changed", company: companyId, at: row.updatedAt, actor: caller.developerId, project: projectName, changes: settingsEventChanges(changes, presetNamed, row.revision, basis) }),
     ] }));
   } catch (error) {
     const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> } | undefined)?.CancellationReasons;

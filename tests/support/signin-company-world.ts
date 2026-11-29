@@ -24,7 +24,7 @@ type CompanyWorld = ReturnType<typeof identityHarness> & {
 };
 export function signinCompanyWorld(): CompanyWorld {
   const h = identityHarness({ slack: true, oidc: {}, slackUsers: [{ userId: "U0SHARED", name: "Slack Person", email: "shared@example.test" }] });
-  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   const secretReads: string[] = [];
   const failedSecrets = new Set<string>();
   const failedDiscovery = new Set<string>();

@@ -9,11 +9,12 @@
 // marked joinedVia "import", importedAt and importedRole. Every Put is attribute_not_exists, so it never overwrites anything.
 // Undo: deletes exactly the rows an import wrote, each conditional on being unchanged since the import (the same values, and none of the fields a
 // product write adds). A product write through the member helper rewrites the row without importedAt, so an undo never matches it.
-import { randomUUID } from "node:crypto";
+
 import { TransactWriteCommand, type TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { COMPANY_IMPORT_MEMBERS_MAX, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, companyScoped } from "@agentx/contracts";
+import { COMPANY_IMPORT_MEMBERS_MAX, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema } from "@agentx/contracts";
 import { membershipKey } from "../aws/company-check.js";
+import { change, companyEventSteps } from "../events/company-events.js";
 import { CompanyPersonId, CompanyRecord, companyKey, companyMemberKey } from "./company-membership.js";
 
 type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
@@ -63,13 +64,11 @@ function unchangedSinceImport(entityType: string, fields: ReturnType<typeof impo
 }
 
 export class CompanyImportStore {
-  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number }) {}
+  constructor(private readonly input: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string; now: () => number; /** The State table: where each batch's audit events are staged (the table the relay reads). */ stateTableName: string }) {}
 
-  private log(companyId: string, event: "company-import" | "company-import-undo", at: string, createdBy: string, people: string[], company: boolean): Write {
-    // Ids only: the company, the operator and the people in this batch.
-    return { Put: { TableName: this.input.tableName, ConditionExpression: "attribute_not_exists(pk)", Item: {
-      pk: companyScoped(companyId, "COMPANY_LOG"), sk: `${at}#${randomUUID()}`, entityType: "COMPANY_LOG", event, companyId, createdBy, people, ...(company ? { companyRecord: true } : {}),
-    } } };
+  /** The audit events of one batch: an outbox row each, one per eight people (an event names at most eight), in the State table and in the batch's own transaction. Ids only: the company, the operator and the people. */
+  private log(companyId: string, action: "company.imported" | "company.import_undone", at: string, createdBy: string, people: string[], company: boolean): Write[] {
+    return companyEventSteps(this.input.stateTableName, { action, company: companyId, at, actor: createdBy, people, ...(company ? { changes: change("company_record", true) } : {}) });
   }
 
   /** Runs the batches in order; the first conditional failure stops the run and says how many people's rows stand. */
@@ -107,7 +106,7 @@ export class CompanyImportStore {
           { Put: { TableName: tableName, Item: { ...companyMemberKey(input.companyId, member.personId), entityType: "COMPANY_MEMBER_VIEW", ...fields }, ConditionExpression: "attribute_not_exists(pk)" } },
         );
       }
-      writes.push(this.log(input.companyId, "company-import", importedAt, input.createdBy, group.map((member) => member.personId), withCompany));
+      writes.push(...this.log(input.companyId, "company.imported", importedAt, input.createdBy, group.map((member) => member.personId), withCompany));
       return { writes, people: group.length, company: withCompany };
     }));
   }
@@ -135,7 +134,7 @@ export class CompanyImportStore {
       }
       const withCompany = index === groups.length - 1 && companyDelete !== undefined;
       if (withCompany) writes.push(companyDelete);
-      writes.push(this.log(input.companyId, "company-import-undo", at, input.createdBy, group.map((member) => member.personId), withCompany));
+      writes.push(...this.log(input.companyId, "company.import_undone", at, input.createdBy, group.map((member) => member.personId), withCompany));
       return { writes, people: group.length, company: withCompany };
     }));
   }

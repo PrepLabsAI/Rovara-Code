@@ -1,7 +1,8 @@
 // #1612: the install's own company. One setting row names it; `company-install-ensure` makes it once (or adopts a company the install was already moved into) and every later
 // call answers the same company. The first owner is kept only as the hash of their email.
+import { eventsOf } from "../support/staged-events.js";
 import { describe, expect, it } from "vitest";
-import { companyScoped } from "@agentx/contracts";
+
 import { CompanySignInStore, companyKey } from "../../packages/broker/src/developer/company-membership.js";
 import { companyOperator } from "../../packages/broker/src/developer/company-operator.js";
 import { INSTALL_COMPANY_KEY, InstallCompanyStore } from "../../packages/broker/src/developer/install-company.js";
@@ -16,7 +17,7 @@ const ownerHash = emailIndexKey("owner@example.test").pk.slice(6);
 
 function world(ids: string[] = [FIRST, SECOND]) {
   const db = new FakeDynamoDb();
-  const company = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => at });
+  const company = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => at });
   const queue = [...ids];
   const install = new InstallCompanyStore({ company, documentClient: db, tableName: "signin", now: () => at, newCompanyId: () => queue.shift()! });
   const logs: Record<string, unknown>[] = [];
@@ -47,8 +48,8 @@ describe("the install's company", () => {
     const h = world();
     await h.invoke({ kind: "company-install-ensure", name: "Acme Secret Name", ownerEmail: "owner@example.test" });
     expect(h.logs).toEqual([{ event: "company-install-ensure", companyId: FIRST, outcome: "created" }]);
-    const companyLog = h.db.find((item) => item.pk === companyScoped(FIRST, "COMPANY_LOG"));
-    expect(companyLog.map((item) => item.event)).toEqual(["company-install-create"]);
+    const companyLog = eventsOf(h.db).filter((event) => event.company === FIRST);
+    expect(companyLog.map((event) => event.action)).toEqual(["company.install_created"]);
     expect(JSON.stringify(companyLog)).not.toMatch(/Secret|example/iu);
   });
 
@@ -102,7 +103,7 @@ describe("the install's company", () => {
 
   it("is unavailable where the deployment wires no install company store", async () => {
     const db = new FakeDynamoDb();
-    const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => at });
+    const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => at });
     expect(await companyOperator({ store, now: () => at, log: () => undefined }, { kind: "company-install-ensure", name: "Acme" })).toEqual({ ok: false, error: "unavailable" });
   });
 });

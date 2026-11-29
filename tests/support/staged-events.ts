@@ -11,3 +11,7 @@ export async function pendingEvents(store: Pick<DocumentStore, "queryIndex">, co
   const page = await store.queryIndex({ index: OUTBOX_PENDING_INDEX.name, partition: `${EVENTS_PENDING_PREFIX}${company}` });
   return page.items.map((row) => row["body"] as AuditEventV2);
 }
+
+/** The audit events of one action among a raw DynamoDB fake's rows (what a write site staged in its transaction), in the order given. */
+export const eventsOf = (db: { find(predicate: (row: Record<string, unknown>) => boolean): Array<Record<string, unknown>> }, action?: string): AuditEventV2[] =>
+  eventsOfRows(db.find((row) => row["entityType"] === "OUTBOX")).filter((event) => action === undefined || event.action === action);

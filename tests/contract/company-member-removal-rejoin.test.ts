@@ -5,6 +5,7 @@
 // What runs here is what the deployed broker runs: the real developer dispatcher (broker.ts hands every request to routeDeveloperRequest), T3b's real member helper and operator, the REAL
 // sign-in Lambda handler (`createDeveloperIdentityHandler`, the function broker.ts invokes for both `company-member-*` and `end-developer-sessions`), and a fake DynamoDB. Two companies throughout.
 // Not run here: the deployed Lambda's IAM and the real network hop (`lambdaClient.send`).
+import { eventsOf } from "../support/staged-events.js";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { AgentXError, type OrgId } from "@agentx/contracts";
@@ -49,7 +50,7 @@ function world() {
   }
   const lines: string[] = [];
   // The one sign-in Lambda: it answers the company operator kinds and `end-developer-sessions`, as the function broker.ts invokes for both.
-  const signInStore = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const signInStore = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const lambda = createDeveloperIdentityHandler({
     config: { env: "test", issuer: ISSUER, slack: { enabled: false } }, store: new DeveloperSignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW }),
     signer: localSigner(), providers: {}, directory: slackDirectory({ teamId: TEAM, botToken: async () => BOT_TOKEN, fetch: routeFetch(), now: () => NOW }),
@@ -87,7 +88,8 @@ function world() {
   const operate = (event: Record<string, unknown>) => (lambda as unknown as (event: unknown) => Promise<{ ok?: boolean; message?: string }>)({ companyId: A, ...event });
   const restore = async (id: string) => (await operate({ kind: "company-member-restore", personId: id })).ok === true;
   const roleOf = (id: string) => (db.get(membershipKey(id).pk, "COMPANY") as { role?: string } | undefined)?.role;
-  const log = () => db.find((row) => row.entityType === "COMPANY_LOG");
+  /** The audit events the changes staged (an outbox row each, in the change's own transaction), by action. */
+  const log = (action: string) => eventsOf(db, action);
   const revoked = (id: string) => (db.get(membershipKey(id).pk, "COMPANY") as { revokedAt?: string } | undefined)?.revokedAt !== undefined;
   const projectOf = (companyId: string, project: string) => db.set({ pk: `ORG#${companyId}#PROJECT#${project}`, sk: "REV#000000000001", entityType: "PROJECT",
     definition: { name: project, revision: 1, orchestratorInstructions: "x", setup: [{ executable: "npm", args: ["ci"], cwd: "repo/r", timeoutSeconds: 900 }],
@@ -219,14 +221,14 @@ describe("a restored person comes back as a plain member (arch ruling: no old ro
     expect(h.roleOf(LEAVER)).toBe("member");
     // The company's member view (what the member list reads) says member too.
     expect(h.db.get(`ORG#${A}#MEMBERS`, `MEMBER#${LEAVER}`)).toMatchObject({ role: "member", personId: LEAVER });
-    expect(h.log().filter((row) => row.event === "company-member-restore")).toEqual([expect.objectContaining({ personId: LEAVER, fromRole: "admin", toRole: "member" })]);
+    expect(h.log("member.restored")).toEqual([expect.objectContaining({ targets: [{ type: "person", id: LEAVER }], changes: [{ key: "role", before: "admin", after: "member" }] })]);
     // A member cannot grant themselves anything back.
     expect(await h.operate({ kind: "company-member-role-set", personId: LEAVER, role: "admin", createdBy: LEAVER })).toMatchObject({ ok: false });
     expect(h.roleOf(LEAVER)).toBe("member");
     // An administrator grants the role again; the grant is audited like any other role change.
     expect(await h.operate({ kind: "company-member-role-set", personId: LEAVER, role: "admin", createdBy: BYSTANDER })).toMatchObject({ ok: true });
     expect(h.roleOf(LEAVER)).toBe("admin");
-    expect(h.log().filter((row) => row.event === "company-member-role-set")).toEqual([expect.objectContaining({ personId: LEAVER, createdBy: BYSTANDER, fromRole: "member", toRole: "admin" })]);
+    expect(h.log("member.role_changed")).toEqual([expect.objectContaining({ targets: [{ type: "person", id: LEAVER }], actor: { type: "person", id: BYSTANDER }, changes: [{ key: "role", before: "member", after: "admin" }] })]);
   });
 
   it("restoring someone who was never removed changes nothing: a live admin stays an admin", async () => {
@@ -237,7 +239,7 @@ describe("a restored person comes back as a plain member (arch ruling: no old ro
     expect(h.roleOf(LEAVER)).toBe("admin");
     expect(h.db.get(membershipKey(LEAVER).pk, "COMPANY")).toEqual(before);
     expect(h.db.get(`ORG#${A}#MEMBERS`, `MEMBER#${LEAVER}`)).toMatchObject({ role: "admin" });
-    expect(h.log().filter((row) => row.event === "company-member-restore")).toEqual([expect.objectContaining({ personId: LEAVER, fromRole: "admin", toRole: "admin" })]);
+    expect(h.log("member.restored")).toEqual([expect.objectContaining({ targets: [{ type: "person", id: LEAVER }], changes: [{ key: "role", before: "admin", after: "admin" }] })]);
   });
 
   it("a restored member who was already a member stays one (nothing else about them is rewritten)", async () => {
@@ -256,7 +258,7 @@ describe("a restored person comes back as a plain member (arch ruling: no old ro
     expect(await h.operate({ kind: "company-member-revoke", personId: LEAVER, createdBy: OWNER })).toMatchObject({ ok: true });
     expect(await h.operate({ kind: "company-member-restore", personId: LEAVER, createdBy: OWNER })).toMatchObject({ ok: true });
     expect(h.roleOf(LEAVER)).toBe("member");
-    expect(h.log().filter((row) => row.event === "company-member-restore")).toEqual([expect.objectContaining({ personId: LEAVER, fromRole: "owner", toRole: "member" })]);
+    expect(h.log("member.restored")).toEqual([expect.objectContaining({ targets: [{ type: "person", id: LEAVER }], changes: [{ key: "role", before: "owner", after: "member" }] })]);
     expect(h.roleOf(OWNER)).toBe("owner");
     // The restored person did not become a second owner, so the original owner is the last one and stays.
     const LAST = "a company must keep at least one active owner";
@@ -265,7 +267,7 @@ describe("a restored person comes back as a plain member (arch ruling: no old ro
     expect(h.revoked(OWNER)).toBe(false); expect(h.roleOf(OWNER)).toBe("owner");
     // An owner can still make the restored person an owner again, audited as an ordinary role change.
     expect(await h.operate({ kind: "company-member-role-set", personId: LEAVER, role: "owner", createdBy: OWNER })).toMatchObject({ ok: true });
-    expect(h.log().filter((row) => row.event === "company-member-role-set")).toEqual([expect.objectContaining({ personId: LEAVER, fromRole: "member", toRole: "owner", createdBy: OWNER })]);
+    expect(h.log("member.role_changed")).toEqual([expect.objectContaining({ targets: [{ type: "person", id: LEAVER }], actor: { type: "person", id: OWNER }, changes: [{ key: "role", before: "member", after: "owner" }] })]);
   });
 
   it("an administrator (not an owner) may restore a removed owner, who comes back as a member and gets no owner power", async () => {

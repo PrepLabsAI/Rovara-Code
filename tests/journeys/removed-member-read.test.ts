@@ -116,7 +116,7 @@ describe("a person who started a task (no People list) and is then removed", () 
     const { w, taskId, companyId } = await startedByMaya();
     const at = new Date(Date.now() + 1_000).toISOString();
     // The membership ends as the sign-in service's own operator write (no actor named: the direct operator invoke the broker's removal route reaches through the sign-in Lambda).
-    expect(await new CompanySignInStore({ documentClient: w.harness.db, tableName: "signin", now: Date.now }).setRevoked(companyId, MAYA.developerId, true)).toBe(true);
+    expect(await new CompanySignInStore({ documentClient: w.harness.db, tableName: "signin", stateTableName: "signin", now: Date.now }).setRevoked(companyId, MAYA.developerId, true)).toBe(true);
     expect(await new DeveloperSignInStore({ documentClient: w.harness.db, tableName: "signin", now: Date.now }).endSessions(MAYA.developerId, at)).toBe("ended");
     expect(await revokeProjectAccess({ documentClient: w.harness.db, tableName: "state" }, "payments", MAYA.developerId, companyId)).toEqual({ revoked: true });
     await new Promise((resolve) => setTimeout(resolve, 1_100));

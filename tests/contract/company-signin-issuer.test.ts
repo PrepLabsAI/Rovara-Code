@@ -14,7 +14,7 @@ import { remoteJwksCache } from "../../packages/broker/src/aws/developer-identit
 const companyId = "org_" + "b".repeat(20);
 function world() {
   const db = new FakeDynamoDb();
-  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => T0 });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => T0 });
   const oidc = fakeOidc({ users: [{ sub: "person", email: "person@example.test", email_verified: true, groups: ["admin"] }], now: () => T0 });
   const secrets: string[] = [];
   const build = companyIssuerProvider({ store, env: "test", readSecret: async (name) => { secrets.push(name); return OIDC_CLIENT_SECRET; }, fetch: routeFetch(oidc.handler), jwksFor: () => oidc.jwks, now: () => T0 });
@@ -116,7 +116,7 @@ it("the provider cache holds at most fifty companies and rereads settings", asyn
 it.each([false])("implicit browser callback error bytes stay golden with company mode %s", async (companyMode) => {
   const h = identityHarness({ slackUsers: [{ userId: "UFAIL", name: "Person", email: "person@example.test" }] });
   if (companyMode) {
-    h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+    h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
     await h.deps.company.preapprove("org_00000000000000000000", "person@example.test", "member", 24);
   }
   const error = new Error("secret-email-canary@example.test"); error.name = "secret-name-canary";
@@ -137,7 +137,7 @@ it.each([false])("implicit browser callback error bytes stay golden with company
 
 it.each([ true])("implicit provider configuration error gives customer guidance with company mode %s", async (companyMode) => {
   const h = identityHarness({ slackUsers: [{ userId: "UFAIL", name: "Person" }] });
-  if (companyMode) h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  if (companyMode) h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   const error = new ProviderNotConfiguredError("the Slack secret has no bot token yet; ask an admin to run agentx signin check");
   error.name = "secret-name-canary";
   vi.spyOn(h.deps.providers.slack!, "complete").mockRejectedValue(error);

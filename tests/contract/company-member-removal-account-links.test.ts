@@ -41,7 +41,7 @@ function world(options: { store?: DocumentStore; noWiring?: boolean } = {}) {
     db.set({ pk: `SESSION#${SESSIONS[id]}`, sk: "META", sessionId: SESSIONS[id], developerId: id, amr: "slack", clientId: "web-app", startedAt: new Date(NOW - 60_000).toISOString(), endsAt: NOW / 1000 + 3600 });
   }
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(MEMBER, A, "member"); join(PEER, A, "member"); join(OTHER, B, "admin");
-  const signIn = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const signIn = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const operate = (event: Record<string, unknown>) => companyOperator({ store: signIn, now: () => NOW, log: () => {} }, event);
   const invoke = async (payload: Uint8Array) => ({ Payload: Buffer.from(JSON.stringify(await operate(JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>))) });
   vi.spyOn(console, "log").mockImplementation(() => undefined);

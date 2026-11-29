@@ -22,7 +22,8 @@
 //     project, an unknown one and an unreadable name are one answer (the route's NOT_FOUND "project not found").
 //   - A stored row that does not read back (wrong company or project, bad shape) is a fixed 503, never a guess and never a partial answer.
 //   - Nothing from a run's output is returned except what its journal already shows on the Setup screen, redacted and bounded again here; failure words are the broker's fixed sentences.
-import { randomUUID } from "node:crypto";
+import { change, companyEventStep } from "../events/company-events.js";
+
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import {
   OrgIdSchema, ProjectSetupEvalNoneBodySchema, ProjectSetupSkipBodySchema, SETUP_SKIPPABLE_ROWS, SETUP_STATUS_ROWS, SetupJournalEntrySchema, SetupProposalSchema, agentXError, readStoredProject, setupResultOf, companyScoped, projectRevisionKey, redactAndCap, workspaceProjectIndexValue,
@@ -171,8 +172,8 @@ export async function putSkip(input: {
       { Put: { TableName: input.tableName, Item: { ...key, entityType: "PROJECT_SETUP_SKIPS", companyId: input.companyId, project: input.project, skipped: next, revision: current.revision + 1, updatedAt: at, updatedBy: input.personId },
         ConditionExpression: current.revision === 0 ? "attribute_not_exists(pk)" : "#revision = :revision",
         ...(current.revision === 0 ? {} : { ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":revision": current.revision } }) } },
-      { Put: { TableName: input.tableName, Item: { pk: companyScoped(OrgIdSchema.parse(input.companyId), "COMPANY_LOG"), sk: `${at}#${randomUUID()}`, entityType: "COMPANY_LOG",
-        event: "project_setup_skip_changed", companyId: input.companyId, personId: input.personId, projectName: input.project, row, skipped }, ConditionExpression: "attribute_not_exists(pk)" } },
+      // The audit event of the change (an outbox row in this State table, in this same transaction).
+      companyEventStep(input.tableName, { action: "project.setup_skip_changed", company: input.companyId, at, actor: input.personId, project: input.project, changes: [...change("row", row), ...change("skipped", skipped)] }),
     ] }));
   } catch (error) {
     const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> } | undefined)?.CancellationReasons;
@@ -237,8 +238,8 @@ export async function putEvalNone(input: {
   }
   const key = setupEvalNoneKey(companyId, input.project);
   const at = new Date(input.now()).toISOString();
-  const audit = (noEvals: boolean, taskId: string) => ({ Put: { TableName: input.tableName, Item: { pk: companyScoped(companyId, "COMPANY_LOG"), sk: `${at}#${randomUUID()}`, entityType: "COMPANY_LOG",
-    event: "project_setup_eval_none_changed", companyId, personId: input.personId, projectName: input.project, noEvals, taskId }, ConditionExpression: "attribute_not_exists(pk)" } });
+  // The audit event of the answer (an outbox row in this State table, in the same transaction as the answer).
+  const audit = (noEvals: boolean, taskId: string) => companyEventStep(input.tableName, { action: "project.setup_eval_none_changed", company: companyId, at, actor: input.personId, project: input.project, changes: [...change("no_evals", noEvals), ...change("task_id", taskId)] });
   const held = current === undefined ? { ConditionExpression: "attribute_not_exists(pk)" } : { ConditionExpression: "#revision = :revision", ExpressionAttributeNames: { "#revision": "revision" }, ExpressionAttributeValues: { ":revision": current.revision } };
   let items: unknown[];
   let answer: { project: string; noEvals: boolean; taskId: string | null };

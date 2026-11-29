@@ -18,8 +18,6 @@ const KEY = /^[a-z][a-z0-9_]*(?:[.:-][a-z0-9_]+)*$/u;
 const REFUSED = /(?:^|[._-])refused$/u;
 const TEXT_MAX = 500;
 const ELLIPSIS = "…";
-/** The members of `details` that became a field of their own (not a change). */
-const CONSUMED = new Set(["via", "project", "taskId", "runId"]);
 
 export interface MappedAuditEvent {
   event: AuditEventV2;
@@ -45,45 +43,67 @@ function carried(value: JsonValue | undefined): string | number | boolean | null
   return undefined;
 }
 
-export function toAuditEventV2(source: AuditEvent): MappedAuditEvent {
-  checkAuditEvent(source);
-  const details = source.details ?? {};
-  const text = (name: string): string | undefined => (typeof details[name] === "string" && details[name].length > 0 && details[name].length <= 256 ? details[name] : undefined);
-  const refused = REFUSED.test(source.action);
-  const via = text("via");
-  const viaOk = via !== undefined && AUDIT_VIA_PATTERN.test(via);
-  const reason = text("reason");
-  const subject = source.subject;
-  const target = subject !== undefined && KIND_NAME.test(subject.type) && subject.id.length > 0 && subject.id.length <= 256 ? { type: subject.type, id: subject.id } : undefined;
-  const project = subject?.type === "project" && target !== undefined ? subject.id : text("project");
-  const task = subject?.type === "task" && target !== undefined ? subject.id : text("taskId");
-  const runId = text("runId");
+type Details = Readonly<Record<string, JsonValue>>;
+/** A short non-empty text member of `details` (an id or a code), or undefined. */
+const textOf = (details: Details, name: string): string | undefined => {
+  const value = details[name];
+  return typeof value === "string" && value.length > 0 && value.length <= 256 ? value : undefined;
+};
 
+/** Every plain fact of `details` that did not become a field of its own, as changes in key order; the names left out (values never) and the keys cut at the limit. */
+function factsOf(details: Details, taken: ReadonlySet<string>): { changes: Array<{ key: string; after: string | number | boolean | null }>; dropped: string[]; overflow: string[] } {
   const dropped: string[] = [];
   const entries: Array<{ key: string; after: string | number | boolean | null }> = [];
   for (const name of Object.keys(details).sort()) {
-    if (CONSUMED.has(name) && (name !== "via" || viaOk) && (typeof details[name] === "string")) continue;
-    if (refused && name === "reason" && reason !== undefined) continue;
+    if (taken.has(name)) continue;
     const key = snake(name);
     const value = carried(details[name]);
-    if (value === undefined || !KEY.test(key) || key.length > 128) { dropped.push(name); continue; }
-    entries.push({ key, after: value });
+    if (value === undefined || !KEY.test(key) || key.length > 128) dropped.push(name);
+    else entries.push({ key, after: value });
   }
-  const overflow = entries.slice(AUDIT_CHANGES_MAX).map((entry) => entry.key);
+  return { changes: entries.slice(0, AUDIT_CHANGES_MAX), dropped, overflow: entries.slice(AUDIT_CHANGES_MAX).map((entry) => entry.key) };
+}
+
+/** What the event is about: its subject as a target, and the project and task it belongs to (a project or task subject, or the facts `project` and `taskId`). */
+function aboutOf(source: AuditEvent, details: Details): { target?: { type: string; id: string }; project?: string; task?: string } {
+  const subject = source.subject;
+  const target = subject !== undefined && KIND_NAME.test(subject.type) && subject.id.length > 0 && subject.id.length <= 256 ? { type: subject.type, id: subject.id } : undefined;
+  const project = subject?.type === "project" && target !== undefined ? subject.id : textOf(details, "project");
+  const task = subject?.type === "task" && target !== undefined ? subject.id : textOf(details, "taskId");
+  return { ...(target === undefined ? {} : { target }), ...(project === undefined ? {} : { project }), ...(task === undefined ? {} : { task }) };
+}
+
+const idOf = (eventId: string): string => (EVENT_ID.test(eventId) ? eventId : `x_${createHash("sha256").update(eventId).digest("hex").slice(0, 40)}`);
+/** A refusal is `denied` with the reason code it gave, or `unspecified`; anything else is a success. */
+const outcomeOf = (refused: boolean, reason: string | undefined): AuditEventV2["outcome"] => (refused ? { result: "denied", reason: reason !== undefined && REASON_CODE.test(reason) ? reason : "unspecified" } : { result: "success" });
+
+export function toAuditEventV2(source: AuditEvent): MappedAuditEvent {
+  checkAuditEvent(source);
+  const details = source.details ?? {};
+  const refused = REFUSED.test(source.action);
+  const via = textOf(details, "via");
+  const viaOk = via !== undefined && AUDIT_VIA_PATTERN.test(via);
+  const reason = textOf(details, "reason");
+  const { target, project, task } = aboutOf(source, details);
+  const runId = textOf(details, "runId");
+  // What became a field of its own is not a change as well: the project, task and run (when text), the caller's word (when it is one), a refusal's reason.
+  const taken = new Set([...["project", "taskId", "runId"].filter((name) => textOf(details, name) !== undefined), ...(viaOk ? ["via"] : []), ...(refused && reason !== undefined ? ["reason"] : [])]);
+  const { changes, dropped, overflow } = factsOf(details, taken);
+  const scope = { ...(project === undefined ? {} : { project }), ...(task === undefined ? {} : { task }) };
 
   const event: AuditEventV2 = {
     v: 2,
-    id: EVENT_ID.test(source.eventId) ? source.eventId : `x_${createHash("sha256").update(source.eventId).digest("hex").slice(0, 40)}`,
+    id: idOf(source.eventId),
     company: source.companyId,
     time: new Date(source.at).toISOString(),
     action: source.action,
-    outcome: refused ? { result: "denied", reason: reason !== undefined && REASON_CODE.test(reason) ? reason : "unspecified" } : { result: "success" },
+    outcome: outcomeOf(refused, reason),
     actor: { type: source.actor.type, id: source.actor.id },
     ...(target === undefined ? {} : { targets: [target] }),
-    ...(project === undefined && task === undefined ? {} : { scope: { ...(project === undefined ? {} : { project }), ...(task === undefined ? {} : { task }) } }),
+    ...(Object.keys(scope).length === 0 ? {} : { scope }),
     ...(runId === undefined ? {} : { runId }),
     ...(viaOk ? { client: { kind: kindOf(via), via } } : {}),
-    ...(entries.length === 0 ? {} : { changes: entries.slice(0, AUDIT_CHANGES_MAX) }),
+    ...(changes.length === 0 ? {} : { changes }),
   };
   return { event, dropped, overflow };
 }

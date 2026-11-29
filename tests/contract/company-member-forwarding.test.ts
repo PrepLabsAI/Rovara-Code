@@ -13,7 +13,7 @@ function world() {
   const db = new FakeDynamoDb(); const forwarded: Record<string, unknown>[] = [];
   const seed = (personId: string, role: string, companyId = A, extra = {}) => db.set({ ...membershipKey(personId), entityType: "COMPANY_MEMBERSHIP", personId, role, companyId, joinedAt: at, ...extra });
   seed(actor, "admin"); seed(target, "member");
-  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => Date.parse(at) });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => Date.parse(at) });
   const forward = companyMembersThroughLambda({ documentClient: db, tableName: "signin", invoke: async (payload) => {
     const event = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>; forwarded.push(event);
     return { Payload: Buffer.from(JSON.stringify(await companyOperator({ store, now: () => Date.parse(at), log: () => {} }, event))) };

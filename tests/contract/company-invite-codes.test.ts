@@ -18,7 +18,7 @@ import { identityHarness } from "../support/developer-fakes.js";
 const ADMIN = "a".repeat(64);
 function world() {
   const h = identityHarness({ oidc: {} });
-  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+  const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
   const invites = new CompanyInviteStore({ documentClient: h.db, tableName: "signin", now: h.now, company, selfServeAllowed: true });
   h.deps.company = company; h.deps.companyInvites = invites;
   const call = (event: unknown) => companyOperator({ store: company, invites, now: h.now, log: h.deps.log }, event);
@@ -107,7 +107,7 @@ describe("list, revoke and the self-serve switch", () => {
   it("without the company layer the events are unknown, and without the invite store they are unavailable", async () => {
     const h = identityHarness();
     expect(await h.handler({ kind: "company-invite-list" } as never)).toEqual({ ok: false, error: "invalid_request" });
-    const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
+    const company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
     expect(await companyOperator({ store: company, now: h.now, log: () => undefined }, { kind: "company-invite-list" })).toEqual({ ok: false, error: "unavailable" });
   });
 });

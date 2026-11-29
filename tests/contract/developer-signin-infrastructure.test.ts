@@ -364,14 +364,14 @@ describe("developer sign-in infrastructure (named environments)", () => {
     expect(JSON.stringify(reads.map((s) => s.Resource))).toContain("ChannelApiSlackAdapterSecret");
   });
 
-  it("gives DeveloperIdentity exactly one State-table PutItem: the `signin_` outbox rows that stage a sign-in outcome as an audit event", () => {
+  it("gives DeveloperIdentity exactly one State-table PutItem: the `signin_` and `company_` outbox rows that stage its audit events (nothing else, so nothing it writes can name another queue's message)", () => {
     const [stateId] = ofType(named, "AWS::DynamoDB::Table").find(([logicalId]) => logicalId.startsWith("State"))!;
     const statements = statementsOfRole(named, "DeveloperSignInFunctionServiceRole").filter((statement) => touches(statement, "dynamodb") && reaches(named, statement, stateId, SAMPLE_TABLE_ARN));
     expect(statements).toHaveLength(1);
     expect(actionsOf(statements[0]!)).toEqual(["dynamodb:PutItem"]);
     expect(statements[0]!.Resource).toEqual({ "Fn::GetAtt": [stateId, "Arn"] });
     expect(statements[0]!.Condition).toEqual({
-      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*"] },
+      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] },
       Null: { "dynamodb:LeadingKeys": "false" },
     });
   });

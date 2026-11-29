@@ -39,7 +39,7 @@ async function world(path: Path = "web") {
     subject = "carol"; developerId = person(subject);
   }
   /** The sign-in events staged in the State table for the relay (an outbox row each). */
-  const rows = () => eventsOfRows(w.db.find((row) => row.entityType === "OUTBOX"));
+  const rows = () => eventsOfRows(w.db.find((row) => row.entityType === "OUTBOX")).filter((event) => event.action.startsWith("signin."));
   w.deps.signInAudit = createCompanySignInAuditWriter({ tableName: "state", documentClient: w.db, now: w.now });
   const start = async () => {
     const first = await w.http(httpEvent("GET", path === "browser"

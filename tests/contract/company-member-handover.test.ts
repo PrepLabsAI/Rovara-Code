@@ -38,7 +38,7 @@ function world(options: { tasks?: boolean } = {}) {
   };
   for (const id of Object.keys(NAMES)) db.set({ pk: `DEVELOPER#${id}`, sk: "META", developerId: id, provider: "slack", displayName: NAMES[id], revoked: false });
   join(OWNER, A, "owner"); join(ADMIN, A, "admin"); join(LEAVER, A, "member"); join(PEER, A, "member"); join(OTHER, B, "admin");
-  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const store = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const forwarded: Array<Record<string, unknown>> = [];
   const invoke = async (payload: Uint8Array) => {
     const event = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>; forwarded.push(event);
@@ -103,7 +103,7 @@ function world(options: { tasks?: boolean } = {}) {
   const people = (taskId: string) => db.get(`DEVTASK#${taskId}`, "PEOPLE") as { revision: number; orphaned: boolean; people: Array<{ developerId: string; role: string }> } | undefined;
   const record = (companyId: string, removalId: string) => { const key = memberRemovalKey(companyId, removalId); return db.get(key.pk, key.sk) as Record<string, unknown> | undefined; };
   /** The audit events the hand-over staged for the company (an outbox row beside the finish, in the same transaction). */
-  const audits = (companyId: string) => eventsOfRows(db.find((item) => item.companyId === companyId));
+  const audits = (companyId: string) => eventsOfRows(db.find((item) => item.companyId === companyId)).filter((event) => event.action === "member.removed");
   const finish = (id: string, body: Record<string, unknown>) => call("POST", `${MEMBERS}/${id}/handover`, body);
   const pending = () => call("GET", `${MEMBERS}/handovers`);
   return { db, ctx, as, fromTool, finish, pending, call, remove, preview, revoked, join, forwarded, agent, chain, task, ownerOf, people, record, audits, canOwn, registered };
@@ -119,7 +119,8 @@ describe("the hand-over moves what the person owned, in one transaction, with th
     const sent = vi.spyOn(h.db, "send");
     const answer = await h.remove(LEAVER, { requestId, expectedRole: "member", successorId: PEER });
     const outboxPuts = sent.mock.calls.flatMap(([command]) => ((command as { input?: { TransactItems?: Array<{ Put?: { TableName: string; Item: Record<string, unknown> } }> } }).input?.TransactItems ?? []).flatMap((step) => (step.Put?.Item["entityType"] === "OUTBOX" ? [step.Put.TableName] : [])));
-    expect(outboxPuts).toEqual(["State"]);
+    // The membership revoke's own event and the removal's, both staged in the State table.
+    expect(outboxPuts).toEqual(["State", "State"]);
     expect(answer).toEqual({ status: 200, body: { removalId: requestId, state: "DONE", successorId: PEER, moved: { agents: 1, chains: 1, projects: 0, tasks: 2, tasksLeft: 0 } } });
     expect(h.revoked(LEAVER)).toBe(true);
     expect(h.ownerOf(agentKey(A, "agt_one", "META"))).toBe(PEER);
@@ -239,7 +240,7 @@ describe("the last owner and the fences", () => {
 
   it("the store's own transaction fences the successor: removed after its read, before its write, nothing changes", async () => {
     const h = world();
-    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", now: () => NOW });
+    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
     const send = h.db.send.bind(h.db);
     h.db.send = (async (command: { constructor: { name: string } }) => {
       if (command.constructor.name === "TransactWriteCommand") h.join(PEER, A, "member", { revokedAt: TIME });
@@ -420,7 +421,7 @@ describe("finishing a stuck hand-over (DEC 254zzz101)", () => {
 
   it("a second removal racing the first never re-stamps an ended membership", async () => {
     const h = world();
-    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", now: () => NOW });
+    const store = new CompanySignInStore({ documentClient: h.db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
     expect(await store.setRevoked(A, LEAVER, true, ADMIN, { expectedRole: "member", successorId: ADMIN })).toBe(true);
     const before = h.db.get(membershipKey(LEAVER).pk, "COMPANY");
     await expect(store.setRevoked(A, LEAVER, true, OWNER, { expectedRole: "member", successorId: OWNER })).rejects.toMatchObject({ response: { message: MEMBER_REVOKED } });

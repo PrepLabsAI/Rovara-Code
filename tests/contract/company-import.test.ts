@@ -1,10 +1,11 @@
 // DEC 254b (b): an install administrator copies one company of the install's old layout (State table: ORG#<company>/META and MEMBER#<person>, the
 // DEVELOPER_ORG pointer, the ban list) into Code's own company records (sign-in table), before Code's company sign-in is switched on. An apply writes only new rows, through the sign-in Lambda; an undo removes exactly what an import wrote and nobody changed since.
+import { eventsOf } from "../support/staged-events.js";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DeleteCommand } from "@aws-sdk/lib-dynamodb";
-import { AgentXError, CompanyImportPreviewSchema, companyScoped, type AdminChangeInput } from "@agentx/contracts";
+import { AgentXError, CompanyImportPreviewSchema, type AdminChangeInput } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyImportThroughLambda } from "../../packages/broker/src/aws/company-import-forwarding.js";
@@ -53,7 +54,7 @@ function world() {
   const db = new FakeDynamoDb({ seed: 7 });
   seedInstall(db);
   let now = NOW;
-  const store = new CompanyImportStore({ documentClient: db, tableName: "signin", now: () => now });
+  const store = new CompanyImportStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => now });
   const logs: Item[] = [];
   const invokes: unknown[] = [];
   const registry = companyImportThroughLambda(async (payload) => {
@@ -180,14 +181,14 @@ describe("preview", () => {
     await w.apply();
     w.db.set({ pk: `ORG#${A}#BAN`, sk: MEMBER, bannedAt: TIME });
     expect((await w.importPlan()).preview).toMatchObject({ ready: false, refused: [{ personId: MEMBER, reason: "no_longer_member" }] });
-    const company = new CompanySignInStore({ documentClient: w.db, tableName: "signin", now: () => NOW + 1_000 });
+    const company = new CompanySignInStore({ documentClient: w.db, tableName: "signin", stateTableName: "State", now: () => NOW + 1_000 });
     expect(await company.setRevoked(A, MEMBER, true)).toBe(true);
     const { preview } = await w.importPlan();
     expect(preview.ready).toBe(true);
     expect(preview.skipped).toContainEqual({ personId: MEMBER, reason: "banned" });
     const unbanned = world();
     await unbanned.apply();
-    await new CompanySignInStore({ documentClient: unbanned.db, tableName: "signin", now: () => NOW + 1_000 }).setRevoked(A, MEMBER, true);
+    await new CompanySignInStore({ documentClient: unbanned.db, tableName: "signin", stateTableName: "State", now: () => NOW + 1_000 }).setRevoked(A, MEMBER, true);
     expect((await unbanned.importPlan()).preview.skipped).toContainEqual({ personId: MEMBER, reason: "removed_in_code" });
   });
 
@@ -218,8 +219,8 @@ describe("apply", () => {
     }
     // Never a merged-away id, a banned, removed or revoked person.
     for (const id of [DUP, BANNED, REMOVED, REVOKED]) expect(w.db.get(`COMPANY_MEMBER#${id}`, "COMPANY")).toBeUndefined();
-    const logs = w.db.find((item) => item.pk === companyScoped(A, "COMPANY_LOG"));
-    expect(logs).toEqual([expect.objectContaining({ entityType: "COMPANY_LOG", event: "company-import", companyId: A, createdBy: OPERATOR, people: [OWNER, ADMIN, MEMBER, NEVER], companyRecord: true })]);
+    // The audit event of the import: an outbox row in the State table (the one the relay reads), beside the people it names.
+    expect(eventsOf(w.db, "company.imported")).toEqual([expect.objectContaining({ company: A, actor: { type: "person", id: OPERATOR }, targets: [OWNER, ADMIN, MEMBER, NEVER].map((id) => ({ type: "person", id })), changes: [{ key: "company_record", after: true }] })]);
     expect(JSON.stringify(w.logs)).not.toMatch(/Founders|@/);
   });
 
@@ -281,21 +282,26 @@ describe("apply", () => {
     await expect(registry.importCompany({ companyId: A, name: "Founders Co", writeCompany: false, members: [] }, OPERATOR)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: expect.stringContaining("after 3 people") as unknown });
   });
 
-  it("writes in bounded transactions, one log row each, and every row conditional", async () => {
+  it("writes in bounded transactions, the audit events (eight people each) with them, and every row conditional", async () => {
     const db = new FakeDynamoDb({ seed: 3 });
     const sent: Array<{ TransactItems: Array<Record<string, { ConditionExpression?: string }>> }> = [];
     const client = { send: async (command: unknown) => { sent.push((command as { input: never }).input); return db.send(command as never); } };
-    const store = new CompanyImportStore({ documentClient: client, tableName: "signin", now: () => NOW });
+    const store = new CompanyImportStore({ documentClient: client, tableName: "signin", stateTableName: "State", now: () => NOW });
     const members = Array.from({ length: COMPANY_IMPORT_BATCH + 5 }, (_, i) => ({ personId: i.toString(16).padStart(64, "d"), role: "member" as const }));
     expect(await companyImportOperator({ store, log: () => undefined }, { kind: "company-import", companyId: A, name: "Founders Co", writeCompany: true, members, createdBy: OPERATOR }))
       .toEqual({ ok: true, rows: COMPANY_IMPORT_BATCH + 5, company: true });
-    expect(sent.map((input) => input.TransactItems.length)).toEqual([1 + COMPANY_IMPORT_BATCH * 2 + 1, 5 * 2 + 1]);
-    for (const input of sent) for (const action of input.TransactItems) expect(Object.values(action)[0]!.ConditionExpression).toBe("attribute_not_exists(pk)");
-    expect(db.find((item) => item.event === "company-import")).toHaveLength(2);
+    // A batch of 40 people is 80 rows, the company record and five events (an event names at most eight people): 86 steps, under DynamoDB's 100.
+    expect(sent.map((input) => input.TransactItems.length)).toEqual([1 + COMPANY_IMPORT_BATCH * 2 + 5, 5 * 2 + 1]);
+    // An event's step is also accepted when the same facts are already there (a retry of the same event); every other row must be new.
+    for (const input of sent) for (const action of input.TransactItems) expect(Object.values(action)[0]!.ConditionExpression).toMatch(/^attribute_not_exists\(pk\)( OR factsDigest = :facts)?$/u);
+    const events = eventsOf(db, "company.imported");
+    expect(events).toHaveLength(6);
+    expect(events.flatMap((event) => (event.targets ?? []).map((target) => target.id)).sort()).toEqual(members.map((member) => member.personId).sort());
+    expect(events.every((event) => (event.targets?.length ?? 0) <= 8)).toBe(true);
   });
 
   it("the sign-in Lambda refuses a malformed or widened event, and the built-in company", async () => {
-    const store = new CompanyImportStore({ documentClient: new FakeDynamoDb({ seed: 1 }), tableName: "signin", now: () => NOW });
+    const store = new CompanyImportStore({ documentClient: new FakeDynamoDb({ seed: 1 }), tableName: "signin", stateTableName: "State", now: () => NOW });
     const ok = { kind: "company-import", companyId: A, name: "Founders Co", writeCompany: true, members: [{ personId: OWNER, role: "owner" }], createdBy: OPERATOR };
     for (const event of [{ ...ok, companyId: "org_00000000000000000000" }, { ...ok, extra: 1 }, { ...ok, members: [{ personId: OWNER, role: "auditor" }] },
       { ...ok, members: [{ personId: OWNER, role: "owner" }, { personId: OWNER, role: "member" }] }, { ...ok, createdBy: "operator" }, { ...ok, name: "" }, null]) {
@@ -316,10 +322,10 @@ describe("undo", () => {
     expect(preview).toEqual({ mode: "undo", companyId: A, ready: true, company: "keep",
       members: [{ personId: OWNER, role: "owner" }, { personId: MEMBER, role: "member" }, { personId: NEVER, role: "member" }], skipped: [], refused: [] });
     expect(await w.undo()).toEqual({ rows: 3, company: false });
-    const left = w.all().filter((row) => !row.includes('"COMPANY_LOG"'));
+    const left = w.all().filter((row) => !row.includes('"OUTBOX"'));
     // The company record stays: a member who was not imported is still in it.
     expect(left).toEqual([...before, JSON.stringify(w.db.get(companyKey(A).pk, "META"))].sort());
-    expect(w.db.find((item) => item.event === "company-import-undo")).toHaveLength(1);
+    expect(eventsOf(w.db, "company.import_undone")).toHaveLength(1);
     const again = w.all();
     expect(await w.undo()).toEqual({ rows: 0, company: false });
     expect(w.all()).toEqual(again);
@@ -343,13 +349,13 @@ describe("undo", () => {
     await w.apply();
     expect((await w.undoPlan()).preview.company).toBe("delete");
     expect(await w.undo()).toEqual({ rows: 4, company: true });
-    expect(w.all().filter((row) => !row.includes('"COMPANY_LOG"'))).toEqual(before);
+    expect(w.all().filter((row) => !row.includes('"OUTBOX"'))).toEqual(before);
   });
 
   it("refuses a row whose role changed after the import (kept, reported), and still undoes the rest", async () => {
     const w = world();
     await w.apply();
-    const company = new CompanySignInStore({ documentClient: w.db, tableName: "signin", now: () => NOW + 1_000 });
+    const company = new CompanySignInStore({ documentClient: w.db, tableName: "signin", stateTableName: "State", now: () => NOW + 1_000 });
     expect(await company.setRole(A, MEMBER, "owner")).toBe("changed");
     const { preview } = await w.undoPlan();
     expect(preview.skipped).toEqual([{ personId: MEMBER, reason: "changed_since_import" }]);
@@ -368,7 +374,7 @@ describe("undo", () => {
     w.db.set({ ...owner, role: "admin" });
     const admin = w.db.get(companyMemberKey(A, ADMIN).pk, companyMemberKey(A, ADMIN).sk)!;
     w.db.set({ ...admin, note: "x" });
-    const company = new CompanySignInStore({ documentClient: w.db, tableName: "signin", now: () => NOW + 1_000 });
+    const company = new CompanySignInStore({ documentClient: w.db, tableName: "signin", stateTableName: "State", now: () => NOW + 1_000 });
     expect(await company.setRevoked(A, NEVER, true)).toBe(true);
     const { preview } = await w.undoPlan();
     expect(preview.members).toEqual([{ personId: MEMBER, role: "member" }]);
@@ -406,7 +412,7 @@ describe("undo", () => {
 });
 
 it("only the forwarder (broker) and the sign-in Lambda's store and server name the import events", () => {
-  const owners = ["packages/broker/src/aws/company-import-forwarding.ts", "packages/broker/src/developer/company-import.ts", "packages/broker/src/developer/server.ts"];
+  const owners = ["packages/broker/src/aws/company-import-forwarding.ts", "packages/broker/src/developer/company-import.ts", "packages/broker/src/developer/server.ts", "packages/broker/src/events/company-events.ts"];
   const found: string[] = [];
   const walk = (directory: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -427,7 +433,7 @@ describe("the sign-in Lambda", () => {
     const without = await h.handler(event as never);
     expect(without).not.toMatchObject({ ok: true });
     expect(h.db.find((item) => item.joinedVia === "import")).toEqual([]);
-    h.deps.companyImport = new CompanyImportStore({ documentClient: h.db, tableName: "signin", now: h.now });
+    h.deps.companyImport = new CompanyImportStore({ documentClient: h.db, tableName: "signin", stateTableName: "State", now: h.now });
     expect(await h.handler(event as never)).toEqual({ ok: true, rows: 1, company: true });
     expect(h.db.find((item) => item.joinedVia === "import")).toHaveLength(2);
   });
@@ -438,7 +444,7 @@ describe("an install administrator's preview and changes", () => {
     const held: { store?: CompanyImportStore } = {};
     const registry = companyImportThroughLambda(async (payload) => ({ Payload: new TextEncoder().encode(JSON.stringify(await companyImportOperator({ store: held.store!, log: () => undefined }, JSON.parse(new TextDecoder().decode(payload))))) }));
     const harness = await createAdminChangeBroker({ companyImport: registry });
-    held.store = new CompanyImportStore({ documentClient: harness.db, tableName: "signin", now: Date.now });
+    held.store = new CompanyImportStore({ documentClient: harness.db, tableName: "signin", stateTableName: "State", now: Date.now });
     seedInstall(harness.db);
     const change = async (input: AdminChangeInput) => {
       const planned = await harness.propose(input, ["cli"]);

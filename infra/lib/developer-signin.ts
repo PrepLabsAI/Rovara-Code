@@ -374,10 +374,10 @@ export class DeveloperSignIn extends Construct {
       ],
     };
     // EVENTS-3 (was DEC 254zzz202's one PutItem on the company's `AUDIT` rows): a sign-in outcome is an audit event staged as an outbox row in State, which the broker's relay sends to the event log. The role may write only rows
-    // whose id starts `signin_`; the relay sends such a row only to the audit queue (ports/transactional-outbox.ts, OUTSIDE_WRITER_ID), because IAM limits the key and not the row's values.
+    // whose id starts `signin_` (a sign-in outcome) or `company_` (the audit event of a company, member or sign-in-link change made in a transaction of the sign-in table); the relay sends such a row only to the audit queue (ports/transactional-outbox.ts, OUTSIDE_WRITER_ID), because IAM limits the key and not the row's values.
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ["dynamodb:PutItem"], resources: [props.stateTable.tableArn],
-      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
     }));
     // A sign-in outcome that could not be recorded (the sign-in is then refused: server.ts `signin.audit_failed`) is an operator's business: a store or queue fault the people signing in feel at once.
     new logs.MetricFilter(this, "SignInAuditFailedFilter", { logGroup: fn.logGroup, metricNamespace: props.naming.metricsNamespace, metricName: "SignInAuditFailed", filterPattern: logs.FilterPattern.stringValue("$.event", "=", "signin.audit_failed"), metricValue: "1", defaultValue: 0 });

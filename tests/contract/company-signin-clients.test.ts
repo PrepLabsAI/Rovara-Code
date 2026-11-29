@@ -1,3 +1,4 @@
+import { eventsOf } from "../support/staged-events.js";
 import { expect, it, vi } from "vitest";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { IMPLICIT_COMPANY_ID, SignInClientRecordSchema, signInClientKey } from "@agentx/contracts";
@@ -14,7 +15,7 @@ const put = (h: ReturnType<typeof signinCompanyWorld>, companyId: string, client
 const list = (h: ReturnType<typeof signinCompanyWorld>, companyId: string) => call(h, { kind: "list-sign-in-clients", companyId });
 const remove = (h: ReturnType<typeof signinCompanyWorld>, companyId: string, clientId = "web-app") => call(h, { kind: "remove-sign-in-client", companyId, clientId });
 const INSTALL = "org_" + "i".repeat(20);
-/** #1650: an install-level client's company-log row is the install's own company's, so the operator's write needs one. */
+/** #1650: an install-level client's audit event is the install's own company's, so the operator's write needs one. */
 const installed = async (h: ReturnType<typeof signinCompanyWorld>) => {
   h.deps.installCompany = new InstallCompanyStore({ company: h.company, documentClient: h.db, tableName: "signin", now: h.now, newCompanyId: () => INSTALL });
   await h.deps.installCompany.ensure({ name: "Install" });
@@ -114,7 +115,8 @@ it("only the operator installs an install-level client; company lists hide it", 
   expect(await list(h, A)).toEqual({ ok: true, clients: [] });
   expect(await list(h, INSTALL)).toEqual({ ok: true, clients: [] });
   expect(await remove(h, A)).toEqual({ ok: true, removed: false });
-  expect(h.db.find((row) => row.event === "company-signin-client-set")).toEqual([expect.objectContaining({ pk: expect.stringContaining(INSTALL) as unknown })]);
+  // The install-level client is written under the install's own company: its audit event names that company.
+  expect(eventsOf(h.db, "company.signin_client_set")).toEqual([expect.objectContaining({ company: INSTALL })]);
 });
 
 const codeOf = (answer: { headers: Record<string, string> }) => new URL(answer.headers.location!).searchParams.get("code")!;

@@ -14,12 +14,13 @@ export function withoutEventLog<T>(input: T): T {
 }
 
 const RECORDED = "ORG#org_????????????????????#AUDIT";
-const STAGED = "ORG#org_????????????????????#OUTBOX#signin_*";
+const STAGED = ["ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"];
+const isStaged = (value: unknown): boolean => Array.isArray(value) && value.length === STAGED.length && STAGED.every((entry, index) => value[index] === entry);
 function revertSignInKey(node: unknown): void {
   if (Array.isArray(node)) {
-    node.forEach((entry, index) => { if (entry === STAGED) node[index] = RECORDED; else revertSignInKey(entry); });
+    for (const entry of node) revertSignInKey(entry);
   } else if (node !== null && typeof node === "object") {
     const record = node as Record<string, unknown>;
-    for (const [key, value] of Object.entries(record)) { if (value === STAGED) record[key] = RECORDED; else revertSignInKey(value); }
+    for (const [key, value] of Object.entries(record)) { if (isStaged(value)) record[key] = [RECORDED]; else revertSignInKey(value); }
   }
 }

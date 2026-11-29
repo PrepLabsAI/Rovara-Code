@@ -1,4 +1,4 @@
-487 record kinds: 158 company-scoped, 18 install-wide, 311 needs-company. 249 routes: 104 company-scoped, 8 install-wide, 137 needs-company.
+486 record kinds: 157 company-scoped, 18 install-wide, 311 needs-company. 249 routes: 104 company-scoped, 8 install-wide, 137 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -1241,7 +1241,6 @@ proofHoldKey and proofOverrideKey reuse the existing pk:DEVTASK family; historyK
 | record | entity:COMPANY | company-scoped | sign-in table | no | - | T3 companyKey uses companyScoped(companyId, "COMPANY"); only operator creation writes the metadata. DEC 254b (b): the operator's company import (developer/company-import.ts) writes it too, attribute_not_exists, createdBy "import" with importedAt; its undo deletes only that unchanged record, once no member is left. |
 | record | entity:COMPANY_PREAPPROVAL | company-scoped | sign-in table | no | - | T3 preapprovalKey/preapprovalHashKey use companyScoped(companyId, "PREAPPROVAL"); joining consumes only the method company's live, unexpired approval atomically. INVITE-RESEND updates only a live, unexpired pending row, conditionally replacing its inviteHash and expiry in the same transaction as old-link withdrawal, new-link creation and audit. |
 | record | entity:COMPANY_INVITE_LINK | company-scoped | sign-in table | no | - | DEC 254h: inviteLinkKey uses companyScoped(companyId, "INVITE_LINK"), keyed by the link secret's SHA-256 only; bound to one pre-approval of the same company (which names the hash), spent with it and the membership in one transaction. INVITE-RESEND writes the fresh link and withdraws the old link atomically with the preapproval update and company audit. |
-| record | entity:COMPANY_LOG | company-scoped | sign-in table | no | - | T3 operatorWrite appends an id-only log under companyScoped(companyId, "COMPANY_LOG") in the mutation transaction, including the INVITE-RESEND event. |
 | record | entity:COMPANY_INVITE_CODE; pk:COMPANY_INVITE_CODES | install-wide | sign-in table | no | - | DEC 254a: operator invite codes, one install partition, keyed by the code's SHA-256 only. A code belongs to no company until one person spends it in the transaction that makes their company; it then names that company. |
 | record | entity:COMPANY_INVITE_LOG; pk:COMPANY_INVITE_LOG | install-wide | sign-in table | no | - | DEC 254a: install audit row per invite create, revoke and use and per self-serve switch change, in the same transaction; code ids and opaque person/company ids only. |
 | record | entity:COMPANY_SELF_SERVE_SETTING; pk:COMPANY_SELF_SERVE | install-wide | sign-in table | no | - | DEC 254a: the operator's self-serve switch (absent = open); rechecked inside the create transaction. |

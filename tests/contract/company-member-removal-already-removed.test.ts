@@ -44,7 +44,7 @@ function world() {
   }
   const lines: string[] = [];
   // The one sign-in Lambda: it answers the company operator kinds and `end-developer-sessions`, as the function broker.ts invokes for both.
-  const signInStore = new CompanySignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW });
+  const signInStore = new CompanySignInStore({ documentClient: db, tableName: "SignIn", stateTableName: "State", now: () => NOW });
   const lambda = createDeveloperIdentityHandler({
     config: { env: "test", issuer: ISSUER, slack: { enabled: false } }, store: new DeveloperSignInStore({ documentClient: db, tableName: "SignIn", now: () => NOW }),
     signer: localSigner(), providers: {}, directory: slackDirectory({ teamId: TEAM, botToken: async () => BOT_TOKEN, fetch: routeFetch(), now: () => NOW }),

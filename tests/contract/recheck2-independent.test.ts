@@ -11,7 +11,7 @@ const INSTALL = "org_" + "i".repeat(20);
 // #1650: the install's own company (no issuer of its own) is signed into by the install's OIDC alone: no company resolver is ever asked, even with issuer rows under the placeholder and another company.
 it.each(["on", "off", "cutoff"])("independent install policy=%s ignores all company resolvers", async (policy) => {
  const h = identityHarness({oidc:{}, oidcUsers:[{sub:"person", email:"shared@example.test",email_verified:true}]});
- const company = new CompanySignInStore({documentClient:h.db,tableName:"signin",now:h.now}); h.deps.company=company;
+ const company = new CompanySignInStore({documentClient:h.db,tableName:"signin",stateTableName: "State", now:h.now}); h.deps.company=company;
  h.deps.installCompany = new InstallCompanyStore({ company, documentClient: h.db, tableName: "signin", now: h.now, newCompanyId: () => INSTALL });
  await h.deps.installCompany.ensure({ name: "Install" });
  const resolver=vi.fn(async()=>({provider:h.deps.providers.oidc!,issuer:OIDC_ISSUER,since:0})); h.deps.companyIssuer=resolver;

@@ -32,7 +32,7 @@ describe("the code grant", () => {
 describe("the mint check", () => {
   it("the companyless check: a failed read throws the retryable failure (a refresh would answer 503), a clean answer of 'a member' is still no", async () => {
     const db = new FakeDynamoDb({ seed: 1 });
-    const company = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => Date.UTC(2026, 10, 25) });
+    const company = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now: () => Date.UTC(2026, 10, 25) });
     const invites = new CompanyInviteStore({ documentClient: db, tableName: "signin", now: () => Date.UTC(2026, 10, 25), company, selfServeAllowed: true });
     const person = "c".repeat(64);
     db.set({ pk: `DEVELOPER#${person}`, sk: "META", entityType: "DEVELOPER", provider: "oidc", issuer: "https://x.example", subject: "s", revoked: false, companyless: true, firstSignInAt: "2026-11-01T00:00:00.000Z" });
@@ -46,7 +46,7 @@ describe("the mint check", () => {
   it("#1650: the built-in placeholder seats nobody: a mint for it, or a placeholder-only member's mint with no company, is refused and writes nothing", async () => {
     const now = () => Date.UTC(2026, 10, 25);
     const db = new FakeDynamoDb({ seed: 3 });
-    const company = new CompanySignInStore({ documentClient: db, tableName: "signin", now });
+    const company = new CompanySignInStore({ documentClient: db, tableName: "signin", stateTableName: "State", now });
     const deps = { company, slackCompany: async () => undefined, companyless: async () => false };
     // What the legacy seat took: an old sign-in record with no membership row.
     const person = ownerKeyForSubject("https://x.example", "old");
