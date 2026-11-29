@@ -16,8 +16,8 @@
 //   passed         the setup works on the newer code: silent; the snapshot's baseline moves to the re-checked commits.
 //   tests_failing  a TEST command failed while the setup commands passed: not a setup problem. Never blocks (the failing tests belong to the base branch). The baseline moves: the setup was proved on this code.
 //   unclear        a stalled check, an unreadable result: never blocks.
-//   broken         a setup step failed (twice: one retry for a machine fault): ONLY THIS WARNS. The project's own setup state becomes "failed" (the setup page says it; a start is NOT refused for THIS kind of failure, see
-//                  `startRefusedBySetup` in `task-flow/start.ts`), the project gets one admin card, and every task that starts or reaches Build says "Setup needs repair: work continues; ..." once. A fix is a NEW setup
+//   broken         a setup step failed (twice: one retry for a machine fault): ONLY THIS WARNS. The project's own setup state becomes "failed" (the setup page says it; no failed check refuses a start since W-PREP: a task's own
+//                  preparation runs in best effort), the project gets one admin card, and every task that starts or reaches Build says "Setup needs repair: work continues; ..." once. A fix is a NEW setup
 //                  candidate: a person approves it (never automatic); approving it moves the project to a new revision, which ends the warning.
 import { projectIncarnationUpdate } from "../project-incarnation.js";
 import { createHash } from "node:crypto";
@@ -346,7 +346,7 @@ async function brokenItems(deps: TaskFlowDeps, project: string, row: RecheckRow,
 }
 
 /**
- * The project's own setup state becomes the failed re-check: the setup page says it, and a person's "check again" or an approved new setup replaces it. (A start is no longer refused for THIS failure, DEC 254zzz447: it is
+ * The project's own setup state becomes the failed re-check: the setup page says it, and a person's "check again" or an approved new setup replaces it. (A start is not refused for ANY failed check any more, W-PREP; DEC 254zzz447 first lifted it for THIS failure: it is
  * told apart from a person's own failed check by the repair card, `readSetupRepairCard`, which is open only while the mark is THIS re-check's.)
  * Idempotent, and never over a NEWER mark (a person's own check that began after this re-check did). A project with no record to mark is left as it is. Never throws.
  */

@@ -31,8 +31,8 @@ export async function startTask(world: JourneyWorld, options: { path?: "QUICK" |
 }
 
 /** Preparation, Understand, the plan and the plan check: the plan is now waiting for its owner as a decision card. */
-export async function planUntilCard(world: JourneyWorld, taskId: string, options: { path?: "QUICK" | "FULL"; plan?: string } = {}): Promise<void> {
-  await world.prepare(taskId);
+export async function planUntilCard(world: JourneyWorld, taskId: string, options: { path?: "QUICK" | "FULL"; plan?: string; /** The journey already ran the preparation itself (W-PREP). */ prepared?: boolean } = {}): Promise<void> {
+  if (options.prepared !== true) await world.prepare(taskId);
   const understood = await world.runStep("UNDERSTAND", [fauxAssistantMessage(fenced(INTENT_BLOCK_INFO_STRING, { kind: "ready", path: options.path ?? "QUICK", restatement: "Add a health endpoint.", assumptions: [] }))]);
   expect(understood.operation.status, String(understood.operation.error)).toBe("SUCCEEDED");
   const planned = await world.runStep("PLAN", [fauxAssistantMessage(options.plan ?? HEALTH_PLAN)]);

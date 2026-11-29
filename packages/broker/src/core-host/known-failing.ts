@@ -4,6 +4,7 @@ import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { alreadyFailingForResults } from "../core/proof/verification-result.js";
 import { testingViewOf } from "../core/proof/testing-section.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { setupOutcomeFacts } from "../core/setup-agent/outcome.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { DeployedPeople } from "./deployed-decisions.js";
@@ -35,7 +36,7 @@ export async function hostedTestingView(flow: TaskFlowDeps, blobs: ObjectStorage
   const workflow = task.workflow;
   const evidence = await loadEvidencePack(blobs, task, workflow.candidate?.digest);
   const alreadyFailing = await alreadyFailingForResults({ store: flow.store, now: () => (flow.now?.() ?? new Date()).getTime(), env }, { companyId: flow.companyId, project: task.project, taskId: task.taskId });
-  const facts = { checkOriginal: Object.fromEntries((evidence?.checks ?? []).filter((check) => check.class === "already_failing").map((check) => [check.checkId, "failed" as const])) };
+  const facts = { checkOriginal: Object.fromEntries((evidence?.checks ?? []).filter((check) => check.class === "already_failing").map((check) => [check.checkId, "failed" as const])), ...setupOutcomeFacts(task) };
   const result = testingViewOf({ workflow, evidence, alreadyFailing, facts, budget: { enabled: false, dayBudgetHasRoom: true, baselineRequests: 0, spend: { spentUsd: wholeTaskSpendUsd(0), roundEstimateUsd: 0, capUsd: 0 } } });
   return result.view;
 }

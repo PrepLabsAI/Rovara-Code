@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, stat, symlink, writeFile } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { ProjectDefinition, StoredProjectDefinition } from "@agentx/contracts";
+import { BEST_EFFORT_SETUP_SECONDS, type ProjectDefinition, type StoredProjectDefinition } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import { assertWorkspaceReady, evaluateReadiness } from "../../packages/worker/src/readiness.js";
@@ -547,6 +547,160 @@ describe("a failed setup or readiness command (#154)", () => {
       ],
     });
     expect(message).toBe("readiness check 1 (sh -c echo 2 tests failed >&2; exit 1 in repo/ready) exited 1 (and 1 more)\nLast lines:\n2 tests failed");
+  });
+});
+
+// W-PREP: a task's own preparation runs in best effort. A failed setup step or readiness command is recorded in `setupOutcome` and the preparation completes; the strict preparation (the setup check) is unchanged.
+describe("best effort preparation (W-PREP)", () => {
+  const ok = { exitCode: 0, stdout: "", stderr: "" };
+  const clone = (source: string): RepositoryMaterializer => async (_repository, destination) => { await run("git", ["clone", "--quiet", source, destination]); };
+  async function project(name: string, commands: { setup?: ProjectDefinition["setup"]; readiness?: ProjectDefinition["readiness"] }) {
+    const source = await createGitFixture(name);
+    return { source, project: { ...fixtureProject([{ name, commit: source.commit }]), ...commands } satisfies ProjectDefinition, root: await mkdtemp(join(tmpdir(), "agentx-best-effort-")) };
+  }
+  const stored = async (root: string) => JSON.parse(await readFile(join(root, ".agentx/preparation-manifest.json"), "utf8")) as { complete: boolean; failure?: string; setupOutcome?: unknown; readinessCommandKeys?: string[] };
+  const setup = (name: string, ...executables: string[]): ProjectDefinition["setup"] => executables.map((executable) => ({ cwd: `repo/${name}`, executable, args: [], timeoutSeconds: 30 }));
+
+  it("a failing setup step completes the manifest, records setupOutcome, skips the later steps and the readiness commands, and does not throw", async () => {
+    const { project: definition, root, source } = await project("be-setup", { setup: setup("be-setup", "install", "build"), readiness: [{ cwd: "repo/be-setup", executable: "test-all", args: [], timeoutSeconds: 30 }] });
+    const ran: string[] = [];
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {},
+      commandRunner: async (command) => { ran.push(command.executable); return command.executable === "install" ? { exitCode: 1, stdout: "", stderr: "npm ERR! 404" } : ok; },
+    });
+    expect(manifest.complete).toBe(true);
+    expect(ran, "the next setup step and the readiness commands are not run").toEqual(["install"]);
+    expect(manifest.setupOutcome).toEqual({ setup: "failed", readinessSkipped: true, failed: [expect.objectContaining({ stage: "setup", index: 0, reason: "exited", exitCode: 1 })] });
+    expect(manifest.failure).toBeUndefined();
+    expect(manifest.readinessResults).toEqual([]);
+    expect(manifest.readinessCommandKeys ?? []).toEqual([]);
+    const written = await stored(root);
+    expect(written.complete).toBe(true);
+    expect(written.failure).toBeUndefined();
+    expect(written.setupOutcome).toMatchObject({ setup: "failed" });
+  });
+
+  it("names a step that ran out of time as timed out (a step its timeout stopped failed, whatever its exit code)", async () => {
+    const { project: definition, root, source } = await project("be-timeout", { setup: setup("be-timeout", "install") });
+    const manifest = await prepareWorkspace({ rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {}, commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: true }) });
+    expect(manifest.complete).toBe(true);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "failed", failed: [{ stage: "setup", index: 0, reason: "timed_out" }] });
+  });
+
+  it("the outcome's summary is the worker's redacted description of the step, never a credential", async () => {
+    const token = `ghp_${"Z9y8X7w6V5".repeat(4)}`;
+    const { project: definition, root, source } = await project("be-secret", { setup: setup("be-secret", "install") });
+    const manifest = await prepareWorkspace({ rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {}, commandRunner: async () => ({ exitCode: 1, stdout: `token ${token}`, stderr: "" }) });
+    expect(JSON.stringify(manifest.setupOutcome)).not.toContain(token);
+    expect(JSON.stringify(manifest.setupOutcome).length).toBeLessThan(4_000);
+    expect(await readFile(join(root, ".agentx/preparation-manifest.json"), "utf8")).not.toContain(token);
+  });
+
+  it("gives the project's setup 600 s in all (owner decision): each step's own time is cut to what is left, and a stuck install is recorded as timed out", async () => {
+    expect(BEST_EFFORT_SETUP_SECONDS).toBe(600);
+    const { project: definition, root, source } = await project("be-cap", { setup: [
+      { cwd: "repo/be-cap", executable: "one", args: [], timeoutSeconds: 400 },
+      { cwd: "repo/be-cap", executable: "two", args: [], timeoutSeconds: 400 },
+      { cwd: "repo/be-cap", executable: "three", args: [], timeoutSeconds: 400 },
+    ], readiness: [{ cwd: "repo/be-cap", executable: "tests", args: [], timeoutSeconds: 30 }] });
+    let clock = 1_000_000;
+    const given: Array<[string, number]> = [];
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: { now: () => clock },
+      commandRunner: async (command) => {
+        given.push([command.executable, command.timeoutSeconds]);
+        // Step one takes 450 s and passes; step two is given what is left (150 s), uses it all and is stopped.
+        if (command.executable === "one") { clock += 450_000; return ok; }
+        clock += command.timeoutSeconds * 1_000;
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: true };
+      },
+    });
+    expect(given).toEqual([["one", 400], ["two", 150]]);
+    expect(manifest.complete).toBe(true);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 1, reason: "timed_out" }] });
+  });
+
+  it("a step that would start after the 600 s are used is not run, and the outcome says it timed out", async () => {
+    const { project: definition, root, source } = await project("be-cap-spent", { setup: [
+      { cwd: "repo/be-cap-spent", executable: "one", args: [], timeoutSeconds: 700 },
+      { cwd: "repo/be-cap-spent", executable: "two", args: [], timeoutSeconds: 30 },
+    ] });
+    let clock = 0;
+    const ran: string[] = [];
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: { now: () => clock },
+      commandRunner: async (command) => { ran.push(command.executable); clock += 600_000; return ok; },
+    });
+    expect(ran).toEqual(["one"]);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "failed", failed: [{ stage: "setup", index: 1, reason: "timed_out" }] });
+  });
+
+  it("keeps the passing readiness commands' keys and check history, and not the failing one's; setup passed, so the outcome is partial", async () => {
+    const readiness = [
+      { cwd: "repo/be-ready", executable: "lint", args: [], timeoutSeconds: 30 },
+      { cwd: "repo/be-ready", executable: "unit", args: [], timeoutSeconds: 30 },
+      { cwd: "repo/be-ready", executable: "types", args: [], timeoutSeconds: 30 },
+    ];
+    const { project: definition, root, source } = await project("be-ready", { setup: setup("be-ready", "install"), readiness });
+    const manifest = await prepareWorkspace({
+      rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {},
+      commandRunner: async (command) => command.executable === "unit" ? { exitCode: 1, stdout: "", stderr: "2 failed" } : ok,
+    });
+    expect(manifest.complete).toBe(true);
+    expect(manifest.failure).toBeUndefined();
+    expect(manifest.readinessCommandKeys).toEqual([projectCheckKey(readiness[0]!), projectCheckKey(readiness[2]!)]);
+    expect(manifest.setupOutcome).toMatchObject({ setup: "partial", failed: [{ stage: "readiness", index: 1, reason: "exited", exitCode: 1 }] });
+    expect(manifest.setupOutcome).not.toHaveProperty("readinessSkipped");
+    const history = await readCheckHistory(root, manifest);
+    expect(history.lastOutcomes).toEqual({ [projectCheckKey(readiness[0]!)]: "passed", [projectCheckKey(readiness[2]!)]: "passed" });
+    expect(history.lastOutcomes[projectCheckKey(readiness[1]!)], "the failing command reads unknown, never blamed on the agent").toBeUndefined();
+  });
+
+  it("everything passing is `ok`, with no failures listed", async () => {
+    const { project: definition, root, source } = await project("be-ok", { setup: setup("be-ok", "install"), readiness: [{ cwd: "repo/be-ok", executable: "unit", args: [], timeoutSeconds: 30 }] });
+    const manifest = await prepareWorkspace({ rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {}, commandRunner: async () => ok });
+    expect(manifest.complete).toBe(true);
+    expect(manifest.setupOutcome).toEqual({ setup: "ok" });
+  });
+
+  it("strict (no mode): the same project still throws and writes complete:false, with no setupOutcome (the setup check stays strict)", async () => {
+    const { project: definition, root, source } = await project("be-strict", { setup: setup("be-strict", "install") });
+    await expect(prepareWorkspace({ rootPath: root, project: definition, materializer: clone(source.directory), commandRunner: async () => ({ exitCode: 1, stdout: "", stderr: "nope" }) })).rejects.toThrow("setup step 0");
+    const written = await stored(root);
+    expect(written.complete).toBe(false);
+    expect(written.failure).toContain("setup step 0");
+    expect(written).not.toHaveProperty("setupOutcome");
+    const readinessFails = await project("be-strict-ready", { readiness: [{ cwd: "repo/be-strict-ready", executable: "unit", args: [], timeoutSeconds: 30 }] });
+    await expect(prepareWorkspace({ rootPath: readinessFails.root, project: readinessFails.project, materializer: clone(readinessFails.source.directory), commandRunner: async () => ({ exitCode: 1, stdout: "", stderr: "" }) })).rejects.toThrow("readiness check 0");
+  });
+
+  it("strict stays strict: a workspace a best-effort preparation finished with a failed setup is never reused by a strict one; a best-effort retry and an ok workspace are", async () => {
+    const failed = await project("be-reuse", { setup: setup("be-reuse", "install") });
+    await prepareWorkspace({ rootPath: failed.root, project: failed.project, materializer: clone(failed.source.directory), bestEffort: {}, commandRunner: async () => ({ exitCode: 1, stdout: "", stderr: "no" }) });
+    await expect(prepareWorkspace({ rootPath: failed.root, project: failed.project, materializer: clone(failed.source.directory), commandRunner: async () => ok })).rejects.toThrow(/will not reuse it/);
+    await expect(prepareWorkspace({ rootPath: failed.root, project: failed.project, materializer: clone(failed.source.directory), bestEffort: {}, commandRunner: async () => ok })).resolves.toMatchObject({ complete: true });
+    const fine = await project("be-reuse-ok", { setup: setup("be-reuse-ok", "install") });
+    await prepareWorkspace({ rootPath: fine.root, project: fine.project, materializer: clone(fine.source.directory), bestEffort: {}, commandRunner: async () => ok });
+    await expect(prepareWorkspace({ rootPath: fine.root, project: fine.project, materializer: clone(fine.source.directory), commandRunner: async () => ok })).resolves.toMatchObject({ complete: true });
+  });
+
+  it("best effort still throws when a command planted a link out of the workspace", async () => {
+    const { project: definition, root, source } = await project("be-link", { setup: setup("be-link", "install") });
+    const outside = await mkdtemp(join(tmpdir(), "agentx-best-effort-outside-"));
+    await expect(prepareWorkspace({
+      rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {},
+      commandRunner: async () => { await symlink(outside, join(root, "repo/be-link/escape")); return { exitCode: 1, stdout: "", stderr: "failed after planting" }; },
+    })).rejects.toThrow("workspace path escapes its root");
+    expect((await stored(root)).complete).toBe(false);
+  });
+
+  it("best effort still throws when the task sandbox cannot be removed", async () => {
+    const { project: definition, root, source } = await project("be-sandbox", { setup: setup("be-sandbox", "install") });
+    const docker = { run: async (args: string[]) => (args[0] === "rm" && args.includes("--force") ? { exitCode: 1, stdout: "", stderr: "device or resource busy" } : { exitCode: 0, stdout: "", stderr: "" }) };
+    await expect(prepareWorkspace({ rootPath: root, project: definition, materializer: clone(source.directory), bestEffort: {}, taskShell: { kind: "sandbox", docker, image: "worker-image:test" } })).rejects.toThrow("could not be removed");
+    const written = await stored(root);
+    expect(written.complete).toBe(false);
+    expect(written.failure).toContain("could not be removed");
   });
 });
 

@@ -537,8 +537,10 @@ describe("the wiring that carries the lines is in place (a guard on the source: 
     for (const path of ["packages/broker/src/core/build-step/publish.ts", "packages/broker/src/core/build-step/changed-files.ts"]) {
       const text = source(path);
       expect(text, path).toContain("setupPullRequestLineOf(deps, task.project, task.taskId)");
-      expect(text, path).toMatch(/\.\.\.\(setupLine === undefined \? \{\} : \{ setupLine \}\)/u);
     }
+    // The first description gets the line through `setupContextOf` (W-PREP: with what the task's own preparation could not do); the rewrite spreads it itself.
+    expect(source("packages/broker/src/core/build-step/publish.ts")).toContain("...setupContextOf(task, setupLine)");
+    expect(source("packages/broker/src/core/build-step/changed-files.ts")).toMatch(/\.\.\.\(setupLine === undefined \? \{\} : \{ setupLine \}\)/u);
   });
   it("the hosted engine tells the admins of a break and reads the card for ITS company only, and the hosted thread notification knows when the thread was told", () => {
     const root = source("packages/broker/src/aws/core-engine-root.ts");

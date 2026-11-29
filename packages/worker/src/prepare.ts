@@ -20,6 +20,8 @@ import {
   type PrepareMeta,
   type PrepareRegistry,
   type ProjectCommand,
+  type SetupOutcome,
+  type SetupOutcomeFailure,
   type StoredProjectDefinition,
 } from "@agentx/contracts";
 import { defaultVenvLinkPolicy, isVenvInterpreterLink, type VenvLinkPolicy } from "./workspace-links.js";
@@ -34,6 +36,7 @@ import {
 import { assertWorkspaceReset } from "./workspace-quarantine.js";
 import { RunnerKillUnconfirmedError, runCollected, type CollectedProcess } from "./collected-process.js";
 import { describeCommandFailure } from "./command-failure.js";
+import { FRESH_RUN_FLOOR_SECONDS, SetupBudget, outcomeFailureOf, passingKeys, passingReadiness, setupOutcomeOf, type BestEffortOptions } from "./prepare-best-effort.js";
 import { closeShellSession, groupLimitSeconds, newShellSession, type ShellSession } from "./shell-session.js";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { evaluateReadiness, type CommandResult } from "./readiness.js";
@@ -111,6 +114,11 @@ export interface PreparationManifest {
   updatedAt: string;
   failure?: string;
   /**
+   * W-PREP: what a best-effort preparation did with the project's setup steps and test commands (setup-outcome.ts in contracts). Written only by a best-effort preparation (a task's own start); a strict preparation
+   * (the setup check) writes none and still fails on the first problem. Bounded and redacted: the manifest is read back under a 64 KiB limit.
+   */
+  setupOutcome?: SetupOutcome;
+  /**
    * N9 (B2, S2): a package registry token was, or may have been, left where the agent can read it. A tainted workspace is never resumed or reused: the next preparation removes everything
    * the project's code made and clones again (`wipeWorkspaceForTaint`).
    */
@@ -174,6 +182,13 @@ export interface PrepareWorkspaceOptions {
    * The manifest is complete after the checkout, so a head that breaks the project's build can still be reviewed.
    */
   readOnly?: boolean;
+  /**
+   * W-PREP: best effort, for a task's own start (the invocation's `setupMode: "best_effort"`). A failed setup step stops the remaining setup steps and skips the readiness commands; failed readiness commands are
+   * recorded and only the passing ones are kept as passed; the manifest is complete and `setupOutcome` says what happened, instead of the preparation throwing. The project's setup gets `budgetSeconds` in all
+   * (default 600, the owner's decision: a stuck install waits that long and then the task goes on, the outcome saying it timed out). A leaked registry token, a sandbox that cannot be removed and a link out of the
+   * workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
+   */
+  bestEffort?: BestEffortOptions;
   /**
    * Meta repo lane A3: the project's meta repository, which the project's own repositories no longer list. It is cloned like the others (same credential exchange and retries), then only
    * the listed knowledge paths are materialized, read-only, at the default branch's head. The preparation fails if it cannot: a task never runs without the team's rules.
@@ -274,6 +289,8 @@ function credentialSession(options: PrepareWorkspaceOptions, repository: { name:
 export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promise<PreparationManifest> {
   // A command of an earlier task that could not be confirmed stopped may still be writing this workspace: nothing is prepared in it until it is reset (workspace-quarantine.ts).
   await assertWorkspaceReset(options.rootPath);
+  // W-PREP: one setup budget for the whole prepare, so a saved-environment fallback does not get a second 600 s.
+  if (options.bestEffort !== undefined && options.bestEffort.budget === undefined) options = { ...options, bestEffort: { ...options.bestEffort, budget: new SetupBudget(options.bestEffort) } };
   if (options.savedEnv === undefined) return prepareWorkspaceOnce(options);
   try {
     return await prepareWorkspaceOnce(options);
@@ -282,10 +299,15 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
     const root = await realpath(resolve(options.rootPath));
     await wipeWorkspaceForTaint(root);
     await rm(resolve(root, MANIFEST_PATH), { force: true });
-    const { savedEnv: _used, ...withoutSavedEnv } = options;
+    const { savedEnv: _used, ...rest } = options;
     void _used;
+    // W-PREP: the fresh run is given a floor even when the seed run used up the setup budget (else a stale image would never be reported), and its outcome says the saved image failed.
+    options.bestEffort?.budget?.ensureFloor(FRESH_RUN_FLOOR_SECONDS);
+    const withoutSavedEnv: PrepareWorkspaceOptions = options.bestEffort === undefined ? rest : { ...rest, bestEffort: { ...options.bestEffort, savedImageFailed: true } };
     // Reported only when the fresh run SUCCEEDS: if it fails too, the fault is the project's, not the image's, and the image must not be marked stale (no rebuild storm).
     const manifest = await prepareWorkspaceOnce(withoutSavedEnv);
+    // W-PREP: a fresh best-effort run that could not set up either (or whose tests fail) completes, but then the fault is the project's, not the image's: nothing is reported, so the image is not marked stale (no rebuild storm).
+    if (manifest.setupOutcome !== undefined && manifest.setupOutcome.setup !== "ok") return manifest;
     (options.savedEnv.onDiagnostic ?? options.onDiagnostic ?? logPreparationDiagnostic)(`fresh setup (saved environment failed at ${error.step})`);
     options.savedEnv.onFallback?.(error.step);
     return manifest;
@@ -355,6 +377,10 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
       const held = manifest.repositories.find((entry) => entry.name === repository.name);
       if (held === undefined || options.pins.find((pin) => pin.repository === repository.name)?.commit !== held.resolvedCommit) throw new Error(`the workspace holds ${repository.name} at another commit than the control plane pinned; try again`);
     }
+  }
+  // Strict stays strict: a workspace a best-effort preparation finished although the project's setup did not is never reused by a strict one (it would read as a prepared environment).
+  if (manifest.complete && options.bestEffort === undefined && manifest.setupOutcome !== undefined && manifest.setupOutcome.setup !== "ok") {
+    throw new Error("this workspace was prepared in best effort and the project's setup did not finish; a strict preparation will not reuse it");
   }
   if (manifest.complete) {
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
@@ -467,41 +493,17 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
       manifest.completedSetupSteps = [];
       manifest = await writeManifest(canonicalRoot, withoutFailure(manifest));
     }
+    // W-PREP: in best effort a failed setup step ends the setup (the rest depends on it) and is recorded; the time the setup may take in all is capped (prepare-best-effort.ts).
+    const budget = options.bestEffort === undefined ? undefined : options.bestEffort.budget ?? new SetupBudget(options.bestEffort);
+    let setupFailure: SetupOutcomeFailure | undefined;
     try {
-      for (const [index, command] of project.setup.entries()) {
-        if (manifest.completedSetupSteps.includes(index)) continue;
-        let result: CommandResult;
-        try {
-          result = await run(command, index, canonicalRoot, setupSession);
-        } catch (error) {
-          // A leaked registry token is not a step result: it stops the preparation and taints the workspace.
-          if (error instanceof RegistryTokenLeakError) throw error;
-          // For example, the step's directory does not exist: still say which step (#154).
-          result = { exitCode: -1, stdout: "", stderr: error instanceof Error ? error.message : "setup command could not run" };
-        }
-        // A step that its timeout stopped failed, even when it exited 0 on SIGTERM (#170).
-        if (result.exitCode !== 0 || result.timedOut === true) {
-          throw new Error(describeCommandFailure("setup step", index, command, result));
-        }
-        await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
-        manifest.completedSetupSteps.push(index);
-        manifest = await writeManifest(canonicalRoot, withoutFailure(manifest));
-      }
+      ({ manifest, failure: setupFailure } = await runSetupSteps({ project, canonicalRoot, manifest, run, session: setupSession, budget, options }));
     } finally {
       await closeShellSession(setupSession);
     }
-    // The test commands are the second group: their own shell session, started clean (a test line that needs the virtual environment activates it itself, or on an earlier test line).
-    const readinessSession = newShellSession({ limitSeconds: groupLimitSeconds(project.readiness) });
-    let readiness: Awaited<ReturnType<typeof evaluateReadiness>>;
-    try {
-      readiness = await evaluateReadiness(
-        { rootPath: canonicalRoot, commands: project.readiness },
-        // A sealed check runs in a sandbox of its own (one per test check), so there is no shell state to carry between those checks: a test line there is self-contained (`source .venv/bin/activate && pytest`).
-        services?.sealedReadiness((command, index, root) => run(command, index, root, readinessSession)) ?? ((command, index, root) => run(command, index, root, readinessSession)),
-      );
-    } finally {
-      await closeShellSession(readinessSession);
-    }
+    // The test commands are the second group: their own shell session, started clean (a test line that needs the virtual environment activates it itself, or on an earlier test line). After a failed setup in best
+    // effort they are not run: they depend on the install.
+    const readiness = setupFailure === undefined ? await runReadiness({ project, canonicalRoot, run, services }) : undefined;
     // The readiness runner turns an error into a result; a leak found by a check's scan is thrown here instead.
     const leak = registrySession?.leak();
     if (leak !== undefined) throw leak;
@@ -513,19 +515,26 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // A sandbox that could not be removed may still run a readiness command's background process, so the check below would prove nothing: the preparation is not complete (the manifest says so).
     if (await sandbox?.dispose() === false) throw new Error("the task sandbox could not be removed after the readiness commands, so the workspace was not checked for links and is not complete");
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
-    const readinessFailure = readiness.ready ? undefined : describeReadinessFailure(project.readiness, readiness.results);
+    if (budget !== undefined) {
+      // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
+      if (savedEnv?.used() === true && (setupFailure !== undefined || readiness?.ready === false)) throw new Error(setupFailure?.summary ?? "a readiness check failed on the saved environment");
+      return completeBestEffort({ canonicalRoot, project, manifest, setupFailure, readiness, savedImageFailed: options.bestEffort?.savedImageFailed, onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic });
+    }
+    // Strict: the readiness commands ran (no setup step failed, or this would have thrown above).
+    const strictReadiness = readiness!;
+    const readinessFailure = strictReadiness.ready ? undefined : describeReadinessFailure(project.readiness, strictReadiness.results);
     // Spec 051 Ruling M: before the workspace is READY, so a task never plans from an outcome this preparation replaced.
-    if (readiness.ready) await resetCheckHistory(canonicalRoot, project.readiness, options.onDiagnostic ?? logPreparationDiagnostic);
+    if (strictReadiness.ready) await resetCheckHistory(canonicalRoot, project.readiness, options.onDiagnostic ?? logPreparationDiagnostic);
     const readinessManifest: PreparationManifest = {
       ...manifest,
-      readinessResults: readiness.results,
+      readinessResults: strictReadiness.results,
       readinessCommandKeys: project.readiness.map(projectCheckKey),
-      complete: readiness.ready,
+      complete: strictReadiness.ready,
       ...(readinessFailure !== undefined ? { failure: readinessFailure } : {}),
     };
     manifest = await writeManifest(
       canonicalRoot,
-      readiness.ready ? withoutFailure(readinessManifest) : readinessManifest,
+      strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest,
     );
     if (readinessFailure !== undefined) throw new Error(readinessFailure);
     return manifest;
@@ -618,6 +627,68 @@ function errorMessage(error: unknown): string {
 
 function logPreparationDiagnostic(message: string): void {
   console.log(JSON.stringify({ component: "worker", event: "prepare.diagnostic", message }));
+}
+
+/** The project's setup steps, one by one: the first that fails throws (strict) or is returned as the outcome's failure (best effort, which also cuts each step's time to what is left of the setup's budget). */
+async function runSetupSteps(input: {
+  project: StoredProjectDefinition; canonicalRoot: string; manifest: PreparationManifest; run: PreparationCommandRunner; session: ShellSession; budget: SetupBudget | undefined; options: PrepareWorkspaceOptions;
+}): Promise<{ manifest: PreparationManifest; failure?: SetupOutcomeFailure }> {
+  let { manifest } = input;
+  for (const [index, command] of input.project.setup.entries()) {
+    if (manifest.completedSetupSteps.includes(index)) continue;
+    const admitted = input.budget === undefined ? { command } : input.budget.admit(command, index);
+    if ("failure" in admitted) return { manifest, failure: admitted.failure };
+    const result = await runStep(input.run, admitted.command, index, input.canonicalRoot, input.session);
+    // A step that its timeout stopped failed, even when it exited 0 on SIGTERM (#170).
+    if (result.exitCode !== 0 || result.timedOut === true) {
+      if (input.budget === undefined) throw new Error(describeCommandFailure("setup step", index, command, result));
+      return { manifest, failure: outcomeFailureOf("setup", index, admitted.command, result) };
+    }
+    await assertContainedSymlinks(input.canonicalRoot, input.canonicalRoot, input.options.trustedRuntimeBackingOwner, input.options.venvLinkPolicy);
+    manifest.completedSetupSteps.push(index);
+    manifest = await writeManifest(input.canonicalRoot, withoutFailure(manifest));
+  }
+  return { manifest };
+}
+
+/** One setup step's result; a step that cannot run at all is a failed result (#154), while a leaked registry token is not a step result: it stops the preparation and taints the workspace. */
+async function runStep(run: PreparationCommandRunner, command: ProjectCommand, index: number, root: string, session: ShellSession): Promise<CommandResult> {
+  try {
+    return await run(command, index, root, session);
+  } catch (error) {
+    if (error instanceof RegistryTokenLeakError) throw error;
+    // For example, the step's directory does not exist: still say which step (#154).
+    return { exitCode: -1, stdout: "", stderr: error instanceof Error ? error.message : "setup command could not run" };
+  }
+}
+
+/** The test commands are the second group: their own shell session, started clean (a test line that needs the virtual environment activates it itself, or on an earlier test line). */
+async function runReadiness(input: { project: StoredProjectDefinition; canonicalRoot: string; run: PreparationCommandRunner; services: PrepareServices | undefined }): Promise<Awaited<ReturnType<typeof evaluateReadiness>>> {
+  const session = newShellSession({ limitSeconds: groupLimitSeconds(input.project.readiness) });
+  try {
+    return await evaluateReadiness(
+      { rootPath: input.canonicalRoot, commands: input.project.readiness },
+      // A sealed check runs in a sandbox of its own (one per test check), so there is no shell state to carry between those checks: a test line there is self-contained (`source .venv/bin/activate && pytest`).
+      input.services?.sealedReadiness((command, index, root) => input.run(command, index, root, session)) ?? ((command, index, root) => input.run(command, index, root, session)),
+    );
+  } finally {
+    await closeShellSession(session);
+  }
+}
+
+/** A best-effort preparation's end: only the passing readiness commands are kept as passed, the manifest is complete and says what happened (`setupOutcome`), and nothing throws for a failed step or command. */
+async function completeBestEffort(input: {
+  canonicalRoot: string; project: StoredProjectDefinition; manifest: PreparationManifest; setupFailure: SetupOutcomeFailure | undefined; readiness: Awaited<ReturnType<typeof evaluateReadiness>> | undefined; savedImageFailed: true | undefined; onDiagnostic: (message: string) => void;
+}): Promise<PreparationManifest> {
+  const passing = passingReadiness(input.project.readiness, input.readiness?.results);
+  if (input.readiness !== undefined) await resetCheckHistory(input.canonicalRoot, passing, input.onDiagnostic);
+  return writeManifest(input.canonicalRoot, withoutFailure({
+    ...input.manifest,
+    readinessResults: input.readiness?.results ?? [],
+    readinessCommandKeys: passingKeys(passing),
+    setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed }),
+    complete: true,
+  }));
 }
 
 /** #154: the first failed readiness check, and how many more failed. */

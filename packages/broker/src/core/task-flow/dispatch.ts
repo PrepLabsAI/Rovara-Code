@@ -47,6 +47,7 @@ import { registriesForPrepare } from "../project-registries/prepare.js";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
+import { withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -467,6 +468,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     delete payload["evalPromptLocations"];
     log(deps, { event: "eval_prompt_locations_dropped_unsupported_worker" });
   }
+  // W-PREP: the task's own preparation in best effort goes only to a worker that lists the feature.
+  withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.
   if (spec.kind === "prepare" && payload["evalHealth"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // The lessons the step is given are chosen now, from the lessons as they are at this moment (a lesson retired since the step was queued is not sent). A worker that does not list the feature gets none.

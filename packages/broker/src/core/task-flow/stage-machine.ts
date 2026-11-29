@@ -726,6 +726,10 @@ async function handlePrepareEnded(deps: TaskFlowDeps, task: TaskRecord, pointer:
   if (ended.outcome?.kind === "prepared" && ended.outcome.base !== undefined && task.preparedBase === undefined) {
     await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("preparedBase", toDocument(ended.outcome.base)), change.set("updatedAt", iso(deps))], condition: when.notExists("preparedBase") });
   }
+  // W-PREP: what the task's own preparation did with the project's setup, kept once (the PR section, the task notice and the auto-fix signal read it from the task).
+  if (ended.outcome?.kind === "prepared" && ended.outcome.setup !== undefined && task.setupOutcome === undefined) {
+    await deps.store.update({ key: taskKey(task.taskId), ops: [change.set("setupOutcome", toDocument(ended.outcome.setup)), change.set("updatedAt", iso(deps))], condition: when.notExists("setupOutcome") });
+  }
   if (pointer.pendingPrompt !== undefined) {
     await queueFirstRun(deps, task);
     return;

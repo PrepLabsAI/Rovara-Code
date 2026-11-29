@@ -101,6 +101,8 @@ export interface PullRequestBodyContext {
    * (`setupPullRequestLineOf`). Printed first in the "Test setup" drawer. Absent (no drift): the description is exactly what it was.
    */
   setupLine?: string | undefined;
+  /** W-PREP: what the task's own preparation could not do with the project's setup steps and test commands (`prepareLinesOf`), in fixed words. Printed first in the "Test setup" drawer. Absent or empty: the description is exactly what it was. */
+  prepareLines?: readonly string[] | undefined;
   /** L4-EVW4 (DEC 254zzz43): "Eval not read: setup needed", when the project's eval card was set aside ("Not now") and an eval is still not readable. Absent or empty: the description is exactly what it was. */
   evalSetupLines?: readonly string[] | undefined;
 }

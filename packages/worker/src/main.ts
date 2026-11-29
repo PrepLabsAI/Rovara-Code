@@ -4,6 +4,7 @@ import { evalStandInsOn, type WorkerInvocation } from "@agentx/contracts";
 import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type ContainedRuntimeReadiness } from "@agentx/verifier";
 import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
+import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
 import { publishEgressS3Allow } from "./sandbox-egress-allow.js";
 import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
@@ -153,6 +154,8 @@ const state = createWorkerServerState(
           ...(invocation.payload.checkout === undefined ? {} : { checkout: invocation.payload.checkout }),
           // An agent-step run's preparation runs none of the repository's code (runs I-2).
           ...(invocation.payload.readOnly === true ? { readOnly: true } : {}),
+          // W-PREP: a task's own start (never the setup check) runs in best effort: a failed setup step or test command is recorded in `setupOutcome`, not thrown.
+          ...bestEffortOf(invocation.payload),
           // Meta repo lane A3: the project's meta repository, read-only and sparse.
           ...(invocation.payload.meta === undefined ? {} : { meta: invocation.payload.meta }),
           // P1: the heads the broker pinned for a setup run.
@@ -195,6 +198,8 @@ const state = createWorkerServerState(
           projectName: manifest.projectName,
           projectRevision: manifest.projectRevision,
           ...preparedBaseResult(manifest),
+          // W-PREP: what a best-effort preparation did with the project's setup (absent for a strict one).
+          ...setupOutcomeResult(manifest),
           ...testServicesUsage.result(),
         };
       }

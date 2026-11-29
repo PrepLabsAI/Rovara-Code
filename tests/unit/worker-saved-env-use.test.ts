@@ -495,6 +495,69 @@ describe("a failure after the seed was used starts over without it (review B1)",
     expect(docker.calls.filter((call) => call[0] === "rmi")).toHaveLength(1);
   });
 
+  it("best effort (W-PREP): a setup that fails only on the seed still starts over fresh, and the fresh run's outcome is the one recorded", async () => {
+    const f = await fixture();
+    const calls: string[] = [];
+    const r = await run(f, fakeDocker(f), { project: withSetup(), prepare: { readOnly: false, commandRunner: runner(calls), bestEffort: {} } });
+    expect(r.manifest.complete).toBe(true);
+    expect(calls, "the image's failure is not recorded as the task's: the preparation starts over").toEqual(["setup on seed", "setup fresh"]);
+    expect(r.fallbacks).toEqual(["setup"]);
+    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true });
+  });
+
+  it("best effort (W-PREP): one 600 s setup budget per prepare: the fresh run after a failed seed gets only what the seed run left", async () => {
+    const f = await fixture();
+    let clock = 0;
+    const given: Array<[string, number]> = [];
+    const r = await run(f, fakeDocker(f), { project: withSetup(), prepare: { readOnly: false, bestEffort: { now: () => clock }, commandRunner: async (command, _i, rootPath) => {
+      const seeded = existsSync(join(rootPath, "svc", "node_modules"));
+      given.push([seeded ? "seed" : "fresh", command.timeoutSeconds]);
+      // The seed run uses 300 s and fails; the fresh run is then given the 300 s that are left, not a new 600.
+      clock += seeded ? 300_000 : 10_000;
+      return { exitCode: seeded ? 1 : 0, stdout: "", stderr: "" };
+    } } });
+    expect(given).toEqual([["seed", 600], ["fresh", 300]]);
+    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true });
+  });
+
+  it("best effort (W-PREP): when the seed run used up the whole budget the fresh run still gets a 180 s floor, runs, is reported, and the outcome says the saved image failed", async () => {
+    const f = await fixture();
+    let clock = 0;
+    const given: Array<[string, number]> = [];
+    const fallbacks: SavedEnvUseStep[] = [];
+    const r = await run(f, fakeDocker(f), { project: withSetup(), onFallback: (step) => fallbacks.push(step), prepare: { readOnly: false, bestEffort: { now: () => clock }, commandRunner: async (command, _i, rootPath) => {
+      const seeded = existsSync(join(rootPath, "svc", "node_modules"));
+      given.push([seeded ? "seed" : "fresh", command.timeoutSeconds]);
+      // The seed run hangs for the whole 600 s and is stopped; the fresh run installs in 60 s.
+      clock += seeded ? 600_000 : 60_000;
+      return seeded ? { exitCode: 0, stdout: "", stderr: "", timedOut: true } : { exitCode: 0, stdout: "", stderr: "" };
+    } } });
+    expect(given).toEqual([["seed", 600], ["fresh", 180]]);
+    expect(fallbacks, "the stale image is reported, so it is rebuilt").toEqual(["setup"]);
+    expect(r.manifest.setupOutcome).toEqual({ setup: "ok", savedImageFailed: true });
+  });
+
+  it("best effort (W-PREP): a fresh run that fails too still says the saved image failed first, and reports nothing", async () => {
+    const f = await fixture();
+    const fallbacks: SavedEnvUseStep[] = [];
+    const r = await run(f, fakeDocker(f), { project: withSetup(), onFallback: (step) => fallbacks.push(step), prepare: { readOnly: false, bestEffort: {}, commandRunner: async () => ({ exitCode: 1, stdout: "", stderr: "broken" }) } });
+    expect(r.manifest.setupOutcome).toMatchObject({ setup: "failed", savedImageFailed: true });
+    expect(fallbacks).toEqual([]);
+  });
+
+  it("best effort (W-PREP): a failure that is also the fresh run's own completes with the outcome and reports NOTHING, so the image is not marked stale (no rebuild storm)", async () => {
+    const f = await fixture();
+    const calls: string[] = [];
+    const fallbacks: SavedEnvUseStep[] = [];
+    const diagnostics: string[] = [];
+    const r = await run(f, fakeDocker(f), { project: withSetup(), onFallback: (step) => fallbacks.push(step), onDiagnostic: (message) => diagnostics.push(message), prepare: { readOnly: false, bestEffort: {}, commandRunner: async () => { calls.push("run"); return { exitCode: 1, stdout: "", stderr: "broken" }; } } });
+    expect(calls).toEqual(["run", "run"]);
+    expect(r.manifest.complete).toBe(true);
+    expect(r.manifest.setupOutcome).toMatchObject({ setup: "failed", failed: [{ stage: "setup", index: 0, reason: "exited" }] });
+    expect(fallbacks).toEqual([]);
+    expect(diagnostics).toEqual([]);
+  });
+
   it("the checkout fails after the seed was placed: reported as checkout, then fresh", async () => {
     const f = await fixture();
     const r = await run(f, fakeDocker(f), {

@@ -27,6 +27,7 @@ import { commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/sta
 import { iso, log } from "../task-flow/support.js";
 import { toDocument } from "../task-flow/records.js";
 import { startChecksRerun, startReview } from "./start.js";
+import { setupOutcomeFacts } from "../setup-agent/outcome.js";
 
 /** One more automatic round: a coding run, the checks and two reviews. A deliberately high figure; the cap is checked against spend plus this. It is the most a round is ever estimated at: see `fitRoundEstimateUsd`. */
 export const AUTOFIX_ROUND_ESTIMATE_USD = 3;
@@ -169,7 +170,8 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
   // How the block came about when no finished run wrote it (the row says so): a lost run is the infrastructure's, one automatic retry, never a send back to coding; a merged base is rechecked at once.
   const row_ = fromDocument<DispatchRowRecord>(await deps.store.get(dispatchRowKey(deps.companyId, row.taskId, row.workflowRevision)));
   const cause = row_?.cause;
-  const facts: AutoFixFacts = cause === undefined ? {} : { blockCause: cause };
+  // W-PREP: a task whose own setup did not finish reads its unrunnable checks as the environment's (the signal `setup-failed-in-task`), never as the agent's failure.
+  const facts: AutoFixFacts = { ...(cause === undefined ? {} : { blockCause: cause }), ...setupOutcomeFacts(task) };
   let first = autoFixDecision(workflow, facts, { enabled: true, spend, dayBudgetHasRoom, baselineRequests: 1, nowMs });
   // An unclear check fault is told from the code's own by what the plan's dry run found: a proposed check that already failed (or could not run) on the unchanged code is not the change's fault. The dry run is
   // recorded beside the plan the owner approved (Cloud's `proposedCheckOriginals`); a task without one leaves the fault unclear.

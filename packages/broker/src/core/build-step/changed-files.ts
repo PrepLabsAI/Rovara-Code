@@ -1,4 +1,4 @@
-import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
+import { prepareLinesOf, setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Lane L12: the files the checked code changes, for the pull request's description and the risk it shows.
 //
@@ -203,6 +203,8 @@ export interface DescriptionInputs {
   setupLines: readonly string[];
   /** L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift). */
   setupLine: string | undefined;
+  /** W-PREP: what the task's own preparation could not do with the project's setup (none when it did it all, or no outcome was reported). */
+  prepareLines: readonly string[];
   /** L4-EVW4 (DEC 254zzz43): "Eval not read: setup needed", when the project's eval card was set aside with "Not now" and an eval is still not readable. */
   evalSetupLines: readonly string[];
 }
@@ -227,14 +229,15 @@ export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, 
   // L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift).
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId).catch(() => undefined);
   const evalSetupLine = await evalSetupNeededLine(deps, task.project);
-  return { plan, proof, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
+  return { plan, proof, secondLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
 }
 
 /** The description's context for one repository: the inputs, plus what depends on the repository (its changed files, the order lines, the lessons its readers may read). */
 export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFiles?: ChangedFilesRead | undefined; mergeOrderLines: readonly string[]; lessonsUsed: LessonsUsedSection | undefined }): PullRequestBodyContext {
-  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, evalSetupLines } = inputs;
+  const { acceptedBy, linearIssueKey, secondLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, evalSetupLines } = inputs;
   return {
     ...(setupLine === undefined ? {} : { setupLine }),
+    ...(prepareLines.length === 0 ? {} : { prepareLines }),
     ...(setupLines.length === 0 ? {} : { setupLines }),
     ...(evalSetupLines.length === 0 ? {} : { evalSetupLines }),
     ...(own.changedFiles === undefined ? {} : { changedFiles: own.changedFiles }),

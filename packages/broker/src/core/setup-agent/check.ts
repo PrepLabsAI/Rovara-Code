@@ -119,9 +119,6 @@ export async function setupStateOf(deps: Pick<TaskFlowDeps, "store" | "now" | "c
   return setupStateOfCheck(deps, mark, definition);
 }
 
-/** What a start is told when the project's last setup check failed; `step` is the status's own failing step (redacted, on one line, cut), or "setup" when none was recorded. */
-export const setupFailedMessage = (step: string): string => `This project's setup failed its last check (${step}). Fix the setup and check it again, or ask Rovara to set it up, before starting work.`;
-
 /** The record that ties a check's workspace to what started it: the flow reads it when the preparation ends, to close the workspace and the machine. */
 export const setupCheckRecordKey = (companyId: string, workspaceId: string): DocumentKey => ({ pk: workspaceKey(companyId, workspaceId).pk, sk: "SETUP_CHECK" });
 
