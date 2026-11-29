@@ -1,7 +1,7 @@
 // Lane L9-wire: the task flow's side of a session's stop, retry and message (L6b's `SessionControlHost`). Each runs only after the sessions module checked who is asking.
-import { INDEX_EXPIRY_ATTRIBUTE, change, when, type TransactItem } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, RUN_MESSAGE_WORDS, change, when, type TransactItem } from "@agentx/contracts";
 import type { SessionMembers } from "../../core/sessions/access.js";
-import { createSessionControl, type MessagePlan, type SessionControlHost } from "../../core/sessions/control.js";
+import { createSessionControl, type MessagePlan, type MessageToDeliver, type SessionControlHost } from "../../core/sessions/control.js";
 import { sendLiveSteer } from "../../core/sessions/live-steer.js";
 import { noteKey, sessionNoteItems } from "../../core/sessions/notes.js";
 import { PLAIN_TASK_REASON, SESSION_ENDED_REASON, TASK_FULL_REASON, routeOfTask } from "../../core/sessions/steer.js";
@@ -11,6 +11,8 @@ import { prepareTaskCloseAcceptance } from "../../core/task-flow/close-acceptanc
 import { closeTask } from "../../core/task-flow/close.js";
 import { readTask } from "../../core/task-flow/reads.js";
 import { retryBlockedStep } from "../../core/task-flow/retry.js";
+import { readWorkspace } from "../../core/task-flow/stage-machine.js";
+import type { LiveSteerResult } from "../../core/sessions/live-steer.js";
 
 /** A person may message a session this many times an hour (a token bucket), and a task keeps this many messages: a live message can mean paid model work. */
 export const MESSAGES_PER_HOUR = 20;
@@ -45,21 +47,14 @@ export function createSessionControlHost(deps: TaskFlowDeps, options: { expected
       if (route.kind === "ended") return { state: "not_delivered", reason: SESSION_ENDED_REASON };
       if (route.kind === "not_delivered") return { state: "not_delivered", reason: route.reason };
       const nowMs = (deps.now?.() ?? new Date()).getTime();
+      if (route.kind === "run") return planRunMessage(deps, task!, message, nowMs);
       // A repeat of a message already saved (a crash between its note and its session message) is answered again and not counted.
       const saved = await deps.store.get(noteKey(taskId, message.messageId));
       if (saved !== undefined) return { state: saved["liveDeliveredAt"] === undefined ? "queued" : "delivered" };
-      const bucketKey = { pk: `DEVTASK#${taskId}`, sk: "MESSAGE_BUCKET" };
-      const bucket = await deps.store.get(bucketKey);
-      // A token bucket: MESSAGES_PER_HOUR messages at most, refilled evenly over the hour (so no burst of twice the limit across an hour boundary). The write is conditioned on the bucket as it was read, so two messages racing
-      // cannot both take the last token (the loser's transaction fails and the message is planned again).
-      const tokens = bucket === undefined ? MESSAGES_PER_HOUR : Math.min(MESSAGES_PER_HOUR, Number(bucket["tokens"]) + ((nowMs - Number(bucket["at"])) * MESSAGES_PER_HOUR) / 3_600_000);
-      if (!(tokens >= 1)) return { state: "not_delivered", reason: MESSAGE_RATE_LIMITED };
+      const token = await takeToken(deps, taskId, nowMs);
+      if (token === undefined) return { state: "not_delivered", reason: MESSAGE_RATE_LIMITED };
       const built = sessionNoteItems(task, { taskId, source: "app", developerId: message.author.developerId, name: message.author.name, isOwner: message.owner, sessionId: message.sessionId, messageId: message.messageId, text: message.text }, nowMs);
       if (built.outcome === "refused") return { state: "not_delivered", reason: built.reason === "full" ? TASK_FULL_REASON : built.reason === "closed" ? SESSION_ENDED_REASON : PLAIN_TASK_REASON };
-      const token: TransactItem = {
-        kind: "put", item: { ...bucketKey, entityType: "MESSAGE_BUCKET", tokens: tokens - 1, at: nowMs, version: bucket === undefined ? 1 : Number(bucket["version"]) + 1, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + 2 * 3_600 },
-        condition: bucket === undefined ? when.absent() : when.eq("version", Number(bucket["version"])),
-      };
       return {
         state: "queued", items: [token, ...built.items],
         async goLive() {
@@ -68,6 +63,46 @@ export function createSessionControlHost(deps: TaskFlowDeps, options: { expected
           return { taken: true, items: [{ kind: "update", key: noteKey(taskId, message.messageId), ops: [change.set("liveDeliveredAt", (deps.now?.() ?? new Date()).toISOString())] }] };
         },
       };
+    },
+  };
+}
+
+/**
+ * The hourly token of a task's messages: a token bucket of `MESSAGES_PER_HOUR`, refilled evenly over the hour (so no burst of twice the limit across an hour boundary). The write is conditioned on the bucket as it was read, so
+ * two messages racing cannot both take the last token (the loser's transaction fails and the message is planned again). Undefined: no token left.
+ */
+async function takeToken(deps: TaskFlowDeps, taskId: string, nowMs: number): Promise<TransactItem | undefined> {
+  const bucketKey = { pk: `DEVTASK#${taskId}`, sk: "MESSAGE_BUCKET" };
+  const bucket = await deps.store.get(bucketKey);
+  const tokens = bucket === undefined ? MESSAGES_PER_HOUR : Math.min(MESSAGES_PER_HOUR, Number(bucket["tokens"]) + ((nowMs - Number(bucket["at"])) * MESSAGES_PER_HOUR) / 3_600_000);
+  if (!(tokens >= 1)) return undefined;
+  return {
+    kind: "put", item: { ...bucketKey, entityType: "MESSAGE_BUCKET", tokens: tokens - 1, at: nowMs, version: bucket === undefined ? 1 : Number(bucket["version"]) + 1, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + 2 * 3_600 },
+    condition: bucket === undefined ? when.absent() : when.eq("version", Number(bucket["version"])),
+  };
+}
+
+/** The fixed sentence a message to a Get ready run is answered when it was not taken, by why. */
+const NOT_TAKEN_WORDS: Readonly<Record<LiveSteerResult, string>> = {
+  steered: "", held: "", full: RUN_MESSAGE_WORDS.full, not_ready: RUN_MESSAGE_WORDS.preparing, no_step: RUN_MESSAGE_WORDS.notTaking, old_worker: RUN_MESSAGE_WORDS.notTaking, failed: RUN_MESSAGE_WORDS.notTaking,
+};
+
+/**
+ * A message to a Get ready run. It is never a note (a run has no thread notes and no note count) and goes live or is refused in fixed words, at once. Two checks come first, in this order: the sender must be able to manage the
+ * project (the session levels already refused anyone below `use`), and the run must be past its preparation; only then is a token of the hourly limit taken. A sender who passes both is a project administrator, so the run frames
+ * the message as an instruction (`owner_instruction`); what it can ask is limited by the run's own rules, not by who sent it.
+ */
+async function planRunMessage(deps: TaskFlowDeps, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, message: MessageToDeliver, nowMs: number): Promise<MessagePlan> {
+  if (message.manage !== true) return { state: "not_delivered", reason: RUN_MESSAGE_WORDS.manage };
+  if ((await readWorkspace(deps, task.workspaceId))?.status === "PREPARING") return { state: "not_delivered", reason: RUN_MESSAGE_WORDS.preparing };
+  const token = await takeToken(deps, task.taskId, nowMs);
+  if (token === undefined) return { state: "not_delivered", reason: MESSAGE_RATE_LIMITED };
+  return {
+    state: "queued", items: [token], liveOnly: true,
+    async goLive() {
+      const sent = await sendLiveSteer({ ...deps, ...(deps.liveSteer === undefined ? {} : { enabled: deps.liveSteer }) }, { taskId: task.taskId, messageId: message.messageId, text: message.text, owner: true, developerId: message.author.developerId });
+      if (sent === "steered") return { taken: true };
+      return sent === "held" ? { taken: true, reason: RUN_MESSAGE_WORDS.heldForFix } : { taken: false, reason: NOT_TAKEN_WORDS[sent] };
     },
   };
 }

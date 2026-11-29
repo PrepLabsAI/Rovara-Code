@@ -16,7 +16,7 @@ import {
 } from "@agentx/contracts";
 import { createSessionAccess, requireLevelOf, type SessionAccess, type SessionMembers } from "./access.js";
 import { developerIdOf } from "./create.js";
-import { answerMessage, messageOf as storedMessageOf, queuedSteersItem } from "./steer.js";
+import { answerMessage, messageOf as storedMessageOf, queuedSteersItem, type SteerAnswer } from "./steer.js";
 import { closeHasDigest, parseCloseIntent, type CloseIntent } from "../task-flow/close-acceptance.js";
 import { closeFacts, mergeCloseConditions } from "../task-flow/close-conditions.js";
 import { toDocument } from "../task-flow/records.js";
@@ -56,15 +56,24 @@ export interface SessionClosePlan {
 }
 
 /** What a host is told of a message to deliver: the text is already cleaned, redacted and cut. */
-export interface MessageToDeliver { messageId: string; text: string; sessionId: SessionId; author: { developerId: string; name: string }; owner: boolean }
+export interface MessageToDeliver {
+  messageId: string; text: string; sessionId: SessionId; author: { developerId: string; name: string }; owner: boolean;
+  /** SESSION-2: whether the sender may manage the session's project (a company owner or admin, or a project administrator), read from the session levels. Only a Get ready run asks it; any other task ignores it. */
+  manage?: boolean;
+}
 
 export interface MessagePlan {
   state: "queued" | "delivered" | "not_delivered";
   reason?: string;
   /** Written in the message's transaction. */
   items?: readonly TransactItem[];
-  /** Hands a queued message to the running step. `taken` says it did; `items` are written with the answer (the note's `liveDeliveredAt`). Never throws. */
-  goLive?: () => Promise<{ taken: boolean; items?: readonly TransactItem[] }>;
+  /**
+   * Hands a queued message to the running step. `taken` says it did; `items` are written with the answer (the note's `liveDeliveredAt`). Never throws. `reason` is the fixed sentence the answer carries: how a taken message
+   * was kept ("kept for the next fix"), or why a message of a `liveOnly` plan was not taken.
+   */
+  goLive?: () => Promise<{ taken: boolean; items?: readonly TransactItem[]; reason?: string }>;
+  /** A message that only a running step can take (a Get ready run has no note to fall back to): when it is not taken it is answered `not_delivered` at once, not left queued. */
+  liveOnly?: true;
 }
 
 export interface ControlDependencies {
@@ -298,7 +307,7 @@ export function createSessionControl(deps: ControlDependencies) {
         const at = now().toISOString();
         // A host with notes plans the message (its items join the message's transaction); any other host answers where it went.
         const plan: MessagePlan = host.planMessage !== undefined
-          ? await host.planMessage(taskId, { messageId, text, sessionId: session.sessionId, author, owner: senderIsOwner })
+          ? await host.planMessage(taskId, { messageId, text, sessionId: session.sessionId, author, owner: senderIsOwner, manage: mayManage(found.access) })
           : await host.deliverMessage!(taskId, { messageId, text });
         const message: SessionMessage = SessionMessageSchema.parse({
           messageId, sessionId: session.sessionId, kind: "steer", source: "app", author, text, createdAt: at, rev: 1,
@@ -317,9 +326,9 @@ export function createSessionControl(deps: ControlDependencies) {
         if (!committed.applied && committed.prior === undefined) return refuse("unavailable", "That message could not be saved just now. Try again.");
         if (committed.applied && plan.state === "queued" && plan.goLive !== undefined) {
           // Handed to the step that is running, when there is one; otherwise it stays queued and the next step reads its note.
-          const live = await plan.goLive();
-          if (live.taken) {
-            const answered = await answerMessage({ store: deps.store, now, log }, session, message, { state: "delivered" }, live.items ?? []);
+          const live = await liveAnswerOf(plan);
+          if (live !== undefined) {
+            const answered = await answerMessage({ store: deps.store, now, log }, session, message, live.answer, live.items);
             return { status: "done", session, repeated: false, message: answered.message ?? message };
           }
         }
@@ -329,6 +338,19 @@ export function createSessionControl(deps: ControlDependencies) {
     },
   };
 }
+
+/**
+ * What a queued message is answered once its step was asked: `delivered` (with the fixed reason a run gives for a message it kept for later) when the step took it, `not_delivered` at once for a message only a running step can
+ * take (a Get ready run has no note to fall back to), and nothing for any other message, which stays queued as a note for the next step.
+ */
+async function liveAnswerOf(plan: MessagePlan): Promise<{ answer: SteerAnswer; items: readonly TransactItem[] } | undefined> {
+  const live = await plan.goLive!();
+  if (live.taken) return { answer: { state: "delivered", ...(live.reason === undefined ? {} : { reason: live.reason }) }, items: live.items ?? [] };
+  return plan.liveOnly === true ? { answer: { state: "not_delivered", reason: live.reason ?? NOT_AVAILABLE }, items: [] } : undefined;
+}
+
+/** Whether the sender may manage the session's project: a company owner or admin, or a project administrator (a maintainer of it). Without the session levels (a host that judges access itself) nobody does. */
+const mayManage = (access: SessionAccess | undefined): boolean => access !== undefined && (access.companyRole === "owner" || access.companyRole === "admin" || access.projectRole === "maintainer");
 
 /** An AgentXError's own message (without its code), else a fixed sentence. */
 function messageOf(error: unknown): string {

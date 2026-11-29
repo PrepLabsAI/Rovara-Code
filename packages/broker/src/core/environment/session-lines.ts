@@ -28,14 +28,18 @@ type RepoPin = EnvironmentRunDescriptor["repos"][number];
 /** A source copied from a record or an earlier row: only the members a source has, the quote through the redactor again (a quote that changes is dropped). Anything else reads as no source. */
 export function copySource(source: unknown): LineSource | undefined {
   if (typeof source !== "object" || source === null) return undefined;
-  const value = source as { kind?: unknown; detector?: unknown; file?: unknown; quote?: unknown; taskId?: unknown };
-  if (value.kind === "scan" || value.kind === "ci") {
-    const quote = typeof value.quote === "string" && redactText(value.quote) === value.quote ? value.quote : undefined;
-    return { kind: value.kind, ...(typeof value.detector === "string" ? { detector: value.detector } : {}), ...(typeof value.file === "string" ? { file: value.file } : {}), ...(quote === undefined ? {} : { quote }) };
-  }
+  const value = source as { kind?: unknown; taskId?: unknown };
+  if (value.kind === "scan" || value.kind === "ci") return foundSource(source, value.kind);
   if (value.kind === "person" || value.kind === "agent") return { kind: value.kind };
   if (value.kind === "learned") return { kind: "learned", ...(typeof value.taskId === "string" ? { taskId: value.taskId.slice(0, 80) } : {}) };
   return undefined;
+}
+
+type FoundSource = { detector?: unknown; file?: unknown; quote?: unknown };
+/** What a scan or CI source keeps: where it was found, and its quote only when the redactor leaves it as it is. */
+function foundSource(value: FoundSource, kind: "scan" | "ci"): LineSource {
+  const quote = typeof value.quote === "string" && redactText(value.quote) === value.quote ? value.quote : undefined;
+  return { kind, ...(typeof value.detector === "string" ? { detector: value.detector } : {}), ...(typeof value.file === "string" ? { file: value.file } : {}), ...(quote === undefined ? {} : { quote }) };
 }
 
 const sourceIn = (lines: KnownLines["install"] | undefined, text: string): LineSource | undefined => copySource(lines?.find((line) => line.text === text)?.source);
