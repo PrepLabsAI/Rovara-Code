@@ -1,4 +1,5 @@
 import { IMPLICIT_COMPANY_ID as T1_COMPANY } from "@agentx/contracts";
+import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 // a message to a running step reaches the worker through the machines port, with a capability that opens nothing, only to a worker that is up and lists the feature; anything else is a note.
  
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,10 +25,10 @@ async function world(options: { features?: readonly string[]; answers?: Array<Re
   if (options.busy !== false) await machines.deliver(handle.machineId, { kind: "task", operationId: OPERATION, workspaceId: WORKSPACE } as never);
   const store = new MemoryDocumentStore();
   await store.put({ item: { pk: `DEVTASK#${TASK}`, sk: "META", taskId: TASK, workspaceId: WORKSPACE } });
-  await store.put({ item: { pk: `WORKSPACE#${WORKSPACE}`, sk: "META", id: WORKSPACE, status: options.workspaceStatus ?? "BUSY", activeOperationId: OPERATION, fence: 2, projectRevision: 1, machine: { machineId: handle.machineId, machineKey: WORKSPACE } } });
-  await store.put({ item: { pk: `WORKSPACE#${WORKSPACE}`, sk: `OPERATION#${OPERATION}`, id: OPERATION, kind: "task", status: options.opStatus ?? "RUNNING", fence: 2, workflowMode: options.mode ?? "PLAN", machineId: options.operationMachine ?? handle.machineId, ...(options.programStep === undefined ? {} : { programStepId: options.programStep }) } });
+  await store.put({ item: { pk: workspacePartition(T1_COMPANY, WORKSPACE), companyId: T1_COMPANY, sk: "META", id: WORKSPACE, status: options.workspaceStatus ?? "BUSY", activeOperationId: OPERATION, fence: 2, projectRevision: 1, machine: { machineId: handle.machineId, machineKey: WORKSPACE } } });
+  await store.put({ item: { pk: workspacePartition(T1_COMPANY, WORKSPACE), companyId: T1_COMPANY, sk: `OPERATION#${OPERATION}`, id: OPERATION, kind: "task", status: options.opStatus ?? "RUNNING", fence: 2, workflowMode: options.mode ?? "PLAN", machineId: options.operationMachine ?? handle.machineId, ...(options.programStep === undefined ? {} : { programStepId: options.programStep }) } });
   // The workspace's task pointer: which task the workspace is working for now.
-  if (options.pointerTask !== null) await store.put({ item: { pk: `WORKSPACE#${WORKSPACE}`, sk: "DEVELOPER_TASK", taskId: options.pointerTask ?? TASK } });
+  if (options.pointerTask !== null) await store.put({ item: { pk: workspacePartition(T1_COMPANY, WORKSPACE), companyId: T1_COMPANY, sk: "DEVELOPER_TASK", taskId: options.pointerTask ?? TASK } });
   const sleeps: number[] = [];
   const deps: LiveSteerDeps = { companyId: T1_COMPANY, store, machines, callbackSigningKey: KEY, sleep: async (ms) => { sleeps.push(ms); } };
   return { deps, machines, handle, sleeps, store };

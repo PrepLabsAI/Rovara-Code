@@ -10,7 +10,6 @@ import { dirname, relative, resolve, isAbsolute, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { connectionProblems } from "../plugins/code-host/connections.js";
 import {
-  IMPLICIT_COMPANY_ID,
   PLUGIN_POINT_CARDINALITY,
   PluginConfigSchema,
   PluginRegistryError,
@@ -166,7 +165,9 @@ export interface LoadAdaptersOptions {
  * and stops the load; adapters created before it stay registered, so a caller that cannot continue should discard the registry.
  */
 export async function loadAdapters(config: PluginConfig, options: LoadAdaptersOptions): Promise<void> {
-  const defaultCompanyId = config.companyId ?? IMPLICIT_COMPANY_ID;
+  // The config names its company; it never falls back to the placeholder company (#1650).
+  const defaultCompanyId = config.companyId;
+  if (defaultCompanyId === undefined) throw new PluginRegistryError("bad_config", "the plug-in config names no company: set companyId to the company's id (org_ and 20 lower-case letters or digits)");
   for (const entry of config.plugins) {
     if (!entry.enabled) continue;
     const label = `${entry.point}/${entry.name}`;

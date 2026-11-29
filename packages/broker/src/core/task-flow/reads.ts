@@ -1,6 +1,6 @@
 import { locateWorkspace, type WorkspaceLocation } from "./workspace-location.js";
 // Lane L6a, task flow core: reading a task. A task of someone else reads as "not found" (no leak).
-import { PullRequestSummarySchema, redactBlockReason, IMPLICIT_COMPANY_ID, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { PullRequestSummarySchema, redactBlockReason, OrgIdSchema, agentXError, type DeveloperTaskFailure, type DeveloperTaskView, type DeveloperTaskStatus, type StoredDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { taskStartupView, deriveTaskStatus, taskIndexKey, type DeveloperTaskIndexRecord } from "../../developer/task-records.js";
 import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
@@ -63,7 +63,8 @@ async function operationsAt(deps: Pick<TaskFlowDeps, "store" | "companyId">, loc
       if (page.items.length > 0 || page.cursor !== undefined) throw agentXError("CONFIG_INVALID", "workspace operation read limit exceeded (10 reads, each up to 1 MB, plus a completion probe)");
       break;
     }
-    items.push(...page.items.filter((item) => item["entityType"] !== "WORKSPACE_COMPANY_POINTER" && (item["companyId"] === undefined ? IMPLICIT_COMPANY_ID : item["companyId"]) === deps.companyId));
+    // A row with no stored company is no company's (#1650).
+    items.push(...page.items.filter((item) => item["entityType"] !== "WORKSPACE_COMPANY_POINTER" && item["companyId"] === deps.companyId));
     cursor = page.cursor;
     if (cursor === undefined) break;
   }
@@ -148,8 +149,8 @@ export async function listTasks(deps: TaskFlowDeps, caller: TaskCaller, options:
       ...(cursor === undefined ? {} : { cursor }),
     });
     for (const item of page.items) {
-      const company = item["orgId"] === undefined ? IMPLICIT_COMPANY_ID : item["orgId"];
-      if (item["entityType"] !== "WORKSPACE_COMPANY_POINTER" && company === deps.companyId) tasks.push(item as unknown as DeveloperTaskIndexRecord);
+      // A row with no stored company is no company's (#1650).
+      if (item["entityType"] !== "WORKSPACE_COMPANY_POINTER" && item["orgId"] === deps.companyId) tasks.push(item as unknown as DeveloperTaskIndexRecord);
     }
     cursor = page.cursor;
     if (tasks.length === limit || cursor === undefined) break;

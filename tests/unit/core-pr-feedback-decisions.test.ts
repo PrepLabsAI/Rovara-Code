@@ -3,9 +3,10 @@ import { when, WORKFLOW_KEEP_PULL_REQUESTS_NOTE, type MergeTrackingItem } from "
 import { reviewedFeedbackWorld } from "../support/pr-feedback-world.js";
 import { decidePrFeedback, retryPrFeedback } from "../../packages/broker/src/core/pr-feedback/decide.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { dispatchRowKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { workspaceKey, dispatchRowKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 
+import { ORG } from "../support/service-host.js";
 it("a revision changed during host reads refuses before attempting a workflow transaction", async () => {
   const { change } = await import("@agentx/contracts");
   const w = await reviewedFeedbackWorld();
@@ -31,7 +32,7 @@ it.each(["operation-status", "operation-fence", "workspace-holder", "workspace-f
   await createBuildSteps().runRow(w.h.deps, { taskId: task.taskId, workflowRevision: task.workflow!.revision, kind: "REVIEW" });
   task = (await readTask(w.h.deps, task.taskId))!;
   const operation = (await workspaceOperations(w.h.deps, task.workspaceId))[0]!;
-  const workspace = { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" };
+  const workspace = workspaceKey(ORG, task.workspaceId);
   const transact = w.h.store.transact.bind(w.h.store);
   let raced = false;
   vi.spyOn(w.h.store, "transact").mockImplementation(async items => {
@@ -302,7 +303,7 @@ it.each(["stale-revision", "missing-workspace", "revoked-claim", "revoked-runnin
       vi.spyOn(w.h.machines, "health").mockResolvedValue({ state: "stopping", activeOperations: 1, features: [], checkedAt: new Date(w.clock.ms).toISOString() });
     }
   }
-  if (kind === "missing-workspace") await w.h.store.delete({ key: { pk: `WORKSPACE#${task.workspaceId}`, sk: "META" } });
+  if (kind === "missing-workspace") await w.h.store.delete({ key: workspaceKey(ORG, task.workspaceId) });
   if (kind === "revoked-claim" || kind === "revoked-running-claim") w.h.deps.access.ownerActing = async () => ({ actorId: task.ownerKey, items: [{ kind: "check", key: { pk: "ACCESS", sk: "revoked" }, condition: when.present() }] });
   if (kind === "changed-actor") {
     let calls = 0;
@@ -357,7 +358,7 @@ it.each(["changed-comment", "active-worker", "unchecked", "closed"])("no-change 
   if (kind === "unchecked") delete blocked.verification;
   await w.h.store.update({ key: approved, ops: [change.set("workflow", toDocument(blocked))] });
   if (kind === "changed-comment") w.feedback.comments[0]!.body = "New information after approval";
-  if (kind === "active-worker") await w.h.store.update({ key: { pk: `WORKSPACE#${w.task.workspaceId}`, sk: "META" }, ops: [change.set("activeOperationId", "33333333-3333-4333-8333-333333333333")] });
+  if (kind === "active-worker") await w.h.store.update({ key: workspaceKey(ORG, w.task.workspaceId), ops: [change.set("activeOperationId", "33333333-3333-4333-8333-333333333333")] });
   if (kind === "closed") await w.h.store.update({ key: w.task, ops: [change.set("closedAt", new Date(w.clock.ms).toISOString())] });
   w.read.mockClear();
   const result = keepPrFeedback(w.h.deps, w.h.owner, w.task.taskId, { requestId: "88888888-8888-4888-8888-888888888888", expectedRevision: blocked.revision });

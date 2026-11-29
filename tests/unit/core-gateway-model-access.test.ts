@@ -21,7 +21,7 @@ const ORG_B = "org_staging0000000000002" as OrgId;
 const URL_ = "https://gateway.staging.example";
 const MODEL = "claude-sonnet-4-5";
 const ENV = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: URL_, [CORE_AGENT_MODEL_VARIABLE]: MODEL };
-const context = { installCompanyId: "default", now: () => new Date(), env: {}, clients: {}, log: () => undefined };
+const context = { now: () => new Date(), env: {}, clients: {}, log: () => undefined };
 const registry = { get: () => undefined, require: () => { throw new Error("unused"); }, names: () => [] } as never;
 
 describe("the gateway settings", () => {

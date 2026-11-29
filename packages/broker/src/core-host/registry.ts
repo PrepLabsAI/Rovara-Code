@@ -16,8 +16,6 @@ import type { CoreArea } from "./flags.js";
 
 /** What every adapter module may use to build itself. Production fills it from the function's environment; tests from fakes. */
 export interface CoreAdapterContext {
-  /** The install's company; adapters still take the company from each call. */
-  installCompanyId: string;
   now: () => Date;
   env: NodeJS.ProcessEnv;
   /** Named clients or fakes (a DynamoDB client, an SQS client, ...). Each module reads only the ones it names. */

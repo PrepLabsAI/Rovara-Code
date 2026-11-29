@@ -400,10 +400,10 @@ describe("scheduled person erase resume (L13)", () => {
     await w.store.put({ item: pending(A) });
     await w.store.put({ item: pending(B) });
     const before = JSON.stringify(await w.store.get(pending(B)));
-    // The jobs run for the install's own company and every company holding core tasks (its in-use mark).
+    // The jobs run for every company holding core tasks (its in-use mark); never for the placeholder company (#1650).
     await ensureCoreInUse(w.store, A);
     const root = scheduled(w);
-    expect(await root.app.handleScheduledJob(event)).toMatchObject({ job: event.job, companies: [{ companyId: IMPLICIT_COMPANY_ID, outcome: "ran" }, { companyId: A, outcome: "ran", report: { finished: 1, owed: 0 } }] });
+    expect(await root.app.handleScheduledJob(event)).toMatchObject({ job: event.job, companies: [{ companyId: A, outcome: "ran", report: { finished: 1, owed: 0 } }] });
     expect(left(w, ours.prefixes)).toBe(0);
     expect(left(w, theirs.prefixes)).toBe(10);
     expect(await w.store.get(pending(A))).toBeUndefined();
@@ -427,7 +427,7 @@ describe("scheduled person erase resume (L13)", () => {
     } };
     await ensureCoreInUse(w.store, A);
     const root = scheduled(w);
-    expect(await root.app.handleScheduledJob(event, { remainingMs: 20_100 })).toMatchObject({ companies: [{ companyId: IMPLICIT_COMPANY_ID }, { companyId: A, report: { owed: 2 } }] });
+    expect(await root.app.handleScheduledJob(event, { remainingMs: 20_100 })).toMatchObject({ companies: [{ companyId: A, report: { owed: 2 } }] });
     expect(stops.length).toBeGreaterThan(0);
     for (const stop of stops) expect(stop).toBeLessThanOrEqual(deadline);
     expect(left(w, first.prefixes)).toBe(0);

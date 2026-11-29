@@ -256,7 +256,7 @@ export interface TaskFlowDeps {
   taskSharing?: TaskSharing;
   /** Advisory snapshot captured by the host; never supplied as browser authority. */
   captureStartComparison?: (input: { project: string; inputText: string }) => Promise<PreviewV2>;
-  /** Code's one company (`IMPLICIT_COMPANY_ID`); every port call carries it. */
+  /** The company this flow serves (a real company, never the placeholder: #1650); every port call carries it. */
   companyId: OrgId;
   store: DocumentStore;
   queues: QueueService;

@@ -31,7 +31,7 @@ import { machineSizePicker, optionalPicker } from "./worker-machines/machine-siz
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, type PlanApprovalRef, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
+import { AgentXError, E2ESetupProposalSchema, E2EPolicySchema, E2EScenarioBundleSchema, e2eScenarioBundleDigest, E2ERunBindingSchema, E2ERoundSchema, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets, proposeE2ESetup, WEB_API_RUNTIME_PROFILE_ID, verifyE2ESourceSnapshot, verifyE2ESetupProposal, CHANNEL_TURN_REQUEST_MAX, AGENTX_PROTOCOL_VERSION, CheckReportSchema, LatestChecksSchema, PULL_REQUEST_BODY_MAX_CHARS, checksForSection, StandingFailuresSchema, checksMakeDraft, checksSection, nextStandingFailures, type StandingFailure, plainPageRefs, canonicalJson, taskResultChecks, type CheckEntry, type LatestChecks, CONNECTOR_SECRET_PREFIX, ChannelTurnSchema, DEVELOPER_TASK_OWNER_ISSUER, sharedTaskKey, type SharedTaskRecord, ConnectorCallRequestSchema, GitHubMcpRequestSchema, OperationRequestSchema, PullRequestRequestSchema, PullRequestLifecycleRequestSchema, PullRequestLifecycleResultSchema, PullRequestResultSchema, ProjectDefinitionSchema, type ClientRepositoriesResponse, approvedToolCount, githubConnectorOf, presentedNameProblems, toolBudget, TOOL_LIMIT, TOOL_WARNING_THRESHOLD, legacyProjectFields, SLACK_THREAD_OWNER_ISSUER, SlackChannelBindingSchema, channelBindingAttributes, channelBindingFromSlack, SlackChannelIdSchema, SlackMessageTimestampSchema, SlackRequesterSchema, SlackTaskAnswerRequestSchema, SlackThreadNoteAnsweredRequestSchema, SlackCommentAnsweredRequestSchema, SlackThreadSchema, SlackTeamIdSchema, WorkspaceClosePreflightResultSchema, WorkspaceInstanceSchema, agentXError, parseSlackThreadSubject, slackThreadSubject, slackThreadUrl, unhandledDeploymentMode, workspaceRecordFields, type Operation, type OperationRequester, type OperationStatus, type ChannelTurn, type CodeBuildCheckResult, type CodeBuildGateDefinition, codeBuildGatesOf, type ProjectDefinition, type ProjectCommand, type RegistrationPreflight, type PullRequestLifecycleResult, type SlackChannelBinding, type SlackRequester, type SlackThread, type SlackThreadPrepareResult, type SlackThreadWorkspaceResult, type SlackWorkspaceCloseCompleteResult, type SlackWorkspaceCloseStartResult, type ThreadConnector, type WorkerInvocation, type WorkspaceInstance, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_FEEDBACK_REVIEW_ANSWER_ARTIFACT, cleanDisplayName, redactAndCap, redactText, DISPLAY_NAME_MAX_ENCODED_LENGTH, orgProjectCatalogKey, type OrgId, type ChannelMembersRequest, type AdminChangePressEvent, INDEX_EXPIRY_ATTRIBUTE, indexExpiresAt, sameJsonContent, type E2ESourceSnapshot, type E2ESetupProposal, type E2EPolicy, E2E_AGENT_UNAVAILABLE_REASONS, E2E_DEFAULT_MODEL_ROUTE_ID, E2E_MODEL_ROUTE_CHANGED_REAPPROVE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, WorkerInvocationSchema, EVAL_PLAN_DELIVERY_ACTION } from "@agentx/contracts";
 import { selectE2EExecutionPlan } from "@agentx/contracts/e2e-execution-plan";
 import { compileE2EScenarios, collectE2EActualCliRun, e2eSnapshotSourceDigest, parseE2EFirstPartyCapture, e2ePrivateTransferMaxBytes } from "@agentx/verifier";
 import type { AuthenticatedIdentity } from "../auth.js";
@@ -79,8 +79,6 @@ import { verifyProjectSetupCapability } from "./project-setup-capability.js";
 import { issueProjectSetupCapability } from "./project-setup-capability.js";
 import { deriveProjectSetupSourceSmoke } from "../e2e/project-setup-source-smoke.js";
 import { e2eRegisteredRuntimeKey, readReadyE2ERuntimeProfiles } from "./e2e-runtime-readiness.js";
-import { planSetupAccountWrites } from "./e2e-account-registry.js";
-import { E2EAccountRegistryError } from "../e2e/application-account-registry.js";
 import { isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop } from "./slack-core-stop.js";
 import {
   TERMINAL, getItem, issueCapability, operationKey, operationRecord, outboxRecord, publicOperation, requestCancellation, requireOperation,
@@ -89,7 +87,6 @@ import {
 import { developerFooter, inertName, taskKey, taskOwnerKey, taskOwnerSubject, taskPointerKey, type DeveloperTaskPointerRecord, type DeveloperTaskRecord, type StoredEvent } from "../developer/task-records.js";
 import { limitReached, readWorkspaceLimits } from "../developer/limits.js";
 import { AWS_TEMPORARY_MESSAGE, GATED_TASK_PULL_REQUEST_ACTION_REFUSAL, GATED_TASK_PULL_REQUEST_REFUSAL, GATED_TASK_TURN_REFUSAL, UNEXPECTED_REQUEST_MESSAGE, hashJson, isConditional, isTemporaryAwsError, workerPrompt } from "./broker-shared.js";
-import { isExactFeatureE2ESourceSnapshot } from "../e2e/feature-plan-planning-context.js";
 import { assertNoRequalifyHold, rethrowAsDeferredIfHeld, requalifyHoldFence, requalifySetupWorkRow } from "../e2e/requalify-hold.js";
 
 
@@ -1349,24 +1346,6 @@ async function resolveRegistrationSetupApproval(
   return { setupApprovalBinding, setupApprovedAt, setupRuntimeAdmission };
 }
 
-async function readRegistrationAccountSetup(
-  dependencies: AwsBrokerDependencies,
-  record: RegisteredProjectRecord,
-  definition: ProjectDefinition,
-  setupApprovalBinding: RegisteredProjectRecord["setupApproval"],
-  setupApprovedAt: string,
-): Promise<{ snapshot: E2ESourceSnapshot; approvedAt: string; proposalSha256: string } | undefined> {
-  // Owner decision D5 (Task 3.1): registering the setup is the step that makes it effective, so it registers the project's synthetic test accounts too, in the transaction
-  // that stores the revision. The setup is the one this registration binds (the registering administrator's own approved proposal for this project), never another.
-  if (setupApprovalBinding?.decision !== "approve" || definition.e2e === undefined || setupApprovedAt === "") return undefined;
-  const repository = definition.repositories[0]!;
-  const repositoryParts = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(repository.url);
-  const setup = await readApprovedSetupSource(dependencies, record, E2EPolicySchema.parse(definition.e2e), repository,
-    repositoryParts?.[1] && repositoryParts[2] ? `${repositoryParts[1]}/${repositoryParts[2]}` : undefined);
-  if (!setup.ok) throw agentXError("PROJECT_REVISION_MISMATCH", `the approved setup could not be read to register the project's test accounts: ${setup.reason}`);
-  return { snapshot: setup.snapshot, approvedAt: setupApprovedAt, proposalSha256: setupApprovalBinding.proposalSha256 };
-}
-
 function assertImmutableProjectMatch(
   stored: RegisteredProjectRecord,
   inCompany: (row: unknown) => boolean,
@@ -1457,9 +1436,6 @@ async function handleRegistrationCommitConflict(
     repairCatalogPointerFromHistory: () => Promise<void>;
     readCatalogSnapshot: () => Promise<Awaited<ReturnType<typeof readNamedCompanyCatalogSnapshot>>>;
     snapshot: Awaited<ReturnType<typeof readNamedCompanyCatalogSnapshot>>;
-    accountSetup: { snapshot: E2ESourceSnapshot; approvedAt: string; proposalSha256: string } | undefined;
-    planAccounts: () => Promise<{ items: TransactItems; written: number; planKey: string }>;
-    accountsPlanKey: string;
     judgeAuthority: (newestRevision: number) => Promise<"first" | "administrator" | "takeover">;
     authority: "first" | "administrator" | "takeover";
     isLastAttempt: boolean;
@@ -1478,11 +1454,9 @@ async function handleRegistrationCommitConflict(
   const refreshed = await context.readCatalogSnapshot();
   const advanced = refreshed.newestRevision > context.snapshot.newestRevision
     || (refreshed.catalog?.latestRevision ?? 0) > (context.snapshot.catalog?.latestRevision ?? 0);
-  // Another registration may have moved an account under this one: plan again (a stale setup is refused then) rather than give up.
-  const accountsMoved = context.accountSetup !== undefined && (await context.planAccounts()).planKey !== context.accountsPlanKey;
   // The registrant's standing may have changed under this attempt (the membership removed or downgraded outside the API, the project registered by a rival): refused here, not as a catalog conflict.
   const authorityMoved = (await context.judgeAuthority(refreshed.newestRevision)) !== context.authority;
-  if ((!advanced && !accountsMoved && !authorityMoved) || context.isLastAttempt) {
+  if ((!advanced && !authorityMoved) || context.isLastAttempt) {
     throw agentXError("PROJECT_REVISION_MISMATCH", "project revision registration could not commit against the current catalog");
   }
   return undefined;
@@ -1508,8 +1482,6 @@ async function commitProjectRegistration(
     repairCatalogPointerFromHistory: () => Promise<void>;
     judgeAuthority: (newestRevision: number) => Promise<"first" | "administrator" | "takeover">;
     setupAdmissionRows: { transactionItems: Array<Record<string, unknown>> } | undefined;
-    accountSetup: { snapshot: E2ESourceSnapshot; approvedAt: string; proposalSha256: string } | undefined;
-    planAccounts: () => Promise<{ items: TransactItems; written: number; planKey: string }>;
     nameClaimWrites: TransactItems;
   },
 ): Promise<{ project: Omit<RegisteredProjectRecord, "pk" | "sk">; duplicate: boolean; ownershipTakenOver: boolean }> {
@@ -1522,15 +1494,12 @@ async function commitProjectRegistration(
     // An existing project changes (its test accounts included) only at the hand of one of its administrators, or of an instance administrator who takes it over explicitly.
     // Judged against the project as it is on this attempt: an administrator who raced a first registration and lost finds the project there on the next one.
     const authority = await context.judgeAuthority(snapshot.newestRevision);
-    const accounts = await context.planAccounts();
     let corePlan: Awaited<ReturnType<typeof planRegistrationCoreWrites>>;
     try {
       corePlan = await planRegistrationCoreWrites({ tableName: dependencies.tableName, documentClient: context.companyBudget.client }, context.ownCompany, context.record, snapshot);
     } catch {
       throw agentXError("PROJECT_REVISION_MISMATCH", await coreCopyRefusalWords({ tableName: dependencies.tableName, documentClient: context.companyBudget.client }, context.record.companyId, context.definition.name));
     }
-    // One transaction holds at most 100 items; the project revision, its membership, the catalog and the setup admission take the rest.
-    if (accounts.items.length > 60) throw agentXError("CONFIG_INVALID", "the setup declares more synthetic test accounts than one registration can store");
     try {
       await dependencies.documentClient.send(new TransactWriteCommand({ TransactItems: [
         { Put: { TableName: dependencies.tableName, Item: context.record, ConditionExpression: "attribute_not_exists(pk)" } },
@@ -1538,7 +1507,6 @@ async function commitProjectRegistration(
         // Spec 025 A3: the admin project list reads this row instead of scanning the table.
         ...(updateCatalog ? [registrationCatalogUpdateItem(dependencies, context.ownCompany, context.definition.name, latestRevision, context.now, corePlan.incarnationRevision, snapshot)] : []),
         ...(context.setupAdmissionRows?.transactionItems ?? []),
-        ...accounts.items,
         ...corePlan.writes, ...context.nameClaimWrites,
       ] }));
       const ownershipTakenOver = authority === "takeover";
@@ -1550,8 +1518,7 @@ async function commitProjectRegistration(
       const winner = await handleRegistrationCommitConflict(dependencies, error, {
         key: context.key, inCompany: context.inCompany, definition: context.definition, runtimeBinding: context.runtimeBinding,
         setupApprovalBinding: context.setupApprovalBinding, repairCatalogPointerFromHistory: context.repairCatalogPointerFromHistory,
-        readCatalogSnapshot: context.readCatalogSnapshot, snapshot, accountSetup: context.accountSetup,
-        planAccounts: context.planAccounts, accountsPlanKey: accounts.planKey, judgeAuthority: context.judgeAuthority,
+        readCatalogSnapshot: context.readCatalogSnapshot, snapshot, judgeAuthority: context.judgeAuthority,
         authority, isLastAttempt: attempt + 1 === maxRegistrationAttempts,
       });
       if (winner !== undefined) return { project: withoutKeys(winner), duplicate: true, ownershipTakenOver: false };
@@ -1603,7 +1570,7 @@ async function registerProject(
   if (definition.e2e !== undefined || setupApproval !== undefined) throw agentXError("FORBIDDEN", NAMED_COMPANY_SETUP_APPROVAL_REFUSED);
   /** A stored revision is this registration's company's by its own partition (a row there may leave its company out). */
   const inCompany = (row: unknown) => row !== null && typeof row === "object" && ownPartitionRow(row as Record<string, unknown>, ownCompany);
-  const { setupApprovalBinding, setupApprovedAt, setupRuntimeAdmission } = await resolveRegistrationSetupApproval(dependencies, identity, definition, runtimeBinding, setupApproval);
+  const { setupApprovalBinding, setupRuntimeAdmission } = await resolveRegistrationSetupApproval(dependencies, identity, definition, runtimeBinding, setupApproval);
   let setupExecutionCreated = false;
   let ownershipTakenOver = false;
   const budget = toolBudget(approvedToolCount(definition));
@@ -1662,19 +1629,11 @@ async function registerProject(
     ? await createProjectSetupAdmissionRows(dependencies, identity, record, setupApprovalBinding, setupRuntimeAdmission)
     : undefined;
   setupExecutionCreated = setupAdmissionRows !== undefined;
-  const accountSetup = await readRegistrationAccountSetup(dependencies, record, definition, setupApprovalBinding, setupApprovedAt);
-  const planAccounts = async () => {
-    if (accountSetup === undefined) return { items: [] as TransactItems, written: 0, planKey: "" };
-    try { return await planSetupAccountWrites(dependencies, { orgId: LEGACY_E2E_COMPANY, projectId: definition.name, snapshot: accountSetup.snapshot, setup: accountSetup, now: Date.now() }); }
-    catch (error) {
-      if (error instanceof E2EAccountRegistryError) throw agentXError("PROJECT_REVISION_MISMATCH", error.message);
-      throw error;
-    }
-  };
+  // #1650: no test accounts are registered here. A definition with `e2e` is refused above, so the old placeholder-company account plan never ran.
   const committed = await commitProjectRegistration(dependencies, identity, {
     key, record, definition, runtimeBinding, setupApprovalBinding, takeover, companyId, ownCompany, grantCompanyId,
     companyBudget, now, inCompany, readCatalogSnapshot, repairCatalogPointerFromHistory, judgeAuthority,
-    setupAdmissionRows, accountSetup, planAccounts, nameClaimWrites,
+    setupAdmissionRows, nameClaimWrites,
   });
   ownershipTakenOver = committed.ownershipTakenOver;
   return respond(committed.project, committed.duplicate, preflight);
@@ -4172,57 +4131,6 @@ async function taskOperationParts(
     },
   };
   return { operation, outbox: outboxRecord(workspace, invocation), fence };
-}
-
-/**
- * The approved setup's source snapshot and proposal, decoded from the stored proposal artifact and independently verified against the registered
- * project, repository, policy and approval digests. Never the prepared checkout, and never trusted beyond what verification re-derives; a stored
- * proposal that cannot be verified is a reason, not a snapshot.
- */
-async function readApprovedSetupSource(dependencies: AwsBrokerDependencies, project: RegisteredProjectRecord, policy: E2EPolicy,
-  repository: { url: string; name: string }, expectedRepositoryId: string | undefined):
-  Promise<{ ok: true; snapshot: E2ESourceSnapshot; setupProposal: E2ESetupProposal; setupApproval: PlanApprovalRef } | { ok: false; reason: string }> {
-  const setupApproval = project.setupApproval;
-  if (setupApproval?.decision !== "approve") return { ok: false, reason: "the pinned project has no approved setup" };
-  try {
-    const stored = await readStoredText(dependencies.s3, dependencies.artifactBucketName, setupApproval.proposalRef, MAX_SETUP_PROPOSAL_BYTES);
-    if (stored === undefined || createHash("sha256").update(stored, "utf8").digest("hex") !== setupApproval.proposalSha256) {
-      return { ok: false, reason: "the approved setup proposal is missing or does not match its approval digest" };
-    }
-    const artifact: unknown = JSON.parse(stored);
-    if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) return { ok: false, reason: "the approved setup proposal is not an object" };
-    const record = artifact as Record<string, unknown>;
-    const rawSnapshot = record.snapshot;
-    if (!(record.schemaVersion === "project-setup-source-proposal/v1" && record.issuerOwnerKey === project.registeredBy
-      && record.repositoryUrl === repository.url && sameJsonContent(record.policy, policy)
-      && record.identityMapping && typeof record.identityMapping === "object" && !Array.isArray(record.identityMapping)
-      && (record.identityMapping as Record<string, unknown>).registeredRepositoryId === repository.name
-      && rawSnapshot && typeof rawSnapshot === "object" && !Array.isArray(rawSnapshot))) {
-      return { ok: false, reason: "the approved setup proposal does not belong to this project, repository and policy" };
-    }
-    const sourceRecord = rawSnapshot as Record<string, unknown>;
-    const rawSources = sourceRecord.sources;
-    if (!Array.isArray(rawSources)) return { ok: false, reason: "the approved setup proposal holds no source snapshot" };
-    const sources = rawSources.map((raw) => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("invalid stored source record");
-      const source = raw as Record<string, unknown>;
-      if (typeof source.path !== "string" || typeof source.sha256 !== "string" || typeof source.bytesBase64 !== "string" || source.kind !== "blob") {
-        throw new Error("invalid stored source record");
-      }
-      return { path: source.path, sha256: source.sha256, bytes: Buffer.from(source.bytesBase64, "base64"), kind: "blob" as const };
-    });
-    const decoded = { ...sourceRecord, sources } as unknown as E2ESourceSnapshot;
-    const setupProposal = verifyE2ESetupProposal(E2ESetupProposalSchema.parse(record.proposal), decoded, decoded.candidate);
-    if (!(expectedRepositoryId !== undefined && isExactFeatureE2ESourceSnapshot(decoded, expectedRepositoryId, decoded.commitSha)
-      && decoded.candidate.digest === setupApproval.candidateDigest && setupProposal.candidateDigest === setupApproval.candidateDigest)) {
-      return { ok: false, reason: "the approved setup snapshot does not match the registered repository and its approved candidate" };
-    }
-    return { ok: true, snapshot: decoded, setupProposal,
-      setupApproval: { artifactId: `setup-proposal-${setupApproval.proposalSha256}`, digest: createHash("sha256").update(canonicalJson(E2ESetupProposalSchema.parse(setupProposal)), "utf8").digest("hex") } };
-  } catch {
-    // A stored setup snapshot that cannot be independently verified is not planner context and not approval authority.
-    return { ok: false, reason: "the approved setup snapshot could not be read and verified" };
-  }
 }
 
 /** Whether the workspace belongs to a developer task with the gated workflow. */

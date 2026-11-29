@@ -8,7 +8,7 @@ const change = (pk: string, after: Record<string, unknown> = {}, before?: Record
 
 describe("companyOfChange", () => {
   it.each([
-    [change(contracts.companyScoped(A, "row")), A], [change("old", { companyId: A }), A], [change("old", { orgId: B }), B], [change("old"), contracts.IMPLICIT_COMPANY_ID],
+    [change(contracts.companyScoped(A, "row")), A], [change("old", { companyId: A }), A], [change("old", { orgId: B }), B], [change("old"), undefined],
     [change(contracts.companyScoped(A, "row"), { companyId: B }), undefined], [change("old", { companyId: "bad-canary" }), undefined],
     [change("old", { companyId: A, orgId: B }), undefined], [change("old", { companyId: A }, { companyId: B }), undefined],
     [change("ORG#bad#row"), undefined], [change("ORG##row"), undefined], [change("old", { companyId: null }), undefined],
@@ -17,7 +17,7 @@ describe("companyOfChange", () => {
 });
 
 for (const backend of ["memory", "dynamo"] as const) describe(`company view on ${backend}`, () => {
-  it("delivers only the owner in order, reports ambiguity, and keeps legacy implicit rows", async () => {
+  it("delivers only the owner in order, reports ambiguity, and gives an unowned row to no company (#1650)", async () => {
     const dynamo = backend === "dynamo" ? dynamoWorld() : undefined;
     const memory = new MemoryDocumentStore();
     const store = dynamo?.store ?? memory;
@@ -25,7 +25,7 @@ for (const backend of ["memory", "dynamo"] as const) describe(`company view on $
     const errors: unknown[] = [];
     const subs: contracts.ChangeSubscription[] = [];
     try {
-      for (const companyId of [A, B, contracts.IMPLICIT_COMPANY_ID]) {
+      for (const companyId of [A, B]) {
         heard.set(companyId, []);
         subs.push(await ports.companyChangeFeed(store.changes!, companyId, (event) => errors.push(event)).subscribe(companyId, async (batch) => {
           expect(batch.length).toBeGreaterThan(0); heard.get(companyId)!.push(...batch);
@@ -36,8 +36,8 @@ for (const backend of ["memory", "dynamo"] as const) describe(`company view on $
       else await memory.settled();
       expect(heard.get(A)?.map((c) => c.after?.marker)).toEqual(["A1", "A2"]);
       expect(heard.get(B)?.map((c) => c.after?.marker)).toEqual(["B1"]);
-      expect(heard.get(contracts.IMPLICIT_COMPANY_ID)?.map((c) => c.key.pk)).toEqual(["legacy"]);
-      expect(errors).toEqual(["company_change.ambiguous", "company_change.ambiguous", "company_change.ambiguous"]);
+      // Each company's view reports the unowned row and the contradictory one.
+      expect(errors).toEqual(Array.from({ length: 4 }, () => "company_change.ambiguous"));
       expect(JSON.stringify(errors)).not.toContain(B);
     } finally { for (const sub of subs) await sub.stop(); }
   });

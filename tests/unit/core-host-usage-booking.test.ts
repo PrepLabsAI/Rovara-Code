@@ -3,7 +3,7 @@ import { createUsageCheckpointer } from "../../packages/worker/src/usage.js";
 // once, and never at $0 when it cannot be priced: an unknown model is charged the cautious price, a higher reported cost wins, and an unreadable report makes the day's spend unknown.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, type OrgId } from "@agentx/contracts";
+import type { OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 import { CAPABILITY_HEADER, createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
@@ -153,7 +153,7 @@ describe("the broker root's money wiring (one company's runtime)", () => {
   it("refuses another company's operation, books its own over the registry's store and hosted meter, and sweeps its own holds", async () => {
     const store = new MemoryDocumentStore();
     const modules = hostedSecurityModules({ env: {}, identity: { membershipOf: async () => undefined, displayNameOf: async () => undefined }, runStopWired: true });
-    const registry = await buildCoreRegistry({ modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => store }), ...modules], context: { installCompanyId: IMPLICIT_COMPANY_ID, now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [] });
+    const registry = await buildCoreRegistry({ modules: [coreAdapter({ point: "storage", name: "memory", owner: "test", create: () => store }), ...modules], context: { now: () => NOW, env: {}, clients: {}, log: () => undefined }, areas: [] });
     const money = coreMoneyWiring(registry, COMPANY_A_ID, () => NOW);
     const operation = { id: randomUUID(), workspaceId: randomUUID(), companyId: COMPANY_B_ID } as unknown as OperationRecord;
     const taskId = randomUUID();

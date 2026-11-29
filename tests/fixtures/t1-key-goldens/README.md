@@ -20,9 +20,9 @@ appearance across the entire capture (including nested JSON and partition
 keys), preserving equality and length. Case changes remain observable.
 Raw placeholder collisions are refused. Replay consumers use
 `materializeT1Golden` to reconstruct deterministic, shape-correct synthetic
-hashes at runtime, without storing raw digests. The legacy run preloads the base's start
-snapshot and completes dispatch, results, a new step and close entirely in
-its original legacy workspace partition. Fixtures read no git history.
+hashes at runtime, without storing raw digests. The legacy run (the base's start snapshot completed
+in its original unscoped workspace partition) was removed with that fallback
+in #1650. Fixtures read no git history.
 
 Run lifecycle.test.ts and readers.test.ts via ci-like-test.sh with
 --maxWorkers=2. T1_CAPTURE_BASE_GOLDENS=1 is a base-only capture helper;

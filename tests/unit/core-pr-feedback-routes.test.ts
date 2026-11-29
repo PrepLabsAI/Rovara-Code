@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeveloperTaskBroker, MAYA, bearerFor } from "../support/developer-task-broker.js";
 
+import { ORG } from "../support/service-host.js";
 it.each([
   ["GET", "feedback"], ["POST", "feedback-decision"], ["POST", "feedback-retry"], ["POST", "keep-pull-requests"],
 ])("a retired-engine %s %s request answers exactly as missing, with no feedback side effect", async (method, route) => {
@@ -471,7 +472,7 @@ it("complete hosted feedback selects the company-scoped active operation and ign
   await w.h.store.put({ item: toDocument(w.task) });
   const stamp = (await w.h.store.get(coreTaskMarkKey(w.task.taskId)))!;
   await w.h.store.put({ item: { ...stamp, orgId: companyId } });
-  const original = (await w.h.store.get({ pk: `WORKSPACE#${w.task.workspaceId}`, sk: "META" }))!;
+  const original = (await w.h.store.get(workspaceKey(ORG, w.task.workspaceId)))!;
   await w.h.store.put({ item: { ...original, ...workspaceKey(companyId, w.task.workspaceId), companyId, orgId: companyId, activeOperationId: w.operation.id } });
   const decoy = "00000000-0000-4000-8000-000000000000";
   await w.h.store.put({ item: { ...toDocument(w.operation), ...operationKey(companyId, w.task.workspaceId, decoy), id: decoy, companyId, status: "FAILED", workflowMode: "PLAN" } });

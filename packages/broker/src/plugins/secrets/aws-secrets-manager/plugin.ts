@@ -3,13 +3,13 @@
 //   { "point": "secrets", "name": "aws-secrets-manager", "module": "@agentx/broker/plugins/secrets-aws",
 //     "settings": { "region": "us-west-2", "profile": "rovara-secrets", "namePrefix": "rovara/" } }
 // A reference is then `{ "awsSecret": "github" }` (reads `rovara/github`). The identity needs secretsmanager:GetSecretValue on `<prefix>*` (and kms:Decrypt on a customer key, if the secrets use one).
-// A HOSTED setup sets `namePrefix` to its environment path and `hosted: true` for all three company families and implicit ownership of legacy names. Explicit companyPaths is also supported.
+// A HOSTED setup sets `namePrefix` to its environment path and `hosted: true` for all three company families; an old name without a company part belongs to no company (#1650). Explicit companyPaths is also supported.
 // The host supplies per-company sessions through clientFor; wiring that host belongs to R2. With both options absent, the original single-owner behavior is unchanged.
 // A configured `secrets` plug-in is the source of truth (docs/ports.md): Code's model keys and GitHub token ask `{ "env" }` and `{ "key" }`, which this adapter does not know, so name those
 // sources in the adapters that read them, or keep Code's own `secrets` adapter.
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { z } from "zod";
-import { IMPLICIT_COMPANY_ID, type PluginModule } from "@agentx/contracts";
+import type { PluginModule } from "@agentx/contracts";
 import type { AwsCredentialLoaders } from "../../model-provider/bedrock/credentials.js";
 import { readPluginSettings } from "../../module-support.js";
 import { AwsIdentitySettingsShape, ONE_AWS_IDENTITY, awsCredentialsFor, hasOneAwsIdentity } from "../../aws-identity.js";
@@ -46,10 +46,7 @@ export function secretsManagerSecretsPlugin(options: SecretsManagerPluginOptions
         return client;
       });
       const companyPaths = settings.companyPaths ?? (settings.hosted === true ? COMPANY_SECRET_PATHS : undefined);
-      const store = createSecretsManagerSecretStore({ namePrefix: settings.namePrefix, clientFor,
-        ...(companyPaths === undefined ? {} : { companyPaths }),
-        ...(settings.hosted === true ? { unscopedNamesBelongTo: IMPLICIT_COMPANY_ID } : {}),
-      });
+      const store = createSecretsManagerSecretStore({ namePrefix: settings.namePrefix, clientFor, ...(companyPaths === undefined ? {} : { companyPaths }) });
       return {
         // The adapter's refusals are fixed sentences; they are shown as Code's own (`LocalSecretError`), which callers show as they are.
         read: async (companyId, ref) => {

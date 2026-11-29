@@ -32,13 +32,13 @@ it("fails closed: nightly missing project and resolver failure never read or ret
 });
 
 import { createProjectCompanyResolver } from "../../packages/broker/src/core/test-env/nightly-wiring.js";
-it("the project resolver reads the stored company and only absent fields mean implicit", async () => {
+it("the project resolver reads the stored company; a record with none resolves to no company (#1650)", async () => {
   const store = new MemoryDocumentStore();
   const resolver = createProjectCompanyResolver(async (project) => store.get({ pk: "PROJECTS", sk: project }));
   await store.put({ item: { pk: "PROJECTS", sk: "old" } });
   await store.put({ item: { pk: "PROJECTS", sk: "new", companyId: B } });
   await store.put({ item: { pk: "PROJECTS", sk: "bad", companyId: null } });
-  expect(await resolver("old")).toBe(A); expect(await resolver("new")).toBe(B); expect(await resolver("bad")).toBeUndefined(); expect(await resolver("missing")).toBeUndefined();
+  expect(await resolver("old")).toBeUndefined(); expect(await resolver("new")).toBe(B); expect(await resolver("bad")).toBeUndefined(); expect(await resolver("missing")).toBeUndefined();
 });
 it("bound nightly refuses malformed claimed company without a retry or environment read", async () => {
   const h = await nightlyWorld(); const read = vi.spyOn(h.store, "get");

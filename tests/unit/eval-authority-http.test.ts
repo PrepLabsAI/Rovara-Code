@@ -119,7 +119,7 @@ describe("anything but the exact answer is spend not approved (fail closed)", ()
 describe("turned on by ROVARA_CORE_MODEL_GATEWAY_URL", () => {
   const ENV = { [CORE_MODEL_GATEWAY_URL_VARIABLE]: `${GATEWAY}/`, [CORE_AGENT_MODEL_VARIABLE]: "claude-sonnet-5-5" };
   const tokens = () => ({ signer: taskKeySigner(signing({ rovara_purpose: undefined })), issuer: ISSUER });
-  const context = (env: NodeJS.ProcessEnv): CoreAdapterContext => ({ installCompanyId: ORG_A, now: () => new Date(NOW), env, clients: {}, log: () => undefined });
+  const context = (env: NodeJS.ProcessEnv): CoreAdapterContext => ({ now: () => new Date(NOW), env, clients: {}, log: () => undefined });
 
   it("no URL (or a broken one, or no task-token signer) means no adapter", () => {
     expect(evalReservationModules({}, tokens)).toEqual([]);

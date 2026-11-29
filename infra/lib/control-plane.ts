@@ -962,16 +962,13 @@ export class ControlPlaneStack extends Stack {
     const companySignIn = new CompanySignInGrants(this, "CompanySignInSwitch");
     const slackCompany = new SlackCompanyWorkspaces(this, "SlackCompanyMode", { naming });
     if (slackCompany !== undefined) {
-      // The Slack Lambda and the channel API's Slack router: the team's binding and company, the linked person (company-scoped link row, sign-in membership below), the
-      // project's revisions (company check) and the company's token. Reads only: link notices and codes are written by the broker (#126 holds).
+      // The Slack Lambda and the channel API's Slack router: the team's binding and company, the linked person (company-scoped link row, sign-in membership below) and the
+      // company's token. Reads only: link notices and codes are written by the broker (#126 holds). #1650: no unscoped `PROJECT#*` read; a project's company comes from the
+      // company's own revisions (ReadCompanyProjectRevisions below).
       for (const [id, fn] of [["SlackIngress", slackIngress], ["ChannelApi", channelAdapters.ingress]] as const) {
         slackCompany.grant(id, fn.role!, [
           slackCompany.tokenRead(),
           slackCompany.stateReads(state, "ReadSlackWorkspaceBindingsAndLinks", [...SLACK_BINDING_READ_KEYS, "ORG#*#CHANNEL_LINK#slack/*"]),
-          // Only a revision's company (company-check.ts recordInCompany): never a project's definition or runtime binding.
-          new iam.PolicyStatement({ sid: "ReadProjectCompany", actions: ["dynamodb:Query"], resources: [state.tableArn],
-            conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["PROJECT#*"] }, "ForAllValues:StringEquals": { "dynamodb:Attributes": ["pk", "sk", "companyId"] },
-              StringEqualsIfExists: { "dynamodb:Select": "SPECIFIC_ATTRIBUTES" }, Null: { "dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false" } } }),
         ]);
       }
       // DEC 254zzz80 (R2-F1, owner-approved): the Slack Lambda reads a NAMED company's channel binding in the company's own partition (ORG#<company>#SLACK_BINDING#<team>), for the
