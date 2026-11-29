@@ -9,8 +9,8 @@ import { GATEWAY_COMPANY_KEY_PREFIX, GATEWAY_LEDGER_INDEXES, GATEWAY_METER_INDEX
 import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
-import { binding, check, type CapFailure } from "./limits.js";
-import { checkRunReceipt, fitMicros, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validRunScope } from "./meter.js";
+import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
+import { checkRunReceipt, fitMicros, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
 import type { BillLine, Fit, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -222,20 +222,12 @@ export class DynamoMeter implements Meter {
       update: e => `SET ${Object.entries(stop).map(([key, value]) => `${e.name(key)} = ${e.value(value as Plain)}`).join(", ")}` });
   }
   async reserve(input: ReserveInput): Promise<ReserveResult> {
-    if (record(input) === undefined || !validScope(input.scope) || !validCaps(input.caps) || !whole(input.estimateMicros)) return { ok: false, reason: "busy" };
+    if (!validReserveShape(input) || !validReserveParts(input)) return { ok: false, reason: "busy" };
     const { scope, caps, estimateMicros } = input;
     // What the call must still fit under each cap (meter.ts `fitMicros`): the same number in the check below and in the conditional write, or the two disagree and the call answers busy.
     const fit = fitMicros(input.fit, estimateMicros);
-    if (input.routeClass !== undefined && !validRouteClass(input.routeClass)) return { ok: false, reason: "busy" };
-    if (input.customerSource !== undefined && !validCustomerSource(input.customerSource)) return { ok: false, reason: "busy" };
     const customerSource = input.customerSource ?? receiptCustomerSource(input.charge?.receipt);
     if (customerSource !== undefined && (!validRouteClass(input.routeClass) || !validCustomerSource(customerSource) || (input.charge !== undefined && receiptCustomerSource(input.charge.receipt) !== customerSource))) return { ok: false, reason: "busy" };
-    if (input.appliedMaxOutputTokens !== undefined && (!whole(input.appliedMaxOutputTokens) || input.appliedMaxOutputTokens < 1)) return { ok: false, reason: "busy" };
-    if (input.provisional !== undefined && !validProvisionalContext(input.provisional)) return { ok: false, reason: "busy" };
-    if (input.fit !== undefined && input.fit !== "reserve" && input.fit !== "spend-first") return { ok: false, reason: "busy" };
-    if (input.line !== undefined && !validLine(input.line)) return { ok: false, reason: "busy" };
-    if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return { ok: false, reason: "busy" };
-    if (input.run !== undefined && (!validRunScope(input.scope, input.run.operationId) || (input.charge !== undefined && input.charge.receipt.operationId !== input.run.operationId))) return { ok: false, reason: "busy" };
     // Fail closed: a combined meter without the combined company cap holds nothing.
     if (this.#combined !== undefined && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
     // The environment's "runs are indexed since" marker exists before the first run item does (a failure here never refuses the call: the next reserve, or the first read of a run, writes it).
@@ -458,7 +450,7 @@ export class DynamoMeter implements Meter {
         const row = rowOf(stored[i], target, hold.scope.cid);
         if (stored[i] === undefined || row.company !== hold.scope.cid || ![row.committed - hold.estimate + actualMicros, row.spentMicros + spend, row.estimatedMicros + extraEstimated].every(whole) || row.reservedMicros < hold.estimate) throw new Error("settlement unavailable");
         // A spend-first hold records the true bill above the cap and sets no latch (and so needs no "spent <= cap - actual" condition): the next call is stopped by the one-micro fit.
-        const capOverrun = hold.fit !== "spend-first" && target.cap !== undefined && row.spentMicros + spend > target.cap;
+        const capOverrun = latches(hold.fit, target.cap, row.spentMicros + spend);
         const overrun = row.overrun || capOverrun;
         const overrunOwner = capOverrun ? estimated !== undefined && (!row.overrun || row.overrunOwner === callKey) ? callKey : "" : row.overrunOwner;
         const delta = actualMicros - hold.estimate;
@@ -543,7 +535,6 @@ export class DynamoMeter implements Meter {
       if (!whole(stored.settledMicros)) throw new Error("charge accounting unavailable");
       const priorAmount = stored.settledMicros, amount = chargeValue(r.amountMicros)!;
       const held = stored.provisionalHeld === true;
-      const spendFirst = stored.fit === "spend-first";
       const delta = amount - priorAmount, spendDelta = held ? amount : delta, release = held ? priorAmount : 0;
       const provisionalDelta = stored.estimateBasis === undefined ? 0 : (r.status === "final" ? 0 : amount) - (old.status === "final" ? 0 : priorAmount);
       const estimatedDelta = (r.status === "final" ? 0 : chargeValue(r.amountMicros)!) - (old.status === "final" || held ? 0 : priorAmount);
@@ -551,8 +542,9 @@ export class DynamoMeter implements Meter {
       const actions: TransactAction[] = targets.map((t, i) => {
         const row = rowOf(rows[i], t, r.companyId);
         if (row.company !== r.companyId || ![row.spentMicros + spendDelta, row.committed + delta, row.estimatedMicros + estimatedDelta, row.reservedMicros - release, ...(t.item === "company" ? [(row.provisionalMicros ?? 0) + provisionalDelta] : [])].every(whole)) throw new Error("charge accounting unavailable");
+        const latched = latches(stored.fit === "spend-first" ? "spend-first" : undefined, t.cap, row.spentMicros + spendDelta);
         return { kind: "Update", table: this.#table(t), key: { pk, sk: t.sk }, condition: e => `${e.name("overrun")} = ${e.value(row.overrun)} AND ` + ["spentMicros", "estimatedMicros", "reservedMicros", "committed"].map(k => `${e.name(k)} = ${e.value(row[k as "spentMicros" | "estimatedMicros" | "reservedMicros" | "committed"])}`).join(" AND "),
-          update: e => `SET ${e.name("spentMicros")} = ${e.value(row.spentMicros + spendDelta)}, ${e.name("estimatedMicros")} = ${e.value(row.estimatedMicros + estimatedDelta)}, ${e.name("reservedMicros")} = ${e.value(row.reservedMicros - release)}, ${e.name("committed")} = ${e.value(row.committed + delta)},${t.item === "company" && stored.estimateBasis !== undefined ? ` ${e.name("provisionalMicros")} = ${e.value((row.provisionalMicros ?? 0) + provisionalDelta)},` : ""} ${e.name("overrun")} = ${e.value(row.overrun || (!spendFirst && t.cap !== undefined && row.spentMicros + spendDelta > t.cap))}${!spendFirst && t.cap !== undefined && row.spentMicros + spendDelta > t.cap ? `, ${e.name("overrunOwner")} = ${e.value("")}` : ""}` };
+          update: e => `SET ${e.name("spentMicros")} = ${e.value(row.spentMicros + spendDelta)}, ${e.name("estimatedMicros")} = ${e.value(row.estimatedMicros + estimatedDelta)}, ${e.name("reservedMicros")} = ${e.value(row.reservedMicros - release)}, ${e.name("committed")} = ${e.value(row.committed + delta)},${t.item === "company" && stored.estimateBasis !== undefined ? ` ${e.name("provisionalMicros")} = ${e.value((row.provisionalMicros ?? 0) + provisionalDelta)},` : ""} ${e.name("overrun")} = ${e.value(row.overrun || latched)}${latched ? `, ${e.name("overrunOwner")} = ${e.value("")}` : ""}` };
       });
       if (stored.routeClass !== undefined && !validRouteClass(stored.routeClass)) throw new Error("charge class unreadable");
       this.#sourceSettlement(actions, pk, r, undefined, undefined, stored.routeClass);
@@ -715,7 +707,7 @@ export class DynamoMeter implements Meter {
       }
       const deltaMicros = input.realMicros - call.settledMicros;
       const estimatedDelta = input.estimated === true ? deltaMicros : -call.settledMicros;
-      const spendFirst = item.fit === "spend-first";
+      const itemFit: Fit | undefined = item.fit === "spend-first" ? "spend-first" : undefined;
       let capExceeded = false;
       // A settle in the same company between this read and the write moves the rows: re-read and try again (bounded).
       for (let attempt = 0; ; attempt++) {
@@ -736,9 +728,9 @@ export class DynamoMeter implements Meter {
           const cap = target.combined === true ? input.caps.combinedCompanyMonth : target.item === "upkeep" ? capFor.upkeep ?? target.cap : capFor[target.item];
           if (deltaMicros > 0 && cap !== undefined && row.committed + deltaMicros > cap) capExceeded = true;
           // A spend-first call's correction moves the money but never the latch (see meter.ts `correct`).
-          const latchCap = spendFirst ? undefined : cap;
+          const latchedAt = latchCap(itemFit, cap);
           return { kind: "Update", table: this.#table(target), key: { pk: where.pk, sk: target.sk },
-            update: (e) => `SET ${e.name("spentMicros")} = ${e.name("spentMicros")} + ${e.value(deltaMicros)}, ${e.name("committed")} = ${e.name("committed")} + ${e.value(deltaMicros)}, ${e.name("estimatedMicros")} = ${e.name("estimatedMicros")} + ${e.value(estimatedDelta)}${latchCap === undefined ? "" : `, ${e.name("overrun")} = ${e.value((row.overrun && row.overrunOwner !== input.callKey) || spentMicros > latchCap)}${spentMicros > latchCap && !row.overrun ? `, ${e.name("overrunOwner")} = ${e.value(input.callKey)}` : ""}`}`,
+            update: (e) => `SET ${e.name("spentMicros")} = ${e.name("spentMicros")} + ${e.value(deltaMicros)}, ${e.name("committed")} = ${e.name("committed")} + ${e.value(deltaMicros)}, ${e.name("estimatedMicros")} = ${e.name("estimatedMicros")} + ${e.value(estimatedDelta)}${latchedAt === undefined ? "" : `, ${e.name("overrun")} = ${e.value((row.overrun && row.overrunOwner !== input.callKey) || spentMicros > latchedAt)}${spentMicros > latchedAt && !row.overrun ? `, ${e.name("overrunOwner")} = ${e.value(input.callKey)}` : ""}`}`,
             // The spend and estimated parts as read (so the overrun flag and the estimated <= spent rule hold); committed may
             // have moved with other calls' holds, but stays a whole safe integer.
             condition: (e) => [`${e.name("company")} = ${e.value(call.cid)}`, `${e.name("overrun")} = ${e.value(row.overrun)}`, row.overrunOwner === undefined ? `attribute_not_exists(${e.name("overrunOwner")})` : `${e.name("overrunOwner")} = ${e.value(row.overrunOwner)}`, `${e.name("spentMicros")} = ${e.value(row.spentMicros)}`, `${e.name("estimatedMicros")} = ${e.value(row.estimatedMicros)}`,

@@ -12,7 +12,7 @@ import { priceKey, validEntry, type PriceKey } from "./price-snapshot.js";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { validCaps, type Caps } from "./caps.js";
-import { binding, check, type CapFailure } from "./limits.js";
+import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 /** The furthest ahead a hold may ask the sweep to wait (ReserveInput.sweepAfter). */
 export const SWEEP_AFTER_MAX_MS = 24 * 60 * 60_000;
@@ -171,6 +171,21 @@ export interface InMemoryMeterOptions {
   /** DEC 228c: the agent meter whose company row and overrun marker this (product) meter's holds also take. */
   combineCompanyWith?: InMemoryMeter;
 }
+/** The shape checks both meters make before taking a hold (the clock-dependent `sweepAfter` and the receipt cross-checks stay with each meter). */
+export function validReserveShape(input: ReserveInput): boolean {
+  if (record(input) === undefined || !validScope(input.scope) || !validCaps(input.caps) || !whole(input.estimateMicros)) return false;
+  if (input.routeClass !== undefined && !validRouteClass(input.routeClass)) return false;
+  if (input.customerSource !== undefined && !validCustomerSource(input.customerSource)) return false;
+  if (input.appliedMaxOutputTokens !== undefined && (!whole(input.appliedMaxOutputTokens) || input.appliedMaxOutputTokens < 1)) return false;
+  return input.fit === undefined || input.fit === "reserve" || input.fit === "spend-first";
+}
+/** The optional parts of a hold: its provisional context, billable line, review session and run. */
+export function validReserveParts(input: ReserveInput): boolean {
+  if (input.provisional !== undefined && !validProvisionalContext(input.provisional)) return false;
+  if (input.line !== undefined && !validLine(input.line)) return false;
+  if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return false;
+  return input.run === undefined || (validRunScope(input.scope, input.run.operationId) && (input.charge === undefined || input.charge.receipt.operationId === input.run.operationId));
+}
 /** Conditional transaction fake: no await between checking all rows and writing all rows. Conflict hook writes nothing. */
 export class InMemoryMeter implements Meter {
   readonly #sourceStops = new Map<string, SourceStop>();
@@ -211,19 +226,11 @@ export class InMemoryMeter implements Meter {
   #store(target: Target): Map<string, MeterRow> { return target.combined === true && this.#partner !== undefined ? this.#partner.#rows : this.#rows; }
   #row(target: Target, scope: MeterScope): MeterRow { return this.#store(target).get(target.key) ?? { item: target.item, company: scope.cid, spentMicros: 0, estimatedMicros: 0, reservedMicros: 0, committed: 0, overrun: false }; }
   async reserve(input: ReserveInput): Promise<ReserveResult> {
-    if (record(input) === undefined || !validScope(input.scope) || !validCaps(input.caps) || !whole(input.estimateMicros)) return { ok: false, reason: "busy" };
+    if (!validReserveShape(input) || !validReserveParts(input)) return { ok: false, reason: "busy" };
     const { scope, caps, estimateMicros } = input;
-    if (input.routeClass !== undefined && !validRouteClass(input.routeClass)) return { ok: false, reason: "busy" };
-    if (input.customerSource !== undefined && !validCustomerSource(input.customerSource)) return { ok: false, reason: "busy" };
     const customerSource = input.customerSource ?? receiptCustomerSource(input.charge?.receipt);
     if (customerSource !== undefined && (!validRouteClass(input.routeClass) || !validCustomerSource(customerSource) || (input.charge !== undefined && receiptCustomerSource(input.charge.receipt) !== customerSource))) return { ok: false, reason: "busy" };
-    if (input.appliedMaxOutputTokens !== undefined && (!whole(input.appliedMaxOutputTokens) || input.appliedMaxOutputTokens < 1)) return { ok: false, reason: "busy" };
     if (input.sweepAfter !== undefined && (!whole(input.sweepAfter) || input.sweepAfter > this.now() + SWEEP_AFTER_MAX_MS)) return { ok: false, reason: "busy" };
-    if (input.provisional !== undefined && !validProvisionalContext(input.provisional)) return { ok: false, reason: "busy" };
-    if (input.fit !== undefined && input.fit !== "reserve" && input.fit !== "spend-first") return { ok: false, reason: "busy" };
-    if (input.line !== undefined && !validLine(input.line)) return { ok: false, reason: "busy" };
-    if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return { ok: false, reason: "busy" };
-    if (input.run !== undefined && (!validRunScope(input.scope, input.run.operationId) || (input.charge !== undefined && input.charge.receipt.operationId !== input.run.operationId))) return { ok: false, reason: "busy" };
     // Fail closed: a combined meter without the combined company cap holds nothing.
     if (this.#partner !== undefined && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
     const clock = Math.floor(this.now() / 1000);
@@ -297,8 +304,8 @@ export class InMemoryMeter implements Meter {
     for (const target of open.targets) {
       const row = this.#row(target, open.scope); const spentMicros = row.spentMicros + spend;
       // A spend-first hold records the true bill above the cap and never latches: the next call is stopped by the one-micro fit, and a raised limit frees the row.
-      const latches = open.fit !== "spend-first" && target.cap !== undefined && spentMicros > target.cap;
-      this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latches, ...(latches ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
+      const latched = latches(open.fit, target.cap, spentMicros);
+      this.#store(target).set(target.key, { ...row, ...(target.item === "company" && held ? { provisionalMicros: (row.provisionalMicros ?? 0) + actualMicros } : {}), spentMicros, estimatedMicros: row.estimatedMicros + extraEstimated, reservedMicros: row.reservedMicros - release, committed: row.committed - open.estimate + actualMicros, overrun: row.overrun || latched, ...(latched ? { overrunOwner: estimated !== undefined && (!row.overrun || row.overrunOwner === JSON.stringify([open.scope.iss, open.scope.cid, reservation.id])) ? JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]) : "" } : {}) });
     }
     if (open.line !== undefined) {
       const callKey = JSON.stringify([open.scope.iss, open.scope.cid, reservation.id]);
@@ -373,8 +380,8 @@ export class InMemoryMeter implements Meter {
     }
     for (const t of stored.targets) {
       const scope = { iss: r.issuer, cid: r.companyId, pid: r.project, tid: r.taskId }, row = this.#row(t, scope);
-      const latches = stored.fit !== "spend-first" && t.cap !== undefined && row.spentMicros + spendDelta > t.cap;
-      this.#store(t).set(t.key, { ...row, spentMicros: row.spentMicros + spendDelta, reservedMicros: row.reservedMicros - release, ...(t.item === "company" && stored.provisional !== undefined ? { provisionalMicros: (row.provisionalMicros ?? 0) + provisionalDelta } : {}), committed: row.committed + delta, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: row.overrun || latches, ...(latches ? { overrunOwner: "" } : {}) });
+      const latched = latches(stored.fit, t.cap, row.spentMicros + spendDelta);
+      this.#store(t).set(t.key, { ...row, spentMicros: row.spentMicros + spendDelta, reservedMicros: row.reservedMicros - release, ...(t.item === "company" && stored.provisional !== undefined ? { provisionalMicros: (row.provisionalMicros ?? 0) + provisionalDelta } : {}), committed: row.committed + delta, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: row.overrun || latched, ...(latched ? { overrunOwner: "" } : {}) });
     }
     this.#latch(r, stored.routeClass);
     const pending = this.#ledger.get(callKey);
@@ -492,7 +499,7 @@ export class InMemoryMeter implements Meter {
         const cap = target.combined === true ? input.caps.combinedCompanyMonth : target.item === "upkeep" ? capFor.upkeep ?? target.cap : capFor[target.item];
         if (deltaMicros > 0 && cap !== undefined && row.committed + deltaMicros > cap) capExceeded = true;
         // A spend-first call's correction moves the money but never the latch: a late upward correction must not stop a row the admin has since raised the limit of.
-        const limit = ledger.fit === "spend-first" ? undefined : cap;
+        const limit = latchCap(ledger.fit, cap);
         this.#store(target).set(target.key, { ...row, spentMicros, committed: row.committed + deltaMicros, estimatedMicros: row.estimatedMicros + estimatedDelta, overrun: limit === undefined ? row.overrun : (row.overrun && row.overrunOwner !== input.callKey) || spentMicros > limit, ...(limit !== undefined && spentMicros > limit && !row.overrun ? { overrunOwner: input.callKey } : {}) });
       }
     }

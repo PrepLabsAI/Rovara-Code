@@ -1,4 +1,4 @@
-import type { MeterItem, ReserveResult } from "./meter.js";
+import type { Fit, MeterItem, ReserveResult } from "./meter.js";
 
 /**
  * The one place a refusal's limit is chosen (W-STOP) and the one cap arithmetic both meters use. It only compares numbers: which rows a call is held to, and their caps, come from the caller.
@@ -7,6 +7,10 @@ import type { MeterItem, ReserveResult } from "./meter.js";
 /** Narrowest first. Equal headroom names the earlier one here, whatever order the failures arrive in. `upkeep` is its own rank, after `project`, which is the order the meters have always listed their rows in. */
 const TIE_ORDER: readonly MeterItem[] = ["task", "person", "project", "upkeep", "company"];
 
+/** The cap a settle may latch the row at: none for a spend-first hold (the next call is stopped by the one-micro fit, and a raised limit frees the row at once). */
+export const latchCap = (fit: Fit | undefined, cap: number | undefined): number | undefined => fit === "spend-first" ? undefined : cap;
+/** Whether a settle that takes a row's spend to `spent` sets the sticky overrun latch. */
+export const latches = (fit: Fit | undefined, cap: number | undefined, spent: number): boolean => { const limit = latchCap(fit, cap); return limit !== undefined && spent > limit; };
 export interface CapFailure { item: MeterItem; held: boolean; headroomMicros: number; /** What the row has spent and its cap (P10): a refusal after spending says by how much it went over, from these two, never from `headroomMicros` (which counts other calls' open holds). */ spentMicros: number; capMicros: number }
 
 /**

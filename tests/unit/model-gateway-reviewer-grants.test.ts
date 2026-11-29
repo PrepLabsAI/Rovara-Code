@@ -64,6 +64,7 @@ function spyStore() {
     open: async (session) => { claimed.push(session.jti); opened.push(session); return inner.open(session); },
     debit: async (iss, cid, jti, bind, micros, at) => { claimed.push(jti); return inner.debit(iss, cid, jti, bind, micros, at); },
     giveBack: (iss, cid, jti, micros) => inner.giveBack(iss, cid, jti, micros),
+    charge: (iss, cid, jti, micros) => inner.charge(iss, cid, jti, micros),
     close: (iss, cid, jti) => inner.close(iss, cid, jti),
   };
   return { claimed, opened, inner, store };

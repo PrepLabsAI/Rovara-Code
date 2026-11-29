@@ -1,10 +1,10 @@
-// Ruling (b): the gateway CLAMPS an OpenRouter call's max_tokens to the installed row's ceiling (never refuses a larger request),
-// holds the clamped value, and still refuses what the row cannot serve (at/below the bounded-reasoning floor). Also Q4: the
-// outgoing provider object pins the proven endpoint in BOTH `order` and `only`, with no fallback.
+// Ruling (b): the gateway CLAMPS an OpenRouter call's max_tokens to the live list row's ceiling (never refuses a larger request) and holds the clamped value.
+// Also Q4: the outgoing provider object carries no route pin, no fallback, the privacy setting and the price cap at the row's own price.
 import { readdirSync, readFileSync } from "node:fs";
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { claims, now, setup, call, mint, answer } from "./model-gateway-fixture.js";
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
 import type { RunPrice } from "../../packages/model-gateway/src/model-gateway-token.js";
@@ -26,15 +26,16 @@ const piBody = (max_tokens: number, extra: Record<string, unknown> = {}) => ({
  tools: [{ name: "read", description: "Read a file", input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] }, cache_control: cacheControl }],
  ...extra,
 });
-async function world(options: { limit?: number; request?: string } = {}) {
+async function world(options: { limit?: number; request?: string; ageDays?: number } = {}) {
  const row = options.request === undefined ? tariff : { ...tariff, pricing: { ...tariff.pricing, request: options.request } };
- const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: [row] }); await prices.reload();
+ const rows = await rowsFromTariff(row, now, false, options.ageDays === undefined ? undefined : options.ageDays * 86_400_000);
+ const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
  const open = vi.fn(async () => "fixture-key");
  const keys = { connected: async () => true, keyFor: open, resolveForCharge: async () => ({ source, key: open }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
  const sources = { sourceFor: async () => "openrouter_key" as const };
- const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: [row], verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+ const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
  const runPrice = (quote.body as { runPrice: RunPrice }).runPrice; expect(runPrice).toBeDefined();
- const f = setup({ prices, agentKeys: keys, openRouterTariffs: [row], chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+ const f = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
  const sent: Record<string, unknown>[] = [];
  f.deps.agentAi = { sources, switchedOn: new Set(["openrouter"]), openrouter: { ...(options.limit === undefined ? {} : { maxOutputTokens: () => options.limit }), transport: async request => { sent.push(JSON.parse(request.body.toString()) as Record<string, unknown>); return { status: 200, body: answer() }; } } };
  const reserve = vi.spyOn(f.meter, "reserve");
@@ -74,42 +75,24 @@ it("C3: a request BELOW the ceiling (above the reasoning floor) is kept as asked
  expect(one.sent[0]).toMatchObject({ max_tokens: 1025 });
 });
 
-it.each([1024, 1000, 500, 1])("C4 (Q5): max_tokens %s is not above the bounded-reasoning floor: refused before any hold, key or send", async maxTokens => {
- const w = await world(); const sink = await run(w, piBody(maxTokens));
- expect(sink.status).toBe(400);
- expect(sink.text()).toContain("invalid_request");
- expect(w.reserve).not.toHaveBeenCalled(); expect(w.open).not.toHaveBeenCalled(); expect(w.sent).toEqual([]);
-});
-
 it("C5: the price snapshot's own output limit still wins when it is lower than the row ceiling", async () => {
  const w = await world({ limit: 1500 }); expect((await run(w, piBody(32_000))).status).toBe(200);
  expect(w.sent[0]).toMatchObject({ max_tokens: 1500 }); expect(appliedOf(w)).toBe(1500);
 });
 
-it("C7: an expired row is not served (refused before any hold); a row that expires between admission and the guard is refused by the guard, never sent unpinned; three sizes hold exactly their own output", async () => {
- const expired = await world(); expired.deps.now = () => tariff.expiresAt + 1;
- const sink = await run(expired, piBody(2048)); expect(sink.status).toBe(403);
- expect(expired.reserve).not.toHaveBeenCalled(); expect(expired.sent).toEqual([]);
- // The row ends after N clock reads: some N lands in the guard (400 invalid_request, the early refusal).
- const statuses = new Set<number>();
- for (let reads = 0; reads < 80; reads++) {
-  const w = await world(); let n = 0; w.deps.now = () => (n++ < reads ? now : tariff.expiresAt + 1);
-  const result = await run(w, piBody(2048)); statuses.add(result.status);
-  // Whatever was sent (before the row ended) is the pinned, clamped body; a call refused at admission, in the guard or at the hold sends nothing.
-  for (const request of w.sent) expect(request, `reads=${reads}`).toMatchObject({ max_tokens: CEILING, provider: { order: [tariff.route], only: [tariff.route], allow_fallbacks: false } });
-  if (result.status === 400 || result.status === 403 || result.status === 409) expect(w.sent, `reads=${reads}`).toEqual([]);
- }
- expect(statuses.has(400)).toBe(true);
+it("C7: three sizes hold exactly their own output, and a live list row is served with no age limit", async () => {
  const holds: number[] = [];
  for (const size of [1100, 1600, 2048]) { const w = await world(); await run(w, piBody(size)); holds.push(estimateOf(w)); expect(w.sent[0]).toMatchObject({ max_tokens: size }); }
  expect(holds[1]! - holds[0]!).toBe(500 * COMPLETION_MICROS);
  expect(holds[2]! - holds[1]!).toBe(448 * COMPLETION_MICROS);
+ const old = await world({ ageDays: 400 });
+ expect((await run(old, piBody(2048))).status).toBe(200);
 });
 
-it("Q4: the outgoing provider object pins the proven endpoint in order AND only, no fallback, and its caps equal the row", async () => {
+it("Q4: the outgoing provider object pins no route and no fallback, asks for no data collection, and caps the price at the row's own", async () => {
  const w = await world(); expect((await run(w, piBody(2048))).status).toBe(200);
- expect(w.sent[0]!.provider).toEqual({ order: [tariff.route], only: [tariff.route], allow_fallbacks: false, require_parameters: true, max_price: { prompt: 1, completion: 2, request: 0.001 } });
- expect(w.sent[0]!.reasoning).toEqual({ enabled: true, max_tokens: 1024 });
+ expect(w.sent[0]!.provider).toEqual({ allow_fallbacks: false, require_parameters: true, data_collection: "deny", max_price: { prompt: 1, completion: 2, request: 0.001 } });
+ expect(w.sent[0]).not.toHaveProperty("reasoning");
 });
 
 it("T1: Pi's enabled thinking (OpenRouter reasoning models) is DROPPED, not refused: no client thinking upstream, reasoning only the row's bound, hold and size unchanged", async () => {
@@ -121,7 +104,7 @@ it("T1: Pi's enabled thinking (OpenRouter reasoning models) is DROPPED, not refu
   expect(w.sent).toHaveLength(1);
   expect(w.sent[0]).not.toHaveProperty("thinking");
   expect(JSON.stringify(w.sent[0])).not.toContain("budget_tokens");
-  expect(w.sent[0]!.reasoning).toEqual({ enabled: true, max_tokens: 1024 });
+  expect(w.sent[0]).not.toHaveProperty("reasoning");
   expect(w.sent[0]).toMatchObject({ max_tokens: CEILING });
   // The hold and the applied output limit are exactly those of the same request without thinking.
   expect(estimateOf(w)).toBe(estimateOf(plain)); expect(appliedOf(w)).toBe(appliedOf(plain));
@@ -149,7 +132,7 @@ it("N4: a cache_control anywhere (system, message, tool_use, tool_result, tool, 
  }
 });
 
-// Q-B: an absent/zero request price counts as zero ONLY because every OpenRouter call carries max_price.request = 0 with the pinned order + only and no fallback.
+// Q-B: an absent/zero request price counts as zero ONLY because every priced OpenRouter call carries max_price.request = 0 and no fallback.
 const assistantToolHistory = { messages: [
  { role: "user", content: [{ type: "text", text: "read it" }] },
  { role: "assistant", content: [{ type: "tool_use", id: "toolu_01", name: "read", input: { path: "a.ts" } }] },
@@ -162,13 +145,13 @@ const SHAPES: Record<string, Record<string, unknown>> = {
  "string system and tool history": { system: "be brief", ...assistantToolHistory },
  "tool_choice": { tool_choice: { type: "auto" } },
 };
-it.each(Object.entries(SHAPES))("Q-B: max_price.request is 0 (with pinned order/only, no fallback) on every OpenRouter call: %s", async (_name, patch) => {
+it.each(Object.entries(SHAPES))("Q-B: max_price.request is 0 (with no fallback) on every OpenRouter call: %s", async (_name, patch) => {
  for (const size of [1500, 2048, 32_000]) {
   const w = await world({ request: "0" }); const sink = await run(w, piBody(size, patch));
   // (the fake upstream answers SSE, so a non-streaming call may fail on the way back; the request itself was sent exactly once)
   if (patch.stream !== false) expect(sink.status, `${size}`).toBe(200);
   expect(w.sent, `${size}`).toHaveLength(1);
-  expect(w.sent[0]!.provider, `${size}`).toEqual({ order: [tariff.route], only: [tariff.route], allow_fallbacks: false, require_parameters: true, max_price: { prompt: 1, completion: 2, request: 0 } });
+  expect(w.sent[0]!.provider, `${size}`).toEqual({ allow_fallbacks: false, require_parameters: true, data_collection: "deny", max_price: { prompt: 1, completion: 2, request: 0 } });
  }
 });
 it("Q-B: the only builder of an OpenRouter request body in the gateway is openRouterRequest (no second path can send an uncapped request)", () => {

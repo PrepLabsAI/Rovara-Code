@@ -16,7 +16,10 @@ import {
   AGENT_MODELS_DISABLED_DEFAULT, ANTHROPIC_KEY_AGENT_MODELS, answerOfferedModels, createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_MAX, OFFERED_MODELS_PER_MINUTE,
   OFFERED_SWITCHED_OFF, OPENAI_KEY_AGENT_MODELS, parseDisabledAgentModels, SERVICE_TOKEN_AUDIENCE, SERVICE_TOKEN_KIND, SERVICE_TOKEN_SECONDS, SERVICE_TOKEN_TYPE, type OfferedModelsHandlerOptions,
 } from "../../packages/model-gateway/src/offered-models.js";
-import type { OpenRouterTariff } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { OFFERED_BODY_MAX_BYTES } from "../../packages/model-gateway/src/offered-models.js";
+import { OPENROUTER_TESTED_MODELS } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema as CodeListSchema } from "../../packages/contracts/src/agent-model-choice.js";
+import { noRows, openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
 import { GatewayConfigError, readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import { createSignedTokenVerifier } from "../../packages/model-gateway/src/token.js";
 import { claims, jwk, keys, kid, mint, now, requestBody } from "./model-gateway-fixture.js";
@@ -506,34 +509,73 @@ describe("list prices on the offered list", () => {
   });
 });
 
-describe("DEC 254zzz419: the OpenRouter list never exceeds the cap", () => {
-  const tariff = (model: string, cents: number): OpenRouterTariff => {
-    const price = ((2 + cents) / 1_000_000).toFixed(6);
-    return { model, route: "r", pricing: { prompt: "0.000001", completion: price, internal_reasoning: price, request: "0.000001", input_cache_read: "0.0000005", input_cache_write: "0.000001" }, max_completion_tokens: 2048, reasoning: { mode: "bounded", max_tokens: 1024 }, verifiedAt: now - 1000, expiresAt: now + 3_600_000, evidence: "fixture" };
-  };
-  const ask = async (tariffs: readonly OpenRouterTariff[]) => {
-    const { opts, choices } = options({ openRouterTariffs: tariffs, switchedOn: new Set(["openrouter"]), chat: { openrouter: true }, keys: { connected: async () => true, bedrockConnected: async () => true, identityFor: async () => ({ sourceId: "src-1", versionId: "v-1" }) } });
+describe("OpenRouter's live list is what an OpenRouter-key company is offered (OPENROUTER-LIVE PR3)", () => {
+  const priced = (id: string, cents = 0): ApiModel => ({ id, prompt: "0.000001", completion: ((2 + cents) / 1_000_000).toFixed(6) });
+  const ask = async (models: readonly ApiModel[], unpriced = false, extra: Partial<OfferedModelsHandlerOptions> = {}) => {
+    const { opts, choices } = options({ openRouter: models.length === 0 ? noRows(now) : await openRouterRows(models, { now, unpriced }), switchedOn: new Set(["openrouter"]), chat: { openrouter: true }, keys: { connected: async () => true, bedrockConnected: async () => true, identityFor: async () => ({ sourceId: "src-1", versionId: "v-1" }) }, ...extra });
     choices.saved.set(cidA, "openrouter_key");
     return get(opts, cidA, mintService());
   };
-  it("190 priced rows -> exactly 64 models: the best-known families first, then the cheapest (the schema Code enforces still accepts the list)", async () => {
-    const families = ["openai", "anthropic", "google", "mistralai", "meta-llama", "deepseek", "qwen"];
-    const rest = Array.from({ length: 183 }, (_, i) => ({ model: `vendor/o${String(i).padStart(3, "0")}`, cents: (i * 7) % 61 }));
-    const tariffs = [...rest.map((r) => tariff(r.model, r.cents)), ...families.map((f) => tariff(`${f}/m`, 20)), tariff("qwen/last", 40), tariff("openai/first", 5)]; // 192 valid rows
-    const answer = await ask(tariffs);
+  type Row = { model: string; price?: { inputUsdPerMillion: number; outputUsdPerMillion: number }; priceKnown?: false; free?: true; tested?: true; limits?: { contextWindow: number; maxOutputTokens: number }; identity?: unknown };
+  const rowsOf = (answer: { body: unknown }) => (answer.body as { models: Row[] }).models;
+
+  it("every listed model is offered once (well over the old 64) with its price, its own limits and its connected identity, and the list Code reads accepts it", async () => {
+    const models = Array.from({ length: 190 }, (_, i) => priced(`vendor/m${String(i).padStart(3, "0")}`, i % 7));
+    const answer = await ask(models);
     expect(answer.status).toBe(200);
+    const rows = rowsOf(answer);
+    expect(rows).toHaveLength(190);
+    expect(rows[0]).toMatchObject({ model: "vendor/m000", price: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, limits: { contextWindow: 200_000, maxOutputTokens: 4096 }, identity: { provider: "openrouter", sourceId: "src-1", connectionRevision: "v-1", modelId: "vendor/m000" } });
+    expect(CodeListSchema.safeParse(answer.body).success).toBe(true);
+  });
+
+  it("past 512 models the best-known families come first, then the cheapest, and exactly 512 are offered", async () => {
+    const families = ["openai", "anthropic", "google", "mistralai", "meta-llama", "deepseek", "qwen"];
+    const rest = Array.from({ length: 510 }, (_, i) => priced(`vendor/o${String(i).padStart(3, "0")}`, (i * 7) % 61));
+    const answer = await ask([...rest, ...families.map((f) => priced(`${f}/m`, 20)), priced("qwen/last", 40), priced("openai/first", 5)]);
     const list = names(answer.body);
-    expect(list).toHaveLength(OFFERED_MODELS_MAX);
-    expect(CodeOfferedAgentModelsSchema.safeParse({ version: 1, models: (answer.body as { models: Array<{ model: string }> }).models.map((m) => ({ model: m.model })) }).success).toBe(true);
+    expect(list).toHaveLength(512);
     expect(list.slice(0, 9)).toEqual(["openai/first", "openai/m", "anthropic/m", "google/m", "mistralai/m", "meta-llama/m", "deepseek/m", "qwen/m", "qwen/last"]);
-    expect(list.slice(9)).toEqual([...rest].sort((a, b) => a.cents - b.cents || (a.model < b.model ? -1 : 1)).slice(0, 55).map((r) => r.model));
+    expect(CodeListSchema.safeParse(answer.body).success).toBe(true);
   });
-  it("63, 64 and 65 rows: under or at the cap the tariff's own order and every model; one over the cap drops exactly one", async () => {
-    for (const [count, expected] of [[63, 63], [64, 64], [65, 64]] as const) {
-      const tariffs = Array.from({ length: count }, (_, i) => tariff(`vendor/m${String(i).padStart(3, "0")}`, i));
-      const list = names((await ask(tariffs)).body);
-      expect(list).toHaveLength(expected);
-      expect(list).toEqual(tariffs.slice(0, expected).map((t) => t.model));
-    }
+
+  it("a model with no price says so instead of a price, a free one says it is free, a tested one says it is tested: only when the gateway admits those classes", async () => {
+    const models: ApiModel[] = [priced("openai/gpt-5.4-mini"), { id: "vendor/model:free", prompt: "0", completion: "0" }, { id: "openrouter/auto", prompt: "-1", completion: "-1" }];
+    expect(rowsOf(await ask(models)).map((r) => r.model)).toEqual(["openai/gpt-5.4-mini"]);
+    const rows = rowsOf(await ask(models, true));
+    const by = (id: string) => rows.find((r) => r.model === id)!;
+    expect(by("openai/gpt-5.4-mini")).toMatchObject({ tested: true, price: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } });
+    expect(OPENROUTER_TESTED_MODELS.has("openai/gpt-5.4-mini")).toBe(true);
+    expect(by("vendor/model:free")).toMatchObject({ free: true, price: { inputUsdPerMillion: 0, outputUsdPerMillion: 0 } });
+    expect(by("vendor/model:free")).not.toHaveProperty("tested");
+    expect(by("openrouter/auto")).toMatchObject({ priceKnown: false });
+    expect(by("openrouter/auto")).not.toHaveProperty("price");
+    expect(CodeListSchema.safeParse({ version: 1, models: rows }).success).toBe(true);
   });
+
+  it("nothing on the list: the existing 'no models' words, never an empty list", async () => {
+    expect(await ask([])).toMatchObject({ status: 503 });
+  });
+
+  it("the worst case of 512 long models with 512-character identities fits the reader's limit without cutting a row", async () => {
+    const long = "x".repeat(511);
+    const models = Array.from({ length: 512 }, (_, i) => priced(`${"v".repeat(60)}/${"m".repeat(56)}${String(i).padStart(6, "0")}`));
+    const answer = await ask(models, false, { keys: { connected: async () => true, bedrockConnected: async () => true, identityFor: async () => ({ sourceId: long, versionId: long }) } });
+    expect(answer.status).toBe(200);
+    expect(rowsOf(answer)).toHaveLength(512);
+    expect(Buffer.byteLength(JSON.stringify(answer.body))).toBeLessThanOrEqual(OFFERED_AGENT_MODELS_BODY_MAX_BYTES);
+  });
+
+  it("an answer over the size limit is cut from the END until it fits, with a log line, never refused", async () => {
+    const logged: unknown[] = [];
+    const models = Array.from({ length: 300 }, (_, i) => priced(`vendor/m${String(i).padStart(3, "0")}`));
+    const answer = await ask(models, false, { log: (event) => logged.push(event), bodyMaxBytes: 40_000 });
+    expect(answer.status).toBe(200);
+    expect(Buffer.byteLength(JSON.stringify(answer.body))).toBeLessThanOrEqual(40_000);
+    expect(rowsOf(answer).length).toBeLessThan(300);
+    expect(rowsOf(answer)[0]!.model).toBe("vendor/m000");
+    expect(logged).toEqual([{ event: "offered_models_trimmed", dropped: 300 - rowsOf(answer).length }]);
+  });
+
+  it("the gateway's size limit is Code's", () => { expect(OFFERED_BODY_MAX_BYTES).toBe(OFFERED_AGENT_MODELS_BODY_MAX_BYTES); });
 });

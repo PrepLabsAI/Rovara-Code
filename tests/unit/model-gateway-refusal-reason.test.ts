@@ -7,6 +7,7 @@ import { call, claims, mint, now, setup } from "./model-gateway-fixture.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
 import { parseTaskClaims, type RunPrice } from "../../packages/model-gateway/src/model-gateway-token.js";
+import { noRows } from "./model-gateway-openrouter-rows.js";
 import { runPriceDenial, type RunPriceDenial } from "../../packages/model-gateway/src/run-price.js";
 import type { RefusedLog } from "../../packages/model-gateway/src/server.js";
 
@@ -97,8 +98,8 @@ it("every direct check of the signed authorization names itself (unit)", () => {
   const base: RunPrice = { companyId: claims.cid, model: pi.model, catalogModel: catalog, provider: "bedrock", sourceId: "s", connectionRevision: "r", expiresAt: now + 60_000, snapshotHash: "h", snapshotVersion: 9, inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 6 };
   const source = { source: { kind: "rovara_ai" as const, id: "s", name: "Operator AI", provider: "bedrock", connectionRevision: "r" }, billing: "customer" as const };
   const price = { estimated: false, priceVersion: 9, inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, cacheReadMicrosPerMTok: 250_000, cacheWrite5mMicrosPerMTok: 4_000_000, cacheWrite1hMicrosPerMTok: 6_000_000 };
-  const check = (grant: Partial<RunPrice>, over: { price?: object; source?: typeof source | undefined; provider?: string; model?: string; at?: number; tariffs?: unknown[] } = {}): RunPriceDenial | undefined =>
-    runPriceDenial({ ...parseTaskClaims({ ...claims, mdl: [pi.model] })!, runPrice: { ...base, ...grant } }, over.provider ?? "bedrock", over.model ?? catalog, "source" in over ? over.source : source, { ...price, ...over.price }, over.at ?? now, over.tariffs as never);
+  const check = (grant: Partial<RunPrice>, over: { price?: object; source?: typeof source | undefined; provider?: string; model?: string; at?: number; rows?: object } = {}): RunPriceDenial | undefined =>
+    runPriceDenial({ ...parseTaskClaims({ ...claims, mdl: [pi.model] })!, runPrice: { ...base, ...grant } }, over.provider ?? "bedrock", over.model ?? catalog, "source" in over ? over.source : source, { ...price, ...over.price }, over.at ?? now, over.rows as never);
   expect(check({})).toBeUndefined();
   expect(check({ companyId: `org_${"b".repeat(20)}` })).toBe("company_mismatch");
   expect(check({ model: "x" })).toBe("model_mismatch");
@@ -114,8 +115,8 @@ it("every direct check of the signed authorization names itself (unit)", () => {
   expect(check({ snapshotVersion: 8 })).toBe("price_version_changed");
   expect(check({ outputUsdPerMillion: 1 })).toBe("rate_above_ceiling");
   expect(check({ cacheWriteUsdPerMillion: 5 })).toBe("rate_above_ceiling");
-  // OpenRouter: the effective tariff's hash must be the signed one.
-  expect(check({ provider: "openrouter", snapshotHash: "stale" }, { provider: "openrouter", source: { ...source, source: { ...source.source, provider: "openrouter" } }, tariffs: [] })).toBe("tariff_snapshot_changed");
+  // OpenRouter: the model's own row of the live list must be the one signed.
+  expect(check({ provider: "openrouter", snapshotHash: "stale" }, { provider: "openrouter", source: { ...source, source: { ...source.source, provider: "openrouter" } }, rows: noRows(now) })).toBe("tariff_snapshot_changed");
   // A token with no run price is never denied here.
   expect(runPriceDenial(parseTaskClaims({ ...claims, mdl: [pi.model] })!, "bedrock", catalog, source, price as never, now)).toBeUndefined();
 });

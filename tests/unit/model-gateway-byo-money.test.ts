@@ -1,3 +1,4 @@
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { answer, call, caps, claims, mint, now, requestBody, scope, setup } from "./model-gateway-fixture.js";
@@ -103,7 +104,7 @@ for (const durable of [false, true]) {
     }
     const rows = await w.meter.read(scope);
     expect(rows.every(row => row.spentMicros === 100002)).toBe(true);
-    expect(rows.filter(row => row.overrun).map(row => row.item).sort()).toEqual(["company", "task"]);
+    expect(rows.filter(row => row.overrun).map(row => row.item).sort()).toEqual([]); // the customer's own account is checked after the call: no sticky latch, the source stop and the spent-over-cap fit stop the next call
     expect(await w.meter.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent")).toMatchObject({ stopped: true });
     expect(w.logs).toContainEqual(expect.objectContaining({ event: "customer_source_over_reservation", source: "bedrock_byo", costMicros: 100002, heldMicros: hold, overageMicros: 100002 - hold }));
     expect((await call(w.deps, body, mint({ mdl: [alias], tid: "task_2" }))).status).toBe(422);
@@ -113,18 +114,19 @@ for (const durable of [false, true]) {
     expect(await w.meter.applyChargeReceipt(revised)).toMatchObject({ result: "applied", deltaMicros: 1 });
     expect(await w.meter.applyChargeReceipt(revised)).toMatchObject({ result: "duplicate", deltaMicros: 0 });
     expect((await w.meter.read(scope)).every(row => row.spentMicros === 100003)).toBe(true);
-    expect((await w.meter.read(scope)).filter(row => row.overrun).map(row => row.item).sort()).toEqual(["company", "task"]);
+    expect((await w.meter.read(scope)).filter(row => row.overrun).map(row => row.item).sort()).toEqual([]); // the customer's own account is checked after the call: no sticky latch, the source stop and the spent-over-cap fit stop the next call
     if (w.wire !== undefined) {
       const stop = await meterStop(w.meter, "bedrock_byo");
       expect(await w.meter.clearSourceStop({ iss: scope.iss, cid: scope.cid, source: "bedrock_byo", routeClass: "agent", expectedStopId: stop!, actor: "arn:aws:iam::111111111111:user/operator", reason: "Invoice reviewed" })).toBe(true);
       w.deps.caps = new FixedCapsSource(caps);
-      // Clearing a SOURCE stop never wipes separate accounting-cap overruns.
-      expect((await call(w.deps, body, mint({ mdl: [alias], tid: "task_cleared" }))).status).toBe(422);
-      expect(w.sent).toHaveBeenCalledTimes(1);
+      // Clearing a SOURCE stop frees the route; no accounting latch is left behind (the account is checked after the call), so the call is judged against the limit as it stands now.
+      expect((await call(w.deps, body, mint({ mdl: [alias], tid: "task_cleared" }))).status).toBe(200);
+      expect(w.sent).toHaveBeenCalledTimes(2);
     }
   });
   for (const item of ["task", "companyMonth"] as const) it(`bounded no-runPrice ${item} admission cap before STS (${durable})`, async () => {
-    const w = world(undefined, 2, durable); w.deps.caps = new FixedCapsSource({ ...caps, [item]: 1 });
+    // A limit of $0 (no AI) stops the call before anything is assumed or sent; any other limit on the company's own account is checked after the call (spend-first).
+    const w = world(undefined, 2, durable); w.deps.caps = new FixedCapsSource({ ...caps, [item]: 0 });
     expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(422);
     expect(w.assumed).not.toHaveBeenCalled(); expect(w.sent).not.toHaveBeenCalled();
   });
@@ -152,7 +154,7 @@ for (const path of ["chosen", "default", "fallback"] as const) for (const item o
   const w = world();
   if (path === "default") w.deps.agentAi = { ...w.deps.agentAi!, sources: { sourceFor: async () => undefined }, rovara: { models: new Map([[alias, id]]), exempt: new Set([claims.cid]), transport: w.deps.transport } };
   if (path === "fallback") w.deps.agentAi!.sources = { sourceFor: async () => "rovara", orderFor: async () => ({ source: "rovara", fallback: ["bedrock_byo"] }) };
-  w.deps.caps = new FixedCapsSource({ ...caps, [item]: 1 });
+  w.deps.caps = new FixedCapsSource({ ...caps, [item]: 0 });
   expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(422);
   expect(w.assumed).not.toHaveBeenCalled(); expect(w.sent).not.toHaveBeenCalled();
 });
@@ -162,7 +164,7 @@ for (const limit of ["none", "task", "companyMonth"] as const) it(`valid signed 
   const w = world(prices);
   const quoted = await answerRateQuote({ prices, now: () => now, region: "us-west-2", switchedOn: new Set(), offeredProviders: new Set(["bedrock"]), sources: w.deps.agentAi!.sources, keys: w.deps.agentKeys!, byo: w.deps.agentAi!.byo!, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${alias}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
   const grant = (quoted.body as { runPrice?: RunPrice }).runPrice; expect(grant).toBeDefined();
-  if (limit !== "none") w.deps.caps = new FixedCapsSource({ ...caps, [limit]: 1 });
+  if (limit !== "none") w.deps.caps = new FixedCapsSource({ ...caps, [limit]: 0 });
   expect((await call(w.deps, body, mint({ mdl: [alias], runPrice: grant }))).status).toBe(limit === "none" ? 200 : 422);
   expect(w.assumed).toHaveBeenCalledTimes(limit === "none" ? 1 : 0); expect(w.sent).toHaveBeenCalledTimes(limit === "none" ? 1 : 0);
 });
@@ -171,14 +173,15 @@ for (const durable of [false, true]) it(`OpenRouter reports true above-hold mone
   const w = world(undefined, 2, durable);
   const model = "openai/gpt-5-mini";
   const tariff = { model, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000002", request: "0", input_cache_read: "0.000001", input_cache_write: "0.000001" }, max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "offline-fixture" };
-  const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: [tariff] }); await prices.reload();
+  const rows = await rowsFromTariff(tariff, now);
+  const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
   const source = { kind: "company_key" as const, id: "router", name: "Company OpenRouter", provider: "openrouter", connectionRevision: "r1" };
   const sent = vi.fn(async () => translatedAnswer("openrouter", { model, streaming: false }, 200, (async function* () { yield Buffer.from(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 1, cost: 0.100002 } })); })(), () => undefined));
-  w.deps.prices = prices; w.deps.openRouterTariffs = [tariff];
+  w.deps.prices = prices; w.deps.openRouter = rows;
   w.deps.agentKeys = { connected: async () => true, keyFor: async () => "fixture", resolveForCharge: async () => ({ source, key: async () => "fixture" }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
   w.deps.agentAi = { sources: { sourceFor: async () => "openrouter_key" }, switchedOn: new Set(["openrouter"]), openrouter: { transport: sent } };
   w.deps.chargeReceipts = { source: (_claims, _model, resolved) => resolved };
-  const quote = await answerRateQuote({ prices, keys: w.deps.agentKeys, sources: w.deps.agentAi.sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: [tariff], verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+  const quote = await answerRateQuote({ prices, keys: w.deps.agentKeys, sources: w.deps.agentAi.sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
   const runPrice = (quote.body as { runPrice: RunPrice }).runPrice;
   expect(runPrice).toBeDefined();
   const request = { ...body, model };
@@ -236,6 +239,21 @@ for (const durable of [false, true]) it(`Bedrock reviewer records true cost, ala
   expect((await call(w.deps, body, mint({ mdl: [alias], tid: "task_after_review" }))).status).toBe(422);
   expect(w.sent).toHaveBeenCalledTimes(1);
 });
+for (const durable of [false, true]) it(`an own-Bedrock review is checked after its call (one flow with every own-key call): it is sent although its worst case passes the grant's ceiling, its real bill is charged to the session in full, and the NEXT review call is refused in the reviewer's words (${durable})`, async () => {
+  const { InMemoryReviewerGrants } = await import("../../packages/model-gateway/src/reviewer-grants.js");
+  const w = world(undefined, 100_000, durable);
+  const grants = new InMemoryReviewerGrants(); w.deps.reviewerGrants = grants;
+  const token = mint({ mdl: [alias], stp: "second_review", exp: now / 1000 + 120, reviewer: { kind: "second_review", slot: "second_review", ceilingUsd: 0.00005 } }); // 50 micro-dollars: below the call's hold and below its real bill
+  const first = await call(w.deps, body, token);
+  expect(first.status, first.text()).toBe(200);
+  expect(w.holds[0]!.fit).toBe("spend-first");
+  const session = [...grants.sessions.values()][0]!;
+  expect(session).toMatchObject({ ceilingMicros: 50, debitedMicros: 100002, roomMicros: 0 });
+  const next = await call(w.deps, body, token);
+  expect(next.status).toBe(422);
+  expect(JSON.parse(next.text())).toMatchObject({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" } });
+  expect(w.sent).toHaveBeenCalledTimes(1);
+});
 it("Bedrock reviewer-specific refusal precedes legacy unsafe-price/media refusal", async () => {
   const { InMemoryReviewerGrants } = await import("../../packages/model-gateway/src/reviewer-grants.js");
   const w = world(UnknownPriceSource); w.deps.reviewerGrants = new InMemoryReviewerGrants();
@@ -256,7 +274,7 @@ it("regional and global profile aliases retain the dearest regional premium in t
 for (const durable of [false, true]) for (const limit of ["task", "companyMonth"] as const) it(`non-exempt default admission respects ${limit} before send (${durable})`, async () => {
   const w = world(undefined, 2, durable);
   w.deps.agentAi = { sources: { sourceFor: async () => undefined }, rovara: { models: new Map([[alias, id]]), exempt: new Set(), transport: w.sent } };
-  w.deps.caps = new FixedCapsSource({ ...caps, [limit]: 1 });
+  w.deps.caps = new FixedCapsSource({ ...caps, [limit]: 0 });
   expect((await call(w.deps, body, mint({ mdl: [alias] }))).status).toBe(422);
   expect(w.sent).not.toHaveBeenCalled(); expect(w.assumed).not.toHaveBeenCalled();
   expect((await w.meter.read(scope)).every(row => row.committed === 0)).toBe(true);

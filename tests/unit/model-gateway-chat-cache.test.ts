@@ -1,3 +1,4 @@
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { readFileSync } from "node:fs";
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
@@ -18,10 +19,11 @@ async function world(route: Route, stream: boolean, writePrice: "missing" | "kno
   const source = { kind: "company_key" as const, id: `saved_${route}`, name: "Company AI", provider, connectionRevision: "r1" };
   const tariff = { model, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0", request: "0", input_cache_read: "0.000003", input_cache_write: "0.000009" },
     max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "offline fixture, not a production tariff" };
+  const rows = await rowsFromTariff(tariff, now);
   const prices = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: { litellm: { fetchedAt: now - 100, count: 1, entries: [{ provider, model: catalogModel, kind: "chat",
     inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, cacheReadMicrosPerMTok: 3_000_000,
     ...(writePrice === "known" ? { cacheWrite5mMicrosPerMTok: 9_000_000, cacheWrite1hMicrosPerMTok: 9_000_000 } : {}) }] } } }), save: async () => false },
-  { now: () => now, overrides: [], openRouterTariffs: [tariff] });
+  { now: () => now, overrides: [], openRouter: rows });
   await prices.reload();
   const endpoint = { scheme: "openai_compatible" as const, baseUrl: "https://llm.example.com/v1", key: "fixture-endpoint-key-123456789", models: [{ name: model, catalog: { provider, modelId: catalogModel } }] };
   const key = route === "endpoint" ? serializeEndpointConnection(endpoint) : "fixture-key";
@@ -29,7 +31,7 @@ async function world(route: Route, stream: boolean, writePrice: "missing" | "kno
     identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }),
     endpointMetadata: async () => ({ sourceId: source.id, versionId: source.connectionRevision, models: endpoint.models }) };
   const sources = { sourceFor: async () => route === "endpoint" ? "custom_endpoint" as const : route === "openrouter" ? "openrouter_key" as const : "openai_key" as const };
-  const quoted = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set([route]), offeredProviders: new Set([route]), openRouterTariffs: [tariff],
+  const quoted = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set([route]), offeredProviders: new Set([route]), openRouter: rows,
     verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
   const grant = (quoted.body as { runPrice: RunPrice }).runPrice;
   expect(grant).toBeDefined();
@@ -43,7 +45,7 @@ async function world(route: Route, stream: boolean, writePrice: "missing" | "kno
     ] : [JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage })];
     return translatedAnswer(route, { model, streaming: stream }, 200, (async function* () { for (const chunk of chunks) yield Buffer.from(chunk); })(), () => undefined);
   };
-  const f = setup({ prices, agentKeys: keys, openRouterTariffs: [tariff], chargeReceipts: { source: (_claims, _model, resolved) => resolved },
+  const f = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_claims, _model, resolved) => resolved },
     agentAi: { sources, switchedOn: new Set([route]), ...(route === "endpoint" ? { endpoint: { transport: () => transport } } : { [route]: { transport } }) } });
   const body = { model, stream, max_tokens: 64, system: [{ type: "text", text: "system", cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: [{ type: "text", text: "hello", cache_control: { type: "ephemeral" } }] }],

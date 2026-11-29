@@ -10,6 +10,7 @@ import { DynamoChunkedItem } from "./dynamo-prices.js";
 import type { Dynamo } from "./dynamo.js";
 import { MAX_ENTRIES_PER_SOURCE, DRIFT_FACTOR, PRICE_MAX, SHRINK_FLOOR } from "./price-constants.js";
 import { OFFERED_MODEL_NAME } from "./offered-models.js";
+import { OPENROUTER_UNPRICED_ADMITTED } from "./openrouter-policy.js";
 
 export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 /** The prices a row may carry: USD per token, except `request` (USD per call). The tariff's own six keys (openrouter-policy.ts OPENROUTER_PRICE_KEYS). */
@@ -280,7 +281,10 @@ export async function refreshOpenRouterCatalog(input: { store: OpenRouterCatalog
 export class OpenRouterCatalogSource {
   #snapshot: OpenRouterCatalogSnapshot | undefined;
   #byId = new Map<string, OpenRouterCatalogEntry>();
-  constructor(private readonly store: Pick<OpenRouterCatalogStore, "load">, private readonly options: { now?: () => number } = {}) {}
+  constructor(private readonly store: Pick<OpenRouterCatalogStore, "load">, private readonly options: { now?: () => number; unpricedAdmitted?: boolean } = {}) {}
+  /** Whether free and unknown-price models are offered and admitted: OPENROUTER_UNPRICED_ADMITTED unless a test gives its own. */
+  get unpricedAdmitted(): boolean { return this.options.unpricedAdmitted ?? OPENROUTER_UNPRICED_ADMITTED; }
+  fetchedAt(): number | undefined { return this.#snapshot?.fetchedAt; }
   async reload(): Promise<void> {
     let loaded: OpenRouterCatalogSnapshot | undefined;
     try { loaded = await this.store.load(); } catch { return; }
