@@ -15,6 +15,11 @@ import type { ModelIdentifier } from "./models-node.js";
 export const AGENT_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$/u;
 /** The most models one company's list may hold: OpenRouter's live list is several hundred. */
 export const OFFERED_AGENT_MODELS_MAX = 512;
+/**
+ * The most bytes the offered list's JSON may take, from the schema's own worst case: one entry is at most about 1.7 KiB (a 160-character model and identity id, two 512-character identity
+ * strings, every optional fact), so 512 entries plus 64 reviewer rows and the envelope fit under this. The readers (broker, CLI) read up to it and a test builds the worst case.
+ */
+export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES = 512 * 2_048 + 64 * 512 + 4_096;
 /** The most hosted reviewer models one list may name (a review reserves its whole ceiling up front, so this stays the short curated cap). */
 export const REVIEWER_ACCESS_MODELS_MAX = 64;
 
