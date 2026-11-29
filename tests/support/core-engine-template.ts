@@ -16,8 +16,8 @@ export function withoutCoreEngine(template: unknown): unknown {
   expect(synthesized.Parameters).not.toHaveProperty("CoreEngine");
   // Web task channel C8 (option b): the attention email's three parameters (default off), its condition and its template rule (checked in core-engine-infrastructure).
   expect(synthesized.Parameters.CoreAttentionEmail).toMatchObject({ Type: "String", Default: "off", AllowedValues: ["off", "on"] });
-  // Live switches check 2026-11-18 (DEC 254n(1)): the per-company agent model choice, off by default, the broker's packed `mx` only (asserted below).
-  expect(synthesized.Parameters.CoreAgentModelChoice).toMatchObject({ Type: "String", Default: "off", AllowedValues: ["off", "on"] });
+  // DEC 254n(1): the per-company agent model choice, on by default, the broker's packed `mx` only (asserted below).
+  expect(synthesized.Parameters.CoreAgentModelChoice).toMatchObject({ Type: "String", Default: "on", AllowedValues: ["off", "on"] });
   for (const name of ["CoreTaskCapUsd", "CoreCompanyDayCapUsd", "CorePolicyHook", "CoreLessons", "CoreSystemRuns", "CoreModelGatewayHost", "CoreAgentModel", "CoreAnswersModel", "CoreLearningModel", "CoreAttentionEmail", "CoreAttentionEmailHost", "CoreAttentionEmailSender", "CoreAgentModelChoice"]) delete synthesized.Parameters[name];
   const conditions = Object.keys(synthesized.Conditions).filter((id) => id.startsWith("CoreEngineJobs"));
   expect(conditions.map((id) => id.replace(/[0-9A-F]{8}$/u, "")).sort()).toEqual(["CoreEngineJobsAttentionEmailAttentionEmailIsOn", "CoreEngineJobsCoreSystemRunsIsOn"]);

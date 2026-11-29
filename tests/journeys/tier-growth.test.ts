@@ -61,8 +61,9 @@ function installReviewer(w: JourneyWorld): Reviewer {
       const dear = reviewer.spend ? {} : { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000, cacheWriteUsdPerMillion: 1_000_000 };
       return Response.json({ runPrice: { ...runPriceFor(model, w.harness.world.clock.now), companyId: JOURNEY_COMPANY, catalogModel: model, ...dear } });
     }
-    // The gateway also answers the company's rules (none): a task cannot start on this install without that read.
+    // The gateway also answers the company's rules (none) and offered models: a task cannot start on this install without those reads.
     if (url.pathname === "/v1/service/company-instructions") return Response.json({ company: (JSON.parse(init?.body as string) as { company: string }).company, version: "1", rules: [] });
+    if (url.pathname === `/v1/service/companies/${JOURNEY_COMPANY}/offered-models`) return Response.json({ version: 1, models: [{ model: AGENT_MODEL }] });
     if (url.pathname !== "/v1/messages") { reviewer.other.push(url.pathname); return new Response("{}", { status: 404 }); }
     const token = new Headers(init?.headers).get("x-api-key") ?? "";
     const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString() || "{}") as { stp?: string; pay?: { kind?: string }; mdl?: string[]; reviewer?: { kind?: string; ceilingUsd?: number } };

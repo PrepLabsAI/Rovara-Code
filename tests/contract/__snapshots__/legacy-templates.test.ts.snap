@@ -337,8 +337,8 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
         "off",
         "on",
       ],
-      "Default": "off",
-      "Description": "Core engine per-company agent model choice (setup's AI and spending model picker): off (the default; every company runs the agent model) or on",
+      "Default": "on",
+      "Description": "Core engine per-company agent model choice (setup's AI and spending model picker): on (the default) or off (every company runs the agent model)",
       "Type": "String",
     },
     "CoreAnswersModel": {

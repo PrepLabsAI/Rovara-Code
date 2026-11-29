@@ -530,13 +530,12 @@ export const INSTALL_ROWS = [
   }),
   installRow({
     part: "control-plane", parameter: "CoreAgentModelChoice",
-    type: { kind: "choice", values: ["off", "on"] }, default: "off",
-    words: "on: each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off (the default): every company runs coreEngine.agentModel (named environments only)",
+    type: { kind: "choice", values: ["off", "on"] }, default: "on",
+    words: "on (the default): each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off: every company runs coreEngine.agentModel (named environments only)",
     class: "operator", declaredIn: "both", kept: 34,
     packed: { key: "coreAgentModelChoice", code: "mx", variable: CORE_AGENT_MODEL_CHOICE_VARIABLE, order: 30 },
     carriedBy: ["operator-kept"],
-    rollout: { dueBy: "owner decision (F1 does not decide it)" },
-    configKey: { key: "coreEngine.agentModelChoice", order: 29, description: "on: each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off (the default): every company runs coreEngine.agentModel (named environments only)", target: { kind: "stack-parameter" }, validator: { kind: "oneOf", values: ["off", "on"] }, defaultValue: "off", docs: { order: 25, where: "stack parameter CoreAgentModelChoice on agentx-<env>-control-plane", default: "off", notes: "`off` (every company runs `coreEngine.agentModel`) or `on` (each company picks its engine model in setup's AI and spending step from the models the gateway offers it; `coreEngine.agentModel` is the default). The broker only (packed `mx`, read as ROVARA_CORE_AGENT_MODEL_CHOICE); needs the gateway set. Kept across upgrades (named environments only)" } },
+    configKey: { key: "coreEngine.agentModelChoice", order: 29, description: "on (the default): each company picks its core engine model from the models the gateway offers it (setup's AI and spending step), coreEngine.agentModel being the default; off: every company runs coreEngine.agentModel (named environments only)", target: { kind: "stack-parameter" }, validator: { kind: "oneOf", values: ["off", "on"] }, defaultValue: "on", docs: { order: 25, where: "stack parameter CoreAgentModelChoice on agentx-<env>-control-plane", default: "on", notes: "`on` (the default; each company picks its engine model in setup's AI and spending step from the models the gateway offers it; `coreEngine.agentModel` is the default) or `off` (every company runs `coreEngine.agentModel`). The broker only (packed `mx`, read as ROVARA_CORE_AGENT_MODEL_CHOICE); needs the gateway set. Kept across upgrades (named environments only)" } },
   }),
   // Web task channel C8 (option b): the attention email's web host (CoreAttentionEmailHost) is NOT the broker's: only the sender function has it (the broker writes links on a reserved
   // placeholder origin, which the sender replaces), so only the switch is packed for the broker.
