@@ -26,7 +26,7 @@ const BUILD_GUIDANCE = [
   "Run the plan's checks and the repository's own test command before you finish.",
 ].join("\n");
 
-const CRITIC_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires.";
+const CRITIC_CHECKLIST = "Also hold the plan to this checklist, and report a gap as a blocking point when it would let bad input through or leave the change untested: it validates input strictly, with explicit rejection cases; it tests each new option alone, combined with the existing options and at the boundaries; and its checks include every check the repository's CI requires. For each check that proves a Not changing item or is marked to pass today, apply the plan's change to the file it reads and report a blocking point when the check would then fail (a check on the last line, first line, line count or size of a file the change appends to or rewrites).";
 
 describe("the guidance Rovara Code version 2 is given", () => {
   it("pins the planner's, the builder's and the plan critic's text", () => {
@@ -37,6 +37,14 @@ describe("the guidance Rovara Code version 2 is given", () => {
 
   it("is general: it names no scenario, file or command of a particular project", () => {
     for (const text of [PLAN_GUIDANCE, BUILD_GUIDANCE, CRITIC_CHECKLIST]) expect(text).not.toMatch(/limit|tasklog|open task|--|\.ts\b|\.json\b/iu);
+  });
+
+  it("asks the plan check to apply the plan's change to each stays-true check, and to block one the change would break (PROD-PROOF: a last-line check on a file the plan appends to)", () => {
+    const prompt = planCritiquePrompt({ plan: "THE PLAN BODY" });
+    for (const part of ["proves a Not changing item", "marked to pass today", "apply the plan's change to the file it reads", "report a blocking point when the check would then fail", "last line, first line, line count or size"]) {
+      expect(PLAN_CRITIC_QUALITY_CHECKLIST, part).toContain(part);
+      expect(prompt, part).toContain(part);
+    }
   });
 
   it("is kept short", () => {
