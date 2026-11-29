@@ -161,7 +161,7 @@ it("DEC 328: the sole install-setting grant is GetItem on the exact reserved par
   // COMPANY-MOVE: the same single item in the gateway's own CompanyRecords table, read only, after the move; nothing else names the partition.
   const record = statements(on).filter(s => s.Sid === "ReadInstallRovaraAiRecord");
   expect(record).toEqual([{
-    Sid: "ReadInstallRovaraAiRecord", Effect: "Allow", Action: "dynamodb:GetItem", Resource: expect.anything(),
+    Sid: "ReadInstallRovaraAiRecord", Effect: "Allow", Action: "dynamodb:GetItem", Resource: expect.anything() as unknown,
     Condition: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["INSTALL#ROVARA_AI"] }, Null: { "dynamodb:LeadingKeys": "false" } },
   }]);
   expect(statements(on).filter(s => JSON.stringify(s).includes("INSTALL#"))).toEqual([...grant, ...record]);

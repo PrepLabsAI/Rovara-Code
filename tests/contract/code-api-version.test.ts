@@ -28,7 +28,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.10 (SESSION-1): the rows `environment.session.start`, `.read`, `.stop` and `.journal` (the Get ready session: start with {requestId, repos?}, ONE read of a run with its to-dos, per-repository draft and readiness, stop, and the commands it ran), all under /v1/dev/projects/{project}/environment/session; additive.
   "1.10": "7c0d277452d77c08d9b04ea8567aaa786680ecabb553c95b015f7308c4377d89",
   // 1.11 (COMPANY-MOVE part A): the eight rows for the company's own limits, rules, AI choice and lessons switch (`company.limits.read/save`, `company.rules.read/save`, `company.ai_source.read/save`, `company.learning_switch.read/save`; the four saves are `webAppOnly`). No new refusal code.
-  "1.11": "PENDING",
+  "1.11": "00a4dec7c7256479861c4f85bbb7212189f836c247a41c2973a740ee2489cca3",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
