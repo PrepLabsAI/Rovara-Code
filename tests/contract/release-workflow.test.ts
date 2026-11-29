@@ -66,7 +66,7 @@ describe("release workflow", () => {
     // #1570: each publishing job waits on its direct need's own result, never on the implicit success(), which is false whenever an earlier job in the
     // chain was skipped (a reused CI proof skips typecheck, lint and test-shards on purpose). A failed, skipped or cancelled direct need still stops it.
     // The GitHub release, the npm packages and the installer are each a build job (no publish right) and a publish job behind it; the pack jobs wait on `release`.
-    const chain = { "release-build": "images", release: "release-build", "npm-pack": "release", npm: "npm-pack", "npm-code-api-pack": "release", "npm-code-api": "npm-code-api-pack", "installer-pack": "release" } as const;
+    const chain = { "release-build": "images", release: "release-build", "npm-pack": "release", npm: "npm-pack", "installer-pack": "release" } as const;
     for (const [name, need] of Object.entries(chain)) {
       expect(wf.jobs[name]?.needs, name).toBe(need);
       const condition = wf.jobs[name]?.if ?? "";
@@ -173,10 +173,9 @@ describe("release workflow", () => {
     expect(wf.jobs.images?.permissions).toEqual({ contents: "read", "id-token": "write" });
     expect(wf.jobs.release?.permissions).toEqual({ contents: "write" });
     expect(wf.jobs.npm?.permissions).toEqual({ contents: "read", "id-token": "write" });
-    expect(wf.jobs["npm-code-api"]?.permissions).toEqual({ contents: "read", "id-token": "write" });
     expect(wf.jobs.installer?.permissions).toEqual({ contents: "read", "id-token": "write" });
     // The jobs that run the repository's and its dependencies' code to prepare a publish hold no publish right: no OIDC token, no AWS role.
-    for (const name of ["release-build", "npm-pack", "npm-code-api-pack", "installer-pack"]) {
+    for (const name of ["release-build", "npm-pack", "installer-pack"]) {
       expect(wf.jobs[name]?.permissions, name).toEqual({ contents: "read" });
       expect(wf.jobs[name]?.steps.some((s) => s.uses?.startsWith("aws-actions/")), name).toBe(false);
     }
@@ -185,7 +184,7 @@ describe("release workflow", () => {
   it("gives the jobs that hold the GitHub release's write right, npm's or AWS's publish right no repository or dependency code: no checkout, no install, no build, no cache, and the pack job's artifact checked before use", async () => {
     const wf = await workflow();
     const nodeVersion = (await readFile(".node-version", "utf8")).trim();
-    for (const name of ["release", "npm", "npm-code-api", "installer"]) {
+    for (const name of ["release", "npm", "installer"]) {
       const steps = wf.jobs[name]!.steps;
       expect(steps.some((s) => s.uses?.startsWith("actions/checkout")), name).toBe(false);
       // The one pinned npm install is the only thing these jobs install.
@@ -200,7 +199,7 @@ describe("release workflow", () => {
       expect(download, name).toBeDefined();
     }
     // Every publish job takes the pack job's own outputs (a second channel from the artifact) and refuses a file whose hash does not match.
-    for (const [publish, pack] of [["npm", "npm-pack"], ["npm-code-api", "npm-code-api-pack"]] as const) {
+    for (const [publish, pack] of [["npm", "npm-pack"]] as const) {
       const step = wf.jobs[publish]!.steps.find((s) => (s.run ?? "").includes("npm publish"))!;
       expect(step.env?.PACKED_FILE, publish).toBe(`\${{ needs.${pack}.outputs.file }}`);
       expect(step.env?.PACKED_SHA256, publish).toBe(`\${{ needs.${pack}.outputs.sha256 }}`);
@@ -391,7 +390,6 @@ describe("release workflow", () => {
       const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
       const cases = [
         { job: "npm", dir: "npm-cli", name: "@preplabsai/rovara-code", file: "preplabsai-rovara-code-1.2.3.tgz", packed: "NAME" },
-        { job: "npm-code-api", dir: "npm-code-api", name: "@preplabsai/rovara-code-api", file: "preplabsai-rovara-code-api-1.2.3.tgz", packed: "NAME" },
       ];
       for (const { job, dir, name, file } of cases) {
         const step = wf.jobs[job]!.steps.find((candidate) => (candidate.run ?? "").includes("npm publish"))!;
@@ -401,6 +399,9 @@ describe("release workflow", () => {
           mkdirSync(join(root, "tree", "package"), { recursive: true });
           mkdirSync(artifact);
           writeFileSync(join(root, "tree", "package", "package.json"), JSON.stringify({ name, version: "1.2.3" }));
+          // The CLI tarball also carries the Code API under package/api/ (a folder is part of the one package/ tree, and a manifest-less one at that).
+          mkdirSync(join(root, "tree", "package", "api", "events"), { recursive: true });
+          writeFileSync(join(root, "tree", "package", "api", "events", "index.js"), "export {};\n");
           const entries = ["package"];
           if (extraEntry) {
             mkdirSync(join(root, "tree", "x"));
@@ -448,7 +449,7 @@ describe("release workflow", () => {
   it("pins every action used in a job that holds a credential by commit SHA, with the tag named in a comment (a moved tag must not change what runs with the credential)", async () => {
     const text = await workflowText();
     const wf = await workflow();
-    const credentialed = ["images", "release", "npm", "npm-code-api", "installer", "executor-build"];
+    const credentialed = ["images", "release", "npm", "installer", "executor-build"];
     for (const name of credentialed) {
       for (const step of wf.jobs[name]!.steps.filter((s) => s.uses !== undefined)) {
         if (name === "executor-build" && !step.uses!.startsWith("useblacksmith/")) continue;
@@ -555,7 +556,7 @@ describe("release workflow", () => {
     expect(npmSteps[publishIndex]!.run).not.toContain("--provenance");
     // No script of the tarball or of npm's own install runs in the job that holds the OIDC token, and no cache is restored into it.
     expect(npmSteps[publishIndex]!.run).toContain('npm publish "$TARBALL" --access public --ignore-scripts');
-    for (const name of ["npm", "npm-code-api"]) {
+    for (const name of ["npm"]) {
       expect(wf.jobs[name]!.steps.find((s) => s.uses?.startsWith("actions/setup-node"))?.with?.["package-manager-cache"], name).toBe(false);
       expect(wf.jobs[name]!.steps.find((s) => (s.run ?? "").includes("npm publish"))!.run, name).toContain("--ignore-scripts");
       expect(wf.jobs[name]!.steps.find((s) => (s.run ?? "").includes("npm install -g"))!.run, name).toContain("--ignore-scripts npm@11.21.2");
@@ -584,67 +585,20 @@ describe("release workflow", () => {
 
   it("does not persist a git credential after checkout in every job that checks out", async () => {
     const wf = await workflow();
-    for (const name of ["images", "release-build", "npm-pack", "npm-code-api-pack", "installer-pack"]) {
+    for (const name of ["images", "release-build", "npm-pack", "installer-pack"]) {
       const checkout = wf.jobs[name]!.steps.find((s) => s.uses?.startsWith("actions/checkout"));
       expect(checkout, name).toBeDefined();
       expect(checkout!.with?.["persist-credentials"], name).toBe(false);
     }
   });
 
-  it("publishes the Code API package in its own pair of jobs, by the same trusted publishing and the same already-published skip, that the installer does not wait on, and leaves the CLI's jobs without a trace of it", async () => {
+  it("publishes the Code API definitions inside the CLI package, with no job of their own", async () => {
     const wf = await workflow();
-    // The CLI's jobs hold no trace of the package: a failed package pack or publish can never fail them.
-    for (const name of ["npm-pack", "npm"]) expect(wf.jobs[name]!.steps.map((s) => s.run ?? "").join("\n"), name).not.toContain("code-api");
-    expect(wf.jobs.npm!.steps.map((s) => s.run ?? "").join("\n")).toContain('npm publish "$TARBALL" --access public --ignore-scripts');
-    const pack = wf.jobs["npm-code-api-pack"];
-    const job = wf.jobs["npm-code-api"];
-    expect(pack).toBeDefined();
-    expect(job).toBeDefined();
-    // Same trigger as the CLI's jobs, and the publish job on a GitHub-hosted runner (npm's provenance check refuses self-hosted ones), but nothing waits on either.
-    expect(pack!.needs).toBe("release");
-    expect(pack!.if).toBe("!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'");
-    expect(job!.needs).toBe("npm-code-api-pack");
-    expect(job!.if).toBe("!cancelled() && needs.npm-code-api-pack.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'");
-    expect(job!["runs-on"]).toBe("ubuntu-latest");
-    expect(job!.permissions).toEqual({ contents: "read", "id-token": "write" });
-    for (const [name, other] of Object.entries(wf.jobs)) {
-      const needs = other.needs === undefined ? [] : Array.isArray(other.needs) ? other.needs : [other.needs];
-      if (name !== "npm-code-api") expect(needs, `${name} must not wait on the Code API jobs`).not.toContain("npm-code-api-pack");
-      expect(needs, `${name} must not wait on the Code API jobs`).not.toContain("npm-code-api");
-    }
-    // The pack job: install, build, then pack the version from the tag, and hand over the one tarball by its exact name with its hash.
-    const packRuns = pack!.steps.map((s) => s.run ?? "");
-    const packIndexOf = (needle: string) => packRuns.findIndex((r) => r.includes(needle));
-    expect(packIndexOf("npm ci")).toBeGreaterThanOrEqual(0);
-    expect(packIndexOf("npm ci")).toBeLessThan(packIndexOf("npm run build"));
-    expect(packIndexOf("npm run build")).toBeLessThan(packIndexOf("release:pack-code-api"));
-    const packStep = pack!.steps.find((s) => s.id === "pack")!;
-    expect(packStep.env).toEqual({ VERSION: "${{ github.ref_name }}" });
-    expect(packStep.run).toContain('npm run release:pack-code-api -- --version "$VERSION" --out "$RUNNER_TEMP/code-api"');
-    expect(packStep.run).toContain('FILE="preplabsai-rovara-code-api-$VERSION.tgz"');
-    expect(pack!.outputs).toEqual({ file: "${{ steps.pack.outputs.file }}", sha256: "${{ steps.pack.outputs.sha256 }}" });
-    // The publish job: the same version, from the same tag, and a fixed name (the CLI's name is a repository variable; this package's name is not).
-    const steps = job!.steps;
-    const runs = steps.map((s) => s.run ?? "");
-    const publishIndex = runs.findIndex((r) => r.includes("npm publish"));
-    const api = steps[publishIndex]!;
-    expect(api.env).toMatchObject({ VERSION: "${{ github.ref_name }}", NAME: "@preplabsai/rovara-code-api" });
-    expect(runs.findIndex((r) => r.includes("npm install -g --ignore-scripts npm@11.21.2"))).toBeLessThan(publishIndex);
-    expect(api.run).toContain('VERSION="${VERSION#v}"');
-    expect(api.run).toMatch(/npm view "\$NAME@\$VERSION" dist\.integrity/);
-    expect(api.run).toMatch(/already published[^\n]*skipping/);
-    expect(api.run!.indexOf("npm view")).toBeLessThan(api.run!.indexOf("npm publish"));
-    // The skip compares the registry's integrity with the local tarball's and warns (it does not fail) when they differ, then still skips.
-    expect(api.run).toMatch(/openssl dgst -sha512/);
-    expect(api.run).toMatch(/::warning::[^\n]*differ/);
-    expect(api.run).toMatch(/skipping npm publish"\n\s*exit 0/);
-    // The exact file, never a glob: a name or version that drifted publishes nothing.
-    expect(api.run).toContain('FILE="preplabsai-rovara-code-api-$VERSION.tgz"');
-    expect(api.run).toContain('npm publish "$TARBALL" --access public --ignore-scripts');
-    expect(api.run).not.toContain("*.tgz");
-    expect(pack!["timeout-minutes"]).toBe(15);
-    expect(api.run).not.toContain("--provenance");
-    expect(api.run).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|--tag|--otp/);
+    expect(Object.keys(wf.jobs).filter((name) => name.includes("code-api"))).toEqual([]);
+    expect(await workflowText()).not.toContain("rovara-code-api");
+    // The one pack job builds the workspace first, so the CLI tarball has packages/code-api's dist/ to carry.
+    const packRuns = wf.jobs["npm-pack"]!.steps.map((s) => s.run ?? "");
+    expect(packRuns.findIndex((r) => r.includes("npm run build"))).toBeLessThan(packRuns.findIndex((r) => r.includes("release:pack-cli")));
   });
 
   it("skips npm publish instead of failing when the version is already on the registry", async () => {
