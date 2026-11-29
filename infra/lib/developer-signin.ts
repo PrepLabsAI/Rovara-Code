@@ -373,11 +373,12 @@ export class DeveloperSignIn extends Construct {
         }),
       ],
     };
-    // EVENTS-3 (was DEC 254zzz202's one PutItem on the company's `AUDIT` rows): a sign-in outcome is an audit event staged as an outbox row in State, which the broker's relay sends to the event log. The role may write only rows
+    // EVENTS-3 (was DEC 254zzz202's one PutItem on the company's `AUDIT` rows, KEPT for one release): the old key stays so that during a deploy or a rollback, when the policy and the code change one after the other, the code of either
+    // side can still write its sign-in outcome (sign-in refuses when its audit write fails). DEFERRED: remove the `AUDIT` key one release after EVENTS-3 is on prod. a sign-in outcome is an audit event staged as an outbox row in State, which the broker's relay sends to the event log. The role may write only rows
     // whose id starts `signin_` (a sign-in outcome) or `company_` (the audit event of a company, member or sign-in-link change made in a transaction of the sign-in table); the relay sends such a row only to the audit queue (ports/transactional-outbox.ts, OUTSIDE_WRITER_ID), because IAM limits the key and not the row's values.
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ["dynamodb:PutItem"], resources: [props.stateTable.tableArn],
-      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+      conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#AUDIT", "ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
     }));
     // A sign-in outcome that could not be recorded (the sign-in is then refused: server.ts `signin.audit_failed`) is an operator's business: a store or queue fault the people signing in feel at once.
     new logs.MetricFilter(this, "SignInAuditFailedFilter", { logGroup: fn.logGroup, metricNamespace: props.naming.metricsNamespace, metricName: "SignInAuditFailed", filterPattern: logs.FilterPattern.stringValue("$.event", "=", "signin.audit_failed"), metricValue: "1", defaultValue: 0 });
@@ -512,7 +513,8 @@ export class DeveloperSignIn extends Construct {
             // request of a session in a company that is not the built-in one (developer-routes.ts companyOidcSession); without it that check was AccessDenied (401).
             // DEC 254zzz32: and the company's email index (ORG#<id>#EMAIL#<sha256>, store.ts emailIndexKey), which admin-actions.ts resolveDeveloper reads to name a
             // person by email in a company that is not the built-in one (project members, admin plans). Read-only, one company's index rows by key.
-            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*"] },
+            // EVENTS-3: and the install's own company setting (INSTALL_COMPANY), which an admin change's audit event is attributed to (aws/broker.ts installCompanyEvents); read-only, one row.
+            "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*", "INSTALL_COMPANY"] },
             Null: { "dynamodb:LeadingKeys": "false" },
           },
         }),

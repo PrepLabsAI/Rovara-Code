@@ -59,7 +59,7 @@ describe.each([["named", "staging"], ["legacy", undefined]] as const)("the event
     expect(others).toHaveLength(1);
     expect(others[0]).toMatchObject({ Effect: "Allow", Sid: "BrokerReadsAuditEvents" });
     expect(actionsOf(others[0]!)).toEqual(["dynamodb:Query"]);
-    expect(others[0]!.Condition).toEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#EVT#AUDIT"] } });
+    expect(others[0]!.Condition).toEqual({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#EVT#AUDIT"] }, Null: { "dynamodb:LeadingKeys": "false" } });
     // Listed literally, so the test cannot agree with a source that dropped one: item writes, the same writes through PartiQL, and deleting the table.
     expect(new Set(actionsOf(deny!))).toEqual(new Set(["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete", "dynamodb:DeleteTable"]));
     expect(JSON.stringify(deny!.Condition)).toContain(f.collectorRoleId);
@@ -108,6 +108,8 @@ describe.each([["named", "staging"], ["legacy", undefined]] as const)("the event
     const named = (suffix: string) => [...alarms].filter(([name]) => name.endsWith(suffix)).map(([, properties]) => properties);
     for (const suffix of ["EventsAuditDeadLetters", "EventsUsageDeadLetters"]) expect(named(suffix)).toHaveLength(1);
     for (const suffix of ["EventsAuditDelayed", "EventsUsageDelayed"]) expect(named(suffix)[0]).toMatchObject({ Threshold: 900, MetricName: "ApproximateAgeOfOldestMessage" });
+    // A skipped audit event of an admin change is a loss from the trail: it has an alarm of its own.
+    expect(named("AdminChangeEventSkipped")[0]).toMatchObject({ Threshold: 1, MetricName: "AdminChangeEventSkipped" });
     expect(named("EventsRelayFailed")[0]).toMatchObject({ EvaluationPeriods: 3, DatapointsToAlarm: 3, Threshold: 1, MetricName: "EventRelayFailed" });
     expect(resourcesOf(f.json, "AWS::Logs::MetricFilter").some(([, filter]) => String(filter.Properties.FilterPattern).includes("outbox.relay_failed") && String(filter.Properties.FilterPattern).includes("events-*"))).toBe(true);
   });

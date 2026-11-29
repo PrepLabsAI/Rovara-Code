@@ -364,14 +364,25 @@ describe("developer sign-in infrastructure (named environments)", () => {
     expect(JSON.stringify(reads.map((s) => s.Resource))).toContain("ChannelApiSlackAdapterSecret");
   });
 
-  it("gives DeveloperIdentity exactly one State-table PutItem: the `signin_` and `company_` outbox rows that stage its audit events (nothing else, so nothing it writes can name another queue's message)", () => {
+  it("gives DeveloperIdentity exactly one State-table PutItem: the old `AUDIT` rows (kept for one release, so a deploy or rollback never leaves sign-in unable to record) and the `signin_` and `company_` outbox rows that stage its audit events", () => {
     const [stateId] = ofType(named, "AWS::DynamoDB::Table").find(([logicalId]) => logicalId.startsWith("State"))!;
     const statements = statementsOfRole(named, "DeveloperSignInFunctionServiceRole").filter((statement) => touches(statement, "dynamodb") && reaches(named, statement, stateId, SAMPLE_TABLE_ARN));
     expect(statements).toHaveLength(1);
     expect(actionsOf(statements[0]!)).toEqual(["dynamodb:PutItem"]);
     expect(statements[0]!.Resource).toEqual({ "Fn::GetAtt": [stateId, "Arn"] });
     expect(statements[0]!.Condition).toEqual({
-      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] },
+      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#AUDIT", "ORG#org_????????????????????#OUTBOX#signin_*", "ORG#org_????????????????????#OUTBOX#company_*"] },
+      Null: { "dynamodb:LeadingKeys": "false" },
+    });
+  });
+
+  it("lets the broker read the install's company setting (an admin change's audit event is attributed to it), by that one key and no wildcard", () => {
+    const statements = Object.values((named as { Resources: Record<string, { Type: string; Properties: { PolicyDocument?: { Statement: Array<{ Action?: unknown; Condition?: Record<string, Record<string, unknown>> }> } } }> }).Resources)
+      .filter((resource) => resource.Type === "AWS::IAM::Policy").flatMap((resource) => resource.Properties.PolicyDocument?.Statement ?? []);
+    const brokerReads = statements.filter((statement) => [statement.Action].flat().includes("dynamodb:GetItem") && JSON.stringify(statement.Condition ?? {}).includes("SIGNIN_ISSUER"));
+    expect(brokerReads).toHaveLength(1);
+    expect(brokerReads[0]!.Condition).toEqual({
+      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["ORG#org_????????????????????#COMPANY", "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*", "INSTALL_COMPANY"] },
       Null: { "dynamodb:LeadingKeys": "false" },
     });
   });
@@ -1755,7 +1766,7 @@ const BROKER_ARN_ESTIMATE = 144;
 // DEC 254zzz29/254zzz32: +84 for ORG#<id>#SIGNIN_ISSUER (+45) and ORG#<id>#EMAIL#* (+39) in BrokerCompanyImportReads' GetItem keys (6736 before). DefaultPolicy unchanged.
 // DEC 254zzz284: +328 in the existing second inline policy; DefaultPolicy reserve unchanged.
 // BROKER-CODEBUILD-START: BrokerCodeBuildStart (7148 before): the broker's third role policy (the conditional StartBuild Allow and the StartBuildBatch Deny), counted here with every other inline document. The DefaultPolicy estimate drops (StartBuild leaves it).
-const BROKER_RESOLVED_INLINE_SIZE = 8047; // #1690: was 7860; the broker reads its install gateway's worker entrance and authority (two SSM parameter ARNs in its one GetParameters statement, +187). All inline documents after realistic ARN expansion. #1539: was 8235; the SWE-bench settings reads and its StartExecution are gone (-375). D1-2: was 8465; the broker no longer invokes the PlanEvidence function (-230).
+const BROKER_RESOLVED_INLINE_SIZE = 8065; // #1690: was 7860; the broker reads its install gateway's worker entrance and authority (two SSM parameter ARNs in its one GetParameters statement, +187). All inline documents after realistic ARN expansion. #1539: was 8235; the SWE-bench settings reads and its StartExecution are gone (-375). D1-2: was 8465; the broker no longer invokes the PlanEvidence function (-230).
 const BROKER_INLINE_ESTIMATE = 6842; // #1690: was 6548; the same two ARNs (+294; with the reserve ledger 7842, under the 8500 target). #1539: was 7136; the SWE-bench settings reads and its StartExecution are gone (-588). D1-2: was 7430; the PlanEvidence invoke statements are gone (-294). This replaces the R3R4 pin. BROKER-CODEBUILD-START: was 7453; StartBuild left the DefaultPolicy (-23).
 const BROKER_INLINE_TARGET = 8500;
 const RESERVED = {
@@ -1907,6 +1918,7 @@ const dispatcherLessonsPeopleTuples: AccessTuple[] = [["COMPANY_MEMBER#*", TASK_
   JSON.stringify({ "ForAllValues:StringEquals": { "dynamodb:Attributes": [...(attributes as readonly string[])].sort() }, "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [prefix] }, Null: { "dynamodb:Attributes": ["false"], "dynamodb:LeadingKeys": ["false"] }, StringEqualsIfExists: { "dynamodb:Select": ["SPECIFIC_ATTRIBUTES"] } }),
 ] as AccessTuple);
 const companyImportTuples: AccessTuple[] = [
+  // (EVENTS-3's INSTALL_COMPANY key on this row is taken out by withoutEventLog; pinned in "lets the broker read the install's company setting".)
   // DEC 254zzz29/254zzz32 (rule D: this one row's condition gains ORG#<id>#SIGNIN_ISSUER and ORG#<id>#EMAIL#*; "rule D: taking the new keys out ..." proves every other row is unchanged).
   ["role:BrokerServiceRole", "Allow", "dynamodb:GetItem", "table:DeveloperSignInTable", "{\"ForAllValues:StringLike\":{\"dynamodb:LeadingKeys\":[\"ORG#org_????????????????????#COMPANY\",\"ORG#org_????????????????????#EMAIL#*\",\"ORG#org_????????????????????#SIGNIN_ISSUER\"]},\"Null\":{\"dynamodb:LeadingKeys\":[\"false\"]}}"],
   ["role:BrokerServiceRole", "Allow", "dynamodb:Query", "table:DeveloperSignInTable", "{\"ForAllValues:StringLike\":{\"dynamodb:LeadingKeys\":[\"ORG#org_????????????????????#MEMBERS\"]},\"Null\":{\"dynamodb:LeadingKeys\":[\"false\"]}}"],
@@ -2176,7 +2188,7 @@ describe("install company import reads (DEC 254zzz(2))", () => {
       {
         Action: "dynamodb:GetItem", Effect: "Allow", Resource: { "Fn::GetAtt": [signInTableOf(named), "Arn"] },
         // DEC 254zzz29/254zzz32: with the company's sign-in issuer row and email index (asserted in "company sign-in issuer read (DEC 254zzz29)").
-        Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [COMPANY_PARTITION, "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+        Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [COMPANY_PARTITION, "ORG#org_????????????????????#SIGNIN_ISSUER", "ORG#org_????????????????????#EMAIL#*", "INSTALL_COMPANY"] }, Null: { "dynamodb:LeadingKeys": "false" } },
       },
       {
         Action: "dynamodb:Query", Effect: "Allow", Resource: { "Fn::GetAtt": [signInTableOf(named), "Arn"] },
@@ -2299,7 +2311,8 @@ describe("company sign-in issuer read (DEC 254zzz29)", () => {
     expect(statements).toHaveLength(1);
     const condition = statements[0]!.Condition!["ForAllValues:StringLike"] as Record<string, string[]>;
     expect(condition["dynamodb:LeadingKeys"]).toEqual(expect.arrayContaining([ISSUER_PARTITION, EMAIL_PARTITION]));
-    condition["dynamodb:LeadingKeys"] = condition["dynamodb:LeadingKeys"]!.filter((key) => key !== ISSUER_PARTITION && key !== EMAIL_PARTITION);
+    // EVENTS-3 also put the install company key here (an admin change's audit event is attributed to it): taken out with the other two.
+    condition["dynamodb:LeadingKeys"] = condition["dynamodb:LeadingKeys"]!.filter((key) => key !== ISSUER_PARTITION && key !== EMAIL_PARTITION && key !== "INSTALL_COMPANY");
     return copy;
   };
   const signInTableArn = () => ({ "Fn::GetAtt": [ofType(named, "AWS::DynamoDB::Table").find(([id]) => id.startsWith("DeveloperSignInTable"))![0], "Arn"] });
@@ -2309,7 +2322,7 @@ describe("company sign-in issuer read (DEC 254zzz29)", () => {
     expect(policy.Properties.PolicyDocument).toEqual({
       Version: "2012-10-17",
       Statement: [
-        { Action: "dynamodb:GetItem", Effect: "Allow", Resource: signInTableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [COMPANY_PARTITION, ISSUER_PARTITION, EMAIL_PARTITION] }, Null: { "dynamodb:LeadingKeys": "false" } } },
+        { Action: "dynamodb:GetItem", Effect: "Allow", Resource: signInTableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [COMPANY_PARTITION, ISSUER_PARTITION, EMAIL_PARTITION, "INSTALL_COMPANY"] }, Null: { "dynamodb:LeadingKeys": "false" } } },
         { Action: "dynamodb:Query", Effect: "Allow", Resource: signInTableArn(), Condition: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": [MEMBERS_PARTITION] }, Null: { "dynamodb:LeadingKeys": "false" } } },
       ],
     });
@@ -2391,7 +2404,7 @@ describe("company sign-in issuer read (DEC 254zzz29)", () => {
     const text = (tuples: AccessTuple[]) => new Set(tuples.map((tuple) => JSON.stringify(tuple)));
     const now = text(accessTuples(named)), old = text(accessTuples(before));
     const oldRow = JSON.stringify([broker, "Allow", "dynamodb:GetItem", table, `{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["${COMPANY_PARTITION}"]},"Null":{"dynamodb:LeadingKeys":["false"]}}`]);
-    const newRow = JSON.stringify([broker, "Allow", "dynamodb:GetItem", table, `{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["${COMPANY_PARTITION}","${EMAIL_PARTITION}","${ISSUER_PARTITION}"]},"Null":{"dynamodb:LeadingKeys":["false"]}}`]);
+    const newRow = JSON.stringify([broker, "Allow", "dynamodb:GetItem", table, `{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["INSTALL_COMPANY","${COMPANY_PARTITION}","${EMAIL_PARTITION}","${ISSUER_PARTITION}"]},"Null":{"dynamodb:LeadingKeys":["false"]}}`]);
     expect([...now].filter((row) => !old.has(row))).toEqual([newRow]);
     expect([...old].filter((row) => !now.has(row))).toEqual([oldRow]);
     // Everything the digest and snapshot pins hold is the template without this policy: identical with and without the new key.
