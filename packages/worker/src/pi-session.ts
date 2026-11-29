@@ -185,6 +185,8 @@ export interface PiSessionInput {
   answerTools?: readonly ToolDefinition[];
   /** L4-AK3: `knowledge_propose`, the tool a coding step suggests team knowledge through (knowledge-propose-tool.ts). Never offered to a judging, setup, wiki or agent-run session; the caller builds it for the modes that may. */
   proposeTool?: ToolDefinition;
+  /** SESSION-1: the typed tools of the Get ready session (`report_repo`, `ask`): their names join the active tools and their definitions the custom ones. Only a SETUP session is given them. */
+  extraTools?: readonly ToolDefinition[];
   /** L4-AK3: the project's Rovara skills for this step (`rovaraSkillFiles`), offered through `read_skill` after the step's own and the meta repo's; the meta repo's wins a name clash. */
   rovaraSkills?: readonly AgentSkillFile[];
   /**
@@ -303,6 +305,7 @@ export async function createWorkspacePiSession(
     knowledgeStep?: KnowledgeStep;
     /** See PiSessionInput.proposeTool. */
     proposeTool?: ToolDefinition;
+    extraTools?: readonly ToolDefinition[];
     rovaraSkills?: readonly AgentSkillFile[];
     /** The compaction hook's inputs (see PiSessionInput.compaction). */
     compaction?: SessionCompactionOptions;
@@ -378,6 +381,7 @@ export async function createWorkspacePiSession(
     ...(input.answerTools === undefined ? {} : { answerTools: input.answerTools }),
     ...(input.knowledgeStep === undefined ? {} : { knowledgeStep: input.knowledgeStep }),
     ...(input.proposeTool === undefined ? {} : { proposeTool: input.proposeTool }),
+    ...(input.extraTools === undefined ? {} : { extraTools: input.extraTools }),
     ...(input.compaction === undefined ? {} : { compaction: input.compaction }),
     ...memoryOption(input.memory),
   });
@@ -418,6 +422,7 @@ export async function openRegisteredWorkspacePiSession(
     knowledgeStep?: KnowledgeStep;
     /** As for `createWorkspacePiSession`. */
     proposeTool?: ToolDefinition;
+    extraTools?: readonly ToolDefinition[];
     rovaraSkills?: readonly AgentSkillFile[];
     compaction?: SessionCompactionOptions;
     /** See PiSessionInput.memory. */
@@ -476,6 +481,7 @@ export async function openRegisteredWorkspacePiSession(
     ...(input.answerTools === undefined ? {} : { answerTools: input.answerTools }),
     ...(input.knowledgeStep === undefined ? {} : { knowledgeStep: input.knowledgeStep }),
     ...(input.proposeTool === undefined ? {} : { proposeTool: input.proposeTool }),
+    ...(input.extraTools === undefined ? {} : { extraTools: input.extraTools }),
     ...(input.compaction === undefined ? {} : { compaction: input.compaction }),
     ...memoryOption(input.memory),
   });
@@ -683,7 +689,7 @@ async function createDefaultSession(
       thinkingLevel: requestedLevel ?? (model.reasoning ? "medium" : "off"),
       // read_skill is the worker's own tool, never a file tool: it is there only when the operation has skills.
       // With the rovara server, its tools are named by pattern; naming any MCP tool makes the list filter MCP tools, so no other server's could be active.
-      tools: [...stepTools.tools, ...memory.tools, ...(skillFiles.length === 0 ? [] : ["read_skill"]), ...knowledgeTool.map(({ name }) => name), ...(input.proposeTool === undefined || input.agentRun !== undefined ? [] : [input.proposeTool.name]), ...exposure.names, ...(input.contextMcp === undefined ? [] : [ROVARA_MCP_TOOL_PATTERN])],
+      tools: [...stepTools.tools, ...memory.tools, ...(skillFiles.length === 0 ? [] : ["read_skill"]), ...knowledgeTool.map(({ name }) => name), ...(input.proposeTool === undefined || input.agentRun !== undefined ? [] : [input.proposeTool.name]), ...(input.extraTools ?? []).map(({ name }) => name), ...exposure.names, ...(input.contextMcp === undefined ? [] : [ROVARA_MCP_TOOL_PATTERN])],
       // Only the host tools this stage chose can be active: a deferred tool's `name*` entry (a tool called `wr`) must not switch on Pi's own `write`.
       excludeTools: excludeUnselectedBuiltIns(stepTools.tools),
       // A custom tool with a built-in's name replaces it.
@@ -694,6 +700,7 @@ async function createDefaultSession(
         ...(skillFiles.length === 0 ? [] : [readSkillTool(skillFiles)]),
         ...knowledgeTool,
         ...(input.proposeTool === undefined || input.agentRun !== undefined ? [] : [input.proposeTool]),
+        ...(input.extraTools ?? []),
         ...exposure.tools,
       ],
       resourceLoader,

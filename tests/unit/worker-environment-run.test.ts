@@ -1,0 +1,201 @@
+// SESSION-1, the worker's Get ready run, with every outside thing a fake (no Docker, no model, no AWS, no money). What a person relies on: a repository whose scan is clean and whose lines pass costs nothing and opens no model
+// session, and finishes when the AI is not set up; the AI starts only for an install line that fails or a check that is not found; the final install lines are proved on a NEW sandbox and copy after the agent's own is
+// removed (residue is not "ready"); a tracked file an install line changed is put back and only that repository stops; a slow check never blocks; an ask names a thing, never a value.
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
+import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
+import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
+
+const OPERATION = "11111111-1111-4111-8111-111111111111";
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+const commitOf = (name: string): string => (name === "web" ? "a" : "b").repeat(40);
+
+const scanOf = (repo: string, install: string[], checks: Array<[string, string]> = [["unit", "npm test"]], state = "read") => ({
+  repo, commit: commitOf(repo), state, scannerVersion: "1", digest: "d", ecosystems: [{ id: "node", folder: "." }], versions: [], browserDownloads: [], registries: [], notes: [],
+  install: install.map((text) => ({ text, source: { kind: "scan" } })), checks: checks.map(([id, text]) => ({ id, label: id, text, kind: "test", source: { kind: "scan" } })),
+});
+
+interface Options {
+  repos?: string[];
+  scans?: Record<string, ReturnType<typeof scanOf>>;
+  /** The exit code of a command in a sandbox (default 0). `sandbox` is the sandbox's id. */
+  exit?: (input: { sandbox: string; command: string; calls: number }) => number | "timeout";
+  withAi?: boolean;
+  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string }) => Promise<void>;
+  files?: (repo: string) => { ok: boolean };
+  limits?: Partial<typeof SETUP_AGENT_LIMITS_DEFAULT>;
+  cost?: number;
+}
+
+async function world(options: Options = {}) {
+  const rootPath = await mkdtemp(join(tmpdir(), "env-run-"));
+  roots.push(rootPath);
+  const names = options.repos ?? ["web"];
+  for (const name of names) await mkdir(join(rootPath, "repo", name), { recursive: true });
+  const order: string[] = [];
+  const callbacks: Array<Record<string, unknown>> = [];
+  const sandboxes: Array<{ id: string; rootPath: string }> = [];
+  const calls = new Map<string, number>();
+  let sessionsOpened = 0;
+  let restored: string[] = [];
+  const opsFor = (id: string): BashOperations => ({
+    async exec(command, _cwd, opts) {
+      const key = `${id}|${command}`;
+      calls.set(key, (calls.get(key) ?? 0) + 1);
+      order.push(`exec:${id}:${command}`);
+      opts.onData(Buffer.from("ok\n"));
+      const code = options.exit?.({ sandbox: id, command, calls: calls.get(key)! }) ?? 0;
+      if (code === "timeout") throw new Error("timeout:600");
+      return { exitCode: code };
+    },
+  });
+  let repoOfPrompt = "";
+  const ports: EnvironmentRunPorts = {
+    startNetwork: async () => ({ name: "n", subnet: "", gateway: "", helperName: "h", helperIp: "", sandboxIp: "", readBlocked: async () => [], stop: async () => { order.push("network.stop"); } }),
+    createSandbox: (_network, spec) => {
+      sandboxes.push(spec); order.push(`sandbox.create:${spec.id}`);
+      return { bashOperations: () => opsFor(spec.id), fileOpsTarget: () => ({ container: spec.id }), dispose: async () => { order.push(`sandbox.dispose:${spec.id}`); return true; } } as never;
+    },
+    ...(options.withAi === true ? {
+      openSession: async (parts) => {
+        sessionsOpened += 1;
+        const session: PiSessionHandle = {
+          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt }); },
+          isStreaming: () => true, abort: async () => undefined, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.cost ?? 0.05 }) as never,
+          subscribe: () => () => undefined, dispose: () => undefined,
+        };
+        return session;
+      },
+    } : {}),
+    callback: async (body) => { callbacks.push(body as Record<string, unknown>); return {}; },
+    progress: async () => undefined,
+    register: () => () => undefined,
+    scanRepo: async (_directory, repo) => (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never,
+    copyRepo: async (_source, _commit, destination, repo) => { order.push(`copy:${repo}`); return join(destination, repo); },
+    restore: async (directory) => { restored.push(directory); },
+    checkFiles: async (list) => (options.files?.(list[0]!.name) ?? { ok: true }) as never,
+    makeCopyRoot: async () => mkdtemp(join(tmpdir(), "env-verify-")),
+    removeCopyRoot: async (path) => { await rm(path, { recursive: true, force: true }); },
+    tickMs: 5,
+  };
+  const input: EnvironmentRunInput = {
+    rootPath, operationId: OPERATION, limits: { ...SETUP_AGENT_LIMITS_DEFAULT, budgetCents: 300, commands: 120, ...options.limits },
+    price: options.withAi === true ? { inputPerMTok: 3, outputPerMTok: 15 } : undefined,
+    repositories: names.map((name) => ({ name, path: `repo/${name}`, resolvedCommit: commitOf(name) })), commits: names.map((name) => ({ repository: name, commit: commitOf(name) })),
+    environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: "scan" as const })) }, ports,
+  };
+  const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
+  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened };
+}
+
+describe("a repository whose scan is clean", () => {
+  it("is ready for $0: its lines ran, no model session opened, and it was proved on a NEW sandbox after the agent's own was removed", async () => {
+    const w = await world();
+    const result = await runEnvironmentSession(w.input);
+    expect(result.environmentRunSummary.stop).toBe("done");
+    expect(w.rows()).toMatchObject([{ repo: "web", outcome: "ok", verified: true, aiCents: 0, install: [{ text: "npm ci" }], checks: [{ id: "unit", result: { status: "passed" } }] }]);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.sandboxes.length).toBe(2);
+    expect(w.sandboxes[0]!.rootPath).not.toBe(w.sandboxes[1]!.rootPath);
+    expect(w.order.indexOf(`sandbox.dispose:${OPERATION}-web`)).toBeLessThan(w.order.indexOf(`sandbox.create:${OPERATION}-verify-web`));
+    expect(w.order.filter((entry) => entry === `exec:${OPERATION}-verify-web:npm ci`)).toHaveLength(1);
+  });
+  it("finishes every repository that needs no AI when the AI is not set up, one row each, in order", async () => {
+    const w = await world({ repos: ["web", "api"] });
+    await runEnvironmentSession(w.input);
+    expect(w.rows().map((row) => [row["repo"], row["outcome"], row["verified"]])).toEqual([["web", "ok", true], ["api", "ok", true]]);
+  });
+});
+
+describe("what starts the AI", () => {
+  it("a failing check that is not `not found` is a recorded result, not a setup problem", async () => {
+    const w = await world({ withAi: true, exit: ({ command }) => (command === "npm test" ? 1 : 0) });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.rows()[0]).toMatchObject({ outcome: "ok", checks: [{ result: { status: "failed" } }] });
+  });
+  it("a check over its time is recorded `slow` and starts no AI and blocks nothing", async () => {
+    const w = await world({ withAi: true, exit: ({ command }) => (command === "npm test" ? "timeout" : 0) });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, checks: [{ result: { status: "slow" } }] });
+  });
+  it("a failing install line starts the AI, which fixes it: the repository reads ok with the agent's lines, proved on a clean copy, and the spend is counted", async () => {
+    const w = await world({
+      withAi: true,
+      exit: ({ command }) => (command === "npm ci" ? 1 : 0),
+      prompt: async ({ bash, tools }) => {
+        await bash.exec("npm install", "/work", { onData: () => undefined });
+        await tools.find((tool) => tool.name === "report_repo")!.execute("1", { install: ["npm install"], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }], outcome: "ok" } as never, undefined as never, undefined as never, undefined as never);
+      },
+    });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(1);
+    expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, install: [{ text: "npm install" }], aiCents: 5 });
+    expect(w.order).toContain(`exec:${OPERATION}-verify-web:npm install`);
+  });
+  it("with no AI set up, a repository that needs it ends `needs you`, and the other repositories still finish", async () => {
+    const w = await world({ repos: ["web", "api"], exit: ({ sandbox, command }) => (sandbox.endsWith("-web") && command === "npm ci" ? 1 : 0) });
+    const result = await runEnvironmentSession(w.input);
+    expect(result.environmentRunSummary.stop).toBe("done");
+    expect(w.rows().map((row) => [row["repo"], row["outcome"], row["reason"]])).toEqual([["web", "needs_you", "ai_not_set_up"], ["api", "ok", undefined]]);
+  });
+  it("a token ask is noted by name, ends the repository `needs you`, and no value is in any callback", async () => {
+    const w = await world({
+      withAi: true, exit: ({ command }) => (command === "npm ci" ? 1 : 0),
+      prompt: async ({ tools }) => {
+        await tools.find((tool) => tool.name === "ask")!.execute("1", { kind: "token", name: "NPM_TOKEN", why: "private registry" } as never, undefined as never, undefined as never, undefined as never);
+        await tools.find((tool) => tool.name === "report_repo")!.execute("2", { install: [], checks: [], outcome: "needs_you" } as never, undefined as never, undefined as never, undefined as never);
+      },
+    });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", asks: [{ kind: "token", name: "NPM_TOKEN" }] });
+  });
+});
+
+describe("a draft that only worked in the agent's own sandbox", () => {
+  it("fails the clean-copy proof and reads `works with limits`, never `ready`", async () => {
+    const w = await world({ exit: ({ sandbox, command }) => (sandbox.includes("-verify-") && command === "npm ci" ? 1 : 0) });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "limits", verified: false, reason: "not_checked" });
+  });
+});
+
+describe("an install line that changes a tracked file", () => {
+  it("is put back and ends only that repository `needs a code change`; the others carry on", async () => {
+    const w = await world({ repos: ["web", "api"], files: (repo) => (repo === "web" ? { ok: false } : { ok: true }) });
+    await runEnvironmentSession(w.input);
+    expect(w.rows().map((row) => [row["repo"], row["outcome"], row["reason"]])).toEqual([["web", "limits", "needs_code_change"], ["api", "ok", undefined]]);
+    expect(w.restored()).toHaveLength(1);
+  });
+});
+
+describe("the run's AI budget", () => {
+  it("a repository the run could not reach ends `needs you: run budget used`, and the run is still done", async () => {
+    const w = await world({
+      repos: ["web", "api"], withAi: true, limits: { budgetCents: 1 }, exit: ({ command }) => (command === "npm ci" ? 1 : 0),
+      prompt: async ({ tools }) => { await tools.find((tool) => tool.name === "report_repo")!.execute("1", { install: [], checks: [], outcome: "failed" } as never, undefined as never, undefined as never, undefined as never); },
+    });
+    const result = await runEnvironmentSession(w.input);
+    expect(result.environmentRunSummary.stop).toBe("done");
+    expect(w.rows().map((row) => [row["repo"], row["outcome"], row["reason"]])).toContainEqual(["api", "needs_you", "run_budget_used"]);
+  });
+});
+
+describe("the typed tools", () => {
+  it("refuse a secret-shaped name, a line with a secret, and more asks than a repository may have", async () => {
+    const tools = createEnvironmentTools();
+    const call = (name: string, params: unknown) => tools.tools.find((tool) => tool.name === name)!.execute("1", params as never, undefined as never, undefined as never, undefined as never);
+    await call("ask", { kind: "token", name: "ghp" + "_0123456789abcdef0123456789abcdef0123" });
+    await call("report_repo", { install: ["npm ci --token=ghp" + "_0123456789abcdef0123456789abcdef0123"], checks: [], outcome: "ok" });
+    expect([tools.asks().length, tools.report()]).toEqual([0, undefined]);
+    for (let i = 0; i < 7; i += 1) await call("ask", { kind: "choice", why: "pick one" });
+    expect(tools.asks().length).toBe(5);
+  });
+});

@@ -8,6 +8,8 @@ import { createWorkspacePiSession, type PiSessionAdapter, type WorkspaceModelCon
 import type { PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import { runSetupAgent, type SetupRunResult } from "./setup-agent-run.js";
+import { ENVIRONMENT_RUN_LIMITS, cloneAtCommit, restoreTracked, runEnvironmentSession, scanClone } from "./environment-run.js";
+import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
 import { createSetupSandbox } from "./setup-agent.js";
 import { assertSetupIsolation } from "./setup-isolation.js";
 import { setupWorkspaceKey, startRunNetwork } from "./setup-network.js";
@@ -78,6 +80,7 @@ export async function runSetupAgentInvocation(
   assertSetupIsolation(environment);
   const image = environment[TASK_SANDBOX_IMAGE_ENVIRONMENT];
   if (image === undefined || image === "") throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_REFUSED_MESSAGES.noSandboxImage);
+  if (setup.environmentRun !== undefined) return runEnvironmentInvocation(invocation, dependencies, manifest, canonicalRoot, setup.environmentRun, setup.commits, environment, image);
   // Money: a setup run is metered by the model proxy (the broker's spend ledger) and priced from the catalog; without either it does not start.
   // Routed sessions must match the selected proxy adapter; the legacy laptop path retains its environment gate.
   if (!modelSpendIsMetered(environment, invocation.payload, dependencies)) throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_REFUSED_MESSAGES.noModelProxy);
@@ -135,3 +138,41 @@ export async function runSetupAgentInvocation(
   return { conversationId, reopened: false, ...result };
 }
 
+
+/**
+ * The Get ready session (SESSION-1). The AI is optional here: a company with no model proxy or no price still gets every repository that needs none of it; a repository that needs the AI then ends `needs_you`.
+ * No credential is given to any container of the run.
+ */
+async function runEnvironmentInvocation(
+  invocation: Extract<WorkerInvocation, { kind: "task" }>, dependencies: SetupInvocationDependencies, manifest: Pick<PreparationManifest, "repositories" | "meta">, canonicalRoot: string,
+  environmentRun: NonNullable<NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["environmentRun"]>, commits: NonNullable<Extract<WorkerInvocation, { kind: "task" }>["payload"]["setupAgent"]>["commits"],
+  environment: NodeJS.ProcessEnv, image: string,
+): Promise<SetupInvocationResult> {
+  const setup = invocation.payload.setupAgent!;
+  const docker = dependencies.docker ?? createDockerCli();
+  const sharedNetwork = setupSharedNetwork(environment);
+  const events = new EventBatcher(dependencies.eventSink);
+  const conversationId = invocation.payload.conversationId;
+  const metered = modelSpendIsMetered(environment, invocation.payload, dependencies);
+  const price = metered ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
+  const result = await runEnvironmentSession({
+    rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
+    environmentRun, cacheRetention: dependencies.model.cacheRetention,
+    ports: {
+      startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
+      createSandbox: (network, spec) => (sharedNetwork !== undefined
+        ? createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment })
+        : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
+      ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
+      callback: dependencies.setupAgent!,
+      scanRepo: scanClone, copyRepo: cloneAtCommit, restore: restoreTracked,
+      progress: async (message) => { await events.append("progress", { message }); },
+      reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },
+      register: (control) => dependencies.cancellationController?.register(invocation.operationId, { abort: () => control.abort(), steer: (text: string) => control.steer(text), streaming: () => control.streaming() }) ?? (() => undefined),
+    },
+  });
+  if (dependencies.cancellationController?.isCancelled(invocation.operationId) === true) { await events.flush(); throw new WorkerOperationCancelledError(invocation.operationId, result); }
+  await events.append("result", { status: "SUCCEEDED", conversationId, workflowMode: "SETUP_AGENT" });
+  await events.flush();
+  return { conversationId, reopened: false, ...result } as unknown as SetupInvocationResult;
+}
