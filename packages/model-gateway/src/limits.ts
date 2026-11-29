@@ -7,16 +7,17 @@ import type { MeterItem, ReserveResult } from "./meter.js";
 /** Narrowest first. Equal headroom names the earlier one here, whatever order the failures arrive in. `upkeep` is its own rank, after `project`, which is the order the meters have always listed their rows in. */
 const TIE_ORDER: readonly MeterItem[] = ["task", "person", "project", "upkeep", "company"];
 
-export interface CapFailure { item: MeterItem; held: boolean; headroomMicros: number }
+export interface CapFailure { item: MeterItem; held: boolean; headroomMicros: number; /** What the row has spent and its cap (P10): a refusal after spending says by how much it went over, from these two, never from `headroomMicros` (which counts other calls' open holds). */ spentMicros: number; capMicros: number }
 
 /**
  * Whether one row stops a call: `undefined` when it passes (or has no cap), `"busy"` when the row's total with this call is not a safe integer (the caller answers busy, as before), else the failure.
+ * `estimateMicros` is the amount the call must still fit: its hold for a reserve-first call, ONE micro for a spend-first call (the customer's own key, checked after it runs: only a row already at or over its cap stops it).
  * The predicate is exactly the stored-money one (`cap - estimate < 0 || committed > cap - estimate`), which cannot overflow where `committed + estimate > cap` could. `held`: the row would pass on settled spend alone, so only other calls' open holds stop it.
  */
 export function check(item: MeterItem, cap: number | undefined, row: { committed: number; spentMicros: number }, estimateMicros: number): CapFailure | "busy" | undefined {
   if (!Number.isSafeInteger(row.committed + estimateMicros)) return "busy";
   if (cap === undefined || !(cap - estimateMicros < 0 || row.committed > cap - estimateMicros)) return undefined;
-  return { item, held: row.spentMicros <= cap - estimateMicros, headroomMicros: cap - (row.committed + estimateMicros) };
+  return { item, held: row.spentMicros <= cap - estimateMicros, headroomMicros: cap - (row.committed + estimateMicros), spentMicros: row.spentMicros, capMicros: cap };
 }
 
 /**
@@ -29,5 +30,5 @@ export function binding(failures: readonly CapFailure[]): Extract<ReserveResult,
     const better = best === undefined || (best.held && !failure.held) || (best.held === failure.held && (failure.headroomMicros < best.headroomMicros || (failure.headroomMicros === best.headroomMicros && TIE_ORDER.indexOf(failure.item) < TIE_ORDER.indexOf(best.item))));
     if (better) best = failure;
   }
-  return best === undefined ? undefined : { ok: false, reason: "cap", item: best.item, held: best.held, limit: { item: best.item, headroomMicros: best.headroomMicros } };
+  return best === undefined ? undefined : { ok: false, reason: "cap", item: best.item, held: best.held, limit: { item: best.item, headroomMicros: best.headroomMicros, spentMicros: best.spentMicros, capMicros: best.capMicros } };
 }
