@@ -1,5 +1,6 @@
 // Facts about the EC2 worker image, read from its Dockerfile (the image itself is built only by the
 // release workflow): what a repository's setup and test commands can count on.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { OFFERED_NODE } from "../../packages/worker/src/env-detect/node-version.js";
@@ -186,5 +187,11 @@ describe("the worker image", () => {
     // No executor image, no qualification: the runner configuration refuses rather than choosing an image itself.
     expect(() => webApiProbeRunnerConfig({}, "linux", "arm64")).toThrow(/EXECUTOR_IMAGE/);
     expect(() => webApiProbeRunnerConfig({ EXECUTOR_IMAGE: "" }, "linux", "arm64")).toThrow(/EXECUTOR_IMAGE/);
+  });
+  // The size budget (X86 design 3.2, 4.0 GB unpacked): the CDK libraries are the infra workspace's, so the image drops them; that is only safe while no runtime package imports them.
+  it("drops the CDK libraries from the shipped node_modules, which no package under packages/ imports", () => {
+    expect(dockerfile).toContain("rm -rf node_modules/aws-cdk-lib node_modules/@aws-cdk node_modules/constructs");
+    const importers = spawnSync("git", ["grep", "-lE", "(aws-cdk-lib|@aws-cdk/|\"constructs\")", "--", "packages/*/src"], { encoding: "utf8" });
+    expect(importers.stdout.trim()).toBe("");
   });
 });
