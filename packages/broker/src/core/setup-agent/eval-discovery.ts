@@ -5,7 +5,7 @@
 // broker's own of the command). It is kept as ONE row per run (`EVAL_DISCOVERY#<task>` in the project's company-scoped setup partition), written only if absent: the same report again is
 // answered "same", any other report for that run is refused (a report is never edited). With it the broker keeps the commits IT recorded for the run (`preparedBase`), never the worker's.
 //
-// CONFIRM (`POST /v1/app/projects/{p}/setup-agent/eval-confirm`; `confirmEvalDiscovery`). Only a company owner or admin, or a maintainer of this project, read LIVE from the members seam (the
+// CONFIRM (reached through `POST /v1/app/projects/{p}/setup-agent/eval-approve`, which confirms and approves in one act; `confirmEvalDiscovery`). Only a company owner or admin, or a maintainer of this project, read LIVE from the members seam (the
 // hosted reader on a deployed install), in the caller's own company; the row is read at the caller's company's own key (T1), and its company, project, task and digest are recomputed. Refused:
 // another company's row (it is never at this company's key, and a copied one names its company), a run that is not the project's latest setup run, a report the person did not see (digest),
 // a suite or a file that is not in the report, a report already confirmed (no edit after confirmation), a file that is not at the recorded commit or is not plain text.
@@ -199,7 +199,7 @@ async function readSelected(deps: EvalDiscoveryConfirmDeps, repository: SetupDef
 }
 
 /**
- * `POST /v1/app/projects/{project}/setup-agent/eval-confirm`: a maintainer or admin confirms a selection from the project's latest setup run's eval report. The broker builds the EVAL_PLAN from its
+ * Reached through `POST /v1/app/projects/{project}/setup-agent/eval-approve`: a maintainer or admin confirms a selection from the project's latest setup run's eval report. The broker builds the EVAL_PLAN from its
  * own reads and proposes the eval spend item with it. Answers the spend item as the setup page shows it (waiting for its own approval).
  */
 export async function confirmEvalDiscovery(deps: EvalDiscoveryConfirmDeps, project: string, rawBody: unknown, principal: Principal): Promise<{ planDigest: string; evalSpend: Awaited<ReturnType<typeof readEvalSpendItem>> }> {

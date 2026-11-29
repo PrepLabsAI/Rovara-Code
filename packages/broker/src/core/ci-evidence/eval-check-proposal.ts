@@ -1,6 +1,6 @@
 // L4-EVCI: which check of the customer's CI is their eval? Setup reads the workflow files of the default branch (as data, never run; the same reader and the same limits as the draft-skip reading) and PROPOSES the
 // jobs that look like an eval, by name (the check a job reports is its `name`, else its id). A maintainer confirms one (or none) at setup, and only the confirmed name is stored (`CiEvidenceSettings.evalCheck`):
-// no model decides anything, and nothing here runs at task time. It never guesses: a file it cannot read or parse, too many files, or no pull request workflow is "can't tell"; a job whose check name is not
+// no model decides anything, and nothing here runs at task time. It never guesses: a file it cannot read or parse, or too many files is "can't tell"; a repository with no workflow files at all is a lasting "no workflows"; a job whose check name is not
 // fixed (a matrix, a reusable workflow, a name built from an expression) is never proposed, because its check would not be found by name.
 import { parse } from "yaml";
 import { GITHUB_ACTIONS_APP_ID, type EvalCheck } from "@agentx/contracts";
@@ -21,7 +21,8 @@ export interface EvalCheckProposal {
 
 export type EvalCheckProposals =
   | { verdict: "proposals"; proposals: EvalCheckProposal[]; cut: boolean }
-  | { verdict: "none_found" }
+  /** `no_workflows`: the repository has no workflow files at all (no folder, or nothing in it), a lasting answer; without it, workflow files were read and none looked like an eval. */
+  | { verdict: "none_found"; reason?: "no_workflows" }
   | { verdict: "unknown" };
 
 /** A job id, job name or workflow name that says it is an eval. */
@@ -78,9 +79,12 @@ export function evalProposalsOf(path: string, text: string): EvalCheckProposal[]
 export async function proposeEvalChecks(reader: CiDefinitionReader): Promise<EvalCheckProposals> {
   try {
     const listing = await reader.list(WORKFLOW_FOLDER);
-    if (listing === undefined || listing.truncated) return { verdict: "unknown" };
+    // The reader answers undefined for "no such folder" (its contract); a cut listing or a failed read is "can't tell".
+    if (listing === undefined) return { verdict: "none_found", reason: "no_workflows" };
+    if (listing.truncated) return { verdict: "unknown" };
     const paths = listing.entries.filter((entry) => entry.type === "file" && /\.ya?ml$/iu.test(entry.name)).map((entry) => entry.path).sort();
-    if (paths.length === 0 || paths.length > DRAFT_SCAN_FILES_MAX) return { verdict: "unknown" };
+    if (paths.length === 0) return { verdict: "none_found", reason: "no_workflows" };
+    if (paths.length > DRAFT_SCAN_FILES_MAX) return { verdict: "unknown" };
     let total = 0;
     const all: EvalCheckProposal[] = [];
     for (const path of paths) {

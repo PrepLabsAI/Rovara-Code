@@ -36,7 +36,7 @@ export interface EvalCardSuiteView {
   provider?: string;
   files: string[];
   cases: number;
-  /** "Running your evals on each AI change will cost about $A-$B per PR, at most $X a month. Approve?" */
+  /** "Running your evals when an AI change is detected will cost about $A-$B per PR, at most $X a month. Approve?" */
   sentence: string;
   perPr: string;
   monthly: string;

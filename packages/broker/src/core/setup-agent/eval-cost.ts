@@ -49,7 +49,7 @@ export function dollarRangeOf(lowMicros: number, highMicros: number): string {
  */
 export function evalApprovalSentence(dollars: EvalSpendDollars, catalogRowId?: string): string {
   const where = catalogRowId === EVAL_BEDROCK_ROW ? ` ${EVAL_BEDROCK_COST_WORDS}` : "";
-  return `Running your evals on each AI change will cost ${dollarRangeOf(dollars.perCheckLowMicros, dollars.perCheckHighMicros)} per PR, at most ${dollarsUpOf(dollars.monthlyCapMicros)} a month.${where} Approve?`;
+  return `Running your evals when an AI change is detected will cost ${dollarRangeOf(dollars.perCheckLowMicros, dollars.perCheckHighMicros)} per PR, at most ${dollarsUpOf(dollars.monthlyCapMicros)} a month.${where} Approve?`;
 }
 
 /** The opt-in health run's button words (DEC 254zzz20 D5): three runs of every case on the project's main code, shown with its cost. */

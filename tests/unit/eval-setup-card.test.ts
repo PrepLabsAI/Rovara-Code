@@ -36,7 +36,7 @@ describe("one approval (D8)", () => {
     const w = company(A); const r = await w.run(filesOf(2), reportOf());
     const answer = await r.approve(person(A, who));
     expect(w.approved).toHaveLength(1);
-    expect(answer.evalSpend).toMatchObject({ state: "approved", label: "Run your evals on each AI change", budget: "about $0.20-$1.80 per PR, at most $50.00 a month." });
+    expect(answer.evalSpend).toMatchObject({ state: "approved", label: "Run your evals when an AI change is detected", budget: "about $0.20-$1.80 per PR, at most $50.00 a month." });
     const record = (await w.record())!;
     expect(EvalSpendApprovalRecordSchema.safeParse(record).success).toBe(true);
     expect(record).toMatchObject({ state: "approved", approvedBy: { personId: who }, setupRevision: 7, plan: { dollars: { perCheckLowMicros: 200_000, perCheckHighMicros: 1_800_000, monthlyCapMicros: CAP } } });

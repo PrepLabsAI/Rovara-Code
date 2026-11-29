@@ -131,6 +131,21 @@ describe("propose, confirm, stored", () => {
     }
   });
 
+  it("a repository with no workflow files is told so as a lasting answer (not \"couldn't read\"), and None still works", async () => {
+    const w = hosted({ reader: readerOf({}) });
+    expect((await w.call(OWNER, "GET", "beacon")).body["proposals"]).toEqual({ verdict: "none_found", reason: "no_workflows", items: [], cut: false });
+    expect((await put(w, OWNER, "beacon", choose("evals"))).status).toBe(400);
+    expect((await put(w, OWNER, "beacon", { requestId: randomUUID(), check: null })).status).toBe(200);
+    // A reader that finds no folder at all (the host answered "not a directory") is the same answer.
+    const noFolder = hosted({ reader: { list: async () => undefined, read: async () => undefined } });
+    expect((await noFolder.call(OWNER, "GET", "beacon")).body["proposals"]).toEqual({ verdict: "none_found", reason: "no_workflows", items: [], cut: false });
+  });
+
+  it("a repository with workflow files and no eval keeps the plain none-found answer, without the no-workflows reason", async () => {
+    const w = hosted({ reader: readerOf({ "ci.yml": NO_EVAL_WORKFLOW }) });
+    expect((await w.call(OWNER, "GET", "beacon")).body["proposals"]).toEqual({ verdict: "none_found", items: [], cut: false });
+  });
+
   it("a repository with no eval-looking job says so, and no check can be confirmed", async () => {
     const w = hosted({ reader: readerOf({ "ci.yml": NO_EVAL_WORKFLOW }) });
     expect((await w.call(OWNER, "GET", "beacon")).body["proposals"]).toEqual({ verdict: "none_found", items: [], cut: false });
@@ -315,6 +330,22 @@ describe("the workflow reader of a code host", () => {
     expect(calls.slice(1).every((call) => call.includes("@aaa"))).toBe(true);
     expect(calls).toContain("list .github/workflows@aaa");
     expect(calls.some((call) => call.startsWith("read .github/workflows/ci.yml@aaa max "))).toBe(true);
+  });
+  it("a repository with no .github folder (or no workflows folder in it) reads as no folder, not as a failure; a host that fails to answer at all still throws", async () => {
+    const tree = (dirs: Record<string, string[]>, complete = true) => ({
+      directoryEntries: async (_repository: unknown, path: string) => {
+        const names = dirs[path];
+        if (names === undefined) throw new Error("no such directory");
+        return { entries: names.map((name) => ({ name, kind: dirs[path === "" ? name : `${path}/${name}`] === undefined ? "file" as const : "dir" as const })), complete };
+      },
+    });
+    const of = async (over: Record<string, unknown>) => (await ciDefinitionReaderOf(host({}, over).host, { url: "u", defaultBranch: "main" }, { orgId: COMPANY_A }))!;
+    expect(await (await of(tree({ "": ["README.md", "src"], src: ["a.ts"] }))).list(".github/workflows")).toBeUndefined();
+    expect(await (await of(tree({ "": [".github"], ".github": ["CODEOWNERS"] }))).list(".github/workflows")).toBeUndefined();
+    expect((await (await of(tree({ "": [".github"], ".github": ["workflows"], ".github/workflows": ["ci.yml"] }))).list(".github/workflows"))?.entries.map((entry) => entry.path)).toEqual([".github/workflows/ci.yml"]);
+    // A listing that cannot say what is at the root (cut, or refused) is never taken as "no folder".
+    await expect((await of(tree({ "": ["README.md"] }, false))).list(".github/workflows")).rejects.toThrow();
+    await expect((await of({ directoryEntries: async () => { throw new Error("down"); } })).list(".github/workflows")).rejects.toThrow();
   });
   it("a host that cannot list gives no reader; one that cannot answer throws (the card then says it could not read)", async () => {
     expect(await ciDefinitionReaderOf({ baseBranchHead: async () => "a".repeat(40), fileAtRevision: async () => undefined }, { url: "u", defaultBranch: "main" }, { orgId: COMPANY_A })).toBeUndefined();

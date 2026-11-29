@@ -11,7 +11,7 @@ import { EvalCheckSchema, agentXError, type CodeHost, type EvalCheck, type HostS
 import { z } from "zod";
 import type { CiDefinitionReader } from "../../rovara-code/ci-checks.js";
 import { CI_READ_REPOSITORIES_MAX, CI_READ_TIMEOUT_MS } from "../plan/ci.js";
-import { EVAL_PROPOSALS_MAX, proposeEvalChecks } from "./eval-check-proposal.js";
+import { EVAL_PROPOSALS_MAX, proposeEvalChecks, type EvalCheckProposals } from "./eval-check-proposal.js";
 import { readEvalCheckSetting, writeEvalCheckSetting, type EvalCheckStoreDeps } from "./eval-check-setting.js";
 
 export const EVAL_CHECK_WORDS = {
@@ -31,7 +31,13 @@ export const EvalCheckSetBodySchema = z.object({ requestId: z.string().uuid(), c
 export type EvalCheckSetBody = z.infer<typeof EvalCheckSetBodySchema>;
 
 export interface EvalCheckCardProposal { name: string; source?: string; workflow: string; repository: string; basis: "name" | "commands" }
-export interface EvalCheckProposalsView { verdict: "proposals" | "none_found" | "unknown"; items: EvalCheckCardProposal[]; cut: boolean }
+export interface EvalCheckProposalsView {
+  verdict: "proposals" | "none_found" | "unknown";
+  /** Sibling fact of `none_found`: every repository read has no workflow files at all (a lasting answer, never "could not read"). Absent otherwise. */
+  reason?: "no_workflows";
+  items: EvalCheckCardProposal[];
+  cut: boolean;
+}
 export interface EvalCheckView {
   project: string;
   canManage: boolean;
@@ -55,9 +61,25 @@ export async function ciDefinitionReaderOf(host: Pick<CodeHost, "baseBranchHead"
   const list = host.directoryEntries.bind(host);
   const ref = { url: repository.url };
   const commit = await host.baseBranchHead(ref, repository.defaultBranch, scope);
+  /** True only when a complete listing of the nearest readable parent shows no directory of that name: a failed or cut read is never taken as "not there". */
+  const absent = async (path: string): Promise<boolean> => {
+    const cut = path.lastIndexOf("/");
+    const parent = cut < 0 ? "" : path.slice(0, cut), name = path.slice(cut + 1);
+    try {
+      const read = await list(ref, parent, commit, scope);
+      return read.complete && !read.entries.some((entry) => entry.name === name && entry.kind === "dir");
+    } catch {
+      return parent === "" ? false : absent(parent);
+    }
+  };
   return {
     async list(path) {
-      const read = await list(ref, path, commit, scope);
+      let read: Awaited<ReturnType<typeof list>>;
+      try { read = await list(ref, path, commit, scope); } catch (error) {
+        // A repository with no such folder (no `.github`, or no `workflows` in it) answers "not a directory", as the reader's contract says; any other failure still throws.
+        if (await absent(path)) return undefined;
+        throw error;
+      }
       return { entries: read.entries.map((entry) => ({ name: entry.name, path: `${path}/${entry.name}`, type: entry.kind })), truncated: !read.complete };
     },
     async read(path, maxBytes) {
@@ -68,6 +90,13 @@ export async function ciDefinitionReaderOf(host: Pick<CodeHost, "baseBranchHead"
 }
 
 const sameCheck = (left: { name: string; source?: string | undefined }, right: { name: string; source?: string | undefined }): boolean => left.name === right.name && (left.source ?? "") === (right.source ?? "");
+
+/** "None found" when EVERY repository was read and none has an eval-looking job; with `no_workflows` when none of them has a workflow file at all. A repository that could not be read is never taken as "no eval": undefined. */
+function noneFoundOf(answers: ReadonlyArray<EvalCheckProposals>): EvalCheckProposalsView | undefined {
+  if (!answers.every((answer) => answer.verdict === "none_found")) return undefined;
+  const noWorkflows = answers.every((answer) => answer.verdict === "none_found" && answer.reason === "no_workflows");
+  return { verdict: "none_found", ...(noWorkflows ? { reason: "no_workflows" as const } : {}), items: [], cut: false };
+}
 
 /**
  * The proposals of a project's repositories (at most the first few, inside one deadline). A name proposed in two repositories is offered once. What was proposed is offered even when another repository could not be read (the person
@@ -100,7 +129,7 @@ export async function gatherEvalProposals(deps: Pick<EvalCheckCardDeps, "readerF
       }
     }
     if (items.length > 0) return { verdict: "proposals", items: items.slice(0, EVAL_PROPOSALS_MAX), cut: cut || items.length > EVAL_PROPOSALS_MAX };
-    return read.every(({ answer }) => answer.verdict === "none_found") ? { verdict: "none_found", items: [], cut: false } : unknown;
+    return noneFoundOf(read.map(({ answer }) => answer)) ?? unknown;
   } catch {
     return unknown;
   } finally {
