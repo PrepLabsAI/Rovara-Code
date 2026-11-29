@@ -13,8 +13,9 @@ import { dirname, join, resolve } from "node:path";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import {
   PROJECT_REVISION_SK_PREFIX, SLACK_BINDING_SK_PREFIX, canonicalJson, channelBindingPartition, channelBindingSortPrefix, channelLinkKey, memberGrantsPk, orgChannelLinkKey, orgDeveloperChannelLinkKey, orgPk,
-  orgProjectCatalogPk, orgScoped, projectMetaKey, projectPk, projectSelectionKey, slackBindingPk, developerChannelLinkKey, type OrgId,
+  orgProjectCatalogPk, orgScoped, orgSettingsKey, projectMetaKey, projectPk, projectSelectionKey, slackBindingPk, developerChannelLinkKey, type OrgId,
 } from "../../packages/contracts/src/index.js";
+import { ROVARA_AI_SETTING } from "../../packages/model-gateway/src/rovara-ai-stop.js";
 import { GATEWAY_COMPANY_AGENT_AI, GATEWAY_COMPANY_KEY_PREFIX, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS } from "../../packages/model-gateway/src/deploy.js";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { projectMembersPkFor } from "../../packages/broker/src/aws/company-layout.js";
@@ -179,6 +180,9 @@ class Collector {
     this.add(kind, item);
     return item;
   }
+
+  /** An item that is not there, kept as a row of its own so "absent" is a recorded fact (the install-wide pause: absent means Rovara's AI is on). */
+  absent(kind: string, key: Key): void { this.add(kind, { ...key, absent: true }); }
 
   /** The key part after `prefix` in each item's sort key, only when it is a plain key part. */
   parts(items: Item[], prefix: string, what: string): string[] {
@@ -360,6 +364,8 @@ export async function walkState(state: Reader, signIn: Reader, company: string, 
   const people = new Set(await walkSignIn(ci, company));
   const c = new Collector(state);
   await walkProjects(c, company, people);
+  // The company's rules (COMPANY-MOVE): one row, written only by the company-records route and the operator copy.
+  await c.get("COMPANY_RULES", orgSettingsKey(asCompany(company), "COMPANY_RULES"));
   const actors: Actor[] = [];
   for (const person of [...people].sort()) actors.push(...await walkPerson(c, company, person));
   await walkLegacy(c, company, [...people].sort());
@@ -389,6 +395,8 @@ export async function walkCompanies(reader: Reader, company: string): Promise<{ 
   const githubUser = trial?.githubUserId;
   if (typeof githubUser === "string" || typeof githubUser === "number") await c.getCloud("CLOUD_GITHUB_TRIAL", { pk: `GITHUBTRIAL#${String(githubUser)}`, sk: "TRIAL" }, company);
   for (const limit of GATEWAY_COMPANY_SPEND_LIMITS.kinds) await c.partition("CLOUD_SPEND_LIMIT", pk, limit.sortPrefix, (item) => cloudOwns(item, company));
+  // The install-wide pause of Rovara's AI (one item in a reserved partition, not a company's): present or absent is recorded either way, because the company move copies it and a pause that appears later is a change.
+  if (await c.get("CLOUD_INSTALL_PAUSE", { ...ROVARA_AI_SETTING }) === undefined) c.absent("CLOUD_INSTALL_PAUSE_ABSENT", { ...ROVARA_AI_SETTING });
   return { rows: c.sorted(), warnings: c.warnings };
 }
 

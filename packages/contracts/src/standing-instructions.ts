@@ -3,13 +3,14 @@
 //   Rovara's fixed prompt and preamble > company rules (Required, then Preferred) > the project's "How we work" > per-task extras > repository files > skills and lessons.
 // Higher wins; a lower layer may add or narrow, never loosen. Provider-neutral (decision 51): nothing here names a store, a chat tool or a code host.
 import { z } from "zod";
+import { COMPANY_RULE_LIMITS } from "@preplabsai/rovara-code-api";
 import { agentXError } from "./errors.js";
+
+export { COMPANY_RULE_LIMITS };
 
 /** The worker feature that lists the block. A step that carries it is never sent to a worker that does not list it (an older worker would run without the company's rules and say nothing). */
 export const STANDING_INSTRUCTIONS_FEATURE = "task.standingInstructions.v1" as const;
 
-/** Owner decision 57.6: at most 30 rules, 600 characters each, 12,000 characters in all. Over the limit the stage fails closed; nothing is ever cut. */
-export const COMPANY_RULE_LIMITS = { maxRules: 30, maxRuleCharacters: 600, maxTotalCharacters: 12_000 } as const;
 /** The fixed first words of the refusal (the company's admins fix the rules). The knowledge resolver and the broker both use it. */
 export const COMPANY_RULES_EXCEED_BUDGET_MESSAGE = "Company rules exceed the size budget";
 

@@ -36,6 +36,8 @@ import { createSignedTokenVerifier } from "./token.js";
 import { createEvalAuthorityHandler, EVAL_AUTHORITY_PATH, EVAL_AUTHORITY_TOKEN_KIND } from "./eval-authority.js";
 import { createEvalCapHandler, EVAL_CAP_PATH, EVAL_CAP_TOKEN_KIND } from "./eval-cap.js";
 import { createTaskEndedHandler, TASK_ENDED_PATH, TASK_ENDED_TOKEN_KIND } from "./task-ended-notice.js";
+import { COMPANY_RECORDS_PATH, COMPANY_RECORDS_TOKEN_KIND, createCompanyRecordsHandler } from "./company-records-route.js";
+import { CompanyRecords } from "./company-records.js";
 import { COMPANY_INSTRUCTIONS_PATH, COMPANY_INSTRUCTIONS_TOKEN_KIND, CompanyStoredInstructions, createCompanyInstructionsHandler, type CompanyInstructionsSource } from "./company-instructions.js";
 import { createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
 import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_PATH, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
@@ -79,7 +81,7 @@ export interface ServeConfig {
   region: string;
   port: number;
   install: InstallConfig;
-  tables: { meter: string; ledger: string; markers: string; prices: string; companies?: string };
+  tables: { meter: string; ledger: string; markers: string; prices: string; companies?: string; records?: string };
   anthropicKeySecret?: string;
   openaiKeySecret?: string;
   openrouterKeySecret?: string;
@@ -228,6 +230,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     markers: table(GATEWAY_ENV.markersTable),
     prices,
     ...(hasCompanyTable ? { companies: table(GATEWAY_ENV.companyTable) } : {}),
+    ...(env[GATEWAY_ENV.companyRecordsTable] === undefined ? {} : { records: table(GATEWAY_ENV.companyRecordsTable) }),
   };
   // Off unless configured: the product settings all set or none (a partial set is a broken deploy, refused by name).
   const productSet = GATEWAY_PRODUCT_ENV.filter((name) => env[name] !== undefined);
@@ -287,7 +290,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     try { aiSourceKinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
   }
   // Every table distinct: no two meters, stores or the stage table may share rows.
-  const all = [tables.meter, tables.ledger, tables.markers, tables.prices, ...(tables.companies === undefined ? [] : [tables.companies]), ...(product === undefined ? [] : [product.keysTable, product.meter, product.ledger, product.markers, product.stages]), ...(learning === undefined ? [] : [learning.meter, learning.ledger, learning.markers]), ...(answers === undefined ? [] : [answers.meter, answers.ledger, answers.markers])];
+  const all = [tables.meter, tables.ledger, tables.markers, tables.prices, ...(tables.companies === undefined ? [] : [tables.companies]), ...(tables.records === undefined ? [] : [tables.records]), ...(product === undefined ? [] : [product.keysTable, product.meter, product.ledger, product.markers, product.stages]), ...(learning === undefined ? [] : [learning.meter, learning.ledger, learning.markers]), ...(answers === undefined ? [] : [answers.meter, answers.ledger, answers.markers])];
   if (new Set(all).size !== all.length) throw new GatewayConfigError(product === undefined ? GATEWAY_ENV.meterTable : learning === undefined ? GATEWAY_ENV.productMeterTable : answers === undefined ? GATEWAY_ENV.learningMeterTable : GATEWAY_ENV.answersMeterTable);
   return {
     mode, region, port, install: { issuer, jwksUrl, taskKids }, tables,
@@ -679,11 +682,19 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, COMPANY_INSTRUCTIONS_TOKEN_KIND),
     rules: deps.companyInstructions ?? (standalone ? { read: async () => undefined } : new CompanyStoredInstructions(db, config.tables.companies!)), now,
   });
+  // COMPANY-MOVE: Code's broker reads and writes the company's limits, AI choice and lessons switch (company-records-route.ts), signed with the task key. Only where the records table is configured.
+  const companyRecords = config.tables.records === undefined ? undefined : createCompanyRecordsHandler({
+    verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, COMPANY_RECORDS_TOKEN_KIND),
+    records: new CompanyRecords(db, config.tables.records, now), now,
+  });
   // Code tells the gateway a task ended (closed or merged): the record above, written once and never undone (task-ended-notice.ts), signed with the task key.
   const taskEnded = createTaskEndedHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, TASK_ENDED_TOKEN_KIND),
     ended: endedTasks, log: (line) => log({ ...line }), now,
   });
+  const exactServices = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>([
+    [COMPANY_INSTRUCTIONS_PATH, companyInstructions], [TASK_ENDED_PATH, taskEnded], [EVAL_CAP_PATH, evalCap], ...(companyRecords === undefined ? [] : [[COMPANY_RECORDS_PATH, companyRecords] as const]),
+  ]);
   const inFlight = new Set<Promise<void>>();
   let draining = false;
   const refuse = (res: ServerResponse) => { res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); res.end(UNAVAILABLE); };
@@ -698,9 +709,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
       : UPKEEP_CAP_READ_PATH.test(req.url ?? "") ? upkeepCapRead
       : RUN_CHARGES_PATH.test(path ?? "") ? runCharges
       : evalAuthority !== undefined && path === EVAL_AUTHORITY_PATH ? evalAuthority
-      : path === COMPANY_INSTRUCTIONS_PATH ? companyInstructions
-      : path === TASK_ENDED_PATH ? taskEnded
-      : path === EVAL_CAP_PATH ? evalCap : undefined;
+      : exactServices.get(path ?? "");
     const running = (service !== undefined ? service(req, res) : handler(req, res)).catch(() => { if (!res.headersSent) refuse(res); else res.destroy(); });
     inFlight.add(running); void running.finally(() => inFlight.delete(running));
   });

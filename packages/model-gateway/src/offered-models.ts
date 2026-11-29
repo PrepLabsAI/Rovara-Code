@@ -43,13 +43,17 @@ export const OFFERED_MODELS_PER_MINUTE = 600;
 
 export interface ServiceClaims { iss: string; aud: typeof SERVICE_TOKEN_AUDIENCE; jti: string; iat: number; nbf: number; exp: number; cid: string }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-export function parseServiceClaims(value: unknown): ServiceClaims | undefined {
+/** The service token's claims, exactly, for one audience (each service route has its own: a token for one never opens another). */
+export function parseServiceClaimsFor<A extends string>(value: unknown, audience: A): (Omit<ServiceClaims, "aud"> & { aud: A }) | undefined {
   const c = record(value);
   if (c === undefined || Object.keys(c).length !== SERVICE_TOKEN_CLAIMS.length || !SERVICE_TOKEN_CLAIMS.every((name) => Object.hasOwn(c, name))) return undefined;
-  if (typeof c.iss !== "string" || c.iss.length === 0 || c.iss.length > 2048 || c.aud !== SERVICE_TOKEN_AUDIENCE) return undefined;
+  if (typeof c.iss !== "string" || c.iss.length === 0 || c.iss.length > 2048 || c.aud !== audience) return undefined;
   if (typeof c.jti !== "string" || !UUID.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
   if (typeof c.cid !== "string" || !COMPANY.test(c.cid)) return undefined;
-  return c as unknown as ServiceClaims;
+  return c as unknown as Omit<ServiceClaims, "aud"> & { aud: A };
+}
+export function parseServiceClaims(value: unknown): ServiceClaims | undefined {
+  return parseServiceClaimsFor(value, SERVICE_TOKEN_AUDIENCE);
 }
 export const SERVICE_TOKEN_KIND: SignedTokenKind<ServiceClaims> = { typ: SERVICE_TOKEN_TYPE, parse: parseServiceClaims, maxSeconds: SERVICE_TOKEN_SECONDS };
 

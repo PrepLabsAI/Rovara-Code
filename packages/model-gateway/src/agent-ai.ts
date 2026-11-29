@@ -19,7 +19,7 @@ import { geographiesOf, parseBedrockConnect, type BedrockConnection } from "./be
 import type { BedrockSessionSource } from "./bedrock-byo-sessions.js";
 import { BEDROCK_CLAUDE_ID, createBedrockTransport } from "./bedrock-transport.js";
 import { GATEWAY_COMPANY_AGENT_AI } from "./deploy.js";
-import type { Dynamo } from "./dynamo.js";
+import type { Dynamo, Item } from "./dynamo.js";
 import type { LearningKeySource } from "./learning-route.js";
 import { COMPANY, record } from "./model-gateway-token.js";
 import type { ProviderTransport } from "./provider.js";
@@ -127,16 +127,23 @@ export class CompanyAgentAiSource implements AgentAiSourceReader {
   async orderFor(cid: string, signal?: AbortSignal): Promise<{ source: AgentAiSource; fallback: AgentAiSource[] } | undefined> {
     if (typeof cid !== "string" || !COMPANY.test(cid)) throw new Error("agent ai source unavailable");
     const item = await this.db.get(this.table, { pk: `${GATEWAY_COMPANY_AGENT_AI.partitionPrefix}${cid}`, sk: GATEWAY_COMPANY_AGENT_AI.sortKey }, { consistent: true, ...(signal === undefined ? {} : { signal }) });
-    if (item === undefined) return undefined;
-    const source = record(item)?.source;
-    if (item.companyId !== cid || typeof source !== "string" || !(AGENT_AI_SOURCES as readonly string[]).includes(source)) throw new Error("agent ai source unavailable");
-    // DEC 254zzz525: a `bedrock_byo` row the DEC 254zzz279 backfill wrote ("backfill:..." as its writer) is not a choice the company made: it reads as no choice (Rovara's AI as the default).
-    if (backfilledBedrockChoice(source, record(item)?.updatedBy)) return undefined;
-    const stored = record(item)?.fallback;
-    const fallback = stored === undefined ? [] : validFallback(stored, source as AgentAiSource);
-    if (fallback === undefined) throw new Error("agent ai source unavailable");
-    return { source: source as AgentAiSource, fallback };
+    return aiChoiceOf(item, cid);
   }
+}
+
+/**
+ * A stored AI choice item as the company's order: undefined when there is none (or only the old backfill's `bedrock_byo`, DEC 254zzz525: not a choice the company made, so Rovara's AI is the default). A throw when the
+ * item is not this company's, names an unknown source, or holds a `fallback` that is present but not a valid list (never a partial order).
+ */
+export function aiChoiceOf(item: Item | undefined, cid: string): { source: AgentAiSource; fallback: AgentAiSource[] } | undefined {
+  if (item === undefined) return undefined;
+  const source = record(item)?.source;
+  if (item.companyId !== cid || typeof source !== "string" || !(AGENT_AI_SOURCES as readonly string[]).includes(source)) throw new Error("agent ai source unavailable");
+  if (backfilledBedrockChoice(source, record(item)?.updatedBy)) return undefined;
+  const stored = record(item)?.fallback;
+  const fallback = stored === undefined ? [] : validFallback(stored, source as AgentAiSource);
+  if (fallback === undefined) throw new Error("agent ai source unavailable");
+  return { source: source as AgentAiSource, fallback };
 }
 
 /** Saved choices win; R-1 preserves unsaved own keys before the billed Rovara default. Billing is decided at admission. */

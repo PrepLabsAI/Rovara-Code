@@ -21,6 +21,18 @@ const synth = (context: Record<string, string>) => Template.fromStack(buildAgent
 const BEFORE_SHA256 = "19c9c5ae6200f2ad0f9bc8c30c8241b4918300bbc3095714d8c8165bde7fc06f";
 // The pin is the fixed-name template (the one deployed before generated provider secret names became the default).
 const off = synth({ [MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY]: "fixed" });
+/** The template as it was before COMPANY-MOVE added the gateway's own CompanyRecords table: without that table, its two serving-role statements and its environment entry (the byte-for-byte pin below holds every other byte). */
+function withoutCompanyRecords<T extends { Resources: Record<string, { Type: string; Properties: Record<string, unknown> }> }>(template: T): T {
+  const copy = structuredClone(template);
+  for (const id of Object.keys(copy.Resources)) if (id.startsWith("CompanyRecords")) delete copy.Resources[id];
+  for (const resource of Object.values(copy.Resources)) {
+    const document = resource.Properties["PolicyDocument"] as { Statement?: Array<{ Sid?: string }> } | undefined;
+    if (document?.Statement !== undefined) document.Statement = document.Statement.filter((statement) => statement.Sid !== "CompanyRecordsCompanyKeys" && statement.Sid !== "ReadInstallRovaraAiRecord");
+    const containers = resource.Properties["ContainerDefinitions"] as Array<{ Environment?: Array<{ Name: string }> }> | undefined;
+    for (const container of containers ?? []) if (container.Environment !== undefined) container.Environment = container.Environment.filter((entry) => entry.Name !== "GATEWAY_COMPANY_RECORDS_TABLE");
+  }
+  return copy;
+}
 const on = synth({ [MODEL_GATEWAY_PRODUCT_CONTEXT_KEY]: "on" });
 const openRouterOn = synth({ [MODEL_GATEWAY_PRODUCT_CONTEXT_KEY]: "on", [AI_SOURCE_KINDS_CONTEXT_KEY]: "openrouter" });
 const ofType = (t: { Resources: Record<string, Resource> }, type: string) => Object.entries(t.Resources).filter(([, r]) => r.Type === type);
@@ -40,7 +52,7 @@ const installRead = {
 
 describe("off unless configured", () => {
   it("adds only the exact install read to the pinned gateway template, and refuses any switch value but on", () => {
-    const beforeInstallRead = withoutRoleBoundary(off);
+    const beforeInstallRead = withoutCompanyRecords(withoutRoleBoundary(off));
     expect(serveStatements(beforeInstallRead).filter(s => s.Sid === "ReadInstallRovaraAi")).toEqual([installRead]);
     for (const [, policy] of ofType(beforeInstallRead, "AWS::IAM::Policy").filter(([, p]) => JSON.stringify(p.Properties.Roles).includes(`"${serveRole}"`))) {
       const document = policy.Properties.PolicyDocument as { Statement: Statement[] };
@@ -74,7 +86,7 @@ describe("off unless configured", () => {
 
 describe("on: tables", () => {
   it("adds eleven tables, all retained, deletion-protected and recoverable, with company keys; TTL only where rows expire", () => {
-    const added = ofType(on, "AWS::DynamoDB::GlobalTable").map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).filter((id) => !["Ledger", "Markers", "Meter", "Prices"].includes(id)).sort();
+    const added = ofType(on, "AWS::DynamoDB::GlobalTable").map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).filter((id) => !["CompanyRecords", "Ledger", "Markers", "Meter", "Prices"].includes(id)).sort();
     expect(added).toEqual(["AnswersLedger", "AnswersMarkers", "AnswersMeter", "EvalStages", "LearningLedger", "LearningMarkers", "LearningMeter", "ProductKeys", "ProductLedger", "ProductMarkers", "ProductMeter"]);
     for (const name of added) {
       const r = on.Resources[table(name)]!;
@@ -141,7 +153,7 @@ describe("on: the serving role's grants (exact)", () => {
     expect(s.AssumeBedrockBroker).toMatchObject({ Action: "sts:AssumeRole", Condition: { StringLike: { "sts:RoleSessionName": "org_*" } } });
     expect(s.MakeBedrockExternalIds).toMatchObject({ Action: "kms:GenerateMac", Resource: arnOf(idStarting("AWS::KMS::Key", "BedrockExternalIdKey")) });
     // Nothing else was added, and the agent grants are unchanged.
-    expect(serveStatements().map(statement => statement.Sid).sort()).toEqual(["AssumeBedrockBroker", "AssumeVertexFederation", "DecryptProviderKeys", "EvalStagesCompanyKeys", "MakeBedrockExternalIds", "MarkersCompanyKeys", "MeterAndLedgerCompanyKeys", "OpenProductKeys", "ProductAndLearningMarkersCompanyKeys", "ProductAndLearningMeterCompanyKeys", "ProductKeysCompanyKeys", "QueryOpenHolds", "QueryPendingCorrections", "QueryProductIndexes", "ReadCompanyBudgets", "ReadInstallRovaraAi", "ReadPrices", "ReadProviderKeys", "VerifyCloudCalls"]);
+    expect(serveStatements().map(statement => statement.Sid).sort()).toEqual(["AssumeBedrockBroker", "AssumeVertexFederation", "CompanyRecordsCompanyKeys", "DecryptProviderKeys", "EvalStagesCompanyKeys", "MakeBedrockExternalIds", "MarkersCompanyKeys", "MeterAndLedgerCompanyKeys", "OpenProductKeys", "ProductAndLearningMarkersCompanyKeys", "ProductAndLearningMeterCompanyKeys", "ProductKeysCompanyKeys", "QueryOpenHolds", "QueryPendingCorrections", "QueryProductIndexes", "ReadCompanyBudgets", "ReadInstallRovaraAi", "ReadInstallRovaraAiRecord", "ReadPrices", "ReadProviderKeys", "VerifyCloudCalls"]);
     // No DeleteItem on any money table, the key table or the stage table; no GenerateDataKey or Encrypt for the gateway.
     const all = serveStatements();
     for (const st of all.filter((x) => [x.Action].flat().includes("dynamodb:DeleteItem"))) expect(JSON.stringify(st.Resource)).not.toMatch(/ProductKeys|EvalStages|Meter|Ledger/u);

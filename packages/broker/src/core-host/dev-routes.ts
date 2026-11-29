@@ -108,6 +108,8 @@ import { isEvalCheckPath, routeHostedEvalCheck, type HostedEvalCheckWiring } fro
 import { isBrowserTestingPath, routeHostedBrowserTesting, type HostedBrowserTestingWiring } from "./browser-testing-routes.js";
 import { isAgentDirectoryPath, routeHostedAgentDirectory } from "./agent-directory-routes.js";
 import { isSystemRunsPath, routeHostedSystemRuns } from "./system-runs-routes.js";
+import { isCompanyRecordsPath, routeCompanyRecords } from "./company-records-routes.js";
+import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import { isPackageRegistriesPath, routeHostedPackageRegistries, type HostedPackageRegistriesWiring } from "./package-registries-routes.js";
 import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./hosted-merge-routes.js";
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
@@ -294,6 +296,8 @@ export interface CoreDevWiring {
   intake?: HostedIntakeAppWiring;
   /** PRIVATE-PACKAGES P1b: the company's package tokens (`/v1/app/company/package-registries`, package-registries-routes.ts). Absent: that path says "not on the core yet". */
   packageRegistries?: HostedPackageRegistriesWiring;
+  /** COMPANY-MOVE part A: the model gateway's records of the company (`/v1/app/org/limits`, `rules`, `ai-source`, `learning-switch`, company-records-routes.ts). Absent: the rules still work, the others say they are not reachable. */
+  companyRecordsGateway?: CompanyRecordsGateway;
 }
 
 export interface CoreDevRoutesOptions {
@@ -339,7 +343,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
+  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -981,6 +985,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
     return await routeHostedPackageRegistries({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, role: ctx.membership.role, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.packageRegistries),
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
+  if (isCompanyRecordsPath(ctx.path, ctx.request.method)) {
+    // COMPANY-MOVE part A: the company's limits, rules, AI choice and lessons switch. The role is membership's, read for this request; a write is the web app's own client (checked where the caller is authenticated).
+    return await routeCompanyRecords({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), gateway: ctx.target.wiring.companyRecordsGateway,
     });
   }
   if (isSystemRunsPath(ctx.path, ctx.request.method)) {
