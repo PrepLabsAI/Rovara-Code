@@ -3,7 +3,7 @@ import { KMSClient, SignCommand } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { ChangeMessageVisibilityCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { machineSizePicker, optionalPicker } from "./worker-machines/machine-size-pick.js";
+import { machineSizePicker } from "./worker-machines/machine-size-pick.js";
 import { GetCommand, DynamoDBDocumentClient, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { WORKER_POST_TIMEOUT_MS, CORE_DISPATCH_QUEUE_URL_VARIABLE, ProjectSetupExecutionSchema, ProjectSetupOperationSchema, ProjectSetupSessionSchema, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, redactText, DISPATCH_GAVE_UP_WORDS, type DispatchGaveUpCode, projectSetupExecutionKey, projectSetupOperationKey, projectSetupSessionKey, type WorkerInvocation } from "@agentx/contracts";
 import { requiredEnvironment, type DurableOutboxRecord, type Ec2OutboxRecord } from "./lambda.js";
@@ -329,8 +329,7 @@ const dispatcherSessions = new SessionManager({
       return (await sfn.send(new StartExecutionCommand(input))).executionArn!;
     },
   },
-  // DEC 254zb: absent while ROVARA_MACHINE_SIZE_RUN is off (every worker launches as the template says).
-  ...optionalPicker(machineSizePicker({ documentClient, tableName: tableName ?? "" })),
+  pickMachine: machineSizePicker({ documentClient, tableName: tableName ?? "" }),
 });
 
 /** KMS Sign with the invoke signing key, which only this function's role may use. */

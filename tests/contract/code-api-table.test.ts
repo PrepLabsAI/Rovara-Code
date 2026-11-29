@@ -24,10 +24,11 @@ describe("the one route table", () => {
     // #1673: one developer row for `rovara admin task share-mode` as the signed-in person, POST /v1/dev/tasks/{taskId}/share-mode, after the task readers' rows (184 became 185).
     // SCAN: one developer row for a repository's free scan, GET /v1/dev/projects/{project}/environment/scan (187 became 188).
     // SESSION-1: four developer rows for the Get ready session (start, read, stop, journal) under .../environment/session, after the scan row (192 after 188).
+    // COMPANY-MOVE part A: eight app rows for the company's own limits, rules, AI choice and lessons switch (GET and PUT each), before the package registries' rows (113 became 121).
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([192, 113]);
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([192, 121]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("17972fce709c05b12deb47fd5031dd93697ce4a98986dc47e46326622a0e6555");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("f40c2f404a4db5174de53b97ac33d9888dbaae998201a32d83ac7139fe75c68e");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
@@ -39,10 +40,11 @@ describe("the one route table", () => {
     for (const route of ROUTES) {
       const keys = Object.keys(route).sort();
       if (route.response === undefined) expect(keys, keyOf(route)).toEqual(["method", "path", "requires"]);
-      else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
+      else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
       "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.journal", "environment.save", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });
 

@@ -155,7 +155,7 @@ function sendHttp(port: number, host: string): Promise<number | undefined> {
 const settle = (ms = 80): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const REGISTRIES = [
-  "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com", "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+  "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com", "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com", "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
   "docker.io", "index.docker.io", "ghcr.io", "pkg.ghcr.io", "pkg-containers.githubusercontent.com", "gcr.io", "eu.gcr.io", "us-docker.pkg.dev", "europe-west1-docker.pkg.dev", "quay.io", "cdn.quay.io", "public.ecr.aws",
   "api.ecr-public.us-east-1.amazonaws.com", "123456789012.dkr.ecr.us-west-2.amazonaws.com", "api.ecr.us-west-2.amazonaws.com", "ecr.us-west-2.amazonaws.com",
 ];

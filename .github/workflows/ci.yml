@@ -69,6 +69,8 @@ jobs:
       device: ${{ steps.plan.outputs.device }}
       device_required: ${{ steps.plan.outputs.device_required }}
       release: ${{ steps.plan.outputs.release }}
+      # X86 PR-2: whether the universal worker image is built and smoke-tested (a change to its Dockerfile, mise file or smoke script).
+      worker_image: ${{ steps.plan.outputs.worker_image }}
       # #1262: the pull request run a merge-queue reuse stands on (empty unless mode is reuse).
       reuse_run: ${{ steps.plan.outputs.reuse_run }}
     steps:
@@ -293,7 +295,7 @@ jobs:
       - run: npm ci
       # tests/unit/port-guard.test.ts runs the real secret scan, and its re-check 3 cases fail loudly without gitleaks (they never skip). Same pinned
       # release and checksum as the port-guard job below; keep the two in step.
-      # #1200: the x64 or the arm64 build, for this runner (CodeBuild's is arm64); the arm64 checksum is the release's (infra/lib/release-pipeline.ts).
+      # #1200: the x64 or the arm64 build, for the machine it runs on (every CI runner and CodeBuild project is x64 now; the arm64 branch is for a developer's own ARM machine); the arm64 checksum is the release's (infra/lib/release-pipeline.ts).
       - name: Install gitleaks 8.30.1 (checksum pinned)
         run: |
           if [ "$(uname -m)" = aarch64 ]; then arch=arm64; sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080; else arch=x64; sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb; fi
@@ -423,7 +425,7 @@ jobs:
       - run: npm run build
       - run: npm run test:nightly
 
-  # Real Chromium E2E checks need a Linux ARM64 Docker host, the platform Rovara's runtime targets. This job
+  # Real Chromium E2E checks need a Linux x64 Docker host, the platform Rovara's runtime targets (every Rovara machine is x86). This job
   # builds the pinned browser executor image, smoke-tests it with no network, then runs tests/linux against
   # it. Docker's bridge networks on the runner can reach the cloud metadata service; the first step drops
   # that traffic so the containment tests see what a locked-down host shows.
@@ -435,7 +437,7 @@ jobs:
   linux-runtime:
     needs: plan
     if: needs.plan.outputs.linux == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 75
     permissions:
       contents: read
@@ -448,6 +450,17 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      # The firewall rules go into the DOCKER-USER chain, which only dockerd creates, and the production unit starts after docker.service for that reason (boot.sh). The x64 Blacksmith
+      # image does not have dockerd running when the job starts (the firewall step failed with "No chain/target/match by that name" before any rule was added), so start it and wait for the chain.
+      # The script itself is not changed: a script that made the chain would pass here and protect nothing, because only dockerd links DOCKER-USER into FORWARD.
+      - name: Start Docker and wait for its DOCKER-USER chain
+        run: |
+          sudo systemctl start docker || sudo service docker start || true
+          for _ in $(seq 1 60); do docker info > /dev/null 2>&1 && break; sleep 1; done
+          docker version --format 'docker {{.Server.Version}}'
+          sudo iptables --version
+          for _ in $(seq 1 30); do sudo iptables -S DOCKER-USER > /dev/null 2>&1 && break; sleep 1; done
+          sudo iptables -S DOCKER-USER || { echo "::error::dockerd did not create the DOCKER-USER chain"; systemctl status docker --no-pager | head -20; docker info --format '{{json .}}' | head -c 1500; sudo nft list ruleset 2>&1 | head -40; exit 1; }
       # The very rules the EC2 worker installs at boot: the heredoc inside boot.sh, extracted and run unchanged, so CI and production cannot drift.
       - name: Wall containers off from the host, private networks and the metadata service
         run: |
@@ -624,6 +637,61 @@ jobs:
         if: failure() && needs.plan.outputs.device_required != 'true'
         run: echo "::warning title=device-runtime is quarantined (non-blocking)::the emulator test failed, but this change touches no device files, so the run is not failed by it (DEC 254zn). Root cause is tracked in DEFERRED-CHECKS."
 
+  # X86 PR-2 (design section 3.4, M10): the universal worker image, built natively on x86 and smoke-tested, on a change that shapes it (scripts/ci-plan.ts WORKER_IMAGE_PATTERNS).
+  # The release builds the same Dockerfile; the per-language commands are the very ones its worker smoke runs (scripts/worker-toolchain-smoke.ts). The base image comes from the
+  # pinned GHCR mirror like the other CI image builds. The candidate goes out as a one-day `docker save` artifact, which the controller loads and pushes to the beta registry:
+  # CI holds no registry credential. Node runs the smoke script directly, so this job installs nothing from the repository.
+  worker-image:
+    needs: plan
+    if: needs.plan.outputs.worker_image == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+      # A failed login (for example a pull request from a fork, whose token cannot read packages) only means the mirror is skipped.
+      - name: Log in to the GHCR image mirror (read-only)
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || echo "::warning::GHCR login failed; images will come from their upstream registries"
+      - name: Pull the pinned base image (GHCR mirror first)
+        run: node scripts/ci-images.ts pull --github-env node-build
+      - name: Build the worker image
+        run: |
+          node scripts/ci-images.ts verify node-build
+          node scripts/ci-images.ts dockerfile environments/base/Dockerfile "$RUNNER_TEMP/worker.Dockerfile"
+          start=$(date +%s)
+          docker build -f "$RUNNER_TEMP/worker.Dockerfile" -t agentx-worker:ci .
+          echo "build_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+      # The design's budget: linux/amd64, and at most 4.0 GB unpacked. The numbers go on the run's summary so the first measured values are on record.
+      - name: Check the image's architecture and size
+        run: |
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' agentx-worker:ci)
+          size=$(docker image inspect --format '{{.Size}}' agentx-worker:ci)
+          echo "worker image: $platform, $size bytes unpacked, built in ${build_seconds}s" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$platform" = linux/amd64 ] || { echo "::error::the worker image is $platform, not linux/amd64"; exit 1; }
+          [ "$size" -le 4000000000 ] || { echo "::error::the worker image is $size bytes unpacked, over the 4.0 GB budget (the X86 design, section 3.2)"; exit 1; }
+      - name: Smoke-test every language
+        run: node scripts/worker-toolchain-smoke.ts agentx-worker:ci
+      - name: Save the candidate image
+        run: |
+          mkdir "$RUNNER_TEMP/worker-image"
+          docker save agentx-worker:ci | gzip > "$RUNNER_TEMP/worker-image/worker.tar.gz"
+          ls -l "$RUNNER_TEMP/worker-image" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-image
+          path: ${{ runner.temp }}/worker-image
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
   # The Rovara Code port (docs/porting.md): nothing Cloud-only, no private name and no secret may reach code/next. The guard runs in code/next's
   # merge-queue run (#1295) and on a pull request into it (not a draft), over everything code/next holds that mainline does not; mainline's own pull requests
   # do not run it. It needs no secret and no `npm ci`: Node runs the script directly. The gitleaks release is pinned by version and checksum.
@@ -674,7 +742,7 @@ jobs:
 
   # The one check a pull request needs. It runs even when a job before it failed or was cancelled.
   local:
-    needs: [plan, quick, typecheck, build, test, linux-runtime, ci-mode, release-check]
+    needs: [plan, quick, typecheck, build, test, linux-runtime, ci-mode, release-check, worker-image]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5

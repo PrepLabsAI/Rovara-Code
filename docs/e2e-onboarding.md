@@ -15,7 +15,7 @@ Before saving E2E setup, AgentX shows the proposed setup and readiness commands,
 `project add` lists a browser or API target for every web or service `package.json` it finds (React Native packages get a mobile target and Electron packages a desktop target instead). A target is only runnable when Rovara can also build and start the app, which it can do for a Node.js app that:
 
 - has a `package.json` with a `start` script (and optionally a `build` script) at the root of the repository, and an npm lockfile next to it (`package-lock.json` or `npm-shrinkwrap.json`). Rovara runs `npm ci`, then `npm run build` if there is one, then `npm start`.
-- runs on Node 22 (the fixed image is `node:22.23.2-bookworm-slim`; today's executor image is built for arm64 only, and the move to x86 rebuilds it) and needs no outside service: no database, no docker-compose services, and no private package registry (an `.npmrc` is ignored and traffic to private networks is blocked).
+- runs on Node 22 (the fixed image is `node:22.23.2-bookworm-slim`; the executor image is built for linux/amd64) and needs no outside service: no database, no docker-compose services, and no private package registry (an `.npmrc` is ignored and traffic to private networks is blocked).
 - needs no secrets: environment variable names that contain TOKEN, SECRET, PASSWORD or API_KEY are refused.
 - is one repository: browser testing is set up for a project with one repository. Signed-in checks also need a form login described in the repository's `agentx.e2e` contract and a seed script; single sign-on, OAuth and multi-factor sign-in are not supported.
 
@@ -31,7 +31,7 @@ A mock can support a local check of an isolated behavior. Approving that substit
 
 If optional E2E discovery is unavailable or malformed, project onboarding can still complete; AgentX marks E2E discovery unavailable and keeps setup unresolved for a later retry. It does not turn partial discovery into an approved setup or runtime pass. A registered runtime catalog row is also not enough by itself: admission checks its scope, expiry, environment, installed manifest, and current worker readiness before execution.
 
-Standard setup and feature runtime catalogs require a separate administrator-issued challenge and Linux host qualification (today an ARM64 host). Deployment provisions the pinned worker image and runtime prerequisites, but it does not run that qualification or register the catalogs. See [standard runtime qualification](runtime-installation.md) for the complete administrator/host/administrator procedure and its current limits.
+Standard setup and feature runtime catalogs require a separate administrator-issued challenge and Linux host qualification (an x86_64 host: every Rovara machine is x86). Deployment provisions the pinned worker image and runtime prerequisites, but it does not run that qualification or register the catalogs. See [standard runtime qualification](runtime-installation.md) for the complete administrator/host/administrator procedure and its current limits.
 
 ## Evidence status
 

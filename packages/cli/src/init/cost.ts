@@ -5,20 +5,21 @@
 // on the date in PRICES_CHECKED; the orchestrator per-turn figures come from the 2026-09-25
 // evaluation in the spec's Decisions.
 import { listPricesPerMillion } from "@agentx/model-runtime/catalog";
+import { MACHINE_DEFAULT_ROW, MACHINE_HOURLY_USD, MACHINE_LAUNCH_TYPES } from "@agentx/contracts";
 import type { InitAnswers } from "./install-state.js";
 import type { ModelRole } from "./prerequisites.js";
 
-export const PRICES_CHECKED = "September 2026 (m6g.large EC2 checked October 2026)";
+export const PRICES_CHECKED = "September 2026 (the x86 EC2 and Fargate prices checked November 2026)";
 const HOURS_PER_MONTH = 730;
+/** The EC2 type a worker launches as unless a project's runs say otherwise (the picker's default row: 2 vCPU, 8 GB x86, m6i.large). */
+export const EC2_WORKER_TYPE = MACHINE_LAUNCH_TYPES[MACHINE_DEFAULT_ROW]!.instanceType;
 
 // Checked against AWS pricing sources using the per-item dates in PRICES_CHECKED (us-east-1 list prices):
 // - NAT Gateway: https://aws.amazon.com/vpc/pricing/ ($0.045 per NAT Gateway-hour).
-// - Fargate arm64: https://aws.amazon.com/fargate/pricing/ (Linux/ARM: $0.0000089944 per vCPU-second,
-//   $0.0000009889 per GB-second, i.e. $0.03238 per vCPU-hour and $0.00356 per GB-hour).
+// - Fargate x86: https://aws.amazon.com/fargate/pricing/ (Linux/x86: $0.04048 per vCPU-hour and $0.004445 per GB-hour).
 // - EBS gp3: https://aws.amazon.com/ebs/pricing/ ($0.08 per GB-month baseline storage).
-// EC2 m6g.large on-demand ($0.077/hour) is the current us-east-1 Linux shared-tenancy Price List
-// API rate (SKU RSV572JURZ29ZMTS, effective 2026-10-01; readback is retained with the live runtime
-// acceptance evidence). Bedrock's
+// The coding machine's hourly price is the pinned table's (contracts MACHINE_HOURLY_USD: the us-east-1 Linux shared-tenancy
+// Price List rate, re-checked by scripts/measure/beta-baseline.ts), for the size a worker launches as unless a project's runs say otherwise. Bedrock's
 // current per-model on-demand tables render client-side and could not be scraped directly, so the
 // model prices below are corroborated from AWS's own worked examples and documentation instead of
 // the live pricing widget (see ORCHESTRATOR_PER_TURN, CLASSIFIER_PER_CHECK and WORKER_PER_SESSION).
@@ -27,9 +28,9 @@ const HOURS_PER_MONTH = 730;
 // workspace volume kept until the workspace closes.
 const PRICES = {
   natGatewayHour: 0.045,
-  fargateArmVcpuHour: 0.03238,
-  fargateArmGbHour: 0.00356,
-  m6gLargeHour: 0.077,
+  fargateVcpuHour: 0.04048,
+  fargateGbHour: 0.004445,
+  workerHour: MACHINE_HOURLY_USD[EC2_WORKER_TYPE]!,
   gp3GbMonth: 0.08,
   workspaceGiB: 20,
   ec2WorkerRootVolumeGiB: 30,
@@ -117,8 +118,8 @@ export function estimateMonthlyCost(models: InitAnswers["models"], usage = STATE
   };
   const lines: CostLine[] = [
     priced("Two NAT gateways", 2 * PRICES.natGatewayHour * HOURS_PER_MONTH, `2 x $${PRICES.natGatewayHour}/hour, plus $0.045 per GB processed`),
-    priced("The Slack connection (Fargate, 0.5 vCPU, 1 GB, arm64)", (0.5 * PRICES.fargateArmVcpuHour + 1 * PRICES.fargateArmGbHour) * HOURS_PER_MONTH, "one task, always on"),
-    priced("Coding machines (m6g.large)", PRICES.m6gLargeHour * usage.workerInstanceHoursPerMonth, `${usage.workerInstanceHoursPerMonth} machine-hours at $${PRICES.m6gLargeHour}/hour`),
+    priced("The Slack connection (Fargate, 0.5 vCPU, 1 GB, x86)", (0.5 * PRICES.fargateVcpuHour + 1 * PRICES.fargateGbHour) * HOURS_PER_MONTH, "one task, always on"),
+    priced(`Coding machines (${EC2_WORKER_TYPE})`, PRICES.workerHour * usage.workerInstanceHoursPerMonth, `${usage.workerInstanceHoursPerMonth} machine-hours at $${PRICES.workerHour}/hour`),
     priced(
       `Coding machine disks (${PRICES.ec2WorkerRootVolumeGiB} GiB gp3)`,
       usage.workerInstanceHoursPerMonth * PRICES.ec2WorkerRootVolumeGiB * (PRICES.gp3GbMonth / HOURS_PER_MONTH),

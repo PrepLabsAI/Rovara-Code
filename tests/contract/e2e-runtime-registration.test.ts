@@ -106,10 +106,10 @@ describe("authenticated E2E runtime catalog projection", () => {
     expect(E2EFeatureVerifierCatalogRecordSchema.safeParse(E2EFeatureVerifierRecordSchema.parse({
       schemaVersion: 1, entityType: "E2E_FEATURE_VERIFIER", runtimeCatalogId: "legacy", catalogRevision: 1,
       profileId: "default-sandbox", bindingDigest: digest(binding), binding, manifestDigest: "a".repeat(64),
-      runnerEnvironment: { ci: true, trustNoticeShown: false, os: "linux", arch: "arm64", runtime: "node v22.23.2" },
-      runnerEnvironmentDigest: digest({ ci: true, trustNoticeShown: false, os: "linux", arch: "arm64", runtime: "node v22.23.2" }),
-      runnerToolchain: { execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "arm64" },
-      runnerToolchainDigest: digest({ execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "arm64" }),
+      runnerEnvironment: { ci: true, trustNoticeShown: false, os: "linux", arch: "x64", runtime: "node v22.23.2" },
+      runnerEnvironmentDigest: digest({ ci: true, trustNoticeShown: false, os: "linux", arch: "x64", runtime: "node v22.23.2" }),
+      runnerToolchain: { execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "x64" },
+      runnerToolchainDigest: digest({ execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "x64" }),
       endpoint: "http://10.0.0.9:8080", generation: 1, transportCorrelationId: "22222222-2222-4222-8222-222222222222",
       supportedFeatureScopes: ["portable-process-response/v1"], state: "READY",
       qualifiedAt: "2026-10-13T12:00:00.000Z", expiresAt: "2026-10-13T13:00:00.000Z",
@@ -156,7 +156,7 @@ describe("authenticated E2E runtime catalog projection", () => {
   });
 });
 
-describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
+describe("web/API runtime registration (linux-x64-web-api-v1)", () => {
   const admin: AuthenticatedIdentity = { issuer: "test", subject: "admin", ownerKey: "admin", isAdministrator: true, claims: {} };
   const sha = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
   const at = Date.parse("2026-10-19T12:00:00.000Z");
@@ -175,24 +175,24 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
     const deps = { documentClient: { send: async (command: { input: { Item: Record<string, unknown> } }) => { stored.set(String(command.input.Item.pk), command.input.Item); return {}; } },
       s3: {}, tableName: "state", artifactBucketName: "artifacts", setupCatalogId: "configured-setup", featureCatalogId: "configured-feature", now: () => at } as unknown as RuntimeInstallationDependencies;
     const challenge = await issueRuntimeInstallChallenge(deps, admin, { binding: webApiChallenge(at).binding, endpoint: "http://10.0.2.15:8080", generation: 3,
-      transportCorrelationId: webApiChallenge(at).transportCorrelationId, profileId: "linux-arm64-web-api-v1" });
-    expect(challenge.profileId).toBe("linux-arm64-web-api-v1");
+      transportCorrelationId: webApiChallenge(at).transportCorrelationId, profileId: "linux-x64-web-api-v1" });
+    expect(challenge.profileId).toBe("linux-x64-web-api-v1");
     expect(stored.size).toBe(1);
   });
 
   it("writes one v2 row per kind in a single transaction, and the broker admits each", async () => {
     const t = await setup();
     const result = await registerRuntimeInstallation(t.deps, admin, t.request());
-    expect(result).toMatchObject({ profileId: "linux-arm64-web-api-v1", featureCatalogId: "configured-feature", featureRevisions: { web: 1, api: 1 } });
+    expect(result).toMatchObject({ profileId: "linux-x64-web-api-v1", featureCatalogId: "configured-feature", featureRevisions: { web: 1, api: 1 } });
     expect(t.transactions).toHaveLength(1);
     expect(t.transactions[0]!.map((write) => Object.keys(write)[0])).toEqual(["Put", "Put", "Put", "Update"]);
-    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "web");
-    const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "api");
-    expect([webKey.sk, apiKey.sk]).toEqual(["PROFILE#linux-arm64-web-api-v1#web", "PROFILE#linux-arm64-web-api-v1#api"]);
+    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "web");
+    const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "api");
+    expect([webKey.sk, apiKey.sk]).toEqual(["PROFILE#linux-x64-web-api-v1#web", "PROFILE#linux-x64-web-api-v1#api"]);
     for (const [kind, key] of [["web", webKey], ["api", apiKey]] as const) {
       const row = t.items.get(`${key.pk}|${key.sk}`)!;
       expect(E2ERegisteredRuntimeSchema.safeParse(Object.fromEntries(Object.entries(row).filter(([name]) => name !== "pk" && name !== "sk"))).success).toBe(true);
-      const expected = { runtimeCatalogId: "configured-feature", profileId: "linux-arm64-web-api-v1", binding: t.challenge.binding,
+      const expected = { runtimeCatalogId: "configured-feature", profileId: "linux-x64-web-api-v1", binding: t.challenge.binding,
         capabilityDigest: String(row.capabilityDigest), now: at + 1000, kind };
       expect(admitE2ERegisteredRuntime(row, expected)).toMatchObject({ state: "READY", capabilities: { kind } });
       // The other kind, and the kindless key a single-kind profile uses, never admit this row.
@@ -214,7 +214,7 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
   describe("the agent capability (M1.4 Task 4.5)", () => {
     type Row = { capabilities: { supportedSteps: string[]; modelChannel?: string }; capabilityDigest: string };
     const rowsOf = (t: Awaited<ReturnType<typeof setup>>) => {
-      const row = (kind: "web" | "api") => { const key = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", kind); return t.items.get(`${key.pk}|${key.sk}`)! as unknown as Row; };
+      const row = (kind: "web" | "api") => { const key = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", kind); return t.items.get(`${key.pk}|${key.sk}`)! as unknown as Row; };
       return { web: row("web"), api: row("api") };
     };
 
@@ -228,9 +228,9 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
       expect(api.capabilities.supportedSteps).toEqual(["request"]);
       expect(api.capabilities.modelChannel).toBeUndefined();
       // The broker admits the web row with its agent capability (the digest it pins is the one written).
-      const key = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "web");
+      const key = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "web");
       const row = t.items.get(`${key.pk}|${key.sk}`)!;
-      expect(admitE2ERegisteredRuntime(row, { runtimeCatalogId: "configured-feature", profileId: "linux-arm64-web-api-v1", binding: t.challenge.binding, capabilityDigest: String(row.capabilityDigest), now: at + 1000, kind: "web" }))
+      expect(admitE2ERegisteredRuntime(row, { runtimeCatalogId: "configured-feature", profileId: "linux-x64-web-api-v1", binding: t.challenge.binding, capabilityDigest: String(row.capabilityDigest), now: at + 1000, kind: "web" }))
         .toMatchObject({ capabilities: { supportedSteps: ["navigate", "fill", "click", "choose-file", "agent"] } });
     });
 
@@ -300,7 +300,7 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
     const api = webApiRuntimeCapabilities("api", "a".repeat(64));
     const webPackage = JSON.parse(readFileSync(new URL("../../packages/verifier/package.json", import.meta.url), "utf8")) as { dependencies: Record<string, string> };
     expect(WEB_API_WEB_ENGINE.version).toBe(webPackage.dependencies["@e2e-dev/web"]);
-    expect(web).toMatchObject({ kind: "web", profileId: "linux-arm64-web-api-v1", host: { os: "linux", arch: "arm64" }, engine: { name: "web", version: "0.14.0", spiVersion: 1 },
+    expect(web).toMatchObject({ kind: "web", profileId: "linux-x64-web-api-v1", host: { os: "linux", arch: "x64" }, engine: { name: "web", version: "0.14.0", spiVersion: 1 },
       supportedSteps: ["navigate", "fill", "click", "choose-file"], supportedAssertions: ["text", "visible", "csv"], evidenceScopes: ["runtime"], browsers: ["chromium"] });
     expect(api).toMatchObject({ kind: "api", engine: { name: ROVARA_HTTP_ENGINE_DESCRIPTOR.name, version: ROVARA_HTTP_ENGINE_DESCRIPTOR.version, spiVersion: 1 },
       supportedSteps: ["request"], supportedAssertions: ["http-status", "json", "state"], evidenceScopes: ["runtime"], protocols: ["http"] });
@@ -326,13 +326,13 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
     await registerRuntimeInstallation(t.deps, admin, t.request());
     await expect(registerRuntimeInstallation(t.deps, admin, t.request())).rejects.toThrow(/already consumed/);
     const wrongSupervisor = await setup({ toolchain: { execPath: "/opt/other/node" } });
-    await expect(registerRuntimeInstallation(wrongSupervisor.deps, admin, wrongSupervisor.request())).rejects.toThrow(/fixed Linux ARM64 worker supervisor/);
+    await expect(registerRuntimeInstallation(wrongSupervisor.deps, admin, wrongSupervisor.request())).rejects.toThrow(/fixed Linux x64 worker supervisor/);
     expect(wrongSupervisor.transactions).toHaveLength(0);
   });
 
   it("bumps each row's own catalog revision on re-registration", async () => {
     const t = await setup();
-    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "web");
+    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "web");
     t.items.set(`${webKey.pk}|${webKey.sk}`, { ...webKey, catalogRevision: 4, generation: 3 });
     const result = await registerRuntimeInstallation(t.deps, admin, t.request());
     expect(result).toMatchObject({ featureRevisions: { web: 5, api: 1 } });
@@ -344,8 +344,8 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
 
   it("refuses to move a row to an older worker generation, and conditions each write on it", async () => {
     const t = await setup();
-    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "web");
-    const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "api");
+    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "web");
+    const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "api");
     t.items.set(`${apiKey.pk}|${apiKey.sk}`, { ...apiKey, catalogRevision: 2, generation: t.challenge.generation + 1 });
     await expect(registerRuntimeInstallation(t.deps, admin, t.request())).rejects.toThrow(/older worker generation/);
     expect(t.transactions).toHaveLength(0);
@@ -380,11 +380,11 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
 
   it("sends a v1 proposal to the standard P0 registrar, which still refuses a web/API challenge", async () => {
     const t = await setup();
-    const p0 = proposalFor(webApiChallenge(at, { profileId: "linux-arm64-docker-v1" }));
+    const p0 = proposalFor(webApiChallenge(at, { profileId: "linux-x64-docker-v1" }));
     // The unmodified v1 proposal is handled by the P0 path (it gets as far as its challenge lookup)...
     await expect(registerRuntimeInstallation(t.deps, admin, { proposal: p0, proposalSha256: runtimeInstallationProposalSha256(p0) })).rejects.toThrow(/challenge is missing, stale, mismatched, or already consumed/);
     // ...and the same proposal re-labelled for the web/API profile fails the P0 schema's own profile binding, before any write.
-    const relabelled = { ...p0, challenge: { ...p0.challenge, profileId: "linux-arm64-web-api-v1" } };
+    const relabelled = { ...p0, challenge: { ...p0.challenge, profileId: "linux-x64-web-api-v1" } };
     await expect(registerRuntimeInstallation(t.deps, admin, { proposal: relabelled, proposalSha256: "c".repeat(64) })).rejects.toThrow(/challenge-bound runtime profile and socket/);
     expect(t.transactions).toHaveLength(0);
   });
@@ -554,10 +554,10 @@ describe("web/API runtime registration (linux-arm64-web-api-v1)", () => {
       const stored = new Map<string, Record<string, unknown>>();
       const deps = { documentClient: { send: async (command: { input: { Item: Record<string, unknown> } }) => { stored.set(String(command.input.Item.pk), command.input.Item); return {}; } },
         s3: {}, tableName: "state", artifactBucketName: "artifacts", setupCatalogId: "configured-setup", featureCatalogId: "configured-feature", now: () => at } as unknown as RuntimeInstallationDependencies;
-      for (const [profileId, lifetime] of [["linux-arm64-web-api-v1", 60 * 60_000], ["linux-arm64-docker-v1", 5 * 60_000]] as const) {
+      for (const [profileId, lifetime] of [["linux-x64-web-api-v1", 60 * 60_000], ["linux-x64-docker-v1", 5 * 60_000]] as const) {
         stored.clear();
         const challenge = await issueRuntimeInstallChallenge(deps, admin, { binding: webApiChallenge(at).binding, endpoint: "http://10.0.2.15:8080", generation: 3,
-          transportCorrelationId: webApiChallenge(at).transportCorrelationId, profileId, ...(profileId === "linux-arm64-docker-v1" ? { instanceId: "i-0123456789abcdef0" } : {}) });
+          transportCorrelationId: webApiChallenge(at).transportCorrelationId, profileId, ...(profileId === "linux-x64-docker-v1" ? { instanceId: "i-0123456789abcdef0" } : {}) });
         expect(Date.parse(challenge.expiresAt) - Date.parse(challenge.issuedAt)).toBe(lifetime);
         const [row] = [...stored.values()];
         expect(row).toMatchObject({ expiresAt: challenge.expiresAt, ttl: Math.ceil(Date.parse(challenge.expiresAt) / 1000) });

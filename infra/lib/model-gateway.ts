@@ -201,6 +201,7 @@ export const MODEL_GATEWAY_ENV = {
   pricesTable: "GATEWAY_PRICES_TABLE",
   anthropicKeySecret: "GATEWAY_ANTHROPIC_KEY_SECRET",
   companyTable: "GATEWAY_COMPANY_TABLE",
+  companyRecordsTable: "GATEWAY_COMPANY_RECORDS_TABLE",
   productKeysTable: "GATEWAY_PRODUCT_KEYS_TABLE",
   productKeysKey: "GATEWAY_PRODUCT_KEYS_KEY",
   productMeterTable: "GATEWAY_PRODUCT_METER_TABLE",
@@ -248,6 +249,8 @@ export const MODEL_GATEWAY_LOG_EVENTS = {
   providerError: "provider_error",
   priceFetchFailed: "price_fetch_failed",
   priceFetched: "price_fetched",
+  openRouterCatalogFetched: "openrouter_catalog_fetched",
+  openRouterCatalogFetchFailed: "openrouter_catalog_fetch_failed",
 } as const;
 /** The meter's open-holds index (deploy.ts GATEWAY_METER_INDEXES), read by the sweep of holds whose settle failed. */
 export const MODEL_GATEWAY_METER_INDEXES = {
@@ -355,6 +358,26 @@ function table(scope: Construct, id: string, ttl: boolean, indexes: readonly dyn
  * The Cloud-only gateway layout (`rovara-cloud-<env>-gateway`), deployed by the release pipeline for beta and production until they move onto
  * the one stack below (#1685). Its own VPC, public load balancer and certificate, and the product, learning, answers, Bedrock and Vertex parts.
  */
+/** OpenRouter's public model list is fetched by the daily price job only where `openrouter` is switched on, so an install without it (production) fetches nothing new. */
+function openRouterFetchEnvironment(enabled: boolean, aiSourceKinds: string | undefined): Record<string, string> {
+  return enabled && aiSourceKinds !== undefined ? { [MODEL_GATEWAY_ENV.aiSourceKinds]: aiSourceKinds } : {};
+}
+
+/**
+ * OpenRouter's public model list (OPENROUTER-LIVE): the gateway serves the last good list until a new one is fetched, however old, so this alarm is the only sign the daily fetch is failing.
+ * It fires after two days in a row with no saved list while the gateway is up (a fetch that has been failing for over a day). Only where OpenRouter is switched on.
+ */
+function addOpenRouterListAlarm(scope: Construct, input: { enabled: boolean; name: string; alive: cloudwatch.IMetric; fetched: () => cloudwatch.IMetric; period: Duration; action: cloudwatch.IAlarmAction }): void {
+  if (!input.enabled) return;
+  new cloudwatch.Alarm(scope, "OpenRouterListStale", {
+    alarmName: input.name,
+    metric: new cloudwatch.MathExpression({ expression: "IF(alive > 0, 1, 0) * IF(FILL(fetched, 0) < 1, 1, 0)", usingMetrics: { alive: input.alive, fetched: input.fetched() }, period: input.period, label: "Days without a saved OpenRouter model list" }),
+    threshold: 1, evaluationPeriods: 2, datapointsToAlarm: 2,
+    comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD, treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    alarmDescription: "OpenRouter's model list has not been fetched for over a day: the last good list is still served, so new or retired models are not seen",
+  }).addAlarmAction(input.action);
+}
+
 export class CloudModelGatewayStack extends Stack {
   constructor(scope: Construct, id: string, props: CloudModelGatewayProps) {
     super(scope, id, props);
@@ -410,6 +433,8 @@ export class CloudModelGatewayStack extends Stack {
     })));
     const markers = table(this, "Markers", true);
     const prices = table(this, "Prices", false);
+    // COMPANY-MOVE: the company's own records (limits, AI choice, lessons switch, the install pause). The gateway owns them; Code's broker writes them through the gateway's signed service route.
+    const companyRecords = table(this, "CompanyRecords", false);
 
     // Provider keys: one secret each, encrypted with a key whose policy grants decrypt of a stored value to the serving task's
     // role only (through Secrets Manager). Not a boundary against an account principal holding kms:PutKeyPolicy or
@@ -545,6 +570,12 @@ export class CloudModelGatewayStack extends Stack {
       resources: [`arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/${companyTableName.valueAsString}`],
       conditions: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["INSTALL#ROVARA_AI"] }, Null: { "dynamodb:LeadingKeys": "false" } },
     }));
+    // The company's records: its own keys only, and no DeleteItem (a removed limit is kept as a removed item). The install pause is the one item of a reserved partition: read only, as it always was.
+    serveRole.addToPolicy(new iam.PolicyStatement({ sid: "CompanyRecordsCompanyKeys", actions: moneyActions, resources: [companyRecords.tableArn], conditions: companyKeysOnly }));
+    serveRole.addToPolicy(new iam.PolicyStatement({
+      sid: "ReadInstallRovaraAiRecord", actions: ["dynamodb:GetItem"], resources: [companyRecords.tableArn],
+      conditions: { "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["INSTALL#ROVARA_AI"] }, Null: { "dynamodb:LeadingKeys": "false" } },
+    }));
     serveRole.addToPolicy(new iam.PolicyStatement({ sid: "ReadPrices", actions: ["dynamodb:GetItem", "dynamodb:Query"], resources: [prices.tableArn] }));
     serveRole.addToPolicy(new iam.PolicyStatement({ sid: "ReadProviderKeys", actions: ["secretsmanager:GetSecretValue"], resources: secrets.map((secret) => secret.secretArn) }));
     serveRole.addToPolicy(new iam.PolicyStatement({
@@ -595,7 +626,7 @@ export class CloudModelGatewayStack extends Stack {
     const serveTask = new ecs.FargateTaskDefinition(this, "ServeTask", {
       cpu: 512,
       memoryLimitMiB: 1024,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
       taskRole: serveRole,
       executionRole: executionRole("ServeExecutionRole", "serving"),
     });
@@ -621,6 +652,7 @@ export class CloudModelGatewayStack extends Stack {
         [MODEL_GATEWAY_ENV.markersTable]: markers.tableName,
         [MODEL_GATEWAY_ENV.anthropicKeySecret]: anthropic.secretArn,
         [MODEL_GATEWAY_ENV.companyTable]: companyTableName.valueAsString,
+        [MODEL_GATEWAY_ENV.companyRecordsTable]: companyRecords.tableName,
         ...(product === undefined ? {} : product.environment),
         ...(rovaraAi === undefined ? {} : rovaraAi.environment),
         ...(bedrockByo === undefined ? {} : bedrockByo.environment),
@@ -673,7 +705,7 @@ export class CloudModelGatewayStack extends Stack {
     const fetchTask = new ecs.FargateTaskDefinition(this, "PriceFetchTask", {
       cpu: 512,
       memoryLimitMiB: 2048,
-      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+      runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.X86_64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
       taskRole: fetchRole,
       executionRole: executionRole("PriceFetchExecutionRole", "price-fetch"),
     });
@@ -683,7 +715,7 @@ export class CloudModelGatewayStack extends Stack {
       readonlyRootFilesystem: true,
       user: "1000:1000",
       logging: ecs.LogDrivers.awsLogs({ logGroup: fetchLogs, streamPrefix: "price-fetch" }),
-      environment: { ...shared, [MODEL_GATEWAY_ENV.mode]: "price-fetch" },
+      environment: { ...shared, [MODEL_GATEWAY_ENV.mode]: "price-fetch", ...openRouterFetchEnvironment(openRouterEnabled, props.aiSourceKinds) },
     });
     props.repository.grantPull(fetchTask.obtainExecutionRole());
     new events.Rule(this, "PriceFetchSchedule", {
@@ -764,9 +796,12 @@ export class CloudModelGatewayStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD, treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       alarmDescription: "No price fetch has saved prices for three days: estimates use stale prices",
     }).addAlarmAction(notify);
+    addOpenRouterListAlarm(this, { enabled: openRouterEnabled, name: `${alarmNamePrefix}OpenRouterListStale`, alive: targetGroup.metrics.healthyHostCount({ period: oneDay, statistic: "SampleCount" }),
+      fetched: () => fromLog("OpenRouterListFetched", fetchLogs, MODEL_GATEWAY_LOG_EVENTS.openRouterCatalogFetched, oneDay), period: oneDay, action: notify });
 
     new CfnOutput(this, "GatewayAddress", { value: `https://${alb.loadBalancerDnsName}`, description: "Point the certificate's name at this (DNS is outside this stack); Code's model-access route answers that name" });
     new CfnOutput(this, "Issuer", { value: issuer, description: "The one Code install trusted" });
+    new CfnOutput(this, "CompanyRecordsTableName", { value: companyRecords.tableName, description: "The gateway's own company records (limits, AI choice, lessons switch, install pause): the operator's company copy reads the name here, never types it" });
     new CfnOutput(this, "ProviderKeySecrets", {
       value: Fn.join(",", secrets.map((secret) => secret.secretId)),
       description: fixedSecretNames
@@ -1058,7 +1093,7 @@ export class ModelGatewayStack extends Stack {
     const imageUri = param("GatewayImageUri", {
       type: "String",
       allowedPattern: "^.+@sha256:[a-f0-9]{64}$",
-      description: "Immutable private ECR linux/arm64 Model Gateway image URI",
+      description: "Immutable private ECR linux/amd64 Model Gateway image URI",
     });
     const imageRepositoryName = param("GatewayImageRepositoryName", {
       type: "String",
@@ -1382,7 +1417,7 @@ export class ModelGatewayStack extends Stack {
       memory: "1024",
       networkMode: "awsvpc",
       requiresCompatibilities: ["FARGATE"],
-      runtimePlatform: { cpuArchitecture: "ARM64", operatingSystemFamily: "LINUX" },
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
       executionRoleArn: executionRole.roleArn,
       taskRoleArn: serveTaskRole.roleArn,
       containerDefinitions: [{
@@ -1472,7 +1507,7 @@ export class ModelGatewayStack extends Stack {
       memory: "512",
       networkMode: "awsvpc",
       requiresCompatibilities: ["FARGATE"],
-      runtimePlatform: { cpuArchitecture: "ARM64", operatingSystemFamily: "LINUX" },
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
       executionRoleArn: executionRole.roleArn,
       taskRoleArn: fetchTaskRole.roleArn,
       containerDefinitions: [{

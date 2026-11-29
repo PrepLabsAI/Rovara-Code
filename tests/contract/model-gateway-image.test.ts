@@ -210,7 +210,7 @@ describe("the build script", () => {
     expect(args).toContain("--load");
     expect(args).not.toContain("--push");
     expect(args.join(" ")).not.toMatch(/push|output|registry/iu);
-    expect(args).toContain("linux/arm64");
+    expect(args).toContain("linux/amd64");
   });
 
   it("refuses a --push flag and unknown words with the usage line and runs nothing", () => {

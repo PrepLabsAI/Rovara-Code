@@ -46,7 +46,7 @@ const facts: QualificationFacts = {
 };
 
 describe("the qualification instance's user data", () => {
-  const qualification = { profile: "linux-arm64-web-api-v1" } as const;
+  const qualification = { profile: "linux-x64-web-api-v1" } as const;
   const decode = (encoded: string) => gunzipSync(Buffer.from(encoded, "base64")).toString("utf8");
   const exportNames = (script: string) => [...script.matchAll(/^export (\w+)=/gm)].map((match) => match[1]);
 
@@ -61,7 +61,7 @@ describe("the qualification instance's user data", () => {
     expect(extra.sort()).toEqual(["AGENTX_E2E_QUALIFICATION_BUCKET", "AGENTX_E2E_QUALIFICATION_PROFILE", "AGENTX_E2E_QUALIFICATION_ROLE_ID"]);
     // The worker role's unique ID: the instance builds its own prefix from it and its instance ID.
     expect(rendered).toContain(`export AGENTX_E2E_QUALIFICATION_ROLE_ID='${ROLE_ID}'`);
-    expect(rendered).toContain("export AGENTX_E2E_QUALIFICATION_PROFILE='linux-arm64-web-api-v1'");
+    expect(rendered).toContain("export AGENTX_E2E_QUALIFICATION_PROFILE='linux-x64-web-api-v1'");
     // The bucket comes from the live stack, and the executor image is on the worker for the qualifier to read.
     expect(rendered).toContain(`export AGENTX_E2E_QUALIFICATION_BUCKET='${facts.artifactBucket}'`);
     expect(rendered).toContain(`export EXECUTOR_IMAGE='${facts.settings.executorImage}'`);
@@ -148,8 +148,8 @@ describe("parseQualifyArgs", () => {
 
 describe("describeRegisteredRows", () => {
   it("names the two catalog rows and their revisions from the registration answer, bare or wrapped", () => {
-    const answer = { profileId: "linux-arm64-web-api-v1", featureCatalogId: "catalog-1", featureRevisions: { web: 1, api: 2 }, proposalSha256: "f".repeat(64) };
-    const expected = ["E2E_FEATURE_VERIFIER#catalog-1 / PROFILE#linux-arm64-web-api-v1#web revision 1", "E2E_FEATURE_VERIFIER#catalog-1 / PROFILE#linux-arm64-web-api-v1#api revision 2"];
+    const answer = { profileId: "linux-x64-web-api-v1", featureCatalogId: "catalog-1", featureRevisions: { web: 1, api: 2 }, proposalSha256: "f".repeat(64) };
+    const expected = ["E2E_FEATURE_VERIFIER#catalog-1 / PROFILE#linux-x64-web-api-v1#web revision 1", "E2E_FEATURE_VERIFIER#catalog-1 / PROFILE#linux-x64-web-api-v1#api revision 2"];
     expect(describeRegisteredRows(JSON.stringify(answer))).toEqual(expected);
     expect(describeRegisteredRows(JSON.stringify({ ok: true, result: answer }))).toEqual(expected);
   });
@@ -201,7 +201,7 @@ function harness(options: { statuses?: Array<Buffer | undefined>; readies?: Arra
     saveProposal(bytes) { calls.push(`saveProposal ${bytes.toString()}`); return "/tmp/proposal.json"; },
     async recordSuccess(runId) { calls.push(`recordSuccess ${runId}`); maybeFail("recordSuccess"); },
     async recordModelCheckRunner(runner) { calls.push(`recordModelCheckRunner ${runner.roleId} ${runner.instanceId} ${runner.transportCorrelationId}`); maybeFail("recordModelCheckRunner"); },
-    async register(file) { calls.push(`register ${file}`); maybeFail("register"); return JSON.stringify({ profileId: "linux-arm64-web-api-v1", featureCatalogId: "catalog-1", featureRevisions: { web: 1, api: 1 } }); },
+    async register(file) { calls.push(`register ${file}`); maybeFail("register"); return JSON.stringify({ profileId: "linux-x64-web-api-v1", featureCatalogId: "catalog-1", featureRevisions: { web: 1, api: 1 } }); },
     async nextGeneration() { return booted && options.movedGenerationAfterBoot !== undefined ? options.movedGenerationAfterBoot : options.registeredGeneration === undefined ? 1 : options.registeredGeneration + 1; },
     async countActiveRunners() { return options.activeRunners ?? 0; },
     async acquireLock(runId) { locks.push(`acquire ${runId}`); if (options.lockHeld) throw new Error("the renewal lock is held by another run"); },

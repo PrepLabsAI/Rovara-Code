@@ -301,6 +301,16 @@ describe("fix round 1", () => {
     );
   });
 
+  it("F9: a vCPU quota below the 2 of the smallest worker refuses the install; 2 and above pass plainly (the default size is the smallest)", async () => {
+    await expect(run(sampleAnswers(), passingChecks({ ec2Quota: async () => 1 }))).rejects.toThrow("must be at least 2 for the smallest worker (an m6i.large)");
+    const quotaLine = async (quota: number): Promise<string | undefined> => {
+      const lines: string[] = [];
+      await checkPrerequisites({ answers: sampleAnswers(), release: fakeRelease(), caller, checks: passingChecks({ ec2Quota: async () => quota }), prompter: scriptedPrompter([]), write: (line) => lines.push(line) });
+      return lines.find((line) => line.includes("vCPU quota"));
+    };
+    for (const quota of [2, 4]) expect(await quotaLine(quota), String(quota)).toBe(`ok EC2 Standard on-demand vCPU quota is ${quota} in us-east-1`);
+  });
+
   it("item 6: a model that gives no answer at all still says what to check", () => {
     const problem = modelCheckProblem({ modelId: "made.up-v2", role: "worker", region: "us-east-1", error: new Error("socket hang up") });
     expect(problem).toBe("made.up-v2 did not answer a one-token test call in us-east-1: socket hang up; check your credentials or network, or choose another model with --worker-model");

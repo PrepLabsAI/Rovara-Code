@@ -92,7 +92,7 @@ describe("the application E2E plan in the planner prompt", () => {
       preparedCommitStatus: "UNKNOWN", preparedCommitSha: null, currentCheckoutUnverified: true },
     baselineScenarioIds: [],
     targets: [{ targetId: "web-1", applicationId: "orders", kind: "web", accountProfileId: "synthetic" }],
-    runtimeRefs: [{ targetId: "web-1", applicationId: "orders", recipeDigest: "2".repeat(64), sourceRefs, runtimeProfileId: "linux-arm64-web-api-v1", accountProfileId: "synthetic" }],
+    runtimeRefs: [{ targetId: "web-1", applicationId: "orders", recipeDigest: "2".repeat(64), sourceRefs, runtimeProfileId: "linux-x64-web-api-v1", accountProfileId: "synthetic" }],
     unavailableTargetRefs: [], portableOperations: [], mockFixtures: [],
     accountContextRefs: [{ applicationId: "orders", profileId: "synthetic", sourcePath: "package.json", sourceSha256: "1".repeat(64) }],
   };

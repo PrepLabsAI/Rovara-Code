@@ -83,7 +83,7 @@ EEEEEEEEEEEEEEEEEEEEEEEE = { isa = XCBuildConfiguration; buildSettings = { SDKRO
 });
 
 describe("qualified web/API targets and Node launch recipes", () => {
-  const PROFILE = "linux-arm64-web-api-v1";
+  const PROFILE = "linux-x64-web-api-v1";
   const snapshotOf = (contents: Record<string, string>, extraTreePaths: string[] = []): VerifiedE2ESourceSnapshot => {
     const sources = Object.entries(contents).map(([path, text]) => ({ path, sha256: hash(text), bytes: Buffer.from(text), kind: "blob" as const }));
     return { candidate: snapshot.candidate, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, treeComplete: true, treePaths: [...sources.map((item) => item.path), ...extraTreePaths], sources };
@@ -116,6 +116,14 @@ describe("qualified web/API targets and Node launch recipes", () => {
     expect(verifyE2ESetupProposal(proposal, source, source.candidate)).toEqual(proposal);
     const forged = { ...proposal, targets: proposal.targets.map((item) => ({ ...item, runtimeProfileId: "ios-phase-unavailable" })) };
     expect(() => verifyE2ESetupProposal(forged, source, source.candidate)).toThrow();
+  });
+
+  it("a proposal stored with the runtime profile id from before the x86 flip still verifies, and a proposal made now names the current profile", () => {
+    const source = web({ start: "node server.js" });
+    const old = propose(source, [{ kind: "web", profileId: "linux-arm64-web-api-v1" }]);
+    expect(old.targets.map((item) => item.runtimeProfileId)).toEqual(["linux-arm64-web-api-v1"]);
+    expect(verifyE2ESetupProposal(old, source, source.candidate)).toEqual(old);
+    expect(propose(source, [{ kind: "web", profileId: PROFILE }]).targets.map((item) => item.runtimeProfileId)).toEqual(["linux-x64-web-api-v1"]);
   });
 
   it("infers build commands and a start recipe from a root package with a start script and a lockfile", () => {
@@ -179,14 +187,14 @@ describe("qualified web/API targets and Node launch recipes", () => {
     const proposed = () => {
       const source = monorepo();
       return { source, proposal: proposeE2ESetup({ inspection: inspectE2ERepository(source, source.candidate).inspection, snapshot: source, expectedCandidate: source.candidate,
-        readyProfiles: [{ kind: "web", profileId: "linux-arm64-web-api-v1" }] }) };
+        readyProfiles: [{ kind: "web", profileId: "linux-x64-web-api-v1" }] }) };
     };
     const withProfiles = (proposal: ReturnType<typeof proposed>["proposal"], profiles: string[]) =>
       ({ ...proposal, targets: proposal.targets.map((item, index) => ({ ...item, runtimeProfileId: profiles[index]! })) });
 
     it("accepts every web target on the qualified profile", () => {
       const { source, proposal } = proposed();
-      expect(proposal.targets.map((item) => item.runtimeProfileId)).toEqual(["linux-arm64-web-api-v1", "linux-arm64-web-api-v1"]);
+      expect(proposal.targets.map((item) => item.runtimeProfileId)).toEqual(["linux-x64-web-api-v1", "linux-x64-web-api-v1"]);
       expect(verifyE2ESetupProposal(proposal, source, source.candidate)).toEqual(proposal);
     });
 
@@ -197,8 +205,8 @@ describe("qualified web/API targets and Node launch recipes", () => {
 
     it("rejects mixed profiles across web targets", () => {
       const { source, proposal } = proposed();
-      expect(() => verifyE2ESetupProposal(withProfiles(proposal, ["linux-arm64-web-api-v1", "rogue-profile-v1"]), source, source.candidate)).toThrow();
-      expect(() => verifyE2ESetupProposal(withProfiles(proposal, ["linux-arm64-web-api-v1", "web-phase-unavailable"]), source, source.candidate)).toThrow();
+      expect(() => verifyE2ESetupProposal(withProfiles(proposal, ["linux-x64-web-api-v1", "rogue-profile-v1"]), source, source.candidate)).toThrow();
+      expect(() => verifyE2ESetupProposal(withProfiles(proposal, ["linux-x64-web-api-v1", "web-phase-unavailable"]), source, source.candidate)).toThrow();
     });
   });
 });

@@ -31,6 +31,7 @@ import type { ScopeDiscovery } from "./connector-routes.js";
 import type { AuthenticatedIdentity } from "../auth.js";
 import type { DeveloperRouteDependencies } from "./developer-routes.js";
 
+import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
 import type { RuntimeBinding } from "./lambda.js";
 
 export function projectSetupPolicy(proposal: E2ESetupProposal, agentRoute?: { revision: string; definition: { budgets: Parameters<typeof e2eAgentRoutePolicyLimits>[0] } }): ReturnType<typeof E2EPolicySchema.parse> {
@@ -500,7 +501,7 @@ export async function requireAdministratorGrant(
   if (!identity.isAdministrator) throw agentXError("FORBIDDEN", "administrator claim is required");
   const membership = await getMembership(dependencies, identity.ownerKey, projectName, companyId);
   if (!membership) throw agentXError("NOT_FOUND", "project not found");
-  if (membership.role !== "administrator") throw agentXError("FORBIDDEN", "administrator project membership is required");
+  if (!isStoredAdministratorGrant(membership.role)) throw agentXError("FORBIDDEN", "administrator project membership is required");
 }
 
 /** Whether closing a workspace of this mode deletes its storage. */

@@ -25,7 +25,7 @@ describe("the sandbox registry deny list (owner decision 4, DEC 254zzz77)", () =
   it("is exactly these names (pinned: a change here is a security change)", () => {
     expect([...SANDBOX_REGISTRY_DENY]).toEqual([
       "docker.io", "*.docker.io", "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com",
-      "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+      "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com", "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
       "ghcr.io", "*.ghcr.io", "pkg-containers.githubusercontent.com",
       "gcr.io", "*.gcr.io", "us-docker.pkg.dev", "*.pkg.dev",
       "quay.io", "*.quay.io",

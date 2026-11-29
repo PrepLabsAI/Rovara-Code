@@ -208,7 +208,7 @@ export function isE2EApplicationAdmissionSchemaVersion(value: unknown): value is
   return typeof value === "string" && (E2E_APPLICATION_ADMISSION_SCHEMAS as readonly string[]).includes(value);
 }
 export type E2ERuntimeBindingKind = "web" | "api";
-/** The key of a v2 runtime binding: the runtime profile and the target kind it serves, the same suffix as the catalog row's sort key (`linux-arm64-web-api-v1#web`). */
+/** The key of a v2 runtime binding: the runtime profile and the target kind it serves, the same suffix as the catalog row's sort key (`linux-x64-web-api-v1#web`). */
 export function e2eRuntimeBindingKey(runtimeProfileId: string, kind: E2ERuntimeBindingKind): string {
   return `${runtimeProfileId}#${kind}`;
 }

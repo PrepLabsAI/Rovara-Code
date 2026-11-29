@@ -1,12 +1,15 @@
 // Facts about the EC2 worker image, read from its Dockerfile (the image itself is built only by the
 // release workflow): what a repository's setup and test commands can count on.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { OFFERED_NODE } from "../../packages/worker/src/env-detect/node-version.js";
 import { NODE_24_BIN } from "../../packages/worker/src/node-runtime.js";
 import { webApiProbeRunnerConfig } from "../../packages/verifier/src/install-qualification-cli.js";
+import { miseVersions } from "../../scripts/worker-toolchain-smoke.js";
 
 const dockerfile = readFileSync("environments/base/Dockerfile", "utf8");
+const mise = miseVersions(readFileSync("environments/base/mise.toml", "utf8"));
 /** The final stage: everything after the last FROM line. */
 const finalStage = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
 const toolsStage = dockerfile.slice(dockerfile.indexOf(" AS tools"), dockerfile.lastIndexOf("\nFROM "));
@@ -55,28 +58,61 @@ describe("the worker image", () => {
     expect(helper).toBe("/opt/agentx/packages/worker/dist/sandbox-file-ops.js");
   });
 
-  it("pins uv by version and by SHA-256 for each architecture, and verifies the download", () => {
-    expect(toolsStage).toContain("ARG UV_VERSION=0.12.20");
-    expect(toolsStage).toContain("uv_sha=8a7aad7bc76a2fae5151566ff3e43eacce0b2a113d5e4de3e4afe3e58fa2441e");
-    expect(toolsStage).toContain("uv_sha=6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f");
-    expect(toolsStage).toMatch(/arm64\) uv_arch=aarch64; uv_sha=8a7aad7bc76a2fae5151566ff3e43eacce0b2a113d5e4de3e4afe3e58fa2441e ;/);
-    expect(toolsStage).toMatch(/amd64\) uv_arch=x86_64; uv_sha=6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f ;/);
-    expect(toolsStage).toContain('https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$uv_arch-unknown-linux-gnu.tar.gz');
-    expect(toolsStage).toMatch(/echo "\$uv_sha {2}\/tmp\/uv\.tgz" \| sha256sum -c -/);
+  it("is one native linux/amd64 image: no per-architecture branch anywhere in it", () => {
+    expect(dockerfile).not.toMatch(/TARGETARCH|arm64|aarch64/i);
   });
 
-  // Lane E (Node 24 per repo): the second Node, for a repository whose own files ask for it. The default stays 22.
-  it("carries Node 24 LTS at /opt/rovara/node/24, pinned by version and SHA-256 per architecture, and keeps Node 22 as the default and the worker's own", () => {
-    expect(toolsStage).toContain("ARG NODE24_VERSION=24.22.3");
-    expect(toolsStage).toMatch(/arm64\) node_arch=arm64; node_sha=261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8 ;;/);
-    expect(toolsStage).toMatch(/amd64\) node_arch=x64; node_sha=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2 ;;/);
-    expect(toolsStage).toContain('https://nodejs.org/dist/v$NODE24_VERSION/node-v$NODE24_VERSION-linux-$node_arch.tar.gz');
-    expect(toolsStage).toMatch(/echo "\$node_sha {2}\/tmp\/node24\.tgz" \| sha256sum -c -/);
-    expect(toolsStage).toMatch(/tar -xzf \/tmp\/node24\.tgz -C \/opt\/rovara\/node\/24 --strip-components=1 --no-same-owner/);
-    // The download is checked before it is unpacked.
-    expect(toolsStage.indexOf("sha256sum -c - ", toolsStage.indexOf("node_sha="))).toBeLessThan(toolsStage.indexOf("tar -xzf /tmp/node24.tgz"));
-    expect(finalStage).toContain("COPY --from=tools /opt/rovara/node/24 /opt/rovara/node/24");
-    // Not on the default PATH, and the default Node and the worker stay 22: no ENV PATH, node 22 base image, and the worker still starts with the image's own node.
+  // Supply chain: every archive the image downloads is checked against a SHA-256 or SHA-512 in this repository before it is unpacked or run, Node 20 and 24, Python and Go
+  // included (they are not installed through mise: its core backends would take each checksum from the archive's own origin). Rust's components are checked by rustup
+  // against the pinned release.
+  it("checks every downloaded file against a pinned checksum before it is unpacked or installed", () => {
+    const downloads = [...toolsStage.matchAll(/curl -fsSL -o (\/tmp\/[\w.-]+) /g)].map((match) => match[1]!);
+    expect(downloads.length).toBeGreaterThanOrEqual(10);
+    for (const file of downloads) {
+      const check = new RegExp(`echo "[0-9a-f]{64,128}  ${file.replace(/\./g, "\\.")}" \\| sha(256|512)sum -c -`);
+      const checked = check.exec(toolsStage);
+      expect(checked, `${file} has no checksum check`).not.toBeNull();
+      expect(checked!.index, file).toBeGreaterThan(toolsStage.indexOf(`-o ${file} `));
+      // Whatever uses the file comes after the check.
+      const use = toolsStage.search(new RegExp(`(tar -x[zJ]?f|unzip -q|install -[A-Za-z0-9 ]+|chmod \\+x|\\./)\\s*${file.replace(/\./g, "\\.")}`));
+      if (use !== -1) expect(use, file).toBeGreaterThan(checked!.index);
+    }
+  });
+
+  it("pins uv, Docker, Compose and buildx by version and SHA-256", () => {
+    expect(toolsStage).toContain("ARG UV_VERSION=0.12.20");
+    expect(toolsStage).toContain("6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f  /tmp/uv.tgz");
+    expect(toolsStage).toContain('https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz');
+    expect(toolsStage).toContain("ARG BUILDX_VERSION=v0.38.2");
+    expect(toolsStage).toContain("7992ec09413b80ff57ba4e081f56fc833d7bac1d5e71143c6c809e7e6065f6d6  /tmp/docker-buildx");
+    expect(finalStage).toContain("COPY --from=tools /usr/local/lib/docker/cli-plugins/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx");
+    expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uv /usr/local/bin/uv");
+    expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uvx /usr/local/bin/uvx");
+  });
+
+  // X86: one file names the default versions, the Dockerfile unpacks exactly those from SHA-pinned archives, and mise itself is pinned (for PR-5) but never run at build.
+  it("unpacks the default Node 20 and 24, Python and Go from SHA-pinned archives at the versions environments/base/mise.toml names, with a pinned mise kept off every PATH", () => {
+    expect(toolsStage).toContain("ARG MISE_VERSION=v2026.11.8");
+    expect(toolsStage).not.toMatch(/bin\/mise install|MISE_DATA_DIR|COPY environments\/base\/mise.toml/);
+    expect(toolsStage).toContain(`ARG NODE20_VERSION=${mise.node![0]}`);
+    expect(toolsStage).toContain(`ARG NODE24_VERSION=${mise.node![1]}`);
+    expect(toolsStage).toContain(`ARG PYTHON_VERSION=${mise.python![0]}`);
+    expect(toolsStage).toContain(`ARG GO_VERSION=${mise.go![0]}`);
+    // Each of the four archives is checked by hash before it is unpacked (the generic check above covers the order); none comes from a mutable "latest" URL.
+    for (const file of ["/tmp/node20.txz", "/tmp/node24.txz", "/tmp/python.tgz", "/tmp/go.tgz"]) expect(toolsStage, file).toMatch(new RegExp(`echo "[0-9a-f]{64}  ${file.replace(/\./g, "\\.")}" \\| sha256sum -c -`));
+    expect(toolsStage).not.toMatch(/\/latest\/|latest-release/);
+    expect(Object.keys(mise).sort()).toEqual(["go", "node", "python"]);
+    for (const version of Object.values(mise).flat()) expect(version, "exact versions only").toMatch(/^\d+\.\d+\.\d+$/);
+    // The mise binary is not linked into /usr/local/bin and no ENV puts it, its shims or any language on PATH.
+    expect(finalStage).not.toMatch(/\/usr\/local\/bin\/mise|mise\/shims/);
+    expect(finalStage).not.toMatch(/\nENV[^\n]*PATH=/);
+  });
+
+  // Lane E (Node 24 per repo): the second Node, for a repository whose own files ask for it. The default stays 22. Until the mise resolver replaces node-runtime.ts the path it puts
+  // on PATH is a link into mise's install.
+  it("carries Node 24 at /opt/rovara/node/24 (a link into mise's install), and keeps Node 22 as the default and the worker's own", () => {
+    expect(finalStage).toMatch(/ln -s "\$\(ls -d \/opt\/mise\/installs\/node\/24\.\*\.\*\)" \/opt\/rovara\/node\/24/);
+    expect(finalStage).toContain("COPY --from=tools /opt/mise /opt/mise");
     expect(finalStage).not.toMatch(/\nENV[^\n]*PATH=/);
     expect(dockerfile).not.toMatch(/node:24/);
     expect(finalStage).toContain('CMD ["node", "packages/worker/dist/main.js"]');
@@ -85,22 +121,8 @@ describe("the worker image", () => {
   it("agrees with the worker's own list of offered Nodes and the folder the worker puts on PATH", () => {
     const [first, second] = OFFERED_NODE;
     expect(first).toEqual({ major: 22, version: dockerfile.match(/node:(22\.\d+\.\d+)-bookworm-slim@sha256:/)![1] });
-    expect(second).toEqual({ major: 24, version: toolsStage.match(/ARG NODE24_VERSION=(24\.\d+\.\d+)\n/)![1] });
+    expect(second).toEqual({ major: 24, version: mise.node![1] });
     expect(NODE_24_BIN).toBe("/opt/rovara/node/24/bin");
-    expect(finalStage).toContain("COPY --from=tools /opt/rovara/node/24 /opt/rovara/node/24");
-  });
-
-  it("installs the verified buildx v0.38.2 binary only after its architecture checksum passes", () => {
-    expect(toolsStage).toContain("ARG BUILDX_VERSION=v0.38.2");
-    expect(toolsStage).toContain("arm64) buildx_sha=46c0f334772de3cb0b341cc415caf7339fb5cfc8b8438ebcb5a10e7f23800d36 ;;");
-    expect(toolsStage).toContain("amd64) buildx_sha=7992ec09413b80ff57ba4e081f56fc833d7bac1d5e71143c6c809e7e6065f6d6 ;;");
-    expect(toolsStage).toContain('https://github.com/docker/buildx/releases/download/$BUILDX_VERSION/buildx-$BUILDX_VERSION.linux-$TARGETARCH');
-    const start = toolsStage.indexOf("# buildx v0.38.2");
-    const install = toolsStage.slice(start, toolsStage.indexOf("# uv,", start));
-    expect(install).toContain("RUN set -eu;");
-    expect(install).toContain('echo "$buildx_sha  /tmp/docker-buildx" | sha256sum -c -;');
-    expect(install.indexOf("sha256sum -c -")).toBeLessThan(install.indexOf("install -D -m 0755 /tmp/docker-buildx"));
-    expect(finalStage).toContain("COPY --from=tools /usr/local/lib/docker/cli-plugins/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx");
   });
 
   it("carries an empty, root-owned, read-only git directory for each object format, made before the image drops to its user", () => {
@@ -112,16 +134,6 @@ describe("the worker image", () => {
     expect(block).toContain("chown -R root:root /usr/share/agentx");
     expect(block).toContain("find /usr/share/agentx -type d -exec chmod 0555 {} +");
     expect(block).toContain("find /usr/share/agentx -type f -exec chmod 0444 {} +");
-  });
-
-  it("copies uv and uvx into the final stage", () => {
-    expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uv /usr/local/bin/uv");
-    expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uvx /usr/local/bin/uvx");
-  });
-
-  it("still pins the Docker CLI and Compose by checksum (characterization)", () => {
-    expect(toolsStage).toMatch(/echo "\$docker_sha {2}\/tmp\/docker\.tgz" \| sha256sum -c -/);
-    expect(toolsStage).toMatch(/echo "\$compose_sha {2}\/tmp\/docker-compose" \| sha256sum -c -/);
   });
 
   it("runs the worker under tini, a pinned Debian package, so orphaned command processes are reaped (#170)", () => {
@@ -175,5 +187,11 @@ describe("the worker image", () => {
     // No executor image, no qualification: the runner configuration refuses rather than choosing an image itself.
     expect(() => webApiProbeRunnerConfig({}, "linux", "arm64")).toThrow(/EXECUTOR_IMAGE/);
     expect(() => webApiProbeRunnerConfig({ EXECUTOR_IMAGE: "" }, "linux", "arm64")).toThrow(/EXECUTOR_IMAGE/);
+  });
+  // The size budget (X86 design 3.2, 4.0 GB unpacked): the CDK libraries are the infra workspace's, so the image drops them; that is only safe while no runtime package imports them.
+  it("drops the CDK libraries from the shipped node_modules, which no package under packages/ imports", () => {
+    expect(dockerfile).toContain("rm -rf node_modules/aws-cdk-lib node_modules/@aws-cdk node_modules/constructs");
+    const importers = spawnSync("git", ["grep", "-lE", "(aws-cdk-lib|@aws-cdk/|\"constructs\")", "--", "packages/*/src"], { encoding: "utf8" });
+    expect(importers.stdout.trim()).toBe("");
   });
 });

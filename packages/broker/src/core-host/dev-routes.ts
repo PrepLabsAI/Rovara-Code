@@ -108,6 +108,8 @@ import { isEvalCheckPath, routeHostedEvalCheck, type HostedEvalCheckWiring } fro
 import { isBrowserTestingPath, routeHostedBrowserTesting, type HostedBrowserTestingWiring } from "./browser-testing-routes.js";
 import { isAgentDirectoryPath, routeHostedAgentDirectory } from "./agent-directory-routes.js";
 import { isSystemRunsPath, routeHostedSystemRuns } from "./system-runs-routes.js";
+import { isCompanyRecordsPath, routeCompanyRecords } from "./company-records-routes.js";
+import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import { isPackageRegistriesPath, routeHostedPackageRegistries, type HostedPackageRegistriesWiring } from "./package-registries-routes.js";
 import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./hosted-merge-routes.js";
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
@@ -294,6 +296,8 @@ export interface CoreDevWiring {
   intake?: HostedIntakeAppWiring;
   /** PRIVATE-PACKAGES P1b: the company's package tokens (`/v1/app/company/package-registries`, package-registries-routes.ts). Absent: that path says "not on the core yet". */
   packageRegistries?: HostedPackageRegistriesWiring;
+  /** COMPANY-MOVE part A: the model gateway's records of the company (`/v1/app/org/limits`, `rules`, `ai-source`, `learning-switch`, company-records-routes.ts). Absent: the rules still work, the others say they are not reachable. */
+  companyRecordsGateway?: CompanyRecordsGateway;
 }
 
 export interface CoreDevRoutesOptions {
@@ -339,7 +343,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath,
+  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -983,6 +987,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }
+  if (isCompanyRecordsPath(ctx.path, ctx.request.method)) {
+    // COMPANY-MOVE part A: the company's limits, rules, AI choice and lessons switch. The role is membership's, read for this request; a write is the web app's own client (checked where the caller is authenticated).
+    return await routeCompanyRecords({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), gateway: ctx.target.wiring.companyRecordsGateway,
+    });
+  }
   if (isSystemRunsPath(ctx.path, ctx.request.method)) {
     // L4-P3: the company's one control over Rovara's automatic runs. The role is membership's, read for this request; the ceiling is the upkeep wiring's.
     const upkeep = requireWired(ctx.target.wiring.upkeep);
@@ -1114,7 +1125,7 @@ async function handleCreateScriptToken(
   scriptCaller: ScriptTokenCaller,
 ): Promise<BrokerResponse> {
   // Refuse the role before reading the body; core creation enforces it too.
-  if (scriptCaller.orgRole !== "owner" && scriptCaller.orgRole !== "admin") throw agentXError("FORBIDDEN", SCRIPT_TOKEN_CREATE_ADMIN_ONLY);
+  if (!roleMay(scriptCaller.orgRole, "keys.create")) throw agentXError("FORBIDDEN", SCRIPT_TOKEN_CREATE_ADMIN_ONLY);
   // Owner DEC 254zzz91: a long-lived credential is made only from the Rovara website's own client, never by a CLI or AI-tool token.
   if (ctx.caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
   const canRead = requireWired(ctx.target.wiring.canReadProject);
@@ -1138,7 +1149,7 @@ async function handleScriptTokenRoute(ctx: RouteContext): Promise<RouteOutcome> 
   // Read live for this request: the role controls creation and whether list/revoke reach every company token or only the caller's own.
   const scriptCaller: ScriptTokenCaller = { developerId: developerIdOf(ctx.caller.principal), personId: ctx.caller.principal.personId, orgId: ctx.companyId, orgRole: ctx.membership.role };
   if (tokens[1] === undefined && ctx.request.method === "POST") return await handleCreateScriptToken(ctx, deps, scriptCaller);
-  if (tokens[1] === undefined && ctx.request.method === "GET") return json(200, { canCreate: scriptCaller.orgRole === "owner" || scriptCaller.orgRole === "admin", tokens: await listScriptTokens(deps, scriptCaller, async (developerId) => (developerId === scriptCaller.developerId ? ctx.caller.principal.displayName : undefined)) });
+  if (tokens[1] === undefined && ctx.request.method === "GET") return json(200, { canCreate: roleMay(scriptCaller.orgRole, "keys.create"), tokens: await listScriptTokens(deps, scriptCaller, async (developerId) => (developerId === scriptCaller.developerId ? ctx.caller.principal.displayName : undefined)) });
   if (tokens[1] !== undefined && ctx.request.method === "POST") return json(200, { token: await revokeScriptToken(deps, scriptCaller, tokenIdOf(tokens[1])) });
   throw routeNotServed();
 }

@@ -7,6 +7,7 @@ import {
 } from "@agentx/contracts";
 import type { TaskAuthorityAdmission } from "../aws/task-authority-admission.js";
 import { grantsPkFor, namedCompany, revisionPkFor } from "../aws/company-layout.js";
+import { holdsAdministratorGrant } from "./role-may.js";
 import { slackChannelBindingKeyMatches } from "../aws/slack-company-layout.js";
 
 export interface ProjectAuthorityRevision {
@@ -21,6 +22,8 @@ export interface ProjectAuthorityRevision {
 export interface ProjectDeveloperMembership { pk?: string; sk?: string; projectName: string; role?: string }
 /** FR-013.1: the membership roles that let a person use a project. An administrator may do all a developer may. */
 export type ProjectUseRole = "developer" | "administrator";
+/** Whether a STORED grant row names the project's administrator: a word the grant writers wrote (developer or administrator), and the administrator one. A corrupt word is nobody. */
+export const isStoredAdministratorGrant = (role: unknown): boolean => mayUseProject(role) && holdsAdministratorGrant(role);
 export const mayUseProject = (role: unknown): role is ProjectUseRole => role === "developer" || role === "administrator";
 export interface ProjectChannelBinding extends SlackChannelBinding { pk?: string; sk?: string }
 export interface ProjectAuthorityWitness {

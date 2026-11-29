@@ -11,6 +11,7 @@ import { currentLockHolder, withEnvironmentLock } from "../environments/lock.js"
 import type { ParameterStore } from "../environments/parameter-store.js";
 import { readEnvironmentSettings, writeEnvironmentSettings, type EnvironmentSettings } from "../environments/settings.js";
 import { installOrder, OPERATOR_PARAMETERS, SECRET_PARAMETERS, stackParameters, upgradeOrder, type DeployPart, type InstallAnswers, type StackOutputs } from "./parameters.js";
+import { assertImageOverridesAreX86, type ImagePlatformReader } from "./image-platform.js";
 import { controlPlaneUrlOf, planFromDeploy, withDeclaredPublicApiUrlFor, withPublicApiUrl } from "./public-api-url.js";
 import type { LoadedRelease } from "./release.js";
 import { callbackSigningKey, type SecretValueStore } from "./signing-key.js";
@@ -50,6 +51,8 @@ export interface DeployEnvironmentInput {
    * release does: the cdk engine's synth of its source (issue 152, prepareDeployment). Omitted, they
    * are read from the release's own templates (templateParameterNames), as the templates engine does. */
   declaredParameters?: (part: DeployPart) => ReadonlySet<string>;
+  /** Reads the platform of an image override; when given, an override that is not linux/amd64 stops the deploy before anything is touched (F7). */
+  imagePlatform?: ImagePlatformReader;
   /** Test seam for reading task-purpose JWKS key IDs from the deployed control plane before deploying the self-hosted gateway. */
   fetchTaskKeyIds?: (controlPlaneUrl: string) => Promise<string>;
   /** Test seam for polling the newly deployed self-hosted gateway until /healthz reports runPrice.snapshotVersion >= 1. */
@@ -435,6 +438,7 @@ export async function deployEnvironment(input: DeployEnvironmentInput): Promise<
 
   const existingBeforeLock = await readEnvironmentSettings(store, env);
   assertDeployAllowed(existingBeforeLock, mode, engine, input.parts, env);
+  await assertImageOverridesAreX86(answers.images, input.imagePlatform);
   if (answers.identity.mode === "oidc" && answers.identity.clientId === undefined) {
     throw agentXError("CONFIG_INVALID", "bringing your own OIDC provider requires clientId to write environment settings (needed for agentx login)");
   }

@@ -13,8 +13,9 @@ import { dirname, join, resolve } from "node:path";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import {
   PROJECT_REVISION_SK_PREFIX, SLACK_BINDING_SK_PREFIX, canonicalJson, channelBindingPartition, channelBindingSortPrefix, channelLinkKey, memberGrantsPk, orgChannelLinkKey, orgDeveloperChannelLinkKey, orgPk,
-  orgProjectCatalogPk, orgScoped, projectMetaKey, projectPk, projectSelectionKey, slackBindingPk, developerChannelLinkKey, type OrgId,
+  orgProjectCatalogPk, orgScoped, orgSettingsKey, projectMetaKey, projectPk, projectSelectionKey, slackBindingPk, developerChannelLinkKey, type OrgId,
 } from "../../packages/contracts/src/index.js";
+import { ROVARA_AI_SETTING } from "../../packages/model-gateway/src/rovara-ai-stop.js";
 import { GATEWAY_COMPANY_AGENT_AI, GATEWAY_COMPANY_KEY_PREFIX, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS } from "../../packages/model-gateway/src/deploy.js";
 import { membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { projectMembersPkFor } from "../../packages/broker/src/aws/company-layout.js";
@@ -51,11 +52,11 @@ export type KmsDescriber = Describer;
 
 /** The non-secret options that decide what an export holds, kept in the baseline's manifest so a check run repeats them (never the profile). */
 export interface StoredOptions {
-  company: string; env?: string; region?: string; stack?: string; table?: string; signInTable?: string; companiesTable?: string; productKeysTable?: string; productKeysIssuer?: string;
+  company: string; env?: string; region?: string; stack?: string; table?: string; signInTable?: string; companiesTable?: string; productKeysTable?: string; productKeysIssuer?: string; companyRecordsTable?: string; companyRecordsIssuer?: string;
   connectorPrefix: string; extraSecrets: string[]; workspaceIds: string[]; kmsKeyIds: string[];
 }
 
-export interface Snapshot { state: Row[]; signIn: Row[]; companies: Row[]; productKeys: Row[]; secrets: SecretRow[]; kms: SecretRow[]; warnings: string[] }
+export interface Snapshot { state: Row[]; signIn: Row[]; companies: Row[]; productKeys: Row[]; companyRecords: Row[]; secrets: SecretRow[]; kms: SecretRow[]; warnings: string[] }
 
 export const COMPANY_ID = /^org_[0-9a-z]{20}$/u;
 /** A person id, project name, team id or installation id as a key part: no `#`, no whitespace, never empty. */
@@ -66,6 +67,7 @@ const TABLE_STATE = "state";
 const TABLE_SIGNIN = "signin";
 const TABLE_COMPANIES = "companies";
 const TABLE_PRODUCT_KEYS = "product-keys";
+const TABLE_COMPANY_RECORDS = "company-records";
 
 /**
  * What is never written as itself, only as its SHA-256 (it is still compared, by hash): an attribute whose NAME says it holds a secret (`sealed*`, `f_sealed`, `f_fingerprint`, token, secret, password,
@@ -150,7 +152,7 @@ class Collector {
     for (const item of items) {
       if (item.pk !== pk || typeof item.sk !== "string" || (prefix !== undefined && !item.sk.startsWith(prefix))) throw new Error("a query returned an item outside its partition");
       const named = typeof kind === "string" ? kind : kind(item);
-      if (owns !== undefined && !owns(item)) { this.warnings.push(`a ${named} row names another company and was left out`); continue; }
+      if (owns !== undefined && !owns(item)) { this.warnings.push(`a ${named} row names another company and was left out`); this.leftOut(named, item); continue; }
       this.add(named, item);
       kept.push(item);
     }
@@ -175,10 +177,21 @@ class Collector {
     const item = await this.reader.get(key);
     if (item === undefined) return undefined;
     if (item.pk !== key.pk || item.sk !== key.sk) throw new Error("a read returned a different key than it asked for");
-    if (!cloudOwns(item, company)) { this.warnings.push(`a ${kind} row names another company and was left out`); return undefined; }
+    if (!cloudOwns(item, company)) { this.warnings.push(`a ${kind} row names another company and was left out`); this.leftOut(kind, item); return undefined; }
     this.add(kind, item);
     return item;
   }
+
+  /**
+   * A Cloud row of a kind the company move copies (settings, AI choice, a spending-limit override) that names ANOTHER company is left out of the export, but its KEY is kept as a fact (kind and key only, nothing else of it):
+   * the old gateway refused the calls such a row governed, so the copy must refuse this company too, never read the row as "no limit".
+   */
+  private leftOut(kind: string, item: Item): void {
+    if (kind === "CLOUD_SETTINGS" || kind === "CLOUD_AGENT_AI" || kind === "CLOUD_SPEND_LIMIT") this.add("CLOUD_LEFT_OUT", { pk: item.pk, sk: item.sk, was: kind });
+  }
+
+  /** An item that is not there, kept as a row of its own so "absent" is a recorded fact (the install-wide pause: absent means Rovara's AI is on). */
+  absent(kind: string, key: Key): void { this.add(kind, { ...key, absent: true }); }
 
   /** The key part after `prefix` in each item's sort key, only when it is a plain key part. */
   parts(items: Item[], prefix: string, what: string): string[] {
@@ -360,6 +373,8 @@ export async function walkState(state: Reader, signIn: Reader, company: string, 
   const people = new Set(await walkSignIn(ci, company));
   const c = new Collector(state);
   await walkProjects(c, company, people);
+  // The company's rules (COMPANY-MOVE): one row, written only by the company-records route and the operator copy.
+  await c.get("COMPANY_RULES", orgSettingsKey(asCompany(company), "COMPANY_RULES"));
   const actors: Actor[] = [];
   for (const person of [...people].sort()) actors.push(...await walkPerson(c, company, person));
   await walkLegacy(c, company, [...people].sort());
@@ -389,6 +404,8 @@ export async function walkCompanies(reader: Reader, company: string): Promise<{ 
   const githubUser = trial?.githubUserId;
   if (typeof githubUser === "string" || typeof githubUser === "number") await c.getCloud("CLOUD_GITHUB_TRIAL", { pk: `GITHUBTRIAL#${String(githubUser)}`, sk: "TRIAL" }, company);
   for (const limit of GATEWAY_COMPANY_SPEND_LIMITS.kinds) await c.partition("CLOUD_SPEND_LIMIT", pk, limit.sortPrefix, (item) => cloudOwns(item, company));
+  // The install-wide pause of Rovara's AI (one item in a reserved partition, not a company's): present or absent is recorded either way, because the company move copies it and a pause that appears later is a change.
+  if (await c.get("CLOUD_INSTALL_PAUSE", { ...ROVARA_AI_SETTING }) === undefined) c.absent("CLOUD_INSTALL_PAUSE", { ...ROVARA_AI_SETTING });
   return { rows: c.sorted(), warnings: c.warnings };
 }
 
@@ -402,6 +419,19 @@ export async function walkProductKeys(reader: Reader, issuer: string, company: s
   const pk = productKeysPk(issuer, company);
   await c.partition("PRODUCT_KEY_DOC", pk, "doc#");
   await c.partition("PRODUCT_KEY", pk, "key#");
+  return { rows: c.sorted(), warnings: c.warnings };
+}
+
+/**
+ * The company's own records in the gateway's company-records table (COMPANY-MOVE: limits, AI choice, lessons switch), one Query of its `CO#[issuer, company]` partition, and the install pause (one item of a reserved partition, present or
+ * absent, recorded either way). Values are exported as stored (they hold amounts, a source name and a switch: no secret). After the move this is the backup of what the company set, and what `check` compares.
+ */
+export async function walkCompanyRecords(reader: Reader, issuer: string, company: string): Promise<{ rows: Row[]; warnings: string[] }> {
+  if (!COMPANY_ID.test(company)) throw new Error("--company is not a company id");
+  const c = new Collector(reader);
+  const kindOf = (item: Item): string => (typeof item.sk !== "string" ? "COMPANY_RECORD_OTHER" : item.sk.startsWith("LIMIT#") ? "COMPANY_LIMIT" : item.sk === "AI_SOURCE" ? "COMPANY_AI_SOURCE" : item.sk === "LEARNING_SWITCH" ? "COMPANY_LEARNING_SWITCH" : "COMPANY_RECORD_OTHER");
+  await c.partition(kindOf, productKeysPk(issuer, company));
+  if (await c.get("COMPANY_RECORDS_PAUSE", { ...ROVARA_AI_SETTING }) === undefined) c.absent("COMPANY_RECORDS_PAUSE", { ...ROVARA_AI_SETTING });
   return { rows: c.sorted(), warnings: c.warnings };
 }
 
@@ -430,20 +460,21 @@ export async function describeKeys(describer: Describer, keyIds: readonly string
 }
 
 export async function snapshotOf(input: {
-  state: Reader; signIn: Reader; companies?: Reader; productKeys?: { reader: Reader; issuer: string }; kms?: { describer: KmsDescriber; keyIds: readonly string[] };
+  state: Reader; signIn: Reader; companies?: Reader; productKeys?: { reader: Reader; issuer: string }; companyRecords?: { reader: Reader; issuer: string }; kms?: { describer: KmsDescriber; keyIds: readonly string[] };
   secrets: SecretDescriber; company: string; env?: string; connectorPrefix: string; extraSecrets: readonly string[]; options?: WalkOptions;
 }): Promise<Snapshot> {
   const state = await walkState(input.state, input.signIn, input.company, input.options);
   const companies = input.companies === undefined ? { rows: [], warnings: [] } : await walkCompanies(input.companies, input.company);
   const productKeys = input.productKeys === undefined ? { rows: [], warnings: [] } : await walkProductKeys(input.productKeys.reader, input.productKeys.issuer, input.company);
+  const companyRecords = input.companyRecords === undefined ? { rows: [], warnings: [] } : await walkCompanyRecords(input.companyRecords.reader, input.companyRecords.issuer, input.company);
   const kms = input.kms === undefined ? [] : await describeKeys(input.kms.describer, input.kms.keyIds);
   const names = secretNames({ company: input.company, ...(input.env === undefined ? {} : { env: input.env }), slackTeams: state.slackTeams, connectorPrefix: input.connectorPrefix, extra: input.extraSecrets });
-  return { state: state.rows, signIn: state.signInRows, companies: companies.rows, productKeys: productKeys.rows, secrets: await describeSecrets(input.secrets, names), kms, warnings: [...state.warnings, ...companies.warnings, ...productKeys.warnings] };
+  return { state: state.rows, signIn: state.signInRows, companies: companies.rows, productKeys: productKeys.rows, companyRecords: companyRecords.rows, secrets: await describeSecrets(input.secrets, names), kms, warnings: [...state.warnings, ...companies.warnings, ...productKeys.warnings] };
 }
 
 // ---- the files ----
 
-export const FILES = { state: "state-rows.jsonl", signIn: "signin-rows.jsonl", companies: "companies-rows.jsonl", productKeys: "product-keys-rows.jsonl", secrets: "secrets.jsonl", kms: "kms.jsonl", manifest: "manifest.json", hashes: "hash-manifest.json" } as const;
+export const FILES = { state: "state-rows.jsonl", signIn: "signin-rows.jsonl", companies: "companies-rows.jsonl", productKeys: "product-keys-rows.jsonl", companyRecords: "company-records-rows.jsonl", secrets: "secrets.jsonl", kms: "kms.jsonl", manifest: "manifest.json", hashes: "hash-manifest.json" } as const;
 
 const lines = (rows: readonly (Row | SecretRow)[]): string => rows.map((row) => `${canonicalJson(row)}\n`).join("");
 
@@ -452,12 +483,13 @@ export interface Manifest { version: 1; counts: Record<string, number>; total: n
 /** The manifest: counts per record type, a SHA-256 per row (with its key), and one digest of all of them. */
 export function manifestOf(snapshot: Snapshot, options?: StoredOptions): Manifest {
   const counts: Record<string, number> = {};
-  for (const row of [...snapshot.state, ...snapshot.signIn, ...snapshot.companies, ...snapshot.productKeys]) counts[row.kind] = (counts[row.kind] ?? 0) + 1;
+  for (const row of [...snapshot.state, ...snapshot.signIn, ...snapshot.companies, ...snapshot.productKeys, ...snapshot.companyRecords]) counts[row.kind] = (counts[row.kind] ?? 0) + 1;
   const rows = [
     ...snapshot.state.map((row) => ({ table: TABLE_STATE, pk: row.pk, sk: row.sk, sha256: rowSha256(row) })),
     ...snapshot.signIn.map((row) => ({ table: TABLE_SIGNIN, pk: row.pk, sk: row.sk, sha256: rowSha256(row) })),
     ...snapshot.companies.map((row) => ({ table: TABLE_COMPANIES, pk: row.pk, sk: row.sk, sha256: rowSha256(row) })),
     ...snapshot.productKeys.map((row) => ({ table: TABLE_PRODUCT_KEYS, pk: row.pk, sk: row.sk, sha256: rowSha256(row) })),
+    ...snapshot.companyRecords.map((row) => ({ table: TABLE_COMPANY_RECORDS, pk: row.pk, sk: row.sk, sha256: rowSha256(row) })),
   ];
   const secrets = snapshot.secrets.map((row) => ({ name: row.name, sha256: rowSha256(row) }));
   const kms = snapshot.kms.map((row) => ({ name: row.name, sha256: rowSha256(row) }));
@@ -520,7 +552,7 @@ export function writeSnapshot(directory: string, snapshot: Snapshot, writer: Fil
   writer.mkdir(directory);
   const manifest = manifestOf(snapshot, how.options);
   const files: Array<[string, string]> = [
-    [FILES.state, lines(snapshot.state)], [FILES.signIn, lines(snapshot.signIn)], [FILES.companies, lines(snapshot.companies)], [FILES.productKeys, lines(snapshot.productKeys)], [FILES.secrets, lines(snapshot.secrets)], [FILES.kms, lines(snapshot.kms)],
+    [FILES.state, lines(snapshot.state)], [FILES.signIn, lines(snapshot.signIn)], [FILES.companies, lines(snapshot.companies)], [FILES.productKeys, lines(snapshot.productKeys)], [FILES.companyRecords, lines(snapshot.companyRecords)], [FILES.secrets, lines(snapshot.secrets)], [FILES.kms, lines(snapshot.kms)],
     [FILES.manifest, `${JSON.stringify(manifest, null, 2)}\n`], [FILES.hashes, `${JSON.stringify(hashManifestOf(manifest), null, 2)}\n`],
   ];
   for (const [file, text] of files) {

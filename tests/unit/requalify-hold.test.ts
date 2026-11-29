@@ -61,7 +61,7 @@ function table() {
 type Table = ReturnType<typeof table>;
 
 
-const requalifyHoldKey = () => holdKeyOf("linux-arm64-web-api-v1");
+const requalifyHoldKey = () => holdKeyOf("linux-x64-web-api-v1");
 const putHold = (t: Table, until: number, extra: Record<string, unknown> = {}) => t.items.set(k(requalifyHoldKey()), { ...requalifyHoldKey(), entityType: "RUNTIME_REQUALIFY_HOLD", runId: RUN, acquiredAt: iso(NOW), until: iso(until), ...extra });
 
 describe("the hold: new rounds and setup runs wait while a switch is in progress", () => {
@@ -170,7 +170,7 @@ describe("the drain: nothing that started on the old machine is still running", 
 });
 
 const digest = (c: string) => c.repeat(64);
-const row = (kind: "web" | "api", extra: Record<string, unknown> = {}) => ({ kind, profileId: "linux-arm64-web-api-v1", runtimeCatalogId: "catalog", catalogRevision: 3, generation: 4,
+const row = (kind: "web" | "api", extra: Record<string, unknown> = {}) => ({ kind, profileId: "linux-x64-web-api-v1", runtimeCatalogId: "catalog", catalogRevision: 3, generation: 4,
   bindingDigest: digest("b"), capabilityDigest: digest("c"), expiresAt: "2026-11-01T00:00:00.000Z", ...extra });
 const selection = (overrides: Record<string, unknown> = {}): E2EApplicationSelectionRecord => E2EApplicationSelectionRecordSchema.parse({
   schemaVersion: "e2e-application-selection/v1", intentDigest: digest("1"), planDigest: digest("2"),

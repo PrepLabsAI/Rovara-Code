@@ -153,19 +153,3 @@ describe("bounds", () => {
     await expect(proveEnvironment(fakes().ports, { proposalDigest: sha("0"), environment, signal: new AbortController().signal, deadlineMs: 1000 })).rejects.toThrow(RangeError);
   });
 });
-
-describe("asked-for machine measurement", () => {
-  it("adds facts only when asked, after the suite and before release", async () => {
-    const { ports, ran } = fakes(); let released = false;
-    ports.release = async () => { released = true; };
-    ports.peakMemory = async () => { expect(ran).toContain("pytest -q"); expect(released).toBe(false); return 6144; };
-    const environment = env();
-    const report = await proveEnvironment(ports, { proposalDigest: testEnvDigest(environment), environment, signal: new AbortController().signal, deadlineMs: 3600000, machineChip: "arm64", measureMachine: true });
-    expect(report.fullSuite?.peakMemoryMiB).toBe(6144); expect(report.machineChip).toBe("arm64");
-  });
-  it("a rejected reader does not fail the suite", async () => {
-    const environment = env(); const report = await proveEnvironment(fakes({ peakMemory: async () => { throw new Error("unreadable"); } }).ports, { proposalDigest: testEnvDigest(environment), environment, signal: new AbortController().signal, deadlineMs: 3600000, measureMachine: true });
-    expect(report.fullSuite).toEqual({ durationMs: 90000, tests: 1240 });
-  });
-});
-

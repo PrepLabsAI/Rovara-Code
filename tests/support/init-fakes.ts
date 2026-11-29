@@ -266,6 +266,7 @@ export function initContext(overrides: Partial<Omit<InitContext, "secrets">> & {
   // The control plane is deployed before the GitHub step, which reads its webhook URL.
   const deployer = scriptedDeployer(allStackOutputs(), [environmentStackName("staging", "control-plane")]);
   const context: InitContext = {
+    imagePlatform: async () => "linux/amd64",
     env: "staging",
     answers: sampleAnswers(),
     release: fakeRelease(),

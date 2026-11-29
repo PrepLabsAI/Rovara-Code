@@ -2,6 +2,7 @@
 // state machines played by timers (each runs the same session steps the real machines call: recordVolume, recordInstance, markReady, markDeleted);
 // fake EC2 instances; and a worker per instance that checks each invoke token with the worker's own verifier, against a P-256 key standing in for KMS.
 import { generateKeyPairSync, randomUUID, sign as signBytes } from "node:crypto";
+import { standardPicker } from "./machine-pick.js";
 import { AGENTX_PROTOCOL_VERSION, WorkerInvocationSchema, type Ec2RuntimeBinding, type OrgId, type WorkerInvocation } from "@agentx/contracts";
 import { SessionManager, type ProvisioningInput, type DeletionInput } from "../../packages/broker/src/aws/sessions.js";
 import { createReaperHandler, type ReaperReport } from "../../packages/broker/src/aws/session-reaper.js";
@@ -95,6 +96,7 @@ export function createSessionMachinesWorld(options: { startedAt?: number } = {})
     tableName: TABLE,
     now: () => new Date(clock),
     chooseSubnet: (subnets) => subnets[0]!,
+    pickMachine: standardPicker,
     executions: {
       provisionerArn: PROVISIONER_ARN,
       deleterArn: DELETER_ARN,
@@ -133,8 +135,8 @@ export function createSessionMachinesWorld(options: { startedAt?: number } = {})
     const instanceId = `i-${randomUUID().replace(/-/g, "").slice(0, 17)}`;
     const privateIp = `10.42.0.${ipCounter++}`;
     instances.set(instanceId, { instanceId, privateIp, workspaceId: input.workspaceId, generation: input.generation, running: true, accepted: new Set(), active: new Set() });
-    const result: RunInstancesResult = { Instances: [{ InstanceId: instanceId, PrivateIpAddress: privateIp, InstanceType: input.machine?.instanceType ?? "m6g.large" }] };
-    const launch = input.machine === undefined ? "RunInstance" : input.machine.chip === "x86_64" ? "RunInstanceX86" : "RunInstanceSized";
+    const result: RunInstancesResult = { Instances: [{ InstanceId: instanceId, PrivateIpAddress: privateIp, InstanceType: input.machine?.instanceType ?? "m6i.large" }] };
+    const launch = input.machine === undefined ? "RunInstance" : "RunInstanceSized";
     const payload = await provisionerRecordInstancePayload(input, launch, result);
     await sessionSteps(payload);
     await sessions.markReady(input.workspaceId, input.generation);

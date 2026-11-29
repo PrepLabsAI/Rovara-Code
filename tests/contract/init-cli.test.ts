@@ -99,7 +99,7 @@ async function harness(options: { releaseVersion?: string; regions?: string[] } 
   });
   const deps: InitCliDependencies = {
     cliInvocation: TEST_CLI_INVOCATION,
-    deploy: { identity: { get: async () => ({ account: "123456789012", arn: HOLDER }) }, store, secrets, deployer },
+    deploy: { identity: { get: async () => ({ account: "123456789012", arn: HOLDER }) }, store, secrets, deployer, imagePlatform: async () => "linux/amd64" },
     initSecrets: secrets,
     checks: passingChecks(),
     // Spec 048 FR-015: no test reaches IAM for the account's alias.

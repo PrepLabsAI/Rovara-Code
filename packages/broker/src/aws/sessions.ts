@@ -42,7 +42,7 @@ export interface ProvisioningInput {
   volumeId: string | null;
   volumeSizeGiB: number;
   volumeType: Ec2RuntimeBinding["volumeType"];
-  /** DEC 254zb: the project's chosen machine size. Absent: the launch template's own type, exactly as before. */
+  /** MEASURE: the machine size picked for this launch (the size picker's answer). */
   machine?: MachineLaunch;
 }
 
@@ -54,7 +54,7 @@ export interface DeletionInput {
 
 export type EnsureSessionResult =
   /** `machineFallback`: this generation runs on the default size instead of the project's choice, for that fixed reason (the task is told). */
-  | { ready: true; generation: number; privateIp: string; /** The READY row's instance: the dispatcher asks EC2 about it before any POST (machine-check.ts). */ instanceId?: string | undefined; /** The subnet it was placed in (the check holds the instance to it). */ subnetId?: string | undefined; machineFallback?: MachineFallback }
+  | { ready: true; generation: number; privateIp: string; /** The READY row's instance: the dispatcher asks EC2 about it before any POST (machine-check.ts). */ instanceId?: string | undefined; /** The subnet it was placed in (the check holds the instance to it). */ subnetId?: string | undefined; /** The type it launched as (the fallback note names its size). */ instanceType?: string | undefined; machineFallback?: MachineFallback }
   | { ready: false; generation: number; state: WorkspaceSessionState };
 
 export interface SessionExecutions {
@@ -75,11 +75,8 @@ export interface SessionManagerDependencies {
   now?: () => Date;
   /** Picks the first availability zone of a workspace; random by default. */
   chooseSubnet?: (subnets: Ec2RuntimeBinding["subnets"]) => Ec2RuntimeBinding["subnets"][number];
-  /**
-   * DEC 254zb: the size the workspace's next worker launches as (machine-size-pick.ts), asked once per provisioning. Absent (the switch is off): every worker
-   * launches as the launch template says, and the provisioning input is exactly today's. A picker that fails is "no choice".
-   */
-  pickMachine?: (workspaceId: string) => Promise<MachinePick>;
+  /** MEASURE: the size the workspace's next worker launches as (machine-size-pick.ts), asked once per provisioning. Always present; a fault in it gives the default size. */
+  pickMachine: (workspaceId: string) => Promise<MachinePick>;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -119,7 +116,7 @@ export class SessionManager {
             set: { lastActivityAt: this.now() },
             when: { state: "READY", generation: ready.generation },
           })))) continue;
-          return { ready: true, generation: ready.generation, privateIp: ready.privateIp!, instanceId: ready.instanceId, subnetId: ready.subnetId, ...(ready.machineFallback === undefined ? {} : { machineFallback: ready.machineFallback }) };
+          return readyAnswer(ready);
         }
         case "NONE":
         case "STOPPED":
@@ -488,12 +485,7 @@ export class SessionManager {
   }
 
   private async startProvisioning(session: WorkspaceSession, binding: Ec2RuntimeBinding): Promise<void> {
-    const pick = this.dependencies.pickMachine === undefined ? undefined : await this.dependencies.pickMachine(session.workspaceId).catch((): MachinePick => ({}));
-    // A choice the install cannot run is recorded on the generation now, so the task is told; a launch-time fallback is recorded by the provisioner.
-    if (pick?.fallback !== undefined) {
-      // Only the note depends on it: a write that fails never stops the worker from starting (review B1 L1).
-      await this.conditional(this.update(session.workspaceId, { set: { machineFallback: pick.fallback }, when: { state: "PROVISIONING", generation: session.generation } })).catch(() => false);
-    }
+    const pick = await this.dependencies.pickMachine(session.workspaceId);
     const input: ProvisioningInput = {
       workspaceId: session.workspaceId,
       generation: session.generation,
@@ -503,7 +495,7 @@ export class SessionManager {
       volumeId: session.volumeId ?? null,
       volumeSizeGiB: binding.volumeSizeGiB,
       volumeType: binding.volumeType,
-      ...(pick?.machine === undefined ? {} : { machine: { instanceType: pick.machine.instanceType, chip: pick.machine.chip } }),
+      machine: { instanceType: pick.machine.instanceType },
     };
     const executionArn = await this.start("provisioner", sessionProvisioningName(session.workspaceId, session.generation), input);
     await this.conditional(this.update(session.workspaceId, {
@@ -727,6 +719,12 @@ export async function workspaceBinding(
 }
 
 /** A stored SESSION item without its keys and index attribute, its waiting set as a sorted list. */
+/** What `ensureSession` answers for a READY session: where it is, the type it launched as (a fallback note names its size) and, when it fell back to the default size, why. */
+function readyAnswer(ready: WorkspaceSession): Extract<EnsureSessionResult, { ready: true }> {
+  return { ready: true, generation: ready.generation, privateIp: ready.privateIp!, instanceId: ready.instanceId, subnetId: ready.subnetId,
+    ...(ready.instanceType === undefined ? {} : { instanceType: ready.instanceType }), ...(ready.machineFallback === undefined ? {} : { machineFallback: ready.machineFallback }) };
+}
+
 export function sessionFromItem(item: Record<string, unknown>): WorkspaceSession {
   const storageKeys = new Set(["pk", "sk", "entityType", WORKSPACE_SESSION_STATE_INDEX.partitionKey]);
   const session = Object.fromEntries(Object.entries(item).filter(([key]) => !storageKeys.has(key)));

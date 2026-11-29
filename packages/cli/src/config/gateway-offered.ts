@@ -4,12 +4,12 @@
 //
 // Fail closed: no admin sign-in, a gateway that is not set up, an answer that is not the contract (OfferedAgentModels), a time-out or any other failure refuses the change, in fixed
 // words. Nothing of the broker's or gateway's answer is echoed except the offered model names themselves (each already held to the contract's model-name characters).
-import { CORE_OFFERED_MODELS_ADMIN_PATH, OfferedAgentModelsSchema, OrgIdSchema, agentXError, isCoreAgentModelId } from "@agentx/contracts";
+import { CORE_OFFERED_MODELS_ADMIN_PATH, OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OfferedAgentModelsSchema, OrgIdSchema, agentXError, isCoreAgentModelId } from "@agentx/contracts";
 
 /** The longest the read may take. */
 export const GATEWAY_OFFERED_TIMEOUT_MS = 15_000;
 /** The most of the answer that is read. */
-export const GATEWAY_OFFERED_BODY_MAX_BYTES = 65_536;
+export const GATEWAY_OFFERED_BODY_MAX_BYTES = OFFERED_AGENT_MODELS_BODY_MAX_BYTES;
 /** How many offered models a refusal names. */
 export const GATEWAY_OFFERED_EXAMPLES = 5;
 

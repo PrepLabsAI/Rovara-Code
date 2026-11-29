@@ -27,7 +27,7 @@ const NOTHING = { containers: "", networks: "", volumes: "" };
 
 // Task 3.2 on real Docker, the real executor image and a real Chromium: an app whose accounts are seeded by its own recipe's seed command from the accounts file the host writes
 // (`rovara-accounts-file/v1`, with a per-run data volume) and who sign in through the app's own login form (`rovara-form-login/v1`). Three accounts in two tenants, one run.
-// It runs only in the CI `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE); everywhere else it skips.
+// It runs only in the CI `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE); everywhere else it skips.
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("recipe-declared account seed and form login", () => {
   afterAll(async () => { await removeAccountsDirs(); await removeProbeDirs(); }, 120_000);
 

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { type E2EScenario, E2EApplicationPlanIntentSchema, E2E_APPLICATION_ADMISSION_SCHEMA_V1, E2E_APPLICATION_ADMISSION_SCHEMA_V2, E2E_HARD_LIMITS, E2E_MODEL_FREE_LIMITS, E2E_MODEL_FREE_LIMITS_BEFORE_RUN_1, E2E_MODEL_ROUTE_DEFAULT_BUDGETS,
   WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_ROUND_REFUSED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, canonicalJson,
-  deriveE2EApplicationRuntimeAccountRef, deriveE2ESyntheticRuntimeAccountRef, e2eAnonymousRuntimeAccountRef, e2eApplicationAccountDefinitionDigest, e2eRuntimeBindingKey, E2ESetupProposalSchema, createCandidateManifest, inspectE2ERepository, proposeE2ESetup, verifyE2ESetupProposal } from "@agentx/contracts";
+  WEB_API_LEGACY_ARM_PROFILE_ID, deriveE2EApplicationRuntimeAccountRef, deriveE2ESyntheticRuntimeAccountRef, e2eAnonymousRuntimeAccountRef, e2eApplicationAccountDefinitionDigest, e2eRuntimeBindingKey, E2ESetupProposalSchema, createCandidateManifest, inspectE2ERepository, proposeE2ESetup, verifyE2ESetupProposal } from "@agentx/contracts";
 import { registryFor } from "../support/e2e-account-registry-fixtures.js";
 import { E2E_EXECUTOR_HOST_ENTRY_POINT_ID, E2E_EXECUTOR_HOST_PROFILE_ID, STALE_RUN_SWEEP_AGE_MS, decodeE2EApplicationExecutionAdmission, e2eApplicationGroupAgentSteps, e2eApplicationGroupUsesModel, e2eCompiledRuntime,
   validateE2EApplicationExecutionAdmission } from "@agentx/verifier";
@@ -251,7 +251,7 @@ describe("the builder refuses with a specific reason, never a portable fallback"
   it("refuses a runtime row that would expire before the round could end", async () => {
     const soon = webApiRow("web", { expiresAt: new Date(Date.now() + 30_000).toISOString() });
     const { input } = await inputs({ registeredRuntimes: [soon], recordedSelection: approvedSelection(planFixture({}), [soon]) });
-    expect(refusalOf(() => buildApplicationExecutionAdmission(input))).toMatch(/web runtime of profile linux-arm64-web-api-v1 expires at .* before this round could end/);
+    expect(refusalOf(() => buildApplicationExecutionAdmission(input))).toMatch(/web runtime of profile linux-x64-web-api-v1 expires at .* before this round could end/);
     // A row that outlives the round's deadline is fine.
     const later = webApiRow("web", { expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
     expect(() => buildApplicationExecutionAdmission({ ...input, registeredRuntimes: [later], recordedSelection: approvedSelection(planFixture({}), [later]) })).not.toThrow();
@@ -404,28 +404,24 @@ describe("setup proposals stored before Task 3.3", () => {
     expect(verifyE2ESetupProposal(proposal, snapshot, snapshot.candidate)).toEqual(proposal);
     expect(stored[name].setupApproval.digest).toBe(createHash("sha256").update(canonicalJson(proposal)).digest("hex"));
     // The proposal made now holds the base targets alone and the recipe it always had.
-    const made = proposeE2ESetup({ inspection: inspectE2ERepository(snapshot, snapshot.candidate).inspection, snapshot, expectedCandidate: snapshot.candidate, readyProfiles: [{ kind: "web", profileId: PROFILE }] });
+    const made = proposeE2ESetup({ inspection: inspectE2ERepository(snapshot, snapshot.candidate).inspection, snapshot, expectedCandidate: snapshot.candidate, readyProfiles: [{ kind: "web", profileId: WEB_API_LEGACY_ARM_PROFILE_ID }] });
     expect(canonicalJson(made)).toBe(canonicalJson(proposal));
+    // Proposed now, the same setup names the current profile: nothing else about it changed.
+    const proposedNow = proposeE2ESetup({ inspection: inspectE2ERepository(snapshot, snapshot.candidate).inspection, snapshot, expectedCandidate: snapshot.candidate, readyProfiles: [{ kind: "web", profileId: PROFILE }] });
+    expect(canonicalJson(proposedNow).replaceAll(PROFILE, WEB_API_LEGACY_ARM_PROFILE_ID)).toBe(canonicalJson(proposal));
     expect(proposal.targets.map((target) => target.accountProfileId)).not.toContain("rovara-anonymous");
   });
 
-  it("keeps an already-approved plan approvable and dispatchable on the stored proposal and the policy built from it", async () => {
+  it("an approval written before the x86 flip keeps verifying but never runs on an x86 runtime: the plan is refused with the profile it was approved on, so the setup is proposed again", () => {
     const proposal = E2ESetupProposalSchema.parse(stored["orders-contract-app"].proposal);
+    expect(proposal.targets.map((target) => target.runtimeProfileId)).toContain(WEB_API_LEGACY_ARM_PROFILE_ID);
     const fx = planFixture({});
     const policy = { ...fx.policy, targets: proposal.targets };
-    const setupApproval = stored["orders-contract-app"].setupApproval;
     const approved = evaluateApplicationPlanApproval({ intent: fx.intent, taskId: "11111111-1111-4111-8111-111111111111", artifact: { id: "feature-plan", sha256: "1".repeat(64) }, snapshot: fx.snapshot,
-      setupProposal: proposal, setupApproval, policy, registeredRuntimes: [webApiRow("web")], runtimeCatalogId: "catalog", runtimeBinding: binding, now: Date.now(),
+      setupProposal: proposal, setupApproval: stored["orders-contract-app"].setupApproval, policy, registeredRuntimes: [webApiRow("web")], runtimeCatalogId: "catalog", runtimeBinding: binding, now: Date.now(),
       accounts: { entries: fx.registry, mode: "approve", pinned: [] } });
-    if (!approved.ok) throw new Error(approved.reason);
-    const { input } = await inputs({ setupProposal: proposal, setupApproval, policy, recordedSelection: approved.selection });
-    const decoded = decodeE2EApplicationExecutionAdmission(buildApplicationExecutionAdmission(input).bytes);
-    expect(validateE2EApplicationExecutionAdmission(decoded).applicationSuites).toHaveLength(1);
-    // The stored policy has no variant; the admission's carries the one derived from the base, on the base's runtime profile.
-    expect(policy.targets.map((target) => target.accountProfileId)).not.toContain("rovara-anonymous");
-    const admitted = decoded.selectionInput.policy.targets;
-    expect(admitted.map((target) => target.targetId)).toEqual([...policy.targets.map((target) => target.targetId), "web-1-anonymous"]);
-    expect(admitted.find((target) => target.targetId === "web-1-anonymous")).toMatchObject({ accountProfileId: "rovara-anonymous", runtimeProfileId: PROFILE });
+    expect(approved.ok).toBe(false);
+    if (!approved.ok) expect(approved.reason).toContain(WEB_API_LEGACY_ARM_PROFILE_ID);
   });
 });
 
@@ -495,7 +491,7 @@ describe("a baseline round's admission on a project whose policy pins a model ro
     it("a version 2 admission of a web and API plan (Task 3.4) written before Task 4.3a still validates, for both of its groups", () => {
       const decoded = decodeE2EApplicationExecutionAdmission(readFileSync(new URL("../fixtures/admission-before-task-4-3a-web-and-api.json", import.meta.url)));
       expect(decoded.schemaVersion).toBe(E2E_APPLICATION_ADMISSION_SCHEMA_V2);
-      expect(decoded.runtimeBindings.map((item) => item.key)).toEqual([e2eRuntimeBindingKey(PROFILE, "api"), e2eRuntimeBindingKey(PROFILE, "web")]);
+      expect(decoded.runtimeBindings.map((item) => item.key)).toEqual([e2eRuntimeBindingKey(WEB_API_LEGACY_ARM_PROFILE_ID, "api"), e2eRuntimeBindingKey(WEB_API_LEGACY_ARM_PROFILE_ID, "web")]);
       expect(decoded.policy.modelRouteRevision).toBe(ROUTE);
       expect(decoded.round.limits).toEqual(ROUTE_LIMITS);
       expect(agentScenarioIds(decoded)).toEqual([]);

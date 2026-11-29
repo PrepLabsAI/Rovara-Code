@@ -34,6 +34,7 @@ export const SANDBOX_REGISTRY_DENY_ROWS: readonly SandboxDenyRow[] = [
   { name: "production.cloudflare.docker.com", why: "Docker Hub blob host" },
   { name: "production.cloudfront.docker.com", why: "Docker Hub blob host" },
   { name: "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com", why: "Docker Hub layer storage (the one bucket host)" },
+  { name: "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com", why: "Docker Hub layer storage (the S3 form, the one bucket host)" },
   // GitHub Container Registry
   { name: "ghcr.io", why: "GitHub Container Registry" },
   { name: "*.ghcr.io", why: "GitHub Container Registry" },

@@ -51,6 +51,8 @@ it("allows only the authorized M4a settings adapter outside contracts/testing", 
     // L4-HW3d (#1042), owner DEC 254zzz44 (2): the hosted merge tracker's CI-mode source reads the project's stored CI mode and the company's rules lock through the same table and rules service as project-settings.ts.
     join(process.cwd(), "packages/broker/src/aws/core-policy-source.ts"),
     join(process.cwd(), "packages/broker/src/aws/project-settings.ts"),
+    // CLI #1699 (`rovara project settings`, mainline #1723): reads only POLICY_FIELDS, the public table of field ids, to print a project's settings in the table's order; it resolves no policy and reads no rows.
+    join(process.cwd(), "packages/cli/src/project/settings.ts"),
   ]);
 });
 it("caller guard detects scripts, infra, JS and every public policy entry", () => {

@@ -103,6 +103,19 @@ describe("the plan of Rovara local AWS", () => {
     expect(taskDependencyPlansOf({ body: body(threeAws()), catalog: enterpriseOnly, edition: "enterprise" }).ok).toBe(true);
   });
 
+  // X86 design 5.8 / review F5: the broker plans from the SIGNED catalog, not from the worker's shipped pre-pull file, so an entry the catalog still offers only for arm64 (the fork's local-aws image)
+  // must be "not available yet" at plan time whatever revision the catalog is, instead of planning and then failing to pull on an x86 worker.
+  it("is 'not available yet' for an entry the signed catalog offers only for arm64, local AWS and real software alike, and plans again once it lists linux/amd64", () => {
+    const platformsOf = (id: string, platforms: string[]) => (entries: Array<Record<string, unknown>>) => { for (const entry of entries) if (entry["id"] === id) (entry["image"] as { platforms: string[] }).platforms = platforms; };
+    const armOnlyAws = catalog(platformsOf("local-aws@r1", ["linux/arm64"]));
+    expect(reason(plansOf(threeAws(), armOnlyAws))).toBe("not_available_yet");
+    const armOnlyPostgres = catalog(platformsOf("postgres@16", ["linux/arm64"]));
+    expect(reason(plansOf([postgres()], armOnlyPostgres))).toBe("not_available_yet");
+    // The same entries with an amd64 image (alone or beside arm64) plan.
+    expect(plansOf(threeAws(), catalog(platformsOf("local-aws@r1", ["linux/amd64"]))).ok).toBe(true);
+    expect(plansOf([postgres()], catalog(platformsOf("postgres@16", ["linux/arm64", "linux/amd64"]))).ok).toBe(true);
+  });
+
   it("is a worker feature of its own", () => {
     expect(TEST_SERVICES_AWS_PLAN_FEATURE).toBe("task.testServices.aws.v1");
     expect(WORKER_INVOCATION_FEATURES).toContain(TEST_SERVICES_AWS_PLAN_FEATURE);

@@ -103,7 +103,8 @@ const REFUSAL_OF_EMULATED_SKIP: Partial<Record<SkipReason, DependencyPlanRefusal
 export function isPrepulledEntry(catalog: VerifiedCatalog, catalogId: string): boolean {
   // A list that cannot be made (more images than a worker pre-pulls) is "not pre-pulled", never a thrown error at approval: the worker would not have pulled it either.
   try {
-    return catalogPrepullList(catalog).images.some((image) => image.id === catalogId);
+    // Every Rovara machine is x86: an entry the catalog offers only for another platform (the fork's arm64-only local-aws image) is never pulled, so it is not startable either.
+    return catalogPrepullList(catalog).images.some((image) => image.id === catalogId && image.platforms.includes("linux/amd64"));
   } catch {
     return false;
   }

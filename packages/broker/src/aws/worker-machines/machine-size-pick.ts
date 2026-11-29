@@ -1,69 +1,47 @@
-// DEC 254zb (TE-C5 part C): the size a workspace's next worker launches as, read from its project's stored choice (core/test-env/machine-size.ts).
+// MEASURE: the size a workspace's next worker launches as. Always on: there is no switch, and the session manager is built with a picker everywhere (a required dependency, not an optional spread).
 //
-// Switch `ROVARA_MACHINE_SIZE_RUN` (exactly "1", and the choice switch `ROVARA_MACHINE_SIZE` on): off, nothing is read and every worker launches as the launch template
-// says, exactly as before. `ROVARA_MACHINE_SIZE_X86` (exactly "1") says this install's worker image runs on x86; until a release carries an amd64 image it stays off and an
-// x86 choice launches the default size, with the task told why.
-//
-// Whose choice: the workspace's own record names its company and project (the same strongly consistent read the session lifecycle already trusts); the choice row is read
-// under that company's project key and must name the same company and project. Any fault reads as "no choice": a worker always starts, at the default size.
-import { GetCommand, type DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { OrgIdSchema, machineLaunchOf, type DocumentKey, type DocumentStore, type MachineLaunch, type OrgId, type StoredDocument } from "@agentx/contracts";
-import { machineSizeRunEnabled, machineSizeX86Enabled, readMachineChoice } from "../../core/test-env/machine-size.js";
+// The decision is contracts' `pickMachine`, fed by `decideMachine` (core/test-env/machine-size.ts): the project's override, its recent measured runs and the defaults. Whose project: the workspace's own record
+// names its company and project (the same strongly consistent read the session lifecycle already trusts). The pick is remembered under the project (`recordMachinePick`) so the runs that end on that machine
+// are recorded against the size and reason they had. Any fault reads as "nothing known": a worker always starts, at the default size.
+import { OrgIdSchema, MACHINE_DEFAULT_ROW, machineLaunchOf, type MachineLaunch, type MachinePickResult, type OrgId } from "@agentx/contracts";
+import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { DynamoDocumentStore } from "@rovara/aws-adapters";
+import { decideMachine, recordMachinePick } from "../../core/test-env/machine-size.js";
 import { readWorkspaceMeta } from "./workspace-company.js";
 
-export { MACHINE_SIZE_RUN_VARIABLE, MACHINE_SIZE_X86_VARIABLE, machineSizeRunEnabled } from "../../core/test-env/machine-size.js";
-
-/** What the next launch uses: a chosen machine, or the default size with the fixed reason the task is told (none when nothing was chosen). */
-export type MachinePick =
-  | { machine: MachineLaunch; fallback?: undefined }
-  | { machine?: undefined; fallback?: "x86-unavailable" };
-
-type Reader = Pick<DynamoDBDocumentClient, "send">;
-
-/** Only `get`, strongly consistent: everything readMachineChoice uses. Anything else is refused. */
-function getOnlyStore(documentClient: Reader, tableName: string): DocumentStore {
-  const refuse = () => { throw new Error("read only"); };
-  return new Proxy({}, {
-    get(_target, name) {
-      if (name === "get") return async (key: DocumentKey): Promise<StoredDocument | undefined> => ((await documentClient.send(new GetCommand({ TableName: tableName, Key: key, ConsistentRead: true }))) as unknown as { Item?: StoredDocument }).Item;
-      if (name === "indexes") return [];
-      return refuse;
-    },
-  }) as DocumentStore;
-}
+/** What the next launch uses: the machine, and the size and reason it was picked for. */
+export interface MachinePick extends MachinePickResult { machine: MachineLaunch }
 
 export interface MachinePickDependencies {
-  documentClient: Reader;
+  documentClient: Pick<DynamoDBDocumentClient, "send">;
   tableName: string;
-  env?: NodeJS.ProcessEnv;
   now?: () => number;
-  /** A fixed event name, never the error's text. */
+  /** A fixed event name, never the error's text. Default: one JSON line to the Lambda's log, so a denied or failed read of the picker's rows (an IAM gap) is never silent. */
   log?: (event: "machine_size.pick_failed") => void;
 }
 
-/**
- * The size picker the session manager uses before each provisioning, or undefined while the switch is off (the session manager then launches exactly as before).
- * Never throws: a workspace, company, project or choice that cannot be read is "no choice".
- */
-export function machineSizePicker(dependencies: MachinePickDependencies): ((workspaceId: string) => Promise<MachinePick>) | undefined {
-  const env = dependencies.env ?? process.env;
-  if (!machineSizeRunEnabled(env)) return undefined;
-  const x86 = machineSizeX86Enabled(env);
-  const store = getOnlyStore(dependencies.documentClient, dependencies.tableName);
-  const now = dependencies.now ?? Date.now;
+const logLine = (event: "machine_size.pick_failed"): void => { console.log(JSON.stringify({ component: "broker", event })); };
+
+const DEFAULT_PICK: MachinePick = { rowId: MACHINE_DEFAULT_ROW, reason: { code: "unmeasured_default", runs: 0 }, machine: machineLaunchOf(MACHINE_DEFAULT_ROW)! };
+
+/** The size picker the session manager uses before each provisioning. Never throws. */
+export function machineSizePicker(dependencies: MachinePickDependencies): (workspaceId: string) => Promise<MachinePick> {
   return async (workspaceId) => {
     try {
+      // Built at the first use, not at import: the Lambdas build their session manager (and so this picker) before their table name is known to be set.
+      const rows = { store: new DynamoDocumentStore({ client: dependencies.documentClient, tableName: dependencies.tableName }), now: dependencies.now ?? Date.now };
       const meta = await readWorkspaceMeta(dependencies.documentClient, dependencies.tableName, workspaceId);
       const owner = meta === undefined ? undefined : ownerOf(meta.item);
-      if (owner === undefined) return {};
-      const rowId = await readMachineChoice({ store, now, env }, owner.companyId, owner.project);
-      if (rowId === undefined) return {};
-      const launch = machineLaunchOf(rowId, { x86 });
-      if (launch.ok) return { machine: launch.machine };
-      return launch.reason === "x86-unavailable" ? { fallback: "x86-unavailable" } : {};
+      if (owner === undefined) return DEFAULT_PICK;
+      const decided = await decideMachine(rows, owner.companyId, owner.project);
+      const machine = machineLaunchOf(decided.rowId);
+      if (machine === undefined) return DEFAULT_PICK;
+      // Remembered for the runs that end on this machine; a note that cannot be written never stops the worker from starting.
+      await recordMachinePick(rows, { orgId: owner.companyId, project: owner.project, workspaceId, pick: decided }).catch(() => (dependencies.log ?? logLine)("machine_size.pick_failed"));
+      return { ...decided, machine };
     } catch {
-      dependencies.log?.("machine_size.pick_failed");
-      return {};
+      (dependencies.log ?? logLine)("machine_size.pick_failed");
+      return DEFAULT_PICK;
     }
   };
 }
@@ -75,9 +53,4 @@ function ownerOf(item: Record<string, unknown>): { companyId: OrgId; project: st
   if (!company.success || (item["orgId"] !== undefined && item["orgId"] !== company.data)) return undefined;
   if (typeof project !== "string" || project === "") return undefined;
   return { companyId: company.data, project };
-}
-
-/** The SessionManager option for a picker: nothing at all while the switch is off, so the manager is built exactly as before. */
-export function optionalPicker(pick: ((workspaceId: string) => Promise<MachinePick>) | undefined): { pickMachine?: (workspaceId: string) => Promise<MachinePick> } {
-  return pick === undefined ? {} : { pickMachine: pick };
 }

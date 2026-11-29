@@ -245,14 +245,43 @@ export function verifyRepositoryImage(runner: Runner, options: ReleaseOptions, w
   ]);
 }
 
+/**
+ * The one platform Rovara runs and releases (X86 design): every image is built for it, with the flag spelled out because a hand release or the beta proof builds on a Mac whose
+ * Docker is arm64, and a build that quietly followed its host would ship an image no worker can run.
+ */
+export const IMAGE_PLATFORM = "linux/amd64";
+
+/** Throws unless the image just built is {@link IMAGE_PLATFORM}; run BEFORE a smoke test or a push, so a wrong-architecture image never reaches a registry. */
+export function assertImagePlatform(runner: Pick<Runner, "capture">, localImage: string): void {
+  const inspected = runner.capture("docker", ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", localImage], true);
+  const platform = inspected.status === 0 ? inspected.stdout.trim() : "";
+  if (platform !== IMAGE_PLATFORM) {
+    throw new Error(`the built image ${localImage} is ${platform === "" ? "of a platform that could not be read" : platform}, not ${IMAGE_PLATFORM}; nothing was pushed`);
+  }
+}
+
+/**
+ * Throws unless this machine's Docker engine is x86_64, run BEFORE anything is built. The images are about 4 GB with nine toolchains; on an arm64 Docker (a Mac's colima, the
+ * shared prod-release profile) the forced linux/amd64 build would run under emulation, which is the path that failed for the old amd64 worker half (#1563) and would also hold
+ * the shared engine for a long time. The hosted release builds on x86 CodeBuild, a self-hosted release on the x86 runners of release.yml.
+ */
+export function assertNativeBuildHost(runner: Pick<Runner, "capture">): void {
+  const info = runner.capture("docker", ["info", "--format", "{{.Architecture}}"], true);
+  const architecture = info.status === 0 ? info.stdout.trim() : "";
+  if (architecture !== "x86_64") {
+    throw new Error(
+      `this Docker host is ${architecture === "" ? "of an architecture that could not be read" : architecture}, not x86_64: a ${IMAGE_PLATFORM} image would be built under emulation here, which is slow and has failed before. `
+      + "Nothing was built or pushed. Release through the x86 pipeline (CodeBuild), or load the worker image the CI `worker-image` job saved (its docker save artifact) and push it by hand.",
+    );
+  }
+}
+
 export interface ImageBuild {
   repository: string;
   repositoryUri: string;
   dockerfile: string;
   localName: string;
   smokeTest: (runner: Runner, image: string) => Promise<void>;
-  /** linux/arm64 unless given: the EC2 workers and the Slack service run on Graviton. */
-  platform?: "linux/arm64" | "linux/amd64";
   /**
    * Replaces the tag's `release-` prefix. The repository keeps only the newest twenty `release-`
    * images, so an image that is not a release (spec 043's SWE-bench runner) must not use it.
@@ -310,11 +339,12 @@ export async function buildAndPushImage(
   const tag = image.tagPrefix === undefined ? release : `${image.tagPrefix}${release.slice("release-".length)}`;
   const localImage = `${image.localName}:${tag}`;
   const remoteImage = `${image.repositoryUri}:${tag}`;
+  assertNativeBuildHost(runner);
   runner.run("docker", [
     "buildx",
     "build",
     "--platform",
-    image.platform ?? "linux/arm64",
+    IMAGE_PLATFORM,
     "--load",
     "--tag",
     localImage,
@@ -326,6 +356,7 @@ export async function buildAndPushImage(
     image.dockerfile,
     ".",
   ]);
+  assertImagePlatform(runner, localImage);
   await image.smokeTest(runner, localImage);
   assertTagIsNew(runner, options, image, tag);
 
@@ -419,6 +450,8 @@ export function runTests(runner: Runner, uid: number | undefined = typeof proces
 
 // Loaded on use, not at the top: it reads the built @agentx/contracts, and the production release loads this file before it builds.
 const executorSmoke = () => import("./executor-smoke.js");
+// Plain TypeScript with only Node imports; loaded on use like the executor smoke.
+const toolchainSmoke = () => import("./worker-toolchain-smoke.js");
 
 /**
  * The executor image's own smoke check (the one CI runs, through the same definition in scripts/executor-smoke.ts): its smoke module, run as the worker's
@@ -444,6 +477,12 @@ export async function smokeTestWorker(runner: Runner, image: string): Promise<vo
     process.stderr.write(tools.stderr);
     throw new Error("worker image lacks the Docker CLI, Compose or the devcontainer CLI");
   }
+  // The same per-language commands CI's `worker-image` job runs (scripts/worker-toolchain-smoke.ts), so what CI built and what a release ships are proved alike.
+  const { assertToolchainSmoke } = await toolchainSmoke();
+  assertToolchainSmoke(image, (args) => {
+    const ran = runner.capture("docker", args, true);
+    return { status: ran.status, output: `${ran.stdout}${ran.stderr}` };
+  });
   const container = `agentx-worker-release-smoke-${process.pid}`;
   const publicKey = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey
     .export({ format: "der", type: "spki" }).toString("base64");

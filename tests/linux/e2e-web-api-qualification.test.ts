@@ -13,12 +13,12 @@ import { fakeLinuxEnvironment, shippedAssetManifest, webApiChallenge } from "../
 import { assertFirewallInstalled, listenOnAllAddresses } from "../support/linux-network-walls.js";
 
 // The whole qualification through the production CLI path, the production probe runner, the Docker host and the real collector, then the registrar.
-// It runs only in the CI `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE, with the container firewall from boot.sh applied); elsewhere it skips.
+// It runs only in the CI `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE, with the container firewall from boot.sh applied); elsewhere it skips.
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("web/API runtime qualification on a real Docker host", () => {
   afterAll(async () => { await removeProbeDirs(); await removeWebApiProbeScratch(); }, 120_000);
   const admin: AuthenticatedIdentity = { issuer: "test", subject: "admin", ownerKey: "admin", isAdministrator: true, claims: {} };
 
-  it("qualifies linux-arm64-web-api-v1 through the CLI, registers both rows from the proposal file, and refuses it after one flipped byte", async () => {
+  it("qualifies linux-x64-web-api-v1 through the CLI, registers both rows from the proposal file, and refuses it after one flipped byte", async () => {
     await assertFirewallInstalled();
     // Where the Rovara worker listens on a runner: the two host-denial probes try this port on the host, so it must be open for a missing wall to show.
     const workerStandIn = await listenOnAllAddresses(8080).catch(() => null);
@@ -33,8 +33,8 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
     const challengeFile = join(outputRoot, "challenge.json");
     const proposalFile = join(outputRoot, "proposal.json");
     await writeFile(challengeFile, canonicalJson(challenge));
-    await qualificationCli(["--profile", "linux-arm64-web-api-v1", "--challenge-file", challengeFile, "--evidence-root", evidenceRoot, "--out", proposalFile], {
-      environment: { EXECUTOR_IMAGE }, host: { platform: "linux", arch: "arm64" }, config: { runRoot }, liveTargets: hostLiveTargets(),
+    await qualificationCli(["--profile", "linux-x64-web-api-v1", "--challenge-file", challengeFile, "--evidence-root", evidenceRoot, "--out", proposalFile], {
+      environment: { EXECUTOR_IMAGE }, host: { platform: "linux", arch: "x64" }, config: { runRoot }, liveTargets: hostLiveTargets(),
       // The worker supervisor's Node is at the image's fixed path, which the registrar requires; the CI runner's own Node is elsewhere.
       qualificationEnvironment: { assertHostIdentity: fake.assertHostIdentity!, observeManifest: shippedAssetManifest, now: () => Date.now(), nodeExecPath: fake.nodeExecPath! },
       createProbeRunner: (input) => createLinuxProbeRunner(input) }).finally(() => { workerStandIn?.server.close(); });
@@ -71,14 +71,14 @@ describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1"
     const registry = createFakeRuntimeRegistry(Date.now());
     registry.seedChallenge(challenge);
     const result = await registerRuntimeInstallation(registry.deps, admin, { proposal, proposalSha256: webApiRuntimeInstallProposalSha256(proposal) });
-    expect(result).toMatchObject({ profileId: "linux-arm64-web-api-v1", featureRevisions: { web: 1, api: 1 } });
+    expect(result).toMatchObject({ profileId: "linux-x64-web-api-v1", featureRevisions: { web: 1, api: 1 } });
     for (const kind of ["web", "api"] as const) {
-      const key = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", kind);
+      const key = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", kind);
       expect(registry.items.get(`${key.pk}|${key.sk}`)).toBeDefined();
     }
     // All three agent probes were accepted, so the web row lists AI navigation and the model channel it speaks; the api row never does.
-    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "web");
-    const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-arm64-web-api-v1", "api");
+    const webKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "web");
+    const apiKey = e2eRegisteredRuntimeKey("configured-feature", "linux-x64-web-api-v1", "api");
     expect((registry.items.get(`${webKey.pk}|${webKey.sk}`) as { capabilities: unknown }).capabilities).toMatchObject({ supportedSteps: ["navigate", "fill", "click", "choose-file", "agent"], modelChannel: "rovara-e2e-model-channel/v1" });
     expect((registry.items.get(`${apiKey.pk}|${apiKey.sk}`) as { capabilities: { supportedSteps: string[] } }).capabilities.supportedSteps).not.toContain("agent");
 

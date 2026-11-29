@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, realpath, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { TestEnvironmentBodySchema, WorkerInvocationSchema, testEnvDigest, testEnvIsProved, TEST_ENV_PROVE_MEASURE_FEATURE } from "@agentx/contracts";
+import { TestEnvironmentBodySchema, WorkerInvocationSchema, testEnvDigest, testEnvIsProved } from "@agentx/contracts";
 import { runSetupProve, runSetupProveJob, type SetupProvePorts } from "../../packages/worker/src/setup-prove.js";
 import { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
@@ -15,7 +15,6 @@ interface TestSandbox extends BuildSandbox {
 }
 interface TestPorts extends SetupProvePorts {
   makeFresh: SetupProvePorts["makeFresh"];
-  cgroupDirectoryOf?: (sandbox: BuildSandbox) => string | undefined;
 }
 function bodyText(body: RequestInit["body"]): string {
   if (typeof body !== "string") throw new Error("expected string callback body");
@@ -44,8 +43,8 @@ function bench() {
     },
   };
   const ports: TestPorts = {
-    makeFresh: vi.fn(async () => fresh), cgroupDirectoryOf: vi.fn(() => undefined),
-    realPath: async path => path, arch: "arm64", workerFeatures: [TEST_ENV_PROVE_MEASURE_FEATURE],
+    makeFresh: vi.fn(async () => fresh),
+    realPath: async path => path,
   };
   const input = {
     job: { jobId: "job-1", proposalDigest: testEnvDigest(env), environment: env, commits: { svc: commit } },
@@ -55,13 +54,6 @@ function bench() {
   return { fresh, ports, input };
 }
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-it.each(["x64", "riscv64"])("uses only the worker architecture %s", async arch => {
-  const b = bench(); b.ports.arch = arch;
-  const result = await runSetupProve(b.input, b.ports);
-  expect(result.ok).toBe(true);
-  if (!result.ok) throw new Error("expected report");
-  expect(result.report.machineChip).toBe(arch === "x64" ? "x86_64" : arch === "arm64" ? "arm64" : undefined);
-});
 it.each([null, { proposalDigest: "a".repeat(64) }])("invalid job refuses with fixed words before creating a sandbox: %j", async bad => {
   const b = bench();
   const job = bad === null ? null : { ...b.input.job, ...bad, ...(Object.keys(bad).length === 0 ? { jobId: undefined } : {}) };
@@ -142,25 +134,6 @@ it("a live sandbox shares no workspace with the new job; an unreadable registry 
   const c = jobBench(); c.deps.docker.run.mockResolvedValue({ exitCode: 1, stdout: "", stderr: "private-cause" });
   expect(await runSetupProveJob(c.deps)).toEqual({ ok: false, reason: "fresh_sandbox_failed" });
   expect(c.ports.makeFresh).not.toHaveBeenCalled();
-});
-
-it("reads only the fresh sandbox cgroup; garbage never becomes zero", async () => {
-  await mkdir("node_modules/.cache", { recursive: true });
-  const folder = await mkdtemp(join(await realpath("node_modules/.cache"), "dec185-cgroup-"));
-  try {
-    const own = join(folder, "own"), fresh = join(folder, "fresh");
-    await mkdir(own); await mkdir(fresh);
-    await writeFile(join(own, "memory.peak"), "1048576\n");
-    await writeFile(join(fresh, "memory.peak"), "6442450944\n");
-    const b = bench(); b.ports.cgroupDirectoryOf = sandbox => sandbox.id === "fresh" ? fresh : own;
-    const measured = await runSetupProve(b.input, b.ports);
-    expect(measured.ok).toBe(true); if (!measured.ok) throw new Error("expected report");
-    expect(measured.report.fullSuite?.peakMemoryMiB).toBe(6144);
-    await writeFile(join(fresh, "memory.peak"), "garbage");
-    const missing = await runSetupProve(b.input, b.ports);
-    expect(missing.ok).toBe(true); if (!missing.ok) throw new Error("expected report");
-    expect(missing.report.fullSuite).not.toHaveProperty("peakMemoryMiB");
-  } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
 it.each([null])("invalid outer input returns fixed refusal %j", async input => {

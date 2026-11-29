@@ -1,8 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { WorkerInvocationSchema, TestEnvironmentBodySchema, testEnvDigest, TEST_ENV_PROVE_MEASURE_FEATURE } from "../../packages/contracts/src/index.js";
+import { WorkerInvocationSchema, TestEnvironmentBodySchema, testEnvDigest } from "../../packages/contracts/src/index.js";
 import { PrepareSetupProveSchema, SETUP_PROVE_RESULT_PATH } from "../../packages/contracts/src/setup-prove.js";
 import { expectLinearScaling } from "../support/scaling.js";
-import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
 
 const environment = TestEnvironmentBodySchema.parse({
   tier: "sandbox", repos: [{ repositoryId: "svc", setupCommands: [], checks: [] }], roundBudgetMin: 30,
@@ -20,7 +19,6 @@ it("accepts a stored job without lease and a delivery job with lease; stays unad
   expect(PrepareSetupProveSchema.parse(job)).toEqual(job);
   expect(PrepareSetupProveSchema.parse({ ...job, leaseToken: "l".repeat(40) }).leaseToken).toBe("l".repeat(40));
   expect(SETUP_PROVE_RESULT_PATH).toBe("setup-prove-result");
-  expect(WORKER_IMPLEMENTED_FEATURES).not.toContain(TEST_ENV_PROVE_MEASURE_FEATURE);
   expect(WorkerInvocationSchema.safeParse(invocation()).success).toBe(true);
 });
 it("one total job byte bound refuses huge and aggregate inputs without silently dropping fields", () => {

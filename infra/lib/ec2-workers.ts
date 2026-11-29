@@ -11,15 +11,15 @@ import {
   aws_logs as logs,
 } from "aws-cdk-lib";
 import { Construct } from "constructs";
-import { SAVED_ENV_REPOSITORY_ROOT, environmentRolePath } from "@agentx/contracts";
+import { MACHINE_LAUNCH_AMI_PARAMETER, SAVED_ENV_REPOSITORY_ROOT, environmentRolePath } from "@agentx/contracts";
 import type { AgentXNaming } from "./naming.js";
 import { AGENTX_PRODUCTION_WORKER_REPOSITORY } from "./release-pipeline.js";
 import { TestServiceMirror } from "./test-service-mirror.js";
 
 /** The worker's HTTP port: /ping for health probes, /invocations for signed work (#80). */
 export const EC2_WORKER_PORT = 8080;
-/** Amazon Linux 2023 for arm64, resolved when each instance launches. The boot script installs Docker. */
-export const EC2_WORKER_AMI_PARAMETER = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+/** Amazon Linux 2023 for x86_64, resolved when each instance launches (every Rovara machine is x86). The boot script installs Docker. */
+export const EC2_WORKER_AMI_PARAMETER = MACHINE_LAUNCH_AMI_PARAMETER;
 /** Holds the OS, Docker and the worker image; the workspace lives on its own volume. */
 export const EC2_WORKER_ROOT_VOLUME_GIB = 30;
 

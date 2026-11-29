@@ -4,9 +4,11 @@ import { record, whole } from "./model-gateway-token.js";
 import { priceKey, validEntry, validFallback, validFloor, validLimit, validUnidentified, type UnidentifiedRow, type ModelFloor, type ModelFallback, type ModelLimit, type PriceEntry } from "./price-snapshot.js";
 import { mediaRatesOf, type ModelMediaRates } from "./media-price.js";
 import { deprecatedRates, knownRates, priceKind, priceProvider, ratesOf, tokenRateField } from "./price-classify.js";
+import { catalogFromModels, OPENROUTER_MAX_BYTES, OPENROUTER_MODELS_URL, type OpenRouterCatalogEntry, type OpenRouterListResult } from "./openrouter-catalog.js";
 import { AWS_LONG_CONTEXT_FALLBACK, AWS_MAX_BYTES, FETCH_DEADLINE_MS, FETCH_TIMEOUT_MS, LITELLM_MAX_BYTES, MAX_AWS_REGIONS, MAX_BAD_PRICE_FRACTION, MAX_ENTRIES_PER_SOURCE, MAX_NODES, MAX_PRICE_DEPTH, MICROS_PER_USD, MIN_AWS_MODELS, MIN_LITELLM_MODELS, PRICE_MAX, SHRINK_FLOOR } from "./price-constants.js";
 export const LITELLM_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 export const AWS_HOST = "pricing.us-east-1.amazonaws.com";
+export { OPENROUTER_MODELS_URL };
 export const AWS_REGIONS = ["us-east-1", "us-west-2"] as const;
 export interface PriceTransport { get(url: string, options: { maxBytes: number; timeoutMs: number; signal: AbortSignal }): Promise<{ status: number; body: Uint8Array }> }
 export interface PriceReport { skipped: string[]; ignoredLower: number; anthropicSkipped?: Readonly<Record<string, number>> }
@@ -15,7 +17,7 @@ export interface SourceLimits { now?: number; minModels?: number; maxBytes?: num
 const failure = (): PriceFetchResult => ({ ok: false, reason: "invalid source" });
 const awsUrl = (region: string): string => `https://${AWS_HOST}/offers/v1.0/aws/AmazonBedrockFoundationModels/current/${region}/index.json`;
 function allowedUrl(text: string): boolean {
-  try { const u = new URL(text); return u.protocol === "https:" && u.username === "" && u.password === "" && u.port === "" && u.search === "" && u.hash === "" && (text === LITELLM_URL || (u.hostname === AWS_HOST && /^\/offers\/v1\.0\/aws\/AmazonBedrockFoundationModels\/current\/[a-z]{2}(?:-gov)?-[a-z]+-\d\/index\.json$/u.test(u.pathname))); } catch { return false; }
+  try { const u = new URL(text); return u.protocol === "https:" && u.username === "" && u.password === "" && u.port === "" && u.search === "" && u.hash === "" && (text === LITELLM_URL || text === OPENROUTER_MODELS_URL || (u.hostname === AWS_HOST && /^\/offers\/v1\.0\/aws\/AmazonBedrockFoundationModels\/current\/[a-z]{2}(?:-gov)?-[a-z]+-\d\/index\.json$/u.test(u.pathname))); } catch { return false; }
 }
 /** Race each dependency with abort: even a fake or non-cooperative transport cannot extend the deadline. */
 async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -69,15 +71,27 @@ async function read(transport: PriceTransport, url: string, budget: Budget): Pro
   if (!bounded(value, budget)) throw new Error("invalid source");
   const result = record(value); if (result === undefined) throw new Error("invalid source"); return result;
 }
-async function withBudget(limits: SourceLimits, maxBytes: number, job: (budget: Budget, now: number) => Promise<PriceFetchResult>): Promise<PriceFetchResult> {
+/** The deadline, byte and time budget every source is read under; `failed` is what a refusal answers. */
+async function runBudget<R>(limits: Pick<SourceLimits, "now" | "maxBytes" | "deadlineMs" | "timeoutMs">, maxBytes: number, job: (budget: Budget, now: number) => Promise<R>, failed: R): Promise<R> {
   const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const now = limits.now ?? Date.now(); const bytes = limits.maxBytes ?? maxBytes; const duration = limits.deadlineMs ?? FETCH_DEADLINE_MS; const timeoutMs = limits.timeoutMs ?? FETCH_TIMEOUT_MS;
-    if (!whole(now) || !whole(bytes) || bytes < 1 || bytes > maxBytes || !whole(duration) || duration < 1 || duration > FETCH_DEADLINE_MS || !whole(timeoutMs) || timeoutMs < 1 || timeoutMs > FETCH_TIMEOUT_MS || (limits.previous !== undefined && (!Array.isArray(limits.previous) || limits.previous.length > MAX_ENTRIES_PER_SOURCE || !limits.previous.every(validEntry)))) return failure();
+    if (!whole(now) || !whole(bytes) || bytes < 1 || bytes > maxBytes || !whole(duration) || duration < 1 || duration > FETCH_DEADLINE_MS || !whole(timeoutMs) || timeoutMs < 1 || timeoutMs > FETCH_TIMEOUT_MS) return failed;
     timer = setTimeout(() => controller.abort(), duration);
     return await job({ bytes: 0, nodes: 0, entries: 0, maxBytes: bytes, deadline: performance.now() + duration, signal: controller.signal, timeoutMs }, now);
-  } catch { return failure(); }
+  } catch { return failed; }
   finally { if (timer !== undefined) clearTimeout(timer); controller.abort(); }
+}
+function withBudget(limits: SourceLimits, maxBytes: number, job: (budget: Budget, now: number) => Promise<PriceFetchResult>): Promise<PriceFetchResult> {
+  if (limits.previous !== undefined && (!Array.isArray(limits.previous) || limits.previous.length > MAX_ENTRIES_PER_SOURCE || !limits.previous.every(validEntry))) return Promise.resolve(failure());
+  return runBudget(limits, maxBytes, job, failure());
+}
+/** OpenRouter's public model list (no key): the rows an agent can use, checked against `previous` (the last good list). Its own result type: it never enters the price snapshot. */
+export function fetchOpenRouterCatalog(transport: PriceTransport, limits: Omit<SourceLimits, "previous" | "regions"> & { previous?: readonly OpenRouterCatalogEntry[]; minModels?: number } = {}): Promise<OpenRouterListResult> {
+  return runBudget<OpenRouterListResult>(limits, OPENROUTER_MAX_BYTES, async (budget, now) => {
+    const answer = await read(transport, OPENROUTER_MODELS_URL, budget);
+    return catalogFromModels(answer, now, { ...(limits.previous === undefined ? {} : { previous: limits.previous }), ...(limits.minModels === undefined ? {} : { minModels: limits.minModels }) });
+  }, { ok: false, reason: "invalid source" });
 }
 export function fetchLiteLLM(transport: PriceTransport, limits: SourceLimits = {}): Promise<PriceFetchResult> {
   return withBudget(limits, LITELLM_MAX_BYTES, async (budget, now) => {

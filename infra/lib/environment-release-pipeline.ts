@@ -724,7 +724,7 @@ export class EnvironmentReleasePipelineStack extends Stack {
       ENV_SETTINGS_PREFIX: { value: settingsPrefix },
     };
     const small = {
-      environment: { buildImage: codebuild.LinuxArmBuildImage.AMAZON_LINUX_2023_STANDARD_3_0, computeType: codebuild.ComputeType.SMALL },
+      environment: { buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2023_5, computeType: codebuild.ComputeType.SMALL },
       logging: { cloudWatch: { logGroup } },
     } as const;
     const makeProject = (key: ReleaseProjectKey, description: string, timeoutMinutes: number, commands: readonly string[], overrides: Partial<codebuild.PipelineProjectProps> = {}): codebuild.PipelineProject =>

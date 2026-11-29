@@ -74,8 +74,10 @@ describe("release workflow", () => {
       expect(condition, name).not.toMatch(/\balways\(\)|\bsuccess\(\)|\bfailure\(\)/);
     }
     // The installer's upload waits for the CLI's publish (latest/ must never point at a CLI that is not on npm) and for its own pack job, each on its own result.
-    expect(wf.jobs.images?.needs).toEqual(["test", "executor-build"]);
-    expect(wf.jobs.images?.if).toMatch(/^!cancelled\(\) && needs\.test\.result == 'success' && vars\.AGENTX_PUBLISH_ENABLED == 'true'/);
+    expect(wf.jobs.images?.needs).toEqual(["test", "executor-build", "worker-build"]);
+    expect(wf.jobs.images?.if).toMatch(/^!cancelled\(\) && needs\.test\.result == 'success' && needs\.worker-build\.result == 'success' && vars\.AGENTX_PUBLISH_ENABLED == 'true'/);
+    // The worker image is built and smoke-tested by a job of its own (no id-token), like the executor's, and always: it is the image every install runs.
+    expect(wf.jobs["worker-build"]?.needs).toBe("test");
     expect(wf.jobs.installer?.needs).toEqual(["npm", "installer-pack"]);
     for (const name of ["installer", "installer-pack"]) {
       expect(wf.jobs[name]?.if, name).toContain("vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_INSTALLER_BUCKET != ''");
@@ -247,7 +249,7 @@ describe("release workflow", () => {
     expect(wf.jobs.npm?.["runs-on"]).toBe("ubuntu-latest");
   });
 
-  it("builds the images with buildx (the worker for arm64, and amd64 when AGENTX_PUBLISH_WORKER_AMD64 is true: see worker-image-platforms.test.ts), pushes one digest per image, and cross-checks the registry digest before publishing", async () => {
+  it("builds the images with buildx (all for linux/amd64: see worker-image-platforms.test.ts), pushes one digest per image, and cross-checks the registry digest before publishing", async () => {
     const wf = await workflow();
     const steps = wf.jobs.images!.steps;
     const buildxIndex = steps.findIndex((s) => s.uses?.startsWith("useblacksmith/setup-docker-builder"));
@@ -259,11 +261,8 @@ describe("release workflow", () => {
     const pushStepIndex = steps.findIndex((s) => (s.run ?? "").includes("docker buildx build"));
     expect(buildxIndex).toBeLessThan(pushStepIndex);
 
-    const workerPlatforms = push.match(/worker\) platforms=([^\s;]+)/)?.[1];
-    expect(workerPlatforms).toBe("$worker_platforms");
-    expect(push).toContain('worker_platforms=linux/arm64; if [ "$PUBLISH_WORKER_AMD64" = "true" ]; then worker_platforms=linux/arm64,linux/amd64; fi');
     // Without these, buildx adds attestation entries to the pushed index, and the digest read back would
-    // be the index's, not the image's. With them, the worker's index lists exactly its platforms.
+    // be the index's, not the image's. With them, each push is one image manifest.
     expect(push).toContain("--provenance=false");
     expect(push).toContain("--sbom=false");
     expect(push).toContain("containerimage.digest");
@@ -286,7 +285,7 @@ describe("release workflow", () => {
     expect(wf.jobs.release!.needs).toBe("release-build");
     expect(createRelease).toContain("gh release create");
     expect(release).toContain('--worker-image "$WORKER"');
-    // The browser executor ships with every release, built for linux/arm64 from its own Dockerfile and pinned by the same
+    // The browser executor ships with every release, built for linux/amd64 from its own Dockerfile and pinned by the same
     // registry-confirmed digest as the worker, and recorded in release.json for the runtime stack to take.
     expect(wf.jobs.images!.outputs?.executor).toBe("${{ steps.push.outputs.executor }}");
     // Off by default: a tagged release must not fail on a repository the owner has not created yet.
@@ -298,7 +297,7 @@ describe("release workflow", () => {
     expect(release).toContain('if [ -n "$EXECUTOR" ]; then executor_flag=(--executor-image "$EXECUTOR"); fi');
     expect(release).toContain('"${executor_flag[@]}"');
     expect(wf.jobs["release-build"]!.steps.some((s) => s.env?.EXECUTOR === "${{ needs.images.outputs.executor }}")).toBe(true);
-    // Issue #1554: the self-hosted Model Gateway image ships with every release (linux/arm64) and is passed to release:build.
+    // Issue #1554: the self-hosted Model Gateway image ships with every release (linux/amd64) and is passed to release:build.
     expect(wf.jobs.images!.outputs?.gateway).toBe("${{ steps.push.outputs.gateway }}");
     expect(push).toContain("environments/model-gateway/Dockerfile");
     expect(release).toContain('--gateway-image "$GATEWAY"');
@@ -314,11 +313,11 @@ describe("release workflow", () => {
     expect(build.permissions).toEqual({ contents: "read" });
     expect(build.needs).toBe("test");
     expect(build.if).toMatch(/vars\.AGENTX_PUBLISH_ENABLED == 'true' && vars\.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'$/);
-    expect(build["runs-on"]).toBe("blacksmith-4vcpu-ubuntu-2404-arm");
+    expect(build["runs-on"]).toBe("blacksmith-4vcpu-ubuntu-2404");
     expect(build.steps.some((s) => s.uses?.startsWith("aws-actions/"))).toBe(false);
     const built = build.steps.find((s) => s.id === "build")!.run!;
     // Built into the local Docker (never --push), smoked through the shared script with no tool download, then saved: smoke before save.
-    expect(built).toContain("--platform linux/arm64");
+    expect(built).toContain("--platform linux/amd64");
     expect(built).toContain("--load");
     expect(built).not.toContain("--push");
     expect(built).toContain("environments/e2e-executor/Dockerfile");
@@ -334,24 +333,17 @@ describe("release workflow", () => {
     // images: waits for the build job (or its deliberate skip while the executor is off), installs and builds nothing from the repository, and loads the image
     // before assuming the role.
     const images = wf.jobs.images!;
-    expect(images.needs).toEqual(["test", "executor-build"]);
+    expect(images.needs).toEqual(["test", "executor-build", "worker-build"]);
     expect(images.if).toContain("(needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))");
     expect(images.if).not.toMatch(/\balways\(\)|\bsuccess\(\)|\bfailure\(\)/);
     const steps = images.steps;
     const index = (match: (step: (typeof steps)[number]) => boolean) => steps.findIndex(match);
     const text = (step: (typeof steps)[number]) => step.run ?? "";
     const awsIndex = index((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials") === true);
-    const qemuIndex = index((step) => step.uses?.startsWith("docker/setup-qemu-action") === true);
     const builderIndex = index((step) => step.uses?.startsWith("useblacksmith/setup-docker-builder") === true);
     const pushIndex = index((step) => step.id === "push");
     expect(steps.some((s) => s.uses?.startsWith("actions/setup-node") || /\bnpm (ci|run)\b|sysctl|executor-smoke/.test(text(s)))).toBe(false);
-    expect(qemuIndex).toBeGreaterThanOrEqual(0);
-    expect(steps[qemuIndex]?.with).toEqual({
-      platforms: "amd64",
-      image: "tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0",
-    });
-    expect(qemuIndex).toBeLessThan(awsIndex);
-    expect(steps[qemuIndex]?.if).toBe("vars.AGENTX_PUBLISH_WORKER_AMD64 == 'true'");
+    expect(steps.some((step) => step.uses?.startsWith("docker/setup-qemu-action"))).toBe(false);
     const download = index((step) => step.uses?.startsWith("actions/download-artifact") === true);
     const load = index((step) => step.name === "Load the smoke-tested executor image");
     for (const found of [download, load]) { expect(found).toBeGreaterThan(builderIndex); expect(found).toBeLessThan(awsIndex); expect(steps[found]!.if).toBe("vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'"); }
@@ -362,13 +354,15 @@ describe("release workflow", () => {
     expect(loadRun.indexOf("docker load")).toBeLessThan(loadRun.indexOf('docker image inspect --format \'{{.Id}}\' agentx-executor:candidate'));
     expect(awsIndex).toBeLessThan(pushIndex);
     expect(builderIndex).toBeLessThan(pushIndex);
-    expect(images["runs-on"]).toBe("blacksmith-4vcpu-ubuntu-2404-arm");
+    expect(images["runs-on"]).toBe("blacksmith-4vcpu-ubuntu-2404");
     // The executor branch of the push step tags and pushes the loaded image, only if it is still the tested image ID; it never builds the executor.
     const push = text(steps[pushIndex]!);
     expect(steps[pushIndex]!.env?.EXECUTOR_IMAGE_ID).toBe("${{ needs.executor-build.outputs.image_id }}");
-    const branch = push.slice(push.indexOf('if [ "$image" = executor ]; then'), push.indexOf("else\n"));
+    // The worker is pushed the same way (its own build job, PR-3b); the one prebuilt branch serves both, each against its own tested image ID.
+    const branch = push.slice(push.indexOf('if [ "$image" = executor ] || [ "$image" = worker ]; then'), push.indexOf("else\n"));
     expect(branch).not.toContain("docker buildx build");
-    expect(branch).toContain('"$EXECUTOR_IMAGE_ID"');
+    expect(branch).toContain('tested_id="$EXECUTOR_IMAGE_ID"');
+    expect(branch).toContain('tested_id="$WORKER_IMAGE_ID"');
     expect(branch.indexOf("docker image inspect")).toBeLessThan(branch.indexOf("docker tag"));
     expect(branch.indexOf("docker tag")).toBeLessThan(branch.indexOf('docker push "$repo:$VERSION"'));
     expect(branch).toContain("digest=$(docker push");

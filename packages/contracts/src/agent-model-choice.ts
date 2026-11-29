@@ -12,9 +12,16 @@ import { OrgIdSchema } from "./company-scope.js";
 import type { ModelIdentifier } from "./models-node.js";
 
 /** A gateway model name: legacy Claude/Bedrock names or an exact OpenRouter vendor/model ID. No URL, spaces or separators. */
-export const AGENT_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62})$/u;
-/** The most models one company's list may hold. */
-export const OFFERED_AGENT_MODELS_MAX = 64;
+export const AGENT_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$/u;
+/** The most models one company's list may hold: OpenRouter's live list is several hundred. */
+export const OFFERED_AGENT_MODELS_MAX = 512;
+/**
+ * The most bytes the offered list's JSON may take, from the schema's own worst case: one entry is at most about 1.7 KiB (a 160-character model and identity id, two 512-character identity
+ * strings, every optional fact), so 512 entries plus 64 reviewer rows and the envelope fit under this. The readers (broker, CLI) read up to it and a test builds the worst case.
+ */
+export const OFFERED_AGENT_MODELS_BODY_MAX_BYTES = 512 * 2_048 + 64 * 512 + 4_096;
+/** The most hosted reviewer models one list may name (a review reserves its whole ceiling up front, so this stays the short curated cap). */
+export const REVIEWER_ACCESS_MODELS_MAX = 64;
 
 /** The most a model's list price may be, in US dollars per million tokens. */
 export const OFFERED_PRICE_USD_MAX = 10_000;
@@ -25,8 +32,18 @@ const UsdPerMillion = z.number().finite().min(0).max(OFFERED_PRICE_USD_MAX);
  * and the broker never stores it (stored-agent-model-choice.ts keeps the names only).
  */
 export const OfferedModelPriceSchema = z.object({ inputUsdPerMillion: UsdPerMillion, outputUsdPerMillion: UsdPerMillion }).strict();
-export const OfferedAgentModelSchema = z.object({ model: z.string().regex(AGENT_MODEL_NAME), price: OfferedModelPriceSchema.optional(), identity: GatewayModelIdentitySchema.optional() }).strict().superRefine((entry, context) => {
+/** The model's own limits, from the live OpenRouter list: its context window and its longest answer, in tokens. Code prefers them to its built-in guesses for a model it does not know. */
+export const OfferedModelLimitsSchema = z.object({ contextWindow: z.number().int().min(1).max(10_000_000), maxOutputTokens: z.number().int().min(1).max(10_000_000) }).strict();
+/**
+ * Optional facts about a live OpenRouter model (all additive; a gateway that sends none answers exactly as before): `priceKnown: false` in place of `price` (OpenRouter lists no price, as for a router),
+ * `free` (a `:free` model: rate-limited, and the provider may keep prompts), `tested` (one of the models Rovara proved by hand), `limits`.
+ */
+export const OfferedAgentModelSchema = z.object({
+  model: z.string().regex(AGENT_MODEL_NAME), price: OfferedModelPriceSchema.optional(), identity: GatewayModelIdentitySchema.optional(),
+  priceKnown: z.literal(false).optional(), free: z.literal(true).optional(), tested: z.literal(true).optional(), limits: OfferedModelLimitsSchema.optional(),
+}).strict().superRefine((entry, context) => {
   if (entry.model.includes("/") ? entry.identity === undefined || entry.identity.modelId !== entry.model : entry.identity !== undefined) context.addIssue({ code: "custom", path: ["identity"], message: "a routed model requires its exact connected identity" });
+  if (entry.priceKnown === false && entry.price !== undefined) context.addIssue({ code: "custom", path: ["priceKnown"], message: "a model has a price or an unknown price, not both" });
 });
 export type OfferedAgentModel = z.infer<typeof OfferedAgentModelSchema>;
 
@@ -38,7 +55,7 @@ export const OfferedAgentModelsSchema = z.object({
   reviewerAccess: z.object({
     companyId: OrgIdSchema,
     companyLimitUsd: z.number().finite().min(0).max(1_000_000),
-    models: z.array(z.object({ model: z.string().regex(AGENT_MODEL_NAME), provider: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u) }).strict()).max(OFFERED_AGENT_MODELS_MAX),
+    models: z.array(z.object({ model: z.string().regex(AGENT_MODEL_NAME), provider: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u) }).strict()).max(REVIEWER_ACCESS_MODELS_MAX),
   }).strict().optional(),
 }).strict().superRefine((list, context) => {
   if (new Set(list.models.map((entry) => entry.model)).size !== list.models.length) context.addIssue({ code: "custom", path: ["models"], message: "a model is listed once" });

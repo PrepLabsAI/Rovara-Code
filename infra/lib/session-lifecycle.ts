@@ -20,7 +20,7 @@ import {
   aws_stepfunctions as sfn,
 } from "aws-cdk-lib";
 import { Construct } from "constructs";
-import { MACHINE_LAUNCH_AMI_PARAMETERS, MACHINE_LAUNCH_INSTANCE_TYPES, WORKER_SETTING_PARAMETERS } from "@agentx/contracts";
+import { MACHINE_LAUNCH_INSTANCE_TYPES, QUALIFIED_AMI_SETTING_NAME, WORKER_SETTING_PARAMETERS } from "@agentx/contracts";
 import { packagedFunction } from "./control-plane.js";
 import { EC2_WORKER_AMI_PARAMETER } from "./ec2-workers.js";
 import type { AgentXNaming } from "./naming.js";
@@ -78,7 +78,7 @@ export class SessionLifecycle extends Construct {
 
     // AUTOREQUALIFY AR-4: written by the requalifier (never by this construct's principals); read by
     // the provisioner (to launch from it) and the reconciler (to recycle workers on another AMI).
-    const workerAmiParameterName = `${naming.ec2.workerSettingsPrefix}worker-qualified-ami`;
+    const workerAmiParameterName = `${naming.ec2.workerSettingsPrefix}${QUALIFIED_AMI_SETTING_NAME}`;
     const workerAmiParameterArn = `arn:${Aws.PARTITION}:ssm:${Aws.REGION}:${Aws.ACCOUNT_ID}:parameter${workerAmiParameterName}`;
     const settingParameterArns = Object.values(WORKER_SETTING_PARAMETERS).map((name) =>
       `arn:${Aws.PARTITION}:ssm:${Aws.REGION}:${Aws.ACCOUNT_ID}:parameter${naming.ec2.workerSettingsPrefix}${name}`);
@@ -130,7 +130,7 @@ export class SessionLifecycle extends Construct {
         sid: "LaunchFromTemplate",
         actions: ["ec2:RunInstances"],
         resources: [ec2Arn("instance/*")],
-        // DEC 254zb: a worker launches only as one of the machine size rows' types (the template's own m6g.large among them), whatever the input says.
+        // DEC 254zb: a worker launches only as one of the machine size rows' types (the template's own m6i.large among them), whatever the input says.
         conditions: {
           ArnEquals: { "ec2:LaunchTemplate": ec2Arn(`launch-template/${launchTemplateId.valueAsString}`) },
           StringEquals: { "ec2:InstanceType": [...MACHINE_LAUNCH_INSTANCE_TYPES] },
@@ -148,8 +148,8 @@ export class SessionLifecycle extends Construct {
       new iam.PolicyStatement({
         sid: "ResolveWorkerAmi",
         actions: ["ssm:GetParameters", "ssm:GetParameter"],
-        // The x86 public AMI parameter: an x86 machine size boots `resolve:ssm:` of it, which EC2 resolves with the caller's permission.
-        resources: [EC2_WORKER_AMI_PARAMETER, MACHINE_LAUNCH_AMI_PARAMETERS.x86_64].map((name) => `arn:${Aws.PARTITION}:ssm:${Aws.REGION}::parameter${name}`),
+        // The launch template's public x86 AMI parameter: EC2 resolves its `resolve:ssm:` with the caller's permission.
+        resources: [`arn:${Aws.PARTITION}:ssm:${Aws.REGION}::parameter${EC2_WORKER_AMI_PARAMETER}`],
       }),
       new iam.PolicyStatement({
         sid: "ReadQualifiedWorkerAmi",

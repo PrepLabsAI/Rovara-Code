@@ -51,6 +51,17 @@ describe("EC2 session lifecycle infrastructure (issue #83)", () => {
     expect(withBootScript).toHaveLength(1);
   }, 240_000);
 
+  // N4 (MEASURE): every Lambda here that can start a provisioning asks the size picker, which reads the workspace and the project's measured runs and writes its note in the State table.
+  // A denial is not fatal (the standard size launches, `machine_size.pick_failed` is logged), but it would silently turn the picker off, so each role must hold the three actions.
+  it("lets the step Lambda, the reaper and the reconciler read and write the State table rows the size picker uses", () => {
+    for (const prefix of ["SessionsSteps", "SessionsReaper", "SessionsReconciler"]) {
+      const [, lambda] = ofType("AWS::Lambda::Function").find(([id]) => id.startsWith(prefix))!;
+      const roleId = (lambda.Properties.Role as { "Fn::GetAtt": [string] })["Fn::GetAtt"][0];
+      const granted = actions(roleStatements(roleId));
+      for (const action of ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]) expect(granted, `${prefix} ${action}`).toContain(action);
+    }
+  });
+
   it("lets the step Lambda read only the worker settings and the signing key's public key", () => {
     const roleId = (resources[stepsId()]!.Properties.Role as { "Fn::GetAtt": [string] })["Fn::GetAtt"][0];
     const statements = roleStatements(roleId);
@@ -95,27 +106,26 @@ describe("EC2 session lifecycle infrastructure (issue #83)", () => {
     const statements = roleStatements(roleId);
     const launch = statements.find((s) => s.Sid === "LaunchFromTemplate")!;
     expect(Object.keys(launch.Condition!).sort()).toEqual(["ArnEquals", "StringEquals"]);
-    expect(launch.Condition!.StringEquals).toEqual({ "ec2:InstanceType": ["m6g.large", "m6g.xlarge", "m6g.2xlarge", "m6g.4xlarge", "m6g.8xlarge", "m6i.large", "m6i.xlarge", "m6i.2xlarge", "m6i.4xlarge", "m6i.8xlarge"] });
-    // DEC 254zr: exactly the ten types, no wildcard, no duplicate, nothing outside the m6g and m6i families up to 8xlarge.
+    expect(launch.Condition!.StringEquals).toEqual({ "ec2:InstanceType": ["m6i.large", "m6i.xlarge", "m6i.2xlarge", "m6i.4xlarge", "m6i.8xlarge"] });
+    // DEC 254zr: exactly the five types, no wildcard, no duplicate, nothing outside the m6i family up to 8xlarge (every Rovara machine is x86).
     const types = (launch.Condition!.StringEquals as Record<string, unknown>)["ec2:InstanceType"] as string[];
-    expect(types).toHaveLength(10);
-    expect(new Set(types).size).toBe(10);
-    for (const type of types) expect(type).toMatch(/^m6[gi]\.(large|xlarge|2xlarge|4xlarge|8xlarge)$/u);
+    expect(types).toHaveLength(5);
+    expect(new Set(types).size).toBe(5);
+    for (const type of types) expect(type).toMatch(/^m6i\.(large|xlarge|2xlarge|4xlarge|8xlarge)$/u);
     expect(launch.Resource).toEqual({ "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":ec2:", { Ref: "AWS::Region" }, ":", { Ref: "AWS::AccountId" }, ":instance/*"]] });
     // Every grant that can create an instance carries the type condition: no other RunInstances statement names instance/*.
     const instanceGrants = statements.filter((s) => [s.Action].flat().includes("ec2:RunInstances") && JSON.stringify(s.Resource).includes("instance/*"));
     expect(instanceGrants.map((s) => s.Sid)).toEqual(["LaunchFromTemplate"]);
   });
 
-  it("lets the provisioner resolve exactly the two public Amazon Linux AMI parameters, arm64 and x86_64", () => {
+  it("lets the provisioner resolve exactly one public Amazon Linux AMI parameter, the x86_64 one the launch template names", () => {
     const [, machine] = ofType("AWS::StepFunctions::StateMachine").find(([id]) => id.startsWith("SessionsProvisioner"))!;
     const roleId = (machine.Properties.RoleArn as { "Fn::GetAtt": [string] })["Fn::GetAtt"][0];
     const resolve = roleStatements(roleId).find((s) => s.Sid === "ResolveWorkerAmi")!;
     expect([resolve.Action].flat().sort()).toEqual(["ssm:GetParameter", "ssm:GetParameters"]);
     const resources = [resolve.Resource].flat().map((r) => JSON.stringify(r));
-    expect(resources).toHaveLength(2);
-    expect(resources[0]).toContain("::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64\"");
-    expect(resources[1]).toContain("::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64\"");
+    expect(resources).toHaveLength(1);
+    expect(resources[0]).toContain("::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64\"");
     for (const resource of resources) expect(resource).not.toContain("*");
   });
 
@@ -206,7 +216,7 @@ describe("EC2 session lifecycle infrastructure (issue #83)", () => {
   });
 
   describe("pinned worker AMI (AUTOREQUALIFY AR-4)", () => {
-    const PARAMETER = "/agentx/production/worker-qualified-ami";
+    const PARAMETER = "/agentx/production/worker-qualified-ami-x86";
     const readGrants = (roleId: string) => roleStatements(roleId).filter((st) => [st.Action].flat().some((a) => a.startsWith("ssm:")) && JSON.stringify(st.Resource).includes("worker-qualified-ami"));
     const machineRoleId = (name: string) => {
       const [, machine] = ofType("AWS::StepFunctions::StateMachine").find(([id]) => id.startsWith(`Sessions${name}`))!;

@@ -68,13 +68,14 @@ export function companyEngineModelRoute(input: { store: EngineModelRowReader; co
 /** Reads the models the gateway offers one company (the HTTP reader's `offered`, or the admin read's function). The answer is checked against the contract here. */
 export type EngineModelOfferedReader = (companyId: OrgId) => Promise<unknown>;
 
-/** The gateway's offered model ids for the company, in the gateway's order; throws (no cause) when the list cannot be read or is not the contract. */
+/** The gateway's offered model ids for the company (the models the engine model may be), in the gateway's order; throws (no cause) when the list cannot be read or is not the contract. */
 export async function offeredEngineModels(reader: EngineModelOfferedReader, companyId: OrgId): Promise<string[]> {
   let answer: unknown;
   try { answer = await reader(companyId); } catch { throw new Error("offered"); }
   const parsed = OfferedAgentModelsSchema.safeParse(answer);
   if (!parsed.success) throw new Error("offered");
-  return parsed.data.models.map((entry) => entry.model);
+  // A vendor/model:variant name (OpenRouter's `:free`) is not offered here: the stack's own model pattern (CORE_AGENT_MODEL_PATTERN) has no ":" for such names, so a company could pick it and be refused.
+  return parsed.data.models.map((entry) => entry.model).filter((model) => !(model.includes("/") && model.includes(":")));
 }
 
 /**

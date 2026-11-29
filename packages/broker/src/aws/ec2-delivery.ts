@@ -1,4 +1,4 @@
-import { GROUNDING_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE, SETUP_CARRY_OVER_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
+import { GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, SETUP_CARRY_OVER_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
 import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
 import { MACHINE_GONE_WORDS, type MachineToCheck, type MachineVerifier } from "./machine-check.js";
@@ -60,11 +60,15 @@ const WORKER_PORT = 8080;
 /** A token outlives one delivery attempt and nothing more (design in #76). */
 const TOKEN_LIFETIME_SECONDS = 60;
 export const STARTING_COMPUTE_MESSAGE = "Starting workspace compute";
-/** DEC 254zb: what a task is told when its worker runs on the default size instead of the project's chosen one. Fixed words per reason. */
-export const MACHINE_FALLBACK_MESSAGES = {
-  "size-unavailable": "The chosen machine size wasn't available, so this task runs on the standard size (ARM, 2 vCPU, 8 GB).",
-  "x86-unavailable": "x86 machines aren't available on this install yet, so this task runs on the standard size (ARM, 2 vCPU, 8 GB).",
-} as const satisfies Record<MachineFallback, string>;
+/**
+ * DEC 254zb: what a task is told when its worker runs on the default size instead of the project's chosen one. Fixed words per reason; the size named is the one the worker
+ * launched as (its recorded instance type, read from the same table the launch uses), never a literal, and left out when the type is not one of the rows.
+ */
+export function machineFallbackMessage(reason: MachineFallback, launchedInstanceType?: string): string {
+  const size = machineLabelOfInstanceType(launchedInstanceType);
+  const words = { "size-unavailable": "The chosen machine size wasn't available, so this task runs on a smaller size" } as const satisfies Record<MachineFallback, string>;
+  return `${words[reason]}${size === undefined ? "" : ` (${size})`}.`;
+}
 
 /** "MACHINE_GONE": EC2 says the row's machine is not the one at its address (machine-check.ts); nothing was sent, the row is marked lost and the operation already failed with the fixed words. The message is done. */
 export type Ec2Delivery = "DELIVERED" | "WAITING_FOR_SESSION" | "WAITING_FOR_TASK_ACCESS" | "MACHINE_GONE";
@@ -128,7 +132,7 @@ export function createEc2Delivery(dependencies: Ec2DeliveryDependencies) {
     };
     if (invocation.kind === "project-setup-smoke" && await guardCurrentAuthority() === "PARKED") return "WAITING_FOR_TASK_ACCESS";
     let binding: Ec2RuntimeBinding | undefined;
-    let session: { ready: true; generation: number; privateIp: string; instanceId?: string | undefined; subnetId?: string | undefined; machineFallback?: MachineFallback } | { ready: false; generation: number; state: string };
+    let session: { ready: true; generation: number; privateIp: string; instanceId?: string | undefined; subnetId?: string | undefined; instanceType?: string | undefined; machineFallback?: MachineFallback } | { ready: false; generation: number; state: string };
     if (invocation.kind === "project-setup-smoke") {
       if (dependencies.projectSetupSessions === undefined || dependencies.projectSetupBinding === undefined) {
         throw deliveryRefusal("RUNTIME_UNAVAILABLE", "project setup session transport is not configured");
@@ -151,7 +155,7 @@ export function createEc2Delivery(dependencies: Ec2DeliveryDependencies) {
     }
     // DEC 254zb: a task step whose worker runs on the default size instead of its project's choice says so (fixed words; a note that cannot be written never stops the step).
     if (invocation.kind === "task" && session.machineFallback !== undefined && dependencies.machineNote !== undefined) {
-      await dependencies.machineNote(record, MACHINE_FALLBACK_MESSAGES[session.machineFallback]).catch(() => undefined);
+      await dependencies.machineNote(record, machineFallbackMessage(session.machineFallback, session.instanceType)).catch(() => undefined);
     }
     if (await guardCurrentAuthority() === "PARKED") return "WAITING_FOR_TASK_ACCESS";
     const sent = await forWorker(invocation, `http://${session.privateIp}:${WORKER_PORT}/ping`, dependencies.workerFeatures);

@@ -71,7 +71,7 @@ describe("the copy script", () => {
 
   const index = JSON.stringify({ manifests: [{ digest: `sha256:${"a".repeat(64)}`, platform: { os: "linux", architecture: "arm64" } }, { digest: `sha256:${"b".repeat(64)}`, platform: { os: "linux", architecture: "amd64" } }] });
   const good: MirrorRegistry = { digest: (reference) => `sha256:${reference.includes("@sha256:") ? digestOf(reference) : steps.find((step) => step.target === reference)!.digest.slice(7)}\n`, manifest: () => index };
-  it("verifies only when every copy answers by its pinned digest, its tag points there, and its index lists arm64 and amd64", () => {
+  it("verifies only when every copy answers by its pinned digest, its tag points there, and its index lists amd64 (the one platform a Rovara machine pulls)", () => {
     const passed = verifyMirror(steps, good);
     expect(passed.ok).toBe(true);
     expect(passed.lines.every((line) => line.startsWith("OK  "))).toBe(true);
@@ -80,9 +80,9 @@ describe("the copy script", () => {
     ["a copy missing", { ...good, digest: (reference: string) => { if (reference.includes("mysql")) throw new Error("not found"); return good.digest(reference); } }],
     ["a tag on another digest", { ...good, digest: (reference: string) => (reference.includes(":8-") ? `sha256:${"0".repeat(64)}` : good.digest(reference)) }],
     ["a copy that answers another digest", { ...good, digest: (reference: string) => (reference.includes("redis") && reference.includes("@") ? `sha256:${"0".repeat(64)}` : good.digest(reference)) }],
-    ["an index without arm64", { ...good, manifest: () => JSON.stringify({ manifests: [{ platform: { os: "linux", architecture: "amd64" } }] }) }],
+    ["an index without amd64", { ...good, manifest: () => JSON.stringify({ manifests: [{ digest: `sha256:${"a".repeat(64)}`, platform: { os: "linux", architecture: "arm64" } }] }) }],
     ["an unreadable index", { ...good, manifest: () => "not json" }],
-    ["a platform image missing from the copy", { ...good, digest: (reference: string) => { if (reference.endsWith(`@sha256:${"a".repeat(64)}`)) throw new Error("manifest unknown"); return good.digest(reference); } }],
+    ["a platform image missing from the copy", { ...good, digest: (reference: string) => { if (reference.endsWith(`@sha256:${"b".repeat(64)}`)) throw new Error("manifest unknown"); return good.digest(reference); } }],
   ])("fails on %s", (_name, registry) => {
     const result = verifyMirror(steps, registry);
     expect(result.ok).toBe(false);

@@ -63,9 +63,8 @@ import { META, developerRecordKeyedBy, endedByAdmin, methodSince, startedBeforeM
 import type { ChatGptConnections } from "../chatgpt/connections.js";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import type { DeveloperTaskActions } from "./developer-task-actions.js"; import type { ClientProjectNaming } from "./company-project-names.js";
-import { MACHINE_SIZE_ROWS, MACHINE_STORED_ONLY_LINE } from "@agentx/contracts";
-import { machineSizeEnabled, machineCard, setMachineChoice } from "../core/test-env/machine-size.js";
-import { testEnvironmentView } from "../core/test-env/local-view.js";
+import { machineReasonWords } from "@agentx/contracts";
+import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { environmentRoute } from "./environment-routes.js";
@@ -97,7 +96,7 @@ import {
 import { PEOPLE_CONFIRM_PAGE } from "./people-confirm-web.js";
 import { PEOPLE_CONFIRM_API } from "./people-confirm-web.js";
 import { createPeopleConfirmWeb } from "./people-confirm-web.js";
-import { grantMay, roleMay } from "../developer/role-may.js";
+import { grantMay, holdsAdministratorGrant, roleMay, taskMay } from "../developer/role-may.js";
 export type { ChannelMembersInvokeResult, SignInClientRegistry };
 
 export interface DeveloperApiConfiguration {
@@ -1383,8 +1382,17 @@ function buildClientDeveloperCaller(
   };
 }
 
-/** The caller of a developer route: the Rovara CLI's token, or a sign-in client's with the route's scope (or full access). Exported for its tests. */
+/**
+ * The caller of a developer route: the Rovara CLI's token, or a sign-in client's with the route's scope (or full access). A row the route table marks `webAppOnly` is for the Rovara web app's own sign-in client
+ * only: the CLI's token, a scoped client and another full-access client are refused here, for every row, so no handler can forget it. Exported for its tests.
+ */
 export async function authenticateCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true } = {}): Promise<DeveloperCaller> {
+  const caller = await authenticateAnyCaller(deps, authorization, route, options);
+  if (route.webAppOnly === true && caller.webApp !== true) throw agentXError("FORBIDDEN", "This is changed on the Rovara website, not from a tool.");
+  return caller;
+}
+
+async function authenticateAnyCaller(deps: DeveloperRouteDependencies, authorization: string | undefined, route: DevRoute, options: { companyless?: true }): Promise<DeveloperCaller> {
   const azp = unverifiedBearerAzp(authorization);
   // A client with neither a scope nor full access is refused as before: its tokens are never Rovara's (401).
   const client = typeof azp !== "string" || azp === AGENTX_CLI_CLIENT_ID ? undefined : await signInClientOf(deps, azp);
@@ -1543,7 +1551,7 @@ async function resolveSetupStatusPermissions(
   const membership = companyId === undefined ? undefined : await deps.companies?.membershipOf?.(person.developerId);
   const role = membership !== undefined && membership.companyId === companyId ? membership.role : undefined;
   const own = await projectGrant({ ...memberActions(deps), documentClient: scopeClient }, project, person.developerId, requireNamedCompany(companyId));
-  const projectAdmin = own?.role === "administrator";
+  const projectAdmin = holdsAdministratorGrant(own?.role);
   const mayChange = (companyId === undefined && person.administrator) || grantMay(role, "project.setup.skip", { name: project, role: own?.role });
   return { role, projectAdmin, mayChange };
 }
@@ -2349,8 +2357,7 @@ export function developerTaskRouteDependencies(
       if (reader === undefined) return own;
       const membership = await reader.membershipOf?.(caller.developerId);
       if (membership === undefined) return own && await reader.companyOf(caller.developerId) === taskCompanyId(task);
-      return membership.companyId === taskCompanyId(task)
-        && (own || membership.role === "owner" || membership.role === "admin");
+      return membership.companyId === taskCompanyId(task) && taskMay(membership.role, "task.money.view", own ? "requester" : undefined);
     },
     issuer: deps.developer.issuer,
     actions: deps.tasks!,
@@ -2706,25 +2713,29 @@ async function applyMachineSizeChoice(
   requireMachineSizeRole(companyAdmin, grantMay(undefined, "project.machine_size", { name: project, role: own?.role }));
   const body = jsonBody(request);
   const rowId = body !== null && typeof body === "object" ? (body as Record<string, unknown>)["rowId"] : undefined;
-  if (typeof rowId !== "string" || !MACHINE_SIZE_ROWS.some((row) => row.id === rowId)) throw agentXError("CONFIG_INVALID", "Choose one of the listed machine sizes");
+  if (typeof rowId !== "string" || !CHOOSABLE_MACHINE_ROWS.some((row) => row.id === rowId)) throw agentXError("CONFIG_INVALID", "Choose one of the listed machine sizes");
   await setMachineChoice(testEnvDeps, { orgId, project, rowId });
   logDeveloperEvent({ event: "project.machine_size_chosen", companyId: orgId, by: caller.developerId, project, rowId });
 }
 
-function formatMachineSizeResponse(card: Awaited<ReturnType<typeof machineCard>>) {
+/** What the machine-size page reads. The first five fields keep the shape the page has always read (`suggestedSize`: what Rovara would pick by itself; `currentSize`: the project's choice, if any); `pick` is what the next task gets, with its reason in words. */
+function formatMachineSizeResponse(view: MachineSizeView) {
   return {
-    measuredPeakMemoryMiB: card?.measuredPeakMemoryMiB ?? null,
-    testTimeMs: card?.testTimeMs ?? null,
-    suggestedSize: card?.suggestedRowId ?? null,
-    currentSize: card?.chosenRowId ?? null,
-    storedOnlyLine: MACHINE_STORED_ONLY_LINE,
-    choices: card?.choices ?? [],
+    measuredPeakMemoryMiB: view.measured.peakMemoryMiB,
+    testTimeMs: view.measured.wallMs,
+    suggestedSize: view.auto.rowId,
+    currentSize: view.override,
+    storedOnlyLine: MACHINE_SIZE_LINE,
+    choices: view.choices,
+    pick: { size: view.pick.rowId, reason: view.pick.reason, reasonWords: machineReasonWords(view.pick.rowId, view.pick.reason) },
+    measuredRuns: view.measured.runs,
   };
 }
+/** Kept under its old name for the page that reads it; it says what is true now: the size is used. */
+const MACHINE_SIZE_LINE = "The next task of this project starts on the size shown as the pick. A chosen size is always used.";
 
-/** Hosted TE-C5 read and page-only stored choice. A selection is a project setting; it never changes a worker launch or task estimate. */
+/** Hosted read and page-only choice of a project's machine size. A choice is the project's one size setting and is used by the next task. */
 async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string): Promise<unknown> {
-  if (!machineSizeEnabled()) throw agentXError("NOT_AVAILABLE_HERE", "Machine size suggestions are not set up here.");
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (request.method === "POST") requireMachineSizePage(caller);
   const project = decodeClientProjectName(rawProject);
@@ -2734,9 +2745,7 @@ async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: Deve
   const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
   const testEnvDeps = { store, now: deps.now };
   if (request.method === "POST") await applyMachineSizeChoice(deps, testEnvDeps, caller, orgId, companyId, project, request);
-  const view = await testEnvironmentView(testEnvDeps, orgId, project);
-  const card = await machineCard(testEnvDeps, orgId, project, view.proposal?.digest ?? view.approved?.digest);
-  return formatMachineSizeResponse(card);
+  return formatMachineSizeResponse(await machineSizeView(testEnvDeps, orgId, project));
 }
 
 /** ENVREC: `GET .../environment` (any member who may use the project) and `PUT .../environment/{repo}` (the project's administrator, or a live company owner or admin). */
@@ -2946,6 +2955,14 @@ function wrapTaskDepsForCompanyReads(taskDeps: DeveloperTaskRouteDependencies, s
   };
 }
 
+/**
+ * Whether a checked task read shows a task's cost: the task is of the caller's company, and the caller is a company owner or admin or the task's requester. A deployment that reads no membership (`role` undefined) has
+ * always let the requester alone decide: the role defaults to a member's, as `grantMay` does, never to an admin's.
+ */
+export function checkedTaskMoneyVisible(role: unknown, companyId: string | undefined, developerId: string): (task: DeveloperTaskRecord) => Promise<boolean> {
+  return async (task) => recordInCompany(task, companyId) && taskMay(role ?? "member", "task.money.view", taskOwnerView(task)?.developerId === developerId ? "requester" : undefined);
+}
+
 async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   if (deps.tasks === undefined) throw agentXError("NOT_FOUND", "developer tasks are not set up in this deployment");
   const checked = isCheckedTaskRead(request, url);
@@ -2963,8 +2980,7 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   const companyId = checked || commenting ? await resolveCompany(checkedCompanies, caller.developerId) : undefined;
   const taskDeps = developerTaskRouteDependencies(scope === undefined ? deps : { ...deps, documentClient: scope.client }, caller);
   if (checked && companies !== undefined) {
-    taskDeps.taskMoneyVisible = async (task) => recordInCompany(task, companyId)
-      && (taskOwnerView(task)?.developerId === caller.developerId || membership?.role === "owner" || membership?.role === "admin");
+    taskDeps.taskMoneyVisible = checkedTaskMoneyVisible(membership?.role, companyId, caller.developerId);
   }
   const checkedDeps = wrapTaskDepsForCompanyReads(taskDeps, scope);
   const result = await routeDeveloperTaskRequest({

@@ -2,6 +2,7 @@
 export * from "./capabilities.js";
 export * from "./environment-scan.js";
 export * from "./environment-session.js";
+export * from "./company-records.js";
 export * from "./environment.js";
 export * from "./errors.js";
 export * from "./events/index.js";

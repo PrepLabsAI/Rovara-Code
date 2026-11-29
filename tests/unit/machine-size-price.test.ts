@@ -5,8 +5,6 @@ import { MACHINE_HOURLY_USD, MACHINE_LAUNCH_TYPES, MACHINE_SIZE_ROWS, machineCos
 describe("machine size price", () => {
 
   it.each([
-    ["arm64-2-8", 84_700], ["arm64-4-16", 169_400], ["arm64-8-32", 338_800],
-    ["arm64-16-64", 677_600], ["arm64-32-128", 1_355_200],
     ["x86_64-2-8", 105_600], ["x86_64-4-16", 211_200], ["x86_64-8-32", 422_400],
     ["x86_64-16-64", 844_800], ["x86_64-32-128", 1_689_600],
   ])("estimates one hour of %s at the list price plus 10%% (%i micros)", (rowId, micros) => {
@@ -15,14 +13,19 @@ describe("machine size price", () => {
   });
 
   it("rounds a minute up to whole micros and is never below the list price", () => {
-    // m6g.large: 77,000 micros an hour; 1,283.33 a minute at list, 1,411.67 with the margin -> 1,412.
-    expect(machineCost("arm64-2-8", "us-east-1", 1)).toEqual({ micros: 1412, currency: "USD" });
+    // m6i.large: 96,000 micros an hour; 1,600 a minute at list, 1,760 with the margin.
+    expect(machineCost("x86_64-2-8", "us-east-1", 1)).toEqual({ micros: 1760, currency: "USD" });
     for (const row of MACHINE_SIZE_ROWS) for (const minutes of [1, 7, 59, 61, 10_080]) {
       const cost = machineCost(row.id, "us-east-1", minutes)!;
       expect(Number.isInteger(cost.micros)).toBe(true);
       const list = Object.entries(MACHINE_HOURLY_USD).find(([type]) => type === MACHINE_LAUNCH_TYPES[row.id]!.instanceType)![1];
       expect(cost.micros).toBeGreaterThanOrEqual(Math.ceil((list * 1_000_000 * minutes) / 60));
     }
+  });
+
+  it("prices only x86 machines: every row launches an m6i type and no Graviton price is kept", () => {
+    expect(MACHINE_SIZE_ROWS.map((row) => MACHINE_LAUNCH_TYPES[row.id]!.instanceType)).toEqual(["m6i.large", "m6i.xlarge", "m6i.2xlarge", "m6i.4xlarge", "m6i.8xlarge"]);
+    expect(Object.keys(MACHINE_HOURLY_USD).sort()).toEqual(["m6i.2xlarge", "m6i.4xlarge", "m6i.8xlarge", "m6i.large", "m6i.xlarge"]);
   });
 
   it("has cost words for every row, none for an unknown size, and never claims it is a charge", () => {
@@ -32,8 +35,8 @@ describe("machine size price", () => {
 
   it.each([
     ["an unknown size", "p5.48xlarge", "us-east-1", 60], ["an inherited name", "toString", "us-east-1", 60], ["no size", undefined, "us-east-1", 60],
-    ["an unpriced region", "arm64-2-8", "eu-west-1", 60], ["no region", "arm64-2-8", undefined, 60],
-    ["zero minutes", "arm64-2-8", "us-east-1", 0], ["a fraction", "arm64-2-8", "us-east-1", 1.5], ["over a week", "arm64-2-8", "us-east-1", 10_081], ["NaN", "arm64-2-8", "us-east-1", Number.NaN],
+    ["an unpriced region", "x86_64-2-8", "eu-west-1", 60], ["no region", "x86_64-2-8", undefined, 60],
+    ["zero minutes", "x86_64-2-8", "us-east-1", 0], ["a fraction", "x86_64-2-8", "us-east-1", 1.5], ["over a week", "x86_64-2-8", "us-east-1", 10_081], ["NaN", "x86_64-2-8", "us-east-1", Number.NaN],
   ])("has no estimate (never $0) for %s", (_name, rowId, region, minutes) => {
     expect(machineCost(rowId, region, minutes)).toBeUndefined();
   });

@@ -24,7 +24,7 @@ describe("the keep-guard export", () => {
       LINEAR_CONNECTION: 1, LINEAR_WORKSPACE_BINDING: 1, LINEAR_PROJECT_TEAM: 1, ACCOUNT_LINK: 1, ACCOUNT_OF: 1,
       SLACK_CHANNEL_BINDING: 2, CHANNEL_BINDING: 1, SLACK_COMPANY_INSTALL: 1, SLACK_TEAM_COMPANY_CLAIM: 1,
       DEVELOPER_ORG_POINTER: 2, LEGACY_COMPANY: 1, LEGACY_MEMBER: 1, LEGACY_BAN: 1,
-      CLOUD_SETTINGS: 1, CLOUD_PROFILE: 1, CLOUD_AGENT_AI: 1, CLOUD_TRIAL: 1, CLOUD_GITHUB_TRIAL: 1, CLOUD_SPEND_LIMIT: 2,
+      CLOUD_SETTINGS: 1, CLOUD_PROFILE: 1, CLOUD_AGENT_AI: 1, CLOUD_TRIAL: 1, CLOUD_GITHUB_TRIAL: 1, CLOUD_SPEND_LIMIT: 2, CLOUD_INSTALL_PAUSE: 1,
       PRODUCT_KEY_DOC: 1, PRODUCT_KEY: 2, SECRET_DESCRIBED: 2, KMS_DESCRIBED: 1,
     });
     // Not exported: the task index beside DEVELOPER, usage, a person who is no longer a member, invites, pending changes, the other company.
@@ -97,7 +97,7 @@ describe("the keep-guard export", () => {
     await runExport(w.connections, { ...w.options, out });
     const cloud = parseLines<Row>(readFileSync(join(out, FILES.companies), "utf8"));
     expect(cloud.map((row) => `${row.pk} ${row.sk}`)).toEqual([
-      `COMPANY#${A} AGENT_AI`, `COMPANY#${A} PROFILE`, `COMPANY#${A} SETTINGS`, `COMPANY#${A} SPEND_LIMIT#PERSON#a`, `COMPANY#${A} SPEND_LIMIT#PROJECT#web`, `COMPANY#${A} TRIAL`, "GITHUBTRIAL#1001 TRIAL",
+      `COMPANY#${A} AGENT_AI`, `COMPANY#${A} PROFILE`, `COMPANY#${A} SETTINGS`, `COMPANY#${A} SPEND_LIMIT#PERSON#a`, `COMPANY#${A} SPEND_LIMIT#PROJECT#web`, `COMPANY#${A} TRIAL`, "GITHUBTRIAL#1001 TRIAL", "INSTALL#ROVARA_AI SETTING",
     ]);
   });
 
@@ -212,7 +212,7 @@ describe("the keep-guard export", () => {
     await w.cloud.put({ item: { pk, sk: "TRIAL", companyId: B, githubUserId: 1001 } });
     const out = outDirectory();
     const { snapshot } = await runExport(w.connections, { ...w.options, out });
-    expect(snapshot.companies.map((row) => row.sk)).toEqual(["AGENT_AI", "PROFILE", "SETTINGS", "SPEND_LIMIT#PERSON#a", "SPEND_LIMIT#PROJECT#web"]);
+    expect(snapshot.companies.map((row) => row.sk)).toEqual(["AGENT_AI", "PROFILE", "SETTINGS", "SPEND_LIMIT#PERSON#a", "SPEND_LIMIT#PROJECT#web", "SETTING"]);
     expect(snapshot.warnings).toContain("a CLOUD_TRIAL row names another company and was left out");
     const bare = await world();
     for (const sk of ["PROFILE", "TRIAL"]) await bare.cloud.delete({ key: { pk, sk } });
@@ -252,7 +252,7 @@ describe("the keep-guard export", () => {
     symlinkSync(join(process.cwd(), "scripts"), intoRepo);
     await expect(runExport(w.connections, { ...w.options, out: intoRepo, force: true })).rejects.toThrow(/inside a git repository/);
     const viaChild = join(intoRepo, "child");
-    expect(() => writeToDisk(viaChild, { state: [], signIn: [], companies: [], productKeys: [], secrets: [], kms: [], warnings: [] }, true)).toThrow(/inside a git repository/);
+    expect(() => writeToDisk(viaChild, { state: [], signIn: [], companies: [], productKeys: [], companyRecords: [], secrets: [], kms: [], warnings: [] }, true)).toThrow(/inside a git repository/);
     writeFileSync(join(empty, "x"), "1");
     await expect(runExport(w.connections, { ...w.options, out: empty })).rejects.toThrow(/not empty/);
   });

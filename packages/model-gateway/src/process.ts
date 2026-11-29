@@ -36,6 +36,8 @@ import { createSignedTokenVerifier } from "./token.js";
 import { createEvalAuthorityHandler, EVAL_AUTHORITY_PATH, EVAL_AUTHORITY_TOKEN_KIND } from "./eval-authority.js";
 import { createEvalCapHandler, EVAL_CAP_PATH, EVAL_CAP_TOKEN_KIND } from "./eval-cap.js";
 import { createTaskEndedHandler, TASK_ENDED_PATH, TASK_ENDED_TOKEN_KIND } from "./task-ended-notice.js";
+import { COMPANY_RECORDS_PATH, COMPANY_RECORDS_TOKEN_KIND, createCompanyRecordsHandler } from "./company-records-route.js";
+import { CompanyRecords } from "./company-records.js";
 import { COMPANY_INSTRUCTIONS_PATH, COMPANY_INSTRUCTIONS_TOKEN_KIND, CompanyStoredInstructions, createCompanyInstructionsHandler, type CompanyInstructionsSource } from "./company-instructions.js";
 import { createOfferedModelsHandler, offeredModelPrice, OFFERED_MODELS_PATH, parseDisabledAgentModels, SERVICE_TOKEN_KIND } from "./offered-models.js";
 import { createUpkeepCapReadHandler, UPKEEP_CAP_READ_PATH, UPKEEP_CAP_READ_TOKEN_KIND } from "./upkeep-cap-read.js";
@@ -50,7 +52,8 @@ import { ProductEvalStages } from "./product-eval.js";
 import { createJwksReader, StaticInstallRegistry } from "./installs.js";
 import { SnapshotPriceSource } from "./price-index.js";
 import { PriceRefresher } from "./price-refresh.js";
-import { fetchAWS, fetchLiteLLM, fetchTransport } from "./price-sources.js";
+import { fetchAWS, fetchLiteLLM, fetchOpenRouterCatalog, fetchTransport } from "./price-sources.js";
+import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource, refreshOpenRouterCatalog } from "./openrouter-catalog.js";
 import { CALL_HARD_CEILING_MS, createAnthropicTransport, type ProviderKeys, type ProviderTransport } from "./provider.js";
 import { companyRoomMicros, DynamoReviewerGrants } from "./reviewer-grants.js";
 import { createSecretsManagerKeys, createStandaloneKeySource, ProviderKeyUnavailable, SECRET_ARN } from "./secrets.js";
@@ -79,7 +82,7 @@ export interface ServeConfig {
   region: string;
   port: number;
   install: InstallConfig;
-  tables: { meter: string; ledger: string; markers: string; prices: string; companies?: string };
+  tables: { meter: string; ledger: string; markers: string; prices: string; companies?: string; records?: string };
   anthropicKeySecret?: string;
   openaiKeySecret?: string;
   openrouterKeySecret?: string;
@@ -109,7 +112,8 @@ export interface ServeConfig {
 export interface BedrockByoConfig { brokerRoleArn: string; externalIdKeyArn: string }
 /** Rovara's AI (DEC 240): the allow-list (agent model to Bedrock id, the gateway's own region's geography) and the exempt companies. */
 export interface RovaraAiConfig { sourceId?: string; models: ReadonlyMap<string, string>; exempt: ReadonlySet<string> }
-export interface PriceFetchConfig { mode: "price-fetch"; region: string; tables: { prices: string } }
+/** `openRouterList`: fetch OpenRouter's public model list too. Set only when the install switched `openrouter` on (GATEWAY_AI_SOURCE_KINDS), so an install that has not (production) stays quiet. */
+export interface PriceFetchConfig { mode: "price-fetch"; region: string; tables: { prices: string }; openRouterList?: true }
 export type GatewayConfig = ServeConfig | PriceFetchConfig;
 
 /** A setting is missing or malformed. The message names the variable (a name, never a value). */
@@ -197,6 +201,13 @@ function readRouteTables(env: GatewayEnv, names: readonly [string, string, strin
   return { meter: table(meter), ledger: table(ledger), markers: table(markers) };
 }
 
+/** The price job's settings: it also fetches OpenRouter's public model list only when the install names the `openrouter` source kind. */
+function priceFetchConfig(env: GatewayEnv, region: string, prices: string): PriceFetchConfig {
+  let kinds: ReadonlySet<string>;
+  try { kinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
+  return { mode: "price-fetch", region, tables: { prices }, ...(kinds.has("openrouter") ? { openRouterList: true as const } : {}) };
+}
+
 export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
   const need: NeedEnv = (name, valid) => {
     const value = env[name];
@@ -207,7 +218,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
   const regionName = env.AWS_REGION !== undefined ? "AWS_REGION" : "AWS_DEFAULT_REGION";
   const region = need(regionName, (value) => /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/u.test(value));
   const prices = need(GATEWAY_ENV.pricesTable, (value) => TABLE.test(value));
-  if (mode === "price-fetch") return { mode, region, tables: { prices } };
+  if (mode === "price-fetch") return priceFetchConfig(env, region, prices);
   const port = Number(need(GATEWAY_ENV.port, (value) => /^\d{1,5}$/u.test(value) && Number(value) >= 1 && Number(value) <= 65535));
   const issuer = need(GATEWAY_ENV.installIssuer, (value) => { try { const url = new URL(value); return url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && url.href === value && !value.endsWith("/"); } catch { return false; } });
   // Pinned beside the issuer (TC-1: <iss>/.well-known/jwks.json), never another host.
@@ -228,6 +239,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     markers: table(GATEWAY_ENV.markersTable),
     prices,
     ...(hasCompanyTable ? { companies: table(GATEWAY_ENV.companyTable) } : {}),
+    ...(env[GATEWAY_ENV.companyRecordsTable] === undefined ? {} : { records: table(GATEWAY_ENV.companyRecordsTable) }),
   };
   // Off unless configured: the product settings all set or none (a partial set is a broken deploy, refused by name).
   const productSet = GATEWAY_PRODUCT_ENV.filter((name) => env[name] !== undefined);
@@ -287,7 +299,7 @@ export function readGatewayConfig(env: GatewayEnv): GatewayConfig {
     try { aiSourceKinds = parseAiSourceKinds(env[GATEWAY_ENV.aiSourceKinds]); } catch { throw new GatewayConfigError(GATEWAY_ENV.aiSourceKinds); }
   }
   // Every table distinct: no two meters, stores or the stage table may share rows.
-  const all = [tables.meter, tables.ledger, tables.markers, tables.prices, ...(tables.companies === undefined ? [] : [tables.companies]), ...(product === undefined ? [] : [product.keysTable, product.meter, product.ledger, product.markers, product.stages]), ...(learning === undefined ? [] : [learning.meter, learning.ledger, learning.markers]), ...(answers === undefined ? [] : [answers.meter, answers.ledger, answers.markers])];
+  const all = [tables.meter, tables.ledger, tables.markers, tables.prices, ...(tables.companies === undefined ? [] : [tables.companies]), ...(tables.records === undefined ? [] : [tables.records]), ...(product === undefined ? [] : [product.keysTable, product.meter, product.ledger, product.markers, product.stages]), ...(learning === undefined ? [] : [learning.meter, learning.ledger, learning.markers]), ...(answers === undefined ? [] : [answers.meter, answers.ledger, answers.markers])];
   if (new Set(all).size !== all.length) throw new GatewayConfigError(product === undefined ? GATEWAY_ENV.meterTable : learning === undefined ? GATEWAY_ENV.productMeterTable : answers === undefined ? GATEWAY_ENV.learningMeterTable : GATEWAY_ENV.answersMeterTable);
   return {
     mode, region, port, install: { issuer, jwksUrl, taskKids }, tables,
@@ -335,6 +347,8 @@ export const MAINTENANCE_MS = 5 * 60_000;
 export const HOLD_SWEEP_PER_PASS = 50;
 
 export interface ServeDependencies {
+  /** OPENROUTER-LIVE PR2: OpenRouter's public model list as the gateway holds it (default: read from the prices table). Loaded at start and every maintenance pass; nothing reads it for a price yet. */
+  openRouterCatalog?: Pick<OpenRouterCatalogSource, "reload">;
   /** The KMS client the deployed product key store opens keys with (default: aws-kms.ts with the task's credentials). */
   kms?: KmsLike & Partial<MacVerifier> & Partial<MacGenerator>;
   /** The HTTP the Bedrock broker and customer AssumeRole calls use (default: product-vertex-token.ts createTokenHttp, AWS STS hosts only). */
@@ -542,6 +556,9 @@ function buildAgentAiDependencies(input: {
   };
 }
 
+/** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
+const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });
+
 export async function startServe(config: ServeConfig, deps: ServeDependencies = {}): Promise<RunningGateway> {
   const log = deps.log ?? jsonLog();
   const now = deps.now ?? Date.now;
@@ -552,6 +569,9 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const priceStore = new DynamoPriceSnapshotStore(db, config.tables.prices);
   const prices = new SnapshotPriceSource(priceStore, { now });
   await prices.reload();
+  const openRouterCatalog = openRouterCatalogOf(deps, new DynamoOpenRouterCatalogStore(db, config.tables.prices), now);
+  // A list that cannot be read never stops the gateway: nothing depends on it yet, and the last good list stays.
+  await openRouterCatalog.reload().catch(() => undefined);
   const runSeedIfEmpty = () => maybeSeedPrices({
     enabled: config.seedPricesOnStart === true, prices, priceStore, fetchFn: deps.fetch ?? fetch, now, log,
     reloadDelayMs: deps.seedReloadDelayMs ?? SEED_RELOAD_DELAY_MS, sleep: (ms) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }),
@@ -679,11 +699,19 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, COMPANY_INSTRUCTIONS_TOKEN_KIND),
     rules: deps.companyInstructions ?? (standalone ? { read: async () => undefined } : new CompanyStoredInstructions(db, config.tables.companies!)), now,
   });
+  // COMPANY-MOVE: Code's broker reads and writes the company's limits, AI choice and lessons switch (company-records-route.ts), signed with the task key. Only where the records table is configured.
+  const companyRecords = config.tables.records === undefined ? undefined : createCompanyRecordsHandler({
+    verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, COMPANY_RECORDS_TOKEN_KIND),
+    records: new CompanyRecords(db, config.tables.records, now), now,
+  });
   // Code tells the gateway a task ended (closed or merged): the record above, written once and never undone (task-ended-notice.ts), signed with the task key.
   const taskEnded = createTaskEndedHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, TASK_ENDED_TOKEN_KIND),
     ended: endedTasks, log: (line) => log({ ...line }), now,
   });
+  const exactServices = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>([
+    [COMPANY_INSTRUCTIONS_PATH, companyInstructions], [TASK_ENDED_PATH, taskEnded], [EVAL_CAP_PATH, evalCap], ...(companyRecords === undefined ? [] : [[COMPANY_RECORDS_PATH, companyRecords] as const]),
+  ]);
   const inFlight = new Set<Promise<void>>();
   let draining = false;
   const refuse = (res: ServerResponse) => { res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); res.end(UNAVAILABLE); };
@@ -698,9 +726,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
       : UPKEEP_CAP_READ_PATH.test(req.url ?? "") ? upkeepCapRead
       : RUN_CHARGES_PATH.test(path ?? "") ? runCharges
       : evalAuthority !== undefined && path === EVAL_AUTHORITY_PATH ? evalAuthority
-      : path === COMPANY_INSTRUCTIONS_PATH ? companyInstructions
-      : path === TASK_ENDED_PATH ? taskEnded
-      : path === EVAL_CAP_PATH ? evalCap : undefined;
+      : exactServices.get(path ?? "");
     const running = (service !== undefined ? service(req, res) : handler(req, res)).catch(() => { if (!res.headersSent) refuse(res); else res.destroy(); });
     inFlight.add(running); void running.finally(() => inFlight.delete(running));
   });
@@ -717,6 +743,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     maintaining ??= (async () => {
       try {
         await prices.reload();
+        await openRouterCatalog.reload().catch(() => undefined);
         await runSeedIfEmpty();
         const runId = randomUUID();
         const expiry = await runExpirySweep({ meter, now: now(), runId, log: (line) => log({ ...line }) });
@@ -893,26 +920,48 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
 
 export interface PriceFetchDependencies { env?: GatewayEnv; log?: GatewayLog; credentials?: CredentialSource; db?: Dynamo; fetch?: typeof fetch; now?: () => number }
 
-/** One price fetch (the EventBridge rule's task). Writes only the prices table. Returns the process exit code. */
+/** The price job's second step: OpenRouter's public model list, only where `openrouter` is switched on (true when there is nothing to do). Never throws. */
+async function fetchOpenRouterList(config: PriceFetchConfig, db: Dynamo, transport: ReturnType<typeof fetchTransport>, now: () => number, log: GatewayLog): Promise<boolean> {
+  if (config.openRouterList !== true) return true;
+  const at = now();
+  const result = await refreshOpenRouterCatalog({
+    store: new DynamoOpenRouterCatalogStore(db, config.tables.prices), now: at,
+    fetch: (previous) => fetchOpenRouterCatalog(transport, { now: at, ...(previous === undefined ? {} : { previous: previous.entries }) }),
+  });
+  log(result.ok ? { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetched, models: result.count } : { event: GATEWAY_LOG_EVENTS.openRouterCatalogFetchFailed });
+  return result.ok;
+}
+
+/**
+ * One price fetch (the EventBridge rule's task). Writes only the prices table. Two fetches that never fail each other: the prices (LiteLLM and AWS, the price snapshot) and OpenRouter's public
+ * model list (its own item, no key). Returns the process exit code: 0 only when both saved.
+ */
 export async function runPriceFetch(config: PriceFetchConfig, deps: PriceFetchDependencies = {}): Promise<number> {
   const log = deps.log ?? jsonLog();
-  try {
-    const db = deps.db ?? new Dynamo({ region: config.region, credentials: deps.credentials ?? credentialsFromEnvironment(deps.env ?? process.env) });
-    const store = new DynamoPriceSnapshotStore(db, config.tables.prices);
-    const prices = new SnapshotPriceSource(store, deps.now === undefined ? {} : { now: deps.now });
-    await prices.reload();
-    const transport = fetchTransport(deps.fetch ?? fetch);
-    const refresher = new PriceRefresher({
-      store, prices,
-      litellm: (previous) => fetchLiteLLM(transport, { previous }),
-      aws: (previous) => fetchAWS(transport, { previous }),
-      log: (line) => log({ ...line }),
-    });
-    const result = await refresher.run((deps.now ?? Date.now)());
-    if (!result.ok) { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return 1; }
-    log({ event: GATEWAY_LOG_EVENTS.priceFetched, gained: result.gained });
-    return 0;
-  } catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return 1; }
+  let db: Dynamo;
+  try { db = deps.db ?? new Dynamo({ region: config.region, credentials: deps.credentials ?? credentialsFromEnvironment(deps.env ?? process.env) }); }
+  catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); log({ event: GATEWAY_LOG_EVENTS.openRouterCatalogFetchFailed }); return 1; }
+  const now = deps.now ?? Date.now;
+  const transport = fetchTransport(deps.fetch ?? fetch);
+  const prices = await (async (): Promise<boolean> => {
+    try {
+      const store = new DynamoPriceSnapshotStore(db, config.tables.prices);
+      const source = new SnapshotPriceSource(store, deps.now === undefined ? {} : { now: deps.now });
+      await source.reload();
+      const refresher = new PriceRefresher({
+        store, prices: source,
+        litellm: (previous) => fetchLiteLLM(transport, { previous }),
+        aws: (previous) => fetchAWS(transport, { previous }),
+        log: (line) => log({ ...line }),
+      });
+      const result = await refresher.run(now());
+      if (!result.ok) { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return false; }
+      log({ event: GATEWAY_LOG_EVENTS.priceFetched, gained: result.gained });
+      return true;
+    } catch { log({ event: GATEWAY_LOG_EVENTS.priceFetchFailed }); return false; }
+  })();
+  const catalog = await fetchOpenRouterList(config, db, transport, now, log);
+  return prices && catalog ? 0 : 1;
 }
 
 export interface ProcessHooks { onSignal(signal: "SIGTERM" | "SIGINT", handler: () => void): void; exit(code: number): void }

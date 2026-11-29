@@ -17,9 +17,9 @@ const FIXED_PACKET_IDENTITIES = [
   { sourceDigest: "d364565e3e56fec557da690e15fbc385fccd215096deff75b92dcfb7229e3a4a", sourceBytes: 2021 },
 ] as const;
 const catalogId = z.string().trim().min(1).max(160);
-const profile = z.enum(["darwin-arm64-colima-v1", "linux-arm64-docker-v1", "linux-x64-docker-v1", "linux-arm64-web-api-v1", "linux-x64-web-api-v1"]);
-/** The fixed EC2 Docker host profiles, one per CPU architecture: the setup runtime's standard profile. Their socket is the host's own. */
-export const LINUX_DOCKER_PROFILE_IDS = ["linux-arm64-docker-v1", "linux-x64-docker-v1"] as const;
+const profile = z.enum(["darwin-arm64-colima-v1", "linux-x64-docker-v1", "linux-x64-web-api-v1"]);
+/** The fixed EC2 Docker host profile: the setup runtime's standard profile. Its socket is the host's own. (Rovara machines are x86; the Mac's own profile is `darwin-arm64-colima-v1`.) */
+export const LINUX_DOCKER_PROFILE_IDS = ["linux-x64-docker-v1"] as const;
 export function isLinuxDockerProfile(profileId: unknown): profileId is (typeof LINUX_DOCKER_PROFILE_IDS)[number] {
   return typeof profileId === "string" && (LINUX_DOCKER_PROFILE_IDS as readonly string[]).includes(profileId);
 }

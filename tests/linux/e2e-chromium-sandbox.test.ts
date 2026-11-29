@@ -9,7 +9,7 @@ import { EXECUTOR_IMAGE, removeProbeDirs, runProbe } from "../support/linux-runt
 /**
  * Chromium's own sandbox inside the executor container, on a real kernel: the same flags the production host gives the executor (every capability dropped,
  * no-new-privileges, read-only root, no network) with the pinned seccomp profile and no `--no-sandbox`. It runs only in the CI `linux-runtime` job
- * (ubuntu-24.04-arm, ROVARA_DOCKER=1, the sysctl step that lets the runner create unprivileged user namespaces); everywhere else it skips.
+ * (ubuntu-24.04 x86, ROVARA_DOCKER=1, the sysctl step that lets the runner create unprivileged user namespaces); everywhere else it skips.
  */
 
 /** Runs inside the executor image: launch the production Chromium (optionally behind a wrapper that adds --no-sandbox), look at its renderers, report. */

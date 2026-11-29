@@ -69,11 +69,11 @@ describe("the qualification failure report", () => {
 });
 
 describe("the qualification CLI's --failure-out", () => {
-  const web = (extra: Record<string, unknown> = {}) => ({ environment: { EXECUTOR_IMAGE: "executor:test" }, host: { platform: "linux", arch: "arm64" }, ...extra });
+  const web = (extra: Record<string, unknown> = {}) => ({ environment: { EXECUTOR_IMAGE: "executor:test" }, host: { platform: "linux", arch: "x64" }, ...extra });
   async function files() {
     const dir = await scratch();
     await writeFile(join(dir, "challenge.json"), JSON.stringify(webApiChallenge(Date.now())));
-    return { dir, args: ["--profile", "linux-arm64-web-api-v1", "--challenge-file", join(dir, "challenge.json"), "--evidence-root", dir, "--out", join(dir, "proposal.json"), "--failure-out", join(dir, "failure.json")] };
+    return { dir, args: ["--profile", "linux-x64-web-api-v1", "--challenge-file", join(dir, "challenge.json"), "--evidence-root", dir, "--out", join(dir, "proposal.json"), "--failure-out", join(dir, "failure.json")] };
   }
 
   it("writes the rejection's reason codes and probe facts to a private new file, and still fails", async () => {

@@ -25,6 +25,11 @@ export const GATEWAY_ENV = {
   /** The Cloud company backend's Companies table, read for each company's budgets (GATEWAY_COMPANY_SETTINGS). */
   companyTable: "GATEWAY_COMPANY_TABLE",
   /**
+   * The gateway's own table of company records (COMPANY-MOVE: limits, AI choice, lessons switch, the install pause). Its presence is what makes a gateway "hosted"; with the Cloud Companies table
+   * above and no records table the gateway refuses to start, so a hosted gateway can never run on defaults by a missing setting.
+   */
+  companyRecordsTable: "GATEWAY_COMPANY_RECORDS_TABLE",
+  /**
    * The product-AI route (docs/model-gateway-product-ai.md, "Deployed"): all eight set, or none (the route stays off, every
    * product path 404). The product key table (write-only key store, eval approvals and budgets), the ARN of its own KMS key, the
    * product meter's three tables and the shared eval stage table.
@@ -149,6 +154,10 @@ export const GATEWAY_LOG_EVENTS = {
   priceFetchFailed: "price_fetch_failed",
   /** A price fetch that saved (counted daily; no count for three days raises the staleness alarm). */
   priceFetched: "price_fetched",
+  /** OpenRouter's public model list saved (counted daily; a day with none while the gateway is up raises the OpenRouter list alarm). */
+  openRouterCatalogFetched: "openrouter_catalog_fetched",
+  /** The daily OpenRouter list fetch failed; the last good list keeps serving. */
+  openRouterCatalogFetchFailed: "openrouter_catalog_fetch_failed",
 } as const;
 
 /**
@@ -189,6 +198,11 @@ export const GATEWAY_PRODUCT_TTL_ATTRIBUTE = "expiresAt";
  * These literals repeat that store's; tests/contract/model-gateway-company-budgets.test.ts writes through the backend's store
  * and reads back through the gateway's reader, so the two cannot drift.
  */
+/**
+ * The company's records in the gateway's own table (company-records.ts), under the company's partition `CO#[issuer, company]`: its limits (`LIMIT#d#<scope>#<period>` the defaults, `LIMIT#o#<scope>#<id>#<period>` the
+ * company's own limit for one project or person), its AI choice and its lessons switch. The install pause is the one item in the reserved partition `INSTALL#ROVARA_AI`, as it always was.
+ */
+export const GATEWAY_COMPANY_RECORDS = { defaultLimitPrefix: "LIMIT#d#", ownLimitPrefix: "LIMIT#o#", aiSource: "AI_SOURCE", learningSwitch: "LEARNING_SWITCH" } as const;
 export const GATEWAY_COMPANY_SETTINGS = { partitionPrefix: "COMPANY#", sortKey: "SETTINGS" } as const;
 /**
  * The company's agent AI choice (DEC 240) in the same Companies table: COMPANY#<org_…> / AGENT_AI, written by Cloud's

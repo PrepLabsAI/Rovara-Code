@@ -173,12 +173,27 @@ describe("the affected plan of an ordinary pull request", () => {
 describe("the outputs the workflow reads", () => {
   it("are strings, with a shard list that is never empty", () => {
     expect(planOutputs(planCi(input({ changed: ["packages/other-d/src/x.ts"] })))).toEqual({
-      mode: "affected", docs_only: "false", tests: "changed", shards: "[1,2]", lint: "changed", linux: "false", device: "false", device_required: "false", release: "false",
+      mode: "affected", docs_only: "false", tests: "changed", shards: "[1,2]", lint: "changed", linux: "false", device: "false", device_required: "false", release: "false", worker_image: "false",
     });
     expect(planOutputs(planCi(input({ changed: ["tests/linux/device-evidence-emulator.test.ts"] })))).toMatchObject({ device: "true", device_required: "true" });
     expect(planOutputs(planCi(input({ event: "push", changed: [] }))).shards).toBe("[1,2,3,4,5,6,7,8]");
+    expect(planOutputs(planCi(input({ changed: ["environments/base/mise.toml"] }))).worker_image).toBe("true");
     const docs = planOutputs(planCi(input({ changed: ["docs/sample/guide.md"] })));
     expect(docs).toMatchObject({ docs_only: "true", tests: "none", shards: "[1]" });
+  });
+});
+
+// X86 PR-2: building the universal worker image takes minutes and about a gigabyte of downloads, so only a change to what shapes it (or a run with no changed-file list) pays for it.
+describe("when the worker image is built and smoke-tested", () => {
+  it("runs for a change to its Dockerfile, mise file or smoke script, and for a run with no changed-file list", () => {
+    for (const changed of [["environments/base/Dockerfile"], ["environments/base/mise.toml"], ["scripts/worker-toolchain-smoke.ts"], [".github/ci-images.json"], []]) {
+      expect(planCi(input({ changed })).workerImage, JSON.stringify(changed)).toBe(true);
+    }
+  });
+  it("does not run for a change to the worker's own code, another image, or a Markdown-only change", () => {
+    for (const changed of [["packages/worker/src/x.ts"], ["environments/slack/Dockerfile"], ["environments/e2e-executor/Dockerfile"], ["docs/sample/guide.md"]]) {
+      expect(planCi(input({ changed })).workerImage, JSON.stringify(changed)).toBe(false);
+    }
   });
 });
 

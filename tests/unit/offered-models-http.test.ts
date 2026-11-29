@@ -2,7 +2,7 @@
 // The token's shape is the gateway's contract (golden below); the company in the path is the company in the token; every refusal, bad answer and slow answer offers nothing, in fixed words.
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
+import { OFFERED_AGENT_MODELS_BODY_MAX_BYTES, OFFERED_AGENT_MODELS_MAX, OfferedAgentModelsSchema, REVIEWER_ACCESS_MODELS_MAX, TASK_KEY_PURPOSE, type OrgId } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, taskKeySigner } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { OFFERED_MODELS_AUDIENCE, OFFERED_MODELS_READ_FAILED, SERVICE_TOKEN_TYP, offeredModelsReader, offeredModelsReaderFromEnvironment } from "../../packages/broker/src/core-host/offered-models-http.js";
@@ -33,6 +33,32 @@ function recording(answer: () => Response | Promise<Response> = () => ok()) {
   return { seen, fetchImpl };
 }
 const tokenOf = (seen: Seen) => String((seen.init.headers as Record<string, string>)["authorization"]).replace(/^Bearer /u, "");
+
+describe("a live OpenRouter list", () => {
+  it("is read whole at 512 models with their identities (a body well past the old 64 KiB)", async () => {
+    const models = Array.from({ length: 512 }, (_, index) => ({ model: `vendor/model-${String(index)}`, identity: { provider: "openrouter", sourceId: "src-0123456789abcdef0123456789abcdef", connectionRevision: "rev-0123456789abcdef0123456789abcdef", modelId: `vendor/model-${String(index)}` }, price: { inputUsdPerMillion: 1.25, outputUsdPerMillion: 10 } }));
+    const body = JSON.stringify({ version: 1, models });
+    expect(body.length).toBeGreaterThan(65_536);
+    const list = await reader(recording(() => new Response(body, { status: 200 })).fetchImpl).offered(ORG_A);
+    expect((list as { models: unknown[] }).models).toHaveLength(512);
+  });
+
+  it("is read whole even at the schema's worst case (512 models with the longest names and ids, every fact, 64 reviewer models), and a body past the limit is refused", async () => {
+    const name = (i: number) => `${"a".repeat(62)}/${String(i).padStart(3, "0")}${"b".repeat(59)}:${"c".repeat(31)}`;
+    const long = "z".repeat(511);
+    const models = Array.from({ length: OFFERED_AGENT_MODELS_MAX }, (_, i) => ({ model: name(i), price: { inputUsdPerMillion: 9999.123456, outputUsdPerMillion: 9999.123456 }, identity: { provider: "openrouter", sourceId: `s${long}`, connectionRevision: `r${long}`, modelId: name(i) }, free: true, tested: true, limits: { contextWindow: 10_000_000, maxOutputTokens: 10_000_000 } }));
+    const reviewerAccess = { companyId: "org_aaaaaaaaaaaaaaaaaaaa", companyLimitUsd: 999999.99, models: models.slice(0, REVIEWER_ACCESS_MODELS_MAX).map(({ model }) => ({ model, provider: "openrouter" })) };
+    const worst = { version: 1, models, reviewerAccess };
+    expect(OfferedAgentModelsSchema.safeParse(worst).success).toBe(true);
+    const body = JSON.stringify(worst);
+    expect(body.length).toBeGreaterThan(256 * 1024);
+    expect(body.length).toBeLessThanOrEqual(OFFERED_AGENT_MODELS_BODY_MAX_BYTES);
+    const list = await reader(recording(() => new Response(body, { status: 200 })).fetchImpl).offered(ORG_A);
+    expect((list as { models: unknown[] }).models).toHaveLength(OFFERED_AGENT_MODELS_MAX);
+    const over = `${body}${" ".repeat(OFFERED_AGENT_MODELS_BODY_MAX_BYTES - body.length + 1)}`;
+    await expect(reader(recording(() => new Response(over, { status: 200 })).fetchImpl).offered(ORG_A)).rejects.toThrow(OFFERED_MODELS_READ_FAILED);
+  });
+});
 
 describe("the request (golden)", () => {
 
@@ -75,8 +101,8 @@ describe("a read that fails offers nothing, in fixed words", () => {
     ["an extra member", () => ok({ version: 1, models: [{ model: "claude-sonnet-5-5" }], note: "x" })],
     ["a duplicate", () => ok({ version: 1, models: [{ model: "claude-sonnet-5-5" }, { model: "claude-sonnet-5-5" }] })],
     ["a model name with a space", () => ok({ version: 1, models: [{ model: "a b" }] })],
-    ["a good body padded over the limit", () => new Response(`${JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS))}${" ".repeat(70_000)}`, { status: 200 })],
-    ["a body that declares itself over the limit", () => new Response(JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS)), { status: 200, headers: { "content-length": "70000" } })],
+    ["a good body padded over the limit", () => new Response(`${JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS))}${" ".repeat(OFFERED_AGENT_MODELS_BODY_MAX_BYTES)}`, { status: 200 })],
+    ["a body that declares itself over the limit", () => new Response(JSON.stringify(offeredAnswer(GATEWAY_OFFERED_MODELS)), { status: 200, headers: { "content-length": String(OFFERED_AGENT_MODELS_BODY_MAX_BYTES + 1) } })],
     ["a fetch that throws", () => { throw new Error("connect ECONNREFUSED gateway.internal:443 Bearer abc"); }],
     ["a fetch that never answers", () => new Promise<Response>(() => undefined)],
   ];

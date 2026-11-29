@@ -24,9 +24,9 @@ const workflow = async () => YAML.parse(await readFile(".github/workflows/ci.yml
 describe("CI runs its checks side by side, as the plan says (a Markdown-only change skips them all)", () => {
   it("has the jobs of the plan-driven CI, each waiting only on the plan (and the build, for the tests), and no job left over from before", async () => {
     const { jobs } = await workflow();
-    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck"]);
+    expect(Object.keys(jobs).sort()).toEqual(["build", "ci-mode", "device-runtime", "linux-runtime", "live-aws", "local", "nightly-tests", "plan", "port-guard", "quick", "release-check", "test", "typecheck", "worker-image"]);
     expect(jobs.plan!.needs).toBeUndefined();
-    for (const name of ["ci-mode", "quick", "typecheck", "build", "linux-runtime", "device-runtime", "release-check"]) expect(jobs[name]!.needs, name).toBe("plan");
+    for (const name of ["ci-mode", "quick", "typecheck", "build", "linux-runtime", "device-runtime", "release-check", "worker-image"]) expect(jobs[name]!.needs, name).toBe("plan");
     expect(jobs.test!.needs).toEqual(["plan", "build"]);
     expect(jobs["port-guard"]!.needs).toBeUndefined();
     expect(jobs["nightly-tests"]!.needs).toBeUndefined();
@@ -197,9 +197,9 @@ describe("CI runs its checks side by side, as the plan says (a Markdown-only cha
     expect((plan as Job & { outputs?: Record<string, string> }).outputs?.runner).toBe("${{ steps.plan.outputs.runner }}");
   });
 
-  it("runs the Linux runtime check on an ARM64 runner, behind the same Markdown-only skip as the other heavy jobs", async () => {
+  it("runs the Linux runtime check on an x86 runner (every Rovara machine is x86), behind the same Markdown-only skip as the other heavy jobs", async () => {
     const job = (await workflow()).jobs["linux-runtime"] as Job & { "runs-on"?: string };
-    expect(job["runs-on"]).toBe("blacksmith-4vcpu-ubuntu-2404-arm");
+    expect(job["runs-on"]).toBe("blacksmith-4vcpu-ubuntu-2404");
     // Only when the plan says its area changed (always in a full run).
     expect(job.if).toBe("needs.plan.outputs.linux == 'true'");
     const run = job.steps.map((step) => step.run ?? "").join("\n");

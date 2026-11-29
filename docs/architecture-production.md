@@ -82,7 +82,7 @@ flowchart LR
   end
 
   subgraph Orchestrator[Hosted Slack orchestrator]
-    Fargate[ECS Fargate ARM64 service\nPi orchestrator, Rovara tools only]
+    Fargate[ECS Fargate x86_64 service\nPi orchestrator, Rovara tools only]
     Threads[(DynamoDB thread records)]
     Sessions[(S3 Pi session per thread)]
   end
@@ -163,7 +163,7 @@ owns only the ECS service, and receives those values as parameters from the rele
 - Two public NAT subnets and two private worker subnets, with a NAT gateway in each AZ.
 - A free S3 gateway endpoint and VPC flow logs retained for 30 days.
 - A rotating customer-managed KMS key retained for workspace recovery safety.
-- The EC2 worker foundation: the `m6g.large` arm64 launch template, the worker instance role and
+- The EC2 worker foundation: the `m6i.large` x86_64 launch template, the worker instance role and
   profile, and the worker, dispatcher and session-manager security groups.
 
 `AgentXProductionRuntime` holds the EC2 worker settings as SSM parameters:

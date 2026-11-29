@@ -95,9 +95,9 @@ describe("contained candidate foundation", () => {
       dockerHost: `unix://${homedir()}/.colima/default/docker.sock`,
       socketEndpoint: `unix://${homedir()}/.colima/default/docker.sock`,
     });
-    const linux = containedRuntimeProfileForHost("linux", "arm64");
+    const linux = containedRuntimeProfileForHost("linux", "x64");
     expect(linux).toMatchObject({
-      id: "linux-arm64-docker-v1",
+      id: "linux-x64-docker-v1",
       dockerPath: "/usr/local/bin/docker",
       dockerHost: "unix:///var/run/docker.sock",
       socketEndpoint: "unix:///var/run/docker.sock",

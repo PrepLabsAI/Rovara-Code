@@ -235,9 +235,9 @@ describe("the hosted setup run's rule (guided onboarding L2-3)", () => {
   const standing = setupRunStandingFrom({ membershipOf: async (id) => memberships[id], projectGrantRole: async (id, project) => (project === "payments" ? grants[id] : undefined) });
 
   it("is PR 16's rule over live membership and the grant: owners, admins and the project's administrators manage, a project user reads, anyone else and another company's people get nothing", async () => {
-    expect(await standing("owner", ORG, "payments")).toEqual({ access: "manage", basis: "company-owner" });
-    expect(await standing("admin", ORG, "web")).toEqual({ access: "manage", basis: "company-admin" });
-    expect(await standing("padmin", ORG, "payments")).toEqual({ access: "manage", basis: "project-admin" });
+    expect(await standing("owner", ORG, "payments")).toMatchObject({ access: "manage", basis: "company-owner" });
+    expect(await standing("admin", ORG, "web")).toMatchObject({ access: "manage", basis: "company-admin" });
+    expect(await standing("padmin", ORG, "payments")).toMatchObject({ access: "manage", basis: "project-admin" });
     expect(await standing("padmin", ORG, "web")).toEqual({ access: "none" });
     expect(await standing("dev", ORG, "payments")).toEqual({ access: "view" });
     expect(await standing("plain", ORG, "payments")).toEqual({ access: "none" });

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { WorkerInvocationSchema, agentXError, taskGraphDigest, workflowPublicationContext, workflowPublicationContextDigest, type Ec2RuntimeBinding, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import { createDispatcherHandler, workerPingFeatures } from "../../packages/broker/src/aws/dispatcher.js";
 import { guardTaskDispatch as coreGuardTaskDispatch } from "../../packages/broker/src/aws/task-dispatch-access.js";
-import { MACHINE_FALLBACK_MESSAGES, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
+import { machineFallbackMessage, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
 import { planDocumentInstructions } from "../../packages/broker/src/aws/broker-shared.js";
 import type { DurableOutboxRecord, Ec2OutboxRecord } from "../../packages/broker/src/aws/lambda.js";
 import { verifyInvokeAuthorization, invocationMatchesClaims, invokePublicKey } from "../../packages/worker/src/invoke-auth.js";
@@ -587,14 +587,18 @@ describe("ec2-ebs delivery", () => {
       const record = recordFor();
       return { ...record, invocation: { ...record.invocation, kind: "task", payload: { conversationId: randomUUID(), prompt: "test it" } } };
     };
-    const ready = (machineFallback?: "size-unavailable" | "x86-unavailable") => ({ ensureSession: async () => ({ ready: true as const, generation: 3, privateIp: "10.42.128.10", ...(machineFallback === undefined ? {} : { machineFallback }) }) });
+    const ready = (machineFallback?: "size-unavailable", instanceType?: string) => ({ ensureSession: async () => ({ ready: true as const, generation: 3, privateIp: "10.42.128.10", ...(instanceType === undefined ? {} : { instanceType }), ...(machineFallback === undefined ? {} : { machineFallback }) }) });
 
-    it.each(["size-unavailable"] as const)("notes %s on a task step and still delivers it", async (reason) => {
+    it.each(["size-unavailable"] as const)("notes %s on a task step, naming the size the worker launched as, and still delivers it", async (reason) => {
       const machineNote = vi.fn<NonNullable<Ec2DeliveryDependencies["machineNote"]>>(async () => undefined);
-      const { deliver, post } = delivery({ sessions: ready(reason), machineNote });
+      const { deliver, post } = delivery({ sessions: ready(reason, "m6i.large"), machineNote });
       const record = taskRecord();
       expect(await deliver(record, record.invocation)).toBe("DELIVERED");
-      expect(machineNote).toHaveBeenCalledExactlyOnceWith(record, MACHINE_FALLBACK_MESSAGES[reason]);
+      expect(machineNote).toHaveBeenCalledExactlyOnceWith(record, "The chosen machine size wasn't available, so this task runs on a smaller size (x86, 2 vCPU, 8 GB).");
+      expect(machineFallbackMessage(reason, "m6i.large")).toBe("The chosen machine size wasn't available, so this task runs on a smaller size (x86, 2 vCPU, 8 GB).");
+      // A launched type that is not one of the sizes is not guessed at: the note then names no size.
+      expect(machineFallbackMessage(reason, "m6g.large")).toBe("The chosen machine size wasn't available, so this task runs on a smaller size.");
+      expect(machineFallbackMessage(reason)).toBe("The chosen machine size wasn't available, so this task runs on a smaller size.");
       expect(post).toHaveBeenCalledTimes(1);
     });
 

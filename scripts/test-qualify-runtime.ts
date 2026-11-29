@@ -6,7 +6,7 @@
 // operator can use the transport (puts, reads back and deletes e2e-runtime/<run id>/preflight.json) and
 // launches nothing otherwise, then launches ONE worker from the environment's own launch template with the
 // opt-in qualification hook of boot.sh (the same boot the provisioner renders, plus the hook's three
-// settings, one of them the worker role's unique ID), issues a linux-arm64-web-api-v1 challenge for that
+// settings, one of them the worker role's unique ID), issues a linux-x64-web-api-v1 challenge for that
 // worker's private endpoint, hands the challenge over through the standing transport under
 // e2e-runtime/<role unique ID>:<instance ID>/ in the control artifacts bucket (the one prefix the
 // grant e2e-runtime/${aws:userid}/ allows that instance), waits for the worker's status.json, and only when

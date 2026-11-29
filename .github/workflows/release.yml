@@ -161,7 +161,7 @@ jobs:
   executor-build:
     needs: test
     if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE == 'true'"
-    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions: { contents: read }
     outputs:
@@ -183,7 +183,7 @@ jobs:
         run: |
           # The executor is built into the local Docker, smoke-tested as the host runs it (Chromium's sandbox on), and that same loaded image is saved: the
           # published bytes are the smoke-tested bytes. A failing smoke test stops the release before anything is pushed.
-          docker buildx build --platform linux/arm64 --provenance=false --sbom=false --file environments/e2e-executor/Dockerfile --tag agentx-executor:candidate --load .
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --file environments/e2e-executor/Dockerfile --tag agentx-executor:candidate --load .
           npx --no-install tsx scripts/executor-smoke.ts agentx-executor:candidate
           mkdir "$RUNNER_TEMP/executor-image"
           docker save agentx-executor:candidate | gzip > "$RUNNER_TEMP/executor-image/executor.tar.gz"
@@ -200,15 +200,58 @@ jobs:
           overwrite: true
           compression-level: 0
 
+  # The worker image is built and smoke-tested here, in a job with no id-token, for the same reason as the executor above: the build runs repository code and downloads
+  # nine toolchains from the network, and a job that can mint an OIDC token must not. The smoke test is the one the hosted release runs before its push
+  # (scripts/worker-toolchain-smoke.ts, the very commands of CI's `worker-image` job): every language builds and runs INSIDE the image, and the worker's own Node stays
+  # pinned. `images` loads this image, requires the same image ID and file hash, and pushes THAT image: the published bytes are the smoke-tested bytes (X86 design 3.6, PR-3b).
+  worker-build:
+    needs: test
+    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 45
+    permissions: { contents: read }
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      # Node runs the smoke script directly: this job installs nothing from the repository.
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .node-version }
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1.15.0
+      - id: build
+        shell: bash
+        run: |
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --file environments/base/Dockerfile --tag agentx-worker:candidate --load .
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' agentx-worker:candidate)
+          [ "$platform" = linux/amd64 ] || { echo "::error::the worker image is $platform, not linux/amd64"; exit 1; }
+          node scripts/worker-toolchain-smoke.ts agentx-worker:candidate
+          mkdir "$RUNNER_TEMP/worker-image"
+          docker save agentx-worker:candidate | gzip > "$RUNNER_TEMP/worker-image/worker.tar.gz"
+          {
+            echo "image_id=$(docker image inspect --format '{{.Id}}' agentx-worker:candidate)"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/worker-image/worker.tar.gz" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-release-image
+          path: ${{ runner.temp }}/worker-image
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
   images:
-    needs: [test, executor-build]
+    needs: [test, executor-build, worker-build]
     # #1570: `!cancelled()` and the direct needs' own results, never the implicit success(): that is false whenever a job earlier in the chain was skipped,
     # and a reused CI proof skips typecheck, lint and test-shards on purpose, which skipped every publishing job while the run showed success (v0.5.3).
     # `executor-build` is skipped on purpose while the executor image is off; with it on, a skipped build must not let the images publish without the executor.
-    if: "!cancelled() && needs.test.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && (needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))"
-    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
-    # The emulated amd64 build of the worker (only with AGENTX_PUBLISH_WORKER_AMD64) is slower than a native one; bounded so a stuck build cannot hold the release open.
-    timeout-minutes: 90
+    if: "!cancelled() && needs.test.result == 'success' && needs.worker-build.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true' && (needs.executor-build.result == 'success' || (needs.executor-build.result == 'skipped' && vars.AGENTX_PUBLISH_EXECUTOR_IMAGE != 'true'))"
+    # Every image is built natively for linux/amd64 (X86 design): no emulation anywhere in the release. Bounded so a stuck build cannot hold the release open.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 60
     permissions: { contents: read, id-token: write }
     outputs:
       worker: ${{ steps.push.outputs.worker }}
@@ -253,11 +296,6 @@ jobs:
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
-      # Register amd64 emulation before assuming the publish role, using a pinned binfmt image. Only when the worker's amd64 half is built (see the push step).
-      - if: vars.AGENTX_PUBLISH_WORKER_AMD64 == 'true'
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-        with: { platforms: amd64, image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 }
-      # The runner is arm64, so the worker's linux/amd64 half (DEC 254zm), when it is built, is built under emulation: register amd64 only (arm64 is native here).
       - name: Setup Blacksmith Builder
         uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1.15.0
       # The smoke-tested executor image from `executor-build`: the file's sha256 and the loaded image's ID must both be the ones that job reported, before the
@@ -284,6 +322,27 @@ jobs:
             echo "::error::the loaded executor image is not the image ID the executor-build job smoke-tested ($IMAGE_ID)" >&2
             exit 1
           fi
+      # The smoke-tested worker image from `worker-build`, checked like the executor's: the same file hash and the same image ID, before the publish role is assumed.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-release-image
+          path: ${{ runner.temp }}/worker-image
+      - name: Load the smoke-tested worker image
+        shell: bash
+        env:
+          IMAGE_ID: ${{ needs.worker-build.outputs.image_id }}
+          IMAGE_SHA256: ${{ needs.worker-build.outputs.sha256 }}
+        run: |
+          file="$RUNNER_TEMP/worker-image/worker.tar.gz"
+          if [ "$(ls -A "$RUNNER_TEMP/worker-image")" != "worker.tar.gz" ] || [[ ! "$IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! echo "$IMAGE_SHA256  $file" | sha256sum --check --strict -; then
+            echo "::error::the worker image artifact is not the file the worker-build job reported" >&2
+            exit 1
+          fi
+          gunzip -c "$file" | docker load
+          if [ -z "$IMAGE_ID" ] || [ "$(docker image inspect --format '{{.Id}}' agentx-worker:candidate)" != "$IMAGE_ID" ]; then
+            echo "::error::the loaded worker image is not the image ID the worker-build job smoke-tested ($IMAGE_ID)" >&2
+            exit 1
+          fi
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with: { role-to-assume: "${{ vars.AGENTX_PUBLISH_ROLE_ARN }}", aws-region: us-east-1 }
       - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
@@ -300,48 +359,41 @@ jobs:
           VERSION: ${{ github.ref_name }}
           # The executor image needs its own ECR Public repository and publish-role access (docs/releases.md); off until an owner sets this to true.
           PUBLISH_EXECUTOR: ${{ vars.AGENTX_PUBLISH_EXECUTOR_IMAGE }}
-          # The worker's linux/amd64 half (DEC 254zm) is off until an owner sets this to true (#1563): built under QEMU it took over 20 minutes of `npm ci` and
-          # then lost its registry connection (v0.5.1), and no install runs it while ROVARA_MACHINE_SIZE_X86 is off. Off, the worker is one arm64 image, as up to 0.4.0.
-          PUBLISH_WORKER_AMD64: ${{ vars.AGENTX_PUBLISH_WORKER_AMD64 }}
           # The image ID the executor-build job smoke-tested (empty while the executor image is off).
           EXECUTOR_IMAGE_ID: ${{ needs.executor-build.outputs.image_id }}
+          # The image ID the worker-build job smoke-tested.
+          WORKER_IMAGE_ID: ${{ needs.worker-build.outputs.image_id }}
         run: |
           VERSION="${VERSION#v}"
           # The executor goes first: its smoke test can fail, and a pushed tag is immutable, so a failure must stop the job before the worker, slack or gateway image is pushed.
           images="worker slack gateway"
           if [ "$PUBLISH_EXECUTOR" = "true" ]; then images="executor $images"; fi
-          worker_platforms=linux/arm64; if [ "$PUBLISH_WORKER_AMD64" = "true" ]; then worker_platforms=linux/arm64,linux/amd64; fi
           for image in $images; do
             dockerfile=environments/base/Dockerfile
             [ "$image" = slack ] && dockerfile=environments/slack/Dockerfile
             [ "$image" = gateway ] && dockerfile=environments/model-gateway/Dockerfile
             repo="public.ecr.aws/$ALIAS/agentx-$image"
-            # With AGENTX_PUBLISH_WORKER_AMD64, the worker is a multi-architecture image (DEC 254zm): one index digest whose linux/arm64 image is what every
-            # install has always run and whose linux/amd64 image is what the x86 machine sizes pull. Without it, arm64 only. The Slack and executor images stay arm64 only.
-            case "$image" in
-              worker) platforms=$worker_platforms ;;
-              *) platforms=linux/arm64 ;;
-            esac
             # --provenance=false --sbom=false: without them, buildx adds provenance/SBOM attestation
             # entries to the pushed OCI image (an index even for one platform), and the digest this job
             # would read back is the index's, not the image's: the wrong thing to pin the release to.
-            # With them, a single-platform push is one image manifest and the worker's is an index
-            # that lists exactly its platforms.
-            if [ "$image" = executor ]; then
-              # The executor image was built and smoke-tested by the executor-build job and loaded above; tag and push that same image, and only if it is still the tested one.
+            # With them, a push is one image manifest, never an index, so the digest read back below is the image's own.
+            if [ "$image" = executor ] || [ "$image" = worker ]; then
+              # The executor and the worker were built and smoke-tested by their own jobs and loaded above; tag and push that same image, and only if it is still the tested one.
               # A failing smoke test stopped the release before this job started.
-              if [ -z "$EXECUTOR_IMAGE_ID" ] || [ "$(docker image inspect --format '{{.Id}}' agentx-executor:candidate)" != "$EXECUTOR_IMAGE_ID" ]; then
-                echo "::error::the local executor image is not the image ID the executor-build job smoke-tested" >&2
+              tested_id="$EXECUTOR_IMAGE_ID"
+              [ "$image" = worker ] && tested_id="$WORKER_IMAGE_ID"
+              if [ -z "$tested_id" ] || [ "$(docker image inspect --format '{{.Id}}' "agentx-$image:candidate")" != "$tested_id" ]; then
+                echo "::error::the local $image image is not the image ID its build job smoke-tested" >&2
                 exit 1
               fi
-              docker tag agentx-executor:candidate "$repo:$VERSION"
+              docker tag "agentx-$image:candidate" "$repo:$VERSION"
               digest=$(docker push "$repo:$VERSION" | tee /dev/stderr | sed -n 's/^.*digest: \(sha256:[a-f0-9]\{64\}\).*$/\1/p' | tail -1)
               if [ -z "$digest" ]; then
                 echo "::error::docker push of $repo:$VERSION reported no digest" >&2
                 exit 1
               fi
             else
-              docker buildx build --platform "$platforms" --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$VERSION" --push --metadata-file "$RUNNER_TEMP/$image.json" .
+              docker buildx build --platform linux/amd64 --provenance=false --sbom=false --file "$dockerfile" --tag "$repo:$VERSION" --push --metadata-file "$RUNNER_TEMP/$image.json" .
               digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$image.json")
             fi
             # Don't trust the local build metadata alone: read back what the registry actually
@@ -356,14 +408,12 @@ jobs:
               echo "::error::registry digest $registry_digest for $repo:$VERSION does not match the pushed digest $digest" >&2
               exit 1
             fi
-            if [ "$image" = worker ] && [ "$PUBLISH_WORKER_AMD64" = "true" ]; then
-              # The registry, not the build, says which platforms the worker digest serves: a two-platform release whose worker lacks either one must not ship.
-              # (An arm64-only worker is one image manifest, not an index, exactly as the releases before DEC 254zm.)
-              served=$(docker buildx imagetools inspect --raw "$repo:$VERSION" | jq -r '[.manifests[]?.platform | select(. != null) | "\(.os)/\(.architecture)"] | sort | join(",")')
-              if [ "$served" != "linux/amd64,linux/arm64" ]; then
-                echo "::error::the worker image $repo:$VERSION serves \"$served\", not linux/amd64 and linux/arm64" >&2
-                exit 1
-              fi
+            # The registry, not the build, says which platform the digest serves: an image that is not linux/amd64 must not ship. One image manifest has no platform list of
+            # its own, so the registry's platform is read from the image config the digest names.
+            served=$(docker buildx imagetools inspect "$repo@$registry_digest" --format '{{.Image.OS}}/{{.Image.Architecture}}')
+            if [ "$served" != "linux/amd64" ]; then
+              echo "::error::the image $repo:$VERSION is $served, not linux/amd64" >&2
+              exit 1
             fi
             echo "$image=$repo@$registry_digest" >> "$GITHUB_OUTPUT"
           done

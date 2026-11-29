@@ -191,6 +191,28 @@ describe("worker HTTP contract", () => {
     expect(terminal[0]).toMatchObject({ status: "SUCCEEDED" });
   });
 
+  it("MEASURE: a task's terminal result carries what the run used beside its result, for a success and for a failure, and a meter that fails changes nothing", async () => {
+    const use = { peakMemoryMiB: 9_000, wallMs: 1234 };
+    for (const [execute, expected] of [
+      [async () => ({ ok: true }), { status: "SUCCEEDED", result: { ok: true }, machineUse: use }],
+      [async () => { throw new Error("model down"); }, { status: "FAILED", machineUse: use }],
+    ] as const) {
+      const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-terminal-")));
+      const terminal: Array<Record<string, unknown>> = [];
+      const state = createWorkerServerState(journal, { execute }, { machineMeter: () => ({ stop: async () => use }), onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); } });
+      await handleWorkerRequest(invocationRequest(taskInvocation()), state);
+      await vi.waitFor(() => expect(terminal).toHaveLength(1));
+      expect(terminal[0]).toMatchObject(expected);
+    }
+    const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-terminal-")));
+    const terminal: Array<Record<string, unknown>> = [];
+    const state = createWorkerServerState(journal, { execute: async () => ({ ok: true }) }, { machineMeter: () => ({ stop: async () => { throw new Error("proc unreadable"); } }), onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); } });
+    await handleWorkerRequest(invocationRequest(taskInvocation()), state);
+    await vi.waitFor(() => expect(terminal).toHaveLength(1));
+    expect(terminal[0]).toMatchObject({ status: "SUCCEEDED", result: { ok: true } });
+    expect(terminal[0]).not.toHaveProperty("machineUse");
+  });
+
   it("W-STOP: a run a spending limit stopped sends the typed stop beside its words, and any other failure sends none", async () => {
     for (const [thrown, expected] of [
       [new ModelBudgetExhaustedError("org"), { status: "FAILED", error: budgetExhaustedWords("org"), stop: { limit: "org" } }],

@@ -7,6 +7,7 @@
 // table has no estimate (undefined), never $0. Disks and data transfer are the same for every size and are not part of it.
 import type { Cost } from "./ports/json.js";
 import { MACHINE_LAUNCH_TYPES } from "./machine-size-launch.js";
+import { MACHINE_DEFAULT_ROW } from "./machine-pick.js";
 
 export const MACHINE_PRICES_CHECKED = "2026-11-17 (AWS on-demand list prices; the 16 vCPU and 32 vCPU rows read from a public AWS price listing; re-check on staging before switch-on)";
 /** The regions whose list price for these types is the one below. */
@@ -16,11 +17,6 @@ export const MACHINE_PRICE_MARGIN_PERCENT = 10;
 
 /** US dollars per hour, on-demand Linux, per instance type. */
 export const MACHINE_HOURLY_USD: Readonly<Record<string, number>> = Object.freeze({
-  "m6g.large": 0.077,
-  "m6g.xlarge": 0.154,
-  "m6g.2xlarge": 0.308,
-  "m6g.4xlarge": 0.616,
-  "m6g.8xlarge": 1.232,
   "m6i.large": 0.096,
   "m6i.xlarge": 0.192,
   "m6i.2xlarge": 0.384,
@@ -43,8 +39,8 @@ export function machineCost(rowId: unknown, region: unknown, minutes: number): C
   return { micros: Math.ceil((microsPerHour * (100 + MACHINE_PRICE_MARGIN_PERCENT) * minutes) / 6000), currency: "USD" };
 }
 
-/** The row every size is compared with: today's default launch. */
-const COST_BASELINE_ROW = "arm64-2-8";
+/** The row every size is compared with: the standard size, the default pick. */
+const COST_BASELINE_ROW = MACHINE_DEFAULT_ROW;
 
 /**
  * The cost impact of a size in fixed words, for the setup screen: how many times the standard size's hourly price it is, and about what an hour costs (cautious estimate, rounded up to whole cents).

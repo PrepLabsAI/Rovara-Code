@@ -28,7 +28,7 @@ import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { machineSizePicker, optionalPicker } from "./worker-machines/machine-size-pick.js";
+import { machineSizePicker } from "./worker-machines/machine-size-pick.js";
 import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
@@ -131,6 +131,7 @@ export { channelLinkRouteDependencies } from "./broker-primitives.js";
 import { answerSlackCorePress, isSlackCorePressEvent } from "./slack-core-decision.js";
 import { recordRetiredSlackButtonNote } from "./slack-retired-buttons.js";
 import { RETIRED_SLACK_BUTTON_ANSWER } from "./slack-retired-buttons.js";
+import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
 export const NAMED_COMPANY_SETUP_APPROVAL_REFUSED = "a company's browser testing is set up on the project's Browser testing page, and the rest of its setup goes through the project's setup flow, not through a setup approval sent with registration";
 
 /** The broker actions developer task routes call (spec 025); tests and the route wiring use this factory. */
@@ -5333,7 +5334,7 @@ async function requireProjectSetupCapability(
   const companyId = revisionGrantCompany();
   const member = await getMembership(dependencies, execution.data.ownerKey, execution.data.projectName, companyId);
   const catalogId = dependencies.projectSetupRuntimeCatalogId;
-  if (member?.role !== "administrator" || !catalogId) throw agentXError("CALLBACK_FORBIDDEN", "project setup owner authority or runtime catalog is unavailable");
+  if (!isStoredAdministratorGrant(member?.role) || !catalogId) throw agentXError("CALLBACK_FORBIDDEN", "project setup owner authority or runtime catalog is unavailable");
   const catalogItem = await dependencies.documentClient.send(new GetCommand({ TableName: dependencies.tableName,
     Key: projectSetupRuntimeKey(catalogId, execution.data.bindingDigest), ConsistentRead: true }));
   const runtimeKey = projectSetupRuntimeKey(catalogId, execution.data.bindingDigest);
@@ -7140,7 +7141,7 @@ const ec2Sessions = new SessionManager({
       return (await stepFunctions.send(new StartExecutionCommand(input))).executionArn!;
     },
   },
-  ...optionalPicker(machineSizePicker({ documentClient, tableName: process.env.STATE_TABLE_NAME ?? "" })),
+  pickMachine: machineSizePicker({ documentClient, tableName: process.env.STATE_TABLE_NAME ?? "" }),
 });
 const github = createGitHubAppCredentials(secretsManager, brokerLogLine);
 /** Guided onboarding PR 4: Add to Slack (slack-company-install.ts). Slack's side (the app's client secret, the code exchange, the token store's

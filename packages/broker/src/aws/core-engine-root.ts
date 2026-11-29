@@ -188,6 +188,7 @@ import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment }
 import { companyEngineModelRoute, companyEngineModelStartCheck, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
+import { companyRecordsGatewayFromEnvironment } from "../core-host/company-records-gateway.js";
 import { createCompanyModelChoices, type OfferedModelsReader } from "../core-host/gateway-model-selection.js";
 import { RepositoryGrantService } from "../repository-access.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -204,7 +205,7 @@ import { createHostedIntake, hostedTicketUpdates, hostedTrackerFor, intakeFenceK
 import { linearCommentAuthorResolver } from "./linear-account-links.js";
 import type { LinearConnections } from "./linear-connections.js";
 import { createWikiOnEvents, readWikiTaskUse } from "../core/wiki/agent-context.js";
-import { grantMay, roleMay } from "../developer/role-may.js";
+import { creatorMayUseProject, engineProjectRole, grantMay, roleMay } from "../developer/role-may.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -464,7 +465,7 @@ export function answersBriefingOf(runtimeCompanyId: OrgId, hostOf: (companyId: O
 
 /** The project role the lessons API reads, from the broker's grant: a project administrator is a `maintainer`, a developer a `contributor`; anything else none. */
 export function projectRoleOf(grant: "developer" | "administrator" | undefined): ProjectRole | undefined {
-  return grant === "administrator" ? "maintainer" : grant === "developer" ? "contributor" : undefined;
+  return engineProjectRole(undefined, grant);
 }
 
 /** Audit gap 11b: the trackers a hosted company's tickets are written back to (Linear only, over the company's own OAuth connection; hosted-intake.ts). */
@@ -486,9 +487,11 @@ export function setupRunStandingFrom(people: { membershipOf: (personId: string) 
   return async (personId, companyId, project) => {
     const membership = await people.membershipOf(personId);
     if (membership === undefined || membership.companyId !== companyId) return { access: "none" };
-    const access = lifecycleAccess(membership.role, await people.projectGrantRole(personId, project, membership.companyId));
+    const grant = await people.projectGrantRole(personId, project, membership.companyId);
+    const access = lifecycleAccess(membership.role, grant);
     if (access !== "manage") return { access };
-    return { access, basis: manageBasisOf(membership.role) };
+    // The live facts travel with the standing: the consumers ask the capability table from them, and `basis` is the audit word only (Q5).
+    return { access, basis: manageBasisOf(membership.role), companyRole: membership.role, grant };
   };
 }
 
@@ -500,7 +503,7 @@ export function wikiProjectRoleFrom(people: { membershipOf: (personId: string) =
   return async (personId, companyId, project) => {
     const membership = await people.membershipOf(personId);
     if (membership === undefined || membership.companyId !== companyId) return undefined;
-    if (membership.role === "owner" || membership.role === "admin") return "maintainer";
+    if (roleMay(membership.role, "project.manage")) return "maintainer";
     return projectRoleOf(await people.projectGrantRole(personId, project, membership.companyId));
   };
 }
@@ -828,6 +831,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const quoteReader = gatewayRateQuoteReaderFromEnvironment(env, inputs.taskTokens);
   // LOST-RUN-ACTUAL-SPEND: the gateway's own record of a run's calls, the actual figure of a run whose usage never arrived (none where the gateway or the task key is not set up: the settler then counts without it).
   const runCharges = gatewayRunChargesReaderFromEnvironment(env, inputs.taskTokens);
+  const companyRecordsGateway = companyRecordsGatewayFromEnvironment(env, inputs.taskTokens);
   const resolveModelChoiceReader = () => inputs.offeredModels ?? offeredModelsReaderFromEnvironment(env, inputs.taskTokens);
   const modelChoices = createCompanyModelChoices({ reader: resolveModelChoiceReader(), now: () => now().getTime() });
   // DEC 254n (1): the company's own engine model (when it set one) replaces the install's for its tasks; its start is refused unless the gateway offers it THAT company now. The list is read
@@ -1290,6 +1294,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // PRIVATE-PACKAGES P1b: the company's package tokens (write only: the status line is read, no route answers a value). Through the company-tagged session of the CompanySecrets role; an install
           // without that role has no wiring and the path says "not on the core yet". The exchange's company store is wired in the task flow's options (REGISTRY-WIRE), not here.
           ...(companySecrets === undefined ? {} : { packageRegistries: { env: companySecrets.env, secrets: companySecrets.secrets } }),
+          // COMPANY-MOVE part A: the model gateway's records of the company (limits, AI choice, lessons switch); without the gateway origin or the task-key signer those routes say they are not reachable.
+          ...(companyRecordsGateway === undefined ? {} : { companyRecordsGateway }),
           // Lead 4 W2: the project wiki's reads. Any live role on the project reads (the setup run's standing); the project must be in the company's catalog.
           wiki: {
             standing: setupRunStanding,
@@ -1423,7 +1429,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // The token is checked against the SHARED registry's store (every key is company-scoped) BEFORE any company runtime is built: a made-up company id in an unverified header builds nothing.
           companyOf: async (tokenCompany) => { const registry = await app.registry(); return { store: registry.require("storage"), audit: registry.require("audit-sink"), identity: registry.require("identity"),
             // The creator's project, read live at every use of the token (this company's grant, or an owner's or admin's role): a project they lost stops working for the token.
-            projectGrant: async (personId, project, role) => role === "owner" || role === "admin" || await projectGrant(personId, project, tokenCompany) }; },
+            projectGrant: (personId, project, role) => creatorMayUseProject(role, () => projectGrant(personId, project, tokenCompany)) }; },
         }),
         // Who is told about an unusual amount of reading: the company's owners now (the people port's ownerIds; company admins who are not owners are not told until the port lists them), by the id notices are addressed by. A list that cannot be completed tells nobody (the audit record still says it).
         adminsOf,

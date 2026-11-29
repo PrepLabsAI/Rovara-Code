@@ -25,13 +25,29 @@ describe("model prices", () => {
 
 });
 
+describe("the plan's machine prices", () => {
+
+  it("prices the x86 coding machine at the pinned hourly rate of the default size, and the Slack connection at the Fargate x86 rate", () => {
+    const lines = estimateMonthlyCost(DEFAULTS).lines;
+    const machines = lines.find((line) => line.item.startsWith("Coding machines"))!;
+    expect(machines.item).toBe("Coding machines (m6i.large)");
+    expect(machines.basis).toContain("$0.096/hour");
+    const slack = lines.find((line) => line.item.startsWith("The Slack connection"))!;
+    expect(slack.item).toContain("x86");
+    // 0.5 vCPU and 1 GB for 730 hours at $0.04048 per vCPU-hour and $0.004445 per GB-hour.
+    expect(slack.usd).toBeCloseTo(18, 1);
+    expect(lines.some((line) => /arm64|m6g/i.test(`${line.item} ${line.basis}`))).toBe(false);
+  });
+
+});
+
 describe("the budget default", () => {
 
   it("an unpriced model is named, left out of the total, and noted in the budget help", () => {
     const estimate = estimateMonthlyCost({ ...DEFAULTS, worker: "us.anthropic.claude-opus-4-1-20250805-v1:0" });
     expect(estimate.lines.at(-1)).toEqual({ item: "Coding model (us.anthropic.claude-opus-4-1-20250805-v1:0)", usd: undefined, basis: "not priced: price not on file for us.anthropic.claude-opus-4-1-20250805-v1:0" });
-    expect(estimate.totalUsd).toBe(138.44);
-    expect(suggestedBudgetUsd(estimate)).toBe(170);
-    expect(budgetWhy(estimate)).toBe("AgentX's estimate is about $138.44 a month, not counting Coding model (us.anthropic.claude-opus-4-1-20250805-v1:0), whose price is not on file. The suggested budget is the estimate plus 20%. AWS emails you when this month's costs pass 80% of it. 0 turns it off.");
+    expect(estimate.totalUsd).toBe(143.18);
+    expect(suggestedBudgetUsd(estimate)).toBe(180);
+    expect(budgetWhy(estimate)).toBe("AgentX's estimate is about $143.18 a month, not counting Coding model (us.anthropic.claude-opus-4-1-20250805-v1:0), whose price is not on file. The suggested budget is the estimate plus 20%. AWS emails you when this month's costs pass 80% of it. 0 turns it off.");
   });
 });

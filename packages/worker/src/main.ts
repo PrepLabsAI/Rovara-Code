@@ -32,6 +32,7 @@ import { lazyModelProxy, modelAccessSource } from "./model-access.js";
 import { createDefaultProjectSetupExecutor, createReadinessGatedProjectSetupRuntime } from "./project-setup-executor.js";
 import { postProjectSetupTerminalResult } from "./project-setup-callback.js";
 import { postWorkerTerminalResult } from "./terminal-callback.js";
+import { startMachineMeter } from "./machine-meter.js";
 import { executeWorkerCancelInvocation } from "./cancel-invocation.js";
 import { handleSteerInvocation } from "./steer-invocation.js";
 import { handlePeekInvocation } from "./peek-invocation.js";
@@ -45,6 +46,7 @@ import { runEvalHealthRider } from "./eval-health-run.js";
 import { rememberCredentials, runSavedEnvRebuild } from "./saved-env/rebuild.js";
 import { savedEnvOptionsOf } from "./saved-env/use.js";
 import { createDockerCli } from "./docker-cli.js";
+import { removeForeignImages } from "./foreign-images.js";
 import { assertWorkerScratchReady, checkWorkerScratch, workerBootFailureOf } from "./worker-scratch.js";
 import { collectTestServicesUsage, testServicesAdvertisedFeatures, testServicesAtWorkerBoot, testServicesConfigFromEnvironment } from "./test-services-run.js";
 import { createEvalServicesStarter } from "./verification/eval-services.js";
@@ -53,7 +55,7 @@ import { createApplicationChecksFeatureMonitor, createWorkflowE2EApplicationRunt
 
 const rootPath = process.env.AGENTX_WORKSPACE_ROOT ?? "/mnt/workspace";
 const port = Number.parseInt(process.env.PORT ?? "8080", 10);
-const trustedRuntimeBackingOwner = (CONTAINED_RUNTIME_PROFILE?.id === "linux-arm64-docker-v1" || CONTAINED_RUNTIME_PROFILE?.id === "linux-x64-docker-v1")
+const trustedRuntimeBackingOwner = CONTAINED_RUNTIME_PROFILE?.id === "linux-x64-docker-v1"
   && rootPath === "/mnt/workspace"
   && CONTAINED_RUNTIME_PROFILE.stateRoot === "/mnt/agentx-runtime/state"
   ? { uid: 0, gid: 0 }
@@ -92,6 +94,13 @@ if (taskShellSelection().kind === "sandbox") {
     (removed) => { if (removed.files + removed.containers + removed.networks > 0) console.log(JSON.stringify({ component: "worker", event: "private-install.leftovers.removed", ...removed })); },
     (error: unknown) => { console.error(`could not remove leftover private package installs: ${error instanceof Error ? error.message : String(error)}`); },
   );
+  // After the move to x86 a kept workspace volume can still hold arm64 images (Docker's data folder is on it): they cannot run here and only fill the disk, so they go before any image is pulled.
+  if (CONTAINED_RUNTIME_PROFILE?.id === "linux-x64-docker-v1") {
+    await removeForeignImages().then(
+      (removed) => { if (removed > 0) console.log(JSON.stringify({ component: "worker", event: "foreign-images.removed", removed })); },
+      (error: unknown) => { console.error(`could not remove images of another architecture: ${error instanceof Error ? error.message : String(error)}`); },
+    );
+  }
   // Test services (TS-RN-3 rule 3): a killed worker's run networks and helpers (labelled, this workspace's only) go before any task starts, and the catalog images are pulled ahead. Does nothing on a worker with no test services configuration.
   await testServicesAtWorkerBoot({ rootPath });
   // The empty volumes a dev container's start mounted over the worker's folders go with their container; any no container uses are removed.
@@ -295,6 +304,7 @@ const state = createWorkerServerState(
   },
   {
     log: consoleWorkerLog,
+    machineMeter: () => startMachineMeter(),
     async onTerminal(result, invocation) {
       if (invocation.kind === "project-setup-smoke") {
         const controlPlaneUrl = requiredEnvironment("AGENTX_CONTROL_PLANE_URL");

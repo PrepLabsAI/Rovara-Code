@@ -55,6 +55,24 @@
       "rule": "secret",
       "blob": "d8ecbae8a877d19ab98eedda88e294809a4abbba",
       "reason": "mainline commit 92a470de, fake test value (history only: #1649 left the harness's fake Slack client secret literal beside a variable named secret; the tip already uses the SLACK_CLIENT_SECRET constant, f281da806; public history cannot be rewritten)"
+    },
+    {
+      "path": "tests/fixtures/web-api-probe-evidence/web-agent-wrong-action-v1.json",
+      "rule": "secret",
+      "blob": "d093e83aaedd5374ca1978434218099367f55cc0",
+      "reason": "mainline commit 2df7537d, fake test value (X86 PR-4a probe-evidence fixture rebound to the x64 challenge; gitleaks generic-api-key matches a 64-hex content digest under the field valueKey, not a credential (controller decoded and reviewed 2026-11-29; owner approved accepting it))"
+    },
+    {
+      "path": "tests/fixtures/web-api-probe-evidence/web-agent-scripted-v1.json",
+      "rule": "secret",
+      "blob": "7153d4dede8d65c06a71bd01358bf1903778d526",
+      "reason": "mainline commit 2df7537d, fake test value (X86 PR-4a probe-evidence fixture rebound to the x64 challenge; gitleaks generic-api-key matches a 64-hex content digest under the field valueKey, not a credential (controller decoded and reviewed 2026-11-29; owner approved accepting it))"
+    },
+    {
+      "path": "tests/fixtures/web-api-probe-evidence/web-agent-app-isolation-v1.json",
+      "rule": "secret",
+      "blob": "7a9a8d229f76401d32da400b28856b3bbc8ec360",
+      "reason": "mainline commit 2df7537d, fake test value (X86 PR-4a probe-evidence fixture rebound to the x64 challenge; gitleaks generic-api-key matches a 64-hex content digest under the field valueKey, not a credential (controller decoded and reviewed 2026-11-29; owner approved accepting it))"
     }
   ]
 }

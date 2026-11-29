@@ -18,9 +18,23 @@ type Statement = { Sid?: string; Effect: string; Action: string | string[]; Reso
 
 const synth = (context: Record<string, string>) => Template.fromStack(buildAgentXApp({ [MODEL_GATEWAY_CONTEXT_KEY]: "staging", agentxRegion: "us-west-2", ...context }).node.findChild("RovaraModelGateway") as Stack).toJSON() as { Resources: Record<string, Resource>; Parameters: Record<string, unknown>; Outputs: Record<string, unknown> };
 /** The gateway template (staging) in Rovara Cloud at d7d1edbb8, before this change (rule description reworded for EC2, 2026-11-16): SHA-256 of its JSON, less the role boundary (2026-11-17). Re-pinned 2026-11-17 for the alarm topic allow, fixed alarm names and the PricesStale math alarm. Re-pinned for the common customer-source overage alarm filter and description (controller round B, DEC 254zzz253). */
-const BEFORE_SHA256 = "19c9c5ae6200f2ad0f9bc8c30c8241b4918300bbc3095714d8c8165bde7fc06f";
+// Re-pinned 2026-11-29 (X86 PR-3): the four Fargate task definitions are X86_64 and the image URI description says linux/amd64; nothing else in the template moved.
+const BEFORE_SHA256 = "aaaaef7dfc0f1ebfb469fdf453c81e404e1057b5def31c945d73ea11c0cec5e0";
 // The pin is the fixed-name template (the one deployed before generated provider secret names became the default).
 const off = synth({ [MODEL_GATEWAY_PROVIDER_SECRET_NAMES_CONTEXT_KEY]: "fixed" });
+/** The template as it was before COMPANY-MOVE added the gateway's own CompanyRecords table: without that table, its two serving-role statements and its environment entry (the byte-for-byte pin below holds every other byte). */
+function withoutCompanyRecords<T extends { Resources: Record<string, { Type: string; Properties: Record<string, unknown> }> }>(template: T): T {
+  const copy = structuredClone(template);
+  for (const id of Object.keys(copy.Resources)) if (id.startsWith("CompanyRecords")) delete copy.Resources[id];
+  delete (copy as { Outputs?: Record<string, unknown> }).Outputs?.["CompanyRecordsTableName"];
+  for (const resource of Object.values(copy.Resources)) {
+    const document = resource.Properties["PolicyDocument"] as { Statement?: Array<{ Sid?: string }> } | undefined;
+    if (document?.Statement !== undefined) document.Statement = document.Statement.filter((statement) => statement.Sid !== "CompanyRecordsCompanyKeys" && statement.Sid !== "ReadInstallRovaraAiRecord");
+    const containers = resource.Properties["ContainerDefinitions"] as Array<{ Environment?: Array<{ Name: string }> }> | undefined;
+    for (const container of containers ?? []) if (container.Environment !== undefined) container.Environment = container.Environment.filter((entry) => entry.Name !== "GATEWAY_COMPANY_RECORDS_TABLE");
+  }
+  return copy;
+}
 const on = synth({ [MODEL_GATEWAY_PRODUCT_CONTEXT_KEY]: "on" });
 const openRouterOn = synth({ [MODEL_GATEWAY_PRODUCT_CONTEXT_KEY]: "on", [AI_SOURCE_KINDS_CONTEXT_KEY]: "openrouter" });
 const ofType = (t: { Resources: Record<string, Resource> }, type: string) => Object.entries(t.Resources).filter(([, r]) => r.Type === type);
@@ -40,7 +54,7 @@ const installRead = {
 
 describe("off unless configured", () => {
   it("adds only the exact install read to the pinned gateway template, and refuses any switch value but on", () => {
-    const beforeInstallRead = withoutRoleBoundary(off);
+    const beforeInstallRead = withoutCompanyRecords(withoutRoleBoundary(off));
     expect(serveStatements(beforeInstallRead).filter(s => s.Sid === "ReadInstallRovaraAi")).toEqual([installRead]);
     for (const [, policy] of ofType(beforeInstallRead, "AWS::IAM::Policy").filter(([, p]) => JSON.stringify(p.Properties.Roles).includes(`"${serveRole}"`))) {
       const document = policy.Properties.PolicyDocument as { Statement: Statement[] };
@@ -64,6 +78,26 @@ describe("off unless configured", () => {
     expect(alarm?.Type).toBe("AWS::CloudWatch::Alarm");
     expect(filter?.Type).toBe("AWS::Logs::MetricFilter");
   });
+  it("alarms when OpenRouter's model list has not been saved for two days running, only where OpenRouter is configured", () => {
+    const named = (t: { Resources: Record<string, Resource> }) => Object.values(t.Resources).find((resource) => resource.Type === "AWS::CloudWatch::Alarm" && JSON.stringify(resource.Properties).includes("OpenRouterListStale"));
+    expect(named(on)).toBeUndefined();
+    expect(named(off)).toBeUndefined();
+    const alarm = named(openRouterOn)!.Properties as { EvaluationPeriods: number; DatapointsToAlarm: number; TreatMissingData: string; Metrics: Array<{ Expression?: string; MetricStat?: { Metric: { MetricName: string }; Period: number } }> };
+    expect(alarm).toMatchObject({ EvaluationPeriods: 2, DatapointsToAlarm: 2, TreatMissingData: "notBreaching" });
+    expect(alarm.Metrics.find((query) => query.Expression !== undefined)?.Expression).toBe("IF(alive > 0, 1, 0) * IF(FILL(fetched, 0) < 1, 1, 0)");
+    expect(alarm.Metrics.find((query) => query.MetricStat?.Metric.MetricName === "OpenRouterListFetched-staging")?.MetricStat?.Period).toBe(86_400);
+    const filter = Object.values(openRouterOn.Resources).find((resource) => resource.Type === "AWS::Logs::MetricFilter" && JSON.stringify(resource.Properties).includes("OpenRouterListFetched"));
+    expect(JSON.stringify(filter?.Properties)).toContain("openrouter_catalog_fetched");
+  });
+  it("tells the daily price job to fetch OpenRouter's list only where openrouter is switched on", () => {
+    const fetchEnv = (t: { Resources: Record<string, Resource> }) => {
+      const task = Object.values(t.Resources).find((r) => r.Type === "AWS::ECS::TaskDefinition" && JSON.stringify(r.Properties).includes('"price-fetch"'))!;
+      const container = (task.Properties.ContainerDefinitions as Array<{ Environment: Array<{ Name: string; Value: unknown }> }>)[0]!;
+      return Object.fromEntries(container.Environment.map((entry) => [entry.Name, entry.Value]));
+    };
+    expect(fetchEnv(on)).not.toHaveProperty("GATEWAY_AI_SOURCE_KINDS");
+    expect(fetchEnv(openRouterOn)).toMatchObject({ GATEWAY_AI_SOURCE_KINDS: "openrouter", GATEWAY_MODE: "price-fetch" });
+  });
   it("repeats the process's literals (deploy.ts, product-seal.ts)", () => {
     expect(MODEL_GATEWAY_EVAL_STAGE_INDEXES).toEqual(GATEWAY_EVAL_STAGE_INDEXES);
     expect(PRODUCT_KEY_PURPOSE).toBe(GATEWAY_PURPOSE);
@@ -74,7 +108,7 @@ describe("off unless configured", () => {
 
 describe("on: tables", () => {
   it("adds eleven tables, all retained, deletion-protected and recoverable, with company keys; TTL only where rows expire", () => {
-    const added = ofType(on, "AWS::DynamoDB::GlobalTable").map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).filter((id) => !["Ledger", "Markers", "Meter", "Prices"].includes(id)).sort();
+    const added = ofType(on, "AWS::DynamoDB::GlobalTable").map(([id]) => id.replace(/[0-9A-F]{8}$/u, "")).filter((id) => !["CompanyRecords", "Ledger", "Markers", "Meter", "Prices"].includes(id)).sort();
     expect(added).toEqual(["AnswersLedger", "AnswersMarkers", "AnswersMeter", "EvalStages", "LearningLedger", "LearningMarkers", "LearningMeter", "ProductKeys", "ProductLedger", "ProductMarkers", "ProductMeter"]);
     for (const name of added) {
       const r = on.Resources[table(name)]!;
@@ -141,7 +175,7 @@ describe("on: the serving role's grants (exact)", () => {
     expect(s.AssumeBedrockBroker).toMatchObject({ Action: "sts:AssumeRole", Condition: { StringLike: { "sts:RoleSessionName": "org_*" } } });
     expect(s.MakeBedrockExternalIds).toMatchObject({ Action: "kms:GenerateMac", Resource: arnOf(idStarting("AWS::KMS::Key", "BedrockExternalIdKey")) });
     // Nothing else was added, and the agent grants are unchanged.
-    expect(serveStatements().map(statement => statement.Sid).sort()).toEqual(["AssumeBedrockBroker", "AssumeVertexFederation", "DecryptProviderKeys", "EvalStagesCompanyKeys", "MakeBedrockExternalIds", "MarkersCompanyKeys", "MeterAndLedgerCompanyKeys", "OpenProductKeys", "ProductAndLearningMarkersCompanyKeys", "ProductAndLearningMeterCompanyKeys", "ProductKeysCompanyKeys", "QueryOpenHolds", "QueryPendingCorrections", "QueryProductIndexes", "ReadCompanyBudgets", "ReadInstallRovaraAi", "ReadPrices", "ReadProviderKeys", "VerifyCloudCalls"]);
+    expect(serveStatements().map(statement => statement.Sid).sort()).toEqual(["AssumeBedrockBroker", "AssumeVertexFederation", "CompanyRecordsCompanyKeys", "DecryptProviderKeys", "EvalStagesCompanyKeys", "MakeBedrockExternalIds", "MarkersCompanyKeys", "MeterAndLedgerCompanyKeys", "OpenProductKeys", "ProductAndLearningMarkersCompanyKeys", "ProductAndLearningMeterCompanyKeys", "ProductKeysCompanyKeys", "QueryOpenHolds", "QueryPendingCorrections", "QueryProductIndexes", "ReadCompanyBudgets", "ReadInstallRovaraAi", "ReadInstallRovaraAiRecord", "ReadPrices", "ReadProviderKeys", "VerifyCloudCalls"]);
     // No DeleteItem on any money table, the key table or the stage table; no GenerateDataKey or Encrypt for the gateway.
     const all = serveStatements();
     for (const st of all.filter((x) => [x.Action].flat().includes("dynamodb:DeleteItem"))) expect(JSON.stringify(st.Resource)).not.toMatch(/ProductKeys|EvalStages|Meter|Ledger/u);

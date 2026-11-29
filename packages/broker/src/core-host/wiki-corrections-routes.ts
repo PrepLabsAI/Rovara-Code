@@ -23,6 +23,7 @@ import { routeNotServed, errorBody,
 } from "@agentx/contracts";
 import type { z } from "zod";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
+import { roleMay } from "../developer/role-may.js";
 import { listGaps } from "../core/answers/feedback.js";
 import { WIKI_FORMER_MEMBER, WikiStoreError, createWikiStore } from "../core/wiki/store.js";
 import type { WikiNoteLessonInput, WikiNoteLessonResult } from "../core/wiki/note-lesson.js";
@@ -92,8 +93,9 @@ const forbidden = (message: string): AgentXError => agentXError("FORBIDDEN", mes
 /** A person's words are stored with anything key-shaped redacted (a pasted secret never reaches a page, an agent or a lesson). */
 const redacted = (text: string): string => redactText(text).trim();
 
-const isWorking = (role: ProjectRole): boolean => role === "maintainer" || role === "contributor";
-const isMaintainer = (role: ProjectRole): boolean => role === "maintainer";
+/** The role is the engine's word for a person who already holds a live company membership and a project role (the mapping `engineProjectRole` made it): the company role is a member's, as the rows name none. */
+const isWorking = (role: ProjectRole): boolean => roleMay("member", "project.wiki.correct", { role });
+const isMaintainer = (role: ProjectRole): boolean => roleMay("member", "project.manage", { role });
 export function wikiYouCan(role: ProjectRole): WikiYouCan {
   return { role, addNote: isWorking(role), markWrong: isWorking(role), approveNotes: isMaintainer(role), resolveMarks: isMaintainer(role), seeDisputed: isMaintainer(role) };
 }

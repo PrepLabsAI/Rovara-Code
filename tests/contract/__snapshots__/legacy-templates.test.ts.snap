@@ -8560,7 +8560,7 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                   "Arn",
                 ],
               },
-              "","Payload":{"action":"launchConfiguration","workspaceId":"{% $workspaceId %}","generation":"{% $generation %}","volumeId":"{% $volumeId %}","expectNewVolume":"{% $expectNewVolume %}"}},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Assign":{"userData":"{% $states.result.Payload.userData %}"},"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Cleanup","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}"}}],"Next":"SizeChosen"},"SizeChosen":{"Type":"Choice","Choices":[{"Condition":"{% $exists($machine.chip) and $machine.chip = 'x86_64' %}","Next":"RunInstanceX86"},{"Condition":"{% $exists($machine.chip) and $machine.chip = 'arm64' %}","Next":"ReadQualifiedAmiSized"}],"Default":"ReadQualifiedAmi"},"ReadQualifiedAmi":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ssm:getParameter","Arguments":{"Name":"/agentx/production/worker-qualified-ami"},"Assign":{"qualifiedAmi":"{% $states.result.Parameter.Value %}"},"Retry":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"MaxAttempts":0},{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"Next":"RunInstance"},{"ErrorEquals":["States.ALL"],"Next":"QualifiedAmiReadFailed"}],"Next":"QualifiedAmiWellFormed"},"QualifiedAmiWellFormed":{"Type":"Choice","Choices":[{"Condition":"{% $count($match($qualifiedAmi, /^ami-[0-9a-f]{8}([0-9a-f]{9})?$/)) > 0 %}","Next":"RunInstancePinned"}],"Default":"QualifiedAmiMalformed"},"QualifiedAmiReadFailed":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-read-failed"},"Next":"RunInstance"},"QualifiedAmiMalformed":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-malformed"},"Next":"RunInstance"},"RunInstance":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Cleanup","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}"}}],"Next":"RecordInstance"},"RunInstancePinned":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"ImageId":"{% $qualifiedAmi %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Cleanup","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}"}}],"Next":"RecordInstance"},"ReadQualifiedAmiSized":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ssm:getParameter","Arguments":{"Name":"/agentx/production/worker-qualified-ami"},"Assign":{"qualifiedAmi":"{% $states.result.Parameter.Value %}"},"Retry":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"MaxAttempts":0},{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"Next":"RunInstanceSized"},{"ErrorEquals":["States.ALL"],"Next":"QualifiedAmiReadFailedSized"}],"Next":"QualifiedAmiWellFormedSized"},"QualifiedAmiWellFormedSized":{"Type":"Choice","Choices":[{"Condition":"{% $count($match($qualifiedAmi, /^ami-[0-9a-f]{8}([0-9a-f]{9})?$/)) > 0 %}","Next":"RunInstancePinnedSized"}],"Default":"QualifiedAmiMalformedSized"},"QualifiedAmiReadFailedSized":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-read-failed"},"Next":"RunInstanceSized"},"QualifiedAmiMalformedSized":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-malformed"},"Next":"RunInstanceSized"},"RunInstanceSized":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"InstanceType":"{% $machine.instanceType %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"SizedLaunchFailed","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}","lastError":"{% $states.errorOutput %}"}}],"Next":"RecordInstance"},"RunInstancePinnedSized":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"ImageId":"{% $qualifiedAmi %}","InstanceType":"{% $machine.instanceType %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"SizedLaunchFailed","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}","lastError":"{% $states.errorOutput %}"}}],"Next":"RecordInstance"},"RunInstanceX86":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"ImageId":"resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64","InstanceType":"{% $machine.instanceType %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"SizedLaunchFailed","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}","lastError":"{% $states.errorOutput %}"}}],"Next":"RecordInstance"},"SizedLaunchFailed":{"Type":"Choice","Choices":[{"Condition":"{% $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'InsufficientInstanceCapacity') or $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'Unsupported') or $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'VcpuLimitExceeded') or $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'InstanceLimitExceeded') %}","Next":"SizeUnavailable"}],"Default":"Cleanup"},"SizeUnavailable":{"Type":"Pass","Assign":{"machine":null,"machineFallback":"size-unavailable","failure":null,"clientToken":"{% $clientToken & '-std' %}"},"Next":"ReadQualifiedAmi"},"RecordInstance":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Arguments":{"FunctionName":"",
+              "","Payload":{"action":"launchConfiguration","workspaceId":"{% $workspaceId %}","generation":"{% $generation %}","volumeId":"{% $volumeId %}","expectNewVolume":"{% $expectNewVolume %}"}},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Assign":{"userData":"{% $states.result.Payload.userData %}"},"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Cleanup","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}"}}],"Next":"SizeChosen"},"SizeChosen":{"Type":"Choice","Choices":[{"Condition":"{% $exists($machine.instanceType) %}","Next":"ReadQualifiedAmiSized"}],"Default":"ReadQualifiedAmi"},"ReadQualifiedAmi":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ssm:getParameter","Arguments":{"Name":"/agentx/production/worker-qualified-ami-x86"},"Assign":{"qualifiedAmi":"{% $states.result.Parameter.Value %}"},"Retry":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"MaxAttempts":0},{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"Next":"RunInstance"},{"ErrorEquals":["States.ALL"],"Next":"QualifiedAmiReadFailed"}],"Next":"QualifiedAmiWellFormed"},"QualifiedAmiWellFormed":{"Type":"Choice","Choices":[{"Condition":"{% $count($match($qualifiedAmi, /^ami-[0-9a-f]{8}([0-9a-f]{9})?$/)) > 0 %}","Next":"RunInstancePinned"}],"Default":"QualifiedAmiMalformed"},"QualifiedAmiReadFailed":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-read-failed"},"Next":"RunInstance"},"QualifiedAmiMalformed":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-malformed"},"Next":"RunInstance"},"RunInstance":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Cleanup","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}"}}],"Next":"RecordInstance"},"RunInstancePinned":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"ImageId":"{% $qualifiedAmi %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"Cleanup","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}"}}],"Next":"RecordInstance"},"ReadQualifiedAmiSized":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ssm:getParameter","Arguments":{"Name":"/agentx/production/worker-qualified-ami-x86"},"Assign":{"qualifiedAmi":"{% $states.result.Parameter.Value %}"},"Retry":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"MaxAttempts":0},{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["Ssm.ParameterNotFoundException"],"Next":"RunInstanceSized"},{"ErrorEquals":["States.ALL"],"Next":"QualifiedAmiReadFailedSized"}],"Next":"QualifiedAmiWellFormedSized"},"QualifiedAmiWellFormedSized":{"Type":"Choice","Choices":[{"Condition":"{% $count($match($qualifiedAmi, /^ami-[0-9a-f]{8}([0-9a-f]{9})?$/)) > 0 %}","Next":"RunInstancePinnedSized"}],"Default":"QualifiedAmiMalformedSized"},"QualifiedAmiReadFailedSized":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-read-failed"},"Next":"RunInstanceSized"},"QualifiedAmiMalformedSized":{"Type":"Pass","Assign":{"qualifiedAmi":null,"pinFallback":"qualified-ami-malformed"},"Next":"RunInstanceSized"},"RunInstanceSized":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"InstanceType":"{% $machine.instanceType %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"SizedLaunchFailed","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}","lastError":"{% $states.errorOutput %}"}}],"Next":"RecordInstance"},"RunInstancePinnedSized":{"Type":"Task","Resource":"arn:aws:states:::aws-sdk:ec2:runInstances","Arguments":{"LaunchTemplate":{"LaunchTemplateId":"{% $launchTemplateId %}","Version":"$Latest"},"ImageId":"{% $qualifiedAmi %}","InstanceType":"{% $machine.instanceType %}","MinCount":1,"MaxCount":1,"SubnetId":"{% $subnetId %}","UserData":"{% $userData %}","ClientToken":"{% $clientToken %}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"agentx-production-worker"},{"Key":"Application","Value":"AgentX"},{"Key":"DeploymentMode","Value":"ec2-ebs"},{"Key":"Environment","Value":"production"},{"Key":"agentx:workspace","Value":"{% $workspaceId %}"},{"Key":"agentx:generation","Value":"{% $string($generation) %}"}]}]},"Assign":{"instanceId":"{% $states.result.Instances[0].InstanceId %}","privateIp":"{% $states.result.Instances[0].PrivateIpAddress %}","instanceType":"{% $states.result.Instances[0].InstanceType %}","waits":0},"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"SizedLaunchFailed","Assign":{"failure":"{% $states.errorOutput.Error & ': ' & $states.errorOutput.Cause %}","lastError":"{% $states.errorOutput %}"}}],"Next":"RecordInstance"},"SizedLaunchFailed":{"Type":"Choice","Choices":[{"Condition":"{% $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'InsufficientInstanceCapacity') or $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'Unsupported') or $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'VcpuLimitExceeded') or $contains($string($lastError.Error) & ' ' & $string($lastError.Cause), 'InstanceLimitExceeded') %}","Next":"SizeUnavailable"}],"Default":"Cleanup"},"SizeUnavailable":{"Type":"Pass","Assign":{"machine":null,"machineFallback":"size-unavailable","failure":null,"clientToken":"{% $clientToken & '-std' %}"},"Next":"ReadQualifiedAmi"},"RecordInstance":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Arguments":{"FunctionName":"",
               {
                 "Fn::GetAtt": [
                   "SessionsSteps3B98DD2B",
@@ -8834,11 +8834,6 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 },
                 "StringEquals": {
                   "ec2:InstanceType": [
-                    "m6g.large",
-                    "m6g.xlarge",
-                    "m6g.2xlarge",
-                    "m6g.4xlarge",
-                    "m6g.8xlarge",
                     "m6i.large",
                     "m6i.xlarge",
                     "m6i.2xlarge",
@@ -9002,40 +8997,22 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                 "ssm:GetParameter",
               ],
               "Effect": "Allow",
-              "Resource": [
-                {
-                  "Fn::Join": [
-                    "",
-                    [
-                      "arn:",
-                      {
-                        "Ref": "AWS::Partition",
-                      },
-                      ":ssm:",
-                      {
-                        "Ref": "AWS::Region",
-                      },
-                      "::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
-                    ],
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition",
+                    },
+                    ":ssm:",
+                    {
+                      "Ref": "AWS::Region",
+                    },
+                    "::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
                   ],
-                },
-                {
-                  "Fn::Join": [
-                    "",
-                    [
-                      "arn:",
-                      {
-                        "Ref": "AWS::Partition",
-                      },
-                      ":ssm:",
-                      {
-                        "Ref": "AWS::Region",
-                      },
-                      "::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
-                    ],
-                  ],
-                },
-              ],
+                ],
+              },
               "Sid": "ResolveWorkerAmi",
             },
             {
@@ -9057,7 +9034,7 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                     {
                       "Ref": "AWS::AccountId",
                     },
-                    ":parameter/agentx/production/worker-qualified-ami",
+                    ":parameter/agentx/production/worker-qualified-ami-x86",
                   ],
                 ],
               },
@@ -9627,7 +9604,7 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
             "STATE_TABLE_NAME": {
               "Ref": "State1C20CC9A",
             },
-            "WORKER_QUALIFIED_AMI_PARAMETER": "/agentx/production/worker-qualified-ami",
+            "WORKER_QUALIFIED_AMI_PARAMETER": "/agentx/production/worker-qualified-ami-x86",
           },
         },
         "Handler": "index.handler",
@@ -10001,7 +9978,7 @@ exports[`legacy production templates > AgentXControlPlane is unchanged 1`] = `
                     {
                       "Ref": "AWS::AccountId",
                     },
-                    ":parameter/agentx/production/worker-qualified-ami",
+                    ":parameter/agentx/production/worker-qualified-ami-x86",
                   ],
                 ],
               },
@@ -13528,9 +13505,9 @@ exports[`legacy production templates > AgentXProductionFoundation is unchanged 1
               ],
             },
           },
-          "ImageId": "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
+          "ImageId": "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
           "InstanceInitiatedShutdownBehavior": "terminate",
-          "InstanceType": "m6g.large",
+          "InstanceType": "m6i.large",
           "MetadataOptions": {
             "HttpEndpoint": "enabled",
             "HttpPutResponseHopLimit": 1,
@@ -14570,7 +14547,7 @@ exports[`legacy production templates > AgentXProductionRuntime is unchanged 1`] 
     "ExecutorImageUri": {
       "AllowedPattern": "^(none|.+@sha256:[a-f0-9]{64})$",
       "Default": "none",
-      "Description": "Immutable private ECR linux/arm64 browser executor image URI, or none",
+      "Description": "Immutable private ECR linux/amd64 browser executor image URI, or none",
       "Type": "String",
     },
     "ModelFallback": {
@@ -14617,7 +14594,7 @@ exports[`legacy production templates > AgentXProductionRuntime is unchanged 1`] 
     },
     "WorkerImageUri": {
       "AllowedPattern": "^.+@sha256:[a-f0-9]{64}$",
-      "Description": "Immutable private ECR linux/arm64 worker image URI",
+      "Description": "Immutable private ECR linux/amd64 worker image URI",
       "Type": "String",
     },
   },
@@ -14930,10 +14907,10 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
         "EncryptionKey": "alias/aws/s3",
         "Environment": {
           "ComputeType": "BUILD_GENERAL1_MEDIUM",
-          "Image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+          "Image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
           "ImagePullCredentialsType": "CODEBUILD",
           "PrivilegedMode": false,
-          "Type": "ARM_CONTAINER",
+          "Type": "LINUX_CONTAINER",
         },
         "LogsConfig": {
           "CloudWatchLogs": {
@@ -14979,13 +14956,13 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
     "install": {
       "commands": [
         "node_version=\\"$(cat .node-version)\\"",
-        "node_archive=\\"node-v\${node_version}-linux-arm64.tar.xz\\"",
+        "node_archive=\\"node-v\${node_version}-linux-x64.tar.xz\\"",
         "curl -fsSL -o \\"/tmp/\${node_archive}\\" \\"https://nodejs.org/dist/v\${node_version}/\${node_archive}\\"",
         "curl -fsSL \\"https://nodejs.org/dist/v\${node_version}/SHASUMS256.txt\\" | grep \\" \${node_archive}$\\" | (cd /tmp && sha256sum -c -)",
         "mkdir -p /opt/node && tar -xJf \\"/tmp/\${node_archive}\\" -C /opt/node --strip-components=1",
-        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-\${AWS_CLI_VERSION}.zip\\"",
+        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-\${AWS_CLI_VERSION}.zip\\"",
         "unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin",
-        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_arm64.tar.gz\\"",
+        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_x64.tar.gz\\"",
         "echo \\"\${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -",
         "mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks",
         "export PATH=\\"/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH\\"",
@@ -15373,10 +15350,10 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
               "Value": "agentx-beta",
             },
           ],
-          "Image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+          "Image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
           "ImagePullCredentialsType": "CODEBUILD",
           "PrivilegedMode": true,
-          "Type": "ARM_CONTAINER",
+          "Type": "LINUX_CONTAINER",
         },
         "LogsConfig": {
           "CloudWatchLogs": {
@@ -15412,13 +15389,13 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
     "install": {
       "commands": [
         "node_version=\\"$(cat .node-version)\\"",
-        "node_archive=\\"node-v\${node_version}-linux-arm64.tar.xz\\"",
+        "node_archive=\\"node-v\${node_version}-linux-x64.tar.xz\\"",
         "curl -fsSL -o \\"/tmp/\${node_archive}\\" \\"https://nodejs.org/dist/v\${node_version}/\${node_archive}\\"",
         "curl -fsSL \\"https://nodejs.org/dist/v\${node_version}/SHASUMS256.txt\\" | grep \\" \${node_archive}$\\" | (cd /tmp && sha256sum -c -)",
         "mkdir -p /opt/node && tar -xJf \\"/tmp/\${node_archive}\\" -C /opt/node --strip-components=1",
-        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-\${AWS_CLI_VERSION}.zip\\"",
+        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-\${AWS_CLI_VERSION}.zip\\"",
         "unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin",
-        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_arm64.tar.gz\\"",
+        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_x64.tar.gz\\"",
         "echo \\"\${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -",
         "mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks",
         "export PATH=\\"/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH\\"",
@@ -15762,10 +15739,10 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
         "EncryptionKey": "alias/aws/s3",
         "Environment": {
           "ComputeType": "BUILD_GENERAL1_LARGE",
-          "Image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+          "Image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
           "ImagePullCredentialsType": "CODEBUILD",
           "PrivilegedMode": true,
-          "Type": "ARM_CONTAINER",
+          "Type": "LINUX_CONTAINER",
         },
         "LogsConfig": {
           "CloudWatchLogs": {
@@ -15826,13 +15803,13 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
         "[ \\"$CODE_ROLLBACK_TARGET\\" = none ] || { git merge-base --is-ancestor \\"$CODE_ROLLBACK_TARGET\\" HEAD || { echo \\"the rollback target is not an ancestor of this run's commit; Code is not rolled back\\" >&2; exit 1; }; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { [ \\"$PIPELINE_MODE\\" != rollback ] || [ \\"$CODE_ROLLBACK_TARGET\\" = none ] || git checkout -q --detach \\"$CODE_ROLLBACK_TARGET\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { node_version=\\"$(cat .node-version)\\"; }",
-        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { node_archive=\\"node-v\${node_version}-linux-arm64.tar.xz\\"; }",
+        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { node_archive=\\"node-v\${node_version}-linux-x64.tar.xz\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o \\"/tmp/\${node_archive}\\" \\"https://nodejs.org/dist/v\${node_version}/\${node_archive}\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL \\"https://nodejs.org/dist/v\${node_version}/SHASUMS256.txt\\" | grep \\" \${node_archive}$\\" | (cd /tmp && sha256sum -c -); }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { mkdir -p /opt/node && tar -xJf \\"/tmp/\${node_archive}\\" -C /opt/node --strip-components=1; }",
-        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-\${AWS_CLI_VERSION}.zip\\"; }",
+        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-\${AWS_CLI_VERSION}.zip\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin; }",
-        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_arm64.tar.gz\\"; }",
+        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_x64.tar.gz\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { echo \\"\${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { export PATH=\\"/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH\\"; }",
@@ -17483,10 +17460,10 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
         "EncryptionKey": "alias/aws/s3",
         "Environment": {
           "ComputeType": "BUILD_GENERAL1_MEDIUM",
-          "Image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+          "Image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
           "ImagePullCredentialsType": "CODEBUILD",
           "PrivilegedMode": false,
-          "Type": "ARM_CONTAINER",
+          "Type": "LINUX_CONTAINER",
         },
         "LogsConfig": {
           "CloudWatchLogs": {
@@ -17533,13 +17510,13 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
       "commands": [
         "aws codepipeline disable-stage-transition --pipeline-name AgentXProductionRelease --stage-name Production --transition-type Inbound --reason \\"Production waits for the owner - enable this transition to let the run waiting here in and then approve ApproveProduction for that run (issue 1242)\\"",
         "node_version=\\"$(cat .node-version)\\"",
-        "node_archive=\\"node-v\${node_version}-linux-arm64.tar.xz\\"",
+        "node_archive=\\"node-v\${node_version}-linux-x64.tar.xz\\"",
         "curl -fsSL -o \\"/tmp/\${node_archive}\\" \\"https://nodejs.org/dist/v\${node_version}/\${node_archive}\\"",
         "curl -fsSL \\"https://nodejs.org/dist/v\${node_version}/SHASUMS256.txt\\" | grep \\" \${node_archive}$\\" | (cd /tmp && sha256sum -c -)",
         "mkdir -p /opt/node && tar -xJf \\"/tmp/\${node_archive}\\" -C /opt/node --strip-components=1",
-        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-\${AWS_CLI_VERSION}.zip\\"",
+        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-\${AWS_CLI_VERSION}.zip\\"",
         "unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin",
-        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_arm64.tar.gz\\"",
+        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_x64.tar.gz\\"",
         "echo \\"\${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -",
         "mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks",
         "export PATH=\\"/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH\\"",
@@ -17948,10 +17925,10 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
               },
             },
           ],
-          "Image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+          "Image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
           "ImagePullCredentialsType": "CODEBUILD",
           "PrivilegedMode": true,
-          "Type": "ARM_CONTAINER",
+          "Type": "LINUX_CONTAINER",
         },
         "LogsConfig": {
           "CloudWatchLogs": {
@@ -17989,18 +17966,18 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
     "install": {
       "commands": [
         "node_version=\\"$(cat .node-version)\\"",
-        "node_archive=\\"node-v\${node_version}-linux-arm64.tar.xz\\"",
+        "node_archive=\\"node-v\${node_version}-linux-x64.tar.xz\\"",
         "curl -fsSL -o \\"/tmp/\${node_archive}\\" \\"https://nodejs.org/dist/v\${node_version}/\${node_archive}\\"",
         "curl -fsSL \\"https://nodejs.org/dist/v\${node_version}/SHASUMS256.txt\\" | grep \\" \${node_archive}$\\" | (cd /tmp && sha256sum -c -)",
         "mkdir -p /opt/node && tar -xJf \\"/tmp/\${node_archive}\\" -C /opt/node --strip-components=1",
-        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-\${AWS_CLI_VERSION}.zip\\"",
+        "curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-\${AWS_CLI_VERSION}.zip\\"",
         "unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin",
-        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_arm64.tar.gz\\"",
+        "curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_x64.tar.gz\\"",
         "echo \\"\${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -",
         "mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks",
         "export PATH=\\"/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH\\"",
         "node --version && npm --version && aws --version && gitleaks version && docker buildx version",
-        "curl -fsSL -o /tmp/crane.tar.gz \\"https://github.com/google/go-containerregistry/releases/download/v\${CRANE_VERSION}/go-containerregistry_Linux_arm64.tar.gz\\"",
+        "curl -fsSL -o /tmp/crane.tar.gz \\"https://github.com/google/go-containerregistry/releases/download/v\${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz\\"",
         "echo \\"\${CRANE_SHA256}  /tmp/crane.tar.gz\\" | sha256sum -c -",
         "mkdir -p /opt/crane && tar -xzf /tmp/crane.tar.gz -C /opt/crane crane",
         "export PATH=\\"/opt/crane:$PATH\\"",
@@ -18553,10 +18530,10 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
         "EncryptionKey": "alias/aws/s3",
         "Environment": {
           "ComputeType": "BUILD_GENERAL1_LARGE",
-          "Image": "aws/codebuild/amazonlinux-aarch64-standard:3.0",
+          "Image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
           "ImagePullCredentialsType": "CODEBUILD",
           "PrivilegedMode": true,
-          "Type": "ARM_CONTAINER",
+          "Type": "LINUX_CONTAINER",
         },
         "LogsConfig": {
           "CloudWatchLogs": {
@@ -18604,13 +18581,13 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
         "[ \\"$CODE_ROLLBACK_TARGET\\" = none ] || { git merge-base --is-ancestor \\"$CODE_ROLLBACK_TARGET\\" HEAD || { echo \\"the rollback target is not an ancestor of this run's commit; Code is not rolled back\\" >&2; exit 1; }; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { [ \\"$PIPELINE_MODE\\" != rollback ] || [ \\"$CODE_ROLLBACK_TARGET\\" = none ] || git checkout -q --detach \\"$CODE_ROLLBACK_TARGET\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { node_version=\\"$(cat .node-version)\\"; }",
-        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { node_archive=\\"node-v\${node_version}-linux-arm64.tar.xz\\"; }",
+        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { node_archive=\\"node-v\${node_version}-linux-x64.tar.xz\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o \\"/tmp/\${node_archive}\\" \\"https://nodejs.org/dist/v\${node_version}/\${node_archive}\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL \\"https://nodejs.org/dist/v\${node_version}/SHASUMS256.txt\\" | grep \\" \${node_archive}$\\" | (cd /tmp && sha256sum -c -); }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { mkdir -p /opt/node && tar -xJf \\"/tmp/\${node_archive}\\" -C /opt/node --strip-components=1; }",
-        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-\${AWS_CLI_VERSION}.zip\\"; }",
+        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/awscliv2.zip \\"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-\${AWS_CLI_VERSION}.zip\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --install-dir /opt/aws-cli --bin-dir /opt/aws-cli/bin; }",
-        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_arm64.tar.gz\\"; }",
+        "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { curl -fsSL -o /tmp/gitleaks.tar.gz \\"https://github.com/gitleaks/gitleaks/releases/download/v\${GITLEAKS_VERSION}/gitleaks_\${GITLEAKS_VERSION}_linux_x64.tar.gz\\"; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { echo \\"\${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz\\" | sha256sum -c -; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { mkdir -p /opt/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /opt/gitleaks gitleaks; }",
         "{ [ \\"$CODE_RELEASE\\" = skip ] || [ \\"$PIPELINE_MODE\\" = adopt ]; } || { export PATH=\\"/opt/node/bin:/opt/aws-cli/bin:/opt/gitleaks:$PATH\\"; }",
@@ -19376,7 +19353,7 @@ exports[`legacy production templates > AgentXSlackOrchestrator is unchanged 1`] 
     },
     "OrchestratorImageUri": {
       "AllowedPattern": "^.+@sha256:[a-f0-9]{64}$",
-      "Description": "Immutable private ECR linux/arm64 Slack orchestrator image URI",
+      "Description": "Immutable private ECR linux/amd64 Slack orchestrator image URI",
       "Type": "String",
     },
     "PrivateSubnetIds": {
@@ -20105,7 +20082,7 @@ exports[`legacy production templates > AgentXSlackOrchestrator is unchanged 1`] 
           "FARGATE",
         ],
         "RuntimePlatform": {
-          "CpuArchitecture": "ARM64",
+          "CpuArchitecture": "X86_64",
           "OperatingSystemFamily": "LINUX",
         },
         "TaskRoleArn": {

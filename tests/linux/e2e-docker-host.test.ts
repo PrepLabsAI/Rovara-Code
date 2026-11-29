@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 const docker = async (...args: string[]) => (await execFileAsync("docker", args)).stdout.trim();
 
 // Real Docker and the real executor image, driven only through `createDockerApplicationHost`. It runs only in the CI
-// `linux-runtime` job (ubuntu-24.04-arm, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE, with the container firewall from boot.sh
+// `linux-runtime` job (ubuntu-24.04 x86, ROVARA_DOCKER=1, ROVARA_EXECUTOR_IMAGE, with the container firewall from boot.sh
 // applied); everywhere else it skips.
 describe.runIf(process.platform === "linux" && process.env.ROVARA_DOCKER === "1")("docker application host", () => {
   afterAll(removeProbeDirs, 120_000);

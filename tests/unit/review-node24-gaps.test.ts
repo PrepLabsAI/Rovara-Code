@@ -12,15 +12,14 @@ const reader = (files: Record<string, string>) => boundedReader(Object.keys(file
 const pick = (files: Record<string, string>) => detectNodeMajor(reader(files));
 
 describe("review gaps", () => {
-  it("Dockerfile: the Node 24 checksum is verified before the tarball is unpacked (the lane's own order assertion searches 'sha256sum -c - ' with a trailing space, never matches, so is vacuous)", () => {
+  it("Dockerfile: the Node 24 checksum is verified before the tarball is unpacked (the universal image's one RUN lists the check right after the download and before `tar`)", () => {
     const text = readFileSync("environments/base/Dockerfile", "utf8");
-    const check = text.search(/sha256sum -c -[;\s]*[^\n]*\n[^\n]*\n?[^\n]*mkdir -p \/opt\/rovara\/node\/24/u);
-    const sum = text.indexOf('echo "$node_sha  /tmp/node24.tgz" | sha256sum -c -');
-    const tar = text.indexOf("tar -xzf /tmp/node24.tgz");
-    expect(sum).toBeGreaterThan(-1);
-    expect(tar).toBeGreaterThan(-1);
-    expect(sum).toBeLessThan(tar);
-    expect(check).toBeGreaterThan(-1);
+    const download = text.indexOf("-o /tmp/node24.txz");
+    const sum = text.indexOf('/tmp/node24.txz" | sha256sum -c -');
+    const tar = text.indexOf("tar -xJf /tmp/node24.txz");
+    expect(download).toBeGreaterThan(-1);
+    expect(sum).toBeGreaterThan(download);
+    expect(tar).toBeGreaterThan(sum);
   });
 
   it("a directory outside the workspace that has its own .nvmrc 24 gets no prefix (the lane's outside-root test uses tmpdir(), which has no hint, so the guard is untested)", async () => {

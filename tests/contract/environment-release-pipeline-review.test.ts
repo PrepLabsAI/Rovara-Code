@@ -58,7 +58,8 @@ describe("P1 review: production pipeline", () => {
     // PIPELINE-CODE-RELEASE-BY-TRIGGER (2026-11-25): re-pinned from ddd23afa7a00a60f4559a3fd980009d3b476e0a5cead70d1e3e0307faa5f927b; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts for the changed resources.
     // ISSUE-1578 (2026-11-27): re-pinned from f666faa65ac67edcd17eae5a4387458ea6c299e6bc67d426d08490cdea306e3f; Cloud removed from AgentXProductionRelease and Code deploys its own model gateway (see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts).
     // REPO-RENAME (2026-11-27): re-pinned from df1212323e4debfdaa5a5ef1aa49caba306fe23bba2b43c2fa398cc0c2783b8f; the repository is now PrepLabsAI/Rovara-Code, so only the GitHub source action's FullRepositoryId, the connection parameter's description and the two release-ci-proof --repository arguments changed (reverting the name gives the old digest).
-    expect(digest).toBe("5b05c7f56bf04cf2ddd98889a44714025db9c2362a74194843a14d6ec769ab04");
+    // X86-PR3 (2026-11-29; pin before it: 5b05c7f56bf04cf2ddd98889a44714025db9c2362a74194843a14d6ec769ab04): every CodeBuild project of the pipeline is x86 (LINUX_CONTAINER, amazonlinux-x86_64-standard:5.0) and the pinned tool downloads are the x64 builds (Node, AWS CLI, gitleaks with its x64 checksum, crane with its x86_64 checksum). Nothing else changed.
+    expect(digest).toBe("c698608a99a9ad453c2a6933f111292ae5ec76f26ad55b1811497a681f8dddba");
   });
 });
 

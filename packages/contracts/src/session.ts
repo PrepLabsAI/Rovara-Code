@@ -56,12 +56,10 @@ export const WORKER_FEATURE_MAX_CHARS = 100;
 export const InstanceTypeSchema = z.string().regex(/^[a-z][a-z0-9-]*\.[a-z0-9]+$/, "invalid instance type");
 /**
  * DEC 254zb: why a generation runs on the default size instead of its project's chosen one. `size-unavailable`: the provisioner could not launch the size here
- * (capacity, not offered in the zone, quota). `x86-unavailable`: the install's worker image does not run on x86 yet.
+ * (capacity, not offered in the zone, quota). A row that still holds the retired `x86-unavailable` reads as none.
  */
-export const MachineFallbackSchema = z.enum(["size-unavailable", "x86-unavailable"]);
+export const MachineFallbackSchema = z.literal("size-unavailable");
 export type MachineFallback = z.infer<typeof MachineFallbackSchema>;
-/** The only reason the provisioner itself reports. */
-export const ProvisionerMachineFallbackSchema = z.literal("size-unavailable");
 
 /**
  * The compute state of one ec2-ebs workspace, stored at `workspaceSessionKey(workspaceId)` in the
@@ -80,7 +78,7 @@ export const WorkspaceSessionSchema = z
     /** The type the instance launched as (`m7g.large`); kept, like `launchedAt`, once the instance is gone, for the machine time it used. */
     instanceType: InstanceTypeSchema.optional(),
     /** DEC 254zb: set when this generation's chosen machine size could not launch and the default size launched instead (the task says so). */
-    machineFallback: MachineFallbackSchema.optional(),
+    machineFallback: MachineFallbackSchema.optional().catch(undefined),
     privateIp: z.ipv4().optional(),
     launchedAt: z.string().datetime().optional(),
     readyAt: z.string().datetime().optional(),
@@ -395,7 +393,7 @@ export function workerInvokeToken(payload: string, signature: Uint8Array): strin
 const SHELL_SAFE = /^[A-Za-z0-9._:/@+=-]+$/;
 
 /** The one profile the worker's opt-in boot qualification runs: the web/API runtime. */
-export const E2E_QUALIFICATION_PROFILE_ID = "linux-arm64-web-api-v1";
+export const E2E_QUALIFICATION_PROFILE_ID = "linux-x64-web-api-v1";
 /** The unique ID of the worker instance role (`iam:GetRole` RoleId), the first half of that role's `${aws:userid}` on an instance. */
 export const E2E_QUALIFICATION_ROLE_ID_PATTERN = /^AROA[A-Z0-9]{12,}$/;
 export const E2E_QUALIFICATION_INSTANCE_ID_PATTERN = /^i-[0-9a-f]{8,17}$/;

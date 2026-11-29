@@ -23,19 +23,14 @@ A release directory looks like this:
 - Three container images (the worker, the Slack listener and the model gateway, built from
   `environments/model-gateway/Dockerfile`), pushed to ECR Public and referenced
   only by digest (a fixed fingerprint), never by a tag that could later point at something else.
-  The Slack listener and the gateway are built for `arm64` only, the chip the installer's runtime uses. The worker
-  is built for `arm64` only too, unless the repository variable `AGENTX_PUBLISH_WORKER_AMD64` is
-  `true` (default off, #1563). With it on, the worker is one multi-architecture image: its `linux/arm64` image serves
-  ARM workers, and its `linux/amd64` image serves workers on x86 machine sizes (DEC 254zm). The release has one worker
-  digest, the index's, and the release job fails unless the registry shows both platforms under it. A worker
-  boot pulls that one digest and Docker resolves the index to the machine's own chip. The release job runs on an arm64
-  runner, so the amd64 half is built under QEMU emulation (`docker/setup-qemu-action`, amd64 only, also skipped while
-  the variable is off; the job has a 90-minute limit). Under emulation the worker's `npm ci` took over 20 minutes and
-  then lost its registry connection (the v0.5.1 run), so the variable stays off until the amd64 half builds natively.
-  x86 sizes stay off until an install turns on `ROVARA_MACHINE_SIZE_X86`, which needs a release built with the variable
-  on. The x86 AMI is not pinned (the qualified-AMI pin is arm64 only).
-- The worker image carries Node 22, Git, the Docker CLI and Compose, Python 3 with pip and venv,
-  and uv. A change to `environments/base/Dockerfile` reaches installs only through a new release's
+  Every image is built natively for `linux/amd64` on an x86 runner, with no emulation: Rovara runs on one architecture
+  (X86 design). Each push is one image manifest, so the release has one digest per image, and the release job fails
+  unless the registry shows that digest as `linux/amd64`. A worker boot pulls the worker digest. Until the x86 release
+  the images were `arm64`, and the worker's amd64 half was opt-in and built under QEMU (`AGENTX_PUBLISH_WORKER_AMD64`, removed).
+  Machine sizes are x86 (the standard size is 2 vCPU / 8 GB, moved up per project from measured runs; there is no switch for it).
+- The worker image carries Node 22 (the worker's own, pinned) with Node 20 and 24, Git and Git LFS, the Docker CLI and Compose,
+  Python 3 with pip and venv plus Python 3.12, uv, Java 21 with Maven and Gradle, Go, Rust, .NET, Ruby, PHP with Composer, and C and C++ with CMake
+  (the default versions are in `environments/base/mise.toml`; CI's `worker-image` job builds the image and runs one program per language). A change to `environments/base/Dockerfile` reaches installs only through a new release's
   worker image: tag a release, and upgrade each environment with `agentx upgrade`. Bookworm's
   system Python is externally managed (PEP 668), so a repository should use `python3 -m venv` or
   uv, not a bare `pip install`. `uv python install` needs network access.
@@ -88,10 +83,13 @@ directly for that environment name would have produced (FR-012).
      builds the executor image, smoke-tests it under its production sandbox and hands it to `images` as a file
      with its sha256 and image ID. It has no `id-token`, so the repository's and its dependencies' code runs
      with no way to assume the publish role.
-   - **images**: loads the smoke-tested executor image (it requires the file's sha256 and the loaded image ID the
-     build job reported, before the publish role is assumed), builds the other images, pushes them, then reads
-     back the digest the registry itself reports (not just what the build produced) before trusting it. It
-     installs and builds nothing from the repository.
+   - **worker-build**: builds the worker image for `linux/amd64`, runs the per-language smoke test
+     (`scripts/worker-toolchain-smoke.ts`, the same commands as CI's `worker-image` job) inside it and hands it to
+     `images` as a file with its sha256 and image ID. Like `executor-build` it has no `id-token`.
+   - **images**: loads the smoke-tested worker image and the executor image (it requires each file's sha256 and
+     the loaded image ID the build job reported, before the publish role is assumed), builds the other images,
+     pushes them, then reads back the digest and the platform the registry itself reports (not just what the
+     build produced) before trusting it. It installs and builds nothing from the repository.
    - **release-build** and **release**: `release-build` holds no write right (`contents: read`): it builds the
      release directory, verifies it, and hands over the tarball of the whole directory, `release.json` and a
      sha256 list. `release` is the only job with `contents: write`, and it runs no
@@ -190,7 +188,7 @@ place; this records what it is, so a change to any piece can be made deliberatel
   the one that first publishes the executor. Strictness is deliberate: an image key a CLI does not
   know must not be skipped silently.
 - **The executor image is smoke-tested under its production sandbox before it is published.** The `executor-build` job
-  builds the executor for linux/arm64 into the runner's Docker (`--load`), runs `npx --no-install tsx scripts/executor-smoke.ts <image>`,
+  builds the executor for linux/amd64 into the runner's Docker (`--load`), runs `npx --no-install tsx scripts/executor-smoke.ts <image>`,
   and saves that same image; the `images` job loads it, requires the same file hash and image ID, tags it and
   pushes it (`docker push`), so the published bytes are the smoke-tested bytes; a failing smoke test stops the
   release before anything is pushed. `executor-build` installs and builds the repository

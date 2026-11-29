@@ -54,8 +54,8 @@ describe.runIf(enabled)("production probe runner around the real executor (local
     const evidenceRoot = join(root, "evidence"); await mkdir(evidenceRoot, { mode: 0o700 });
     await writeFile(join(root, "challenge.json"), canonicalJson(challenge));
     const proposalFile = join(root, "proposal.json");
-    await qualificationCli(["--profile", "linux-arm64-web-api-v1", "--challenge-file", join(root, "challenge.json"), "--evidence-root", evidenceRoot, "--out", proposalFile], {
-      environment: { EXECUTOR_IMAGE: "rovara-executor:local" }, host: { platform: "linux", arch: "arm64" }, config: { runRoot: join(root, "runs") },
+    await qualificationCli(["--profile", "linux-x64-web-api-v1", "--challenge-file", join(root, "challenge.json"), "--evidence-root", evidenceRoot, "--out", proposalFile], {
+      environment: { EXECUTOR_IMAGE: "rovara-executor:local" }, host: { platform: "linux", arch: "x64" }, config: { runRoot: join(root, "runs") },
       qualificationEnvironment: fakeLinuxEnvironment(now), liveTargets: LIVE, createProbeRunner: (input) => createWebApiProbeRunner({ ...input, docker, modelChannelFor: (request) => createScriptedQualificationModelChannel(request) }) });
     const bytes = await readFile(proposalFile);
     process.stdout.write(`proposal ${bytes.byteLength} bytes\n`);

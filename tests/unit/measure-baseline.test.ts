@@ -141,13 +141,13 @@ describe("prices", () => {
     expect(parsePriceList([priceItem("5", "Quantity")])).toEqual({ error: "no-price" });
     expect(parsePriceList(["not json"])).toEqual({ error: "no-price" });
   });
-  it("compares each size with the standard m6g.large and flags a pinned price that drifted", () => {
-    const rows = priceComparison({ "m6g.large": 0.077, "m6i.xlarge": 0.192, "m6i.2xlarge": 0.5, "m6g.xlarge": undefined });
+  it("compares each size with the standard x86 size (the picker's default) and flags a pinned price that drifted", () => {
+    const rows = priceComparison({ "m6i.large": 0.096, "m6i.xlarge": 0.192, "m6i.2xlarge": 0.5, "m6i.4xlarge": undefined });
     const byType = Object.fromEntries(rows.map((r) => [r.instanceType, r]));
-    expect(byType["m6g.large"]).toMatchObject({ liveUsdPerHour: 0.077, timesStandard: 1, pinnedUsdPerHour: MACHINE_HOURLY_USD["m6g.large"], drifted: false });
-    expect(byType["m6i.xlarge"]?.timesStandard).toBeCloseTo(2.49, 2);
+    expect(byType["m6i.large"]).toMatchObject({ liveUsdPerHour: 0.096, timesStandard: 1, pinnedUsdPerHour: MACHINE_HOURLY_USD["m6i.large"], drifted: false });
+    expect(byType["m6i.xlarge"]?.timesStandard).toBeCloseTo(2, 2);
     expect(byType["m6i.2xlarge"]?.drifted).toBe(true);
-    expect(byType["m6g.xlarge"]).toMatchObject({ liveUsdPerHour: null, timesStandard: null, drifted: null });
+    expect(byType["m6i.4xlarge"]).toMatchObject({ liveUsdPerHour: null, timesStandard: null, drifted: null });
   });
 });
 
@@ -167,12 +167,12 @@ describe("settings: only the named values are read", () => {
     expect(JSON.stringify(settings)).not.toContain("hunter2");
     expect(WATCHED_STACK_NAMES).toContain("SavedEnvironments");
   });
-  it("reads only the machine-size and egress variables of a Lambda, and says when none is set", () => {
+  it("reads only the egress variable of a Lambda, and says when none is set", () => {
     const found = settingsFromLambda("beta-steps", { Environment: { Variables: { ROVARA_MACHINE_SIZE_RUN: "1", ROVARA_WORKER_SANDBOX_EGRESS: "gateway", STATE_TABLE_NAME: "t", API_KEY: "hunter2" } } });
-    expect(found).toEqual([{ function: "beta-steps", name: "ROVARA_MACHINE_SIZE_RUN", value: "1" }, { function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
+    expect(found).toEqual([{ function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
     expect(JSON.stringify(found)).not.toContain("hunter2");
     expect(settingsFromLambda("none", {})).toEqual([]);
-    expect(WATCHED_LAMBDA_VARIABLES).toEqual(expect.arrayContaining(["ROVARA_MACHINE_SIZE", "ROVARA_MACHINE_SIZE_RUN", "ROVARA_MACHINE_SIZE_X86", "ROVARA_MACHINE_SIZE_MAX_VCPU", "ROVARA_WORKER_SANDBOX_EGRESS"]));
+    expect(WATCHED_LAMBDA_VARIABLES).toEqual(["ROVARA_WORKER_SANDBOX_EGRESS"]);
   });
 });
 
@@ -359,7 +359,7 @@ describe("the script's own AWS calls", () => {
 describe("buildBaseline and renderMarkdown", () => {
   const sections = {
     operations: { windowDays: 14, scannedItems: 40, truncated: false, groups: timingsByKind([row(), row({ kind: "task", workflowMode: "IMPLEMENT" })]).groups, rejected: { "created-at-missing": 2 } },
-    prices: priceComparison({ "m6g.large": 0.077, "m6i.xlarge": 0.192 }),
+    prices: priceComparison({ "m6i.large": 0.096, "m6i.xlarge": 0.192 }),
   };
   it("keeps a failed section as a fixed code and renders every section it has", () => {
     const baseline = buildBaseline({ env: "beta", region: "us-east-1", now: new Date(T0), sections, failures: { images: { code: "aws-failed", verb: "ecr describe-images" } } });
@@ -395,7 +395,7 @@ describe("main, with a fake reader", () => {
           case "cloudformation list-stack-resources":
             return Promise.resolve({ StackResourceSummaries: [{ ResourceType: "AWS::Lambda::Function", PhysicalResourceId: "beta-steps" }, { ResourceType: "AWS::SQS::Queue", PhysicalResourceId: "q" }] });
           case "lambda get-function-configuration":
-            return Promise.resolve({ Environment: { Variables: { ROVARA_MACHINE_SIZE_X86: "1", SECRET_THING: "hunter2" } } });
+            return Promise.resolve({ Environment: { Variables: { ROVARA_WORKER_SANDBOX_EGRESS: "gateway", SECRET_THING: "hunter2" } } });
           case "dynamodb scan": {
             scans += 1;
             const more = scans < (options.scanPages ?? 1);
@@ -404,7 +404,7 @@ describe("main, with a fake reader", () => {
           case "ecr describe-images":
             return options.failEcr ? Promise.reject(new AwsCallError("ecr describe-images", 254)) : Promise.resolve({ imageDetails: [{ imageDigest: "sha256:" + "d".repeat(64), imageSizeInBytes: 5 * 1024 * 1024, imagePushedAt: "2026-11-20T00:00:00Z" }] });
           case "pricing get-products":
-            return Promise.resolve({ PriceList: [priceItem(args.includes("Type=TERM_MATCH,Field=instanceType,Value=m6g.large") ? "0.077" : "0.2")] });
+            return Promise.resolve({ PriceList: [priceItem(args.includes("Type=TERM_MATCH,Field=instanceType,Value=m6i.large") ? "0.096" : "0.2")] });
           case "logs start-query":
             return Promise.resolve({ queryId: "q1" });
           case "logs get-query-results":
@@ -435,8 +435,9 @@ describe("main, with a fake reader", () => {
     expect(baseline.sections.operations?.groups[0]).toMatchObject({ key: "prepare", rows: 1 });
     expect(baseline.sections.operations?.groups[0]?.createdToDelivered.p50).toBe(12);
     expect(baseline.sections.images?.[0]).toMatchObject({ repository: "agentx-beta-worker", images: 1 });
-    expect(baseline.sections.settings?.lambdaValues).toEqual([{ function: "beta-steps", name: "ROVARA_MACHINE_SIZE_X86", value: "1" }]);
-    expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.xlarge")?.timesStandard).toBeCloseTo(2.6, 1);
+    expect(baseline.sections.settings?.lambdaValues).toEqual([{ function: "beta-steps", name: "ROVARA_WORKER_SANDBOX_EGRESS", value: "gateway" }]);
+    expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.large")?.timesStandard).toBe(1);
+    expect(baseline.sections.prices?.find((p) => p.instanceType === "m6i.2xlarge")?.timesStandard).toBeCloseTo(2.08, 2);
     for (const text of Object.values(written)) expect(text).not.toMatch(/hunter2|ACCOUNT-HOST|(?<!\d)\d{12}(?!\d)/);
     const scan = calls.find((c) => c[1] === "scan")!;
     expect(scan).toContain("state-table");

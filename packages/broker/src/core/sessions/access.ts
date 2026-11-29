@@ -19,6 +19,7 @@ import {
   AgentPrincipalSchema, SessionLevelSchema, agentSessionKey, agentXError, atLeast, cleanSessionName, sessionLevelRequiredMessage, sessionViewerOnlyMessage, taskPeopleEntryKind,
   type AgentPrincipal, type AgentSessionRecord, type DocumentStore, type OrgId, type Principal, type SessionLevel,
 } from "@agentx/contracts";
+import { roleMay } from "../../developer/role-may.js";
 import { taskKey } from "../task-flow/keys.js";
 import { developerIdOf } from "./create.js";
 
@@ -91,7 +92,8 @@ export const TASK_OWNER_UNREADABLE_TEXT = "Rovara can't tell who owns this task 
 const UNNAMED_MEMBER = "a member";
 const RANK: Record<"none" | SessionLevel, number> = { none: 0, view: 1, use: 2, edit: 3 };
 const best = (a: "none" | SessionLevel, b: "none" | SessionLevel): "none" | SessionLevel => (RANK[a] >= RANK[b] ? a : b);
-const isAdminRole = (role: SessionCompanyRole): boolean => role === "owner" || role === "admin";
+/** A company owner or admin is a maintainer of every project (the company part of the row `project.manage`); an auditor, and any word the table does not know, is not. */
+const isAdminRole = (role: SessionCompanyRole): boolean => roleMay(role, "project.manage");
 const isWriterRole = (role: SessionCompanyRole): boolean => role !== "auditor";
 /** The project roles that may ask about a task they can view (decisions 103, 104). */
 const ASKING_ROLES: ReadonlySet<SessionProjectRole> = new Set(["maintainer", "contributor", "collaborator"]);

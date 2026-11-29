@@ -3,7 +3,7 @@ import { provisionerDefinition } from "../../infra/lib/session-state-machines.js
 import type { SessionStep } from "../../packages/broker/src/aws/session-steps.js";
 import type { ProvisioningInput } from "../../packages/broker/src/aws/sessions.js";
 
-export const INSTANCE_LAUNCH_STATES = ["RunInstance", "RunInstancePinned", "RunInstanceSized", "RunInstancePinnedSized", "RunInstanceX86"] as const;
+export const INSTANCE_LAUNCH_STATES = ["RunInstance", "RunInstancePinned", "RunInstanceSized", "RunInstancePinnedSized"] as const;
 type InstanceLaunchState = typeof INSTANCE_LAUNCH_STATES[number];
 export interface RunInstancesResult {
   Instances: Array<{ InstanceId: string; PrivateIpAddress: string; InstanceType: string }>;
@@ -13,7 +13,7 @@ type Fields = Record<string, unknown>;
 const definition = provisionerDefinition({
   stepsFunctionArn: "arn:aws:lambda:us-west-2:111122223333:function:steps",
   workspaceKeyArn: "arn:aws:kms:us-west-2:111122223333:key/k",
-  environmentTag: "test", resourcePrefix: "agentx-test", workerAmiParameterName: "/agentx/test/worker-qualified-ami",
+  environmentTag: "test", resourcePrefix: "agentx-test", workerAmiParameterName: "/agentx/test/worker-qualified-ami-x86",
 }) as { States: Record<string, { Assign?: Fields; Arguments?: { Payload: Fields } }> };
 
 // Step Functions evaluates all fields of one Assign against the same incoming scope.

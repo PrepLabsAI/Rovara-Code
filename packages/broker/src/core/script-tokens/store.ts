@@ -43,6 +43,7 @@ import {
   type TransactItem,
   type CreatedScriptToken,
 } from "@agentx/contracts";
+import { roleMay } from "../../developer/role-may.js";
 import { mintScriptToken, scriptTokenHint } from "./token-format.js";
 
 export const SCRIPT_TOKEN_CREATE_ADMIN_ONLY = "Only an owner or an admin of the company can create script tokens.";
@@ -112,7 +113,6 @@ export const ScriptTokenRecordSchema = z.object({
 }).strip();
 export type ScriptTokenRecord = z.infer<typeof ScriptTokenRecordSchema>;
 
-const isAdmin = (role: OrgRole) => role === "owner" || role === "admin";
 const isoOf = (ms: number) => new Date(ms).toISOString();
 const keepUntil = (endMs: number) => Math.floor(endMs / 1000) + KEEP_AFTER_END_DAYS * 86_400;
 const log = (deps: ScriptTokenDependencies, entry: Record<string, unknown>) => (deps.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify({ component: "broker", ...line }))))(entry);
@@ -185,7 +185,7 @@ async function readTokens(deps: ScriptTokenDependencies, orgId: OrgId, developer
  * `nameOf` gives a person's display name (never an email address).
  */
 export async function listScriptTokens(deps: ScriptTokenDependencies, caller: ScriptTokenCaller, nameOf: (developerId: string) => Promise<string | undefined>): Promise<ScriptTokenView[]> {
-  const { records, complete } = await readTokens(deps, caller.orgId, isAdmin(caller.orgRole) ? undefined : caller.developerId);
+  const { records, complete } = await readTokens(deps, caller.orgId, roleMay(caller.orgRole, "keys.list_all") ? undefined : caller.developerId);
   if (!complete) log(deps, { event: "script_tokens.list_truncated", orgId: caller.orgId });
   const names = new Map<string, string | undefined>();
   for (const record of records) if (record.developerId !== caller.developerId && !names.has(record.developerId)) names.set(record.developerId, await nameOf(record.developerId));
@@ -219,7 +219,7 @@ function auditEvent(input: { orgId: OrgId; at: string; actor: AuditEvent["actor"
  * Only a live company owner or admin may create. The surface supplies that role from membership (a laptop supplies its sole owner's role) and requires fresh browser proof, never the API token a tool holds.
  */
 export async function createScriptToken(deps: ScriptTokenDependencies, caller: ScriptTokenCaller, body: unknown, checkProject: (project: string) => Promise<void>, options: { lifetimeCapSeconds?: number; signIn?: ScriptTokenSignIn } = {}): Promise<CreatedScriptToken> {
-  if (!isAdmin(caller.orgRole)) throw agentXError("FORBIDDEN", SCRIPT_TOKEN_CREATE_ADMIN_ONLY);
+  if (!roleMay(caller.orgRole, "keys.create")) throw agentXError("FORBIDDEN", SCRIPT_TOKEN_CREATE_ADMIN_ONLY);
   const parsed = CreateScriptTokenBodySchema.safeParse(body);
   if (!parsed.success) throw invalidBody(parsed.error.issues[0]);
   const input = parsed.data;
@@ -319,7 +319,7 @@ export async function revokeScriptToken(deps: ScriptTokenDependencies, caller: S
   for (let attempt = 0; attempt < REVOKE_TRIES; attempt += 1) {
     const record = await readScriptToken(deps, caller.orgId, tokenId);
     const mine = record?.developerId === caller.developerId;
-    if (record === undefined || (!mine && !isAdmin(caller.orgRole))) throw notFound();
+    if (record === undefined || (!mine && !roleMay(caller.orgRole, "keys.revoke_any"))) throw notFound();
     if (record.revokedAt !== undefined) return viewOf(record, deps.now(), caller.developerId);
     const at = isoOf(deps.now());
     const event = auditEvent({
