@@ -1,3 +1,4 @@
+import { OpenRouterCatalogSource } from "../../packages/model-gateway/src/openrouter-catalog.js";
 import { denyNetwork } from "./model-gateway-no-network.js";
 beforeAll(denyNetwork);
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
@@ -293,7 +294,7 @@ describe("gateway process: OpenRouter's model list", () => {
     let reads = 0; let broken = false;
     const gateway = await startServe(config, {
       db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps),
-      openRouterCatalog: { reload: async () => { reads += 1; if (broken) throw new Error("prices unavailable"); } },
+      openRouterCatalog: new OpenRouterCatalogSource({ load: async () => { reads += 1; if (broken) throw new Error("prices unavailable"); return undefined; } }),
     });
     running.push(gateway);
     expect(reads).toBe(1);

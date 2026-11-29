@@ -3,7 +3,7 @@ import { ROVARA_AI_PAUSED } from "./rovara-ai-stop.js";
 import { chargeValue, type ChargeReceiptV1 } from "./charge-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { openRouterDecimal, openRouterHold, openRouterPolicy, type OpenRouterTariff } from "./openrouter-policy.js";
+import { openRouterAdmitted, openRouterAdmittedPolicy, openRouterDecimal, openRouterHold, openRouterPolicyOf, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
@@ -22,7 +22,7 @@ import { estimateCall, TOOL_INPUT_ALLOWANCE_TOKENS, type MediaEstimate } from ".
 import type { MediaRates } from "./media-price.js";
 import type { InlineImageBound } from "./inline-image.js";
 import { guardRequest, MAX_BODY_BYTES, tooLarge, type GuardFailure, type ModelLimitsSource } from "./guard.js";
-import type { BillLine, Meter, MeterItem, MeterScope, Reservation } from "./meter.js";
+import { fitMicros, type BillLine, type Fit, type Meter, type MeterItem, type MeterScope, type Reservation, type ReserveResult } from "./meter.js";
 import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type LearningRouteFactory } from "./learning-route.js";
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
@@ -67,8 +67,8 @@ export type GatewayLogEvent = { event: "customer_source_over_reservation"; sourc
 export interface GatewayDependencies {
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
   rovaraAiSetting?: { enabled(): Promise<boolean> };
-  /** Reviewed tariffs; injected only for offline qualification fixtures. */
-  openRouterTariffs?: readonly OpenRouterTariff[];
+  /** OpenRouter's live model list (openrouter-policy.ts): what an OpenRouter-key call is priced, held and admitted from. Absent: no OpenRouter model is served. */
+  openRouter?: OpenRouterRows;
   runPriceReady?: () => number | undefined;
   /** Negotiated token-only receipts. The server supplies the actual saved source identity/revision; no inferred key identity. */
   chargeReceipts?: { source(claims: TaskClaims, model: string, resolved?: ChargeSource): ChargeSource | undefined };
@@ -175,6 +175,11 @@ export interface GatewayRoute {
    * Absent: a reviewer grant is refused on this route (401), so none can reach the product, learning, answers or install-key routes.
    */
   readonly reviewerGrants?: true;
+  /**
+   * true: this call runs on the customer's OWN provider account even when no charge source can be named for it (the product route: every call is on a saved project or company key, Gemini and Vertex
+   * included, which have no receipt). It is then checked after it runs, like every own-key call (`fit: "spend-first"`). Absent: the charge source says it (server.ts), else the call is reserved first.
+   */
+  readonly ownKey?: true | undefined;
   /** Who pays for this call's AI, as a fixed lower-case word (the company's source: rovara, anthropic_key, bedrock_byo, ...), for the refusal log only. Absent: the route's kind says it. */
   readonly payer?: string | undefined;
   /**
@@ -222,7 +227,13 @@ export const PRODUCT_ROUTE_PREFIX = "/v1/product/";
 /** DEC 254zzz41: a review call whose own worst-case cost is above the grant's ceiling. Before any hold; fixed words. */
 export const REVIEWER_CEILING_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 422, code: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" });
 /** W-STOP: an error answer with the limit that stopped the call added beside its words (`error.limit`, additive: every other field is as it was). */
-const withLimit = (body: Readonly<Record<string, unknown>>, limit: string | undefined): Readonly<Record<string, unknown>> => (limit === undefined ? body : { ...body, error: { ...(body["error"] as object | undefined), limit } });
+const withLimit = (body: Readonly<Record<string, unknown>>, limit: string | undefined, after?: AfterSpend): Readonly<Record<string, unknown>> => (limit === undefined ? body : { ...body, error: { ...(body["error"] as object | undefined), limit, ...(after === undefined ? {} : { afterSpend: true, overMicros: after.overMicros }) } });
+/**
+ * A refusal of a call on the customer's own key (`fit: "spend-first"`) says the limit was passed by what was SPENT, and by how much (additive keys beside `error.limit`; an older reader ignores them):
+ * `overMicros` is the row's settled spend minus its cap, never its headroom (which counts other calls' open holds). Only when a positive cap was reached: a $0 cap ("no AI") has nothing over it.
+ */
+export interface AfterSpend { overMicros: number }
+const afterSpend = (fit: Fit, limit: { spentMicros: number; capMicros: number } | undefined): AfterSpend | undefined => fit === "spend-first" && limit !== undefined && limit.capMicros > 0 && limit.spentMicros >= limit.capMicros ? { overMicros: limit.spentMicros - limit.capMicros } : undefined;
 /** The unbounded-image refusal (a 409 before any hold or send). Its own sentence: the shared "AI source or price changed" wording would mislead here. */
 const UNBOUNDED_IMAGE_REFUSED_MESSAGE = "This image can't be priced (only inline png, jpeg, gif or webp up to the size limit can be sent). Send it inline or leave it out.";
 /** The agent route's refusal in company-key mode when the company has no usable AI key connected (DEC 236). Fixed words. */
@@ -373,14 +384,14 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
     if (source === "openai_key" || source === "openrouter_key") {
       const provider: OpenAiAgentProvider = source === "openai_key" ? "openai" : "openrouter";
       if (provider === "openrouter" && (deps.chargeReceipts === undefined || deps.meter.settleV2 === undefined)) return hard(AGENT_UNAVAILABLE);
-      if (provider === "openrouter" && claims.mdl.some(m => openRouterPolicy(m, (deps.now ?? Date.now)(), deps.openRouterTariffs) === undefined)) return soft(AGENT_MODEL_NOT_SERVED);
+      if (provider === "openrouter" && claims.mdl.some(m => openRouterAdmittedPolicy(deps.openRouter, m) === undefined)) return soft(AGENT_MODEL_NOT_SERVED);
       const ai = choice[provider];
       if (ai === undefined) return soft(AGENT_CHAT_NOT_OFFERED);
       // Only the verified company's own account of THAT provider (an Anthropic key is never a stand-in).
       let connected: Connection | undefined;
       try { connected = await connect(claims, provider, signal); if (connected === undefined) return soft(AGENT_KEY_MISSING); }
       catch { return hard(AGENT_UNAVAILABLE); }
-      if (!serves(checkModel, claims, (m) => provider === "openai" ? OPENAI_KEY_AGENT_MODELS.includes(m) : openRouterPolicy(m, (deps.now ?? Date.now)(), deps.openRouterTariffs) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
+      if (!serves(checkModel, claims, (m) => provider === "openai" ? OPENAI_KEY_AGENT_MODELS.includes(m) : openRouterAdmittedPolicy(deps.openRouter, m) !== undefined)) return soft(AGENT_MODEL_NOT_SERVED);
       const saved = connected;
       return { admit() { bind(saved); chat = { provider, ai }; } };
     }
@@ -481,8 +492,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         // Held to the model's own output limit (the price snapshot's row for this provider), else the default.
         let limit: unknown;
         try { limit = chat.ai.maxOutputTokens?.(checked.model); } catch { limit = undefined; }
-        // OpenRouter: read the installed row ONCE. No row (or an expired one) refuses here, before anything is translated.
-        const policy = chat.provider === "openrouter" ? openRouterPolicy(checked.model, (deps.now ?? Date.now)(), deps.openRouterTariffs) : undefined;
+        // OpenRouter: read the model's row of the live list ONCE. No row (or one the gateway does not admit) refuses here, before anything is translated.
+        const policy = chat.provider === "openrouter" ? openRouterAdmittedPolicy(deps.openRouter, checked.model) : undefined;
         if (chat.provider === "openrouter" && policy === undefined) return AGENT_CHAT_FEATURE;
         // Ruling (b): a larger request is CLAMPED to the row's ceiling (the dearest output the hold, the wire cap and the proof cover), never refused.
         // The clamped value is what the hold, appliedMaxOutputTokens and the forwarded body all use.
@@ -598,6 +609,59 @@ function routeFor(deps: GatewayDependencies, request: GatewayRequest): GatewayRo
   const at = request.url.indexOf("?");
   try { return deps.product.route(at < 0 ? request.url : request.url.slice(0, at), at < 0 ? "" : request.url.slice(at + 1), request.headers); } catch { return undefined; }
 }
+/** What a review session is bound to: the company, project, task, workspace, run, grant, model, source and accounting mode, so a session can only fund calls of the review (and source) that opened it. Empty without a grant. */
+function reviewBindOf(claims: TaskClaims, scope: MeterScope, route: GatewayRoute, customerReview: boolean): string {
+  const grant = claims.reviewer;
+  return grant === undefined ? "" : JSON.stringify([scope.cid, scope.pid, scope.tid, claims.ws, claims.op, grant.kind, grant.slot, claims.mdl[0], route.payer, route.provider, route.chargeSource, customerReview ? "per_call" : "session_ceiling"]);
+}
+/** The price class of an OpenRouter call that has no worst case to hold ("free", or "unknown" for a router or an unreadable price), else undefined. */
+function unpricedClassOf(policy: OpenRouterPolicy | undefined): "free" | "unknown" | undefined { return policy === undefined || policy.class === "priced" ? undefined : policy.class; }
+type ReviewSession = NonNullable<Awaited<ReturnType<ReviewerGrantStore["read"]>>>;
+/** A review session that is open, this review's own, inside its time and with room left in its ceiling: an own-Bedrock review call may start on it. */
+const reviewUsable = (session: ReviewSession, bind: string, nowSeconds: number): boolean => session.status === "open" && session.bind === bind && session.endsAt > nowSeconds && session.roomMicros >= 1;
+/** The session of this review has already used up its ceiling (an own-Bedrock review is checked after its calls, so only a used-up ceiling stops the next one). */
+const reviewSpent = (session: ReviewSession | undefined, bind: string): boolean => session !== undefined && session.status === "open" && session.bind === bind && session.roomMicros < 1;
+/** The OpenRouter hold of one call: its estimate and the price it settles at, or the status to refuse with (no admitted row, or a request the row cannot hold). A free or unknown-price model has no worst case: it is held at ONE micro (an override, not a max with the token estimate) and settled at what OpenRouter reports. */
+function openRouterHoldOf(policy: OpenRouterPolicy | undefined, unpricedAdmitted: boolean | undefined, price: ResolvedPrice, estimate: number, inputCeiling: number, maxTokens: number): { estimate: number; settlementPrice?: ResolvedPrice } | { refuse: 400 | 409 } {
+  if (!openRouterAdmitted(policy, unpricedAdmitted)) return { refuse: 409 };
+  try {
+    // DEC 254zzz330: admission stays at the dearer rate; actual completion includes reasoning. The money core takes max(this token floor, reported debit).
+    if (policy.class !== "priced") return { estimate: openRouterHold(policy, inputCeiling, maxTokens) };
+    return { estimate: Math.max(estimate, openRouterHold(policy, inputCeiling, maxTokens)), settlementPrice: { ...price, outputMicrosPerMTok: Number(openRouterDecimal(policy.pricing.completion) / 1_000_000n) } };
+  } catch { return { refuse: 400 }; }
+}
+/** The charge source of this call (who pays the provider): the route's own for company Bedrock, else what the install's receipts say, else the route's. */
+function paidSourceOf(deps: GatewayDependencies, route: GatewayRoute, customerBedrock: boolean, claims: TaskClaims, model: string): ChargeSource | undefined {
+  return customerBedrock || deps.chargeReceipts === undefined ? route.chargeSource : deps.chargeReceipts.source(claims, model, route.chargeSource);
+}
+/**
+ * WHO PAYS THE PROVIDER, once (OPENROUTER-LIVE PR3 2.1): a call on the customer's OWN credential (every company key, own Bedrock, custom endpoint; reviews and media included) is checked AFTER it runs (spend-first); only a call
+ * billed by Rovara (Rovara's AI, the install key) is reserved first. Two locks: the source's billing says the customer's account pays, and its kind is a company key, so a Rovara AI source can never be spend-first. A call whose
+ * source cannot be resolved (no `chargeReceipts` and no run price) stays reserve-first: nobody to tell, no settled amount to trust. A review that holds the grant's WHOLE ceiling for its session (not own Bedrock) keeps that
+ * ceiling as its hold: reserve-first (`perCall`: not such a review).
+ */
+function fitOf(route: GatewayRoute, paid: ChargeSource | undefined, perCall: boolean): Fit {
+  const ownKey = route.ownKey === true || (paid?.billing === "external_provider" && paid.source.kind === "company_key");
+  return ownKey && perCall ? "spend-first" : "reserve";
+}
+/** A customer-paid call whose bill passed its own hold (own Bedrock, OpenRouter at a listed price): something unexpected, logged with the figures (and the source stop latches in the meter). */
+function logCustomerOverReservation(log: (event: GatewayLogEvent) => void, route: GatewayRoute, receipt: ChargeReceiptV1, company: string, observed: number, held: number): void {
+  if (receipt.billing !== "external_provider" || (route.payer !== "bedrock_byo" && route.provider !== "openrouter") || observed <= held) return;
+  log({ event: "customer_source_over_reservation", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company, costMicros: observed, heldMicros: held, overageMicros: observed - held });
+}
+/** What a refused hold answers: the status, words and fields (the refusal log's cap and reason, and whether the company's overrun busy line is counted). */
+interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
+async function answerReserveRefusal(reserved: Extract<ReserveResult, { ok: false }>, ctx: { route: GatewayRoute; fit: Fit; estimate: number; scope: MeterScope; caps: Caps; upkeep: boolean; signal: AbortSignal; wait: <T>(operation: Promise<T>) => Promise<T> }): Promise<ReserveAnswer> {
+  if (reserved.reason === "busy") {
+    return reserved.overrunInFlight === true ? { status: 429, code: "busy", message: OVERRUN_BUSY_MESSAGE, headers: { "retry-after": String(OVERRUN_BUSY_RETRY_SECONDS) }, overrunBusy: true } : { status: 503, code: "unavailable", message: "model access unavailable", reason: "meter_busy" };
+  }
+  if (reserved.held) return { status: 429, code: "budget_held", message: "budget is held by another call", headers: { "retry-after": "2" } };
+  // The routes word a permanent refusal from the amount the call had to FIT (its hold, or one micro for a spend-first call: never "this call costs too much" for a limit that was passed by spend).
+  const after = afterSpend(ctx.fit, reserved.limit), fitAmount = fitMicros(ctx.fit, ctx.estimate);
+  const own = ctx.route.capRefusal !== undefined ? await ctx.wait(ctx.route.capRefusal({ reason: reserved.reason, item: reserved.item }, ctx.scope, ctx.caps, fitAmount, ctx.signal)) : ctx.upkeep && reserved.item === "upkeep" ? upkeepRefusal(ctx.caps, fitAmount) : undefined;
+  if (own === undefined) return { status: 422, code: "budget_exceeded", message: ctx.route.prefix[reserved.item], limit: reserved.item, cap: reserved.item, ...(after === undefined ? {} : { after }) };
+  return { status: own.status, code: own.code, message: own.message, ...(own.headers === undefined ? {} : { headers: own.headers }), ...(own.limit === undefined ? {} : { limit: own.limit }), cap: reserved.item, ...(own.limit === undefined || after === undefined ? {} : { after }) };
+}
 /** Core also used directly by the in-process harness. One deadline covers request, dependencies, transport, streaming and backpressure. */
 export async function handleGateway(deps: GatewayDependencies, request: GatewayRequest, sink: GatewaySink): Promise<void> {
   const controller = new AbortController();
@@ -634,6 +698,8 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   let reservedMicros = 0;
   let charge: ChargeReceiptV1 | undefined;
   let customerReview = false;
+  // How this call must fit its limits (meter.ts `Fit`): decided once from who pays the provider, before the hold, and followed by every later step (the settle, the hold sweep, a correction).
+  let fit: Fit = "reserve";
   // DEC 254zzz41: a review's first call holds the grant's whole ceiling (`held`) and opens the session that keeps it (`heldKept`); every call of a review debits that session
   // and holds nothing of its own (`sessionCall`: what it debited and gives back when it finishes).
   let held: Reservation | undefined; let heldKept = false; let pendingOpen: Promise<unknown> | undefined;
@@ -645,6 +711,10 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
   let settlementModel: string | undefined;
   let settlementKind: PriceKind = "chat";
   let cacheWritesForbidden = false;
+  // The price class of an OpenRouter call (openrouter-policy.ts): "free" and "unknown" have no worst case to hold and settle at what OpenRouter reports (settleChargeAmount's first branch).
+  let unpriced: "free" | "unknown" | undefined;
+  // The call never left the process, or the provider refused it before generating: a receipt may say "was not sent" only for this (never from an amount of 0: a free call that ran also costs 0).
+  let notSentState = false;
   const unexpectedRouterWrite = (value: TokenUsage | undefined): boolean => cacheWritesForbidden && (value?.cacheWrite ?? 0) > 0;
   // How the call ended, for an events route's settle: the refusal word last answered, or a complete answer.
   let refusedCode: string | undefined; let completed = false;
@@ -701,7 +771,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       // A call that failed after it was sent and reported no usage: what was used, not the hold (a free call is the not-sent receipt below). Rovara's own Bedrock: any failure
       // after the send; every other route (the company's own key): a call WE cut (cutCallMicros), the one place the task-end cut, a client disconnect and the deadline settle.
       let failedMicros: number | undefined;
-      if (failure !== undefined && cost > 0 && !completed && settlementUsage === undefined && !failedWithReportedCost && settlementPrice !== undefined && failureInput !== undefined) {
+      if (unpriced === undefined && failure !== undefined && cost > 0 && !completed && settlementUsage === undefined && !failedWithReportedCost && settlementPrice !== undefined && failureInput !== undefined) {
         const measured = usage?.actualInputTokens?.(); const progress = streamProgress();
         failedMicros = cutCallMicros({ ownBedrock: route.settlesFailedCalls === true, ...failure, inputBytes: failureInput.bytes, fixedInputTokens: failureInput.fixedTokens, media: failureInput.media, ...(measured === undefined ? {} : { inputTokens: measured }), outputBytes: failure.phase === "after_output" ? Math.max(progress?.outputBytes ?? 0, progress === undefined || !streamed ? received : 0) : 0, ...(progress === undefined ? { outputBytesPerToken: FAILED_CALL_RECEIVED_BYTES_PER_TOKEN } : {}), reasoningUnseen: failureInput.reasoningUnseen, wholeAnswer: !streamed && provider !== undefined, price: settlementPrice, plainInput: failureInput.plainInput, reservationMicros: reservedMicros });
       }
@@ -712,21 +782,20 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         const amount = settleAmount({ ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), price: settlementPrice, reservationMicros: reservedMicros, retainMissingUsage, failedWithReportedCost });
         cost = amount.actualMicros; estimated = amount.estimated;
         // Customer Bedrock reviews record the true bill like every customer call; other review sources retain their ceiling clamp.
-        if (callClaims?.reviewer !== undefined && route.payer !== "bedrock_byo" && cost > reservedMicros) cost = reservedMicros;
+        if (callClaims?.reviewer !== undefined && fit !== "spend-first" && cost > reservedMicros) cost = reservedMicros;
         if (estimated) estimateRecord = { provider: route.provider, model: settlementModel, kind: settlementKind, settledAt: now(), priceVersion: settlementPrice.priceVersion ?? 0, ...(amount.usage === undefined ? {} : { usage: amount.usage }) };
       }
       if (charge !== undefined && reservation !== undefined && route.meter.settleV2 !== undefined && settlementPrice !== undefined) {
-        const receipt = finishCharge(charge, { ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), price: settlementPrice, retainMissingUsage, failedWithReportedCost, customerPriceAuthorized: callClaims?.runPrice !== undefined, notSent: cost === 0, now: now(), ...(failedMicros === undefined ? {} : { failedMicros }) });
+        const receipt = finishCharge(charge, { ...(settlementUsage === undefined ? {} : { usage: settlementUsage }), ...(settlementReported === undefined ? {} : { reportedCostMicros: settlementReported }), price: settlementPrice, retainMissingUsage, failedWithReportedCost, customerPriceAuthorized: callClaims?.runPrice !== undefined, notSent: unpriced === undefined ? cost === 0 : notSentState, now: now(), ...(unpriced === undefined ? {} : { unpriced }), ...(failedMicros === undefined ? {} : { failedMicros }) });
         // Record the customer's true bill, even above the hold. The meter atomically latches overrun.
         const observed = chargeValue(receipt.amountMicros)!;
-        if (receipt.billing === "external_provider" && (route.payer === "bedrock_byo" || route.provider === "openrouter") && callClaims !== undefined && observed > reservedMicros) {
-          log({ event: "customer_source_over_reservation", source: route.payer === "bedrock_byo" ? "bedrock_byo" : "openrouter", company: callClaims.cid, costMicros: observed, heldMicros: reservedMicros, overageMicros: observed - reservedMicros });
-        }
+        // A model with no known price has no worst case: its bill is always "over" the one-micro hold, so it is neither logged as an over-reservation nor a reason to stop the company's key (server.ts, source-stop.ts).
+        if (unpriced === undefined && callClaims !== undefined) logCustomerOverReservation(log, route, receipt, callClaims.cid, observed, reservedMicros);
         const actualInputTokens = usage?.actualInputTokens?.();
         await route.meter.settleV2({ reservationId: reservation.id, receipt, ...(actualInputTokens === undefined ? {} : { actualInputTokens }), ...(cacheWritesForbidden ? { noWriteRoute: true } : {}) });
         cost = chargeValue(receipt.amountMicros)!; estimated = receipt.status !== "final";
-        if (route.provider === "openrouter" && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
-        if (customerReview && sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost));
+        if (route.provider === "openrouter" && unpriced === undefined && cost > reservedMicros) log({ event: "openrouter_over_reservation", costMicros: cost, holdMicros: reservedMicros, sourceId: receipt.source.id, ...(failedWithReportedCost ? { failed: true as const } : {}) });
+        if (customerReview && sessionCall !== undefined) await deps.reviewerGrants?.charge(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, cost);
       } else if (sessionCall !== undefined) await deps.reviewerGrants?.giveBack(sessionCall.claims.iss, sessionCall.claims.cid, sessionCall.claims.jti, Math.max(0, sessionCall.debited - cost)); else await route.meter.settle(reservation!, cost, estimateRecord); log({ event: "settled", costMicros: cost, estimated, appliedMaxOutputTokens, ...(route.product ? { route: "product" as const } : route.purpose === undefined ? {} : { route: route.purpose }) });
       settled = { ok: true, micros: cost, estimated };
       if (route.overReservation !== undefined && callClaims !== undefined && cost > reservedMicros) {
@@ -748,11 +817,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     return { event: "refused", code: logCode(type), status, ...(refusedUpstream === undefined ? {} : { upstreamStatus: refusedUpstream }), ...(refusedCap === undefined ? {} : { cap: refusedCap }), ...(route === undefined ? {} : { route: route.purpose ?? (route.product ? "product" as const : "agent" as const) }), ...(payer !== undefined && PAYER.test(payer) ? { payer } : {}), ...(refusedReason === undefined ? {} : { reason: refusedReason }) };
   };
   let notFoundAt: Pick<RefusedLog, "method" | "path" | "query"> | undefined;
-  const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string) => {
+  const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string, after?: AfterSpend) => {
     refusedCode = type;
     if (head) { sink.destroy(); return; }
     head = true; sink.head(status, { ...JSON_HEADERS, ...extra });
-    await wait(sink.write(Buffer.from(JSON.stringify(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
+    await wait(sink.write(Buffer.from(JSON.stringify(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit, after))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
     if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
@@ -834,9 +903,14 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // Unsafe reviews get their own refusal even with a signed price; genuine stale authorizations still use the guard below.
     if (customerBedrock && claims.reviewer !== undefined && (!guarded.inputBounded || guarded.media !== undefined || price.estimated || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
     if (guarded.images !== undefined && !guarded.inputBounded) { await priceRefused("image_unbounded", UNBOUNDED_IMAGE_REFUSED_MESSAGE); return; }
+    // OpenRouter: the model's row of the live list, read once for this call. A free or unknown-price model has no worst case to hold and no price to compare (its price is an estimate by nature):
+    // it settles at what OpenRouter reports (the explicit branch in settleOnce).
+    const orPolicy = route.provider === "openrouter" ? openRouterPolicyOf(deps.openRouter, guarded.model) : undefined;
+    unpriced = unpricedClassOf(orPolicy);
+    const unpricedOpenRouter = unpriced !== undefined;
     const basis = claims.runPrice === undefined ? undefined : deps.prices?.quoteBasis?.(route.provider, guarded.model);
-    const basisWhy: RunPriceRefusedReason | undefined = claims.runPrice === undefined ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : price.estimated && !price.knownTokenPrice ? "price_estimated" : basis === undefined ? "price_basis_missing" : basis.hash !== claims.runPrice.snapshotHash ? "snapshot_mismatch" : basis.version !== claims.runPrice.snapshotVersion ? "snapshot_version_mismatch" : undefined;
-    const allowWhy = basisWhy ?? runPriceDenial(claims, route.provider, guarded.model, route.chargeSource, price, now(), deps.openRouterTariffs);
+    const basisWhy: RunPriceRefusedReason | undefined = claims.runPrice === undefined ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : price.estimated && !price.knownTokenPrice && !unpricedOpenRouter ? "price_estimated" : basis === undefined ? "price_basis_missing" : basis.hash !== claims.runPrice.snapshotHash ? "snapshot_mismatch" : basis.version !== claims.runPrice.snapshotVersion ? "snapshot_version_mismatch" : undefined;
+    const allowWhy = basisWhy ?? runPriceDenial(claims, route.provider, guarded.model, route.chargeSource, price, now(), deps.openRouter, unpricedOpenRouter);
     if (allowWhy !== undefined) { await priceRefused(allowWhy); return; }
     if (claims.runPrice !== undefined) {
       if (guarded.usesPromptCache) {
@@ -851,7 +925,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (price.operatorReview) log({ event: "price_operator_review" });
     settlementPrice = price; settlementModel = guarded.model; settlementKind = guarded.priceKind ?? "chat";
     // Capture the admitted policy: expiry during the call cannot remove enforcement.
-    cacheWritesForbidden = route.provider === "openrouter" && openRouterPolicy(guarded.model, now(), deps.openRouterTariffs)?.cacheWriteBasis === "never_requested_enforced";
+    cacheWritesForbidden = orPolicy?.class === "priced" && orPolicy.cacheWriteBasis === "never_requested_enforced";
     let caps = await wait(route.caps(scope, claims, controller.signal));
     if ((caps as RouteRefusal).ok === false) { const refused = caps as RouteRefusal; await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); return; }
     if (!validCaps(caps)) { await respond(503, "unavailable", "model access unavailable"); return; }
@@ -865,13 +939,10 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     let estimate: number;
     try { estimate = estimateCall(inputBytes - (guarded.media?.dataBytes ?? 0), guarded.maxTokens, price, guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, guarded.inputBounded && !guarded.usesPromptCache, guarded.media); } catch { await respond(400, "invalid_request", "request not allowed"); return; }
     if (route.provider === "openrouter") {
-      const policy = openRouterPolicy(guarded.model, now(), deps.openRouterTariffs);
-      if (policy === undefined) { await respond(409, "invalid_request", "request not allowed"); return; }
-      // DEC 254zzz330: admission stays at the dearer rate; actual completion
-      // includes reasoning. The money core takes max(this token floor, reported debit).
-      settlementPrice = { ...price, outputMicrosPerMTok: Number(openRouterDecimal(policy.pricing.completion) / 1_000_000n) };
-      try { estimate = Math.max(estimate, openRouterHold(policy, inputCeiling, guarded.maxTokens)); }
-      catch { await respond(400, "invalid_request", "request not allowed"); return; }
+      const held = openRouterHoldOf(orPolicy, deps.openRouter?.unpricedAdmitted, price, estimate, inputCeiling, guarded.maxTokens);
+      if ("refuse" in held) { await respond(held.refuse, "invalid_request", "request not allowed"); return; }
+      estimate = held.estimate;
+      if (held.settlementPrice !== undefined) settlementPrice = held.settlementPrice;
     }
     if (estimate === Number.MAX_SAFE_INTEGER && !price.operatorReview) log({ event: "price_operator_review" });
     // Do not race a transaction: its outcome must be known before forwarding or settling. Adapters bound their own transactions.
@@ -887,11 +958,13 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // Bedrock reviews retain session authorization/debits, but meter each call with its own receipt and source slot.
     // REVIEW-1 M1: nothing may settle a review above its hold: no estimated price, no tier the request can reach whose rates are derived or uncertain (usageEstimated, at the most tokens the request's bytes can be), no unbounded input, and no source
     // whose provider reports its own cost (OpenRouter), which is a source Code never lists for reviews (reviewerProviderOf) but could be saved within the grant's 120 s.
-    if (grant !== undefined && (overrunCapable || route.provider === "openrouter" || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) || estimate > Math.floor(grant.ceilingUsd * 1_000_000))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
+    // A customer-billed (own Bedrock) review is spend-first like every call on the customer's own key (owner 2026-11-29): its worst case need not fit the grant's ceiling, only an UNUSED ceiling lets it
+    // start (below), and what it really costs is debited after. The other reviews keep the whole-ceiling hold, so their calls must still be exact and fit it.
+    if (grant !== undefined && (route.provider === "openrouter" || (!customerReview && (overrunCapable || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) || estimate > Math.floor(grant.ceilingUsd * 1_000_000))))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
     // The grant's own lifetime and binding, and the model the request names, are pure: checked BEFORE anything is read or held (the claim itself comes later).
     // A ceiling hold can only fund calls on the source and accounting mode that opened it. Old/incompatible sessions
     // take a fresh hold below, then fail the store's atomic binding check; the unused hold is settled once in finally.
-    const bind = grant === undefined ? "" : JSON.stringify([scope.cid, scope.pid, scope.tid, claims.ws, claims.op, grant.kind, grant.slot, claims.mdl[0], route.payer, route.provider, route.chargeSource, customerReview ? "per_call" : "session_ceiling"]);
+    const bind = reviewBindOf(claims, scope, route, customerReview);
     let named: unknown;
     if (grant !== undefined) {
       try { named = (JSON.parse(Buffer.concat(parts).toString("utf8")) as { model?: unknown }).model; } catch { named = undefined; }
@@ -902,12 +975,20 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     let session: Awaited<ReturnType<ReviewerGrantStore["read"]>>;
     if (grant !== undefined) { try { session = await wait(deps.reviewerGrants!.read(claims.iss, scope.cid, claims.jti, controller.signal)); } catch { await respond(401, AUTH_ERROR.error.type, AUTH_ERROR.error.message); return; } }
     const ceilingMicros = grant === undefined ? 0 : Math.floor(grant.ceilingUsd * 1_000_000);
+    // A customer-billed review is checked after its calls, like every call on the customer's own key: it starts unless the session has ALREADY used up its ceiling (the words are the reviewer's).
+    if (customerReview && reviewSpent(session, bind)) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
+    // WHO PAYS THE PROVIDER, once (OPENROUTER-LIVE PR3 2.1): a call on the customer's OWN credential (every company key, own Bedrock, custom endpoint; reviews and media included) is checked AFTER
+    // it runs (spend-first); only a call billed by Rovara (Rovara's AI, the install key) is reserved first. Two locks: the source's billing says the customer's account pays, and its kind is a company
+    // key, so a Rovara AI source can never be spend-first. A call whose source cannot be resolved (no `chargeReceipts` and no run price) stays reserve-first: nobody to tell, no settled amount to trust.
+    // A review that holds the grant's WHOLE ceiling for its session (not own Bedrock) keeps that ceiling as its hold: reserve-first.
+    const paidSource = paidSourceOf(deps, route, customerBedrock, claims, guarded.model);
+    fit = fitOf(route, paidSource, grant === undefined || customerReview);
     if ((deps.chargeReceipts !== undefined || customerBedrock) && (grant === undefined || customerReview) && guarded.media === undefined && route.meter.settleV2 !== undefined) {
-      const source = customerBedrock ? route.chargeSource : deps.chargeReceipts!.source(claims, guarded.model, route.chargeSource);
-      if (source !== undefined) charge = initialCharge(route.product ? { ...claims, pay: { kind: "project", project: claims.pid } } : claims, { provider: route.provider, modelId: guarded.model }, source, estimate, now(), price);
+      if (paidSource !== undefined) charge = initialCharge(route.product ? { ...claims, pay: { kind: "project", project: claims.pid } } : claims, { provider: route.provider, modelId: guarded.model }, paidSource, estimate, now(), price);
     }
     if (rovaraPurpose && charge === undefined) { await respond(503, "unavailable", "model access unavailable"); return; }
     const reserved = grant !== undefined && !customerReview && session?.bind === bind ? { ok: true as const, reservation: undefined } : await route.meter.reserve({ scope, caps, estimateMicros: grant === undefined || customerReview ? estimate : ceilingMicros, appliedMaxOutputTokens,
+      ...(fit === "spend-first" ? { fit } : {}),
       routeClass: route.product ? "product" : "agent",
       // GATEWAY-RUN-CHARGES-ROUTE: every hold of a task call is findable by its run, so the run's charges are read whole or not at all.
       run: { operationId: claims.op },
@@ -916,15 +997,14 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       ...(!overrunCapable ? {} : { overrun: { deadlineSeconds: Math.floor(deadline / 1000), tokenExpiresSeconds: admissionExpiresSeconds } }),
     });
     if (!reserved.ok) {
-      if (reserved.reason === "busy" && reserved.overrunInFlight) {
+      const answer = await answerReserveRefusal(reserved, { route, fit, estimate, scope, caps, upkeep, signal: controller.signal, wait });
+      if (answer.overrunBusy === true) {
         try { deps.metrics.overrunBusy(claims.iss, claims.cid); } catch { /* A metrics outage never changes admission or settlement. */ }
         log({ event: "overrun_busy", company: claims.cid });
-        await respond(429, "busy", OVERRUN_BUSY_MESSAGE, { "retry-after": String(OVERRUN_BUSY_RETRY_SECONDS) });
-      } else if (reserved.reason === "busy") { refusedReason = "meter_busy"; await respond(503, "unavailable", "model access unavailable"); }
-      else if (reserved.held) await respond(429, "budget_held", "budget is held by another call", { "retry-after": "2" });
-      else if (route.capRefusal !== undefined) { const refused = await wait(route.capRefusal({ reason: reserved.reason, item: reserved.item }, scope, caps, estimate, controller.signal)); refusedCap = reserved.item; await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); }
-      else if (upkeep && reserved.item === "upkeep") { refusedCap = reserved.item; const refused = upkeepRefusal(caps, estimate); await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); }
-      else { refusedCap = reserved.item; await respond(422, "budget_exceeded", route.prefix[reserved.item], {}, reserved.item); }
+      }
+      if (answer.reason !== undefined) refusedReason = answer.reason;
+      refusedCap = answer.cap;
+      await respond(answer.status, answer.code, answer.message, answer.headers, answer.limit, answer.after);
       return;
     }
     if (grant === undefined || customerReview) reservation = reserved.reservation;
@@ -949,8 +1029,10 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       const openSession = async (jti: string, at: number): Promise<"opened" | "exists" | "failed"> => {
         const hold = held!;
         try {
-          if (!(await store.open({ iss: claims.iss, cid: scope.cid, jti, bind, holdId: hold.id, ceilingMicros, firstDebitMicros: estimate, endsAt: at + REVIEW_SESSION_SECONDS }))) return "exists";
-          heldKept = true; sessionCall = { debited: estimate, claims };
+          // Own Bedrock: nothing is debited before the call (its real cost is charged to the session after it ran).
+          const first = customerReview ? 0 : estimate;
+          if (!(await store.open({ iss: claims.iss, cid: scope.cid, jti, bind, holdId: hold.id, ceilingMicros, firstDebitMicros: first, endsAt: at + REVIEW_SESSION_SECONDS }))) return "exists";
+          heldKept = true; sessionCall = { debited: first, claims };
           // Whatever the review leaves unused goes back when its session ends (a short grace after); the session-aware hold sweep is only the backstop for a gateway task that died.
           if (!customerReview) { const timer = setTimeout(() => { void closeReviewSession(store, route!.meter, scope, jti, hold.id).catch(() => { log({ event: "settle_failed" }); }); }, (REVIEW_SESSION_SECONDS * 1000) + REVIEW_SESSION_CLOSE_GRACE_MS);
           timer.unref(); }
@@ -978,6 +1060,13 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
           if (outcome === "failed") return false;
         }
         // A later call of the same review (or the loser of a race between two first calls): one more debit, never past the ceiling or the session's end.
+        // Own Bedrock: nothing is debited before the call (its real cost is charged to the session after it ran); the session must only be open, this review's and with room left.
+        if (customerReview) {
+          const open = await store.read(claims.iss, scope.cid, jti, controller.signal).catch(() => undefined);
+          if (open === undefined || !reviewUsable(open, bind, at)) return false;
+          sessionCall = { debited: 0, claims };
+          return true;
+        }
         if (!(await store.debit(claims.iss, scope.cid, jti, bind, estimate, at, controller.signal))) return false;
         sessionCall = { debited: estimate, claims };
         return true;
@@ -991,7 +1080,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     if (controller.signal.aborted) throw new NotSentError();
     cost = estimate; estimated = true;
     try { provider = await wait(route.transport({ body: guarded.bytes, headers: guarded.headers, key, signal: controller.signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) })); }
-    catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
+    catch (error) { if (error instanceof NotSentError) { cost = 0; estimated = false; notSentState = true; } else if (!controller.signal.aborted) { providerFault = true; answerBroke = error instanceof AnswerBrokeError; } throw error; }
     if (provider.status < 200 || provider.status >= 300) {
       let failureBytes: Uint8Array | undefined;
       if (route.failureBody === true) {
@@ -1003,7 +1092,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       const failure = route.providerFailure(provider.status, failureBytes);
       refusedReason = failure.reason;
       if (Number.isInteger(provider.status) && provider.status >= 100 && provider.status <= 599) refusedUpstream = provider.status;
-      if (!failure.charged) { cost = 0; estimated = false; }
+      if (!failure.charged) { cost = 0; estimated = false; notSentState = true; }
       if (route.product && (provider.status === 401 || provider.status === 403)) log({ event: "product_key_refused" });
       await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, failure.refusal.headers); return; }
     const scanner = new SecretScanner([key, ...(typeof token === "string" ? [token] : [])]);
@@ -1058,6 +1147,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     try { const reported = provider.reportedCostMicros?.(); if (reported !== undefined) settlementReported = reported; } catch { /* no reported cost */ }
   } catch (error) {
     // Who stopped the call and how far it got: the log's reason, and (a Bedrock route) what the call is settled at instead of the hold.
+    if (error instanceof NotSentError) notSentState = true;
     const cause: FailedCallCause | "not_sent" = error instanceof NotSentError ? "not_sent" : controller.signal.aborted || stoppedByUs ? "aborted" : providerFault ? "provider" : "gateway";
     const phase = failedCallPhase({ streaming: streamed, answered: provider !== undefined || answerBroke, received, progress: streamProgress() });
     if (cause !== "not_sent") failure = { cause, phase };

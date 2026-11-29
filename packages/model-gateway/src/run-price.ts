@@ -1,4 +1,4 @@
-import { openRouterPolicy, type OpenRouterTariff } from "./openrouter-policy.js";
+import { openRouterPolicyOf, type OpenRouterRows } from "./openrouter-policy.js";
 import type { RunPrice, TaskClaims } from "./model-gateway-token.js";
 import type { ResolvedPrice } from "./price.js";
 import { completePrice } from "./price-tiers.js";
@@ -8,7 +8,7 @@ import type { ChargeSource } from "./charge-producer.js";
 export type RunPriceDenial = "company_mismatch" | "model_mismatch" | "token_expired" | "provider_mismatch" | "source_mismatch" | "connection_changed" | "tariff_snapshot_changed" | "price_operator_review" | "price_estimated" | "price_version_changed" | "rate_above_ceiling";
 
 /** The first check that fails, or undefined when the admitted account and effective tariff fit the signed authorization. */
-export function runPriceDenial(claims: TaskClaims, provider: string, model: string, source: ChargeSource | undefined, price: ResolvedPrice, now: number, tariffs?: readonly OpenRouterTariff[]): RunPriceDenial | undefined {
+export function runPriceDenial(claims: TaskClaims, provider: string, model: string, source: ChargeSource | undefined, price: ResolvedPrice, now: number, rows?: OpenRouterRows, unpriced = false): RunPriceDenial | undefined {
   const grant: RunPrice | undefined = claims.runPrice;
   if (grant === undefined) return undefined; // Existing laptop and ordinary task tokens.
   if (grant.companyId !== claims.cid) return "company_mismatch";
@@ -17,9 +17,11 @@ export function runPriceDenial(claims: TaskClaims, provider: string, model: stri
   if (grant.provider !== provider || source?.source.provider !== provider) return "provider_mismatch";
   if (source === undefined || grant.sourceId !== source.source.id) return "source_mismatch";
   if (grant.connectionRevision !== source.source.connectionRevision) return "connection_changed";
-  if (provider === "openrouter" && openRouterPolicy(model, now, tariffs)?.hash !== grant.snapshotHash) return "tariff_snapshot_changed";
+  // The model's own row of the live list: a daily refresh interrupts a run only when THIS model's row changed.
+  if (provider === "openrouter" && openRouterPolicyOf(rows, model)?.hash !== grant.snapshotHash) return "tariff_snapshot_changed";
   if (price.operatorReview) return "price_operator_review";
-  if (price.estimated && !price.knownTokenPrice) return "price_estimated";
+  // A free or unknown-price OpenRouter model is an estimate by nature: it has no price to hold and settles at what OpenRouter reports (`unpriced`).
+  if (price.estimated && !price.knownTokenPrice && !unpriced) return "price_estimated";
   if (price.priceVersion !== grant.snapshotVersion) return "price_version_changed";
   const completed = completePrice(price);
   const fits = [completed, ...(completed.longContext ?? []).map((tier) => ({ ...completed, ...tier }))].every((r) =>
@@ -40,6 +42,6 @@ export function runPriceDenial(claims: TaskClaims, provider: string, model: stri
 }
 
 /** The admitted account and effective tariff must fit the signed authorization. */
-export function runPriceAllows(claims: TaskClaims, provider: string, model: string, source: ChargeSource | undefined, price: ResolvedPrice, now: number, tariffs?: readonly OpenRouterTariff[]): boolean {
-  return runPriceDenial(claims, provider, model, source, price, now, tariffs) === undefined;
+export function runPriceAllows(claims: TaskClaims, provider: string, model: string, source: ChargeSource | undefined, price: ResolvedPrice, now: number, rows?: OpenRouterRows, unpriced = false): boolean {
+  return runPriceDenial(claims, provider, model, source, price, now, rows, unpriced) === undefined;
 }

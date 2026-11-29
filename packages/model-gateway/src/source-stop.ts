@@ -1,6 +1,5 @@
 import type { ChargeReceiptV1 } from "./charge-receipt.js";
 import { chargeValue } from "./charge-receipt.js";
-import { OPENROUTER_RELAXED_TARIFF_MODELS } from "./openrouter-policy.js";
 import { customerSourceOverage } from "./charge-settlement.js";
 import { COMPANY, record, whole } from "./model-gateway-token.js";
 export type CustomerSource = "bedrock_byo" | "openrouter";
@@ -22,12 +21,13 @@ export function receiptCustomerSource(r: ChargeReceiptV1 | undefined): CustomerS
   return r?.billing !== "external_provider" ? undefined : r.model.provider === "bedrock" ? "bedrock_byo" : r.model.provider === "openrouter" ? "openrouter" : undefined;
 }
 export function stoppedBy(r: ChargeReceiptV1 | undefined, now: number, routeClass?: RouteClass, noWriteRoute = false): SourceStop | undefined {
+  // A call on a model whose price is not known had no worst case to pass: its bill is "over" its one-micro hold every time and a cache write is recorded, never a reason to stop the company.
+  if (r?.priceUnknown === true) return undefined;
   const source = receiptCustomerSource(r);
-  // The reviewed no-write models never request writes (the relaxed list, and any route admitted with the no-write basis: `noWriteRoute`, an ABSENT
-  // write price): provisional write evidence violates their bound, even when the known debit is below the hold. Reuse the durable overrun stop, so the
-  // route is refused afterwards. A priced-write route (no basis) keeps latching only on an overrun.
+  // A route admitted with the no-write basis (`noWriteRoute`: the row lists no write price) never requests writes: provisional write evidence violates its bound, even when the known debit is
+  // below the hold. Reuse the durable overrun stop, so the route is refused afterwards. A priced-write route (no basis) keeps latching only on an overrun.
   const u = r === undefined ? undefined : chargeValue(r.usage);
-  const unexpectedWrite = source === "openrouter" && r !== undefined && r.status !== "final" && (noWriteRoute || Object.hasOwn(OPENROUTER_RELAXED_TARIFF_MODELS, r.model.modelId)) && u !== undefined && u.cacheWrite5m + u.cacheWrite1h + u.cacheWriteUnknown > 0;
+  const unexpectedWrite = source === "openrouter" && r !== undefined && r.status !== "final" && noWriteRoute && u !== undefined && u.cacheWrite5m + u.cacheWrite1h + u.cacheWriteUnknown > 0;
   if (source === undefined || (!customerSourceOverage(r) && !unexpectedWrite)) return undefined;
   return { ...(routeClass === undefined ? {} : { routeClass }), source, stopped: true, stopId: `${r!.callId}:${r!.revision}`, stoppedAt: now, callId: r!.callId, costMicros: chargeValue(r!.amountMicros)!, heldMicros: chargeValue(r!.originalReservationMicros)! };
 }

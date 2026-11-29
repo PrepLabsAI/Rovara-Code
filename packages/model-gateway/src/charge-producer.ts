@@ -15,7 +15,7 @@ export function initialCharge(claims: TaskClaims, model: ChargeReceiptV1["model"
     price: available({ authority: "gateway", version: String(price.priceVersion ?? 0), hash: createHash("sha256").update(JSON.stringify(price)).digest("hex"), fetchedAt: time }), model, ...context,
     payer: { kind: payer.kind, id, name: id }, requesterId: claims.per === undefined ? missing() : available(claims.per), billableMicros: context.billing === "customer" ? missing() : available(0), providerCostMicros: missing(), occurredAt: time, accountingDay: time.slice(0, 10), accountingMonth: time.slice(0, 7), recordedAt: time };
 }
-export function finishCharge(initial: ChargeReceiptV1, input: { usage?: TokenUsage; reportedCostMicros?: number; retainMissingUsage?: boolean; failedWithReportedCost?: boolean; customerPriceAuthorized?: boolean; price: ResolvedPrice; notSent: boolean; now: number; failedMicros?: number }): ChargeReceiptV1 {
+export function finishCharge(initial: ChargeReceiptV1, input: { usage?: TokenUsage; reportedCostMicros?: number; retainMissingUsage?: boolean; failedWithReportedCost?: boolean; customerPriceAuthorized?: boolean; price: ResolvedPrice; notSent: boolean; now: number; failedMicros?: number; /** A free or unknown-price OpenRouter model (settleChargeAmount's first branch). */ unpriced?: "free" | "unknown" }): ChargeReceiptV1 {
   const reservation = initial.originalReservationMicros.state === "available" ? initial.originalReservationMicros.value : undefined;
   if (reservation === undefined) throw new Error("charge reservation unavailable");
   // A call that failed after it was sent, with no usage (failed-call.ts): an estimate below the hold, never final. Real evidence can still revise it.
@@ -27,8 +27,16 @@ export function finishCharge(initial: ChargeReceiptV1, input: { usage?: TokenUsa
   const u = input.usage;
   return { ...initial, status: input.notSent ? "final" : amount.status, reason: input.notSent ? "confirmed_not_sent" : amount.reason, amountMicros: available(input.notSent ? 0 : amount.actualMicros),
     usageComplete: amount.status !== "awaiting_usage" && u !== undefined && hasUsage(u),
-    usage: u === undefined ? missing() : available({ input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite5m: u.cacheWrite5m ?? 0, cacheWrite1h: u.cacheWrite1h ?? 0, cacheWriteUnknown: u.cacheWrite5m === undefined && u.cacheWrite1h === undefined ? u.cacheWrite : 0 }),
-    providerCostMicros: input.reportedCostMicros === undefined ? missing() : available(input.reportedCostMicros),
-    // Only measured usage at the authorized customer tariff is billable. Missing usage and provider-only money stay unavailable.
-    billableMicros: input.notSent || initial.billing !== "customer" ? available(0) : input.customerPriceAuthorized === true && amount.reason === "rated_usage" ? available(amount.actualMicros) : missing(), recordedAt: new Date(input.now).toISOString() };
+    usage: usageField(u), ...moneyFields(initial, input, amount), recordedAt: new Date(input.now).toISOString() };
+}
+const usageField = (u: TokenUsage | undefined): ChargeReceiptV1["usage"] => u === undefined ? missing() : available({ input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite5m: u.cacheWrite5m ?? 0, cacheWrite1h: u.cacheWrite1h ?? 0, cacheWriteUnknown: u.cacheWrite5m === undefined && u.cacheWrite1h === undefined ? u.cacheWrite : 0 });
+/**
+ * The provider's cost, what is billable, and the unknown-price flag. A free model that reported nothing is $0 by its list, which is the provider cost the receipt needs to be a reported cost. Only measured usage at the
+ * authorized customer tariff is billable (missing usage and provider-only money stay unavailable). The admin's spend views say how many calls were on a model with no known price (the reader accepts the flag only on the two
+ * shapes settleChargeAmount gives it).
+ */
+function moneyFields(initial: ChargeReceiptV1, input: { reportedCostMicros?: number; customerPriceAuthorized?: boolean; notSent: boolean }, amount: ReturnType<typeof settleChargeAmount>): Pick<ChargeReceiptV1, "providerCostMicros" | "billableMicros" | "priceUnknown"> {
+  const reported: ChargeField<number> = input.reportedCostMicros === undefined ? (amount.reportedZero === true ? available(0) : missing()) : available(input.reportedCostMicros);
+  const rated = input.customerPriceAuthorized === true && amount.reason === "rated_usage";
+  return { providerCostMicros: reported, billableMicros: input.notSent || initial.billing !== "customer" ? available(0) : rated ? available(amount.actualMicros) : missing(), ...(amount.priceUnknown === true && !input.notSent ? { priceUnknown: true as const } : {}) };
 }

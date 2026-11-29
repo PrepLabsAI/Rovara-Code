@@ -228,6 +228,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         // Vertex calls are logged and corrected on the Gemini rows, priced at the dearer of those and the Vertex rows (alsoPricedAs).
         provider: bedrockPath !== undefined ? "bedrock" : "gemini", product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
         get payer() { return bedrockPath === undefined ? undefined : "bedrock_byo"; },
+        // Every product call is on a saved customer key (admission read it): checked after the call, even where no receipt can name the source (Gemini, Vertex).
+        get ownKey() { return resolution === undefined ? undefined : true as const; },
         get chargeSource() { return bedrock === undefined ? undefined : { source: { kind: "company_key" as const, id: bedrock.row.sourceId, name: "Product Bedrock", provider: "bedrock", connectionRevision: bedrock.row.versionId }, billing: "external_provider" as const }; },
         async admit(claims, signal) {
           admitted = claims;

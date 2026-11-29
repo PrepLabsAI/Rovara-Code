@@ -1,5 +1,5 @@
 // Signed company price read. No reservation or provider invocation; sealed endpoint metadata is projected privately.
-import { openRouterPolicy, type OpenRouterTariff } from "./openrouter-policy.js";
+import { openRouterAdmittedPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { resolveAgentSource, agentSourceSwitchedOn, type AgentSourcePorts, type ByoBedrock } from "./agent-ai.js";
@@ -25,7 +25,8 @@ export const RATE_QUOTE_TOKEN_KIND: SignedTokenKind<Claims> = {
   },
 };
 export interface RateQuoteOptions extends AgentSourcePorts {
-  openRouterTariffs?: readonly OpenRouterTariff[];
+  /** OpenRouter's live model list (openrouter-policy.ts). Absent: no OpenRouter model is quoted. */
+  openRouter?: OpenRouterRows;
   verify(token: unknown): Promise<Claims | undefined>;
   prices: SnapshotPriceSource;
   region: string;
@@ -42,6 +43,23 @@ export interface RateQuoteOptions extends AgentSourcePorts {
 const unavailable = { status: 200, body: { state: "unavailable", reason: "missing_price" } } as const;
 const refused = { status: 401, body: { error: { type: "unauthorized", message: "the service call is not signed" } } } as const;
 const names = { inputMicrosPerMTok: "input", outputMicrosPerMTok: "output", cacheReadMicrosPerMTok: "cacheRead", cacheWrite5mMicrosPerMTok: "cacheWrite5m", cacheWrite1hMicrosPerMTok: "cacheWrite1h" } as const;
+type Rates = { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number };
+/**
+ * A whole run's future context is unknown. Pool the effective base and every reachable tier, retaining per-component maxima (including either cache-write duration). A free or unknown-price OpenRouter model has no price to
+ * sign (RunPriceSchema needs every price above zero): it is signed at the smallest price, and the marker BESIDE the run price (never inside the strict one) says the run is counted from the gateway's settled amounts. Only a
+ * gateway that admits these classes (OPENROUTER_UNPRICED_ADMITTED) ever signs one.
+ */
+function pooledBounds(base: Rates, longContext: ReadonlyArray<{ rates: Rates }>, unpriced: boolean): Rates {
+  const bounds = { ...base };
+  let active = base;
+  for (const band of longContext) {
+    active = { ...active, ...band.rates };
+    for (const key of Object.keys(bounds) as Array<keyof Rates>) bounds[key] = Math.max(bounds[key], active[key]);
+  }
+  return unpriced ? { input: 1, output: 1, cacheRead: 1, cacheWrite5m: 1, cacheWrite1h: 1 } : bounds;
+}
+/** A signed run price lives five minutes; for the other providers it also ends with the price snapshot's own age limit (the live OpenRouter list has none). */
+const runPriceEnds = (provider: string, now: number, basisFetchedAt: number): number => provider === "openrouter" ? now + 300_000 : Math.min(now + 300_000, basisFetchedAt + STALE_ALARM_MS);
 export async function answerRateQuote(options: RateQuoteOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
   const target = RATE_QUOTE_PATH.exec(request.url);
   if (target === null) return { status: 404, body: { error: { type: "not_found" } } };
@@ -68,7 +86,7 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
       } else if (source === "anthropic_key" || source === "openai_key" || source === "openrouter_key") {
         const provider = source === "anthropic_key" ? "anthropic" : source === "openai_key" ? "openai" : "openrouter";
         if (!options.offeredProviders.has(provider)) continue;
-        if (provider === "openrouter" && openRouterPolicy(model, (options.now ?? Date.now)(), options.openRouterTariffs) === undefined) continue;
+        if (provider === "openrouter" && openRouterAdmittedPolicy(options.openRouter, model) === undefined) continue;
         // With a fallback, admission tests whether this source serves this model before moving on.
         if (order.length > 1 && (provider === "anthropic" ? !ANTHROPIC_KEY_AGENT_MODELS.includes(model) : provider === "openai" ? !OPENAI_KEY_AGENT_MODELS.includes(model) : !model.includes("/"))) continue;
         if (!await options.keys.connected(claims.iss, claims.cid, provider)) continue;
@@ -96,11 +114,12 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
     }
     if (selected === undefined) return unavailable;
     const { source, provider, modelId, region, id, revision } = selected;
-    const policy = provider === "openrouter" ? openRouterPolicy(modelId, (options.now ?? Date.now)(), options.openRouterTariffs) : undefined;
+    const policy = provider === "openrouter" ? openRouterAdmittedPolicy(options.openRouter, modelId) : undefined;
     if (provider === "openrouter" && policy === undefined) return unavailable;
     const basis = options.prices.quoteBasis(provider, modelId);
     const now = (options.now ?? Date.now)();
-    if (basis === undefined || basis.fetchedAt > now || now - basis.fetchedAt >= STALE_ALARM_MS) return unavailable;
+    // The live OpenRouter list has no age limit (the last good list serves until a new one is fetched; an alarm says when the daily fetch has been failing): only the other providers' snapshot ages out.
+    if (basis === undefined || basis.fetchedAt > now || (provider !== "openrouter" && now - basis.fetchedAt >= STALE_ALARM_MS)) return unavailable;
     let price = await resolvePrice(options.prices, provider, modelId);
     if (source === "bedrock_byo") {
       for (const alias of selected.aliases ?? [model]) {
@@ -109,7 +128,8 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
         price = { ...dearerPrice(price, anthropic), derived: components };
       }
     }
-    if (price.operatorReview || (price.estimated && !price.knownTokenPrice) || price.priceVersion !== basis.version) return unavailable;
+    const unpriced = policy !== undefined && policy.class !== "priced";
+    if (price.operatorReview || (price.estimated && !price.knownTokenPrice && !unpriced) || price.priceVersion !== basis.version) return unavailable;
     if (options.prices.mediaFor(provider, modelId) !== undefined) return unavailable;
     const p = completePrice(price);
     const rates = (r: typeof p) => ({ input: r.inputMicrosPerMTok, output: r.outputMicrosPerMTok, cacheRead: r.cacheReadMicrosPerMTok!, cacheWrite5m: r.cacheWrite5mMicrosPerMTok!, cacheWrite1h: r.cacheWrite1hMicrosPerMTok! });
@@ -117,22 +137,15 @@ export async function answerRateQuote(options: RateQuoteOptions, request: { meth
     const longContext = (p.longContext ?? []).map((band) => ({ aboveInputTokens: band.aboveTokens, rates: rates({ ...p, ...band }) }));
     if (![base, ...longContext.map((b) => b.rates)].every((r) => Object.values(r).every(whole))) return unavailable;
     const derived = [...new Set([...(p.derived ?? []), ...(p.uncertain ?? [])].map((b) => b.aboveTokens))].sort((a, b) => a - b).map((threshold) => ({ aboveInputTokens: threshold, components: [...new Set([...(p.derived ?? []), ...(p.uncertain ?? [])].filter((b) => b.aboveTokens === threshold).flatMap((b) => b.keys).filter((key): key is Exclude<RateKey, "cacheWriteMicrosPerMTok"> => key !== "cacheWriteMicrosPerMTok").map((key) => names[key]))] }));
-    // A whole run's future context is unknown. Pool the effective base and every reachable tier,
-    // retaining per-component maxima (including either cache-write duration).
-    let active = base;
-    const bounds = { ...base };
-    for (const band of longContext) {
-      active = { ...active, ...band.rates };
-      for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) bounds[key] = Math.max(bounds[key], active[key]);
-    }
+    const bounds = pooledBounds(base, longContext, unpriced);
     const runPrice = { companyId: claims.cid, model, provider, sourceId: id, connectionRevision: revision, catalogModel: modelId, snapshotHash: basis.hash, snapshotVersion: basis.version,
-      expiresAt: Math.min(now + 300_000, basis.fetchedAt + STALE_ALARM_MS, policy?.expiresAt ?? Infinity),
+      expiresAt: runPriceEnds(provider, now, basis.fetchedAt),
       inputUsdPerMillion: bounds.input / 1_000_000, outputUsdPerMillion: bounds.output / 1_000_000,
       cacheWriteUsdPerMillion: Math.max(bounds.cacheWrite5m, bounds.cacheWrite1h) / 1_000_000, cacheReadUsdPerMillion: bounds.cacheRead / 1_000_000 };
     // PRICE-BANDS: the base band rides BESIDE `runPrice` (never inside it: an old Code reads `runPrice` strictly and ignores a sibling). Only when a long-context band exists, so a flat model has nothing to separate.
     const runPriceBaseBand = longContext.length === 0 ? undefined : { upToInputTokens: Math.min(...longContext.map((b) => b.aboveInputTokens)), inputUsdPerMillion: base.input / 1_000_000, outputUsdPerMillion: base.output / 1_000_000,
       cacheWriteUsdPerMillion: Math.max(base.cacheWrite5m, base.cacheWrite1h) / 1_000_000, cacheReadUsdPerMillion: base.cacheRead / 1_000_000 };
-    return { status: 200, body: { state: "available", ...(url.searchParams.get("runPrice") === "1" && (provider !== "openrouter" || policy !== undefined) && (source !== "rovara" || options.rovara?.sourceId !== undefined) ? { runPrice, ...(runPriceBaseBand === undefined ? {} : { runPriceBaseBand }) } : {}), value: { version: 1, currency: "USD", unit: "micros_per_million_tokens", ref: { authority: "gateway", version: String(basis.version), hash: basis.hash, fetchedAt: new Date(basis.fetchedAt).toISOString() }, source: { kind: source === "rovara" ? "rovara_ai" : "company_key", id, name: source === "rovara" ? "Rovara AI" : "Company AI", provider, connectionRevision: revision }, model: { provider, modelId: basis.model }, region, asOf: new Date(now).toISOString(), expiresAt: new Date(Math.min(now + 300_000, basis.fetchedAt + STALE_ALARM_MS, policy?.expiresAt ?? Infinity)).toISOString(), base, longContext, derived } } };
+    return { status: 200, body: { state: "available", ...(url.searchParams.get("runPrice") === "1" && (provider !== "openrouter" || policy !== undefined) && (source !== "rovara" || options.rovara?.sourceId !== undefined) ? { runPrice, ...(runPriceBaseBand === undefined ? {} : { runPriceBaseBand }), ...(policy !== undefined && unpriced ? { runPriceClass: policy.class } : {}) } : {}), value: { version: 1, currency: "USD", unit: "micros_per_million_tokens", ref: { authority: "gateway", version: String(basis.version), hash: basis.hash, fetchedAt: new Date(basis.fetchedAt).toISOString() }, source: { kind: source === "rovara" ? "rovara_ai" : "company_key", id, name: source === "rovara" ? "Rovara AI" : "Company AI", provider, connectionRevision: revision }, model: { provider, modelId: basis.model }, region, asOf: new Date(now).toISOString(), expiresAt: new Date(runPriceEnds(provider, now, basis.fetchedAt)).toISOString(), base, longContext, derived } } };
   } catch { return unavailable; }
 }
 export function createRateQuoteHandler(options: RateQuoteOptions): (req: IncomingMessage, res: ServerResponse) => Promise<void> {

@@ -199,10 +199,11 @@ describe("Vertex product route: the same money rules as Gemini", () => {
     // Only a Vertex row: priced exactly on it, not as an unknown model.
     expect(await spent(rows({ "gemini-2.5-flash": { inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 } }, undefined))).toEqual({ micros: 20, estimated: false });
   });
-  it("the combined company cap refuses a Vertex call without sending", async () => {
-    const g = await vertexGateway({ companyMonth: 10 });
+  it("the combined company cap: a Vertex call on the project's own account runs, and the next is refused without sending", async () => {
+    const g = await vertexGateway({ companyMonth: 1 });
+    expect((await productCall(g.deps, vxPath())).status).toBe(200); expect(g.vertexCalls).toHaveLength(1);
     const sink = await productCall(g.deps, vxPath());
-    expect(sink.status).toBe(422); expect(g.vertexCalls).toHaveLength(0);
+    expect(sink.status).toBe(422); expect(g.vertexCalls).toHaveLength(1);
   });
   it("an eval stage holds and runs Vertex calls: ok and key_refused classes", async () => {
     const DIGEST = "d".repeat(64);
