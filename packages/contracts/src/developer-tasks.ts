@@ -240,6 +240,8 @@ export const DeveloperTaskViewSchema = z.object({
    * "Setup may be out of date after ... changed.", "Couldn't re-check setup ...". Fixed words (only the check's own redacted failing step is repository text); absent when there was no drift.
    */
   setupRecheck: z.string().min(1).max(600).optional(),
+  /** ENVREC: the Environment of each repository the task started with, as a client shows it: the revision the task used, or why none (a plain word: `not_set_up`, `unreadable`, `address_changed`). Absent before the Environment existed. */
+  environment: z.array(z.object({ repo: z.string().min(1).max(63), state: z.string().min(1).max(40), revision: z.number().int().min(1).optional() }).passthrough()).max(64).optional(),
   /** Plan 6, Task 12 (version 2 only, like `verificationReport`): the review round whose problems are being fixed, with the sentence the thread says. */
   reviewRound: z.object({ round: z.number().int().min(1).max(100), max: z.number().int().min(1).max(5), message: z.string().min(1).max(200) }).strict().optional(),
   /**

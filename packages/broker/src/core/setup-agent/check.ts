@@ -11,7 +11,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // A CANDIDATE check is the proof a setup proposal needs before it can be applied (`apply.ts`): it runs on a revision of the project that is stored but not yet the project's latest, so what is being proved reaches
 // no task until the owner approves it, and its mark is kept on the proposal, not on the project.
 import {
-  INDEX_EXPIRY_ATTRIBUTE, agentXError, change, formatCommandLine, projectMetaKey, redactText, when, workspaceProjectIndexAttributes,
+  INDEX_EXPIRY_ATTRIBUTE, agentXError, change, projectMetaKey, redactText, when, workspaceProjectIndexAttributes,
   type DocumentKey, type ProjectDefinition, type TransactItem,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
@@ -30,7 +30,6 @@ export const SETUP_CHECK_STUCK_MS = 50 * 60_000;
 export const STALLED_STEP = "setup did not finish";
 /** The most characters the whole failing step keeps (stage, command and reason): the session views cap `failedStep` at 300. */
 export const FAILED_REASON_MAX = 300;
-const COMMAND_SHOWN_MAX = 160;
 
 export interface SetupCheckMark { workspaceId: string; revision: number; startedAt: string; startedBy: string }
 
@@ -43,9 +42,8 @@ export interface SetupState {
   failedStage?: "setup_command" | "test_command" | "other";
 }
 
-type CheckedDefinition = Pick<ProjectDefinition, "revision" | "setup" | "readiness">;
+type CheckedDefinition = Pick<ProjectDefinition, "revision">;
 
-const first = (text: string, limit: number): string => [...text].slice(0, limit).join("").trimEnd();
 /** At most `limit` UTF-16 units (what a schema's `max` counts), ending with "…" when the text was cut; a cut never splits a character. */
 export function shortened(text: string, limit: number): string {
   if (text.length <= limit) return text;
@@ -60,18 +58,17 @@ export function shortened(text: string, limit: number): string {
 const oneLine = (text: string): string => redactText(text).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
 
 /**
- * The failing step as the page shows it: `"setup: npm ci - <reason>"` or `"test: npm test - <reason>"`. The stage and command come from the failure the worker recorded (`setup step 0 (...)`, `readiness check 1 (...)`),
- * looked up in the revision that was checked; a failure that names neither (a clone, a devcontainer) is `"setup: <reason>"`. The reason is the recorded, redacted error on one line. The whole step is at most `FAILED_REASON_MAX` characters: the command stays whole (up to 160), and the reason is cut to what is left, ending with "…".
+ * The failing step as the page shows it: `"setup: <reason>"` or `"test: <reason>"`. The stage comes from the failure the worker recorded (`setup step 0 (...)`, `readiness check 1 (...)`), whose own words already name the command;
+ * a failure that names neither (a clone, a devcontainer) is `"setup: <reason>"`. The reason is the recorded, redacted error on one line, cut to `FAILED_REASON_MAX` characters in all, ending with "…". (The project's own command
+ * lists are not looked up: what ran is the Environment's, and the error says which command it was.)
  */
-export function failedStepOf(error: string, definition: Pick<CheckedDefinition, "setup" | "readiness">): string {
+export function failedStepOf(error: string): string {
   const named = /^(setup step|readiness check) (\d{1,4}) \(/u.exec(error);
   const text = oneLine(error);
   if (named === null) return text === "" ? "setup" : `setup: ${shortened(text, FAILED_REASON_MAX - "setup: ".length)}`;
   const stage = named[1] === "setup step" ? "setup" : "test";
-  const run = (stage === "setup" ? definition.setup : definition.readiness)[Number(named[2])];
-  const shown = run === undefined ? "" : first(oneLine(formatCommandLine(run)), COMMAND_SHOWN_MAX);
-  const prefix = `${stage}:${shown === "" ? "" : ` ${shown}`}`;
-  return text === "" ? prefix : `${prefix} - ${shortened(text, FAILED_REASON_MAX - prefix.length - " - ".length)}`;
+  const prefix = `${stage}:`;
+  return text === "" ? prefix : `${prefix} ${shortened(text, FAILED_REASON_MAX - prefix.length - 1)}`;
 }
 
 /** The stage a recorded failure names, from the worker's own fixed wording. Anything else is "other": it says nothing about whether the setup commands work. */
@@ -107,7 +104,7 @@ export async function setupStateOfCheck(deps: Pick<TaskFlowDeps, "store" | "now"
   }
   if (status === "PREPARATION_FAILED") {
     const error = await recordedFailure(deps, check.workspaceId);
-    return { status: "failed", ...checked, ...(error === undefined ? {} : { failedStep: failedStepOf(error, definition), failedStage: failedStageOf(error) }) };
+    return { status: "failed", ...checked, ...(error === undefined ? {} : { failedStep: failedStepOf(error), failedStage: failedStageOf(error) }) };
   }
   return { status: "ready", ...checked };
 }

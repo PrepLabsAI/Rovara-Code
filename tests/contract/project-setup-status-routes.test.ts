@@ -24,6 +24,7 @@ import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout
 import { companyWorkspaceKey } from "../../packages/broker/src/aws/slack-workspace-binding.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { companyProjectRow } from "../support/company-layout-projects.js";
+import { environmentCurrentKey, environmentDigest, environmentRevisionKey } from "../../packages/broker/src/core/environment/store.js";
 import { CLIENT_MEMBERS_NOT_ALLOWED } from "../../packages/broker/src/aws/developer-routes.js";
 import { LinearConnections, linearConnectionKey, linearTeamKey } from "../../packages/broker/src/aws/linear-connections.js";
 import type { LinearConnectWiring } from "../../packages/broker/src/aws/linear-connect-routes.js";
@@ -289,20 +290,26 @@ describe("the checklist's rows, each from its own records", () => {
     expect((await h.ok()).setupRun.failedCommand).toMatchObject({ n: 5, exitCode: 1 });
   });
 
-  it("setup run: the approved setup has no test command (DEC 254zzz495, N3): ready_no_tests, done by the same rule, with where the run looked; a revision that has tests never reads so", async () => {
+  it("setup run: the saved Environment has no test command (DEC 254zzz495, N3, ENVREC): ready_no_tests, done by the same rule, with where the run looked; a repository with a check never reads so", async () => {
     const h = companyA();
     const fact = { at: "2026-11-24T10:00:00.000Z", looked: ["tests_folder", "pytest_config"] };
-    // The fact is an attribute of the revision ROW beside the definition (rollback safety), not a definition field.
-    h.db.set(companyProjectRow(A, "alpha", 1, { repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }] }, { noAutomatedTests: fact }));
+    h.db.set(companyProjectRow(A, "alpha", 1, { repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }] }));
+    // The fact lives in the repository's saved Environment (the project's revision row carries none, and the old lists are not read).
+    const saved = (checks: Array<{ id: string; label: string; text: string }>) => {
+      const body = { repo: "api", repoUrl: "https://github.com/acme/api", install: [], checks: checks.map((check) => ({ ...check, source: { kind: "person" } })) };
+      const digest = environmentDigest(body);
+      h.db.set({ ...environmentRevisionKey(A, "alpha", "api", 1), entityType: "ENV_REVISION", ...body, revision: 1, parent: 0, digest, savedAt: fact.at, savedBy: { kind: "person", id: "p" }, via: "person", noAutomatedTests: fact });
+      h.db.set({ ...environmentCurrentKey(A, "alpha", "api"), entityType: "ENV_CURRENT", repo: "api", revision: 1, digest });
+    };
+    saved([]);
     setupRun(h, A, "alpha", READY({ proposal: PROPOSAL({ setup: ["npm ci"] }) }));
-    // Waiting for a decision: not the project's yet, so no end state.
+    // Waiting for a decision: not approved yet, so no end state.
     setupApply(h, A, "alpha", { state: "checking", check: "ready" });
     expect((await h.ok()).setupRun).not.toHaveProperty("endState");
     setupApply(h, A, "alpha", { state: "approved", check: "ready" });
-    const approved = (await h.ok()).setupRun;
-    expect(approved).toMatchObject({ state: "done", approval: "approved", endState: "ready_no_tests", noAutomatedTests: fact });
-    // A revision with a test command ignores the stored fact (fail-safe).
-    h.db.set(companyProjectRow(A, "alpha", 1, { repositories: [{ name: "api", url: "https://github.com/acme/api", defaultBranch: "main" }], readiness: [{ cwd: "repo/api", executable: "npm", args: ["test"], timeoutSeconds: 600 }] }, { noAutomatedTests: fact }));
+    expect((await h.ok()).setupRun).toMatchObject({ state: "done", approval: "approved", endState: "ready_no_tests", noAutomatedTests: fact });
+    // A repository with a check ignores the stored fact (fail-safe).
+    saved([{ id: "unit", label: "Unit tests", text: "npm test" }]);
     expect((await h.ok()).setupRun).not.toHaveProperty("endState");
   });
 
@@ -545,17 +552,17 @@ describe("Done means approved (L4-T2)", () => {
     { name: "no run and no setup", run: "none", state: "needs_you", approval: "none" },
     { name: "a candidate whose check is ready, waiting for a decision", run: "ready", apply: { state: "checking", check: "ready" }, state: "needs_you", approval: "candidate", check: "ready" },
     { name: "a candidate whose check is going on a fresh machine", run: "ready", apply: { state: "checking", check: "checking" }, state: "running", approval: "checking", check: "checking" },
-    { name: "a candidate whose check failed: needs you, with the reason", run: "ready", apply: { state: "checking", check: "failed" }, state: "needs_you", approval: "candidate", check: "failed", reason: /^test: npm test/u },
+    { name: "a candidate whose check failed: needs you, with the reason", run: "ready", apply: { state: "checking", check: "failed" }, state: "needs_you", approval: "candidate", check: "failed", reason: /^test: readiness check 0 \(npm test\)/u },
     { name: "a candidate whose check has no workspace (stale)", run: "ready", apply: { state: "checking", check: "none" }, state: "needs_you", approval: "candidate", check: "unchecked" },
     { name: "approved and its check ready", run: "ready", apply: { state: "approved", check: "ready" }, state: "done", approval: "approved", check: "ready" },
-    { name: "approved and its check failed: needs you, with the reason", run: "ready", apply: { state: "approved", check: "failed" }, state: "needs_you", approval: "approved", check: "failed", reason: /^test: npm test/u },
+    { name: "approved and its check failed: needs you, with the reason", run: "ready", apply: { state: "approved", check: "failed" }, state: "needs_you", approval: "approved", check: "failed", reason: /^test: readiness check 0 \(npm test\)/u },
     { name: "approved and its check going", run: "ready", apply: { state: "approved", check: "checking" }, state: "running", approval: "approved", check: "checking" },
     { name: "approved with no readable check", run: "ready", apply: { state: "approved", check: "none" }, state: "needs_you", approval: "approved", check: "unchecked" },
     { name: "rejected: the proposal is waiting again", run: "ready", apply: { state: "rejected", check: "ready" }, state: "needs_you", approval: "none" },
     { name: "discarded: the proposal is waiting again", run: "ready", apply: { state: "discarded", check: "ready" }, state: "needs_you", approval: "none" },
     // L4-T2b: tasks keep using the approved setup, so a re-run's proposal nobody has used yet is named, not a reason to leave done.
     { name: "approved, then a newer run with a proposal nobody used: still done, the proposal named", run: "ready", apply: { state: "approved", check: "ready", madeAt: new Date(NOW - 600_000).toISOString() }, state: "done", approval: "approved", check: "ready", newer: "needs_you" },
-    { name: "approved with a failed check, then a newer run with a proposal nobody used: needs you for the check", run: "ready", apply: { state: "approved", check: "failed", madeAt: new Date(NOW - 600_000).toISOString() }, state: "needs_you", approval: "approved", check: "failed", reason: /^test: npm test/u, newer: "needs_you" },
+    { name: "approved with a failed check, then a newer run with a proposal nobody used: needs you for the check", run: "ready", apply: { state: "approved", check: "failed", madeAt: new Date(NOW - 600_000).toISOString() }, state: "needs_you", approval: "approved", check: "failed", reason: /^test: readiness check 0 \(npm test\)/u, newer: "needs_you" },
     { name: "approved with no run (a plan's setup update): done", run: "none", apply: { state: "approved", check: "ready" }, state: "done", approval: "approved", check: "ready" },
     { name: "a candidate waiting while no run exists (a plan's setup update)", run: "none", apply: { state: "checking", check: "ready" }, state: "needs_you", approval: "candidate", check: "ready" },
     { name: "a run going wins over an approved setup", run: "running", apply: { state: "approved", check: "ready" }, state: "running", approval: "approved", check: "ready" },
@@ -621,7 +628,7 @@ describe("Done means approved (L4-T2)", () => {
         rejected(h, "rejected", earlierApproval(h, A, "alpha", check));
         const run = (await h.ok()).setupRun;
         expect([run.state, run.approval, run.check?.status, run.newerProposal], check).toEqual([state, "approved", status, "rejected"]);
-        if (check === "failed") expect(run.check?.failedStep).toMatch(/^test: npm test/u);
+        if (check === "failed") expect(run.check?.failedStep).toMatch(/^test: readiness check 0 \(npm test\)/u);
       }
     });
 

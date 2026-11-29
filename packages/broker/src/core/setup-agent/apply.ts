@@ -27,7 +27,7 @@ import { setupPartition } from "./keys.js";
 import { BROWSER_TESTING_WORDS, type BrowserCandidateFacts } from "./browser-testing-state.js";
 import type { BrowserApprovalSteps } from "./browser-testing-approval.js";
 import { commitsOf, readCurrentSetupFiles, snapshotItem, takeSetupSnapshot } from "./snapshot.js";
-import { refusedCommand } from "./refused-command.js";
+import { refusedCommand } from "../test-env/refused-command.js";
 import { verdictsWithUseAnyway } from "./use-anyway.js";
 import { classifySetupChange, type SetupChangeRisk, type SetupRisk } from "./setup-risk.js";
 

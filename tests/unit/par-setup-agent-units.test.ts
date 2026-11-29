@@ -311,22 +311,21 @@ describe("the status of a project's setup check", () => {
     const ready = await world("READY");
     expect(await setupStateOfCheck(deps(ready.store), mark(ready.workspaceId), definitionOf(3))).toMatchObject({ status: "ready" });
     const closed = await world("CLOSED", { closedFrom: "PREPARATION_FAILED" }, [{ kind: "prepare", createdAt: "2026-11-10T11:59:10Z", error: "readiness check 0 (npm test) failed: exit 1" }]);
-    expect(await setupStateOfCheck(deps(closed.store), mark(closed.workspaceId), definitionOf(3))).toMatchObject({ status: "failed", failedStep: "test: npm test - readiness check 0 (npm test) failed: exit 1" });
+    expect(await setupStateOfCheck(deps(closed.store), mark(closed.workspaceId), definitionOf(3))).toMatchObject({ status: "failed", failedStep: "test: readiness check 0 (npm test) failed: exit 1" });
     const closedOk = await world("CLOSED", { closedFrom: "READY" });
     expect(await setupStateOfCheck(deps(closedOk.store), mark(closedOk.workspaceId), definitionOf(3))).toMatchObject({ status: "ready" });
     const gone = new MemoryDocumentStore();
     expect(await setupStateOfCheck(deps(gone), mark(randomUUID()), definitionOf(3))).toEqual({ status: "unchecked" });
   });
 
-  it("names a failing step by its stage and command, and a failure that names neither by its reason alone, redacted", () => {
-    const definitionLike = definitionOf(1);
-    expect(failedStepOf("setup step 0 (npm ci) failed", definitionLike)).toBe("setup: npm ci - setup step 0 (npm ci) failed");
-    expect(failedStepOf("readiness check 0 (npm test) failed", definitionLike)).toBe("test: npm test - readiness check 0 (npm test) failed");
-    expect(failedStepOf("clone failed", definitionLike)).toBe("setup: clone failed");
-    expect(failedStepOf("", definitionLike)).toBe("setup");
+  it("names a failing step by its stage and the worker's own words (which name the command), and a failure that names neither by its reason alone, redacted", () => {
+    expect(failedStepOf("setup step 0 (npm ci) failed")).toBe("setup: setup step 0 (npm ci) failed");
+    expect(failedStepOf("readiness check 0 (npm test) failed")).toBe("test: readiness check 0 (npm test) failed");
+    expect(failedStepOf("clone failed")).toBe("setup: clone failed");
+    expect(failedStepOf("")).toBe("setup");
     const key = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
-    expect(failedStepOf(`clone failed ${key}`, definitionLike)).not.toContain(key);
-    expect(failedStepOf(`${"x".repeat(500)}`, definitionLike).length).toBeLessThanOrEqual(FAILED_REASON_MAX);
+    expect(failedStepOf(`clone failed ${key}`)).not.toContain(key);
+    expect(failedStepOf(`${"x".repeat(500)}`).length).toBeLessThanOrEqual(FAILED_REASON_MAX);
   });
 
 });

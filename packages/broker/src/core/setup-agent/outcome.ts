@@ -1,17 +1,21 @@
 // W-PREP: what the task's own preparation said about the project's setup (`TaskRecord.setupOutcome`, kept from the prepare result by `handlePrepareEnded`), read where it is used: the pull request's "Test setup" section,
 // the one-line task notice, and the auto-fix signal `setupFailedInTask`. Pure: it reads the stored record only, so no read fails a description or a task view.
+import { environmentGapLines, type EnvironmentPinRow } from "../environment/derive.js";
 import { PREPARE_BEST_EFFORT_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupOutcomePullRequestLine, type AutoFixFacts, type SetupOutcome } from "@agentx/contracts";
 
 /** Anything that carries the task's stored outcome (a task record, a view of one). */
-type WithOutcome = { setupOutcome?: SetupOutcome | undefined };
+type WithOutcome = { setupOutcome?: SetupOutcome | undefined; environmentPin?: readonly EnvironmentPinRow[] | undefined };
 
 /** The stored outcome, read tolerantly like the worker's result (a reason or a shape this release does not know never prints "undefined"; an unreadable record that is present reads as the generic "did not finish", never as nothing). */
 const storedOutcome = (task: WithOutcome): SetupOutcome | undefined => readSetupOutcomeOrUnfinished(task.setupOutcome);
 
-/** The lines the pull request's "Test setup" section carries about this task's own preparation (none when the setup and the test commands passed, or when no outcome was reported). */
+/**
+ * The lines the pull request's "Test setup" section carries about this task's own preparation: what the setup and the test commands did (none when they passed, or when no outcome was reported), then each repository whose
+ * Environment was not saved, could not be read or was made for another address (ENVREC: nothing was installed there).
+ */
 export const prepareLinesOf = (task: WithOutcome): readonly string[] => {
   const line = setupOutcomePullRequestLine(storedOutcome(task));
-  return line === undefined ? [] : [line];
+  return [...(line === undefined ? [] : [line]), ...environmentGapLines(task.environmentPin)];
 };
 
 /** The facts the auto-fix policy reads from the task's own preparation: a setup step that failed or ran out of time makes the failures of the checks that need it the environment's, not the agent's. */

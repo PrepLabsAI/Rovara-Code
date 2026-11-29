@@ -52,7 +52,7 @@ const URL_ = "https://examplehost.test/acme/app";
 const COMPANY_B: OrgId = "org_bbbbbbbbbbbbbbbbbbbb";
 const FILES: Record<string, string> = { "README.md": "readme", "src/index.ts": "export {}", "package.json": "{}", "package-lock.json": "lock-1" };
 const SETUP_FAILS = "setup step 0 (npm ci) failed: exit 1";
-const SETUP_FAILS_STEP = "setup: npm ci - setup step 0 (npm ci) failed: exit 1";
+const SETUP_FAILS_STEP = "setup: setup step 0 (npm ci) failed: exit 1";
 
 const projectOf = (name = "payments"): ProjectDefinition => ({
   ...definition, name, setup: [{ cwd: "repo/demo", executable: "npm", args: ["ci"], timeoutSeconds: 60 }], readiness: [{ cwd: "repo/demo", executable: "npm", args: ["test"], timeoutSeconds: 60 }],

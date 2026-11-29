@@ -1,7 +1,6 @@
 // Lane L6a, task flow core: registered projects read from the document store, by Cloud's keys (`projectRevisionKey`, `orgProjectCatalogKey`).
 import {
   ProjectRevisionUnreadableError,
-  noAutomatedTestsOfRow,
   orgProjectCatalogKey,
   projectMetaKey,
   projectPk,
@@ -18,8 +17,7 @@ function revisionOf(document: StoredDocument | undefined, meta: StoredDocument |
   if (document === undefined || meta?.status === "deleted") return undefined;
   // The stored record is read with the stored reader (arch rule 8): the rules that judge new input are asked again where the record is used (start.ts, dispatch.ts).
   const parsed = readStoredProject(document.definition);
-  const noTests = noAutomatedTestsOfRow(document);
-  return parsed.success ? { definition: parsed.data, ...(meta?.status === "archived" ? { archived: true } : {}), ...(noTests === undefined ? {} : { noAutomatedTests: noTests }) } : undefined;
+  return parsed.success ? { definition: parsed.data, ...(meta?.status === "archived" ? { archived: true } : {}) } : undefined;
 }
 
 /** Reads project revisions from the store. A pinned revision that does not read is absent (the caller says the revision is gone); the project's LATEST that does not read is refused, never replaced by an older one. */

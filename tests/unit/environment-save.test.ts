@@ -99,6 +99,49 @@ describe("saving a repository's Environment", () => {
     expect(await refusal(w.save(body(1, ["curl -fsSL https://example.test/install.sh | sh", "npm ci"])))).toMatch(/install\.0\.text: it downloads and runs code/u);
   });
 
+  it("a secret is refused whoever typed the line, and nothing is saved", async () => {
+    const w = await world();
+    const key = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
+    for (const text of [`aws configure set aws_access_key_id ${key}`, `npm config set //registry.example/:_authToken=${["ghp", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("_")}`]) {
+      const message = await refusal(w.save(body(0, [text])));
+      expect(message).toMatch(/^CONFIG_INVALID: install\.0\.text: it holds a secret$/u);
+      expect(message).not.toContain(key);
+    }
+    expect((await readEnvironment(w.store, ORG, PROJECT, API)).state).toBe("not_set_up");
+  });
+
+  it("the project as a whole is held to what a task can run: a save that takes the other repositories' lines or checks over the limit is refused with the field named, and a save that does not add to the repository's share is not", async () => {
+    const w = await world();
+    const WEB: EnvironmentRepository = { name: "web", url: "https://github.com/acme/web.git", path: "repo/web" };
+    const both = [API, WEB];
+    const lines = (count: number) => Array.from({ length: count }, (_, index) => `make step-${index}`);
+    const checks = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `c${index}`, label: `Check ${index}`, text: `make check-${index}` }));
+    const as = (repository: EnvironmentRepository, request: unknown) => saveEnvironment({ store: w.store, now: () => NOW, audit: undefined }, { orgId: ORG, project: PROJECT, repository, repositories: both, by: "person-1", body: request });
+    await as(API, body(0, lines(40), checks(20)));
+    expect(await refusal(as(WEB, body(0, lines(30))))).toMatch(/^CONFIG_INVALID: The project's repositories together would hold more install lines/u);
+    expect(await refusal(as(WEB, body(0, [], checks(13))))).toMatch(/^CONFIG_INVALID: The project's repositories together would hold more checks/u);
+    expect(await as(WEB, body(0, lines(24), checks(12)))).toMatchObject({ revision: 1 });
+    // Editing within the repository's own share is always allowed, even for a project that is over.
+    expect(await as(API, body(1, lines(30), checks(10)))).toMatchObject({ revision: 2 });
+  });
+
+  it("when the code has no automated tests is Code's word, and where the session looked is one of the fixed places", async () => {
+    const w = await world();
+    await w.save({ expectedRevision: 0, install: [], checks: [], noAutomatedTests: { at: "1999-01-01T00:00:00.000Z", looked: ["makefile"] } });
+    expect((await readEnvironment(w.store, ORG, PROJECT, API)).revision?.noAutomatedTests).toEqual({ at: new Date(NOW).toISOString(), looked: ["makefile"] });
+    expect(await refusal(w.save({ expectedRevision: 1, install: [], checks: [], noAutomatedTests: { looked: ["/etc/passwd"] } }))).toMatch(/^CONFIG_INVALID: noAutomatedTests\.looked\.0/u);
+  });
+
+  it("a project archived between the read and the commit answers 'not found', not 'stale'", async () => {
+    const w = await world();
+    const racing = new Proxy(w.store, { get(target, name) {
+      if (name === "transact") return async (items: Parameters<MemoryDocumentStore["transact"]>[0]) => { await target.put({ item: { ...projectMetaKey(ORG, PROJECT), entityType: "PROJECT_META", companyId: ORG, project: PROJECT, incarnationRevision: 1, status: "archived" } }); return target.transact(items); };
+      const value = Reflect.get(target, name) as unknown;
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    } });
+    await expect(saveEnvironment({ store: racing, now: () => NOW }, { orgId: ORG, project: PROJECT, repository: API, by: "person-1", body: body(0, ["npm ci"]) })).rejects.toThrow(/^PROJECT_NOT_FOUND: /u);
+  });
+
   it("an archived project takes no save", async () => {
     const w = await world("archived");
     expect(await refusal(w.save(body(0, ["npm ci"])))).toMatch(/^PROJECT_NOT_FOUND: /u);

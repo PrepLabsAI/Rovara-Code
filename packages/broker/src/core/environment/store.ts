@@ -10,7 +10,7 @@
 // decides (a task runs with nothing installed for that repository and says so; the setup check refuses).
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonicalJson, projectPk, type DocumentKey, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { agentXError, canonicalJson, isPureMetaRepository, projectPk, type DocumentKey, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { EnvironmentRevisionSchema, type EnvironmentRevision, type EnvironmentState } from "@preplabsai/rovara-code-api";
 
 const REVISION_WIDTH = 8;
@@ -25,10 +25,10 @@ export const environmentCurrentKey = (orgId: OrgId, project: string, repo: strin
 export interface EnvironmentRepository { name: string; url: string; path: string; githubRepositoryId?: number | undefined }
 
 const RepositoryShape = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u), url: z.string(), path: z.string().optional(), githubRepositoryId: z.number().int().optional() });
-/** The repositories of a stored project definition, read tolerantly (one that does not read is left out: it can have no record). */
+/** The repositories of a stored project definition that a worker clones as code, read tolerantly (one that does not read is left out: it can have no record; a pure meta repository is never code, so it has no setup). */
 export function environmentRepositoriesOf(value: unknown): EnvironmentRepository[] {
   if (!Array.isArray(value)) return [];
-  return (value as unknown[]).flatMap((entry) => { const parsed = RepositoryShape.safeParse(entry); return parsed.success ? [{ ...parsed.data, path: parsed.data.path ?? `repo/${parsed.data.name}` }] : []; });
+  return (value as unknown[]).filter((entry) => !isPureMetaRepository(entry)).flatMap((entry) => { const parsed = RepositoryShape.safeParse(entry); return parsed.success ? [{ ...parsed.data, path: parsed.data.path ?? `repo/${parsed.data.name}` }] : []; });
 }
 
 /** What a revision holds, as the thing a task pins and a save compares: the text that runs, never where it came from or who saved it. */
@@ -59,6 +59,16 @@ function revisionOf(row: StoredDocument | undefined, repo: string, digest?: stri
 
 export async function readEnvironmentRevision(store: Pick<DocumentStore, "get">, orgId: OrgId, project: string, repo: string, revision: number, digest?: string): Promise<EnvironmentRevision | undefined> {
   try { return revisionOf(await store.get(environmentRevisionKey(orgId, project, repo, revision)), repo, digest); } catch { return undefined; }
+}
+
+/**
+ * A revision a task PINNED, read again. Revisions are immutable, so one that was readable when the task started and is not now is a store fault, never "nothing to install": a store error and a missing row throw (the
+ * operation is redelivered), and only a row that is there but does not read (damaged) is `undefined`.
+ */
+export async function readPinnedRevision(store: Pick<DocumentStore, "get">, orgId: OrgId, project: string, repo: string, revision: number, digest: string): Promise<EnvironmentRevision | undefined> {
+  const row = await store.get(environmentRevisionKey(orgId, project, repo, revision));
+  if (row === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "a saved setup this task started with could not be read right now; trying again");
+  return revisionOf(row, repo, digest);
 }
 
 /** The pointer of a repository: its revision number, or undefined when there is no pointer (`"none"`) or it does not read (`"damaged"`). */

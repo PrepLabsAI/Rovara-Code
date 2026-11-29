@@ -5,7 +5,7 @@ import { ENVIRONMENT_WORDS, type EnvironmentRevision, type EnvironmentState, typ
 import { readEnvironment, type EnvironmentRepository } from "../core/environment/store.js";
 import { saveEnvironment } from "../core/environment/save.js";
 
-const WORDS: Record<EnvironmentState, string | undefined> = { set_up: undefined, not_set_up: ENVIRONMENT_WORDS.notSetUp, unreadable: ENVIRONMENT_WORDS.unreadable, address_changed: ENVIRONMENT_WORDS.addressChanged };
+const WORDS: Partial<Record<EnvironmentState, string>> = { not_set_up: ENVIRONMENT_WORDS.notSetUp, unreadable: ENVIRONMENT_WORDS.unreadable, address_changed: ENVIRONMENT_WORDS.addressChanged };
 
 /** A revision as a client reads it: the stored row without its keys. */
 function shown(revision: EnvironmentRevision): EnvironmentRevision {
@@ -43,5 +43,5 @@ export async function environmentRoute(input: EnvironmentRouteInput): Promise<un
   const repository = input.repositories.find((candidate) => candidate.name === input.repo);
   if (repository === undefined) throw agentXError("NOT_FOUND", "repository not found");
   if (!await input.maySave()) throw agentXError("FORBIDDEN", "Only a company owner or admin, or this project's administrator, may save an Environment");
-  return saveEnvironment({ store: input.store, now: input.now, audit: input.audit }, { orgId: input.orgId, project: input.project, repository, by: input.personId, body: input.body });
+  return saveEnvironment({ store: input.store, now: input.now, audit: input.audit }, { orgId: input.orgId, project: input.project, repository, repositories: input.repositories, by: input.personId, body: input.body });
 }

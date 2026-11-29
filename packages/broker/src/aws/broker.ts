@@ -4123,9 +4123,8 @@ async function taskOperationParts(
       ...(resolvedModel.model === undefined ? {} : { model: resolvedModel.model }),
       ...(chatgpt === undefined ? {} : { chatgpt: { model: chatgpt.model } }),
       ...(resolvedModel.diagnostic === undefined ? {} : { modelSelectionDiagnostic: resolvedModel.diagnostic }),
-      // Spec 051 (P-1): the checks the worker reruns when the agent finishes. The latest revision's readiness, as
-      // publicationProject merges it, since that is what publication gates on. None when the project has none.
-      ...((input.readiness ?? settings.definition.readiness).length === 0 ? {} : { readiness: input.readiness ?? settings.definition.readiness }),
+      // Spec 051 (P-1): the checks the worker reruns when the agent finishes: the ones the caller hands over (a core task's selected checks). The project's own `readiness` list is not read (ENVREC).
+      ...(input.readiness === undefined || input.readiness.length === 0 ? {} : { readiness: input.readiness }),
     },
   };
   return { operation, outbox: outboxRecord(workspace, invocation), fence };
@@ -4403,9 +4402,6 @@ async function acceptPullRequest(
         "push",
         repository.name,
       ),
-      // Spec 051 P-2: a failing check opens a draft (reconcilePullRequest) rather than refusing the publication.
-      // Without readiness there is no check to report, and the worker need not be asked whether it can.
-      ...(project.definition.readiness.length === 0 ? {} : { reportChecks: true as const }),
     },
   };
   const outbox = outboxRecord(workspace, invocation);
@@ -4620,8 +4616,6 @@ async function enqueueReplaceOrRevertPullRequest(
       ),
       targetPullRequestNumber: record.number,
       ...(remote.mergeCommit === undefined ? {} : { revertCommit: remote.mergeCommit }),
-      // Spec 051 P-2, as for a new pull request.
-      ...(project.definition.readiness.length === 0 ? {} : { reportChecks: true as const }),
     },
   };
   const outbox = outboxRecord(workspace, invocation);
@@ -6827,11 +6821,13 @@ async function publicationProject(
   const pinned = slackThreadOwnRow(identity, await readWorkspaceTaskLegacyProject(dependencies, workspace.id, () => requireProject(dependencies, workspace.projectName, workspace.projectRevision)));
   const settings = slackThreadOwnRow(identity, await readWorkspaceTaskLegacyProject(dependencies, workspace.id, () => requireLatestProject(dependencies, workspace.projectName)));
   if (settings.definition.revision === pinned.definition.revision) {
-    return { project: pinned, settingsRevision: pinned.definition.revision };
+    return { project: { ...pinned, definition: { ...pinned.definition, setup: [], readiness: [] } }, settingsRevision: pinned.definition.revision };
   }
   const definition: ProjectDefinition = {
     ...pinned.definition,
-    readiness: settings.definition.readiness,
+    // The project's own command lists are not read (ENVREC): nothing a publication sends carries them.
+    setup: [],
+    readiness: [],
     repositories: pinned.definition.repositories.map((repository) => {
       const latest = settings.definition.repositories.find((candidate) => candidate.name === repository.name);
       // A repository the latest revision dropped keeps the gates it was registered with.

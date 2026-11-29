@@ -4,7 +4,7 @@ import { SHELL_PROGRAM, formatCommandLine, inlineEnvEntries, needsShell, parseCo
 import { describe, expect, it } from "vitest";
 import { classifySetupChange } from "../../packages/broker/src/core/setup-agent/setup-risk.js";
 import { commandsFromProposal } from "../../packages/broker/src/core/setup-agent/apply.js";
-import { refusedCommand } from "../../packages/broker/src/core/setup-agent/refused-command.js";
+import { refusedCommand } from "../../packages/broker/src/core/test-env/refused-command.js";
 
 const parse = (line: string): ProjectCommand => parseCommandLine(line, "repo/app", 900);
 

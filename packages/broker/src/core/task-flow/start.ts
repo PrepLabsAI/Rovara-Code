@@ -33,6 +33,8 @@ import { prepareWatchItem } from "./prepare-watch.js";
 import { buildOperation } from "./accept.js";
 import { recordAudit, releaseAdmission, stageAdmission, stageAudit } from "./admission.js";
 import { taskWorkflowCheckPolicy } from "./check-policy.js";
+import { environmentAtStart } from "../environment/derive.js";
+import { environmentRepositoriesOf } from "../environment/store.js";
 import type { TaskStartCaller, TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
 import { chargeConflict, chargeItems, limitReached } from "./limits.js";
@@ -168,7 +170,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
 
   // The stored record reads without the rules that judge new input (arch rule 8), so they are asked again here, where it is used, before the budget, the limits and any machine: an external check nothing in this release runs (lane P2, review M2, the
   // sentence it has always had), a reserved or secret-looking command env, an allowed website that is a public suffix, a reserved E2E check id. Each refuses with its own fixed sentence and stable id (`projectUseRefusal`).
-  const barred = projectUseRefusal(project.definition);
+  // The project's own `setup` and `readiness` lists are not read (ENVREC), so a command in them is not judged either: what runs is the Environment's lines, judged where they are saved and again when sent to a worker.
+  const barred = projectUseRefusal({ ...project.definition, setup: [], readiness: [] });
   if (barred !== undefined) return refused(barred);
 
   const understandFirst = asWorkflow && (deps.understandFirst ?? ROVARA_CODE_V2_FOR_NEW_ORGS);
@@ -195,6 +198,8 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   const driftItems = run?.setupAgent === undefined ? await setupDriftAtStart(deps, { project: request.project, taskId, definition: project.definition }) : [];
   // The approved test environment the task starts with, pinned in the start's own transaction: a later approval changes the NEXT task, never this one.
   const testEnvironment = asWorkflow ? await deps.testEnvironment?.forStart({ project: request.project, taskId }) : undefined;
+  // ENVREC: the Environment of each repository, pinned the same way: a later save changes the NEXT task. A repository with no record, or one that cannot be read, installs nothing and the task starts anyway (its pull request says so).
+  const environment = await environmentAtStart(deps.store, deps.companyId, request.project, environmentRepositoriesOf(project.definition.repositories));
 
   // The project's playbook is read now, at the head of the default branch, and the task keeps the commit: every step of this task reads the file at it, so one task runs under one playbook. A file that cannot be
   // used, or a host that does not answer, refuses the start with the reason: a task is never started under rules it cannot be given.
@@ -210,7 +215,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   }
   const workspace: WorkspaceRecord = {
     ...workspaceKey(deps.companyId, workspaceId), sk: "META", entityType: "WORKSPACE", id: workspaceId, companyId: deps.companyId, orgId: deps.companyId, ownerKey,
-    projectName: project.definition.name, projectRevision: revision, ...(playbookCommit === undefined ? {} : { playbookCommit }), ...(standingPin === undefined ? {} : { standingPin: toDocument(standingPin) }), status: "PREPARING", activeOperationId: prepareOperationId, fence: 1,
+    projectName: project.definition.name, projectRevision: revision, ...(playbookCommit === undefined ? {} : { playbookCommit }), ...(standingPin === undefined ? {} : { standingPin: toDocument(standingPin) }), environmentPin: environment.pins, status: "PREPARING", activeOperationId: prepareOperationId, fence: 1,
     ...workspaceProjectIndexAttributes({ orgId: deps.companyId, projectName: project.definition.name, createdAt: receivedAt }),
     createdAt: receivedAt, updatedAt: receivedAt,
   };
@@ -251,7 +256,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: deps.companyId, taskId, developerId, provider: principal.provider, developerName: principal.displayName,
     ...trustedSlackLink(caller),
     ...(startComparison === undefined ? {} : { startComparison }),
-    origin: origin.data, client, project: request.project, title, workspaceId, ownerKey, conversationId, startingRevision: revision, charge, shared: share !== undefined, ...(share === undefined ? {} : { share }),
+    origin: origin.data, client, project: request.project, title, workspaceId, ownerKey, conversationId, startingRevision: revision, environmentPin: environment.pins, charge, shared: share !== undefined, ...(share === undefined ? {} : { share }),
     // A workflow task quotes the request in each plan's "why".
     ...(asWorkflow ? { requestText } : {}),
     // A task intake started from a ticket says so, so its request is shown as the ticket's words and not as the owner's.
@@ -262,7 +267,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...setupRunFields(run?.setupAgent),
     ...(run?.wikiBuild === undefined ? {} : { purpose: "wiki_build" as const, wikiBuild: run.wikiBuild.wire }),
     ...(asWorkflow ? { workflow: createWorkflowSnapshot({
-      taskId, ownerId: ownerKey, now: receivedAt, path: workflowPath, checkPolicy: taskWorkflowCheckPolicy(project.definition, testEnvironment?.environment),
+      taskId, ownerId: ownerKey, now: receivedAt, path: workflowPath, checkPolicy: taskWorkflowCheckPolicy(project.definition, environment.checks),
       // A 1.1.0 workflow alone may hold the Understand stage: it starts at UNDERSTAND/READY, and says whether the request or Understand chose the path.
       ...(understandFirst ? { definitionVersion: "1.1.0" as const, understand: true, pathFrom: request.workflowPath === undefined ? "understand" as const : "request" as const } : {}),
       // Rovara Code's own sequence (plan, plan check, coding, checks, reviews, pull request): the plan check reads each coding plan before a person sees it.
