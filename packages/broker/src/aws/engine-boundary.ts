@@ -1,5 +1,6 @@
 import { MEMBERSHIP_READ_FAILED_WORDS, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import type { ActionOffer, TaskMoneyV1 } from "@agentx/contracts";
+import type { StandingOptions, TaskStanding } from "../core/task-view/index.js";
 import type { TaskActionAnswer, TaskActionInput } from "../core-host/task-action-routes.js";
 import { logWorkspacePointerIntegrity } from "../core/task-flow/workspace-pointer.js";
 // Core boundary (D1-2c; was the engine boundary of migration plan v3.2 lane E2, step 6 part): every AWS entry point that reads or acts on an EXISTING task asks whether the task is the core's, by the
@@ -14,7 +15,7 @@ import { logWorkspacePointerIntegrity } from "../core/task-flow/workspace-pointe
 // and is kept (bounded) per state table client. A verdict about an id with no task behind it is never kept, except `core` (a mark, once there, stays).
 import { randomUUID } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
-import { AgentXErrorCodeSchema, OrgIdSchema, agentXError, type ActorRef, type ConversationRef, type DeveloperSignInMethod } from "@agentx/contracts";
+import { errorBody, AgentXErrorCodeSchema, OrgIdSchema, agentXError, type ActorRef, type ConversationRef, type DeveloperSignInMethod } from "@agentx/contracts";
 import { workspaceKey, taskPointerKey as scopedTaskPointerKey } from "../core/task-flow/keys.js";
 import { setupCheckRecordKey } from "../core/setup-agent/check.js";
 import { coreTaskMarkKey, coreTaskMarkOf, type CoreTaskMark } from "../core-host/core-task-mark.js";
@@ -196,6 +197,12 @@ export interface CoreTaskEntry {
    */
   taskReadable?(caller: CoreEntryCaller, taskId: string): Promise<boolean>;
   /**
+   * M1 STATUS: where one core task stands for this caller now (the ONE rule `taskStandingFor`: pill, phase, step, the person-free status line), for the task list's detail (`GET /v1/dev/tasks?detail=1`), in process. `undefined` for anything
+   * else (the deployment does not serve the registry for them, no member company, another company's task, a task the core's task read would not show them, a read that fails): the row then carries no status, never a made-up one.
+   * Absent: the deployment gives the list no status for core tasks.
+   */
+  taskStanding?(caller: CoreEntryCaller, taskId: string, options?: StandingOptions): Promise<TaskStanding | undefined>;
+  /**
    * HW5b: a press of Approve (or the words typed for Request changes) on the plan card a core task's chat thread was given, as a request to the company's approval gate (`core-host/chat-decision.ts`): the caller is the person the broker
    * resolved from the chat account, and the core checks the account, the workspace, the card, the risk and the person's authority again. A refusal writes nothing and is an answer, not a throw; a throw means nothing was decided (the chat
    * may try again). Absent: the deployment takes no decision from a chat (the card is the sign-in card).
@@ -250,7 +257,7 @@ const isStart = (request: BrokerRequest): boolean => request.method === "POST" &
  * routes take it from membership.
  */
 export function coreTaskEntryFrom(
-  routes: { route(request: BrokerRequest, caller: DeployedCaller): Promise<BrokerResponse | undefined>; taskMoney?(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1 } | undefined>; taskReadable?(caller: DeployedCaller, taskId: string): Promise<boolean>;
+  routes: { route(request: BrokerRequest, caller: DeployedCaller): Promise<BrokerResponse | undefined>; taskMoney?(caller: DeployedCaller, taskId: string): Promise<{ costUsd?: number; runLimitUsd: number; money?: TaskMoneyV1 } | undefined>; taskReadable?(caller: DeployedCaller, taskId: string): Promise<boolean>; taskStanding?(caller: DeployedCaller, taskId: string, options?: StandingOptions): Promise<TaskStanding | undefined>;
     /** S1: the task action registry (core-host/task-action-routes.ts). */ taskActions?(caller: DeployedCaller, taskId: string): Promise<ActionOffer[] | undefined>; taskAction?(caller: DeployedCaller, input: TaskActionInput): Promise<TaskActionAnswer> },
   deployedCallerOf: (caller: CoreEntryCaller) => Promise<DeployedCaller | undefined>,
   /** L4-U5b: the deployment's thread recording, asked with the caller as the core knows them (`deployedCallerOf`). Absent: the entry has no `recordThread`. */
@@ -262,6 +269,7 @@ export function coreTaskEntryFrom(
 ): CoreTaskEntry {
   const taskMoney = routes.taskMoney?.bind(routes);
   const taskReadable = routes.taskReadable?.bind(routes);
+  const taskStanding = routes.taskStanding?.bind(routes);
   const taskActions = routes.taskActions?.bind(routes);
   const taskAction = routes.taskAction?.bind(routes);
   return {
@@ -291,6 +299,14 @@ export function coreTaskEntryFrom(
         try { deployed = await deployedCallerOf(caller); } catch (error) { rethrowMembershipReadFailure(error); return false; }
         if (deployed === undefined) return false;
         try { return (await taskReadable(deployed, taskId)) === true; } catch (error) { rethrowMembershipReadFailure(error); return false; }
+      },
+    }),
+    ...(taskStanding === undefined ? {} : {
+      async taskStanding(caller: CoreEntryCaller, taskId: string, options?: StandingOptions) {
+        let deployed: DeployedCaller | undefined;
+        try { deployed = await deployedCallerOf(caller); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
+        if (deployed === undefined) return undefined;
+        try { return await taskStanding(deployed, taskId, options); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
       },
     }),
     ...(chatDecision === undefined ? {} : {
@@ -338,8 +354,8 @@ export function coreTaskEntryFrom(
       // A start by a person the mapping names no company for is not the core's: the old start answers it, as before. A mapping that failed refuses it.
       if (deployed === undefined && !unreadable && isStart(request)) return undefined;
       // A membership read that FAILED is not "no membership": the retryable 503 (membership-read.ts), which a caller never reads as "sign in again" or "no such task".
-      if (unreadable) return { statusCode: 503, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE", message: MEMBERSHIP_READ_FAILED_WORDS } }) };
-      if (deployed === undefined) return { statusCode: 401, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Sign in again." } }) };
+      if (unreadable) return { statusCode: 503, headers: { "content-type": "application/json" }, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: MEMBERSHIP_READ_FAILED_WORDS })) };
+      if (deployed === undefined) return { statusCode: 401, headers: { "content-type": "application/json" }, body: JSON.stringify(errorBody({ code: "UNAUTHENTICATED", message: "Sign in again." })) };
       return await routes.route(request, deployed);
     },
   };

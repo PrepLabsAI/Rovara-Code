@@ -12,7 +12,7 @@
 //    person, share or project roster, so those fields are omitted (they are optional) and `shared` is empty until share rows have a writer.
 //  - The answer is built field by field and parsed with the contract's strict schema; one unreadable record is a fixed 503, never a shorter list. A directory larger than the bound is a fixed 503 too.
 //  - Refusals are fixed words; nothing a caller sent is echoed.
-import {
+import { routeNotServed, errorBody,
   AgentDirectoryResponseSchema, AgentOwnerSchema, AgentScopeSchema, AgentXError, BUILTIN_AGENTS, BUILTIN_AGENT_IDS, agentDirectoryKey, agentXError, builtinDefaultPin, currentBuiltinVersion,
   type AgentDirectoryResponse, type AgentOwner, type AgentView, type AuditSink, type DocumentStore, type OrgId, type OrgRole,
 } from "@agentx/contracts";
@@ -51,7 +51,7 @@ export function isAgentDirectoryPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", AGENT_DIRECTORY_UNAVAILABLE);
 
 /** The view the query asks for: `scope` once (default `all`) and no project. Anything else is a fixed refusal. */
@@ -124,7 +124,7 @@ export async function routeHostedAgentDirectory(input: HostedAgentDirectoryInput
   try {
     // The live role first: nothing is parsed or read for anyone else.
     if (input.role !== "owner" && input.role !== "admin") throw agentXError("FORBIDDEN", AGENT_DIRECTORY_NOT_ALLOWED);
-    if (!isAgentDirectoryPath(input.path, input.request.method)) throw agentXError("NOT_FOUND", "route not found");
+    if (!isAgentDirectoryPath(input.path, input.request.method)) throw routeNotServed();
     const scope = scopeOf(input.request);
     const views: AgentView[] = [];
     if (scope === "all" || scope === "builtin") {

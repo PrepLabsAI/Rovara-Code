@@ -343,7 +343,7 @@ const checkOf = (state: { status: NonNullable<ApprovalRead["check"]>["status"]; 
 /**
  * L4-T2b: the setup a person approved earlier, when a newer proposal's row has replaced the approval's own (one row per project: every new candidate overwrites it, `apply.ts` keeps `earlierApproval`).
  * What tasks use then is the project's latest revision, which a rejected or discarded candidate never replaced (`project-source.ts` reads the catalog's `latestRevision`; a rejection deletes the candidate revision;
- * a candidate's check never writes the project's own mark), and a start is refused only by the project's own check mark (`start.ts` `setupStateOf`, read here the same way). So the check shown is that mark, judged
+ * a candidate's check never writes the project's own mark), and the setup status reads only the project's own check mark (`setupStateOf`; a failed check refuses no start, W-PREP). So the check shown is that mark, judged
  * against the approved revision. A revision that no longer reads back is no approval: undefined.
  */
 async function keptApproval(flow: TaskFlowDeps, store: DocumentStore, companyId: OrgId, project: string, earlier: { revision: number; at: string }): Promise<{ check: NonNullable<ApprovalRead["check"]> } | undefined> {

@@ -11,7 +11,7 @@
 //   - Anyone with no role on the project, another company's project, a missing one and a malformed name all answer the same 404 "project not found". A reader's change is 403 in fixed words.
 //   - The audit record (naming the person and why they were allowed) is written BEFORE the row: nothing changes when it cannot be written. Refusals are fixed words; nothing a caller sent is echoed.
 //   - Advisory: the check only decides which result Rovara SAYS on its pull requests. It is never a gate, a fix or a payer, so it needs nothing more than the role rule.
-import { AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
@@ -47,7 +47,7 @@ export function isEvalCheckPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", EVAL_CHECK_WORDS.projectNotFound);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", EVAL_CHECK_WORDS.unreadable);
 
@@ -66,7 +66,7 @@ const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStand
 export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise<BrokerResponse> {
   try {
     const match = EVAL_CHECK_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!EVAL_CHECK_PROJECT.test(project)) throw notFound();
@@ -87,7 +87,7 @@ export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise
       ...(input.log === undefined ? {} : { log: (event, fields) => input.log?.({ event, ...fields }) }),
     };
     if (input.request.method === "GET") return json(200, await evalCheckView(deps, { project, canManage: isManage(standing), repositories }));
-    if (input.request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "PUT") throw routeNotServed();
     if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);
     const basis: SetupRunBasis = standing.basis;
     const view = await setEvalCheck(deps, {

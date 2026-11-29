@@ -79,9 +79,12 @@ describe("agentx config set records stack-parameter changes in the admin change 
     expect(cloudFormation.parameters.McpConfirmElicitation).toBe("enabled");
   });
 
-  it("names agentx upgrade when the control plane is too old to record it", async () => {
+  it.each([
+    ["an older control plane's NOT_FOUND", { code: "NOT_FOUND", message: "route not found" }],
+    ["a current control plane's NOT_FOUND with its reason", { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" }],
+  ])("names agentx upgrade when the control plane is too old to record it (%s)", async (_name, answered) => {
     const harness = await createAdminChangeBroker();
-    const fetch = brokerFetch(harness, (path) => (path === "/v1/admin/changes/config" ? Response.json({ error: { code: "NOT_FOUND", message: "route not found" } }, { status: 404 }) : undefined));
+    const fetch = brokerFetch(harness, (path) => (path === "/v1/admin/changes/config" ? Response.json({ error: answered }, { status: 404 }) : undefined));
     const { services, cloudFormation } = await configOver(harness, { fetch });
     await expect(runConfigSet(services, "staging", { key: "mcp.confirmElicitation", value: "disabled", yes: true }))
       .rejects.toThrow("mcp.confirmElicitation was not changed: this environment's control plane cannot record config changes yet; upgrade it with agentx --env staging upgrade, then try again; nothing changed");

@@ -182,6 +182,11 @@ describe("D1-1: the exact answers of every task route, for every kind of caller"
     // were re-recorded on this tree (the refusals, which are what the table is for, are byte for byte the base's).
     // DECLARED CHANGE (D1-2, owner DEC 254zzz519): the unconnected merge route `POST /v1/dev/tasks/<id>/merge` is deleted, so every `/merge` row (the golden keeps the base's fixed
     // "merging from Rovara is not set up" answer) now answers exactly what a path the router does not serve answers: the `/nope` row of the same caller and shape. Nothing else may differ.
+    // DECLARED CHANGE (M1 ERRORS): the router's bare "route not found" (404 NOT_FOUND) keeps its code and words and gains `reason: "route_not_served"`; the 1,596 rows that carried it now carry that body and nothing else moved.
+    const OLD_ROUTE_NOT_FOUND = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found" } });
+    const NEW_ROUTE_NOT_SERVED = JSON.stringify({ error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } });
+    for (const [key, value] of Object.entries(golden)) if (value.body === OLD_ROUTE_NOT_FOUND) golden[key] = { ...value, body: NEW_ROUTE_NOT_SERVED };
+    expect(Object.values(golden).filter((answer) => answer.body === NEW_ROUTE_NOT_SERVED).length).toBe(1596);
     const isMerge = (key: string) => key.endsWith(" /merge");
     const asUnknown = (key: string) => `${key.slice(0, -"/merge".length)}/nope`;
     const different = Object.entries(answers).filter(([key, value]) => (isMerge(key) ? JSON.stringify(value) !== JSON.stringify(answers[asUnknown(key)]) : JSON.stringify(value) !== JSON.stringify(golden[key])))

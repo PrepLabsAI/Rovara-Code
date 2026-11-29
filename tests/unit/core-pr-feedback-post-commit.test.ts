@@ -29,7 +29,7 @@ it.each(routesUnderTest)("%s: a refusal BEFORE the commit answers the plain refu
   w.h.deps.access.ownerActing = async () => undefined;
   const answer = await send(async () => ({}));
   expect(answer?.statusCode).toBe(404);
-  expect(JSON.parse(answer!.body)).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task" } });
+  expect(JSON.parse(answer!.body)).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } });
   expect((await readTask(w.h.deps, w.task.taskId))!.workflow!.revision).toBe(revision);
 });
 

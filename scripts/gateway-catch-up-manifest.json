@@ -515,6 +515,38 @@
     "infra/lib/model-gateway.ts": {
       "blob": "blob:159ca3c64908ebbd382d5d6e0f96da303b5b5a08",
       "reason": "#1685: holds the one gateway stack (ModelGatewayStack, the install stack moved from self-hosted-model-gateway.ts, with the learning and answers routes' tables); the Cloud-only layout is renamed CloudModelGatewayStack, its template unchanged, until the release pipeline deploys the one stack for beta and production. #1690: the one stack also writes its worker entrance (the internal load balancer, tied to the gateway host) to SSM beside the certificate authority, and names the authority parameter from contracts"
+    },
+    "packages/model-gateway/src/dynamo-meter.ts": {
+      "blob": "blob:977c502acfb6742f8c3e6dd4eea57609ebe96be8",
+      "reason": "W-STOP (a): the binding row of a refused hold is the one with the least headroom (`bindingFailure`), not the last failing row. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "packages/model-gateway/src/meter.ts": {
+      "blob": "blob:175438ef0283f8015585a1ed36e0bff47468fd1e",
+      "reason": "W-STOP (a): `bindingFailure` and the additive `limit` of a cap refusal (the in-memory meter takes the same rule as the Dynamo meter). Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "packages/model-gateway/src/product-route.ts": {
+      "blob": "blob:974fd716c48813f87291bdad3875bb6bf8594f57",
+      "reason": "W-STOP (a): an eval stage call's refusal names its limit `stage`. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "packages/model-gateway/src/server.ts": {
+      "blob": "blob:89891c4974381a9918e99ee1e4fc8b90fec5d735",
+      "reason": "W-STOP (a): every spending refusal adds an additive `error.limit` (task, person, project, upkeep, company, reviewer, stage) beside its unchanged words. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "packages/model-gateway/src/upkeep-cap.ts": {
+      "blob": "blob:9d19694c415def47ed1bb4f470a124dcf09438b2",
+      "reason": "W-STOP (a): the upkeep pause names its limit `upkeep`. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "tests/unit/model-gateway-reviewer-grants.test.ts": {
+      "blob": "blob:c4726d127603526747f8efe259c2e8389ec31516",
+      "reason": "W-STOP (a): the reviewer ceiling refusal carries `limit: \"reviewer\"`. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "tests/unit/model-gateway-bedrock-byo-route.test.ts": {
+      "blob": "blob:2bedbf41de300764821a200e715b5eb5e31dda52",
+      "reason": "W-STOP (a): the company-month refusal carries `limit: \"company\"`. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
+    },
+    "tests/unit/model-gateway-rovara-default.test.ts": {
+      "blob": "blob:e4c5452af64f9cff4f7befeba8e94031bca47f33",
+      "reason": "W-STOP (a): each spending refusal carries the limit it names. Cloud needs the same gateway change (a Cloud lane) before the pin moves."
     }
   }
 }

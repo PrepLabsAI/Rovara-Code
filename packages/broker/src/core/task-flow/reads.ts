@@ -6,7 +6,7 @@ import { taskOwnerView, type TaskOwnerView } from "../../developer/task-owner-vi
 import { taskNotFound } from "./access.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
 import { OPERATION_SK_PREFIX, taskKey } from "./keys.js";
-import { setupRecheckLineOf } from "../setup-agent/recheck-rows.js";
+import { setupOutcomeNotice, setupRecheckLineOf } from "../setup-agent/recheck-rows.js";
 import { reportFeatureKey, reportTaskFeatureKey } from "@agentx/contracts";
 import { featureOf, resolveFeature, taskFeatureOf } from "../report/feature-store.js";
 import { fromDocument, type OperationRecord, type TaskPointerRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
@@ -29,7 +29,7 @@ export interface TaskView {
   failure?: DeveloperTaskFailure;
   pullRequests?: Array<{ repository: string; number: number; url: string; state: "open" | "closed" | "merged" }>;
   operations: Array<{ id: string; kind: string; status: string; workflowMode?: string }>;
-  /** L4-DR (DEC 254z c): the one quiet line when Rovara re-checked the project's setup for this task ("Setup re-checked after dependency files changed: still works."). Absent when there was no drift. */
+  /** W-PREP: "Setup did not finish; work continues." when the task's own preparation could not finish the project's setup. Otherwise L4-DR (DEC 254z c): the one quiet line when Rovara re-checked the project's setup for this task ("Setup re-checked after dependency files changed: still works."). Absent when there was no drift. */
   setupRecheck?: string;
   feature?: { id: string; name: string; source: string } | null;
 }
@@ -100,7 +100,8 @@ export async function taskViewOf(deps: TaskFlowDeps, task: TaskRecord): Promise<
   });
   const workflow: WorkflowSnapshot | undefined = task.workflow;
   const owner = taskOwnerView(task);
-  const setupRecheck = await setupRecheckLineOf(deps, task.project, task.taskId);
+  // W-PREP: a task whose own setup did not finish says so in one line (through the re-check's line); otherwise the re-check's own line.
+  const setupRecheck = setupOutcomeNotice(task) ?? await setupRecheckLineOf(deps, task.project, task.taskId);
   return {
     taskId: task.taskId,
     ...pullRequests,

@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "repos": [
+    {
+      "name": "commander-npm",
+      "project": "setup-eval-commander-npm",
+      "language": "node",
+      "manager": "npm",
+      "expectedClass": "install_green",
+      "quick": true,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "tj/commander.js", "commit": "a5a7dc084d4d2b7932e85ca049c5204e50a2c721", "fork": "commander.js" }]
+    },
+    {
+      "name": "prettier-yarn",
+      "project": "setup-eval-prettier-yarn",
+      "language": "node",
+      "manager": "yarn",
+      "expectedClass": "install_green",
+      "quick": false,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "prettier/prettier", "commit": "ecd7fc5529548a6f9df4f82dce9c023d8b696fd0", "fork": "prettier" }]
+    },
+    {
+      "name": "consola-pnpm",
+      "project": "setup-eval-consola-pnpm",
+      "language": "node",
+      "manager": "pnpm",
+      "expectedClass": "install_green",
+      "quick": false,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "unjs/consola", "commit": "c47faac1738b7383971c6c20b5a34ffa15e7cc3b", "fork": "consola" }]
+    },
+    {
+      "name": "rich-uv",
+      "project": "setup-eval-rich-uv",
+      "language": "python",
+      "manager": "uv",
+      "expectedClass": "install_green",
+      "quick": false,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "Textualize/rich", "commit": "3a109ccdffe5b2d0e30684a304fbd388e99ce57b", "fork": "rich" }]
+    },
+    {
+      "name": "cleo-poetry",
+      "project": "setup-eval-cleo-poetry",
+      "language": "python",
+      "manager": "poetry",
+      "expectedClass": "install_green",
+      "quick": true,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "python-poetry/cleo", "commit": "30df50748e7cf52195cf2f22262b432e6320fe21", "fork": "cleo" }]
+    },
+    {
+      "name": "gson-maven",
+      "project": "setup-eval-gson-maven",
+      "language": "java",
+      "manager": "maven",
+      "expectedClass": "needs_toolchain",
+      "quick": false,
+      "licence": "Apache-2.0",
+      "repositories": [{ "upstream": "google/gson", "commit": "2bc8b5ea5b4a229e07f7823325434c91219633ac", "fork": "gson" }]
+    },
+    {
+      "name": "moshi-gradle",
+      "project": "setup-eval-moshi-gradle",
+      "language": "kotlin",
+      "manager": "gradle",
+      "expectedClass": "needs_toolchain",
+      "quick": false,
+      "licence": "Apache-2.0",
+      "repositories": [{ "upstream": "square/moshi", "commit": "889013ec2edb8d8034902662a1dc8c4f3b3f8111", "fork": "moshi" }]
+    },
+    {
+      "name": "logrus-go",
+      "project": "setup-eval-logrus-go",
+      "language": "go",
+      "manager": "go",
+      "expectedClass": "needs_toolchain",
+      "quick": true,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "sirupsen/logrus", "commit": "954b418844d9dd2b6321f3fa09f8aad97e3015de", "fork": "logrus" }]
+    },
+    {
+      "name": "fd-cargo",
+      "project": "setup-eval-fd-cargo",
+      "language": "rust",
+      "manager": "cargo",
+      "expectedClass": "needs_toolchain",
+      "quick": false,
+      "licence": "MIT OR Apache-2.0",
+      "repositories": [{ "upstream": "sharkdp/fd", "commit": "c74413f5015d0f99006592321321e96521e5168b", "fork": "fd" }]
+    },
+    {
+      "name": "mermaid-cli-chrome",
+      "project": "setup-eval-mermaid-cli-chrome",
+      "language": "node",
+      "manager": "npm",
+      "expectedClass": "needs_chrome",
+      "quick": false,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "mermaid-js/mermaid-cli", "commit": "1423a0d7967d275a9d360ba0617f569550827c8b", "fork": "mermaid-cli" }]
+    },
+    {
+      "name": "cors-private-package",
+      "project": "setup-eval-cors-private-package",
+      "language": "node",
+      "manager": "npm",
+      "expectedClass": "private_package",
+      "quick": false,
+      "licence": "MIT",
+      "repositories": [{ "upstream": "expressjs/cors", "commit": "5317ebe670db2aaebc1d496eb5d33493deefb3ed", "fork": "cors-private-package" }],
+      "patch": {
+        "files": [{ "path": ".npmrc", "content": "@setup-eval-private:registry=https://registry.setup-eval.invalid/\n" }],
+        "addDependencies": { "@setup-eval-private/widgets": "1.0.0" },
+        "patchedCommit": "90e23b2692547d7e58c502e0583bba3dbbc2b8fc"
+      }
+    },
+    {
+      "name": "cobra-two-repos",
+      "project": "setup-eval-cobra-two-repos",
+      "language": "go",
+      "manager": "go",
+      "expectedClass": "needs_toolchain",
+      "quick": false,
+      "licence": "Apache-2.0",
+      "repositories": [
+        { "upstream": "spf13/cobra", "commit": "adbc8813901bba65827259daa8e22ff94ec1f30e", "fork": "cobra" },
+        { "upstream": "spf13/cobra-cli", "commit": "1d434876c3a75eb70df49df15019b8ba7ef0ffd2", "fork": "cobra-cli" }
+      ]
+    }
+  ]
+}

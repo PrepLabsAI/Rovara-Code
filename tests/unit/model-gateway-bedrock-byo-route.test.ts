@@ -252,7 +252,7 @@ describe("agent route: the company's own Bedrock (DEC 238)", () => {
     g.choices.saved.set(cidA, "bedrock_byo");
     const sink = await call(g.deps);
     expect(sink.status).toBe(422);
-    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company" });
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company", limit: "company" });
     expect(g.sent).toEqual([]); expect(g.sessions.asked).toEqual([]);
   });
 });
@@ -302,7 +302,7 @@ describe.each(AGENT_ENVS)("agent route on the company's own Bedrock with %s's so
     const g = own({ overrides: { caps: new FixedCapsSource({ ...caps, companyMonth: 1 }) } });
     const sink = await call(g.deps);
     expect(sink.status).toBe(422);
-    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company" });
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company", limit: "company" });
     expect(g.sent).toEqual([]); expect(g.sessions.asked).toEqual([]);
   });
 

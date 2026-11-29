@@ -2,11 +2,11 @@
 // (Cloud's `aws/broker/terminal-result.ts`, not ported here: there is no object-storage port yet) and hands the flow one of these.
 import type { PlanUnreadableCategory } from "../../developer/plan-check-summary.js";
 import type { PlanSelfCheckState } from "../../developer/plan-self-check.js";
-import type { PlanDocument, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
+import type { PlanDocument, SetupOutcome, Stop, WorkflowArtifact, WorkflowCheckProposal, WorkflowReviewBase } from "@agentx/contracts";
 
 export type StepOutcome =
   /** The workspace is prepared; `base` is the commit each repository was checked out at. */
-  | { kind: "prepared"; base?: WorkflowReviewBase; /** The meta repository's commit the worker materialized, when it reports one. Kept only if it is the one the broker chose for this preparation. */ knowledgeCommit?: string }
+  | { kind: "prepared"; base?: WorkflowReviewBase; /** The meta repository's commit the worker materialized, when it reports one. Kept only if it is the one the broker chose for this preparation. */ knowledgeCommit?: string; /** W-PREP: what a best-effort preparation did with the project's setup (the worker's `setupOutcome`, read tolerantly). */ setup?: SetupOutcome }
   /** Understand's assessment as the broker checked it; an answer also names the file it was read from. */
   | { kind: "understood"; assessment: unknown; answerArtifact?: { id: string; objectKey: string; createdAt: string } }
   /**
@@ -42,5 +42,7 @@ export interface OperationResult {
   fence: number;
   status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED";
   error?: string;
+  /** W-STOP: the spending limit that stopped the run (typed; the worker sends it beside the error's words). */
+  stop?: Stop;
   outcome?: StepOutcome;
 }

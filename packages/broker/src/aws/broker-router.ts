@@ -1,5 +1,5 @@
 // Top-level Lambda event & HTTP route dispatchers for the AWS broker (extracted and decomposed from aws/broker.ts).
-import {
+import { routeNotServed, errorBody,
   ActorRefSchema, AgentXError, CORE_OFFERED_MODELS_ADMIN_PATH, IMPLICIT_COMPANY_ID, OrgIdSchema, SLACK_CHANNEL, WEB_API_RUNTIME_PROFILE_ID, agentXError, companyLog, isAdminChangePressEvent, type OfferedAgentModels,
 } from "@agentx/contracts";
 import { z } from "zod";
@@ -19,7 +19,6 @@ import {
 } from "./channel-adapters.js";
 import { removeLink } from "./channel-links.js";
 import { resolveAdminCompany } from "./company-check.js";
-import { stripCode } from "./connector-routes.js";
 import { outboxCompaniesOf } from "./core-engine-root.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { DeveloperTaskActions } from "./developer-task-actions.js";
@@ -111,7 +110,7 @@ async function handleCoreEngineEvent(
   } catch (error) {
     logStderr({ component: "broker", event: "core_engine.event_failed", error: error instanceof Error ? error.name : "unknown" });
     if (error instanceof Error && error.message === "The core engine settings are not readable.") {
-      return json({ error: { code: "CORE_SWITCH_BLOCKED", message: "The core engine settings are not readable." } }, "core-engine", 503);
+      return json(errorBody({ code: "CORE_SWITCH_BLOCKED", message: "The core engine settings are not readable." }), "core-engine", 503);
     }
     return json({ error: "core_event_failed" }, "core-engine", 500);
   }
@@ -119,7 +118,7 @@ async function handleCoreEngineEvent(
 
 /** #1650: an admin change's Slack buttons were the no-company install's; a company's admin changes are made on the website or with the CLI. */
 function handleAdminChangePress(): BrokerHttpResponse {
-  return json({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } }, "slack-ingress", 403);
+  return json(errorBody({ code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE }), "slack-ingress", 403);
 }
 
 async function handleSlackWorkspaceOperator(dependencies: AwsBrokerDependencies, event: unknown): Promise<BrokerHttpResponse> {
@@ -178,7 +177,7 @@ async function handleGithubBindingEvent(
       return json({ claimed: true }, "github-binding-claim");
     } catch (error) {
       hooks.operatorEventRefused("github.binding_claim_refused", error);
-      return json({ error: { code: "GITHUB_NOT_CONNECTED", message: "the GitHub installation is not connected" } }, "github-binding-claim", 403);
+      return json(errorBody({ code: "GITHUB_NOT_CONNECTED", message: "the GitHub installation is not connected" }), "github-binding-claim", 403);
     }
   }
   return undefined;
@@ -221,7 +220,7 @@ async function runSlackIngressAction(
     return json(await run(), "slack-ingress");
   } catch (error) {
     if (error instanceof AgentXError) {
-      return json({ error: { code: error.code, message: stripCode(error.message, error.code) } }, "slack-ingress", error.statusCode);
+      return json(errorBody(error), "slack-ingress", error.statusCode);
     }
     return unexpectedErrorAnswer(error, "slack-ingress");
   }
@@ -279,7 +278,7 @@ async function dispatchSlackNotesAndCore(
     }
   }
   // D1: a PR feedback note for the old engine's review page. The ingress reads a 4xx as an expected refusal (no Slack retry).
-  if (isSlackWorkflowFeedbackNoteEvent(event)) return json({ error: { code: SLACK_RETIRED_BUTTON_CODE, message: SLACK_RETIRED_BUTTON_WORDS } }, "slack-ingress", 404);
+  if (isSlackWorkflowFeedbackNoteEvent(event)) return json(errorBody({ code: SLACK_RETIRED_BUTTON_CODE, message: SLACK_RETIRED_BUTTON_WORDS }), "slack-ingress", 404);
   return undefined;
 }
 
@@ -292,7 +291,7 @@ export async function dispatchSlackIngressEvent(
 ): Promise<BrokerHttpResponse | undefined> {
   if (isSlackChatGptCommandEvent(event) || isSlackChatGptFinishEvent(event)) {
     // #1650: ChatGPT is connected on the website in a company; Slack's own ChatGPT commands were the no-company install's.
-    return json({ error: { code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE } }, "slack-ingress", 403);
+    return json(errorBody({ code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE }), "slack-ingress", 403);
   }
   const slackView = dependencies;
   const slackTasks = tasks;
@@ -336,7 +335,7 @@ export async function dispatchPreAuthHttpRoute(
   hooks: PreAuthHttpHooks,
 ): Promise<BrokerHttpResponse | undefined> {
   if (url.pathname === LINEAR_WEBHOOK_PATH) {
-    if (request.method !== "POST" || dependencies.linearWebhook === undefined) return json({ error: { code: "NOT_FOUND", message: "route not found" } }, request.requestId, 404);
+    if (request.method !== "POST" || dependencies.linearWebhook === undefined) return json(errorBody(routeNotServed()), request.requestId, 404);
     return linearWebhookResponse(await handleLinearAppWebhook(dependencies.linearWebhook, { rawBody: request.body, headers: request.headers }), request.requestId);
   }
   if (url.pathname === "/v1/github/webhooks") return hooks.routeGithubWebhook(dependencies, request);

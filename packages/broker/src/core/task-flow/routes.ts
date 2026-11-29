@@ -1,7 +1,7 @@
 // Lane L6a, task flow core: the task routes, as a pure function over the flow. The HTTP server that carries them (lane L4's `rovara up`)
 // authenticates the request through the identity adapter first and passes the principal in; nothing here reads a header or a cookie, so a request
 // body can never name who is acting.
-import { AgentXError, TaskCloseActionSchema, agentXError } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, TaskCloseActionSchema, agentXError } from "@agentx/contracts";
 import type { TaskCaller } from "./deps.js";
 import type { TaskFlow } from "./flow.js";
 import { parseBody } from "./owner-round.js";
@@ -33,7 +33,7 @@ function jsonBody(body: string | undefined): unknown {
 /**
  * `POST /v1/dev/tasks` starts a task (201, or 200 for a repeat of an earlier request id), `GET /v1/dev/tasks` lists the caller's tasks,
  * `GET /v1/dev/tasks/<id>` reads one and `POST /v1/dev/tasks/<id>/close` closes one. Undefined for any other path, so a server can try its next router.
- * An error becomes `{ error: { code, message } }` with the error's own status; a fault that is not ours is not described.
+ * An error becomes `errorBody(error)` (its code, message and, when it has them, reason and writes) with the error's own status; a fault that is not ours is not described.
  */
 export async function handleTaskRoute(flow: TaskFlow, request: TaskRouteRequest): Promise<TaskRouteResponse | undefined> {
   const path = request.path.split("?")[0] ?? request.path;
@@ -51,7 +51,7 @@ export async function handleTaskRoute(flow: TaskFlow, request: TaskRouteRequest)
     }
     return await taskRoute(flow, request, path);
   } catch (error) {
-    if (error instanceof AgentXError) return { status: error.statusCode, body: { error: { code: error.code, message: error.message.slice(error.code.length + 2) } } };
+    if (error instanceof AgentXError) return { status: error.statusCode, body: errorBody(error) };
     throw error;
   }
 }
@@ -64,5 +64,5 @@ async function taskRoute(flow: TaskFlow, request: TaskRouteRequest, path: string
     }
     if (match !== null && request.method === "GET" && match[2] === undefined) return { status: 200, body: { task: await flow.get(request.caller, match[1]!) } };
     if (match !== null && request.method === "POST" && match[2] === "/close") return { status: 200, body: { task: await flow.close(request.caller, match[1]!, jsonBody(request.body)) } };
-    throw agentXError("NOT_FOUND", "route not found");
+    throw routeNotServed();
 }

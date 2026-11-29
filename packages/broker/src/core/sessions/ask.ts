@@ -10,12 +10,13 @@
 // Keys are the hosted product's: `ASKREQ#`, `ASKLOCK#`, `ASK#` in the session's partition and the `SESSION_RATE#` items, so a Cloud install can read what this one wrote.
 import { createHash, createHmac } from "node:crypto";
 import {
+  routeNotServed,
   ASK_ANSWER_LABEL, ASK_ANSWER_MAX_CHARS, ASK_LIMITS, ASK_RATE, ASK_TURN_RULES, AskBodySchema, AskRecordSchema, AskStatusSchema, INDEX_EXPIRY_ATTRIBUTE, ASK_RETENTION_DAYS, agentXError, companyScoped, askLockKey, askRequestKey,
   hideEmailAddresses, redactText, sessionAskKey, sessionRateKey, when,
   type Admission, type AgentSessionRecord, type AskRecord, type AskStatus, type AuditSink, type DocumentStore, type OrgId, type Principal, type SessionId, type TransactItem,
 } from "@agentx/contracts";
 import { admissionRefusal } from "../task-flow/admission.js";
-import { createSessionAccess, requireAsk, requireLevelOf, type SessionMembers } from "./access.js";
+import { noSuchSession, createSessionAccess, requireAsk, requireLevelOf, type SessionMembers } from "./access.js";
 import { developerIdOf } from "./create.js";
 import { loadAskContext, storeAskReaders, type AskContextReaders, type AskLoadDeps } from "./ask-context-load.js";
 import { neutralizeSlackMentions } from "./slack-mentions.js";
@@ -128,7 +129,7 @@ export function createAsk(deps: AskDependencies) {
   const running = new Set<Promise<void>>();
   const access = createSessionAccess({ store: deps.store, members: deps.members });
 
-  const notFound = () => agentXError("NOT_FOUND", "There is no such session.");
+  const notFound = noSuchSession;
 
   /**
    * The session the person may ask about (`ask`) or read an Ask of (`read`, which needs `view`). A person with no level reads what a missing session reads; a person who may view but not ask is told so
@@ -257,7 +258,7 @@ export function createAsk(deps: AskDependencies) {
   return {
     /** A person who may ask (decisions 103, 104) asks about a task's session. Answers the Ask's id and that it is queued; the answer is read with `status`. A repeat of the same request is the same Ask and spends nothing. */
     async submit(principal: Principal, orgId: OrgId, sessionId: SessionId, value: unknown): Promise<AskStatus> {
-      if (deps.enabled === false) throw agentXError("NOT_FOUND", "route not found");
+      if (deps.enabled === false) throw routeNotServed();
       const body = AskBodySchema.safeParse(value);
       if (!body.success) throw agentXError("CONFIG_INVALID", "an ask needs a request ID and a question of 1 to 1,000 characters");
       const session = await sessionFor(principal, orgId, sessionId, "ask");
@@ -322,7 +323,7 @@ export function createAsk(deps: AskDependencies) {
 
     /** Where an Ask is, for the person who asked: queued, answered (with the answer, to them alone) or failed. Anyone else gets "not found". */
     async status(principal: Principal, orgId: OrgId, sessionId: SessionId, askId: string): Promise<AskStatus> {
-      if (deps.enabled === false) throw agentXError("NOT_FOUND", "route not found");
+      if (deps.enabled === false) throw routeNotServed();
       const session = await sessionFor(principal, orgId, sessionId, "read");
       const request = await deps.store.get(askRequestKey(orgId, session.sessionId, askId));
       if (request === undefined || request["askerKey"] !== developerIdOf(principal) || request["orgId"] !== orgId || request["audience"] !== "web") throw notFound();

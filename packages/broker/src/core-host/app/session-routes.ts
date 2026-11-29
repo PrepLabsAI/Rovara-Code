@@ -2,7 +2,7 @@
 // task's session; the read is L6b's `sessionSnapshot` and the task flow's view of the same task. Comments between people are not here (one owner): a comment is refused, a message
 // to the agent goes through the control host (L9-wire's `host.ts`), which keeps it as a note and gives it to a running step.
 import type { ObjectStorage } from "@agentx/contracts";
-import {
+import { routeNotServed, errorBody,
   AgentXError, IntentAnswerRefusal, TaskCloseActionSchema, SESSION_ACTIONS, SessionIdSchema, WorkflowTransitionError, agentSessionKey, agentXError,
   type AgentSessionRecord, type OrgId, type SessionId,
 } from "@agentx/contracts";
@@ -10,7 +10,7 @@ import { AGENT_SESSION_CONTRACT_VERSION, OWNER_LEFT_PROJECT_WORDS, OWNER_UNREADA
 import { closeHasDigest } from "../../core/task-flow/close-acceptance.js";
 import { parseBody } from "../../core/task-flow/owner-round.js";
 import type { ControlResult } from "../../core/sessions/control.js";
-import { createSessionAccess, requireLevelOf, type SessionAccess, type SessionMembers } from "../../core/sessions/access.js";
+import { noSuchSession, createSessionAccess, requireLevelOf, type SessionAccess, type SessionMembers } from "../../core/sessions/access.js";
 import { developerIdOf } from "../../core/sessions/create.js";
 import { listSessions, sessionSnapshot } from "../../core/sessions/read.js";
 import { sessionBindingsOf } from "../../core/sessions/bindings.js";
@@ -151,9 +151,9 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
   };
 
   const view = async (session: AgentSessionRecord, you: SessionAccess, caller: TaskCaller): Promise<Record<string, unknown>> => {
-    if (session.subject.kind !== "task") throw agentXError("NOT_FOUND", "There is no such session.");
+    if (session.subject.kind !== "task") throw noSuchSession();
     const task = await readTask(flow.deps, session.subject.taskId);
-    if (task === undefined || task.companyId !== deps.companyId) throw agentXError("NOT_FOUND", "There is no such session.");
+    if (task === undefined || task.companyId !== deps.companyId) throw noSuchSession();
     const snapshot = sessionSnapshot(session);
     // The payer is the task's CURRENT owner (what the starter's steps already spent stays with the starter); the starter while nobody has changed it.
     const payer = await payerOf(task);
@@ -173,22 +173,22 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
   };
 
   const refused = (result: Extract<ControlResult, { status: "refused" }>): BrokerResponse =>
-    json(STATUS_OF_REFUSAL[result.reason] ?? 400, { error: { code: result.reason === "not_found" ? "NOT_FOUND" : result.reason === "forbidden" ? "SESSION_LEVEL_REQUIRED" : result.reason === "task_access_denied" ? "TASK_ACCESS_DENIED" : "CONFIG_INVALID", message: result.message } });
+    json(STATUS_OF_REFUSAL[result.reason] ?? 400, errorBody({ code: result.reason === "not_found" ? "NOT_FOUND" : result.reason === "forbidden" ? "SESSION_LEVEL_REQUIRED" : result.reason === "task_access_denied" ? "TASK_ACCESS_DENIED" : "CONFIG_INVALID", message: result.message, ...(result.reason === "not_found" ? { reason: "no_such_session" } : {}) }));
 
   return async (request, caller) => {
     const path = request.path.split("?")[0] ?? request.path;
     const asked = ASK_PATH.exec(path);
     if (asked !== null) {
       try {
-        if (deps.ask === undefined || !SessionIdSchema.safeParse(asked[1]).success) throw agentXError("NOT_FOUND", "route not found");
+        if (deps.ask === undefined || !SessionIdSchema.safeParse(asked[1]).success) throw routeNotServed();
         if (asked[2] === undefined) {
-          if (request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+          if (request.method !== "POST") throw routeNotServed();
           return json(200, await deps.ask.submit(caller.principal, deps.companyId, asked[1]!, bodyOf(request)));
         }
-        if (request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
+        if (request.method !== "GET") throw routeNotServed();
         return json(200, await deps.ask.status(caller.principal, deps.companyId, asked[1]!, asked[2]));
       } catch (error) {
-        if (error instanceof AgentXError) return json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+        if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
         throw error;
       }
     }
@@ -218,9 +218,9 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
         }
         return json(200, { sessions: rows, ...(listed.cursor === undefined ? {} : { next: listed.cursor }) });
       }
-      if (sessionId === undefined || !SessionIdSchema.safeParse(sessionId).success) throw agentXError("NOT_FOUND", "There is no such session.");
+      if (sessionId === undefined || !SessionIdSchema.safeParse(sessionId).success) throw noSuchSession();
       const session = await sessions.get(orgId, sessionId);
-      if (session === undefined) throw agentXError("NOT_FOUND", "There is no such session.");
+      if (session === undefined) throw noSuchSession();
       // The session levels: no level reads as a missing session; reading needs `view`, which every level holds. Each action checks its own level below (or in the session control).
       const you = requireLevelOf(await access.of(caller.principal, session), "view", "view it");
       /** The session as `GET` shows it, for this person, after an action (their access read again). */
@@ -235,7 +235,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
       }
       if (action === "presence" && request.method === "POST") return json(200, await recordPresence(followerDeps, caller.principal, orgId, sessionId));
       if (action === "close" && request.method === "GET") return await previewClose(session, you, caller, request.path);
-      if (request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+      if (request.method !== "POST") throw routeNotServed();
       const body = bodyOf(request);
       const requestId = typeof body["requestId"] === "string" ? body["requestId"] : "";
       if (action === "stop") {
@@ -261,7 +261,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
       if (action === "close") return await answerClose(session, caller, body);
       if (action === "revise-plan") {
         // The owner sends coding that stopped for their live message back to planning with that change; the revised plan still waits for their approval on the page (nothing is approved here).
-        if (session.subject.kind !== "task") throw agentXError("NOT_FOUND", "There is no such session.");
+        if (session.subject.kind !== "task") throw noSuchSession();
         // Only the task's effective owner may press (their own live message asked for the change).
         requireLevelOf(you, "edit", "revise its plan");
         if (!you.owner) throw agentXError("SESSION_LEVEL_REQUIRED", `Only ${you.effectiveOwner.name} can revise this plan with their message.`);
@@ -269,18 +269,18 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
         await revisePlanWithLiveMessage(flow.deps, orgId, sessionId, { taskId: session.subject.taskId, ownerDeveloperId: you.effectiveOwner.developerId, by: caller.principal.personId, ...await actingOf(session.subject.taskId, caller) }, body);
         return json(200, { session: await see((await sessions.get(orgId, sessionId)) ?? session) });
       }
-      throw agentXError("NOT_FOUND", "route not found");
+      throw routeNotServed();
     } catch (error) {
-      if (error instanceof AgentXError) return json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
-      if (error instanceof IntentAnswerRefusal) return json(409, { error: { code: error.code, message: error.message } });
-      if (error instanceof WorkflowTransitionError) return json(400, { error: { code: "CONFIG_INVALID", message: error.message } });
+      if (error instanceof AgentXError) return json(error.statusCode, errorBody(error));
+      if (error instanceof IntentAnswerRefusal) return json(409, errorBody({ code: error.code, message: error.message }));
+      if (error instanceof WorkflowTransitionError) return json(400, errorBody({ code: "CONFIG_INVALID", message: error.message }));
       throw error;
     }
   };
 
   async function previewClose(session: AgentSessionRecord, you: SessionAccess, caller: TaskCaller, path: string): Promise<BrokerResponse> {
     requireLevelOf(you, "edit", "close it");
-    if (session.subject.kind !== "task") throw agentXError("NOT_FOUND", "There is no such session.");
+    if (session.subject.kind !== "task") throw noSuchSession();
     const action = parseBody(TaskCloseActionSchema, new URL(path, "http://local").searchParams.get("action"));
     return json(200, await flow.previewClose(caller, session.subject.taskId, action));
   }
@@ -299,7 +299,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
   /** Answers to Understand's questions (needs `edit`, D5): the workflow takes them, and Understand runs again with them in the same commit. */
   async function answerQuestions(session: AgentSessionRecord, caller: TaskCaller, body: Record<string, unknown>): Promise<void> {
     const taskId = session.subject.kind === "task" ? session.subject.taskId : undefined;
-    if (taskId === undefined) throw agentXError("NOT_FOUND", "There is no such session.");
+    if (taskId === undefined) throw noSuchSession();
     await answerUnderstandQuestions(flow.deps, {
       taskId, round: typeof body["round"] === "number" ? body["round"] : -1, answers: body["answers"], by: { name: caller.principal.displayName, personId: caller.principal.personId }, source: caller.client === "mcp" || caller.client === "cli" ? caller.client : "app",
     });
@@ -311,9 +311,9 @@ export function createSessionRoutes(deps: SessionRoutesDeps): (request: BrokerRe
  * reads as the missing session.
  */
 async function taskReadAnswer(flow: TaskFlow, orgId: OrgId, session: AgentSessionRecord, request: BrokerRequest, action: "log" | "activity"): Promise<BrokerResponse> {
-  if (request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
+  if (request.method !== "GET") throw routeNotServed();
   const task = session.subject.kind === "task" ? await readTask(flow.deps, session.subject.taskId) : undefined;
-  if (task === undefined || task.companyId !== orgId) throw agentXError("NOT_FOUND", "There is no such session.");
+  if (task === undefined || task.companyId !== orgId) throw noSuchSession();
   if (action === "log") return json(200, await taskLogViewFor(flow.deps.store, orgId, task.taskId));
   const query = new URL(request.path, "http://local").searchParams;
   return json(200, await readSessionActivity({ store: flow.deps.store, companyId: orgId }, { workspaceId: task.workspaceId, ended: session.endedAt !== undefined, after: query.get("after"), limit: query.get("limit") }));

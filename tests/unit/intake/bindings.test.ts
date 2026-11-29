@@ -50,8 +50,8 @@ describe("binding a session to its ticket", () => {
   it("refuses a missing session, another company's session and an ended one", async () => {
     const store = new RecordingStore();
     const sessionId = await session(store, TASK_A);
-    await expect(bindSessionSurface(deps(store), { orgId: ORG, sessionId: taskSessionId(TASK_B), binding: TICKET })).rejects.toThrow(/not found/u);
-    await expect(bindSessionSurface(deps(store), { orgId: "org_zzzzzzzzzzzzzzzzzzzz", sessionId, binding: TICKET })).rejects.toThrow(/not found/u);
+    await expect(bindSessionSurface(deps(store), { orgId: ORG, sessionId: taskSessionId(TASK_B), binding: TICKET })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: session not found", detail: { reason: "no_such_session" } });
+    await expect(bindSessionSurface(deps(store), { orgId: "org_zzzzzzzzzzzzzzzzzzzz", sessionId, binding: TICKET })).rejects.toMatchObject({ code: "NOT_FOUND", message: "NOT_FOUND: session not found", detail: { reason: "no_such_session" } });
     await store.update({ key: agentSessionKey(ORG, sessionId, "META"), ops: [change.set("endedAt", NOW)] });
     await expect(bindSessionSurface(deps(store), { orgId: ORG, sessionId, binding: TICKET })).rejects.toThrow(/has ended/u);
   });

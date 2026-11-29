@@ -3,7 +3,7 @@
 // not redo them, and isolation (another company's or project's callback, sink or pointer is refused or invisible).
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WIKI_BUILD_WORDS, type WikiBuildRecord } from "@agentx/contracts";
+import { WIKI_BUILD_WORDS, budgetExhaustedWords, type WikiBuildRecord } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import {
   continueWikiBuild, eraseWikiBuildNotes, nextWikiPage, readWikiBuildPointer, startWikiBuild, stopWikiBuild, submitWikiPage, wikiBuildState,
@@ -184,6 +184,24 @@ describe("the page loop", () => {
     await nextWikiPage(v.loop, scopeOf(v, run.taskId), { spentCents: 0 });
     await submitWikiPage(v.loop, scopeOf(v, run.taskId), { pageId: "overview", spentCents: 0, failure: "needs_ai_key" });
     expect(await wikiBuildState(v.deps, "beacon")).toMatchObject({ stop: "needs_ai_key", message: WIKI_BUILD_WORDS.needs_ai_key });
+  });
+
+  it("W-STOP: a build the gateway stopped at the company's month ends naming that limit; the build's own ceiling keeps the build's words; a limit goes with the budget failure only", async () => {
+    const gateway = world();
+    const run = await started(gateway);
+    await nextWikiPage(gateway.loop, scopeOf(gateway, run.taskId), { spentCents: 0 });
+    await submitWikiPage(gateway.loop, scopeOf(gateway, run.taskId), { pageId: "overview", spentCents: 5, failure: "budget_used", limit: "org" });
+    expect(await readWikiBuildPointer(gateway.store, COMPANY_A, "beacon")).toMatchObject({ end: { word: "budget_used", limit: "org" } });
+    expect(await wikiBuildState(gateway.deps, "beacon")).toMatchObject({ stop: "budget_used", message: budgetExhaustedWords("org") });
+    const own = world();
+    const ownRun = await started(own);
+    await nextWikiPage(own.loop, scopeOf(own, ownRun.taskId), { spentCents: 0 });
+    await submitWikiPage(own.loop, scopeOf(own, ownRun.taskId), { pageId: "overview", spentCents: 5, failure: "budget_used" });
+    expect(await wikiBuildState(own.deps, "beacon")).toMatchObject({ stop: "budget_used", message: WIKI_BUILD_WORDS.budget_used });
+    const wrong = world();
+    const wrongRun = await started(wrong);
+    await nextWikiPage(wrong.loop, scopeOf(wrong, wrongRun.taskId), { spentCents: 0 });
+    await expect(submitWikiPage(wrong.loop, scopeOf(wrong, wrongRun.taskId), { pageId: "overview", spentCents: 5, failure: "needs_ai_key", limit: "org" })).rejects.toBeDefined();
   });
 });
 

@@ -89,3 +89,59 @@ describe("what a client reads of a refusal", () => {
     expect(codeApi.ErrorWritesSchema.options).toEqual(["none", "maybe", "done"]);
   });
 });
+
+describe("M1 ERRORS: the reasons a refusal can carry, and the one builder of its body", () => {
+  it("lists every reason in order; the task actions' reasons stay the first of them (append-only)", () => {
+    expect(codeApi.TASK_ACTION_REFUSAL_REASONS).toEqual(["not_linked", "not_found", "not_yours", "not_offered", "stale", "busy", "over_limit", "needs_web", "needs_input", "closed", "unavailable"]);
+    expect(codeApi.GENERAL_ERROR_REASONS).toEqual([
+      "own_membership", "owner_only", "not_admin", "handover_in_progress", "no_pending_handover", "too_much_work",
+      "no_such_session", "security_accept_on_page",
+      "same_model", "second_person_required", "model_not_offered", "models_unavailable",
+      "route_not_served",
+    ]);
+    expect(codeApi.ERROR_REASONS).toEqual([...codeApi.TASK_ACTION_REFUSAL_REASONS, ...codeApi.GENERAL_ERROR_REASONS]);
+    expect(new Set(codeApi.ERROR_REASONS).size).toBe(codeApi.ERROR_REASONS.length);
+    expect(codeApi.isKnownReason("owner_only")).toBe(true);
+    expect(codeApi.isKnownReason("stale")).toBe(true);
+    expect(codeApi.isKnownReason("a_reason_from_a_newer_code")).toBe(false);
+    expect([codeApi.isTaskActionRefusalReason("stale"), codeApi.isTaskActionRefusalReason("owner_only"), codeApi.isTaskActionRefusalReason(undefined)]).toEqual([true, false, false]);
+  });
+
+  it("every reason keeps the format the Cloud UI accepts (it drops anything else)", () => {
+    for (const reason of codeApi.ERROR_REASONS) expect(reason, reason).toMatch(/^[a-z][a-z_]{1,40}$/u);
+  });
+
+  it("an error carries a general reason, not only a task action's", () => {
+    expect(codeApi.agentXError("FORBIDDEN", "No.", { reason: "own_membership", writes: "none" }).detail).toEqual({ reason: "own_membership", writes: "none" });
+  });
+
+  it("errorBody builds { code, message, reason?, writes? } from an AgentXError, without the CODE: prefix", () => {
+    expect(codeApi.errorBody(codeApi.agentXError("FORBIDDEN", "No."))).toEqual({ error: { code: "FORBIDDEN", message: "No." } });
+    expect(codeApi.errorBody(codeApi.agentXError("FORBIDDEN", "No.", { reason: "owner_only" }))).toEqual({ error: { code: "FORBIDDEN", message: "No.", reason: "owner_only" } });
+    expect(codeApi.errorBody(codeApi.agentXError("TASK_ACTION_STALE", "Old.", { reason: "stale", writes: "none" }))).toEqual({ error: { code: "TASK_ACTION_STALE", message: "Old.", reason: "stale", writes: "none" } });
+    expect(codeApi.errorMessageOf(codeApi.agentXError("FORBIDDEN", "No."))).toBe("No.");
+  });
+
+  it("errorBody builds the same envelope from a plain code and message (a refusal that is not an AgentXError)", () => {
+    expect(codeApi.errorBody({ code: "UNAUTHENTICATED", message: "Sign in again." })).toEqual({ error: { code: "UNAUTHENTICATED", message: "Sign in again." } });
+    expect(codeApi.errorBody({ code: "FORBIDDEN", message: "No.", reason: "not_admin", writes: "none" })).toEqual({ error: { code: "FORBIDDEN", message: "No.", reason: "not_admin", writes: "none" } });
+  });
+
+  it("what errorBody builds is what a client reads (the envelope schema accepts it, reason and writes included)", () => {
+    const body = codeApi.errorBody(codeApi.agentXError("FORBIDDEN", "No.", { reason: "owner_only", writes: "none" }));
+    expect(codeApi.ErrorEnvelopeSchema.parse(body)).toEqual(body);
+  });
+
+  it("errorBody reads anything shaped like an AgentXError (not only an instance): prefix stripped, reason and writes kept", () => {
+    const shaped = { code: "FORBIDDEN", message: "FORBIDDEN: No.", statusCode: 403, detail: { reason: "owner_only", writes: "none" } };
+    expect(codeApi.errorBody(shaped)).toEqual({ error: { code: "FORBIDDEN", message: "No.", reason: "owner_only", writes: "none" } });
+    expect(codeApi.errorBody({ code: "FORBIDDEN", message: "FORBIDDEN: No.", statusCode: 403 })).toEqual({ error: { code: "FORBIDDEN", message: "No." } });
+  });
+
+  it("an unmatched route keeps the wire code NOT_FOUND and its old words and adds reason route_not_served (today's Cloud reads the old pair)", () => {
+    const error = codeApi.routeNotServed();
+    expect([error.code, error.statusCode, codeApi.errorBody(error)]).toEqual(["NOT_FOUND", 404, { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } }]);
+    expect(codeApi.errorBody(codeApi.routeNotServed("not found")).error.message).toBe("not found");
+  });
+
+});

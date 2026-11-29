@@ -17,6 +17,8 @@ async function commentedPullRequest(w: JourneyWorld) {
   await planUntilCard(w, taskId);
   await w.approvePlan(taskId);
   const pullRequest = await buildUntilPullRequest(w, taskId);
+  // W-BRANCH: the pull request is opened from `rovara/<short-name>-<hex>` (the task's title and the publishing operation's first six hex), and the stored branch is the one the host has.
+  expect(pullRequest.draft.sourceBranch, "the pull request's head branch").toMatch(/^rovara\/add-a-health-endpoint-[0-9a-f]{6}$/u);
   const model = w.harness.world.host.model;
   pullRequest.draft.draft = false;
   model.setAccount("priya", "write");

@@ -11,7 +11,9 @@ import * as codeApi from "@preplabsai/rovara-code-api";
 import { bundledPackageDirectories } from "../../scripts/release/pack-cli.js";
 
 const PACKAGE = resolve("packages/code-api");
-const sources = (): string[] => readdirSync(join(PACKAGE, "src")).filter((file) => file.endsWith(".ts")).sort();
+// Every source file of the package, as a path under src/ (the event formats live in src/events/).
+const sourcesIn = (directory: string, prefix = ""): string[] => readdirSync(join(directory, prefix === "" ? "." : prefix), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sourcesIn(directory, `${prefix}${entry.name}/`) : entry.name.endsWith(".ts") ? [`${prefix}${entry.name}`] : [])).sort();
+const sources = (): string[] => sourcesIn(join(PACKAGE, "src"));
 const importsOf = (source: string): string[] => [...source.matchAll(/^\s*(?:import|export)\s+(?:type\s+)?(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/gmu)].map((match) => match[1]!);
 
 describe("the Code API package", () => {
@@ -30,7 +32,7 @@ describe("the Code API package", () => {
 
   it("imports only zod and its own files, and no node: module", () => {
     const found = sources().flatMap((file) => importsOf(readFileSync(join(PACKAGE, "src", file), "utf8")).map((specifier) => `${file} ${specifier}`));
-    expect(found.filter((entry) => !/ (zod|\.\/[a-z-]+\.js)$/u.test(entry))).toEqual([]);
+    expect(found.filter((entry) => !/ (zod|\.\/(?:events\/)?[a-z-]+\.js)$/u.test(entry))).toEqual([]);
     for (const file of sources()) expect(readFileSync(join(PACKAGE, "src", file), "utf8"), file).not.toMatch(/\bBuffer\b|\bprocess\.(?:env|argv|cwd|exit|platform|stdout|stderr)|\brequire\(|["']node:/u);
   });
 
@@ -55,7 +57,7 @@ describe("the Code API package", () => {
       cpSync(PACKAGE, join(work, "pkg"), { recursive: true, filter: (path) => !/(^|\/)(dist|node_modules|[^/]*\.tsbuildinfo)(\/|$)/u.test(path) });
       symlinkSync(resolve("node_modules"), join(work, "pkg", "node_modules"));
       execFileSync(process.execPath, [resolve("node_modules/typescript/bin/tsc"), "-p", join(work, "pkg", "tsconfig.json")], { cwd: join(work, "pkg"), stdio: "pipe" });
-      for (const file of ["index.js", "index.d.ts", "errors.js", "routes.js", "scopes.js", "task-changes.js", "task-checks.js", "task-existing-reads.js", "task-read-common.js", "task-spec.js", "task-standing.js", "task-timeline.js", "version.js"]) expect(existsSync(join(work, "pkg", "dist", file)), file).toBe(true);
+      for (const file of ["index.js", "index.d.ts", "errors.js", "events/index.js", "events/audit-event.js", "events/usage-event.js", "routes.js", "scopes.js", "task-changes.js", "task-checks.js", "task-existing-reads.js", "task-read-common.js", "task-spec.js", "task-standing.js", "task-timeline.js", "version.js"]) expect(existsSync(join(work, "pkg", "dist", file)), file).toBe(true);
       writeFileSync(join(work, "pkg", "package.json"), JSON.stringify({ ...manifest, version: "1.2.0" }));
       const built = await import(pathToFileURL(join(work, "pkg", "dist", "index.js")).href) as typeof codeApi;
       const here = codeApi;
@@ -63,6 +65,8 @@ describe("the Code API package", () => {
       const plain = (routes: readonly codeApi.Route[]) => routes.map((route) => ({ ...route, request: route.request === undefined ? null : z.toJSONSchema(route.request), response: route.response === undefined ? null : z.toJSONSchema(route.response) }));
       expect(plain(built.ROUTES)).toEqual(plain(here.ROUTES));
       expect(built.AgentXErrorCodeSchema.options).toEqual(here.AgentXErrorCodeSchema.options);
+      expect(built.CODE_AUDIT_ACTIONS).toEqual(here.CODE_AUDIT_ACTIONS);
+      expect([z.toJSONSchema(built.AuditEventV2Schema), z.toJSONSchema(built.UsageEventV1Schema)]).toEqual([z.toJSONSchema(here.AuditEventV2Schema), z.toJSONSchema(here.UsageEventV1Schema)]);
       expect([built.CODE_API_VERSION, built.CODE_API_MIN_CLIENT]).toEqual([here.CODE_API_VERSION, here.CODE_API_MIN_CLIENT]);
     } finally {
       rmSync(work, { recursive: true, force: true });

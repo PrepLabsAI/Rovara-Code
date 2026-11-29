@@ -2,13 +2,13 @@
 // neutral port (`mapping.ts`). The conformance suite (tests/support/ports/code-host-conformance.ts) runs against it with GitHub-shaped fixtures.
 //
 // What GitHub restricts stays restricted, and is stated rather than hidden. The adapter holds these itself, whatever client sits under it:
-//  - `branchHead` reads Rovara's own working branches only (`agentx/<uuid>`); the branch goes into an API address.
+//  - `branchHead` reads Rovara's own working branches only (`WORKING_BRANCH_PATTERN`: `rovara/<short-name>-<hex>`, and the legacy `agentx/<uuid>`); the branch goes into an API address.
 //  - `listBranches` is org-scoped (a system scope is refused) and takes pages 1 to 1000.
 //  - `reply` posts Rovara's own fixed text only (200 characters, one line, no mention).
 //  - `events.normalise` (`events.ts`) exists only when the adapter is given the install's webhook secret; without one it verifies nothing and offers no normaliser.
 // The client holds the rest (see the rules on `GitHubCodeHostProvider`): tenant binding, least-privilege tokens, no redirects.
 import {
-  agentXError, hostRateLimitRetryAt, ChangeRequestInputSchema, EvalWrapperPullRequestInputSchema, DeploymentStatusReadSchema, RecentCommitsReadSchema, type RecentCommitsRead, ChangeRequestUpdateSchema, HostScopeSchema,
+  WORKING_BRANCH_PATTERN, agentXError, hostRateLimitRetryAt, ChangeRequestInputSchema, EvalWrapperPullRequestInputSchema, DeploymentStatusReadSchema, RecentCommitsReadSchema, type RecentCommitsRead, ChangeRequestUpdateSchema, HostScopeSchema,
   type BranchPage, type CommitActivityRead, type DirectoryRead, type RepositoryTreeRead, type TreeEntry, type TreeEntryKind, type DeploymentStatusRead, type CodeOwnersRead, type CommitChanges, type CompareChanges, type PageBudget, type PathKind, type ChangeRequestDetails, type ChangeRequestFeedback, type ChangeRequestFilesPage, type ChangeRequestInput, type ChangeRequestReconciled, type ChangeRequestRef,
   type ChangeRequestStatus, type ChangeRequestUpdate, type EvalWrapperPullRequestHost, type CodeHost, type CodeHostCapabilities, type GitAccess, type GitCredential, type HostAccount, type HostScope,
   type HostCommentsPage, type HostStanding, type MergeMethod, type MergeObservation, type MergeResult, type ReadBudget, type RepositoryIdentity, type RepositoryRef, type SummaryCheckPost,
@@ -23,8 +23,6 @@ import { type GitHubCodeHostProvider } from "./provider.js";
 
 export const GITHUB_HOST_KIND = "github";
 
-/** Rovara's working branches: `agentx/<uuid>`. */
-const WORKING_BRANCH = /^agentx\/[0-9a-f-]{36}$/iu;
 const MAX_BRANCH_PAGE = 1_000;
 
 export const GITHUB_CODE_HOST_CAPABILITIES: CodeHostCapabilities = {
@@ -143,7 +141,7 @@ export function githubCodeHost(provider: GitHubCodeHostProvider, options: GitHub
 
     async branchHead(repository: RepositoryRef, branch: string, scope: HostScope): Promise<string> {
       // Rovara's own working branches only. The branch goes into an API address, so the shape is held here whatever client sits under the adapter.
-      if (!WORKING_BRANCH.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
+      if (!WORKING_BRANCH_PATTERN.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
       return provider.getBranchHead(repository.url, branch, checkedScope(scope));
     },
 

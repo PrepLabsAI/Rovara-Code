@@ -25,7 +25,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { agentXError, companyLog, ON_THE_WEBSITE_MESSAGE, OrgIdSchema } from "@agentx/contracts";
+import { routeNotServed, agentXError, companyLog, ON_THE_WEBSITE_MESSAGE, OrgIdSchema } from "@agentx/contracts";
 import { Membership, membershipKey } from "./company-check.js";
 import { githubUninstallUrl, projectsUsingInstallation } from "./github-lifecycle.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -193,15 +193,15 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
 
   const one = INSTALLATION_PATH.exec(url.pathname);
   if (one !== null && url.pathname !== CONNECT && url.pathname !== CLAIM && url.pathname !== CHOOSE) {
-    if (request.method !== "DELETE") throw agentXError("NOT_FOUND", "not found");
+    if (request.method !== "DELETE") throw routeNotServed("not found");
     return disconnect(ctx, member, caller.developerId, one[1]!, caller.webApp === true);
   }
 
   if (url.pathname === GITHUB_CONNECT_PATH) {
-    if (request.method !== "GET") throw agentXError("NOT_FOUND", "not found");
+    if (request.method !== "GET") throw routeNotServed("not found");
     return readConnections(ctx, member.companyId);
   }
-  if (request.method !== "POST") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "POST") throw routeNotServed("not found");
 
   if (url.pathname === CONNECT) {
     if (!isAdmin(member)) throw agentXError("FORBIDDEN", CONNECT_ADMIN_ONLY);
@@ -261,7 +261,7 @@ export async function routeGithubConnect(ctx: GithubConnectContext, caller: Deve
     if (ticket?.githubUser === undefined || installation === undefined) throw startAgain();
     return bind(ctx, member.companyId, caller.developerId, installation, ticket.githubUser);
   }
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 /** Any member: the company's bound installations, who connected each and when. No tokens; names only of the company's own people. */

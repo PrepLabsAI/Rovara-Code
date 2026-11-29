@@ -12,6 +12,9 @@ const WORDS = {
   org: "Stopped: your company reached its monthly AI spending limit. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   member: "Stopped: your monthly AI spending limit was reached. A company owner or admin can raise it on Spending limits; then choose Continue to resume.",
   company_day: "Stopped: your company reached today's AI spending limit. It starts again tomorrow (UTC); until then, ask whoever runs the install to raise it. Then choose Continue to resume.",
+  // W-STOP: nightly upkeep's own monthly limit, and the project's per-task limit (the same sentence the start's refusal says).
+  upkeep: "Stopped: this project's nightly upkeep reached its monthly spending limit. It starts again next month, or a company owner or admin can raise it on Spending limits.",
+  project_task: "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.",
 } as const;
 
 describe("the words a spent limit ends a run with", () => {
@@ -19,16 +22,17 @@ describe("the words a spent limit ends a run with", () => {
     expect([...BUDGET_LIMIT_KINDS].sort()).toEqual(Object.keys(WORDS).sort());
     for (const kind of BUDGET_LIMIT_KINDS) expect(budgetExhaustedWords(kind)).toBe(WORDS[kind]);
     expect(new Set(BUDGET_LIMIT_KINDS.map((kind) => budgetExhaustedWords(kind))).size).toBe(BUDGET_LIMIT_KINDS.length);
-    for (const kind of ["task", "project", "org", "member"] as const) expect(budgetExhaustedWords(kind)).toContain("Spending limits");
+    for (const kind of ["task", "project", "org", "member", "upkeep"] as const) expect(budgetExhaustedWords(kind)).toContain("Spending limits");
   });
 
   it("a scope no customer sets, or none, keeps the generic words", () => {
-    for (const scope of ["agent", "chain", "test", "", undefined, "constructor", "__proto__"]) expect(budgetExhaustedWords(scope)).toBe(BUDGET_EXHAUSTED_FAILURE_MESSAGE);
+    for (const scope of ["agent", "chain", "test", "reviewer", "stage", "other", "", undefined, "constructor", "__proto__"]) expect(budgetExhaustedWords(scope)).toBe(BUDGET_EXHAUSTED_FAILURE_MESSAGE);
   });
 
   it("the gateway's refusal ends the run with the words of the limit it names (Key=, Project=, Team=, User=)", () => {
     for (const [message, scope] of [["Budget has been exceeded! Key=task", "task"], ["Budget has been exceeded! Project=p", "project"], ["Budget has been exceeded! Team=t", "org"], ["ExceededBudget: User=u", "member"]] as const) {
       const body = JSON.stringify({ error: { type: "budget_exceeded", message } });
+      // The words alone decide only for a gateway that sends no limit (kept one release).
       expect(budgetScopeOfProxyBody(422, body)).toBe(scope);
       // The stream carries the scope as a marker; the worker's turn turns it into the run's error with that limit's words.
       const marker = budgetExhaustedMarker(scope);
@@ -42,6 +46,8 @@ describe("the words a spent limit ends a run with", () => {
   it("a run stopped by its task's cap and one stopped by the company's day say which, and spend that could not be read keeps its own words", () => {
     expect(spendStopReason("task_cap")).toBe(WORDS.task);
     expect(spendStopReason("company_day_cap")).toBe(WORDS.company_day);
+    // W-STOP: the project's per-task limit is its own stop, with the words the start's refusal uses.
+    expect(spendStopReason("project_task_cap")).toBe(WORDS.project_task);
     expect(spendStopReason("spend_unknown")).toBe(SPEND_UNKNOWN_STOP_REASON);
   });
 });

@@ -87,9 +87,9 @@ describe("the company's switch: Knowledge stays in Rovara", () => {
     for (const body of ["", "not json", "{}", { stays: "yes" }, { stays: 1 }, { stays: true, company: B }, { enabled: true }, [], null]) {
       await expect(company(w, "PUT", "ownerA", body), JSON.stringify(body)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     }
-    await expect(call(w, "POST", KNOWLEDGE_SWITCH_COMPANY_PATH, { personId: "ownerA", webApp: true }, { stays: true })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(call(w, "DELETE", KNOWLEDGE_SWITCH_COMPANY_PATH, { personId: "ownerA", webApp: true })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(call(w, "GET", `${KNOWLEDGE_SWITCH_COMPANY_PATH}/${B}`, { personId: "ownerA", webApp: true })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(call(w, "POST", KNOWLEDGE_SWITCH_COMPANY_PATH, { personId: "ownerA", webApp: true }, { stays: true })).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "route_not_served" } });
+    await expect(call(w, "DELETE", KNOWLEDGE_SWITCH_COMPANY_PATH, { personId: "ownerA", webApp: true })).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "route_not_served" } });
+    await expect(call(w, "GET", `${KNOWLEDGE_SWITCH_COMPANY_PATH}/${B}`, { personId: "ownerA", webApp: true })).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "route_not_served" } });
     expect(w.writes).toEqual([]);
   });
 });

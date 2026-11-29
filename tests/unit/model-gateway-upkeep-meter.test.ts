@@ -45,7 +45,7 @@ for (const [name, build] of meters) {
       expect(first.ok).toBe(true); if (!first.ok) return;
       await meter.settle(first.reservation, 40);
       const refused = await meter.reserve({ scope: scope(), caps: caps(50), estimateMicros: 20 });
-      expect(refused).toEqual({ ok: false, reason: "cap", item: "upkeep", held: false });
+      expect(refused).toMatchObject({ ok: false, reason: "cap", item: "upkeep", held: false, limit: { item: "upkeep" } });
       const rows = await meter.read(scope(), { upkeep: true });
       for (const item of ["project", "company", "task"]) expect(rows.find((r) => r.item === item), item).toMatchObject({ spentMicros: 40, committed: 40 });
       // A call of the same project with no upkeep cap (attended work) is still allowed: the cap is only on upkeep calls.

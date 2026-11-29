@@ -2,7 +2,7 @@
 // and audit records. No I/O; aws/developer-tasks.ts and the broker's result hook call these.
 import type { StoredSecondOpinion } from "../core/second-review/store.js";
 import { createHash } from "node:crypto";
-import { inertName, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod } from "@agentx/contracts";
+import { inertName, AiToolTurnRecordSchema, DEVELOPER_EVENT_TEXT_MAX, DEVELOPER_FAILURE_MESSAGE_MAX, DEVELOPER_TASK_OWNER_ISSUER, TURN_TEXT_LIMIT, UNKNOWN_CLIENT_NAME, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX, aiToolTurnRecordKeys, capText, lastAssistantResponse, redactAndCap, redactText, slackThreadSubject, slackThreadUrl, type AiToolTurnRecord, type DeveloperRequester, type DeveloperTaskEvent, type DeveloperTaskFailure, type DeveloperTaskFailureCategory, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type RunEstimate, type WorkflowSnapshot, type WorkflowReviewBase, type DeveloperSignInMethod, type SetupOutcome } from "@agentx/contracts";
 import { isHeartbeat, modelCallView } from "./model-call-view.js";
 import type { ShareDecision } from "./share.js";
 import type { PlanGroundingHold, PlanSelfCheckState } from "./plan-self-check.js";
@@ -85,6 +85,8 @@ closedAt?: string;
   workflow?: WorkflowSnapshot;
   /** The commit each repository's preparation checked out, from the prepare result; the task's base until one is pinned. */
   preparedBase?: WorkflowReviewBase;
+  /** W-PREP: what the task's own (best-effort) preparation did with the project's setup steps and test commands, from the prepare result; kept once. Absent: a strict preparation, an older worker, or an older task. */
+  setupOutcome?: SetupOutcome;
   /** The meta repository commit the task's stages read: the one the broker pinned when the task started, kept when the worker reports it back (`knowledgeCommitToStore`). Absent: no meta repository. */
   knowledgeCommit?: string;
   /** Spec 061: why the planner's last answer could not be read, kept for Retry planning; `workflowRevision` is the blocked step's revision. */

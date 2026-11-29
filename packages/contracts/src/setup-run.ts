@@ -224,6 +224,8 @@ export const SetupRunSummarySchema = z
     pause: UpkeepPauseReasonSchema.optional(),
     /** L4-T5: why the run could not go on when trying again cannot help (`SETUP_RUN_CANNOT_REASONS`). Only with stop `infrastructure`; absent on every other run. */
     cannot: z.enum(SETUP_RUN_CANNOT_REASONS).optional(),
+    /** W-STOP: the limit that stopped the run, when it was the gateway's refusal and not the run's own budget (only with stop `budget_used`; the words of the end come from it). Absent: the run's own limit, or any other stop. */
+    limit: z.enum(["task", "project", "org", "member", "company_day", "upkeep", "project_task", "other"]).optional(),
   })
   .strict()
   .refine((summary) => !isSetupRunLimitStop(summary.stop) || summary.partial, { message: "a limit stop keeps a partial proposal", path: ["partial"] });

@@ -13,7 +13,7 @@
 //   - Off by default. The same request id with the same choice is one act (a replay answers the view and records nothing); the same id with the other choice is a new act.
 //   - The audit record (naming the person and why they were allowed) is written BEFORE the row: nothing changes when it cannot be written. Refusals are fixed words, nothing a caller sent is echoed.
 //   - The monthly dollar cap is not here: the gateway holds it (Cloud's Spending limits page). This route only switches the nights on.
-import { AgentXError, SYSTEM_RUNS_CONSENT_AUDIT, WikiProjectSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, SYSTEM_RUNS_CONSENT_AUDIT, WikiProjectSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { UPKEEP_WORDS, upkeepSwitchControl, upkeepView, type UpkeepSettingsDeps } from "../core/upkeep/settings.js";
@@ -54,7 +54,7 @@ export function isUpkeepPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", UPKEEP_WORDS.projectNotFound);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", UPKEEP_WORDS.unreadable);
 
@@ -71,7 +71,7 @@ const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStand
 export async function routeHostedUpkeep(input: HostedUpkeepInput): Promise<BrokerResponse> {
   try {
     const match = UPKEEP_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw notFound();
@@ -114,7 +114,7 @@ export async function routeHostedUpkeep(input: HostedUpkeepInput): Promise<Broke
       },
     };
     if (input.request.method === "GET") return json(200, await upkeepView(deps, personId, project));
-    if (input.request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "PUT") throw routeNotServed();
     if (!isManage(standing)) throw agentXError("FORBIDDEN", UPKEEP_WORDS.notAllowed);
     return json(200, await upkeepSwitchControl(deps, personId, project, bodyOf(input.request)));
   } catch (error) {

@@ -500,8 +500,7 @@ review, item. A caller reads an adapter's `capabilities` and never branches on i
   interface, not to `github-app.ts`: this tree's `GitHubAppCredentialProvider` is the older client and lacks 15 of the 24 methods (status,
   feedback, merge, working branches, code owners, standing, path kinds, credential expiry). The plug-in module refuses a client that lacks
   any method when the process starts, naming the missing methods. Cloud's client, a client built on `gh` or a personal token,
-  and the test fixture can all sit under the adapters. The adapter holds the cheap input rules itself (working branches `agentx/<uuid>`
-  only, an organization scope and pages 1 to 1000 for the branch listing); the rest (tenant binding on every call, least-privilege tokens per
+  and the test fixture can all sit under the adapters. The adapter holds the cheap input rules itself (working branches only: `WORKING_BRANCH_PATTERN`, `rovara/<short-name>-<hex>` and the older `agentx/<uuid>`; an organization scope and pages 1 to 1000 for the branch listing); the rest (tenant binding on every call, least-privilege tokens per
   repository, no redirects) are rules the client must keep, written on `GitHubCodeHostProvider`.
 - **Cloud's GitHub client is in this tree** (`code-host/github/client.ts`, a copy of Cloud v0.5.11's `github-app.ts`; `app-client.ts` hands it over as the provider and its
   assignment is the seam check). The older `github-app.ts` stays for the AWS install until lane L13. Anything put under the adapters runs the **client conformance suite**

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type WorkerInvocation } from "@agentx/contracts";
+import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, budgetExhaustedWords, type WorkerInvocation } from "@agentx/contracts";
+import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { inspectContainedRuntimeReadinessForHost } from "@agentx/verifier";
 import { OperationJournal, createWorkerServerState, handleWorkerRequest } from "../../packages/worker/src/index.js";
 import { WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
@@ -95,7 +96,7 @@ describe("worker HTTP contract", () => {
     // Spec 053: what this build parses, so the dispatcher sends the thinking level only to it; spec 051 adds readiness,
     // and publish's reportChecks (P-2), so only this build is asked to publish despite a failing check.
     await expect((await handleWorkerRequest(new Request("http://worker/ping"), state)).json())
-      .resolves.toMatchObject({ invocationFeatures: ["task.evalRound.v1", "task.evalGateway.v1", "prepare.evalHealth.v1", "task.modelPolicy", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "model.route", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "task.workflowUnderstand", "task.workflowPlanCritique", "task.setupDraft", "task.setupProposal.v2", "task.workflowReviewRisk", "task.workflowFix", "task.workflowFeedbackAutonomy", "task.workflowParallelParts", "maintain.workflowSync", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.setupAgent.v1", "task.setupAgent.carryOver.v1", "task.wikiBuild.v1", "task.setupRecipes.v1", "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.ownerRedirect.v1", "task.peek.v1", "publish.attribution", "task.diagnosis.v1", "task.evidenceCapture.v1", "task.browserEvidence.v1", "task.browserEvidenceVideo.v1", "task.learnedContext.v1", "task.wikiContext.v1", "task.knowledgeContext.v1", "task.rovaraSkills.v1", "task.testEnvDetect.v1", "task.testEnvironment.v1", "task.flakyRerun.v1", "task.testEnvCoveragePath.v1", "prepare.registries.v1", "prepare.registries.companyInstallStep.v1", "prepare.egressS3.v1", "prepare.savedEnv.v1", "prepare.pins.v1", "repository.credentialKinds.v1", "task.workflowSecondReviewer.v1", "task.designReview.v1", "task.nightlyRun.v1", "task.standingInstructions.v1", "task.evalFiles.v1", "task.generalFakes.v1", "task.workflowApprovedPlan.v1", "task.usageCheckpoints.v1", "task.testEnvBaseline.v1", "task.testEnvMultiRepo.v1", "task.evalPromptLocations.v1"] });
+      .resolves.toMatchObject({ invocationFeatures: ["task.evalRound.v1", "task.evalGateway.v1", "prepare.evalHealth.v1", "task.modelPolicy", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "model.route", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "task.workflowUnderstand", "task.workflowPlanCritique", "task.setupDraft", "task.setupProposal.v2", "task.workflowReviewRisk", "task.workflowFix", "task.workflowFeedbackAutonomy", "task.workflowParallelParts", "maintain.workflowSync", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.setupAgent.v1", "task.setupAgent.carryOver.v1", "task.wikiBuild.v1", "task.setupRecipes.v1", "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.ownerRedirect.v1", "task.peek.v1", "publish.attribution", "task.diagnosis.v1", "task.evidenceCapture.v1", "task.browserEvidence.v1", "task.browserEvidenceVideo.v1", "task.learnedContext.v1", "task.wikiContext.v1", "task.knowledgeContext.v1", "task.rovaraSkills.v1", "task.testEnvDetect.v1", "task.testEnvironment.v1", "task.flakyRerun.v1", "task.testEnvCoveragePath.v1", "prepare.registries.v1", "prepare.registries.companyInstallStep.v1", "prepare.egressS3.v1", "prepare.savedEnv.v1", "prepare.pins.v1", "prepare.bestEffort.v1", "repository.credentialKinds.v1", "task.workflowSecondReviewer.v1", "task.designReview.v1", "task.nightlyRun.v1", "task.standingInstructions.v1", "task.evalFiles.v1", "task.generalFakes.v1", "task.workflowApprovedPlan.v1", "task.usageCheckpoints.v1", "task.testEnvBaseline.v1", "task.testEnvMultiRepo.v1", "task.evalPromptLocations.v1"] });
   });
 
   it("withholds the agent step feature (Task 4.3a) from /ping with its reason exactly as it withholds another feature, and lists it once nothing withholds it", async () => {
@@ -130,6 +131,22 @@ describe("worker HTTP contract", () => {
       await vi.waitFor(() => expect(terminal).toHaveLength(1));
       expect(terminal[0]).toMatchObject(expected);
       if (!("result" in expected)) expect(terminal[0]).not.toHaveProperty("result");
+    }
+  });
+
+  it("W-STOP: a run a spending limit stopped sends the typed stop beside its words, and any other failure sends none", async () => {
+    for (const [thrown, expected] of [
+      [new ModelBudgetExhaustedError("org"), { status: "FAILED", error: budgetExhaustedWords("org"), stop: { limit: "org" } }],
+      [new ModelBudgetExhaustedError("agent"), { status: "FAILED", error: BUDGET_EXHAUSTED_FAILURE_MESSAGE, stop: { limit: "other" } }],
+      [new Error(budgetExhaustedWords("org")), { status: "FAILED", error: budgetExhaustedWords("org") }],
+    ] as const) {
+      const journal = new OperationJournal(await mkdtemp(join(tmpdir(), "agentx-terminal-")));
+      const terminal: Array<Record<string, unknown>> = [];
+      const state = createWorkerServerState(journal, { execute: async () => { throw thrown; } }, { onTerminal: async (result) => { terminal.push(result as unknown as Record<string, unknown>); } });
+      await handleWorkerRequest(invocationRequest(taskInvocation()), state);
+      await vi.waitFor(() => expect(terminal).toHaveLength(1));
+      expect(terminal[0]).toMatchObject(expected);
+      if (!("stop" in expected)) expect(terminal[0]).not.toHaveProperty("stop");
     }
   });
 

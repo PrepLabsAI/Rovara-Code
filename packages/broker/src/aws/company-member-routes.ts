@@ -30,7 +30,7 @@
 //     leaves the removal "not finished" (the same request drops it); sessions never block. Their administrator grants are the hand-over's. Code keeps no monthly limit override per member to drop.
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { AgentXError, OrgIdSchema, PEOPLE_CHANGE_CLIENTS_MESSAGE, agentXError, companyLog, type DocumentStore, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, type OrgRole } from "@agentx/contracts";
+import { AgentXError, OrgIdSchema, PEOPLE_CHANGE_CLIENTS_MESSAGE, agentXError, companyLog, routeNotServed, type DocumentStore, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, type OrgRole } from "@agentx/contracts";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { Membership, membershipKey, ownPartitionRow, recordInCompany } from "./company-check.js";
 import { grantsPkFor, namedCompany } from "./company-layout.js";
@@ -192,7 +192,7 @@ function unwrap(reply: CompanyMemberReply): Extract<CompanyMemberReply, { ok: tr
   const message = "message" in reply ? reply.message : undefined;
   if (message === MEMBER_LAST_OWNER) throw agentXError("LAST_OWNER", MEMBER_LAST_OWNER);
   if (message === MEMBER_REVOKED) throw agentXError("MEMBER_ALREADY_REMOVED", MEMBER_REVOKED);
-  if (message === MEMBER_ONLY_OWNER) throw agentXError("FORBIDDEN", MEMBER_ONLY_OWNER);
+  if (message === MEMBER_ONLY_OWNER) throw agentXError("FORBIDDEN", MEMBER_ONLY_OWNER, { reason: "owner_only" });
   if (message === MEMBER_SUCCESSOR_INVALID) throw agentXError("SUCCESSOR_INVALID", MEMBER_SUCCESSOR_INVALID);
   if (message === MEMBER_CHANGED) throw agentXError("CHANGE_STALE", MEMBER_CHANGED);
   if (reply.error === "not_found") throw agentXError("NOT_FOUND", MEMBER_NOT_FOUND);
@@ -209,20 +209,20 @@ export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input:
   let me: z.infer<typeof Membership> | undefined;
   try { me = await membershipOf(ctx, caller.developerId); } catch (error) { rethrowMembershipReadFailure(error); me = undefined; }
   if (me === undefined || me.companyId !== companyId || me.revokedAt !== undefined || !OrgIdSchema.safeParse(companyId).success) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
-  if (!isAdmin(me.role)) throw agentXError("NOT_FOUND", NOT_FOUND);
+  if (!isAdmin(me.role)) throw agentXError("NOT_FOUND", NOT_FOUND, { reason: "not_admin" });
 
   if (url.pathname === MEMBERS) {
-    if (request.method !== "GET") throw agentXError("NOT_FOUND", NOT_FOUND);
+    if (request.method !== "GET") throw routeNotServed(NOT_FOUND);
     return listMembers(ctx, caller, me.companyId, url);
   }
   if (url.pathname === HANDOVERS) {
-    if (request.method !== "GET" || [...url.searchParams.keys()].length > 0) throw agentXError("NOT_FOUND", NOT_FOUND);
+    if (request.method !== "GET" || [...url.searchParams.keys()].length > 0) throw routeNotServed(NOT_FOUND);
     return listPendingHandOvers(ctx, me.companyId);
   }
 
   const match = MEMBER_ROUTE.exec(url.pathname);
   const method = match === null ? undefined : match[2] === "role" ? "PUT" : match[2] === "removal" || match[2] === "handover" ? "POST" : "GET";
-  if (match === null || request.method !== method) throw agentXError("NOT_FOUND", NOT_FOUND);
+  if (match === null || request.method !== method) throw routeNotServed(NOT_FOUND);
   let targetId: string | undefined;
   try { targetId = decodeURIComponent(match[1]!); } catch { targetId = undefined; }
   if (targetId === undefined || !PersonId.safeParse(targetId).success) throw agentXError("NOT_FOUND", MEMBER_NOT_FOUND);
@@ -238,7 +238,7 @@ export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input:
     return removalPreview(ctx, me, target, query[0]?.[1] ?? me.personId);
   }
   const selfStepDown = targetId === caller.developerId && target.role === "owner" && me.role === "owner" && match[2] === "role";
-  if (targetId === caller.developerId && !selfStepDown) throw agentXError("FORBIDDEN", OWN_MEMBERSHIP);
+  if (targetId === caller.developerId && !selfStepDown) throw agentXError("FORBIDDEN", OWN_MEMBERSHIP, { reason: "own_membership" });
   // A role change, a removal or a hand-over is made only from the Rovara website's own client or, since #1648 (owner decision 2026-11-28), the Rovara CLI's own token
   // (`changesCompanyPeople`); any other sign-in client is refused. Reads and the preview are not limited.
   if (input.mayChange !== true) throw agentXError("FORBIDDEN", PEOPLE_CHANGE_CLIENTS_MESSAGE);
@@ -250,14 +250,14 @@ export async function routeCompanyMembers(ctx: CompanyMemberRouteContext, input:
   if (match[2] === "role") {
     const parsed = RoleBody.safeParse(body(request));
     if (!parsed.success) throw agentXError("CONFIG_INVALID", ROLE_BODY);
-    if (selfStepDown && parsed.data.role === "owner") throw agentXError("FORBIDDEN", OWN_MEMBERSHIP);
-    if ((target.role === "owner" || parsed.data.role === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY);
+    if (selfStepDown && parsed.data.role === "owner") throw agentXError("FORBIDDEN", OWN_MEMBERSHIP, { reason: "own_membership" });
+    if ((target.role === "owner" || parsed.data.role === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
     unwrap(await ctx.members.setRole(caller, { companyId: me.companyId, personId: targetId, role: parsed.data.role }));
     return { ok: true };
   }
   const removal = RemovalBody.safeParse(body(request));
   if (!removal.success) throw agentXError("CONFIG_INVALID", REMOVAL_BODY);
-  if ((target.role === "owner" || removal.data.expectedRole === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY);
+  if ((target.role === "owner" || removal.data.expectedRole === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
   return removeWithHandOver(ctx, caller, me, target, { removalId: removal.data.requestId.toLowerCase(), expectedRole: removal.data.expectedRole, successorId: removal.data.successorId ?? me.personId });
 }
 
@@ -322,7 +322,7 @@ async function removeWithHandOver(ctx: CompanyMemberRouteContext, caller: Develo
     if (record === undefined) {
       // Too much to hand over in one transaction is refused BEFORE anyone is removed.
       try { await planHandOver(handOver, { companyId, ...asked, removalId: request.removalId, commit: false }); }
-      catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
+      catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG, { reason: "too_much_work" }) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
       try { record = await startRemoval(handOver, { companyId, removalId: request.removalId, ...asked }); } catch { throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
       // Two first attempts with one request id: the one that lost reads the winner's record.
       if (!sameRemoval(record, asked)) throw agentXError("IDEMPOTENCY_CONFLICT", REQUEST_REUSED);
@@ -356,7 +356,7 @@ async function removeWithHandOver(ctx: CompanyMemberRouteContext, caller: Develo
         if (now?.state === "DONE" && now.moved !== undefined && sameRemoval(now, asked)) return done(now, now.moved);
         continue;
       }
-      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG);
+      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG, { reason: "too_much_work" });
       break;
     }
   }
@@ -395,7 +395,7 @@ async function finishStuckHandOver(ctx: CompanyMemberRouteContext, me: z.infer<t
     const receipt = await finishReceipt(handOver, companyId, request.requestId);
     if (receipt === undefined) return undefined;
     // A person back in the company since has nothing finished for them now.
-    if (target.revokedAt === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER);
+    if (target.revokedAt === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER, { reason: "no_pending_handover" });
     if (receipt.leaverId !== leaverId || receipt.by !== me.personId || receipt.successorId !== request.successorId) throw agentXError("IDEMPOTENCY_CONFLICT", REQUEST_REUSED);
     const record = await readRemoval(handOver, companyId, receipt.removalId);
     if (record?.state !== "DONE" || record.moved === undefined) throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE);
@@ -404,13 +404,13 @@ async function finishStuckHandOver(ctx: CompanyMemberRouteContext, me: z.infer<t
   let replay: ReturnType<typeof done> | undefined;
   try { replay = await finished(); } catch (error) { if (error instanceof AgentXError) throw error; throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
   if (replay !== undefined) return replay;
-  if (target.revokedAt === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER);
+  if (target.revokedAt === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER, { reason: "no_pending_handover" });
   let record: MemberRemovalRecord | undefined;
   try { record = await pendingHandOver(handOver, companyId, leaverId); } catch { throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
-  if (record === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER);
-  if ((record.expectedRole === "owner" || target.role === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY);
+  if (record === undefined) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER, { reason: "no_pending_handover" });
+  if ((record.expectedRole === "owner" || target.role === "owner") && me.role !== "owner") throw agentXError("FORBIDDEN", OWNER_ONLY, { reason: "owner_only" });
   // A removal still being made (its remover between the revoke and the hand-over) is its remover's to finish for a while; only a stuck one is anyone's.
-  if (record.by !== me.personId && ctx.now() - Date.parse(record.startedAt) < FINISH_AFTER_MS) throw agentXError("CHANGE_STALE", HANDOVER_IN_PROGRESS);
+  if (record.by !== me.personId && ctx.now() - Date.parse(record.startedAt) < FINISH_AFTER_MS) throw agentXError("CHANGE_STALE", HANDOVER_IN_PROGRESS, { reason: "handover_in_progress" });
   await liveSuccessor(ctx, companyId, request.successorId, leaverId);
   const takeover = { successorId: request.successorId, by: me.personId, requestId: request.requestId };
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -424,10 +424,10 @@ async function finishStuckHandOver(ctx: CompanyMemberRouteContext, me: z.infer<t
         const now = await finished().catch((failure: unknown) => { if (failure instanceof AgentXError && failure.code === "IDEMPOTENCY_CONFLICT") throw failure; return undefined; });
         if (now !== undefined) return now;
         const still = await pendingHandOver(handOver, companyId, leaverId).catch(() => record);
-        if (still?.removalId !== record.removalId) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER);
+        if (still?.removalId !== record.removalId) throw agentXError("NOT_FOUND", NO_PENDING_HANDOVER, { reason: "no_pending_handover" });
         continue;
       }
-      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG);
+      if (error instanceof HandOverTooBig) throw agentXError("CONFIG_INVALID", HANDOVER_TOO_BIG, { reason: "too_much_work" });
       break;
     }
   }
@@ -492,7 +492,7 @@ async function rowsBounded(ctx: CompanyMemberRouteContext, pk: string, prefix: s
     })) as { Items?: unknown; LastEvaluatedKey?: Record<string, unknown> };
     if (!Array.isArray(page.Items)) throw agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE);
     rows.push(...(page.Items as Array<Record<string, unknown>>));
-    if (rows.length > max) throw agentXError("CONFIG_INVALID", TOO_MUCH_WORK);
+    if (rows.length > max) throw agentXError("CONFIG_INVALID", TOO_MUCH_WORK, { reason: "too_much_work" });
     start = page.LastEvaluatedKey;
   } while (start !== undefined);
   return rows;
@@ -505,7 +505,7 @@ async function rowsBounded(ctx: CompanyMemberRouteContext, pk: string, prefix: s
 async function removalPreview(ctx: CompanyMemberRouteContext, me: z.infer<typeof Membership>, target: z.infer<typeof Membership>, successorId: string) {
   const companyId = me.companyId, personId = target.personId;
   // Nobody removes themselves here, so there is nothing to preview for them.
-  if (personId === me.personId) throw agentXError("FORBIDDEN", OWN_MEMBERSHIP);
+  if (personId === me.personId) throw agentXError("FORBIDDEN", OWN_MEMBERSHIP, { reason: "own_membership" });
   await liveSuccessor(ctx, companyId, successorId, personId);
   // DEC 254zzz80: the person's grants in THIS company (a named company's own partition, company-layout.ts); a row there naming another company is not one.
   const grantsPk = grantsPkFor(companyId, personId), named = namedCompany(companyId);
@@ -520,7 +520,7 @@ async function removalPreview(ctx: CompanyMemberRouteContext, me: z.infer<typeof
   const inCompany = await ctx.projectsInCompany([...administered, ...used], companyId);
   const index = await rowsBounded(ctx, `DEVELOPER#${personId}`, "TASK#", COMPANY_MEMBER_ROUTE_LIMITS.taskRows);
   const open = index.filter((row) => row["status"] !== "CLOSED" && typeof row["taskId"] === "string");
-  if (open.length > COMPANY_MEMBER_ROUTE_LIMITS.openTasks) throw agentXError("CONFIG_INVALID", TOO_MUCH_WORK);
+  if (open.length > COMPANY_MEMBER_ROUTE_LIMITS.openTasks) throw agentXError("CONFIG_INVALID", TOO_MUCH_WORK, { reason: "too_much_work" });
   let openTasks = 0, awaitingTheirDecision = 0;
   for (const row of open) {
     const task = (await ctx.documentClient.send(new GetCommand({ TableName: ctx.tableName, Key: { pk: `DEVTASK#${row["taskId"] as string}`, sk: "META" }, ConsistentRead: true })) as { Item?: Record<string, unknown> }).Item;
@@ -533,7 +533,7 @@ async function removalPreview(ctx: CompanyMemberRouteContext, me: z.infer<typeof
   const projectGrants = [...new Set(used.filter((name) => inCompany.has(name) && !ownedProjects.includes(name)))].sort();
   let handOver: Awaited<ReturnType<typeof planHandOver>>;
   try { handOver = await planHandOver(handOverContext(ctx), { companyId, leaverId: personId, successorId, by: me.personId, removalId: "00000000-0000-4000-8000-000000000000", commit: false }); }
-  catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", TOO_MUCH_WORK) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
+  catch (error) { throw error instanceof HandOverTooBig ? agentXError("CONFIG_INVALID", TOO_MUCH_WORK, { reason: "too_much_work" }) : agentXError("RUNTIME_UNAVAILABLE", MEMBERS_UNAVAILABLE); }
   const [name, successorName] = await Promise.all([personName(ctx, personId), personName(ctx, successorId)]);
   return {
     personId, role: target.role, ...(name === undefined ? {} : { name }), openTasks, awaitingTheirDecision, ownedProjects, projectGrants,

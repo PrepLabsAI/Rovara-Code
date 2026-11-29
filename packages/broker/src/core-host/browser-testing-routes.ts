@@ -14,7 +14,7 @@
 //   - EVERY change, and the decision, is a LIVE company OWNER or ADMIN: read now for the route's own check and read again inside the decision. The project's own administrator, who the setup run lets manage commands, may NOT.
 //   - The audit record (naming the person and why) is written BEFORE the change: nothing changes when it cannot be written. Refusals are fixed words; nothing a caller sent is echoed; nothing is cached.
 //   - The old admin route keeps refusing a named company's e2e registration (broker.ts); this family is the way a company's policy is written, and it writes only through the candidate flow (apply.ts).
-import { AgentXError, agentXError, type AuditEvent, type AuditSink, type E2EReadyRuntimeProfile, type E2ESourceSnapshot, type ObjectStorage, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type E2EReadyRuntimeProfile, type E2ESourceSnapshot, type ObjectStorage, type OrgId } from "@agentx/contracts";
 import { z } from "zod";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { GateResult } from "../core/decisions/approval-gate.js";
@@ -62,7 +62,7 @@ export function isBrowserTestingPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", BROWSER_TESTING_WORDS.projectNotFound);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", BROWSER_TESTING_WORDS.unreadable);
 
@@ -97,7 +97,7 @@ function gateRefusal(result: Extract<GateResult, { status: "refused" }>): AgentX
 export async function routeHostedBrowserTesting(input: HostedBrowserTestingInput): Promise<BrokerResponse> {
   try {
     const match = PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!PROJECT_NAME.test(project)) throw notFound();
@@ -149,7 +149,7 @@ async function applyChange(deps: BrowserTestingDeps, input: { personId: string; 
     case "check": { const body = parseBody(CheckBodySchema, raw); await record("check", body.requestId); return await checkDraft(deps, project, personId, body); }
     case "discard": { const body = parseBody(SimpleBodySchema, raw); await record("discard", body.requestId); return await discardCandidate(deps, project, personId); }
     case "pause": case "resume": { const body = parseBody(SimpleBodySchema, raw); await record(input.action, body.requestId); return await setPaused(deps, project, personId, input.action === "pause", body.requestId); }
-    default: throw agentXError("NOT_FOUND", "route not found");
+    default: throw routeNotServed();
   }
 }
 

@@ -2,7 +2,7 @@ import { createHash, createSign } from "node:crypto";
 import { githubUserOfCode, userControlledInstallations, UserAuthorizationRefused, type ControlledInstallation } from "./user-authorization.js";
 import { DEPLOYMENT_STATES_OF_GITHUB } from "./events.js";
 import { findEvalWrapperPullRequestOn, openEvalWrapperPullRequestOn } from "./eval-wrapper-pr.js";
-import { DeploymentEnvironmentSchema, EVAL_WRAPPER_BRANCH_PATTERN, GitBranchNameSchema, HostRateLimitError, RECENT_COMMITS_MAX, RECENT_COMMIT_MESSAGE_MAX, ROVARA_CHECK_NAME, ROVARA_CHECK_TEXT_MAX, ROVARA_CHECK_TITLE_MAX, type RovaraCheckPayload, OrgIdSchema, PULL_REQUEST_BODY_MAX_CHARS, agentXError, GITHUB_DISCONNECTED_MESSAGE, createCandidateManifest, githubNotConnectedMessage, isSafeE2ESourcePath, redactText, type AgentXError, type DeploymentState, type E2ESourceSnapshot, type EvalWrapperPullRequestInput, type OrgId } from "@agentx/contracts";
+import { DeploymentEnvironmentSchema, EVAL_WRAPPER_BRANCH_PATTERN, WORKING_BRANCH_PATTERN, GitBranchNameSchema, HostRateLimitError, RECENT_COMMITS_MAX, RECENT_COMMIT_MESSAGE_MAX, ROVARA_CHECK_NAME, ROVARA_CHECK_TEXT_MAX, ROVARA_CHECK_TITLE_MAX, type RovaraCheckPayload, OrgIdSchema, PULL_REQUEST_BODY_MAX_CHARS, agentXError, GITHUB_DISCONNECTED_MESSAGE, createCandidateManifest, githubNotConnectedMessage, isSafeE2ESourcePath, redactText, type AgentXError, type DeploymentState, type E2ESourceSnapshot, type EvalWrapperPullRequestInput, type OrgId } from "@agentx/contracts";
 import type { RepositoryAccess, RepositoryCredential } from "../../../repository-access.js";
 import type { ReadBudget as GithubMergeReadBudget } from "@agentx/contracts"; // L7a: the port's read allowance, not an aws/ module (same shape)
 import { isAllowedLogAddress, logTail, readLogEnd } from "../../../github-job-log.js";
@@ -2300,7 +2300,7 @@ export class GitHubAppCredentialProvider {
 
   /** The commit a branch points at now, as GitHub says; throws when the branch does not exist. */
   async getBranchHead(repositoryUrl: string, branch: string, scope: GitHubTokenScope): Promise<string> {
-    if (!/^agentx\/[0-9a-f-]{36}$/iu.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
+    if (!WORKING_BRANCH_PATTERN.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
     const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
     const token = await this.createInstallationToken(repository, { contents: "read" }, scope);
     const response = await this.fetchImplementation(
@@ -2318,7 +2318,7 @@ export class GitHubAppCredentialProvider {
 
   /**
    * The commit a repository's branch points at now, for any ordinary branch name (a project's default branch), as GitHub says; throws when the branch does not exist.
-   * `getBranchHead` is for Rovara's own `agentx/*` branches only.
+   * `getBranchHead` is for Rovara's own working branches only (`WORKING_BRANCH_PATTERN`: `rovara/<short-name>-<hex>`, and the legacy `agentx/<uuid>`).
    */
   async getDefaultBranchHead(repositoryUrl: string, branch: string, scope: GitHubTokenScope): Promise<string> {
     if (!GitBranchNameSchema.safeParse(branch).success) throw agentXError("CONFIG_INVALID", "branch name is invalid");

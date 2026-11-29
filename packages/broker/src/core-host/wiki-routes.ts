@@ -15,7 +15,7 @@
 //  - A repository no longer in the project (removed, whichever path removed it) has its pages and every cross-repo page naming it deleted before the read (`pruneRepositories`).
 //  - People never see a stored quote, a flag's author or reason, or a claim id's text beyond the claim: the answers are built field by field and parsed with the contract's strict schemas.
 //  - Refusals are fixed words; nothing a caller sent is echoed, and a store fault is a fixed 503.
-import {
+import { routeNotServed, errorBody,
   WIKI_LIMITS, WIKI_PAGE_NOT_FOUND, WIKI_PROJECT_NOT_FOUND, WIKI_TRUST_LINE, WIKI_UNAVAILABLE, WikiIndexResponseSchema, WikiPageIdSchema, WikiPageResponseSchema, WikiProjectSchema, WikiSearchResponseSchema, WikiSourcesResponseSchema,
   AgentXError, TEAM_LESSONS_NOTE, TeamLessonsAnswerSchema, agentXError, redactText, stripHiddenCharacters, type DocumentStore, type OrgId, type TeamLessonsAnswer, type WikiIndexResponse, type WikiToolsOff, type WikiPageResponse, type WikiSourcesResponse, type WikiStore,
 } from "@agentx/contracts";
@@ -77,7 +77,7 @@ export function isWikiPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const projectNotFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_PROJECT_NOT_FOUND);
 const pageNotFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_PAGE_NOT_FOUND);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", WIKI_UNAVAILABLE);
@@ -93,7 +93,7 @@ async function mayRead(input: HostedWikiInput, project: string): Promise<boolean
 export async function routeHostedWiki(input: HostedWikiInput): Promise<BrokerResponse> {
   try {
     const match = input.request.method === "GET" ? WIKI_PATH.exec(input.path) : null;
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw projectNotFound(); }
     if (!WikiProjectSchema.safeParse(project).success) throw projectNotFound();
@@ -215,7 +215,7 @@ async function sourcesAnswer(store: WikiStore, project: string, pageId: string):
 /** Lead 4 L4-LP3W: the page's area and the team's lessons an agent is told there. A page about no single area, or a company with no lessons wired, answers an empty list (or the route is not found when lessons are not wired). */
 async function lessonsAnswer(input: HostedWikiInput, store: WikiStore, project: string, pageId: string): Promise<TeamLessonsAnswer | undefined> {
   const deps = input.wiring.lessonsOf?.(input.companyId);
-  if (deps === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps === undefined) throw routeNotServed();
   const read = await guarded(async () => await store.readPage(project, pageId, "person"));
   if (read === undefined) return undefined;
   const citedPaths = read.page.claims.flatMap((claim) => claim.citations.map((citation) => citation.path)).slice(0, 200);

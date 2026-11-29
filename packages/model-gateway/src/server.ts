@@ -136,7 +136,7 @@ export interface RouteCall {
 }
 export interface UsageReader { actualInputTokens?(): number | undefined; /** How far a stream got (failed-call.ts). */ progress?(): StreamProgress; push(bytes: Uint8Array): void; whole(value: unknown): void; finish(): TokenUsage | undefined }
 /** A fixed refusal a route answers before any money moves. */
-export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
+export interface RouteRefusal { ok: false; status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; /** W-STOP: the limit this refusal names (`task|person|project|upkeep|company|reviewer|stage`), sent as `error.limit` beside the unchanged words. A refusal that is not a spending limit has none. */ limit?: string; /** Logged with the refusal only; never sent. */ reason?: RefusedLogReason }
 /** Everything that differs between the agent route and the product route. The money core (hold, settle, deadline, scan) is shared. */
 export interface GatewayRoute {
   /** Saved source of this admitted call, when its adapter can pin the credential revision. */
@@ -220,7 +220,9 @@ const JSON_HEADERS = { "content-type": "application/json", "cache-control": "no-
 const PREFIX: Record<MeterItem, string> = { task: "Budget has been exceeded! Key=task", person: "ExceededBudget: User=person", project: "Budget has been exceeded! Project=project", company: "Budget has been exceeded! Team=company", upkeep: "Budget has been exceeded! Upkeep=project" };
 export const PRODUCT_ROUTE_PREFIX = "/v1/product/";
 /** DEC 254zzz41: a review call whose own worst-case cost is above the grant's ceiling. Before any hold; fixed words. */
-export const REVIEWER_CEILING_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 422, code: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer" });
+export const REVIEWER_CEILING_REFUSED: RouteRefusal = Object.freeze({ ok: false as const, status: 422, code: "budget_exceeded", message: "Budget has been exceeded! Key=reviewer", limit: "reviewer" });
+/** W-STOP: an error answer with the limit that stopped the call added beside its words (`error.limit`, additive: every other field is as it was). */
+const withLimit = (body: Readonly<Record<string, unknown>>, limit: string | undefined): Readonly<Record<string, unknown>> => (limit === undefined ? body : { ...body, error: { ...(body["error"] as object | undefined), limit } });
 /** The unbounded-image refusal (a 409 before any hold or send). Its own sentence: the shared "AI source or price changed" wording would mislead here. */
 const UNBOUNDED_IMAGE_REFUSED_MESSAGE = "This image can't be priced (only inline png, jpeg, gif or webp up to the size limit can be sent). Send it inline or leave it out.";
 /** The agent route's refusal in company-key mode when the company has no usable AI key connected (DEC 236). Fixed words. */
@@ -746,11 +748,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     return { event: "refused", code: logCode(type), status, ...(refusedUpstream === undefined ? {} : { upstreamStatus: refusedUpstream }), ...(refusedCap === undefined ? {} : { cap: refusedCap }), ...(route === undefined ? {} : { route: route.purpose ?? (route.product ? "product" as const : "agent" as const) }), ...(payer !== undefined && PAYER.test(payer) ? { payer } : {}), ...(refusedReason === undefined ? {} : { reason: refusedReason }) };
   };
   let notFoundAt: Pick<RefusedLog, "method" | "path" | "query"> | undefined;
-  const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}) => {
+  const respond = async (status: number, type: string, message: string, extra: Readonly<Record<string, string>> = {}, limit?: string) => {
     refusedCode = type;
     if (head) { sink.destroy(); return; }
     head = true; sink.head(status, { ...JSON_HEADERS, ...extra });
-    await wait(sink.write(Buffer.from(JSON.stringify(route?.refusalBody?.(type, message) ?? { error: { type, message } })))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
+    await wait(sink.write(Buffer.from(JSON.stringify(withLimit(route?.refusalBody?.(type, message) ?? { error: { type, message } }, limit))))); sink.end(); log(notFoundAt === undefined ? refusedLine(type, status) : { ...refusedLine(type, status), ...notFoundAt });
   };
   try {
     if (request.method === "GET" && request.url === "/healthz") { head = true; sink.head(200, JSON_HEADERS); await wait(sink.write(Buffer.from(JSON.stringify({ ok: true, ...(deps.runPriceReady?.() === undefined ? {} : { runPrice: { version: 1, admissionVersion: 1, snapshotVersion: deps.runPriceReady() } }) })))); sink.end(); return; }
@@ -826,11 +828,11 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const legacyBedrock = customerBedrock && !route.product && claims.runPrice === undefined;
     const legacyWhy: RunPriceRefusedReason | undefined = !legacyBedrock ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : providerPrice.estimated || price.estimated ? "price_estimated" : usageEstimated(price, { input: inputCeiling, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) ? "price_usage_estimated" : price.operatorReview ? "price_operator_review" : route.meter.settleV2 === undefined ? "settlement_unavailable" : undefined;
     if (legacyWhy !== undefined) {
-      if (claims.reviewer !== undefined) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message); return; }
+      if (claims.reviewer !== undefined) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
       await priceRefused(legacyWhy); return;
     }
     // Unsafe reviews get their own refusal even with a signed price; genuine stale authorizations still use the guard below.
-    if (customerBedrock && claims.reviewer !== undefined && (!guarded.inputBounded || guarded.media !== undefined || price.estimated || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message); return; }
+    if (customerBedrock && claims.reviewer !== undefined && (!guarded.inputBounded || guarded.media !== undefined || price.estimated || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
     if (guarded.images !== undefined && !guarded.inputBounded) { await priceRefused("image_unbounded", UNBOUNDED_IMAGE_REFUSED_MESSAGE); return; }
     const basis = claims.runPrice === undefined ? undefined : deps.prices?.quoteBasis?.(route.provider, guarded.model);
     const basisWhy: RunPriceRefusedReason | undefined = claims.runPrice === undefined ? undefined : !guarded.inputBounded ? "input_unbounded" : guarded.media !== undefined ? "media_unsupported" : price.estimated && !price.knownTokenPrice ? "price_estimated" : basis === undefined ? "price_basis_missing" : basis.hash !== claims.runPrice.snapshotHash ? "snapshot_mismatch" : basis.version !== claims.runPrice.snapshotVersion ? "snapshot_version_mismatch" : undefined;
@@ -851,13 +853,13 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // Capture the admitted policy: expiry during the call cannot remove enforcement.
     cacheWritesForbidden = route.provider === "openrouter" && openRouterPolicy(guarded.model, now(), deps.openRouterTariffs)?.cacheWriteBasis === "never_requested_enforced";
     let caps = await wait(route.caps(scope, claims, controller.signal));
-    if ((caps as RouteRefusal).ok === false) { const refused = caps as RouteRefusal; await respond(refused.status, refused.code, refused.message, refused.headers); return; }
+    if ((caps as RouteRefusal).ok === false) { const refused = caps as RouteRefusal; await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); return; }
     if (!validCaps(caps)) { await respond(503, "unavailable", "model access unavailable"); return; }
     // Nightly upkeep AI (L4-E): the project's upkeep cap joins the call's rows before the hold, so the call is checked BEFORE it is sent.
     const upkeep = isUpkeepCall(route, claims);
     if (upkeep) {
       const withCap = await wait(withUpkeepCap(caps, deps.upkeep, claims, controller.signal));
-      if ("ok" in withCap) { await respond(withCap.status, withCap.code, withCap.message, withCap.headers); return; }
+      if ("ok" in withCap) { await respond(withCap.status, withCap.code, withCap.message, withCap.headers, withCap.limit); return; }
       caps = withCap;
     }
     let estimate: number;
@@ -885,7 +887,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // Bedrock reviews retain session authorization/debits, but meter each call with its own receipt and source slot.
     // REVIEW-1 M1: nothing may settle a review above its hold: no estimated price, no tier the request can reach whose rates are derived or uncertain (usageEstimated, at the most tokens the request's bytes can be), no unbounded input, and no source
     // whose provider reports its own cost (OpenRouter), which is a source Code never lists for reviews (reviewerProviderOf) but could be saved within the grant's 120 s.
-    if (grant !== undefined && (overrunCapable || route.provider === "openrouter" || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) || estimate > Math.floor(grant.ceilingUsd * 1_000_000))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message); return; }
+    if (grant !== undefined && (overrunCapable || route.provider === "openrouter" || usageEstimated(price, { input: inputBytes, output: guarded.maxTokens, cacheRead: 0, cacheWrite: 0 }) || estimate > Math.floor(grant.ceilingUsd * 1_000_000))) { await respond(REVIEWER_CEILING_REFUSED.status, REVIEWER_CEILING_REFUSED.code, REVIEWER_CEILING_REFUSED.message, REVIEWER_CEILING_REFUSED.headers, REVIEWER_CEILING_REFUSED.limit); return; }
     // The grant's own lifetime and binding, and the model the request names, are pure: checked BEFORE anything is read or held (the claim itself comes later).
     // A ceiling hold can only fund calls on the source and accounting mode that opened it. Old/incompatible sessions
     // take a fresh hold below, then fail the store's atomic binding check; the unused hold is settled once in finally.
@@ -920,9 +922,9 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         await respond(429, "busy", OVERRUN_BUSY_MESSAGE, { "retry-after": String(OVERRUN_BUSY_RETRY_SECONDS) });
       } else if (reserved.reason === "busy") { refusedReason = "meter_busy"; await respond(503, "unavailable", "model access unavailable"); }
       else if (reserved.held) await respond(429, "budget_held", "budget is held by another call", { "retry-after": "2" });
-      else if (route.capRefusal !== undefined) { const refused = await wait(route.capRefusal({ reason: reserved.reason, item: reserved.item }, scope, caps, estimate, controller.signal)); refusedCap = reserved.item; await respond(refused.status, refused.code, refused.message, refused.headers); }
-      else if (upkeep && reserved.item === "upkeep") { refusedCap = reserved.item; const refused = upkeepRefusal(caps, estimate); await respond(refused.status, refused.code, refused.message, refused.headers); }
-      else { refusedCap = reserved.item; await respond(422, "budget_exceeded", route.prefix[reserved.item]); }
+      else if (route.capRefusal !== undefined) { const refused = await wait(route.capRefusal({ reason: reserved.reason, item: reserved.item }, scope, caps, estimate, controller.signal)); refusedCap = reserved.item; await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); }
+      else if (upkeep && reserved.item === "upkeep") { refusedCap = reserved.item; const refused = upkeepRefusal(caps, estimate); await respond(refused.status, refused.code, refused.message, refused.headers, refused.limit); }
+      else { refusedCap = reserved.item; await respond(422, "budget_exceeded", route.prefix[reserved.item], {}, reserved.item); }
       return;
     }
     if (grant === undefined || customerReview) reservation = reserved.reservation;

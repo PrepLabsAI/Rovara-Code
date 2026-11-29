@@ -1,0 +1,43 @@
+// W-PREP: what the task's own preparation said about the project's setup (`TaskRecord.setupOutcome`, kept from the prepare result by `handlePrepareEnded`), read where it is used: the pull request's "Test setup" section,
+// the one-line task notice, and the auto-fix signal `setupFailedInTask`. Pure: it reads the stored record only, so no read fails a description or a task view.
+import { PREPARE_BEST_EFFORT_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupOutcomePullRequestLine, type AutoFixFacts, type SetupOutcome } from "@agentx/contracts";
+
+/** Anything that carries the task's stored outcome (a task record, a view of one). */
+type WithOutcome = { setupOutcome?: SetupOutcome | undefined };
+
+/** The stored outcome, read tolerantly like the worker's result (a reason or a shape this release does not know never prints "undefined"; an unreadable record that is present reads as the generic "did not finish", never as nothing). */
+const storedOutcome = (task: WithOutcome): SetupOutcome | undefined => readSetupOutcomeOrUnfinished(task.setupOutcome);
+
+/** The lines the pull request's "Test setup" section carries about this task's own preparation (none when the setup and the test commands passed, or when no outcome was reported). */
+export const prepareLinesOf = (task: WithOutcome): readonly string[] => {
+  const line = setupOutcomePullRequestLine(storedOutcome(task));
+  return line === undefined ? [] : [line];
+};
+
+/** The facts the auto-fix policy reads from the task's own preparation: a setup step that failed or ran out of time makes the failures of the checks that need it the environment's, not the agent's. */
+export const setupOutcomeFacts = (task: WithOutcome): Pick<AutoFixFacts, "setupFailedInTask"> => (setupFailedIn(storedOutcome(task)) ? { setupFailedInTask: true } : {});
+
+/** The one-line task notice ("Setup did not finish; work continues."), through the line the setup re-check already uses on the task view. Only a setup that did not finish says it. */
+export const setupOutcomeNotice = (task: WithOutcome): string | undefined => (setupFailedIn(storedOutcome(task)) ? SETUP_UNFINISHED_NOTICE : undefined);
+
+/** The setup outcome a prepare result carries, read tolerantly (a field present but unreadable is the generic "did not finish": the worker said something went wrong), as a field to spread into the step outcome. */
+export const setupOfResult = (result: unknown): { setup?: SetupOutcome } => {
+  const setup = readSetupOutcomeOrUnfinished((result as { setupOutcome?: unknown } | undefined)?.setupOutcome);
+  return setup === undefined ? {} : { setup };
+};
+
+/** The fields the pull request's "Test setup" section takes from the task and the re-check's own line: the re-check's line (when there is one) and what the task's own preparation could not do (when it could not). */
+export const setupContextOf = (task: WithOutcome, setupLine: string | undefined): { setupLine?: string; prepareLines?: readonly string[] } => {
+  const prepareLines = prepareLinesOf(task);
+  return { ...(setupLine === undefined ? {} : { setupLine }), ...(prepareLines.length === 0 ? {} : { prepareLines }) };
+};
+
+/**
+ * A worker that does not list `prepare.bestEffort.v1` would refuse the prepare payload's `setupMode` field (its schema is strict): it is dropped for that worker, which keeps today's strict preparation (an older worker,
+ * during a rollout only), and the drop is logged. Only a preparation carries the field.
+ */
+export function withoutUnsupportedSetupMode(kind: string, payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (kind !== "prepare" || payload["setupMode"] === undefined || features.includes(PREPARE_BEST_EFFORT_FEATURE)) return;
+  delete payload["setupMode"];
+  log({ event: "prepare_best_effort_dropped_unsupported_worker" });
+}

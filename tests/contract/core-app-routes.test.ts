@@ -194,11 +194,11 @@ function spyEntry(reply: (request: BrokerRequest) => BrokerResponse | undefined 
 }
 
 describe("the core's /v1/app routes, switch off (no core entry)", () => {
-  it("answers every row 'route not found' on the core's route, before reading anything", async () => {
+  it("answers every row 'route not found' (reason route_not_served) on the core's route, before reading anything", async () => {
     await setUp(undefined);
     const send = vi.spyOn(db, "send");
     for (const route of APP_ROUTES) {
-      expect(await call(route.method, sample(route.path), await cli()), `${route.method} ${route.path}`).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found" } } });
+      expect(await call(route.method, sample(route.path), await cli()), `${route.method} ${route.path}`).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
     }
     expect(send).not.toHaveBeenCalled();
   });
@@ -213,7 +213,7 @@ describe("the core's /v1/app routes, switch on (a core entry)", () => {
     const send = vi.spyOn(db, "send");
     for (const authorization of [undefined, await cli()]) {
       for (const [method, path] of [["GET", "/v1/app/triggers"], ["POST", "/v1/app/sessions/s1/ask"], ["PUT", "/v1/app/projects/payments/playbook"], ["GET", "/v1/app/people/p1/erase"], ["GET", "/v1/app/"]] as const) {
-        expect(await call(method, path, authorization), `${method} ${path}`).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found" } } });
+        expect(await call(method, path, authorization), `${method} ${path}`).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
       }
       // The core's route never reaches the developer API or anything else.
       for (const path of ["/v1/dev/projects", "/v1/admin/changes", "/v1/internal/workspaces/w/operations/o/result"]) expect((await call("GET", path, authorization)).status, path).toBe(404);
@@ -223,7 +223,7 @@ describe("the core's /v1/app routes, switch on (a core entry)", () => {
   });
 
   it("refuses a path the URL parser would read differently (never matched two ways)", async () => {
-    expect(await call("GET", "/v1/app\\script-tokens", await cli())).toMatchObject({ status: 404, body: { error: { message: "route not found" } } });
+    expect(await call("GET", "/v1/app\\script-tokens", await cli())).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
     expect(await call("POST", "/v1/app/people/p1/..%2Ferase", await cli())).toMatchObject({ status: 404 });
     expect(spy.seen).toEqual([]);
   });
@@ -236,10 +236,10 @@ describe("the core's /v1/app routes, switch on (a core entry)", () => {
     expect(spy.seen).toEqual([]);
   });
 
-  it("answers 'route not found' when the core does not serve the path, and passes the core's refusals through as they are", async () => {
+  it("answers 'route not found' (reason route_not_served) when the core does not serve the path, and passes the core's refusals through as they are", async () => {
     spy = spyEntry((request) => request.path.startsWith("/v1/app/decisions") ? { statusCode: 404, headers: {}, body: JSON.stringify({ error: { code: "NOT_FOUND", message: NOT_ON_THE_CORE_YET } }) } : undefined);
     await setUp(spy.entry);
-    expect(await call("GET", "/v1/app/sessions", await cli())).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found" } } });
+    expect(await call("GET", "/v1/app/sessions", await cli())).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", message: "route not found", reason: "route_not_served" } } });
     expect(await call("GET", "/v1/app/decisions", await cli())).toMatchObject({ status: 404, body: { error: { message: NOT_ON_THE_CORE_YET } } });
   });
 

@@ -188,6 +188,16 @@ describe("the run's own spend and its stop", () => {
     expect(Math.ceil(dearest * 100 - 1e-9)).toBeLessThanOrEqual(73);
   });
 
+  it("W-STOP: a run the gateway stopped at the company's month ends budget_used naming that limit (not the run's own); the run's own ceiling names none", async () => {
+    const price: ModelPrice = { inputPerMTok: 10, outputPerMTok: 50 };
+    const gateway = await world({ turns: [{ stopReason: "error", errorMessage: budgetExhaustedMarker("org"), empty: true }], price, budgetCents: 5_000, reportedCost: 0.01 });
+    expect((await runSetupAgent(gateway.input)).setupRunSummary).toMatchObject({ stop: "budget_used", limit: "org" });
+    const own = await world({ turns: [{}], price: GATEWAY });
+    const ownSummary = (await runSetupAgent(own.input)).setupRunSummary;
+    expect(ownSummary.stop).toBe("budget_used");
+    expect(ownSummary).not.toHaveProperty("limit");
+  });
+
   it("a call that BEGAN streaming and failed with NO usage counts the whole reserve as spent (the gateway may have settled it)", async () => {
     const price: ModelPrice = { inputPerMTok: 10, outputPerMTok: 50 };
     // The first turn's reserve: (20,000 + 0 + 1,024) x $20 + 8,192 x $50 = 83.0 cents, so 84.

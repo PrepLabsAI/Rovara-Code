@@ -1,6 +1,6 @@
 // What the task flow does when a setup run's operation ends: the broker reads the worker's answer again, keeps the run's result on the task (once), and gives the run's workspace, machine and slot back.
 // Idempotent: a repeat of the worker's result runs this again and finds the result kept.
-import { change, metaRepositoryOf, when } from "@agentx/contracts";
+import { change, metaRepositoryOf, when, type Stop } from "@agentx/contracts";
 import { closeLoadedTask } from "../task-flow/close.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { StepOutcome } from "../task-flow/outcome.js";
@@ -26,14 +26,14 @@ export async function setupRepositoriesOf(deps: Pick<TaskFlowDeps, "projects">, 
 
 export async function endSetupAgentTask(
   deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord,
-  ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; outcome?: StepOutcome | undefined },
+  ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; stop?: Stop | undefined; outcome?: StepOutcome | undefined },
 ): Promise<void> {
   const now = iso(deps);
   // The task is read again: a Stop pressed after the caller read it is on the record, and the stop decides how the run ended.
   const fresh = (await readTask(deps, task.taskId)) ?? task;
   const repositories = (await setupRepositoriesOf(deps, fresh)) ?? { names: [], urls: {} };
   const result = ended.outcome?.kind === "setup-run" ? ended.outcome.result : undefined;
-  const recorded = await recordSetupAgentEnd(deps, fresh, operation, { status: ended.status, result, error: ended.error, repositories }, now);
+  const recorded = await recordSetupAgentEnd(deps, fresh, operation, { status: ended.status, result, error: ended.error, stop: ended.stop, repositories }, now);
   // N0 (DEC 254zzz495): one summary line for the run, written once (the first end; a repeat of the worker's result finds the result kept and writes nothing).
   if (recorded && fresh.agentRunEnd === undefined) await logSetupRunEnded(deps, fresh);
   // The run is over: its workspace, machine and slot go back. The record of what it learned stays.

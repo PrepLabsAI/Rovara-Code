@@ -77,6 +77,7 @@ export function gatewayModelSelectionSeams(input: { offered: OfferedModelsView; 
   return {
     async servable() { return (await input.offered.list()).map((entry) => agentModelIdentity(entry.model)); },
     async canServe(model) { try { return (await onList(model)) !== undefined; } catch { return false; } },
+    async listUnreadable() { try { await input.offered.list(); return false; } catch { return true; } },
     async installModel() { return agentModelIdentity(await input.defaultModel()); },
     async route(model) { try { const name = await onList(model); return name === undefined ? undefined : gatewayRouteOf(name, (await input.offered.list()).find(entry => entry.model === name)); } catch { return undefined; } },
   };

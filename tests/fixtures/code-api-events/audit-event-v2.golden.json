@@ -1,0 +1,66 @@
+[
+  {
+    "v": 2,
+    "id": "evt_task_started_0001",
+    "company": "co_alpha1",
+    "time": "2026-11-29T10:15:30.123Z",
+    "action": "task.started",
+    "outcome": { "result": "success" },
+    "actor": { "type": "person", "id": "person_a1", "display": "A. Example" },
+    "runId": "run_0001",
+    "targets": [{ "type": "task", "id": "task_0001", "display": "Fix the date format" }],
+    "scope": { "project": "web-app", "task": "task_0001" },
+    "client": { "kind": "web", "requestId": "req_0001" },
+    "correlationId": "corr_0001"
+  },
+  {
+    "v": 2,
+    "id": "evt_task_start_refused_0002",
+    "company": "co_alpha1",
+    "time": "2026-11-29T10:16:00.000Z",
+    "action": "task.start_refused",
+    "outcome": { "result": "denied", "reason": "spend_stop_reached" },
+    "actor": { "type": "api_key", "id": "key_0001", "display": "CI key" },
+    "onBehalfOf": { "type": "person", "id": "person_a1", "display": "A. Example" },
+    "targets": [{ "type": "project", "id": "web-app" }],
+    "scope": { "project": "web-app" },
+    "client": { "kind": "api", "requestId": "req_0002" }
+  },
+  {
+    "v": 2,
+    "id": "evt_setup_limits_changed_0003",
+    "company": "co_alpha1",
+    "time": "2026-11-29T11:00:00.500Z",
+    "action": "setup.limits_changed",
+    "outcome": { "result": "success" },
+    "actor": { "type": "person", "id": "person_a2" },
+    "approvedBy": [{ "type": "person", "id": "person_a1", "display": "A. Example" }],
+    "targets": [{ "type": "project", "id": "web-app" }],
+    "scope": { "project": "web-app" },
+    "change": { "key": "setup.limits.minutes", "before": 30, "after": 45 },
+    "client": { "kind": "cli" }
+  },
+  {
+    "v": 2,
+    "id": "evt_script_token_created_0004",
+    "company": "co_alpha1",
+    "time": "2026-11-29T11:05:00.000Z",
+    "action": "script_token.created",
+    "outcome": { "result": "success" },
+    "actor": { "type": "person", "id": "person_a1" },
+    "targets": [{ "type": "script_token", "id": "tok_0001" }],
+    "change": { "key": "script_token.value", "sensitive": true, "fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" },
+    "client": { "kind": "web", "requestId": "req_0004" }
+  },
+  {
+    "v": 2,
+    "id": "evt_task_stop_requested_0005",
+    "company": "co_alpha1",
+    "time": "2026-11-29T12:00:00.000Z",
+    "action": "task.stop_requested",
+    "outcome": { "result": "failure", "reason": "already_finished" },
+    "actor": { "type": "system", "id": "idle-watch" },
+    "targets": [{ "type": "task", "id": "task_0002" }],
+    "scope": { "task": "task_0002" }
+  }
+]

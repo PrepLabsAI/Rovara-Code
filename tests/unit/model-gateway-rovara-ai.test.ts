@@ -214,7 +214,7 @@ describe("agent route: Rovara's AI (DEC 240)", () => {
     g.choices.saved.set(cidA, "rovara");
     const sink = await call(g.deps);
     expect(sink.status).toBe(422);
-    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company" });
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company", limit: "company" });
     expect(g.bedrockSent).toEqual([]);
     expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
   });

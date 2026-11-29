@@ -241,7 +241,7 @@ describe("(b) inside the task's dollar limit and the company's cap", () => {
     const g = gateway({ grants: spy.store });
     const sink = await call(g.deps, requestBody, grant({ reviewer: { kind: "second_review", slot: "second_review", ceilingUsd: 0.000001 } }));
     expect(sink.status).toBe(REVIEWER_CEILING_REFUSED.status);
-    expect(JSON.parse(sink.text())).toEqual({ error: { type: "budget_exceeded", message: REVIEWER_CEILING_REFUSED.message } });
+    expect(JSON.parse(sink.text())).toEqual({ error: { type: "budget_exceeded", message: REVIEWER_CEILING_REFUSED.message, limit: "reviewer" } });
     expect(g.keySent).toEqual([]);
     await nothingHeld(g.meter);
     // Nothing was claimed either.
@@ -683,7 +683,7 @@ describe("the tier_review kind", () => {
     const g = gateway({ grants: spy.store });
     const sink = await call(g.deps, requestBody, tier({}, 0.000001));
     expect(sink.status).toBe(REVIEWER_CEILING_REFUSED.status);
-    expect(JSON.parse(sink.text())).toEqual({ error: { type: "budget_exceeded", message: REVIEWER_CEILING_REFUSED.message } });
+    expect(JSON.parse(sink.text())).toEqual({ error: { type: "budget_exceeded", message: REVIEWER_CEILING_REFUSED.message, limit: "reviewer" } });
     expect(g.keySent).toEqual([]);
     await nothingHeld(g.meter);
     expect(spy.claimed).toEqual([]);
@@ -759,7 +759,7 @@ describe("the tier_review kind", () => {
     h.deps.agentAi = { ...h.deps.agentAi!, rovara };
     const over = await call(h.deps, requestBody, tier({ runPrice }, 0.000001));
     expect(over.status).toBe(REVIEWER_CEILING_REFUSED.status);
-    expect(JSON.parse(over.text())).toEqual({ error: { type: "budget_exceeded", message: REVIEWER_CEILING_REFUSED.message } });
+    expect(JSON.parse(over.text())).toEqual({ error: { type: "budget_exceeded", message: REVIEWER_CEILING_REFUSED.message, limit: "reviewer" } });
     expect(h.bedrockSent).toEqual([]); expect(spy2.claimed).toEqual([]);
     await nothingHeld(h.meter);
   });

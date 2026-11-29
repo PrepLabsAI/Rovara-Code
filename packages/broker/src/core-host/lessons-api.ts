@@ -40,7 +40,7 @@
 //     the write for the mode and a retire request (no record, no change).
 //   - A person's erased words never come back: reasons are fixed words, people are named live (an erased person is "a former member"), and an erased person's retire request is never listed.
 //   - Refusals are fixed words; nothing a caller sent is echoed.
-import { AgentXError, AgentXNameSchema, LEARNING_SOURCE_KEYS, LearningSourcePauseBodySchema, OrgIdSchema, OrgRoleSchema, ROVARA_SKILL_DESCRIPTION_MAX, ROVARA_SKILL_NAME, agentXError, companyScoped, type OrgId, type OrgRole, type ProjectRole } from "@agentx/contracts";
+import { AgentXError, AgentXNameSchema, LEARNING_SOURCE_KEYS, routeNotServed, LearningSourcePauseBodySchema, OrgIdSchema, OrgRoleSchema, ROVARA_SKILL_DESCRIPTION_MAX, ROVARA_SKILL_NAME, agentXError, companyScoped, type OrgId, type OrgRole, type ProjectRole } from "@agentx/contracts";
 import { z } from "zod";
 import { approveLesson, rejectLesson, retireByPerson, type ApprovalFailure } from "../lessons/approve.js";
 import { SKILL_STEPS_MAX, approveSkill, draftSkillFromLesson, editSkill, listSkills, mayDecideSkills, readSkill, retireSkill, type SkillDeps } from "../lessons/skills.js";
@@ -87,7 +87,6 @@ export const NOT_FOR_SCRIPT_TOKENS = "A script token cannot do that.";
 const SIGN_IN_AGAIN = "Sign in again.";
 const UNAVAILABLE = "Rovara can't read lessons right now. Try again.";
 const NOT_RECORDED = "That could not be recorded, so nothing was changed. Try again.";
-const ROUTE_NOT_FOUND = "route not found";
 
 export const LESSON_API_MODES = ["off", "suggest", "auto"] as const;
 export type LessonApiMode = (typeof LESSON_API_MODES)[number];
@@ -318,13 +317,13 @@ function parseLessonsRoute(request: LessonsApiRequest): ParsedLessonsRoute {
   // Lessons phase 4 (`lessons-graduation.ts`): its paths are tried first (`tidy` and `check-drafts` would otherwise read as a lesson id); it shares everything below up to the roster check.
   const graduation = LESSONS_GRADUATION_API.exec(request.path);
   const match = graduation ?? LESSONS_API.exec(request.path);
-  if (match === null) throw notFound(ROUTE_NOT_FOUND);
+  if (match === null) throw routeNotServed();
   const [, rawProject, fixed, rawLesson, action, rawTask, rawTaskLesson, , rawSource, rawSkill, skillAction] = graduation === null ? match : [match[0], match[1]] as unknown as typeof match;
   const method = request.method;
   // The skills paths (`skills`, `skills/{name}`, `skills/{name}/approve|retire`) and the lesson's `skill` action are the skill routes.
   const skillsPath = SKILLS_PATH.test(request.path);
   const route = resolveRouteName(graduation, skillsPath, fixed, action, rawTask, rawTaskLesson, rawSource, rawSkill, skillAction);
-  if (graduation === null && !isMethodAllowed(route, method)) throw notFound(ROUTE_NOT_FOUND);
+  if (graduation === null && !isMethodAllowed(route, method)) throw routeNotServed();
   return { graduation, route, method, rawProject: rawProject!, rawLesson, action, rawTask, rawTaskLesson, rawSource, rawSkill };
 }
 
@@ -512,7 +511,7 @@ async function handleSkillRoute(ctx: LessonsContext, request: LessonsApiRequest,
   if (parsed.route === "skills") return await handleSkillsList(ctx, request, skillDeps);
   if (parsed.route === "skill") return await handleSkillDraft(ctx, request, parsed.rawLesson, skillDeps);
   const skillName = parsed.rawSkill;
-  if (skillName === undefined) throw notFound(ROUTE_NOT_FOUND);
+  if (skillName === undefined) throw routeNotServed();
   if (parsed.route === "skill-edit") return await handleSkillEdit(ctx, request, skillName, skillDeps);
   if (parsed.route === "skill-approve") return await handleSkillApprove(ctx, request, skillName, skillDeps);
   bodyOf(EmptyBody, request.body, "retiring a skill takes no fields");
@@ -564,7 +563,7 @@ async function handleAreas(ctx: LessonsContext, request: LessonsApiRequest): Pro
 
 async function handleLearningSource(ctx: LessonsContext, request: LessonsApiRequest, rawSource: string | undefined): Promise<unknown> {
   const sourceKey = SOURCE_KEY.safeParse(rawSource);
-  if (!sourceKey.success) throw notFound(ROUTE_NOT_FOUND);
+  if (!sourceKey.success) throw routeNotServed();
   const body = bodyOf(LearningSourcePauseBodySchema, request.body, "pause takes paused: true or false");
   if (!(await ctx.mayChange())) throw agentXError("FORBIDDEN", SOURCE_NEEDS_ADMIN);
   let outcome: Awaited<ReturnType<typeof setLearningSourcePause>>;

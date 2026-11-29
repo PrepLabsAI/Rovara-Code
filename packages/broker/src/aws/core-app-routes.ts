@@ -9,7 +9,7 @@
 //     the person's level, grant or role on every act (DEC 254zzz73: no step-up).
 //   - answers anything the core's handlers throw (a runtime or registry that cannot be built) with fixed words and a log line naming only the error's kind.
 // Where no core is wired the deployment builds no entry at all, so the developer API answers every /v1/app/* path "route not found" and reads nothing.
-import { NOT_IN_A_COMPANY_MESSAGE } from "@agentx/contracts";
+import { errorBody, NOT_IN_A_COMPANY_MESSAGE } from "@agentx/contracts";
 import { MEMBERSHIP_READ_FAILED_WORDS } from "../core/membership-read.js";
 import type { DeployedCaller, SlackThreadAnswer, SlackThreadAnswerInput } from "../core-host/dev-routes.js";
 import type { PersonEraseCaller } from "../core-host/person-erase-route.js";
@@ -45,7 +45,7 @@ export interface CoreAppEntryOptions {
   log: (entry: Record<string, unknown>) => void;
 }
 
-const answer = (statusCode: number, code: string, message: string): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ error: { code, message } }) });
+const answer = (statusCode: number, code: string, message: string): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(errorBody({ code, message })) });
 
 export function coreAppEntryFrom(options: CoreAppEntryOptions): CoreAppEntry {
   const answerForSlackThread = options.routes.answerForSlackThread;

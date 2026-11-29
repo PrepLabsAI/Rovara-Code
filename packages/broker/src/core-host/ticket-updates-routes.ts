@@ -13,7 +13,7 @@
 //   - The same request id with the same settings is one act (the store answers what is saved); the same id with other settings is refused. A save is conditional on the revision read.
 //   - The audit record (naming the person, why they were allowed, and the level asked for) is written BEFORE the row: nothing changes when it cannot be written. Refusals are fixed words.
 import { createHash } from "node:crypto";
-import { AgentXError, TicketUpdatesPutBodySchema, WikiProjectSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, TicketUpdatesPutBodySchema, WikiProjectSchema, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { readTicketUpdates, readWriteAccess, saveTicketUpdates } from "../core/ticket-updates/settings.js";
@@ -54,7 +54,7 @@ export function isTicketUpdatesPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", TICKET_UPDATES_WORDS.projectNotFound);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", TICKET_UPDATES_WORDS.unreadable);
 
@@ -73,7 +73,7 @@ function putBodyOf(request: BrokerRequest) {
 export async function routeHostedTicketUpdates(input: HostedTicketUpdatesInput): Promise<BrokerResponse> {
   try {
     const match = TICKET_UPDATES_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw notFound();
@@ -95,7 +95,7 @@ export async function routeHostedTicketUpdates(input: HostedTicketUpdatesInput):
       } catch { throw unavailable(); }
     };
     if (input.request.method === "GET") return json(200, await view());
-    if (input.request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "PUT") throw routeNotServed();
     if (!isManage(standing)) throw agentXError("FORBIDDEN", TICKET_UPDATES_WORDS.notAllowed);
     const body = putBodyOf(input.request);
     const basis: SetupRunBasis = standing.basis;

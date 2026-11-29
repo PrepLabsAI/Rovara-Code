@@ -96,12 +96,12 @@ describe("the dispatcher's run.start gate applies the company's limit (the rules
   it("the project's own limit still applies when it is the lower one, and alone where the install has no rules service (nothing asked, nothing signed)", async () => {
     const w = world({ [A]: 10 });
     w.projectLimit(A, "web", 2);
-    expect(await w.runStart(A, await w.task(A, "web", 2_000_000))).toEqual(refused("task_cap", PROJECT_TASK_CAP_REACHED));
+    expect(await w.runStart(A, await w.task(A, "web", 2_000_000))).toEqual(refused("project_task_cap", PROJECT_TASK_CAP_REACHED));
     expect(await w.runStart(A, await w.task(A, "web", 1_999_999))).toEqual({ allowed: true });
 
     const plain = world({ [A]: 0 }, { env: {} });
     plain.projectLimit(A, "web", 2);
-    expect(await plain.runStart(A, await plain.task(A, "web", 2_000_000))).toEqual(refused("task_cap", PROJECT_TASK_CAP_REACHED));
+    expect(await plain.runStart(A, await plain.task(A, "web", 2_000_000))).toEqual(refused("project_task_cap", PROJECT_TASK_CAP_REACHED));
     expect(await plain.runStart(A, await plain.task(A, "web", 1_000_000))).toEqual({ allowed: true });
     expect(plain.asked).toEqual([]);
     expect(plain.kms.sent).toEqual([]);

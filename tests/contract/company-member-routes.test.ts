@@ -3,12 +3,12 @@
 // The hand-over itself (DEC 254zzz84 (5)) is company-member-handover.test.ts.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { AGENTX_CLI_CLIENT_ID, AgentXError, DEVELOPER_TOKEN_AUDIENCE, PEOPLE_CHANGE_CLIENTS_MESSAGE } from "@agentx/contracts";
+import { AGENTX_CLI_CLIENT_ID, AgentXError, DEVELOPER_TOKEN_AUDIENCE, PEOPLE_CHANGE_CLIENTS_MESSAGE, errorBody } from "@agentx/contracts";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { companyMemberActionsThroughLambda } from "../../packages/broker/src/aws/company-member-forwarding.js";
 import { routeDeveloperRequest, type DeveloperRouteDependencies } from "../../packages/broker/src/aws/developer-routes.js";
-import { LIST_QUERY, MEMBERS_UNAVAILABLE, MEMBER_NOT_FOUND, OWNER_ONLY, OWN_MEMBERSHIP, REMOVAL_BODY, ROLE_BODY, TOO_MUCH_WORK } from "../../packages/broker/src/aws/company-member-routes.js";
+import { LIST_QUERY, MEMBERS_UNAVAILABLE, MEMBER_NOT_FOUND, NOT_FOUND, OWNER_ONLY, OWN_MEMBERSHIP, REMOVAL_BODY, ROLE_BODY, TOO_MUCH_WORK } from "../../packages/broker/src/aws/company-member-routes.js";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
 import { companyOperator } from "../../packages/broker/src/developer/company-operator.js";
 import { MEMBER_ONLY_OWNER, MEMBER_REVOKED } from "../../packages/broker/src/developer/company-member-contract.js";
@@ -67,7 +67,7 @@ function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boole
     const request = { method, path, headers: { authorization: jwt() }, requestId: "r", ...(sent === undefined ? {} : { body: typeof sent === "string" ? sent : JSON.stringify(sent) }) };
     try { return { status: 200, body: await routeDeveloperRequest(deps, request, new URL(path, "https://broker.example.test")) as Record<string, unknown> }; } catch (error) {
       if (!(error instanceof AgentXError)) throw error;
-      return { status: error.statusCode, body: { error: { code: error.code, message: error.message.slice(error.code.length + 2) } } as Record<string, unknown> };
+      return { status: error.statusCode, body: errorBody(error) as unknown as Record<string, unknown> };
     }
   };
   const as = (id: string) => { claims.sub = id; claims.sid = SESSIONS[id]; };
@@ -75,7 +75,7 @@ function world(options: { fullAccess?: boolean; helper?: boolean; webApp?: boole
   const revoked = (id: string) => (db.get(membershipKey(id).pk, "COMPANY") as { revokedAt?: string } | undefined)?.revokedAt !== undefined;
   return { db, claims, deps, call, as, join, forwarded, role, revoked };
 }
-const refusal = (status: number, code: string, message: string) => ({ status, body: { error: { code, message } } });
+const refusal = (status: number, code: string, message: string, reason?: string) => ({ status, body: { error: { code, message, ...(reason === undefined ? {} : { reason }) } } });
 
 describe("the member list", () => {
   // #1648: the list says how each person signs in (their sign-in record's provider), for the CLI's member list.
@@ -165,18 +165,29 @@ describe("who may use the routes", () => {
   it("a deployment without the member helper does not know the routes and authenticates nobody", async () => {
     const h = world({ helper: false });
     const verify = vi.spyOn(h.deps.developer, "verifyAccessToken");
-    expect(await h.call("GET", MEMBERS)).toEqual(refusal(404, "NOT_FOUND", "route not found"));
-    expect(await h.call("POST", member(MEMBER, "removal"))).toEqual(refusal(404, "NOT_FOUND", "route not found"));
+    expect(await h.call("GET", MEMBERS)).toEqual(refusal(404, "NOT_FOUND", "route not found", "route_not_served"));
+    expect(await h.call("POST", member(MEMBER, "removal"))).toEqual(refusal(404, "NOT_FOUND", "route not found", "route_not_served"));
     expect(verify).not.toHaveBeenCalled();
     delete h.deps.companies;
     h.deps.developer.companyMembers = companyMemberActionsThroughLambda({ documentClient: h.db, tableName: "SignIn", invoke: async () => { throw new Error("must not run"); } });
-    expect(await h.call("GET", MEMBERS)).toEqual(refusal(404, "NOT_FOUND", "route not found"));
+    expect(await h.call("GET", MEMBERS)).toEqual(refusal(404, "NOT_FOUND", "route not found", "route_not_served"));
   });
 
-  it("unknown methods and paths under the routes are not found", async () => {
+  it("unknown methods and paths under the routes are not served (reason route_not_served, the old words kept)", async () => {
     const h = world();
     for (const [method, path] of [["DELETE", MEMBERS], ["POST", MEMBERS], ["GET", member(MEMBER, "removal")], ["GET", `${MEMBERS}/${MEMBER}/other`]] as const) {
-      expect((await h.call(method, path)).status).toBe(404);
+      const answer = await h.call(method, path);
+      expect(answer).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND", reason: "route_not_served" } } });
+      // The old words stay: the member routes' own "not found", or the router's "route not found" for a path under no member route.
+      expect([NOT_FOUND, "route not found"]).toContain((answer.body["error"] as { message: string }).message);
+    }
+    expect(h.forwarded).toEqual([]);
+  });
+
+  it("a signed-in member who is not an owner or admin gets the plain 404 with reason not_admin, and the routes' own refusals are told apart by reason", async () => {
+    const h = world(); h.as(MEMBER);
+    for (const [method, path] of [["GET", MEMBERS], ["GET", member(MEMBER, "removal-preview")], ["PUT", member(OWNER, "role")]] as const) {
+      expect(await h.call(method, path, method === "PUT" ? { role: "admin" } : undefined)).toEqual(refusal(404, "NOT_FOUND", NOT_FOUND, "not_admin"));
     }
     expect(h.forwarded).toEqual([]);
   });
@@ -192,7 +203,7 @@ describe("removal and role change", () => {
     expect((await h.call("POST", member(MEMBER, "removal"), { requestId: randomUUID(), expectedRole: "admin" })).status).toBe(200);
     expect(h.revoked(MEMBER)).toBe(true);
     // The role rules still hold: an admin never changes an owner.
-    expect(await h.call("PUT", member(OWNER, "role"), { role: "member" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
+    expect(await h.call("PUT", member(OWNER, "role"), { role: "member" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY, "owner_only"));
   });
 
   it("a full-access client that is neither the website's nor the CLI's changes no one, and says where to", async () => {
@@ -231,9 +242,9 @@ describe("removal and role change", () => {
 describe("only an owner changes or removes an owner (DEC 232e)", () => {
   it("an admin cannot remove, demote or create an owner; nothing is forwarded", async () => {
     const h = world();
-    expect(await h.call("POST", member(OWNER, "removal"))).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
-    expect(await h.call("PUT", member(OWNER, "role"), { role: "admin" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
-    expect(await h.call("PUT", member(MEMBER, "role"), { role: "owner" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
+    expect(await h.call("POST", member(OWNER, "removal"))).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY, "owner_only"));
+    expect(await h.call("PUT", member(OWNER, "role"), { role: "admin" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY, "owner_only"));
+    expect(await h.call("PUT", member(MEMBER, "role"), { role: "owner" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY, "owner_only"));
     expect(h.role(OWNER)).toBe("owner"); expect(h.revoked(OWNER)).toBe(false); expect(h.role(MEMBER)).toBe("member");
     expect(h.forwarded).toEqual([]);
   });
@@ -243,7 +254,7 @@ describe("only an owner changes or removes an owner (DEC 232e)", () => {
     const helper = h.deps.developer.companyMembers!;
     // An owner promotes the target between the route's read and the identity side's write; T3b's store refuses the admin inside its own check.
     h.deps.developer.companyMembers = { ...helper, revoke: async (caller, request) => { h.join(OWNER2, A, "owner"); return helper.revoke(caller, request); } };
-    expect(await h.call("POST", member(OWNER2, "removal"), { requestId: randomUUID(), expectedRole: "member" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY));
+    expect(await h.call("POST", member(OWNER2, "removal"), { requestId: randomUUID(), expectedRole: "member" })).toEqual(refusal(403, "FORBIDDEN", OWNER_ONLY, "owner_only"));
     expect(h.revoked(OWNER2)).toBe(false); expect(h.role(OWNER2)).toBe("owner");
     expect(OWNER_ONLY).toBe(MEMBER_ONLY_OWNER);
   });
@@ -252,7 +263,7 @@ describe("only an owner changes or removes an owner (DEC 232e)", () => {
     const h = world();
     expect((await h.call("GET", member(OWNER, "removal-preview"))).body["mayRemove"]).toBe(false);
     expect((await h.call("GET", member(MEMBER, "removal-preview"))).body["mayRemove"]).toBe(true);
-    expect(await h.call("GET", member(ADMIN, "removal-preview"))).toEqual(refusal(403, "FORBIDDEN", OWN_MEMBERSHIP));
+    expect(await h.call("GET", member(ADMIN, "removal-preview"))).toEqual(refusal(403, "FORBIDDEN", OWN_MEMBERSHIP, "own_membership"));
     h.as(OWNER);
     expect((await h.call("GET", member(ADMIN, "removal-preview"))).body["mayRemove"]).toBe(true);
   });
@@ -290,7 +301,7 @@ describe("the removal preview", () => {
   it("refuses the whole preview past its bounds, never a partial one", async () => {
     const h = world();
     for (let i = 0; i < 201; i++) h.db.set({ pk: `DEVELOPER#${MEMBER}`, sk: `TASK#${TIME}#t${String(i).padStart(3, "0")}`, taskId: `t${i}`, status: "RUNNING" });
-    expect(await h.call("GET", member(MEMBER, "removal-preview"))).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK));
+    expect(await h.call("GET", member(MEMBER, "removal-preview"))).toEqual(refusal(400, "CONFIG_INVALID", TOO_MUCH_WORK, "too_much_work"));
   });
 
   it("a removed member has no preview", async () => {

@@ -16,6 +16,9 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.5 (RD-2.0): the task page's reads. The six that were served unlisted (events, plan, people, diff, comments, the proof index) name themselves and carry tolerant response schemas; four new rows (spec, checks, changes, timeline) with schemas and the
   // not-served refusal; the code ROUTE_NOT_SERVED (404), appended; the read rule adds the code TASK_PART_NOT_SHOWN (403), appended, and lists it on the spec, checks and changes rows (digest recomputed: 1.5 is unreleased). Code first: an older client never calls the new rows and ignores a schema it does not read.
   "1.5": "57877feaca923f6f862507a78c1439528eaf78145ef38f0dd3387cf2af4e1fb6",
+  // 1.6 (M1 STATUS): the row `tasks.list` (GET /v1/dev/tasks) names itself and carries a tolerant response schema naming each row's `standing` and `statusView` (where the task stands for the reader, and the person-free status line), on `?detail=1` and `?involved=1`.
+  // Code first: an older client ignores the members; a client that reads them falls back where a Code without them is live.
+  "1.6": "6bf73bb59d5bcb77e7b4ccaf80bd116f7022b0b82789a42a9ea8409aea151fa0",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

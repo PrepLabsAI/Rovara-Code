@@ -16,7 +16,7 @@
 // merge of the agent's findings.
 import { resolve } from "node:path";
 import {
-  AgentXError, gatewayStopOfText, isBudgetExhaustedMessage, SETUP_RUN_REFUSED_MESSAGES, STANDIN_WRITER_WORDS, SetupRunSummarySchema, agentXError, effectiveSetupAgentLimits, setupProposalAnswerOf, upkeepPauseReasonOfText, type SetupAgentLimits, type SetupCarryOver, type UpkeepPauseReason, type EvalDependencyList, type SetupEvalDiscoveryReport, type SetupJournalEntry, type SetupProposal,
+  AgentXError, gatewayStopOfText, SETUP_RUN_REFUSED_MESSAGES, STANDIN_WRITER_WORDS, SetupRunSummarySchema, agentXError, effectiveSetupAgentLimits, setupProposalAnswerOf, upkeepPauseReasonOfText, type SetupAgentLimits, type SetupCarryOver, type UpkeepPauseReason, type EvalDependencyList, type SetupEvalDiscoveryReport, type SetupJournalEntry, type SetupProposal,
   type SetupRunSummary,
 } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
@@ -26,7 +26,7 @@ import type { ModelPrice } from "./setup-agent-price.js";
 import { SetupSpendMeter, createSetupUsageReporter } from "./setup-agent-spend.js";
 import type { PiCacheRetention } from "./usage.js";
 import { assistantOutcome, failedTurn } from "./session-events.js";
-import { budgetExhaustedFromMarker } from "@agentx/model-runtime";
+import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
 import { checkTrackedFiles, finishSetupAgent, setupAgentShell, setupAgentSessionParts, type SetupAgentRepository, type SetupCommandRecord, type TrackedFilesVerdict } from "./setup-agent.js";
 import { SetupAgentGovernor, centsFromDollars, finishStoppedRun, governorSessionListener } from "./setup-agent-journal.js";
 import { asksForCodeChange, setupAgentInstructions } from "./setup-agent-prompt.js";
@@ -247,6 +247,8 @@ export async function runSetupAgent(input: SetupRunInput): Promise<SetupRunResul
   let upkeepPause: UpkeepPauseReason | undefined;
   /** L4-T5: set when a company admin turned setup runs off under this run, so the end says what to do and not "Try again". */
   let cannot: SetupRunSummary["cannot"];
+  /** The limit the gateway named when it refused a call for a spent budget (W-STOP). */
+  let stopLimit: SetupRunSummary["limit"];
   /** The command place of each journal entry a person's command wrote (so a website it hit is asked for with the command's place, from which the broker finds who typed it). */
   const seqOfEntry = new Map<number, number>();
 
@@ -318,7 +320,8 @@ export async function runSetupAgent(input: SetupRunInput): Promise<SetupRunResul
         if (paused !== undefined) { upkeepPause ??= paused; governor.stop("infrastructure"); void session?.abort().catch(() => undefined); }
         // DEC 254zzz491: the gateway refused the call because the company has no monthly AI limit. The run ends at once (trying again changes nothing) and the end says what to fix, in the shared words.
         else if (gatewayStopOfText(outcome?.errorMessage) !== undefined || gatewayStopOfText(failure?.message) !== undefined) { cannot ??= gatewayStopOfText(outcome?.errorMessage) ?? gatewayStopOfText(failure?.message); governor.stop("infrastructure"); void session?.abort().catch(() => undefined); }
-        else if (budgetExhaustedFromMarker(outcome?.errorMessage) !== undefined || isBudgetExhaustedMessage(failure?.message)) governor.stop("budget_used");
+        // A spent budget (the gateway named the limit): the run ends `budget_used` and keeps the limit, so its end names it (W-STOP).
+        else if (failure instanceof ModelBudgetExhaustedError) { stopLimit ??= failure.stop.limit; governor.stop("budget_used"); }
         else if (failure instanceof AgentXError && failure.code === "MODEL_NOT_ALLOWED") governor.stop("infrastructure");
       }
       // After the run's own count of the turn, so a checkpoint carries it.
@@ -533,7 +536,7 @@ export async function runSetupAgent(input: SetupRunInput): Promise<SetupRunResul
     const ended = cancelled ? await withinMs(finishRun(), input.stopFinishMs ?? SETUP_STOP_FINISH_MS) : await finishRun();
     const proposal = ended?.proposal;
     const endedSummary = ended?.summary ?? governor.summary();
-    const summary = { ...endedSummary, ...(upkeepPause === undefined ? {} : { pause: upkeepPause }), ...(cannot === undefined ? {} : { cannot }) };
+    const summary = { ...endedSummary, ...(upkeepPause === undefined ? {} : { pause: upkeepPause }), ...(cannot === undefined ? {} : { cannot }), ...limitOfSummary(endedSummary.stop, stopLimit) };
     // What is left unsent goes now, once; the broker keeps the first entry for a position.
     await flushLast(ports, pendingEntries);
     // The eval report goes once through the run's own setup callback. A refusal leaves the run's proposal as it is: the setup page then shows no eval to confirm.
@@ -573,4 +576,9 @@ function textOf(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const parts = content.flatMap((part) => (typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string" ? [(part as { text: string }).text] : []));
   return parts.length === 0 ? undefined : parts.join("\n");
+}
+
+/** W-STOP: the limit a run that ended `budget_used` ends naming (only when the gateway's refusal stopped it; the run's own budget has none). */
+function limitOfSummary(stop: string, limit: SetupRunSummary["limit"]): { limit?: NonNullable<SetupRunSummary["limit"]> } {
+  return stop === "budget_used" && limit !== undefined ? { limit } : {};
 }

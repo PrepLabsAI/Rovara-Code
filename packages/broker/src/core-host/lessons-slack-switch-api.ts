@@ -9,7 +9,7 @@
 //   - It does NOT depend on the lessons switch: a person who wants their words left alone can say so whether lessons are on for the company or not (the row is read whenever a thread is, and by nothing else).
 //   - Honoured at read time: the next task's Slack read drops the person (`slack-source.ts`). Nothing about the switch is shown to anyone else, and nothing but this person's own id and a time is stored.
 //   - Personal preference, not an admin act: it is not audited (the row is the record, and the person's erase removes it). Refusals are fixed words; nothing a caller sent is echoed.
-import { AgentXError, OrgIdSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { routeNotServed, AgentXError, OrgIdSchema, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { z } from "zod";
 import { readSlackOptOut, writeSlackOptOut } from "../lessons/slack-switch.js";
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
@@ -37,7 +37,7 @@ export interface LessonsSlackSwitchApi { answer(request: LessonsSlackSwitchReque
 
 export function createLessonsSlackSwitchApi(options: LessonsSlackSwitchOptions): LessonsSlackSwitchApi {
   async function answer(request: LessonsSlackSwitchRequest, caller: LessonsSlackSwitchCaller): Promise<{ optOut: boolean }> {
-    if (request.path !== LESSONS_SLACK_PATH || (request.method !== "GET" && request.method !== "PUT")) throw agentXError("NOT_FOUND", "route not found");
+    if (request.path !== LESSONS_SLACK_PATH || (request.method !== "GET" && request.method !== "PUT")) throw routeNotServed();
     if (caller.scriptToken !== undefined) throw agentXError("FORBIDDEN", NOT_FOR_SCRIPT_TOKENS_SLACK);
     let found: unknown;
     try { found = await options.companyOf(caller); } catch (error) { rethrowMembershipReadFailure(error); found = undefined; }

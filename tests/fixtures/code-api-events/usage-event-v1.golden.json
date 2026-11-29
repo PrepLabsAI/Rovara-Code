@@ -1,0 +1,52 @@
+[
+  {
+    "v": 1,
+    "id": "use_call_0001",
+    "revision": 1,
+    "basis": "estimate",
+    "company": "co_alpha1",
+    "time": "2026-11-29T10:20:00.000Z",
+    "kind": "ai_call",
+    "purpose": "task",
+    "scope": { "project": "web-app", "person": "person_a1", "task": "task_0001", "run": "run_0001" },
+    "provider": "provider-a",
+    "model": "model-large",
+    "tokens": { "input": 12000, "output": 800 },
+    "amountUsdMicros": 90000,
+    "priceVersion": "2026-11-01",
+    "costTags": { "feature": "build" }
+  },
+  {
+    "v": 1,
+    "id": "use_call_0001",
+    "revision": 2,
+    "basis": "final",
+    "company": "co_alpha1",
+    "time": "2026-11-29T10:20:00.000Z",
+    "kind": "ai_call",
+    "purpose": "task",
+    "scope": { "project": "web-app", "person": "person_a1", "task": "task_0001", "run": "run_0001" },
+    "provider": "provider-a",
+    "model": "model-large",
+    "tokens": { "input": 12000, "output": 845, "cacheRead": 4000, "cacheWrite": 0 },
+    "amountUsdMicros": 81250,
+    "priceVersion": "2026-11-01",
+    "costTags": { "feature": "build" }
+  },
+  {
+    "v": 1,
+    "id": "use_machine_0002",
+    "revision": 1,
+    "basis": "final",
+    "company": "co_alpha1",
+    "time": "2026-11-29T10:45:00.000Z",
+    "kind": "machine_time",
+    "purpose": "getting_ready",
+    "scope": { "project": "web-app", "run": "run_0002" },
+    "machineSize": "size-large",
+    "minutes": 12.5,
+    "amountUsdMicros": 21000,
+    "priceVersion": "2026-11-01",
+    "costTags": {}
+  }
+]

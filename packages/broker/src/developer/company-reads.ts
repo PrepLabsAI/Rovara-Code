@@ -7,6 +7,7 @@
 // host (`companyOf`), never from a token claim or a query parameter. With no resolver the install is one company, the implicit one, as it is today. A resolver that answers nothing, a bad value or throws is a
 // refusal to sign in again, never a fall back to the implicit company. Both reads only read.
 import {
+  routeNotServed,
   COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, IMPLICIT_COMPANY_ID, OrgIdSchema, agentXError,
   type CompanyAuditResponse, type CompanyEventsResponse, type DocumentStore, type OrgRole,
 } from "@agentx/contracts";
@@ -100,7 +101,7 @@ async function readableCompany(config: CompanyReadsConfiguration, caller: Compan
 /** Serves one of the two reads (GET only; the caller dispatches the method). */
 export async function routeCompanyReads(config: CompanyReadsConfiguration, caller: CompanyReadCaller, url: URL, now: number = Date.now()): Promise<CompanyAuditResponse | CompanyEventsResponse> {
   const audit = url.pathname === COMPANY_AUDIT_RECORDS_PATH;
-  if (!audit && url.pathname !== COMPANY_EVENTS_PATH) throw agentXError("NOT_FOUND", "route not found");
+  if (!audit && url.pathname !== COMPANY_EVENTS_PATH) throw routeNotServed();
   const company = await readableCompany(config, caller);
   const query = queryOf(url, audit ? AUDIT_KEYS : EVENT_KEYS);
   return audit ? withNames(config, company, await readCompanyAudit(config.store, company, query)) : readCompanyEvents(config.store, company, query, now);

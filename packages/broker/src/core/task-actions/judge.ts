@@ -1,6 +1,6 @@
 // S1: the checks every press and every describe share, in order (4.7 steps 2 and 3): read the task from the person's own company, who the person is to it (the rule of the entry), whether the action is offered now, and whether the press
 // names what is offered now (revision, digest). A refusal is a stable code, reason and `writes` ("none": nothing has been written yet). Nothing here reads anything a surface sent except the action id, the task id and the binding.
-import { AgentXError, ActionBindingSchema, type ActionBinding, type AgentXErrorCode, type TaskActionRefusalReason, type TaskActionWrites } from "@agentx/contracts";
+import { AgentXError, ActionBindingSchema, isTaskActionRefusalReason, type ActionBinding, type AgentXErrorCode, type TaskActionRefusalReason, type TaskActionWrites } from "@agentx/contracts";
 import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { entryOf } from "./entries.js";
@@ -27,7 +27,7 @@ export function reasonOfCode(code: AgentXErrorCode): TaskActionRefusalReason {
 
 /** A thrown error as a refusal. An error that names no `writes` is `maybe` (fail safe: the person checks the task before pressing again). */
 export function refusalOfError(error: unknown): Refusal {
-  if (error instanceof AgentXError) return refusal(error.code, error.detail.reason ?? reasonOfCode(error.code), error.detail.writes ?? "maybe");
+  if (error instanceof AgentXError) return refusal(error.code, isTaskActionRefusalReason(error.detail.reason) ? error.detail.reason : reasonOfCode(error.code), error.detail.writes ?? "maybe");
   return refusal("RUNTIME_UNAVAILABLE", "unavailable", "maybe");
 }
 

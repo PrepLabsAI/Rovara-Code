@@ -19,7 +19,7 @@ import { SETUP_CHECK_STUCK_MS, setupStateOf } from "../../packages/broker/src/co
 import { RECHECK_RETRY_DELAY_MS, RECHECK_WAIT_MAX_MS, SETUP_CHECKING_WORDS, SETUP_NEEDS_REPAIR_WARNING, advanceCurrentRecheck, classifySetupRecheck, driftTaskKey, readSetupRepairCard, setupGateBeforeBuild, setupRecheckLineOf, type RecheckRow } from "../../packages/broker/src/core/setup-agent/recheck.js";
 import { readSetupSnapshot, snapshotItem, takeSetupSnapshot } from "../../packages/broker/src/core/setup-agent/snapshot.js";
 import { setupPartition } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { readTask, taskViewOf } from "../../packages/broker/src/core/task-flow/reads.js";
+import { readTask, taskViewOf, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -357,7 +357,7 @@ describe("Build is never held (DEC 254zzz447)", () => {
   });
 });
 
-describe("which failed setup still refuses a start (DEC 254zzz447 lifts ONLY the re-check's)", () => {
+describe("no failed setup refuses a start (DEC 254zzz447 lifted the re-check's; W-PREP lifts a person's own check too)", () => {
   const startRequest = (w: World) => w.h.flow.start(w.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Change a thing", workflow: true, workflowPath: "QUICK" });
   /** A person's own "check the setup" that FAILED, written as the project's mark (what the setup-check route does). */
   async function personsFailedCheck(w: World): Promise<void> {
@@ -378,12 +378,15 @@ describe("which failed setup still refuses a start (DEC 254zzz447 lifts ONLY the
     }
   }
 
-  it("a person's own failed setup check still refuses a new start (unchanged: task-flow/start.ts)", async () => {
+  it("a person's failed check does not refuse a start: the check itself stays strict (status failed), and the task starts and carries the project's own preparation in best effort", async () => {
     const w = await world({ snapshot: false });
     await personsFailedCheck(w);
     expect((await setupStateOf(w.h.deps, "payments", w.project)).status).toBe("failed");
     expect(await readSetupRepairCard(w.h.deps, "payments")).toBeUndefined();
-    await expect(startRequest(w)).rejects.toThrow(/failed its last check/u);
+    const started = await startRequest(w);
+    expect(started.task.taskId).toBeDefined();
+    const prepare = (await workspaceOperations(w.h.deps, started.task.workspaceId)).find((operation) => operation.kind === "prepare")!;
+    expect(prepare.dispatch.payload).toMatchObject({ setupMode: "best_effort" });
   });
 
   it("a project whose setup was never approved or checked starts as it always did (unchanged), with no warning and no link", async () => {
@@ -394,7 +397,7 @@ describe("which failed setup still refuses a start (DEC 254zzz447 lifts ONLY the
     expect(await setupRecheckLineOf(w.h.deps, "payments", started.task.taskId)).toBeUndefined();
   });
 
-  it("a re-check's break does not refuse a start, but a person's failed check made AFTER it does again (the mark is the person's)", async () => {
+  it("a re-check's break does not refuse a start, and neither does a person's failed check made AFTER it (the mark is the person's, and a person's mark refuses nothing)", async () => {
     const w = await world();
     await breakByRecheck(w);
     expect((await setupStateOf(w.h.deps, "payments", w.project)).status).toBe("failed");
@@ -403,7 +406,7 @@ describe("which failed setup still refuses a start (DEC 254zzz447 lifts ONLY the
     w.h.clock.advance(120);
     await personsFailedCheck(w);
     expect(await readSetupRepairCard(w.h.deps, "payments")).toBeUndefined();
-    await expect(startRequest(w)).rejects.toThrow(/failed its last check/u);
+    expect((await startRequest(w)).task.taskId).toBeDefined();
   });
 });
 

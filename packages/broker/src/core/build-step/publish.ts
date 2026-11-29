@@ -9,6 +9,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // read again and one that is not the checked code is closed and recorded nowhere; a change request is always a draft, since a person merges. Required browser/API rounds bind the exact
 // committed head and re-read current authority at admission and callback. The spec gate, attribution trailers, build gates, and replace/revert are separate paths.
 import {
+  workingBranchName,
   PullRequestResultSchema, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, agentXError, blockWorkflow, change, when, registerWorkflowPullRequest, unblockWorkflowPublication, workflowPublicationRetryable, workflowRequestId,
   type ChangeRequestRef, type CodeHost, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -29,6 +30,7 @@ import { workspaceOperations } from "../task-flow/reads.js";
 import { acceptStep, commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
+import { setupContextOf } from "../setup-agent/outcome.js";
 import { startPullRequestUpdate } from "./maintain.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";
@@ -36,7 +38,6 @@ import { byOf, jsonOf, locate, settled, type RowRef } from "./start.js";
 import type { Ended } from "./results.js";
 
 /** The branch a publication pushes: named after the operation, so two publications never share one. */
-export const headBranchOf = (operationId: string): string => `agentx/${operationId}`;
 
 const scopeOf = (deps: Pick<TaskFlowDeps, "companyId">) => ({ orgId: deps.companyId });
 
@@ -97,10 +98,11 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   const mergeOrderLines = await deps.mergeOrderLines?.(task, repository.repositoryId).catch(() => []) ?? [];
   // L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift).
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId);
-  const body = workflowPullRequestBody(task, judged, plan?.text, undefined, { ...(setupLine === undefined ? {} : { setupLine }), ...(mergeOrderLines.length === 0 ? {} : { mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }), ...(lessonsUsed === undefined ? {} : { lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }), ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }) });
+  const body = workflowPullRequestBody(task, judged, plan?.text, undefined, { ...setupContextOf(task, setupLine), ...(mergeOrderLines.length === 0 ? {} : { mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }), ...(lessonsUsed === undefined ? {} : { lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }), ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }) });
   const baseCommitSha = (workflow.reviewBase ?? task.preparedBase)?.find((entry) => entry.repositoryId === repository.repositoryId)?.baseCommitSha;
   const operationId = newId(deps);
-  const headBranch = headBranchOf(operationId);
+  // W-BRANCH: `rovara/<short-name>-<6 hex>`, from the task's stored (already redacted) title.
+  const headBranch = workingBranchName({ title: task.title, operationId });
   const binding = publicationFenceBinding(task, fence, repository.repositoryId);
   const publication: PublicationExpectation & PublicationFenceBinding = {
     ...binding,

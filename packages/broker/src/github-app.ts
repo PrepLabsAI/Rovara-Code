@@ -1,7 +1,7 @@
 import type { ReadableStreamReadResult } from "node:stream/web";
 import { createHash, createSign } from "node:crypto";
 import { z } from "zod";
-import { PULL_REQUEST_BODY_MAX_CHARS, agentXError, createCandidateManifest, isSafeE2ESourcePath, type AgentXError, type ClientRepositoriesResponse, type E2ESourceSnapshot } from "@agentx/contracts";
+import { PULL_REQUEST_BODY_MAX_CHARS, WORKING_BRANCH_PATTERN, agentXError, createCandidateManifest, isSafeE2ESourcePath, type AgentXError, type ClientRepositoriesResponse, type E2ESourceSnapshot } from "@agentx/contracts";
 import type { RepositoryAccess, RepositoryCredential } from "./repository-access.js";
 import type { ReadBudget as GithubMergeReadBudget } from "@agentx/contracts"; // the port's read allowance (D1: it was declared in the old merge recovery sweep, now gone)
 
@@ -739,7 +739,7 @@ export class GitHubAppCredentialProvider {
 
   /** The commit a branch points at now, as GitHub says; throws when the branch does not exist. */
   async getBranchHead(repositoryUrl: string, branch: string): Promise<string> {
-    if (!/^agentx\/[0-9a-f-]{36}$/iu.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
+    if (!WORKING_BRANCH_PATTERN.test(branch)) throw agentXError("CONFIG_INVALID", "branch name is invalid");
     const repository = await this.installed(parseGitHubRepository(repositoryUrl));
     const token = await this.createInstallationToken(repository, { contents: "read" });
     const response = await this.fetchImplementation(

@@ -12,7 +12,7 @@ Ask for it in the thread, naming the repository by its project YAML `name`, for 
 The orchestrator then calls `agentx_create_pull_request`; ordinary coding requests expose no
 implicit publish step.
 
-Rovara creates `agentx/<operation-id>`, makes a Rovara-authored commit, pushes without force, and
+Rovara creates `rovara/<short-name>-<hex>` (a short name made from the task's title, and the first six hex characters of the publishing operation's id; `workingBranchName` in `packages/contracts/src/working-branch.ts`), makes a Rovara-authored commit, pushes without force, and
 creates a ready-for-review PR against the repository's configured `defaultBranch`. The terminal
 result includes the PR URL and number, commit, head/base branches, and check evidence. Repeating the
 same accepted request reconciles the existing branch and PR rather than creating a duplicate. When
@@ -40,8 +40,7 @@ For an already merged Rovara PR, ask for a reviewable revert PR instead of chang
 branch directly.
 
 Only PRs with durable Rovara ownership evidence are eligible. PRs created by an earlier Rovara
-version are adopted only when their `agentx/<operation-id>` branch matches a successful publication
-operation in the same thread workspace.
+version are adopted only when their branch is the one a successful publication operation in the same thread workspace stored as its head branch (the operation is found by that stored branch, not by reading an id out of its name; the branch may be `rovara/<short-name>-<hex>` or the older `agentx/<uuid>` that tasks started before the new name were given).
 
 The installed GitHub App must have these repository permissions:
 

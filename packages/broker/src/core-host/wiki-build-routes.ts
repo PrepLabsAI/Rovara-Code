@@ -18,7 +18,7 @@
 //   - A repository removed from the project leaves nothing behind: its pages are pruned before the state is read (`pruneRepositories`), as on the wiki read routes.
 //   - Refusals are fixed words; nothing a caller sent is echoed, and a store or host fault is a fixed 503.
 import { createHash } from "node:crypto";
-import {
+import { routeNotServed, errorBody,
   AgentXError, WIKI_CONTROLS_WORDS, WikiProjectSchema, agentXError, type AuditEvent, type AuditSink, type OrgId, type PluginKind, type WikiAiKeyState, type WikiFileMap,
 } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -86,7 +86,7 @@ export function isWikiBuildPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_CONTROLS_WORDS.projectNotFound);
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", WIKI_CONTROLS_WORDS.unreadable);
 
@@ -116,7 +116,7 @@ function mapReader(input: HostedWikiBuildInput, repositories: ReadonlyArray<{ na
 export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise<BrokerResponse> {
   try {
     const match = WIKI_BUILD_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw notFound();
@@ -188,7 +188,7 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
     };
 
     if (input.request.method === "GET" && tail === undefined) return json(200, await wikiControlsView(controls, personId, project));
-    if (input.request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "POST") throw routeNotServed();
     // Every change: only a person who manages the project's wiki (the control re-reads the standing too).
     if (!isManage(standing)) throw agentXError("FORBIDDEN", WIKI_CONTROLS_WORDS.notAllowed);
     const raw = bodyOf(input.request);

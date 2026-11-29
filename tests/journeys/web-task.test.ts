@@ -226,7 +226,7 @@ describe("journey 1: the web task, start to close", () => {
     expect(cli.status, cli.text.slice(0, 300)).toBe(200);
     expect(SessionActivityPageSchema.parse(cli.json()).events).toEqual(page.events);
     // Someone who cannot see the task gets the session route's own answer for a session that is not there, not the route table's.
-    expect(told(await world.omar("GET", path))).toEqual({ status: 404, error: { code: "NOT_FOUND", message: "There is no such session." } });
+    expect(told(await world.omar("GET", path))).toEqual({ status: 404, error: { code: "NOT_FOUND", message: "There is no such session.", reason: "no_such_session" } });
     world.proof.assertAllCore();
   }, 120_000);
 

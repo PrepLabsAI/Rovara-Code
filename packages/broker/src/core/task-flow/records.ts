@@ -159,6 +159,8 @@ export interface OperationRecord extends Operation {
   machineId?: string;
   /** A run stopped for money (money-stop.ts): the cap it reached, and when the stop was asked for. Its CANCELLED end blocks the step with the fixed reason. */
   stopReason?: string;
+  /** W-STOP: the spending limit that stopped the run (`stop.limit` of its result, or the cap the broker stopped it at), kept beside `stopReason`. The handlers of the end read this, never the error's words. */
+  stopLimit?: string;
   stopRequestedAt?: string;
   /** The run ended without its usage reaching the broker (its worker did not answer a stop in time, or was lost): it owes a figure, settled from the model gateway's record of its calls on the next read of the task's spend. */
   usageUnflushed?: true;

@@ -16,7 +16,7 @@
 //  - Moving a task: the task is read in the caller's company first; a task of another company, a missing one, and one the caller may neither drive (the task's starter) nor manage (owner, admin, or the
 //    project's administrator, read live) all answer the same 404. A starter who is not a maintainer files a task that has no feature once; moving it afterwards (or filing a task that already has one) is a maintainer's.
 //  - Every change writes its audit record in the same transaction (who and when are there; the rows name nobody). Refusals are fixed words: nothing a caller sent is echoed.
-import {
+import { routeNotServed, errorBody,
   AgentXError, CreateFeatureBodySchema, FEATURE_ADMIN_ONLY, FeatureStateBodySchema, MergeFeatureBodySchema, OrgRoleSchema, REPORT_ADMIN_ONLY, REPORT_UNAVAILABLE, RenameFeatureBodySchema,
   TASK_FEATURE_CHOICES_PATH_PATTERN, TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, TASK_FEATURE_PATH_PATTERN, TaskFeatureBodySchema, agentXError,
   type AuditSink, type OrgId, type OrgRole, type FeatureChoicesResponse, type FeatureResponse, type FeaturesResponse, type TaskFeatureResponse,
@@ -63,7 +63,7 @@ export function isReportPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", REPORT_UNAVAILABLE);
 
 function bodyOf(request: BrokerRequest): unknown {
@@ -169,7 +169,7 @@ export async function routeHostedReport(input: HostedReportInput): Promise<Broke
       const filed = set.record.featureId === null ? null : { id: set.record.featureId, source: set.record.source };
       return json(200, { task: { taskId, feature: filed } } satisfies TaskFeatureResponse);
     }
-    throw agentXError("NOT_FOUND", "route not found");
+    throw routeNotServed();
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
     // A store fault is a fixed 503 that names nothing.

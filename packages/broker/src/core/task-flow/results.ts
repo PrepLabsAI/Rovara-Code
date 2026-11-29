@@ -13,6 +13,7 @@ import { onOperationEnded, readWorkspace } from "./stage-machine.js";
 import { learnModelNotEnabled } from "../model-selection/learn-not-enabled.js";
 import { iso } from "./support.js";
 import { isSpendStopCode, spendStopReason } from "./money-stop.js";
+import { recordedStopOf, stopOfEnd, stopOps } from "./typed-stop.js";
 import { blockStoppedStep } from "./stopped-step.js";
 import { acceptedCloseForRun } from "./close-recovery-state.js";
 
@@ -43,6 +44,7 @@ export async function recordOperationResult(deps: TaskFlowDeps, result: Operatio
   // A worker is cancelled only by a cancel the flow asked for. A worker that reports itself cancelled unasked has not finished its step, so it
   // reads as a failure (which blocks the workflow for the owner), never as a quiet end that would leave the step running for ever.
   const { status, error } = normalizedResult(operation, result);
+  const stop = stopOfEnd(result.stop, operation);
   let duplicate = isTerminalStatus(operation.status);
   for (let attempt = 1; !duplicate && attempt <= RESULT_ATTEMPTS; attempt += 1) {
     const workspace = await readWorkspace(deps, operation.workspaceId);
@@ -58,6 +60,7 @@ export async function recordOperationResult(deps: TaskFlowDeps, result: Operatio
         change.set("status", status), change.set("updatedAt", now),
         // Redacted when it is recorded, as the worker redacts it when it sends it: what a worker's end reports is shown to everyone who can open the task.
         ...(error === undefined ? [] : [change.set("error", redactText(error).slice(0, 16_384))]),
+        ...stopOps(stop),
         ...(result.outcome === undefined ? [] : [change.set("result", toDocument({ outcome: result.outcome }))]),
       ],
       condition: when.and(...recovery.operation, when.eq("fence", operation.fence), when.not(when.or(when.eq("status", "SUCCEEDED"), when.eq("status", "FAILED"), when.eq("status", "CANCELLED"), when.eq("status", "INTERRUPTED")))),
@@ -102,7 +105,7 @@ async function finishRecordedResult(deps: TaskFlowDeps, ended: OperationRecord, 
   await learnModelNotEnabled(deps.usableModels, { model: ended.modelChoice?.model }, ended.status, ended.error, ended.result);
   // The next move is made from what was RECORDED, never from a repeat's own words: a late retry cannot turn a failure into a success.
   const recorded = (ended.result as { outcome?: StepOutcome } | undefined)?.outcome;
-  await onOperationEnded(deps, ended, { status: ended.status as OperationResult["status"], ...(ended.error === undefined ? {} : { error: ended.error }), ...(recorded === undefined ? {} : { outcome: recorded }) });
+  await onOperationEnded(deps, ended, { status: ended.status as OperationResult["status"], ...(ended.error === undefined ? {} : { error: ended.error }), ...recordedStopOf(ended), ...(recorded === undefined ? {} : { outcome: recorded }) });
   // A run stopped at its spending limit (money-stop.ts) waits for its owner with the fixed reason, however its end came (its worker's result, or the backstop's).
   if (deps.moneyStop !== undefined && ended.status === "CANCELLED" && isSpendStopCode(ended.stopReason)) {
     const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: ended.companyId }, ended.workspaceId)).taskPointerKey()))?.["taskId"];

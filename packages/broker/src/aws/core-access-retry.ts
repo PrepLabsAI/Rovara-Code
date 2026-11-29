@@ -1,8 +1,9 @@
 // Existing retry HTTP path: access-paused delivery is resumed before the normal blocked-step retry, which would otherwise refuse this still-running workflow.
-import { AgentXError, agentXError, type OrgId } from "@agentx/contracts";
+import { errorBody, AgentXError, type OrgId } from "@agentx/contracts";
 import type { CoreTaskEntry, coreTaskEntryFrom } from "./engine-boundary.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { resumeAccessPausedDispatch } from "../core/task-flow/access-resume.js";
+import { taskNotFound } from "../core/task-flow/access.js";
 
 export function accessRetryRoute(entry: CoreTaskEntry, inputs: { caller: Parameters<typeof coreTaskEntryFrom>[1]; flowFor(companyId: OrgId): Promise<TaskFlowDeps> }): CoreTaskEntry["route"] {
   return async (request, caller) => {
@@ -11,7 +12,7 @@ export function accessRetryRoute(entry: CoreTaskEntry, inputs: { caller: Paramet
     try {
       const deployed = await inputs.caller(caller);
       if (deployed === undefined) return entry.route(request, caller);
-      if (deployed.scriptToken !== undefined) throw agentXError("TASK_NOT_FOUND", "no such task");
+      if (deployed.scriptToken !== undefined) throw taskNotFound();
       const flow = await inputs.flowFor(deployed.principal.companyId);
       if (await resumeAccessPausedDispatch(flow, { principal: deployed.principal }, match[1]!, request.body ?? "{}")) {
         const read = { ...request, method: "GET", path: `/v1/dev/tasks/${match[1]!}` };
@@ -21,7 +22,7 @@ export function accessRetryRoute(entry: CoreTaskEntry, inputs: { caller: Paramet
       return entry.route(request, caller);
     } catch (error) {
       if (!(error instanceof AgentXError)) throw error;
-      return { statusCode: error.statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: { code: error.code, message: error.message.slice(error.code.length + 2) } }) };
+      return { statusCode: error.statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(errorBody(error)) };
     }
   };
 }

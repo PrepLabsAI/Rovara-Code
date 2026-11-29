@@ -9,7 +9,7 @@
 //     malformed name all answer the same 404 "project not found" (so a person with a role on project A learns nothing about project B).
 //   - No AI key is needed and none is read: the map uses the code host only.
 //   - Refusals are fixed words (the cause of a code host failure is never echoed; a repository that cannot be read is `unavailable` inside the map).
-import { AgentXError, agentXError, WIKI_MAP_NOT_ALLOWED, WIKI_MAP_PROJECT_NOT_FOUND, WIKI_MAP_UNAVAILABLE, type OrgId, type PluginKind } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, agentXError, WIKI_MAP_NOT_ALLOWED, WIKI_MAP_PROJECT_NOT_FOUND, WIKI_MAP_UNAVAILABLE, type OrgId, type PluginKind } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { unregisteredHost, type FileMapHost, type FileMapRepository } from "../core/wiki/file-map.js";
@@ -43,7 +43,7 @@ const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
 export function isWikiMapPath(path: string, method: string): boolean { return WIKI_MAP_PATH.test(path) && (method === "GET" || method === "POST"); }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 const notFound = (): AgentXError => agentXError("NOT_FOUND", WIKI_MAP_PROJECT_NOT_FOUND);
 
 /** A repository whose code host is not registered is unavailable in the map (fixed words), never a failure of the whole request. */
@@ -67,7 +67,7 @@ function serviceOf(wiring: HostedWikiMapWiring, now: () => number, log: HostedWi
 export async function routeHostedWikiMap(input: HostedWikiMapInput): Promise<BrokerResponse> {
   try {
     const match = WIKI_MAP_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
     if (!PROJECT_NAME.test(project)) throw notFound();
@@ -87,7 +87,7 @@ export async function routeHostedWikiMap(input: HostedWikiMapInput): Promise<Bro
       const map = service.read(input.companyId, project, repositories.map(repositoryKeyOf));
       return json(200, map === undefined ? { status: "none", canManage } : { status: "ready", canManage, map });
     }
-    if (input.request.method !== "POST") throw agentXError("NOT_FOUND", "route not found");
+    if (input.request.method !== "POST") throw routeNotServed();
     if (!canManage) throw agentXError("FORBIDDEN", WIKI_MAP_NOT_ALLOWED);
     const targets: FileMapRepository[] = repositories.map((repository) => ({ name: repository.name, url: repository.url, defaultBranch: repository.defaultBranch, host: hostOf(input.wiring, repository) }));
     let map;

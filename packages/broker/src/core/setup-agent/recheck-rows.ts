@@ -167,3 +167,6 @@ export async function setupPullRequestLineOf(deps: EvidenceReader, project: stri
   const evidence = await setupEvidenceOf(deps, project, taskId);
   return evidence === undefined || evidence.state === "running" ? undefined : evidence.line;
 }
+
+/** What the task's own preparation could not do with the project's setup (W-PREP), beside the re-check's line for the same "Test setup" section. */
+export { prepareLinesOf, setupOutcomeNotice } from "./outcome.js";

@@ -248,6 +248,22 @@ describe("a preparation with registries", () => {
     expect(JSON.parse(written)).toMatchObject({ complete: false, tainted: true });
   });
 
+  it("best effort (W-PREP) still stops when a setup step copied the token into the repository: a leak is never a recorded setup failure", async () => {
+    const f = await fixture();
+    const token = fakeToken("b");
+    const rootPath = await f.workspace();
+    const failure = await prepareWorkspace({
+      rootPath, materializer: f.materializer, commandRunner: f.commandRunner, creationIdentity: "op", bestEffort: {},
+      project: project(['cp "$NPM_CONFIG_USERCONFIG" .npmrc']),
+      registries: registries(CA), registryCredentialProvider: providerOf({ "internal-npm": token }),
+    }).then(() => undefined, (error: Error) => error);
+    expect(failure?.message).toMatch(/left a package registry token where the agent can read it/);
+    expect(await leftovers(rootPath)).toEqual([]);
+    const written = await readFile(join(rootPath, ".agentx", "preparation-manifest.json"), "utf8");
+    expect(written).not.toContain(token);
+    expect(JSON.parse(written)).toMatchObject({ complete: false, tainted: true });
+  });
+
   describe("the guard (B2, S1)", () => {
     const tainted = async (rootPath: string) => (JSON.parse(await readFile(join(rootPath, ".agentx", "preparation-manifest.json"), "utf8")) as { tainted?: boolean }).tainted === true;
     const attempt = (f: Awaited<ReturnType<typeof fixture>>, rootPath: string, token: string, setup: string[], readiness: string[] = []) => prepareWorkspace({

@@ -45,7 +45,7 @@ type Diagnosis = "already_bound" | "retry" | Error;
 async function diagnose(store: Store, orgId: OrgId, sessionId: SessionId, binding: SessionBinding): Promise<Diagnosis> {
   const surface = sessionSurfaceKey(orgId, binding);
   const [meta, own, reverse] = await store.getMany([agentSessionKey(orgId, sessionId, "META"), sessionBindingKey(orgId, sessionId, binding.kind), surface]);
-  if (meta === undefined || meta["orgId"] !== orgId) return agentXError("NOT_FOUND", "session not found");
+  if (meta === undefined || meta["orgId"] !== orgId) return agentXError("NOT_FOUND", "session not found", { reason: "no_such_session" });
   const ownIsThis = own !== undefined && own["orgId"] === orgId && surfaceOf(orgId, own["binding"]) === surface.sk;
   const reverseIsThis = reverse !== undefined && reverse["orgId"] === orgId && reverse["sessionId"] === sessionId;
   if (ownIsThis && reverseIsThis) return "already_bound";
@@ -70,7 +70,7 @@ export async function bindSessionSurface(
   const binding = parsedBinding.data;
   const sessionId = parsedId.data;
   const meta = await deps.store.get(agentSessionKey(input.orgId, sessionId, "META"));
-  if (meta === undefined || meta["orgId"] !== input.orgId) throw agentXError("NOT_FOUND", "session not found");
+  if (meta === undefined || meta["orgId"] !== input.orgId) throw agentXError("NOT_FOUND", "session not found", { reason: "no_such_session" });
   for (let attempt = 1; ; attempt += 1) {
     const at = new Date(deps.now()).toISOString();
     const result = await deps.store.transact([...bindingItemsForOpenSession(input.orgId, sessionId, binding, at), ...(input.extraItems ?? [])]);

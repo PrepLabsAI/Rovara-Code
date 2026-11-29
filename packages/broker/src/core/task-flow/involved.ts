@@ -12,6 +12,7 @@ import { DeveloperTaskStatusSchema } from "@agentx/contracts";
 import { taskIndexKey } from "../../developer/task-records.js";
 import { developerTaskListItem } from "../../core-host/app/task-view.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
+import type { TaskRecord } from "./records.js";
 import { readTask } from "./reads.js";
 
 export const INVOLVED_ENTITY = "TASK_INVOLVED";
@@ -107,10 +108,14 @@ const CURSOR_MAX = 400;
 
 export interface InvolvedListOptions { limit?: number; cursor?: string }
 
+/** More members a host adds to each listed row from the task the list already read (so the task is not read again): none of them may fail the list (the host catches its own failures). */
+export type InvolvedRowExtras = (task: TaskRecord) => Promise<Record<string, unknown>>;
+export type InvolvedRow = DeveloperTaskListItem & Record<string, unknown>;
+
 export interface InvolvedList {
   /** Always true: an older Code answers `?involved=1` with the ordinary list, so a client shows these tasks only when this says they are the involved ones. */
   involved: true;
-  tasks: DeveloperTaskListItem[];
+  tasks: InvolvedRow[];
   nextCursor?: string;
 }
 
@@ -158,7 +163,7 @@ function rowOf(item: StoredDocument, pk: string, companyId: string, personId: st
  * names, the caller must not be its owner (those are in the ordinary list), and the live task access must let the caller see it (`access.canAct`, the rule of the core's task read). Rows that fail are
  * skipped, never shown. Items have the ordinary list's shape, read from the task, never from the row.
  */
-export async function listInvolvedTasks(deps: TaskFlowDeps, caller: TaskCaller, options: InvolvedListOptions = {}): Promise<InvolvedList> {
+export async function listInvolvedTasks(deps: TaskFlowDeps, caller: TaskCaller, options: InvolvedListOptions = {}, extras?: InvolvedRowExtras): Promise<InvolvedList> {
   const empty: InvolvedList = { involved: true, tasks: [] };
   const personId = caller.principal.personId;
   if (!OrgIdSchema.safeParse(deps.companyId).success || caller.principal.companyId !== deps.companyId || typeof personId !== "string" || !PERSON_ID.test(personId)) return empty;
@@ -167,7 +172,7 @@ export async function listInvolvedTasks(deps: TaskFlowDeps, caller: TaskCaller, 
   const limit = Math.min(requested, INVOLVED_LIST_MAX);
   const after = decodeCursor(options.cursor);
   const pk = involvedPartition(deps.companyId, personId);
-  const tasks: DeveloperTaskListItem[] = [];
+  const tasks: InvolvedRow[] = [];
   const range = after === undefined ? { op: "beginsWith" as const, prefix: ROW_SK_PREFIX } : { op: "lt" as const, value: after };
   let examined = 0;
   let lastSk: string | undefined;
@@ -182,7 +187,7 @@ export async function listInvolvedTasks(deps: TaskFlowDeps, caller: TaskCaller, 
       examined += 1;
       // Only a sort key a writer could have made can be a continuation (a malformed one is skipped below and never becomes a cursor the next call would refuse).
       if (typeof item["sk"] === "string" && ROW_SK.test(item["sk"])) lastSk = item["sk"];
-      const shown = await visibleTask(deps, caller, pk, item);
+      const shown = await visibleTask(deps, caller, pk, item, extras);
       if (shown !== undefined) tasks.push(shown);
       if (tasks.length >= limit || examined >= INVOLVED_EXAMINE_MAX) {
         more = position < page.items.length - 1 || page.cursor !== undefined;
@@ -201,7 +206,7 @@ export async function listInvolvedTasks(deps: TaskFlowDeps, caller: TaskCaller, 
   return { involved: true, tasks, nextCursor: encodeCursor(resume) };
 }
 
-async function visibleTask(deps: TaskFlowDeps, caller: TaskCaller, pk: string, item: StoredDocument): Promise<DeveloperTaskListItem | undefined> {
+async function visibleTask(deps: TaskFlowDeps, caller: TaskCaller, pk: string, item: StoredDocument, extras?: InvolvedRowExtras): Promise<InvolvedRow | undefined> {
   const row = rowOf(item, pk, deps.companyId, caller.principal.personId);
   if (row === undefined) return undefined;
   const task = await readTask(deps, row.taskId);
@@ -211,7 +216,8 @@ async function visibleTask(deps: TaskFlowDeps, caller: TaskCaller, pk: string, i
   const index = await deps.store.get(taskIndexKey(task.developerId, task.createdAt, task.taskId));
   const status = DeveloperTaskStatusSchema.safeParse(index?.["status"]);
   if (index === undefined || !status.success || index["taskId"] !== task.taskId || index["orgId"] !== deps.companyId || typeof index["updatedAt"] !== "string") return undefined;
-  return developerTaskListItem({ taskId: task.taskId, title: task.title, project: task.project, status: status.data, shared: task.shared, createdAt: task.createdAt, updatedAt: index["updatedAt"] });
+  const listed = developerTaskListItem({ taskId: task.taskId, title: task.title, project: task.project, status: status.data, shared: task.shared, createdAt: task.createdAt, updatedAt: index["updatedAt"] });
+  return extras === undefined ? listed : { ...listed, ...await extras(task) };
 }
 
 /**

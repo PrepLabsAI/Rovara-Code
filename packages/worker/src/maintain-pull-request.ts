@@ -2,6 +2,7 @@ import { assertPushCarriesNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
+  workingBranchName,
   AgentXError,
   CONFLICT_PATHS_MAX,
   ROVARA_NEVER_COMMIT_EXCLUDE,
@@ -371,7 +372,8 @@ async function validateCandidate(
   sink: CodeBuildSink | undefined,
 ) {
   if (gates.length === 0) return [];
-  const validationBranch = `agentx/${invocation.operationId}`;
+  // A branch of its own for the gates to build, never the pull request's (the code is pushed there only after the gates pass).
+  const validationBranch = workingBranchName({ title: "validate", operationId: invocation.operationId });
   await push(repositoryPath, url, validationBranch, credential);
   return runCodeBuildGates({
     repository,

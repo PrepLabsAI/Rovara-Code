@@ -7,7 +7,7 @@ import { verifyExecutorSeccompProfile } from "../packages/verifier/src/host/exec
 
 /**
  * The one definition of how the executor image is smoke-tested. It is used by the release path (`smokeTestExecutor` in release-common.ts, which test-deploy
- * uses too), by the CI `linux-runtime` job and by the release workflow's executor push (`npx tsx scripts/executor-smoke.ts <image>`, before anything is pushed).
+ * uses too), by the CI `linux-runtime` job and by the release workflow's executor push (`npx --no-install tsx scripts/executor-smoke.ts <image>`, before anything is pushed).
  * The container runs as the worker's Docker host runs the executor: the sandbox and limit flags come from `executorContainerArgs` in the verifier, the same
  * source the host builds the executor's `docker run` from, and the profile is checked by the same `verifyExecutorSeccompProfile` the host uses. Only the
  * network (none), the mounts and `--pull=never` differ. Chromium's own sandbox is on and never skipped: without the pinned seccomp profile it fails closed.

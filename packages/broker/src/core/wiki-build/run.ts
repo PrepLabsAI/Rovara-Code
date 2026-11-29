@@ -14,9 +14,9 @@
 //   `submitWikiPage` takes the worker's answer for the granted page only, re-checks every citation (check.ts) and writes what survived through the page sink. A page is "done" only once the
 //                    sink wrote it (or nothing on it survived), so a stop at any point keeps every finished page and a continue never writes them again.
 import {
-  UpkeepPauseReasonSchema, WIKI_BUILD_PAYER_KIND, WIKI_BUILD_WORDS, WIKI_BUILD_WORKFLOW_MODE, WIKI_CONTROLS_WORDS, WikiBuildPinsSchema, WikiPageDraftSchema, agentXError, change, effectiveWikiBuildLimits, oneLineText, when, wikiPageFits,
+  StopLimitSchema, UpkeepPauseReasonSchema, WIKI_BUILD_PAYER_KIND, WIKI_BUILD_WORDS, WIKI_BUILD_WORKFLOW_MODE, WIKI_CONTROLS_WORDS, WikiBuildPinsSchema, WikiPageDraftSchema, agentXError, change, effectiveWikiBuildLimits, oneLineText, when, wikiPageFits,
   type DocumentStore, type JsonValue, type OrgId, type TransactItem, type WikiBuildEndWord, type WikiBuildLimits, type WikiBuildPins, type WikiBuildRecord, type WikiBuildSummary, type WikiFileMap,
-  type WikiPagePlan, type WikiPageSink, type UpkeepPauseReason,
+  type WikiPagePlan, type WikiPageSink, type UpkeepPauseReason, type StopLimit, stopWords,
 } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -51,9 +51,12 @@ export const WikiPageAnswerSchema = z.object({
   draft: z.unknown().optional(),
   /** The worker could not write the page: the run ends with this word (a model key refused, a repository unreadable at its commit, its own spend reached the ceiling it was given, anything else). The page is not done: a continue writes it again. */
   failure: z.enum(["needs_ai_key", "repo_unreadable", "budget_used", "infrastructure", "upkeep_paused"]).optional(),
+  /** W-STOP: the limit the gateway named when its refusal ended the run (only with the failure `budget_used`; absent when the run's own ceiling did). The end's words come from it. */
+  limit: StopLimitSchema.optional(),
   /** Why the gateway paused nightly upkeep (only with the failure `upkeep_paused`, and only an unattended run takes it: a person's build reads it as `infrastructure`). */
   pause: UpkeepPauseReasonSchema.optional(),
-}).strict().refine((answer) => answer.pause === undefined || answer.failure === "upkeep_paused", "a pause reason goes with the pause failure only");
+}).strict().refine((answer) => answer.pause === undefined || answer.failure === "upkeep_paused", "a pause reason goes with the pause failure only")
+  .refine((answer) => answer.limit === undefined || answer.failure === "budget_used", "a limit goes with the budget failure only");
 export const WikiNextBodySchema = z.object({ spentCents: z.number().int().min(0).max(1_000_000) }).strict();
 
 // ---- who may act
@@ -89,7 +92,7 @@ export interface WikiBuildPointer {
   spentEarlierCents: number;
   granted?: { pageId: string; at: string };
   stop?: { by: string; at: string };
-  end?: { word: WikiBuildEndWord; at: string };
+  end?: { word: WikiBuildEndWord; at: string; /** W-STOP: the limit that stopped the run (a gateway refusal), when it is known. */ limit?: StopLimit };
   payer: { kind: typeof WIKI_BUILD_PAYER_KIND; project: string };
   /** The store's build kind: the project's first wiki, or a rebuild of one ("Refresh now"). A continue keeps the kind of the run it continues. */
   buildKind: "first" | "refresh";
@@ -176,6 +179,9 @@ function endWordOf(pointer: WikiBuildPointer, now: number): WikiBuildEndWord | u
   return Number.isFinite(staleAt(pointer)) && now > staleAt(pointer) ? (pointer.stop === undefined ? "infrastructure" : "stopped_by_person") : undefined;
 }
 
+/** The words a build's end is told in: the end word's own, except that a run a gateway refusal stopped for a limit names that limit (the company's month is not "the build's spending limit"). */
+const wikiEndWords = (word: WikiBuildEndWord, limit: StopLimit | undefined): string => (word === "budget_used" && limit !== undefined ? stopWords({ limit }) : WIKI_BUILD_WORDS[word]);
+
 export async function wikiBuildState(deps: WikiBuildReadDeps, project: string): Promise<WikiBuildView> {
   const pointer = await readWikiBuildPointer(deps.store, deps.companyId, project);
   if (pointer === undefined) return { status: "none", limits: effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.()), payer: "project" };
@@ -189,7 +195,7 @@ export async function wikiBuildState(deps: WikiBuildReadDeps, project: string): 
   const stoppedBy = word === "stopped_by_person" && pointer.stop !== undefined
     ? { stoppedBy: { name: oneLineText(await deps.displayName?.(pointer.stop.by).catch(() => undefined), 100) || "Unknown", at: pointer.stop.at } } : {};
   if (word === "built") return { status: "built", ...base, stop: word, message: WIKI_BUILD_WORDS.built };
-  return { status: "stopped", ...base, stop: word, message: WIKI_BUILD_WORDS[word], canContinue: remainingPages(pointer).length > 0, ...stoppedBy };
+  return { status: "stopped", ...base, stop: word, message: wikiEndWords(word, pointer.end?.limit), canContinue: remainingPages(pointer).length > 0, ...stoppedBy };
 }
 
 // ---- start, continue, stop
@@ -484,10 +490,13 @@ export async function stopWikiBuild(deps: WikiBuildDeps, personId: string, proje
 /**
  * Ends the run with a word (the first word stands). A page that is out stays granted, so the worker can still hand in a page it finished (a stop keeps finished pages); no new page is granted.
  */
-export async function endWikiBuild(store: Pick<DocumentStore, "get" | "update">, scope: WikiRunScope, word: WikiBuildEndWord, now: () => number): Promise<boolean> {
+/** A pointer's end: the word, when, and (W-STOP) the limit that stopped the run when a gateway refusal did. */
+const endOf = (word: WikiBuildEndWord, at: string, limit: StopLimit | undefined): NonNullable<WikiBuildPointer["end"]> => (limit === undefined ? { word, at } : { word, at, limit });
+
+export async function endWikiBuild(store: Pick<DocumentStore, "get" | "update">, scope: WikiRunScope, word: WikiBuildEndWord, now: () => number, limit?: StopLimit): Promise<boolean> {
   const pointer = await readWikiBuildPointer(store, scope.orgId, scope.project);
   const written = await store.update({
-    key: wikiBuildRunKey(scope), ops: [change.setIfAbsent("end", { word, at: new Date(now()).toISOString() })],
+    key: wikiBuildRunKey(scope), ops: [change.setIfAbsent("end", endOf(word, new Date(now()).toISOString(), limit))],
     condition: when.and(when.present(), when.eq("taskId", scope.taskId), when.notExists("end")),
   });
   // Retry a failed release even when the first end write already succeeded.
@@ -662,7 +671,7 @@ export async function submitWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope
     // Only an unattended run is ever paused by the upkeep limit; the same word from any other run is a fault.
     const paused = answer.failure === "upkeep_paused" && pointer.unattended === true;
     const word: WikiBuildEndWord = answer.failure === "upkeep_paused" && !paused ? "infrastructure" : answer.failure;
-    await endWikiBuild(deps.store, scope, word, deps.now);
+    await endWikiBuild(deps.store, scope, word, deps.now, answer.limit);
     await recordBuild(deps, scope);
     if (paused) await deps.onUpkeepPaused?.(scope, answer.pause ?? "monthly_limit").catch(() => undefined);
     return { pageId: page.id, kept: false, claimsKept: 0, claimsDropped: 0, complete: false };

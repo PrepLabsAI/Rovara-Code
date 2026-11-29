@@ -28,7 +28,7 @@
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { sessionBindingOf } from "../developer/session-binding.js";
-import { AgentXError, agentXError, companyLog, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
+import { routeNotServed, AgentXError, agentXError, companyLog, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
 import { listAccountLinks, personAccountLink, linkAccount, unlinkAccount } from "../core/people/account-links.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -138,7 +138,7 @@ async function ownRoute(ctx: LinearLinkContext, member: z.infer<typeof Membershi
   if (url.pathname === LINEAR_ME_PATH && request.method === "DELETE") return unlinkOwn(own, request);
   if (url.pathname === LINK && request.method === "POST") return startLink(own, request);
   if (url.pathname === CLAIM && request.method === "POST") return claimLink(own, request);
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 /** The caller's own link, only in the workspace the company is connected to now. */
@@ -232,7 +232,7 @@ async function peopleRoute(ctx: LinearLinkContext, member: z.infer<typeof Member
   if (member.role !== "owner" && member.role !== "admin") throw agentXError("FORBIDDEN", PEOPLE_ADMIN_ONLY);
   if (rawPerson === undefined && request.method === "GET") return listPeople(ctx, member.companyId);
   if (rawPerson !== undefined && request.method === "DELETE") return removePerson(ctx, member.companyId, adminId, rawPerson, request);
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 async function listPeople(ctx: LinearLinkContext, companyId: string): Promise<unknown> {
@@ -255,6 +255,7 @@ async function listPeople(ctx: LinearLinkContext, companyId: string): Promise<un
 
 async function removePerson(ctx: LinearLinkContext, companyId: string, adminId: string, rawPerson: string, request: AdaptedHttpRequest): Promise<unknown> {
   const personId = PersonId.safeParse(rawPerson);
+  // A malformed person id on a route that exists is a plain "not found", not an unserved route.
   if (!personId.success) throw agentXError("NOT_FOUND", "not found");
   if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "removing a Linear link takes no body");
   let removed: boolean;

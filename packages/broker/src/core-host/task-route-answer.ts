@@ -8,7 +8,7 @@
 //   - every other answer is the core's, untouched.
 // Cloud matches these sentences exactly (404 TASK_NOT_FOUND, `NOT_ON_THE_CORE_YET`) and rewrites two phrases of Code's words by regex (`task-words.ts`, packages/ui in Cloud:
 // " (in the task's Slack thread or on the task page)" and " in the thread."); none of the words here contains either, and `tests/unit/core-task-route-answer.test.ts` checks that.
-import { agentXError } from "@agentx/contracts";
+import { errorBody, agentXError } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { NOT_ON_THE_CORE_YET } from "./dev-routes.js";
 
@@ -19,7 +19,7 @@ export function missingTaskWords(taskId: string): string {
   return TASK_ID.test(taskId) ? `no task ${taskId} of yours` : "that is not a task ID of yours";
 }
 
-const answerOf = (statusCode: number, code: string, message: string): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: { code, message } }) });
+const answerOf = (statusCode: number, code: string, message: string): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(errorBody({ code, message })) });
 
 /** The answer for a task this caller may not see, or that does not exist: TASK_NOT_FOUND (404) in `missingTaskWords`. */
 export function missingTaskAnswer(taskId: string): BrokerResponse {

@@ -26,7 +26,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
-import { agentXError, companyLog, when, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
+import { routeNotServed, agentXError, companyLog, when, OrgIdSchema, type DocumentStore } from "@agentx/contracts";
 import { githubAccountKey, githubAuditPk, githubLinkOf, githubPersonKey, isGithubLogin, linkGithubAccount, unlinkGithubAccount } from "../core/people/github-links.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -152,7 +152,7 @@ export async function routeGithubLink(ctx: GithubLinkContext, caller: DeveloperC
         return link === undefined ? { linked: false as const } : { linked: true as const, login: link.login, linkedAt: link.linkedAt };
       } catch { throw agentXError("RUNTIME_UNAVAILABLE", LINK_READ_UNAVAILABLE); }
     }
-    if (request.method !== "DELETE") throw agentXError("NOT_FOUND", "not found");
+    if (request.method !== "DELETE") throw routeNotServed("not found");
     if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "disconnecting your GitHub account takes no body");
     let removed: boolean;
     try {
@@ -163,7 +163,7 @@ export async function routeGithubLink(ctx: GithubLinkContext, caller: DeveloperC
     return { unlinked: removed };
   }
 
-  if (request.method !== "POST") throw agentXError("NOT_FOUND", "not found");
+  if (request.method !== "POST") throw routeNotServed("not found");
 
   if (url.pathname === LINK) {
     if (!NoBody.safeParse(body(request)).success) throw agentXError("CONFIG_INVALID", "connecting your GitHub account takes no body");
@@ -204,7 +204,7 @@ export async function routeGithubLink(ctx: GithubLinkContext, caller: DeveloperC
     if (outcome === "linked") log({ event: "github.account_linked", actor: who.personId });
     return { status: "linked" as const, alreadyLinked: outcome === "same", githubUser: { id: user.id, login: user.login } };
   }
-  throw agentXError("NOT_FOUND", "not found");
+  throw routeNotServed("not found");
 }
 
 // Exported for the tests: where the rows live.

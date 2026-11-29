@@ -10,8 +10,8 @@
 // Every end releases the round: the stored packets are removed and each slot key is blocked and finalized, so nothing a worker still holds can spend or be served. A late result for a workflow that is no longer running this
 // round changes nothing.
 import {
-  isBudgetExhaustedMessage, DESIGN_REVIEW_ARTIFACT, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WorkflowSnapshotSchema, addDesignUsd, blockWorkflow, closeDesignReview,
-  type TransactItem, type WorkflowSnapshot,
+  DESIGN_REVIEW_ARTIFACT, WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WorkflowSnapshotSchema, addDesignUsd, blockWorkflow, closeDesignReview,
+  type Stop, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
@@ -56,7 +56,7 @@ const blockedWith = (workflow: WorkflowSnapshot, reason: string, spentUsd: numbe
 /** The workflow after the design review's operation ended. Never throws for an end it cannot read. `release` collects the steps that remove the round's packets, for the commit that records the round . */
 export async function designReviewOutcome(
   deps: TaskFlowDeps, runtime: DesignReviewRuntime, task: TaskRecord & { workflow: WorkflowSnapshot }, operation: OperationRecord,
-  ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined }, now: string, release?: TransactItem[],
+  ended: { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED"; error?: string | undefined; stop?: Stop | undefined }, now: string, release?: TransactItem[],
 ): Promise<WorkflowSnapshot> {
   const ports = roundRecordPortsOf(deps, runtime);
   const workflow = task.workflow;
@@ -80,7 +80,7 @@ export async function designReviewOutcome(
 
   // The operation ended without a result to read: what its keys cost is added to the review's total either way (a lost run still spent it), and the round is released.
   const { spentUsd } = await releaseDesignReviewRound(ports, operation);
-  if (isBudgetExhaustedMessage(ended.error)) return closeDesignReview(workflow, { expectedRevision, outcome: "stopped_at_cap", ...spendOf(spentUsd), now });
+  if (ended.stop !== undefined) return closeDesignReview(workflow, { expectedRevision, outcome: "stopped_at_cap", ...spendOf(spentUsd), now });
   if (ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) return blockedWith(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, spentUsd, now);
   if (ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return blockedWith(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, spentUsd, now);
   return closeDesignReview(workflow, { expectedRevision, outcome: "not_run", notRunReason: modelUnusable(ended.error) ? "no_model_source" : ended.status === "CANCELLED" ? "cancelled" : "worker_failed", ...spendOf(spentUsd), now });

@@ -65,6 +65,7 @@ describe("following a session", () => {
   it("reads a session the person may not view, or another company's, as missing", async () => {
     const w = await world();
     await expect(followSession(w.deps, person("nobody", "Nobody"), ORG, SESSION)).rejects.toThrow("There is no such session.");
+    await expect(followSession(w.deps, person("nobody", "Nobody"), ORG, SESSION)).rejects.toMatchObject({ code: "NOT_FOUND", detail: { reason: "no_such_session" } });
     await expect(followSession(w.deps, { ...DANA, companyId: "org_99999999999999999999" }, ORG, SESSION)).rejects.toThrow("There is no such session.");
     await expect(followSession(w.deps, DANA, ORG, "ses_00000000000000000000")).rejects.toThrow("There is no such session.");
   });

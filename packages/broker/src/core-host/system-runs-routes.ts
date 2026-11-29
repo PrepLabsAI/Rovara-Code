@@ -7,7 +7,7 @@
 //   - The company and the live role are the caller's MEMBERSHIP (the dev routes' `companyOf`), never a header, query, body or token claim. A script token never reaches this route (the dev routes refuse it first).
 //   - ALLOWING needs the live role and the operator ceiling (DEC 254zzz73: no step-up); WITHDRAWING needs only the live role and works while the operator's ceiling is off. Withdrawing leaves every project's own switch as it is.
 //   - The audit record (`system_runs.consent_set`: the person, the role, the choice, and for an allow the factor) is written BEFORE the row. Refusals are fixed words; nothing a caller sent is echoed.
-import { AgentXError, SYSTEM_RUNS_CONSENT_AUDIT, agentXError, type AuditEvent, type AuditSink, type OrgId, type OrgRole } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, SYSTEM_RUNS_CONSENT_AUDIT, agentXError, type AuditEvent, type AuditSink, type OrgId, type OrgRole } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { SYSTEM_RUNS_WORDS, setSystemRunsConsent, systemRunsView, type SystemRunsControlDeps } from "../core/system-runs/consent-control.js";
@@ -36,7 +36,7 @@ export function isSystemRunsPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 function bodyOf(request: BrokerRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
@@ -62,10 +62,10 @@ export async function routeHostedSystemRuns(input: HostedSystemRunsInput): Promi
         await input.audit.record(event);
       },
     };
-    if (input.path !== SYSTEM_RUNS_PATH) throw agentXError("NOT_FOUND", "route not found");
+    if (input.path !== SYSTEM_RUNS_PATH) throw routeNotServed();
     if (input.request.method === "GET") return json(200, await systemRunsView(deps));
     if (input.request.method === "PUT") return json(200, await setSystemRunsConsent(deps, () => bodyOf(input.request)));
-    throw agentXError("NOT_FOUND", "route not found");
+    throw routeNotServed();
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
     return errorAnswer(agentXError("RUNTIME_UNAVAILABLE", SYSTEM_RUNS_WORDS.unreadable));

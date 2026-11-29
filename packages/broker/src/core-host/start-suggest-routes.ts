@@ -9,7 +9,7 @@
 //  - The classifier is a seam (`route`): on hosted, one small call through the answers gateway path (L4-HC). With none (no gateway) or on any refusal the suggestion says `unavailable` (the page falls back to its
 //    one-press Quick); small talk is answered without it.
 //  - The hourly limit is a stored counter in the company's own store, per project and person (L4-HC), so it holds across instances and restarts.
-import { START_SUGGEST_WORDS, AgentXError, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, START_SUGGEST_WORDS, AgentXError, agentXError, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { createStartSuggest, type StartRouter } from "../core/answers/start-suggest.js";
 import { createStartSuggestRate } from "../core/answers/start-suggest-rate.js";
@@ -44,13 +44,13 @@ export function isStartSuggestPath(path: string, method: string): boolean {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 /** One request on the suggest path (`isStartSuggestPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedStartSuggest(input: HostedStartSuggestInput): Promise<BrokerResponse> {
   try {
     const match = input.request.method === "POST" ? SUGGEST_PATH.exec(input.path) : null;
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     let project: string;
     try { project = decodeURIComponent(match[1]!); } catch { throw agentXError("NOT_FOUND", START_SUGGEST_WORDS.projectNotFound); }
     let body: unknown;

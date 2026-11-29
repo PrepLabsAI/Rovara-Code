@@ -56,7 +56,7 @@ describe("DynamoMeter at the wire", () => {
     // Twice: once while the rows do not exist yet (the create condition decides), once with rows in place (the cap condition decides).
     const results = await Promise.all([a.reserve({ scope, caps, estimateMicros: 60 }), b.reserve({ scope: { ...scope }, caps, estimateMicros: 60 })]);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
-    expect(results.find((r) => !r.ok)).toEqual({ ok: false, reason: "cap", item: "task", held: true });
+    expect(results.find((r) => !r.ok)).toMatchObject({ ok: false, reason: "cap", item: "task", held: true, limit: { item: "task" } });
     expect((await a.read(scope)).every((row) => row.reservedMicros === 60 && row.committed === 60)).toBe(true);
     const winner = results.find((r) => r.ok)!; if (!winner.ok) return;
     await (results[0]?.ok === true ? a : b).settle(winner.reservation, 0);

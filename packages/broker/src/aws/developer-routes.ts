@@ -8,7 +8,7 @@ import { connectionImpactRoute } from "./connection-impact.js";
 import { taskOwnerView } from "../developer/task-owner-view.js";
 import { slackRecordScope } from "./slack-workspace-tokens.js";
 import { listSlackWorkspaceScopes, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
-import { SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
+import { routeNotServed, SlackWorkspaceScopeSchema, type SlackWorkspaceScope } from "@agentx/contracts";
 import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanyPreapprovalList, type CompanySelfCreateResponse } from "@agentx/contracts";
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
@@ -1550,7 +1550,7 @@ async function applyClientSetupEvalNone(
   mayChange: boolean,
   request: AdaptedHttpRequest,
 ): Promise<unknown> {
-  if (request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
+  if (request.method !== "PUT") throw routeNotServed();
   const changed = await putEvalNone({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, revision: loaded.revision, personId: person.developerId, mayChange, body: () => jsonBody(request) });
   scope.check();
   logDeveloperEvent({ event: "client.project_setup_eval_none_changed", clientId: person.client.clientId, by: person.developerId, project: loaded.project, noEvals: changed.noEvals ? "true" : "false", ...(companyId === undefined ? {} : { companyId }) });
@@ -1566,7 +1566,7 @@ async function applyClientSetupSkip(
   mayChange: boolean,
   request: AdaptedHttpRequest,
 ): Promise<unknown> {
-  if (request.method !== "PUT") throw agentXError("NOT_FOUND", "route not found");
+  if (request.method !== "PUT") throw routeNotServed();
   const changed = await putSkip({ documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, personId: person.developerId, mayChange, body: () => jsonBody(request) });
   scope.check();
   logDeveloperEvent({ event: "client.project_setup_skip_changed", clientId: person.client.clientId, by: person.developerId, project: loaded.project, row: changed.row, skipped: changed.skipped ? "true" : "false", ...(companyId === undefined ? {} : { companyId }) });
@@ -1583,7 +1583,7 @@ async function routeClientSetupStatus(deps: DeveloperRouteDependencies, request:
   const { role, projectAdmin, mayChange } = await resolveSetupStatusPermissions(deps, scope.client, person, loaded.project, companyId);
   if (change === "/eval-none") return applyClientSetupEvalNone(deps, scope, person, loaded, companyId, mayChange, request);
   if (change === "/skips") return applyClientSetupSkip(deps, scope, person, loaded, companyId, mayChange, request);
-  if (request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
+  if (request.method !== "GET") throw routeNotServed();
   const status = await readProjectSetupStatus({
     documentClient: scope.client, tableName: deps.tableName, now: deps.now, companyId: requireNamedCompany(companyId), project: loaded.project, definition: loaded.definition, noAutomatedTests: loaded.noAutomatedTests,
     viewer: { companyRole: role ?? null, projectAdmin },
@@ -1679,7 +1679,7 @@ async function routeClientCompanyAudit(
 ): Promise<unknown> {
   const reader = await authenticateClientToken(deps, request.headers.authorization, Math.floor(deps.now() / 1000));
   requireRouteScope(route, reader);
-  if (deps.companyReads === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companyReads === undefined) throw routeNotServed();
   const person = await getSignIn<Pick<DeveloperRecord, "revoked">>(deps, `DEVELOPER#${reader.developerId}`);
   if (person === undefined || person.revoked === true) throw agentXError("AUTH_REQUIRED", ACCESS_REFUSED);
   const resolveCompanyFn = deps.companyReads.companyOf;
@@ -1832,7 +1832,7 @@ async function executeClientProjectMembersChange(
     })));
     return { project, members: named } satisfies ClientProjectMembersResponse;
   }
-  if (rawTarget === undefined || (method !== "PUT" && method !== "DELETE")) throw agentXError("NOT_FOUND", "route not found");
+  if (rawTarget === undefined || (method !== "PUT" && method !== "DELETE")) throw routeNotServed();
   const target = await resolveDeveloper(actions, decodeURIComponent(rawTarget), grantCompany);
   if (method === "PUT") {
     const granted = await grantProjectAccess(actions, by, project, target.developerId, grantCompany);
@@ -1879,7 +1879,7 @@ async function routeClientProjectSubroute(
   const read = CLIENT_PROJECT.exec(url.pathname);
   if (read !== null && request.method === "GET") return routeClientReadProject(deps, request, read[1]!, route);
   const members = CLIENT_MEMBERS.exec(url.pathname);
-  if (members === null) throw agentXError("NOT_FOUND", "route not found");
+  if (members === null) throw routeNotServed();
   return routeClientProjectMembers(deps, request, members[1]!, members[2], route);
 }
 
@@ -1889,7 +1889,7 @@ async function routeClientProjectSubroute(
  */
 export async function routeClientRequest(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (route === undefined) throw routeNotServed();
   if (url.pathname === COMPANY_AUDIT_RECORDS_PATH || url.pathname === COMPANY_EVENTS_PATH) return routeClientCompanyAudit(deps, request, url, route);
   if (isClientProjectCreationRequest(request.method, url.pathname)) return routeClientProjectCreation(deps, request, url, route);
   return routeClientProjectSubroute(deps, request, url, route);
@@ -2463,12 +2463,13 @@ function buildCompanyPreapprovalForward(
  * withdraws the pre-approval. The secret is answered once and only its SHA-256 travels to the sign-in Lambda and is stored.
  */
 async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<CompanyPreapprovalCreated | CompanyPreapprovalList | { ok: true }> {
+  // `notFound` is also the non-admin hide below, so it stays a bare "not found"; an unmatched action or path is an unserved route (same words, plus the reason).
   const notFound = () => agentXError("NOT_FOUND", "not found");
-  if (deps.companies === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined) throw routeNotServed();
   const action = parseCompanyPreapprovalAction(request.method, url.pathname);
-  if (action === undefined) throw notFound();
+  if (action === undefined) throw routeNotServed("not found");
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw notFound();
+  if (route === undefined) throw routeNotServed("not found");
   // Named scopes never authorize invitations; full access is checked before the live membership role.
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -2494,14 +2495,14 @@ async function companyPreapprovalRoute(deps: DeveloperRouteDependencies, request
  * in again (a switch of company is a new sign-in).
  */
 async function companySelfCreateRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<CompanySelfCreateResponse> {
-  if (deps.companies === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (route === undefined) throw routeNotServed();
   // The route table's `full` row is applied while authenticating, before anything else is read.
   const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true });
   if (caller.webApp !== true) throw agentXError("FORBIDDEN", "creating a company is done in the Rovara web app");
   const create = deps.developer.companySelfCreate;
-  if (create === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (create === undefined) throw routeNotServed();
   const body = CompanySelfCreateBodySchema.safeParse(jsonBody(request));
   if (!body.success) throw agentXError("CONFIG_INVALID", COMPANY_SELF_CREATE_TEXT.badName);
   // A missing, non-text or overlong code is hashed as the empty code: the same reads and the same answer as any unknown code.
@@ -2529,9 +2530,9 @@ export const LESSONS_REPEATS_ROUTES = /^\/v1\/dev\/(?:projects\/([^/]+)\/)?lesso
 /** Lane W part 4: the company administrator's routes (company-member-routes.ts). Unknown, before anyone is authenticated, when the deployment has no company layer or no member helper. */
 async function companyAdminRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const members = deps.developer.companyMembers;
-  if (deps.companies === undefined || members === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || members === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   // Full access only (DEC ANSWER-4): the route table's `full` row is applied while authenticating, before any membership is read.
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -2570,9 +2571,9 @@ function taskHandOverOf(deps: DeveloperRouteDependencies, caller: DeveloperCalle
 /** Guided onboarding PR 1: the GitHub connect routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function githubConnectRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.githubConnect;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2582,9 +2583,9 @@ async function githubConnectRoute(deps: DeveloperRouteDependencies, request: Ada
 /** L4-GH: the person's own GitHub link routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function githubLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.githubLink;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2594,9 +2595,9 @@ async function githubLinkRoute(deps: DeveloperRouteDependencies, request: Adapte
 /** Guided onboarding PR 4: the Add to Slack routes. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function slackInstallRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.slackInstall;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2606,9 +2607,9 @@ async function slackInstallRoute(deps: DeveloperRouteDependencies, request: Adap
 /** Guided onboarding PR 5: a project's Slack channel. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function slackChannelLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.slackChannels;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2620,9 +2621,9 @@ async function slackChannelLinkRoute(deps: DeveloperRouteDependencies, request: 
  * call, so it needs no Slack wiring. Someone in no company is refused as the other company Slack routes refuse them.
  */
 async function slackProjectBindingRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
-  if (deps.companies === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2634,9 +2635,9 @@ async function slackProjectBindingRoute(deps: DeveloperRouteDependencies, reques
 async function linearConnectRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   if (isLinearAccountLinkPath(url.pathname)) return linearAccountLinkRoute(deps, request, url);
   const wiring = deps.developer.linearConnect;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2652,9 +2653,9 @@ async function linearConnectRoute(deps: DeveloperRouteDependencies, request: Ada
 /** R1 + L1: the member's own Linear link routes and the admin's list of links. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function linearAccountLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.linearLink;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
   if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
@@ -2664,9 +2665,9 @@ async function linearAccountLinkRoute(deps: DeveloperRouteDependencies, request:
 /** Guided onboarding PR 14: the company engine model route. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function companyEngineModelRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.companyEngineModel;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   // Full access only (the route table's row), checked while authenticating, before any membership is read.
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -2743,9 +2744,9 @@ async function routeMachineSize(deps: DeveloperRouteDependencies, caller: Develo
 /** L4-EGR: the company's view of Rovara's outbound addresses. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function companyEgressRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.companyEgress;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   // Full access only (the route table's row), checked while authenticating, before any membership is read.
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -2790,7 +2791,7 @@ function routeReviewRequest(deps: DeveloperRouteDependencies, request: AdaptedHt
   // D1 (owner DEC 254zzz511): Code's own HTML task page and the old PR-feedback review page are deleted (they served only the old workflow engine's tasks: a core task was always "no task" there).
   // The one page that stays is the People confirmation (people-confirm-web.ts): an AI tool or script proposes a role or ownership change and hands a person this link, and confirming it is a
   // human-in-the-loop security step. Every other /review/ path (besides the channel link page) is a path nobody serves.
-  if (deps.tasks === undefined || !(PEOPLE_CONFIRM_PAGE.test(url.pathname) || PEOPLE_CONFIRM_API.test(url.pathname))) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.tasks === undefined || !(PEOPLE_CONFIRM_PAGE.test(url.pathname) || PEOPLE_CONFIRM_API.test(url.pathname))) throw routeNotServed();
   const routeDeps = (caller: DeveloperCaller) => developerTaskRouteDependencies(deps, caller);
   return createPeopleConfirmWeb({
     origin: deps.developer.issuer,
@@ -2960,7 +2961,7 @@ function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, ca
   if (url.pathname === "/v1/dev/tasks" || url.pathname.startsWith("/v1/dev/tasks/")) return routeDeveloperTasksRequest(deps, caller, request, url);
   if (url.pathname === CHATGPT_CONNECTION_PATH || url.pathname === `${CHATGPT_CONNECTION_PATH}/finish`) return routeChatGptConnection(deps, caller, request, url);
   if (url.pathname === "/v1/dev/channel-links" || url.pathname.startsWith("/v1/dev/channel-links/")) return routeOwnChannelLinks(deps, caller, request, url);
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }
 
 export async function routeDeveloperRequest(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
@@ -2968,7 +2969,7 @@ export async function routeDeveloperRequest(deps: DeveloperRouteDependencies, re
   if (preAuth !== undefined) return preAuth;
   // Plan v3.2 lane ID: a method and path with no row in the route table is refused before anyone is authenticated.
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (route === undefined) throw routeNotServed();
   // Spec 063 FR-004: a registered service's own route, authenticated as such, never as a Rovara caller.
   if (request.method === "POST" && url.pathname === "/v1/dev/access") return checkSignInAccess(deps, request);
   // Spec 065: a registered service acting as its signed-in person, within its scopes.
@@ -2987,22 +2988,22 @@ export async function routeDeveloperRequest(deps: DeveloperRouteDependencies, re
  */
 export async function routeAppRequest(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<BrokerResponse> {
   const core = deps.developer.coreApp;
-  if (core === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (core === undefined) throw routeNotServed();
   // The core matches the raw path; a path the URL parser would read differently (a backslash, say) is refused rather than matched two ways.
-  if ((request.path.split("?")[0] ?? "") !== url.pathname) throw agentXError("NOT_FOUND", "route not found");
+  if ((request.path.split("?")[0] ?? "") !== url.pathname) throw routeNotServed();
   const route = appRouteOf(request.method, url.pathname);
   if (route === undefined) {
     // #1175: a path the core may serve but the route table does not list is refused here, before auth; say so once, bounded (method and the first
     // three path segments only: never a project, task or person id).
     logDeveloperEvent({ event: "developer.app_route_unlisted", method: request.method.slice(0, 10), path: url.pathname.split("/").slice(0, 4).join("/").slice(0, 80) });
-    throw agentXError("NOT_FOUND", "route not found");
+    throw routeNotServed();
   }
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   // The core gets the request without its credentials: the caller is already the verified one.
   const { authorization: _credential, ...headers } = request.headers;
   void _credential;
   const answer = await core.route({ method: request.method, path: request.path, headers, ...(request.body === undefined ? {} : { body: request.body }), requestId: request.requestId }, caller);
-  if (answer === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (answer === undefined) throw routeNotServed();
   // Never cached: a made script token is in its body.
   return { ...answer, headers: { ...answer.headers, "cache-control": "no-store" } };
 }
@@ -3024,11 +3025,11 @@ export async function routeLinkingRequest(deps: DeveloperRouteDependencies, requ
   if (url.pathname.startsWith("/review/link/")) return routeDeveloperRequest(deps, request, url);
   // Plan v3.2 lane ID: as routeDeveloperRequest, only a route in the table.
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (route === undefined) throw routeNotServed();
   if (request.method === "POST" && url.pathname === "/v1/dev/access") return checkSignInAccess(deps, request);
   if (url.pathname.startsWith("/v1/dev/client/")) return routeClientRequest(deps, request, url);
   const kind = linkingRouteKind(request.method, url.pathname);
-  if (kind === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (kind === undefined) throw routeNotServed();
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   if (kind === "projects") return routeDeveloperProjectsList(deps, caller);
   if (kind === "name") return setMyName(deps, caller, request);
@@ -3047,7 +3048,7 @@ async function routeOwnChannelLinks(deps: DeveloperRouteDependencies, caller: De
     if (!actor.success || actor.data.channel === "slack") throw agentXError("NOT_FOUND", "link not found");
     return removeLink(links, actor.data, caller.developerId);
   }
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }
 
 /** Sign in with ChatGPT (#338): the caller's own connection, and only theirs. No route answers a token. */
@@ -3060,7 +3061,7 @@ async function routeChatGptConnection(deps: DeveloperRouteDependencies, caller: 
   if (!finish && request.method === "GET") return deps.chatgpt.view(caller.developerId);
   if (!finish && request.method === "POST") return deps.chatgpt.start(caller.developerId);
   if (!finish && request.method === "DELETE") return deps.chatgpt.disconnect(caller.developerId);
-  throw agentXError("NOT_FOUND", "route not found");
+  throw routeNotServed();
 }
 
 function jsonBody(request: AdaptedHttpRequest): unknown {
@@ -3075,9 +3076,9 @@ function jsonBody(request: AdaptedHttpRequest): unknown {
 /** DEC 254zzz63: the company learning model route. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function companyLearningModelRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.companyLearningModel;
-  if (deps.companies === undefined || wiring === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   // Full access only (the route table's row), checked while authenticating, before any membership is read.
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
   const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -3087,9 +3088,9 @@ async function companyLearningModelRoute(deps: DeveloperRouteDependencies, reque
 
 /** #1613: the caller's own company (`rovara company show`) and its rename (`rovara company rename`). Unknown before anyone is authenticated and without the company layer. */
 async function companyDetailsRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
-  if (deps.companies === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (deps.companies === undefined) throw routeNotServed();
   const route = devRouteOf(request.method, url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (route === undefined) throw routeNotServed("not found");
   // Full access only (the route table's row), checked while authenticating, before any membership is read. A person in no company is let through to be told so.
   const caller = await authenticateCaller(deps, request.headers.authorization, route, { companyless: true });
   return routeCompanyDetails({ documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, ...(deps.developer.companyRename === undefined ? {} : { rename: deps.developer.companyRename }),
@@ -3109,7 +3110,7 @@ async function routeServerRead(deps: DeveloperRouteDependencies, request: Adapte
   const start = request.method === "GET";
   // Invalid selectors cannot fall through as a generic task ID. Registration still fails closed.
   const route = devRouteOf(request.method, start ? `${START_REQUEST_READ_PREFIX}invalid` : url.pathname);
-  if (route === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (route === undefined) throw routeNotServed();
   const unavailable = () => agentXError("RUNTIME_UNAVAILABLE", start ? "Start status is unavailable." : "GitHub disconnect preview is unavailable.");
   if (deps.serverReadSender === undefined || deps.companies === undefined) throw unavailable();
   const context = serverReadContext(deps.serverReadSender, deps.now);

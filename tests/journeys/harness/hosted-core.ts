@@ -8,7 +8,8 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
-import { WORKER_INVOKE_AUTHORIZATION_SCHEME, workerInvokeToken, workerInvokeTokenPayload, type WorkerInvocation } from "@agentx/contracts";
+import { WORKER_INVOKE_AUTHORIZATION_SCHEME, WorkerInvocationSchema, workerInvokeToken, workerInvokeTokenPayload, type WorkerInvocation } from "@agentx/contracts";
+import { prepareWorkspace, preparedBaseResult, type PreparationManifest } from "../../../packages/worker/src/prepare.js";
 import { linkGithubAccount } from "../../../packages/broker/src/core/people/github-links.js";
 import { executeWorkerCancelInvocation } from "../../../packages/worker/src/cancel-invocation.js";
 import { WorkerCancellationController } from "../../../packages/worker/src/cancel.js";
@@ -40,7 +41,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, 
 type Json = Record<string, unknown>;
 export interface Reply { status: number; body: Json }
 
-export async function createJourneyWorld(options: { modelGateway?: { url: string; model: string }; world?: FakeWorldOptions; linear?: boolean; page?: boolean; members?: boolean; colleague?: { role: "member" | "admin"; grant: "developer" | "administrator" }; workerTimeouts?: { reviewMs?: number }; chatPerson?: NonNullable<Parameters<typeof createCoreBrowserBroker>[0]>["chatPerson"] } = {}) {
+export async function createJourneyWorld(options: { modelGateway?: { url: string; model: string }; world?: FakeWorldOptions; linear?: boolean; page?: boolean; members?: boolean; colleague?: { role: "member" | "admin"; grant: "developer" | "administrator" }; workerTimeouts?: { reviewMs?: number }; /** The project the world registers, instead of the shared "payments" fixture (W-PREP: a project whose setup fails). */ definition?: NonNullable<Parameters<typeof createCoreBrowserBroker>[0]>["definition"]; chatPerson?: NonNullable<Parameters<typeof createCoreBrowserBroker>[0]>["chatPerson"] } = {}) {
   const proof = createCoreProof();
   // Linear (journeys 3 and 4): the company's connection over the broker's table, the fake Linear behind the fetch seam, and the webhook route on the broker's front.
   const linearLogs: Array<Record<string, unknown>> = [];
@@ -62,7 +63,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
     Payload: Buffer.from(JSON.stringify(await companyOperator({ store: new CompanySignInStore({ documentClient: lazyPageTable, tableName: "signin", now: Date.now }), now: Date.now, log: () => undefined }, JSON.parse(Buffer.from(payload).toString("utf8")) as unknown))) }) });
   /** What the core logged, in order (a journey that proves a line was written reads it; no line carries a secret). */
   const coreLogs: Array<Record<string, unknown>> = [];
-  const harness = await createCoreBrowserBroker({ wrapCore: (root) => proof.wrap(root), ...(options.chatPerson === undefined ? {} : { chatPerson: options.chatPerson }), ...(options.members === true ? { taskPeopleProof: true } : {}), realJobServices: true, log: (entry) => { coreLogs.push(entry); }, ...(options.modelGateway === undefined ? {} : { modelGateway: options.modelGateway }), ...(options.world === undefined ? {} : { world: options.world }), ...(linearOption === undefined ? {} : { linear: linearOption }),
+  const harness = await createCoreBrowserBroker({ wrapCore: (root) => proof.wrap(root), ...(options.definition === undefined ? {} : { definition: options.definition }), ...(options.chatPerson === undefined ? {} : { chatPerson: options.chatPerson }), ...(options.members === true ? { taskPeopleProof: true } : {}), realJobServices: true, log: (entry) => { coreLogs.push(entry); }, ...(options.modelGateway === undefined ? {} : { modelGateway: options.modelGateway }), ...(options.world === undefined ? {} : { world: options.world }), ...(linearOption === undefined ? {} : { linear: linearOption }),
     ...(options.page !== true && options.members !== true ? {} : { developerExtra: { companies: companyMembershipFromDynamo(lazyPageTable, "signin"), taskPeopleConfiguration: { peopleChangesEnabled: true }, ...(memberActions === undefined ? {} : { companyMembers: memberActions }) } }) });
   pageTable.current = harness.db;
   const handler = proof.track(harness.handler);
@@ -173,18 +174,34 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
   const taskRow = (taskId: string) => harness.db.get(`DEVTASK#${taskId}`, "META") as { workspaceId: string; workflow?: { stage: string; state: string; blockReason?: string } } | undefined;
 
   /** The hosted machine reports the workspace ready: the one result a Mac's fake machine cannot produce, posted the way the real worker's preparation does. */
-  async function prepare(taskId: string): Promise<void> {
+  async function prepare(taskId: string, options: { runOnWorker?: boolean } = {}): Promise<{ manifest?: PreparationManifest; payload: Record<string, unknown> }> {
     workspaceId = String(taskRow(taskId)!.workspaceId);
     const preparation = await takeCoreInvocation(harness, workspaceId, "prepare");
     handPosted.push("prepare result");
+    const payload = (preparation.invocation as { payload: Record<string, unknown> }).payload;
+    // W-PREP: with `runOnWorker` the project's own commands really run: the worker's real `prepareWorkspace` takes the invocation the core delivered (its mode and its project), in a workspace of its own, and what it reports
+    // (the base it checked out and the setup outcome) is posted as the result, the way the worker's main.ts posts it.
+    let reported: Record<string, unknown> = { preparedBase: [{ repositoryId: "demo", baseCommitSha: baseCommit }] };
+    let manifest: PreparationManifest | undefined;
+    if (options.runOnWorker === true) {
+      const invocation = WorkerInvocationSchema.parse(preparation.invocation);
+      if (invocation.kind !== "prepare") throw new Error("the core did not deliver a preparation");
+      manifest = await prepareWorkspace({
+        rootPath: await mkdtemp(join(root, "prepare-")), project: invocation.payload.project, creationIdentity: invocation.workspaceId, taskShell: { kind: "local" },
+        materializer: async (_repository, destination) => { git(root, "clone", "--quiet", repository, destination); },
+        ...(invocation.payload.setupMode === "best_effort" ? { bestEffort: {} } : {}),
+      });
+      reported = { manifestPath: ".agentx/preparation-manifest.json", projectName: manifest.projectName, projectRevision: manifest.projectRevision, ...preparedBaseResult(manifest), ...(manifest.setupOutcome === undefined ? {} : { setupOutcome: manifest.setupOutcome }) };
+    }
     const response = await call(handler, { method: "POST", path: `/v1/internal/workspaces/${workspaceId}/operations/${preparation.invocation.operationId}/result`,
-      headers: { "x-agentx-callback-capability": preparation.invocation.callbackCapability }, body: { operationId: preparation.invocation.operationId, status: "SUCCEEDED", result: { preparedBase: [{ repositoryId: "demo", baseCommitSha: baseCommit }] } } });
+      headers: { "x-agentx-callback-capability": preparation.invocation.callbackCapability }, body: { operationId: preparation.invocation.operationId, status: "SUCCEEDED", result: reported } });
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     harness.world.machines.finish(preparation.machineId, preparation.invocation.operationId);
     await mkdir(join(workerWorkspace, ".agentx"), { recursive: true, mode: 0o700 });
     await writeFile(join(workerWorkspace, ".agentx", "preparation-manifest.json"), `${JSON.stringify({ schemaVersion: 2, projectName: "payments", projectRevision: 1,
       repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: baseCommit, resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
       completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, complete: true, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
+    return { ...(manifest === undefined ? {} : { manifest }), payload };
   }
 
   /** The hosted machine has been asked to prepare the workspace and nobody answers: the preparation is running when a person acts. Returns what the machine was asked (its grant and capability). */

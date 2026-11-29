@@ -315,6 +315,7 @@ export function createWorkerCallbackSinks(input: {
       status: result.status,
       ...(result.result === undefined ? {} : { result: result.result }),
       ...(result.error === undefined ? {} : { error: result.error }),
+      ...(result.stop === undefined ? {} : { stop: result.stop }),
     }),
     feedbackBundleReader: async (binding) => {
       const value = await postForResult("feedback-bundles", binding);

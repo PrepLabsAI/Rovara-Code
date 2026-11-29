@@ -10,7 +10,7 @@
 //   - Only a person the company REMOVED is erased (`standing`, from the company's own records): a current member is refused (remove them first, so their sign-in, sessions and script tokens stop),
 //     and a person the company never had answers "not found", exactly like a malformed id, so the route cannot be used to probe other companies' people.
 //   - The erase is the engine's (`erasePerson`), company-scoped to the member company, and repeatable with the same request id. The answer is the receipt (counts, no names); refusals are fixed words.
-import { AgentXError, ON_THE_WEBSITE_MESSAGE, OrgRoleSchema, PERSON_ERASE_OWED_WORDS, PersonEraseReceiptSchema, PersonEraseRequestSchema, agentXError, type OrgRole, type Principal } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, ON_THE_WEBSITE_MESSAGE, OrgRoleSchema, PERSON_ERASE_OWED_WORDS, PersonEraseReceiptSchema, PersonEraseRequestSchema, agentXError, type OrgRole, type Principal } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { erasePerson, isErasablePersonId, type PersonEraseDeps } from "../core/people/erase.js";
 import { rethrowMembershipReadFailure } from "../core/membership-read.js";
@@ -41,7 +41,7 @@ export interface PersonEraseRouteOptions {
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: error.message.slice(error.code.length + 2) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 function bodyOf(request: BrokerRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
@@ -57,22 +57,22 @@ export function createPersonEraseRoute(options: PersonEraseRouteOptions): { rout
       try {
         let membership: { companyId: string; role: OrgRole } | undefined;
         try { membership = await options.companyOf(caller); } catch (error) { rethrowMembershipReadFailure(error); membership = undefined; }
-        if (membership === undefined || membership === null || typeof membership !== "object" || typeof membership.companyId !== "string" || !ORG_ID.test(membership.companyId) || !OrgRoleSchema.safeParse(membership.role).success) return json(401, { error: { code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN } });
+        if (membership === undefined || membership === null || typeof membership !== "object" || typeof membership.companyId !== "string" || !ORG_ID.test(membership.companyId) || !OrgRoleSchema.safeParse(membership.role).success) return json(401, errorBody({ code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN }));
         const companyId = membership.companyId;
-        if (caller.principal.companyId !== companyId) return json(401, { error: { code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN } });
+        if (caller.principal.companyId !== companyId) return json(401, errorBody({ code: "UNAUTHENTICATED", message: SIGN_IN_AGAIN }));
         if (caller.scriptToken !== undefined) throw agentXError("FORBIDDEN", ERASE_NOT_FOR_SCRIPT_TOKENS);
         if (membership.role !== "owner" && membership.role !== "admin") throw agentXError("FORBIDDEN", ERASE_NEEDS_ADMIN);
         // Owner DEC 254zzz91: erasing a person is done only from the Rovara website's own client, never by a CLI or AI-tool token.
         if (caller.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
         let target: string;
-        try { target = decodeURIComponent(match[1]!); } catch { throw agentXError("NOT_FOUND", "route not found"); }
-        if (!isErasablePersonId(target)) throw agentXError("NOT_FOUND", "route not found");
+        try { target = decodeURIComponent(match[1]!); } catch { throw routeNotServed(); }
+        if (!isErasablePersonId(target)) throw routeNotServed();
         if (target === caller.principal.personId) throw agentXError("FORBIDDEN", ERASE_NOT_YOURSELF);
         const body = PersonEraseRequestSchema.safeParse(bodyOf(request));
         if (!body.success) throw agentXError("CONFIG_INVALID", "the request body must be { requestId } with a UUID");
         let standing: unknown;
         try { standing = await options.standing(companyId, target); } catch { standing = undefined; }
-        if (standing === "unknown") throw agentXError("NOT_FOUND", "route not found");
+        if (standing === "unknown") throw routeNotServed();
         if (standing === "member") throw agentXError("FORBIDDEN", ERASE_REMOVE_FIRST);
         if (standing !== "former") throw agentXError("RUNTIME_UNAVAILABLE", "The company's records could not be read just now, so nothing was done. Try again in a moment.");
         const deps = options.eraseDeps(companyId);

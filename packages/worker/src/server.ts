@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { AgentXError, PREPARE_SAVED_ENV_BUILD_FEATURE, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, modelFailureCodeOf, noChangeFindingsFrom, redactText, type WorkerInvocation, type WorkerInvocationFeature } from "@agentx/contracts";
+import { AgentXError, PREPARE_SAVED_ENV_BUILD_FEATURE, WORKER_PING_FEATURES_FIELD, WorkerInvocationSchema, modelFailureCodeOf, noChangeFindingsFrom, readStop, redactText, type Stop, type WorkerInvocation, type WorkerInvocationFeature } from "@agentx/contracts";
 import { pinnedSavedEnvBuilder } from "./saved-env/builder.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "./implemented-features.js";
 import type { OperationJournal } from "./journal.js";
@@ -44,6 +44,8 @@ export interface WorkerTerminalResult {
   status: "SUCCEEDED" | "FAILED" | "CANCELLED";
   result?: unknown;
   error?: string;
+  /** W-STOP: the spending limit that stopped the run, beside the error's words (the broker never reads the words to tell). */
+  stop?: Stop;
 }
 
 /**
@@ -236,12 +238,18 @@ async function executeInBackground(invocation: WorkerInvocation, state: WorkerSe
         "FAILED",
         message,
       );
-      terminal = { operationId: invocation.operationId, status: "FAILED", error: message, ...checksResult(error) };
+      terminal = { operationId: invocation.operationId, status: "FAILED", error: message, ...stopResult(error), ...checksResult(error) };
     }
   } finally {
     state.activeOperations.delete(invocation.operationId);
   }
   await reportTerminal(state, terminal!, invocation);
+}
+
+/** W-STOP: the typed stop an error carries (a spent budget's `stop`), as a field of the terminal result; none for any other failure. */
+function stopResult(error: unknown): { stop?: Stop } {
+  const stop = typeof error === "object" && error !== null && "stop" in error ? readStop(error.stop) : undefined;
+  return stop === undefined ? {} : { stop };
 }
 
 /**

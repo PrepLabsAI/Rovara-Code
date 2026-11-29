@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  DeveloperTaskClientViewSchema, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, OperationStatusSchema, change, TaskStandingReaderSchema, TaskStatusSchema, mergeTrackingDecisionDigest, mergeTrackingKey, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, taskStatusFromSession, taskStatusText, type JsonValue, type WorkflowProgram, type WorkflowSnapshot,
+  DeveloperTaskClientViewSchema, DeveloperTaskStatusSchema, rowStandingOf, DeveloperTaskViewSchema, OperationStatusSchema, change, TaskStandingReaderSchema, TaskStatusSchema, mergeTrackingDecisionDigest, mergeTrackingKey, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, taskStatusFromSession, taskStatusText, type JsonValue, type WorkflowProgram, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { DEVELOPER_TOOLS } from "../../packages/mcp/src/index.js";
 import { computeTaskState } from "../../packages/broker/src/core/sessions/summary.js";
@@ -21,6 +21,7 @@ import { statusLineOf } from "../../packages/broker/src/core/channel/thread-task
 import { reviewRoundOf, standingFactsOf, stateOf, taskStandingFor } from "../../packages/broker/src/core/task-view/index.js";
 import { PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
+import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
@@ -138,9 +139,11 @@ async function hosted() {
   const world: FakeWorld = createFakeWorld();
   await world.store.put({ item: { ...projectRevisionKey(FAKE_COMPANY, PROJECT.name, PROJECT.revision), entityType: "PROJECT", definition: JSON.parse(JSON.stringify(PROJECT)) as JsonValue } });
   await world.store.put({ item: { ...orgProjectCatalogKey(FAKE_COMPANY, PROJECT.name), entityType: "PROJECT_CATALOG", latestRevision: PROJECT.revision } });
+  // `faults.ownerActing`: the company's owner rule cannot be read (a store failure that is not a refusal).
+  const faults = { ownerActing: false, ownerReads: 0 };  // `ownerReads`: how many times the owner rule was asked (a standing asks it once)
   const access: TaskFlowDeps["access"] = {
     ...createOwnerTaskAccess(),
-    ownerActing: async (principal, task) => (principal.personId === task.developerId || developerIdOf(principal) === task.developerId ? { actorId: task.ownerKey } : undefined),
+    ownerActing: async (principal, task) => (faults.ownerReads++, faults.ownerActing ? Promise.reject(new Error("owner rule unreadable")) : principal.personId === task.developerId || developerIdOf(principal) === task.developerId ? { actorId: task.ownerKey } : undefined),
   };
   const app: CoreHostApp = createCoreHostApp({
     modules: world.modules, context: () => world.context(), nowMs: () => world.clock.now,
@@ -168,7 +171,7 @@ async function hosted() {
     const stored = (await runtime.flow.deps.store.get(taskKey(task.taskId)))!;
     return stateOf(await standingFactsOf(runtime.flow.deps, stored as never));
   };
-  return { world, app, routes, own, admin, runtime, taskId: task.taskId, put, read, ruleOf };
+  return { world, app, routes, own, admin, runtime, faults, taskId: task.taskId, put, read, ruleOf };
 }
 
 const PASSING = [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])];
@@ -446,5 +449,112 @@ describe("the standing is the task's, never an operation's", () => {
         expect(served, `${name}: the standing does not move with the operation status ${status}`).toBe(first);
       }
     }
+  });
+});
+
+// ---- M1 STATUS (Code part): the Work list's "Involved" rows say where the task stands for the person added to it
+
+describe("the involved list's rows carry the reader's standing and the status line", () => {
+  const LIST = "/v1/dev/tasks?involved=1";
+  const listed = async (routes: Awaited<ReturnType<typeof hosted>>["routes"], caller: DeployedCaller) => JSON.parse((await routes.route(get(LIST), caller))!.body) as { involved: true; tasks: Array<Record<string, unknown>> };
+
+  it("each row has the standing (pill, phase, step; no offers, no strip) and statusView the task read serves the same reader", async () => {
+    const world = await hosted();
+    const ada = world.admin("Ada");
+    const createdAt = (await world.world.store.get(taskKey(world.taskId)))!["createdAt"] as string;
+    await writeInvolvedRow({ store: world.world.store }, { companyId: FAKE_COMPANY, personId: ada.principal.personId, taskId: world.taskId, createdAt });
+    await world.put(blockedReview());
+    const { tasks } = await listed(world.routes, ada);
+    expect(tasks).toHaveLength(1);
+    const read = (JSON.parse((await world.routes.route(get(`/v1/dev/tasks/${world.taskId}`), ada))!.body) as { task: { standing: Record<string, unknown>; statusView: unknown } }).task;
+    const { actions, steps, ...readStanding } = read.standing;
+    void actions; void steps;
+    expect(tasks[0]!["standing"]).toEqual(readStanding);
+    expect(tasks[0]!["statusView"]).toEqual(read.statusView);
+    expect(tasks[0]!["standing"]).not.toHaveProperty("actions");
+    // The reader is not the owner: the pill is the one for them (it is the rule's, not the row's).
+    expect((tasks[0]!["standing"] as { pill: { key: string } }).pill.key).toBe((read.standing as { pill: { key: string } }).pill.key);
+  });
+
+  it("the row's standing is the one function's cut of the standing (pill, phase, step, who it waits on), nothing more", () => {
+    const full = { pill: { key: "working", words: "Rovara is working", tone: "running", icon: "arc" }, actions: [{ id: "task.stop" }], steps: [{ key: "build", title: "Build", phase: "build", state: "active" }], phase: { key: "build", words: "Building" }, step: { key: "build", title: "Build", phase: "build", state: "active" }, waitingOn: { role: "task_owner", words: "task owner" } };
+    expect(rowStandingOf(full as never)).toEqual({ pill: full.pill, phase: full.phase, step: full.step, waitingOn: full.waitingOn });
+    expect(rowStandingOf({ pill: full.pill, actions: [] } as never)).toEqual({ pill: full.pill });
+  });
+
+  it("a second reader sees their own pill: the owner is asked (Needs you), a company admin who is not the owner is told who is needed", async () => {
+    const world = await hosted();
+    const ada = world.admin("Ada");
+    const createdAt = (await world.world.store.get(taskKey(world.taskId)))!["createdAt"] as string;
+    await writeInvolvedRow({ store: world.world.store }, { companyId: FAKE_COMPANY, personId: ada.principal.personId, taskId: world.taskId, createdAt });
+    await world.put(blockedReview());
+    const owners = await world.routes.taskStanding(world.own, world.taskId, { offers: "decision-only" });
+    const [adaRow] = (await listed(world.routes, ada)).tasks;
+    expect(owners?.standing.pill.key).toBe("needs_you");
+    expect((adaRow!["standing"] as { pill: { key: string } }).pill.key).toBe("needs_role");
+    expect(adaRow!["statusView"]).toEqual(owners?.statusView);
+  });
+
+  it("an involved row whose standing cannot be read stays in the list without the members (never dropped, never a made-up status)", async () => {
+    const world = await hosted();
+    const ada = world.admin("Ada");
+    const createdAt = (await world.world.store.get(taskKey(world.taskId)))!["createdAt"] as string;
+    await writeInvolvedRow({ store: world.world.store }, { companyId: FAKE_COMPANY, personId: ada.principal.personId, taskId: world.taskId, createdAt });
+    expect((await listed(world.routes, ada)).tasks[0]).toHaveProperty("standing");
+    world.faults.ownerActing = true;
+    const { tasks } = await listed(world.routes, ada);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ taskId: world.taskId, project: "payments" });
+    expect(tasks[0]).not.toHaveProperty("standing");
+    expect(tasks[0]).not.toHaveProperty("statusView");
+  });
+});
+
+// ---- M1 STATUS: a list row is cheap (the offers are asked only for a decision), and the rule is the same one
+
+const ROW_READS_MAX = 8, DECISION_ROW_READS_MAX = 8;
+
+describe("a work-list row's standing is cheap: the offers are asked only where the pill depends on them", () => {
+  /** Store reads made by one call, counted on the store the runtime reads through (every read method, own or inherited). */
+  async function readsOf(world: Awaited<ReturnType<typeof hosted>>, run: () => Promise<unknown>): Promise<number> {
+    const store = world.runtime.flow.deps.store as unknown as Record<string, (...args: unknown[]) => unknown>;
+    let reads = 0;
+    const own = Object.getOwnPropertyDescriptors(store);
+    const names = new Set<string>();
+    for (let proto: object | null = store; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto) as object | null) for (const key of Object.getOwnPropertyNames(proto)) if (key !== "constructor" && typeof store[key] === "function" && /^(get|query|batch|list|scan|read)/u.test(key)) names.add(key);
+    for (const name of names) {
+      const original = store[name]!;
+      store[name] = (...args: unknown[]) => { reads += 1; return original.apply(store, args); };
+    }
+    try { await run(); } finally {
+      for (const name of names) { if (own[name] === undefined) delete store[name]; else Object.defineProperty(store, name, own[name]); }
+    }
+    return reads;
+  }
+
+  it("a normal row (a pull request waits) is bounded and asks no offers, and a decision row still asks for them", async () => {
+    const world = await hosted();
+    const asRow = () => world.routes.taskStanding(world.own, world.taskId, { offers: "decision-only" });
+    const full = () => world.routes.taskStanding(world.own, world.taskId);
+    await world.put(merging());
+    expect((await full())?.standing.pill.key, "a state that needs nobody").toBe("in_review");
+    world.faults.ownerReads = 0;
+    const rowReads = await readsOf(world, asRow), fullReads = await readsOf(world, full);
+    // The owner rule is asked once per standing (the offers take the standing already read, not a second one).
+    expect(world.faults.ownerReads).toBe(2);
+    expect(rowReads).toBeLessThanOrEqual(ROW_READS_MAX);
+    expect(rowReads).toBeLessThanOrEqual(fullReads);
+    expect((await asRow())?.standing.actions).toEqual([]);
+    // The pill and the status line are the same lines of the same rule, offers asked or not.
+    const [row, whole] = [await asRow(), await full()];
+    expect(row?.standing.pill).toEqual(whole?.standing.pill);
+    expect(row?.statusView).toEqual(whole?.statusView);
+    // A decision state: the pill depends on the offers, so they are asked, and the row's pill equals the full one.
+    await world.put(blockedReview());
+    const decision = await asRow();
+    expect(decision?.standing.actions.length).toBeGreaterThan(0);
+    expect(decision?.standing.pill).toEqual((await full())?.standing.pill);
+    const decisionReads = await readsOf(world, asRow);
+    expect(decisionReads).toBeLessThanOrEqual(DECISION_ROW_READS_MAX);
   });
 });

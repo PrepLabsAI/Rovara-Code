@@ -25,7 +25,7 @@
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { bedrockProfileListPrice, listPricesPerMillion, rateQuoteUsageMicros } from "@agentx/model-runtime/catalog";
 import {
-  CORE_OUTBOX_STREAM_RELAY_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, change, when,
+  CORE_OUTBOX_STREAM_RELAY_VARIABLE, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, PROJECT_TASK_CAP_WORDS, change, when,
   type Admission, type AdmissionDecision, type AdmissionRequest, type Cost, type DocumentStore, type IdentityProvider, type MeterResult, type Metering, type ModelPrice, type ModelUsage, type OrgId, type OrgRole, type Principal,
   type RateQuoteV1, type RunUsageCallV1, type StoredDocument, type TransactItem,
 } from "@agentx/contracts";
@@ -82,7 +82,7 @@ export const COMPANY_NOT_ALLOWED = "This company cannot start work on this insta
 export const COMPANY_DAY_CAP_REACHED = "This company has reached today's spending limit on this install. Try again tomorrow (UTC).";
 export const TASK_CAP_REACHED = "This task has reached its spending limit on this install.";
 /** L2-5 (b): the task cap that bound was its project's own per-task limit: who can raise it. */
-export const PROJECT_TASK_CAP_REACHED = "This task has reached its project's per-task spending limit. A project admin, or a company owner or admin, can raise it in the project's settings.";
+export const PROJECT_TASK_CAP_REACHED = PROJECT_TASK_CAP_WORDS;
 export const SPEND_UNKNOWN = "Today's spending could not be worked out, so nothing new was started. Try again later, or ask whoever runs the install.";
 
 const refuse = (code: string, message: string): AdmissionDecision => ({ allowed: false, code, message });
@@ -211,7 +211,7 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
     if (taskId !== undefined) {
       const task = await ledger.taskCost(companyId, taskId);
       if (task.unpricedEntries > 0 || (task.currency !== undefined && task.currency !== "USD")) return { decision: refuse("spend_unknown", SPEND_UNKNOWN), items: [] };
-      if (!fits(task.micros, taskCap.micros)) return { decision: refuse("task_cap", taskCap.project ? PROJECT_TASK_CAP_REACHED : TASK_CAP_REACHED), items: [] };
+      if (!fits(task.micros, taskCap.micros)) return { decision: taskCap.project ? refuse("project_task_cap", PROJECT_TASK_CAP_REACHED) : refuse("task_cap", TASK_CAP_REACHED), items: [] };
       const totalKey = { pk: costPartition(companyId, taskId), sk: "TOTAL" };
       const underCap = when.or(when.absent(), when.and(holdOn("micros", taskCap.micros), when.eq("unpricedEntries", 0)));
       items.push(ownsHold
@@ -253,11 +253,6 @@ export function createHostedAdmission(options: HostedAdmissionOptions): Admissio
         if (taskId === undefined) return refuse("spend_unknown", SPEND_UNKNOWN);
         const state = await runSpendState({ store, ledger, settings, now: options.now, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName);
         if (state === "within") return { allowed: true };
-        // The project's own limit was the one reached: its words say who can raise it.
-        if (state === "task_cap" && options.projectTaskCap !== undefined) {
-          const cap = await taskCapOf({ store, settings, projectTaskCap: options.projectTaskCap }, request.companyId, taskId, request.projectName).catch(() => undefined);
-          if (cap?.project === true) return refuse("task_cap", PROJECT_TASK_CAP_REACHED);
-        }
         return runStopRefusal(state);
       }
       for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -298,7 +293,7 @@ export type RunSpendState = "within" | SpendStopCode;
 
 /**
  * The per-run stop's reading (lane core-money-stop), after each booking of a run's usage and before each model run is dispatched:
- *   - the task's booked spend at or past the task cap: `task_cap`;
+ *   - the task's booked spend at or past the task cap: `task_cap`, or `project_task_cap` when the cap that bound is the project's own per-task limit (W-STOP: its own stop and words);
  *   - the company's day at or past its cap (booked dollars, what settles kept and the open holds of the day): `company_day_cap`, unless the task's own open hold still has room (what it
  *     spends there was promised to it when it started, so another task's hold never stops it);
  *   - spend that cannot be read as dollars (the task's or the day's), or a read that fails: `spend_unknown` (fails closed).
@@ -308,7 +303,8 @@ export async function runSpendState(deps: { store: DocumentStore; ledger: Pick<C
     const task = await deps.ledger.taskCost(companyId, taskId);
     if (task.unpricedEntries > 0 || (task.currency !== undefined && task.currency !== "USD")) return "spend_unknown";
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
-    if (task.micros >= (await taskCapOf(deps, companyId, taskId, projectName)).micros) return "task_cap";
+    const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
+    if (task.micros >= taskCap.micros) return taskCap.project ? "project_task_cap" : "task_cap";
     const load = await readDayLoad(deps.store, companyId, utcDayOf(deps.now()));
     if (load === "unknown") return "spend_unknown";
     if (load < deps.settings.companyDayCapMicros) return "within";
@@ -323,7 +319,7 @@ export async function runSpendState(deps: { store: DocumentStore; ledger: Pick<C
 
 /** The refusal of a model run the per-run stop would stop at once. */
 const runStopRefusal = (state: SpendStopCode): AdmissionDecision =>
-  state === "task_cap" ? refuse("task_cap", TASK_CAP_REACHED) : state === "company_day_cap" ? refuse("company_day_cap", COMPANY_DAY_CAP_REACHED) : refuse("spend_unknown", SPEND_UNKNOWN);
+  state === "task_cap" ? refuse("task_cap", TASK_CAP_REACHED) : state === "project_task_cap" ? refuse("project_task_cap", PROJECT_TASK_CAP_REACHED) : state === "company_day_cap" ? refuse("company_day_cap", COMPANY_DAY_CAP_REACHED) : refuse("spend_unknown", SPEND_UNKNOWN);
 
 /** The provider an estimate of a stopped run's unreported usage is booked under (its own meter charges the estimate itself). */
 export const UNFLUSHED_ESTIMATE_PROVIDER = "rovara-unflushed-estimate";

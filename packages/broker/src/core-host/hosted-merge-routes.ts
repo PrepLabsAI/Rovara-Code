@@ -19,7 +19,7 @@
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import {
+import { routeNotServed, errorBody,
   AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, when,
   type AuditEvent, type AuditSink, type DocumentKey, type OrgId, type OrgRole, type Principal,
 } from "@agentx/contracts";
@@ -98,7 +98,7 @@ const MergeBodySchema = z.object({ requestId: z.string().uuid(), expectedHeads: 
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
 const wordsOf = (error: AgentXError): string => error.message.slice(error.code.length + 2);
-const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, { error: { code: error.code, message: wordsOf(error) } });
+const errorAnswer = (error: AgentXError): BrokerResponse => json(error.statusCode, errorBody(error));
 
 function bodyOf(request: BrokerRequest): unknown {
   if (request.body === undefined || request.body === "") return {};
@@ -224,10 +224,10 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
 export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerResponse> {
   try {
     const match = HOSTED_MERGE_PATH.exec(input.path);
-    if (match === null) throw agentXError("NOT_FOUND", "route not found");
+    if (match === null) throw routeNotServed();
     const taskId = match[1]!;
     const pressing = input.request.method === "POST";
-    if (!pressing && input.request.method !== "GET") throw agentXError("NOT_FOUND", "route not found");
+    if (!pressing && input.request.method !== "GET") throw routeNotServed();
     // WHERE first: a press from anything but the Rovara website is refused before anything is read.
     if (pressing && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
     const wiring = input.wiring;

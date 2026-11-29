@@ -373,7 +373,7 @@ describe("learning class: money", () => {
     const g = learningGateway({ companyMonth: 100_000 });
     expect((await learn(g.deps)).status).toBe(200);
     const learned = (await row(g.agentMeter, "company", agentScope))!.spentMicros;
-    expect(await g.agentMeter.reserve({ scope: agentScope, caps: { ...agentCaps, companyMonth: 100_000 }, estimateMicros: 100_000 - learned + 1 })).toEqual({ ok: false, reason: "cap", item: "company", held: false });
+    expect(await g.agentMeter.reserve({ scope: agentScope, caps: { ...agentCaps, companyMonth: 100_000 }, estimateMicros: 100_000 - learned + 1 })).toMatchObject({ ok: false, reason: "cap", item: "company", held: false, limit: { item: "company" } });
     expect((await g.agentMeter.reserve({ scope: agentScope, caps: { ...agentCaps, companyMonth: 100_000 }, estimateMicros: 100_000 - learned })).ok).toBe(true);
   });
 
@@ -443,7 +443,7 @@ describe("learning class: the one company overrun marker (DEC 228c)", () => {
     const learning = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent });
     const c = (combined: number) => ({ task: 1_000_000, projectMonth: 1_000_000, companyMonth: 1_000_000, combinedCompanyMonth: combined });
     const p = await product.reserve({ scope: learningScope(), caps: c(100), estimateMicros: 60 }); expect(p.ok).toBe(true);
-    expect(await learning.reserve({ scope: learningScope(), caps: c(100), estimateMicros: 41 })).toEqual({ ok: false, reason: "cap", item: "company", held: true });
+    expect(await learning.reserve({ scope: learningScope(), caps: c(100), estimateMicros: 41 })).toMatchObject({ ok: false, reason: "cap", item: "company", held: true, limit: { item: "company" } });
     expect((await learning.reserve({ scope: learningScope(), caps: c(100), estimateMicros: 40 })).ok).toBe(true);
     expect((await agent.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ committed: 100 });
     const lp = await product.reserve({ scope: { ...learningScope(), tid: "t2" }, caps: c(1_000), estimateMicros: 1, overrun: marker }); expect(lp.ok).toBe(true);

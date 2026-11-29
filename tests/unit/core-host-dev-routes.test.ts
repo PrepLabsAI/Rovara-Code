@@ -249,7 +249,7 @@ describe("the core's handlers on the deployed API", () => {
         expect(JSON.parse(answers[0]!.body), read).toEqual(notServed);
         expect(JSON.parse(answers[0]!.body), read).toEqual(row.example!.refusal);
         // A missing task and another company's say the same, whatever the real task says to a reader.
-        const missing = { error: { code: "TASK_NOT_FOUND", message: "no such task" } };
+        const missing = { error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } };
         expect(JSON.parse(answers[1]!.body), read).toEqual(missing);
         expect(JSON.parse(answers[2]!.body), read).toEqual(missing);
         expect(answers[0]!.body, read).not.toContain(task.taskId);

@@ -26,3 +26,23 @@ it("the existing retry route resumes access before ordinary blocked-step handlin
   expect(await h.store.get(outboxKey)).toMatchObject({ status: "PENDING", id: operationId });
   expect(calls).toEqual([`/v1/dev/tasks/${task.taskId}`]);
 });
+
+it("a stranger's retry, a script token's and a missing task's get byte-equal bodies (the one taskNotFound())", async () => {
+  const h = createHarness();
+  await h.registerProject();
+  const { task } = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Rename a setting", workflow: true, workflowPath: "FULL" });
+  const missing = "11111111-1111-4111-8111-111111111111";
+  const body = JSON.stringify({ requestId: newRequestId(), instructions: "Retry", expectedRevision: 1 });
+  const answer = async (id: string, caller: { principal: typeof h.owner.principal; scriptToken?: { tokenId: string } }) => {
+    const route = accessRetryRoute({ async route() { return { statusCode: 200, headers: {}, body: "{}" }; } }, { caller: async () => caller, flowFor: async () => h.deps });
+    const result = await route({ method: "POST", path: `/v1/dev/tasks/${id}/workflow/retry`, headers: {}, body }, { developerId: caller.principal.personId, sessionId: "s", name: "X" });
+    return { status: result?.statusCode, body: result?.body };
+  };
+  const stranger = await answer(task.taskId, { principal: h.guest.principal });
+  const nothing = await answer(missing, { principal: h.guest.principal });
+  const token = await answer(task.taskId, { principal: h.owner.principal, scriptToken: { tokenId: "t1" } });
+  expect(stranger.status).toBe(404);
+  expect(stranger).toEqual(nothing);
+  expect(token).toEqual(nothing);
+  expect(JSON.parse(nothing.body!)).toEqual({ error: { code: "TASK_NOT_FOUND", message: "no such task", reason: "not_found", writes: "none" } });
+});

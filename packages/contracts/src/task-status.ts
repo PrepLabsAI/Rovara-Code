@@ -1,13 +1,15 @@
 // UX2 slice 2 item 1: ONE status model. Every surface that says where a task or session stands (the task page header and pipeline strip, Home, Live, the sidebar, Slack, the MCP tools and
 // the CLI) reads this one contract: a state, its one human word, a reason sentence where the state needs one, and the next step. No surface shows a raw code (STARTING, task_failed, CLOSED).
 import { z } from "zod";
-import { STATUS_LINES, TASK_STATUS_STATES, TASK_STATUS_WORDS, type TaskStatusState } from "./task-words.js";
+import { TASK_STATUS_NEXT_MAX, TASK_STATUS_REASON_MAX } from "@preplabsai/rovara-code-api";
+import { STATUS_LINES, TASK_STATUS_STATES, type TaskStatusState } from "./task-words.js";
+
+// The words, the one line that says a status and the tolerant reader are the Code API package's (`@preplabsai/rovara-code-api`, `task-status.ts`): a client builds against the package, and Code says the status with the same functions, so there is one
+// implementation. `tests/contract/code-api-standing.test.ts` proves the package's states and words equal `TASK_STATUS_STATES` and `TASK_STATUS_WORDS` here. The old names stay for the callers.
+export { TASK_STATUS_NEXT_MAX, TASK_STATUS_REASON_MAX, TaskStatusReaderSchema, taskStatusNext, taskStatusText } from "@preplabsai/rovara-code-api";
 
 /** The states that are over: nothing more happens on the task. */
 export const TASK_STATUS_ENDED: readonly TaskStatusState[] = ["merged", "closed"];
-
-export const TASK_STATUS_REASON_MAX = 200;
-export const TASK_STATUS_NEXT_MAX = 400;
 
 const line = (max: number) => z.string().min(1).refine((value) => [...value].length <= max, `must be at most ${String(max)} characters`)
   .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), "must not contain control characters");
@@ -25,33 +27,6 @@ export const TaskStatusSchema = z.object({
   retryable: z.literal(true).optional(),
 }).strict();
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
-
-/** A reader that keeps a state a newer server adds as "unknown" instead of failing the answer. */
-export const TaskStatusReaderSchema = z.object({
-  state: z.string().min(1).max(40),
-  reason: z.string().max(TASK_STATUS_REASON_MAX * 2).optional(),
-  next: z.string().max(TASK_STATUS_NEXT_MAX * 2).optional(),
-  nextOthers: z.string().max(TASK_STATUS_NEXT_MAX * 2).optional(),
-}).passthrough();
-
-const DEFAULT_REASON: Partial<Record<TaskStatusState, string>> = { needs_you: "a person needs to decide what happens next", failed: "it stopped with an error" };
-
-const lowerFirst = (value: string): string => (/^[A-Z][a-z]/u.test(value) ? value[0]!.toLowerCase() + value.slice(1) : value);
-const noStop = (value: string): string => value.replace(/[.\s]+$/u, "");
-
-/** "Needs you: the checks didn't pass", "Failed: the repository would not clone", "Building", ... The one line every surface shows. A state this build doesn't know reads "Status unavailable". */
-export function taskStatusText(status: { state: string; reason?: string | undefined }): string {
-  const word = (TASK_STATUS_WORDS as Record<string, string>)[status.state];
-  if (word === undefined) return "Status unavailable";
-  if (status.state !== "needs_you" && status.state !== "failed") return word;
-  const reason = status.reason ?? DEFAULT_REASON[status.state as TaskStatusState]!;
-  return `${word}: ${lowerFirst(noStop(reason))}`;
-}
-
-/** The next step for one reader: the owner's words, or `nextOthers` for anyone else when it is set. */
-export function taskStatusNext(status: { next?: string | undefined; nextOthers?: string | undefined }, owner: boolean): string | undefined {
-  return owner ? status.next : status.nextOthers ?? status.next;
-}
 
 /** What a failed run's category says to a person: a cause sentence, never the code. */
 export const FAILURE_CAUSE_WORDS: Record<string, string> = {

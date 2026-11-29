@@ -20,9 +20,6 @@ import {
   SCRIPT_TOKEN_CLIENT_NAME,
   cleanClientName,
   createWorkflowSnapshot,
-  isSystemOwnerId,
-  type ProjectDefinition,
-  projectMetaKey,
   workspaceProjectIndexAttributes,
   when,
   DocumentStoreError,
@@ -49,7 +46,6 @@ import { META_PREPARE_FEATURE, metaPrepareFor } from "../meta-repo/prepare-meta.
 import { setupAgentPointerItem } from "../setup-agent/agent.js";
 import { developerIdOf } from "../sessions/create.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
-import { setupFailedMessage, setupStateOf } from "../setup-agent/check.js";
 import { setupDriftAtStart } from "../setup-agent/recheck.js";
 import { PREPARE_PINS_FEATURE, type SetupAgentLimits, type SetupCarryOver, type WikiBuildWire } from "@agentx/contracts";
 import { reportOriginOf, startIsReported } from "../report/task-row.js";
@@ -170,9 +166,6 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     }
   }
 
-  const setupRefusal = await failedSetupRefusal(deps, request.project, project.definition, run);
-  if (setupRefusal !== undefined) return refused(setupRefusal);
-
   // The stored record reads without the rules that judge new input (arch rule 8), so they are asked again here, where it is used, before the budget, the limits and any machine: an external check nothing in this release runs (lane P2, review M2, the
   // sentence it has always had), a reserved or secret-looking command env, an allowed website that is a public suffix, a reserved E2E check id. Each refuses with its own fixed sentence and stable id (`projectUseRefusal`).
   const barred = projectUseRefusal(project.definition);
@@ -238,6 +231,9 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
       payload: {
         ...(meta.meta === undefined ? {} : { meta: JSON.parse(JSON.stringify(meta.meta)) as JsonValue }),
         ...(run?.wikiBuild === undefined ? {} : { readOnly: true, pins: run.wikiBuild.wire.pins.map((pin) => ({ repository: pin.repo, commit: pin.commit })) }),
+        // W-PREP: a task never fails because the project's setup or tests fail: its own preparation runs in best effort and the outcome says what was not checked. Only a task's start sets this (the setup check stays
+        // strict); a wiki build only clones (read-only, pinned) and runs none of the project's commands. The Get-ready (setup) run is a task start too: a broken project no longer fails its own repair run's preparation.
+        ...(run?.wikiBuild === undefined ? { setupMode: "best_effort" as const } : {}),
       },
       ...(meta.meta === undefined && run?.wikiBuild === undefined ? {} : { requires: [...(meta.meta === undefined ? [] : [META_PREPARE_FEATURE]), ...(run?.wikiBuild === undefined ? [] : ["task.agentRun", PREPARE_PINS_FEATURE])] }),
     },
@@ -353,17 +349,6 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     log(deps, { event: "task_flow.start_retry", attempt, failed: failed.length });
   }
   throw agentXError("WORKSPACE_BUSY", "Rovara could not start the task just now; try again with the same request_id");
-}
-
-// A project whose own setup check failed starts no work until it is fixed and checked again (a setup run is how it gets fixed, so it is let through). A project nobody checked starts as it always did.
-// DEC 254zzz447 (don't block work): EXCEPT when the failed check was started by ROVARA, not by a person: a free re-check and the night's check are both started by the project's system owner (`systemOwnerIdOf`), a
-// person's "check the setup" by that person. Only a person's own failed check refuses; Rovara's own failure is a warning on the task. A mark with no readable starter refuses (as before).
-async function failedSetupRefusal(deps: TaskFlowDeps, project: string, definition: ProjectDefinition, run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined): Promise<AgentXError | undefined> {
-  if (run?.setupAgent !== undefined || run?.wikiBuild !== undefined) return undefined;
-  const setup = await setupStateOf(deps, project, definition);
-  if (setup.status !== "failed") return undefined;
-  const mark = (await deps.store.get(projectMetaKey(deps.companyId, project)))?.["setupCheck"] as { startedBy?: unknown } | undefined;
-  return isSystemOwnerId(mark?.startedBy) ? undefined : agentXError("CONFIG_INVALID", setupFailedMessage(setup.failedStep ?? "setup"));
 }
 
 function limitError(full: "member" | "organization", limits: { member: number; organization: number }): AgentXError {

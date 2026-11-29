@@ -172,6 +172,7 @@ function operations(): Operation[] {
     op("getPathKindAtCommit", true, [R], (w, f, s) => w.client.getPathKindAtCommit?.(w.repositoryUrl, "src/a.ts", f.headSha, s) ?? Promise.resolve("none")),
     op("getCommitTree", true, [R], (w, f, s) => w.client.getCommitTree(w.repositoryUrl, f.headSha, s)),
     op("getBranchHead", true, [R], (w, _f, s) => w.client.getBranchHead(w.repositoryUrl, WORKING_BRANCH, s)),
+    op("getBranchHead:legacy", true, [R], (w, _f, s) => w.client.getBranchHead(w.repositoryUrl, LEGACY_WORKING_BRANCH, s)),
     op("listWorkingBranches", true, [R], (w, _f, s) => w.client.listWorkingBranches(w.repositoryUrl, { installationId: w.installationId, repositoryId: w.repositoryId }, s, 1)),
     op("getCommitParents", true, [R], (w, f, s) => w.client.getCommitParents(w.repositoryUrl, f.headSha, s)),
     op("getDefaultBranchHead", true, [R], (w, _f, s) => w.client.getDefaultBranchHead(w.repositoryUrl, "main", s)),
@@ -198,7 +199,9 @@ function operations(): Operation[] {
 /** For a probe of what each operation mints (a scratch test, never run in the suite). */
 export const operationsForProbe = operations;
 
-const WORKING_BRANCH = "agentx/00000000-0000-4000-8000-000000000001";
+const WORKING_BRANCH = "rovara/add-csv-export-000000";
+/** A task started before W-BRANCH was given this shape, and its pull request is still read with it. */
+const LEGACY_WORKING_BRANCH = "agentx/00000000-0000-4000-8000-000000000001";
 
 /** Runs one operation and swallows what it throws: the suites below look at what it did, not at whether GitHub's fake had something to answer. */
 async function attempt(run: () => Promise<unknown>): Promise<{ ok: true; value: unknown } | { ok: false; error: unknown }> {
@@ -418,7 +421,7 @@ export const githubClientChecks: readonly GitHubClientConformanceCheck[] = [
     async run(world) {
       const fixture = await world.prepare();
       world.net.clear();
-      for (const branch of ["main", "feature/x", "../../orgs/acme", "agentx/../x", "agentx/00000000-0000-4000-8000-00000000000g", "agentx/%2e%2e"]) {
+      for (const branch of ["main", "feature/x", "../../orgs/acme", "agentx/../x", "agentx/00000000-0000-4000-8000-00000000000g", "agentx/%2e%2e", "rovara/../x", "rovara/%2e%2e", "rovara/x-abcde", "rovara/UPPER-abcdef", "rovara/eval-wrapper-0123456789ab"]) {
         expect((await attempt(() => world.client.getBranchHead(world.repositoryUrl, branch, world.scope))).ok, `getBranchHead(${branch})`).toBe(false);
       }
       for (const path of ["", "../secrets", "a/../b", "a//b", "a\\b", "./a"]) {

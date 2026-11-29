@@ -1,4 +1,4 @@
-import { AgentXError, MODEL_ACCESS_ADDRESS_CA_HEADER, PAYER_UNRESOLVED, TASK_TOKEN_SECONDS, REVIEWER_GRANT_SECONDS, splitRunPriceBaseBand, type RateQuoteV1, type RunPrice } from "@agentx/contracts";
+import { errorBody, AgentXError, MODEL_ACCESS_ADDRESS_CA_HEADER, PAYER_UNRESOLVED, TASK_TOKEN_SECONDS, REVIEWER_GRANT_SECONDS, splitRunPriceBaseBand, type RateQuoteV1, type RunPrice } from "@agentx/contracts";
 import type { CallbackCapabilities } from "../../callbacks.js";
 import type { BrokerRequest, BrokerResponse } from "../../handler.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -59,7 +59,7 @@ export async function handleModelAccess(flow: TaskFlowDeps, capabilities: Callba
       return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ ...address, apiKey: minted.token, expiresAt: minted.expiresAt, ...(runPrice === undefined ? {} : splitRunPriceBaseBand(runPrice)), ...(quote === undefined ? {} : { rateQuote: quote }) }) };
     });
   } catch (error) {
-    if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return { statusCode: 503, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE", message: "AgentX does not know this model's price, so it did not start the run" } }) };
+    if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return { statusCode: 503, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(errorBody({ code: "RUNTIME_UNAVAILABLE", message: "AgentX does not know this model's price, so it did not start the run" })) };
     if (error instanceof AgentXError && fixedRefusals.has(error.message)) throw error;
     return { statusCode: 401, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ error: { type: "authentication_error", message: MODEL_ACCESS_INVALID } }) };
   }

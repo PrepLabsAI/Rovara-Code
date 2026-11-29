@@ -1,4 +1,4 @@
-import type { OrgId } from "@agentx/contracts";
+import type { OrgId, Stop } from "@agentx/contracts";
 // A world to test the design review stage in (the task flow on its fakes, a simulated worker).
 // The design review stage on the task flow's fakes. A Full task whose project asks for design review goes through Understand, the requirements, the design, a round of fresh
 // reviewers (their packets and keys are the broker's), the planner's answer to their findings, a second round, and ends at the owner's approval card: nothing here approves anything, the approval gate does that.
@@ -83,8 +83,8 @@ export async function nextJob(w: World): Promise<{ invocation: WorkerInvocation;
 }
 
 export const taskOf = async (w: World): Promise<TaskRecord & { workflow: WorkflowSnapshot }> => (await w.h.store.get(taskKey(w.taskId)) as unknown) as TaskRecord & { workflow: WorkflowSnapshot };
-export const finish = (w: World, operation: OperationRecord, outcome?: unknown, status: "SUCCEEDED" | "FAILED" = "SUCCEEDED", error?: string) =>
-  w.h.flow.recordResult({ workspaceId: w.workspaceId, operationId: operation.id, fence: operation.fence, status, ...(error === undefined ? {} : { error }), ...(outcome === undefined ? {} : { outcome: outcome as never }) });
+export const finish = (w: World, operation: OperationRecord, outcome?: unknown, status: "SUCCEEDED" | "FAILED" = "SUCCEEDED", error?: string, stop?: Stop) =>
+  w.h.flow.recordResult({ workspaceId: w.workspaceId, operationId: operation.id, fence: operation.fence, status, ...(error === undefined ? {} : { error }), ...(stop === undefined ? {} : { stop }), ...(outcome === undefined ? {} : { outcome: outcome as never }) });
 
 /** A planner's document as the callback layer reads it: the text kept under its digest, and the workflow artifact that names it. */
 export function planned(w: World, operation: OperationRecord, type: "requirements" | "design" | "plan", text: string, version: number) {

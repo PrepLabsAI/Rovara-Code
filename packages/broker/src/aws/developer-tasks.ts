@@ -17,8 +17,9 @@ import { createHash, randomUUID } from "node:crypto";
 
 
 import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { AGENTX_CLI_CLIENT_ID, AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
+import { routeNotServed, AGENTX_CLI_CLIENT_ID, AdminShareModeRequestSchema, AgentXError, CHANNEL_TURNS_MAX, DEVELOPER_TASK_LIST_DEFAULT, DEVELOPER_TASK_LIST_MAX, DEVELOPER_TASK_SUMMARY_MAX, DeveloperTaskStatusSchema, DeveloperTaskViewSchema, SlackMessageTimestampSchema, SlackThreadSchema, WorkspaceClosePreflightResultSchema, agentXError, developerTaskPolicy, diffStat, lastAssistantResponse, redactText, sharedTaskKey, type DeveloperCloseResponse, type DeveloperTaskListItem, DeveloperTaskListDetailSchema, type DeveloperTaskListDetail, understandRoundOf, type DeveloperTaskPolicy, type DeveloperTaskShare, type DeveloperTaskStatus, type DeveloperTaskView, type Operation, type WorkspaceInstance, type TaskComment, WORKFLOW_PLAN_MAX_BYTES, WORKFLOW_BLOCK_REASONS, type PlanClaim, taskGraphDigest, type SlackThread, workflowRequestId, readStoredProject, type WorkflowDecision, type E2EApplicationPlanIntent, type E2EApplicationSelectionRecord, type E2EScenarioResults, type TaskPersonInviteClaimRequest, type TaskPersonInviteOutcome, redactBlockReason, withRedactedBlockReason, type DeveloperSignInMethod } from "@agentx/contracts";
 import { z } from "zod";
+import { TaskRowStandingSchema } from "@preplabsai/rovara-code-api";
 import { channelLabel, decideMode, type BoundChannel } from "../developer/share.js";
 import { releaseConflict, releaseItems } from "../developer/limits.js";
 import { aiToolTurn, byCreated, deriveTaskStatus, taskStartupView, partyOfTask, recentTaskEvents, sharedSubject, shareView, taskIndexKey, taskKey, taskPointerKey, taskSpent, type DeveloperTaskIndexRecord, type DeveloperTaskPointerRecord, type DeveloperTaskRecord, type TaskShare, type TurnParty } from "../developer/task-records.js"; 
@@ -51,6 +52,7 @@ import type { TaskPeopleDisplayAdmission } from "../developer/task-people-displa
 import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatExists, serveCoreTaskRoute, startOnCore, taskEntryOperation, type CoreTaskEntry } from "./engine-boundary.js";
 import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
 import { type WorkflowSnapshot } from "@agentx/contracts";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
 import { workflowPullRequestUpdateDue } from "@agentx/contracts";
@@ -544,6 +546,18 @@ async function listStartupView(deps: DeveloperTaskRouteDependencies, caller: Dev
 }
 
 /**
+ * M1 STATUS: where a listed task stands for this caller, from the core's one rule (the same pill and status line its task read serves), cut to what a row carries (`rowStandingOf`). The offers a row never carries are asked only for a decision state (`decision-only`), so a normal row costs a few reads, not the whole registry. A part that does not read is left out of the row alone;
+ * a membership read that FAILED is the retryable 503 (membership-read.ts), never a row with no status as if there were none.
+ */
+async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, taskId: string): Promise<Pick<DeveloperTaskListDetail, "standing" | "statusView">> {
+  const served = await deps.coreTasks?.taskStanding?.(caller, taskId, { offers: "decision-only" }).catch(orIfNotMembershipFailure(undefined));
+  if (served === undefined) return {};
+  const standing = TaskRowStandingSchema.safeParse(rowStandingOf(served.standing));
+  const statusView = TaskStatusSchema.safeParse(served.statusView);
+  return { ...(standing.success ? { standing: standing.data } : {}), ...(statusView.success ? { statusView: statusView.data } : {}) };
+}
+
+/**
  * Core task web routes (Cloud #188 item 5): a listed row's detail (`?detail=1`), from the task record the list already read: the workflow's stage, state, revision, path and block reason (the workflow
  * task's own view when the list worked it out, which reads a stranded planning run as blocked, as the task read does), the pull requests the workflow recorded, what it has cost and its limit, the workflow's outcome and, for a core task, Understand's current round (its questions and whether each is answered). A workflow
  * task's cost is its own spend totals; a core task's cost and limit are the core's (its owner round's money read), asked as this caller. A part that is not known is left out.
@@ -566,6 +580,7 @@ async function listRowDetail(deps: DeveloperTaskRouteDependencies, caller: Devel
     ...(money === undefined ? {} : { runLimitUsd: money.runLimitUsd }),
     ...(round === undefined ? {} : { round }),
     ...(workflow?.outcome === undefined ? {} : { outcome: workflow.outcome }),
+    ...await listRowStatus(deps, caller, task.taskId),
   };
   // Only a detail the contract holds goes out (a stored value outside it is left out whole, never cut).
   const parsed = DeveloperTaskListDetailSchema.safeParse(detail);
@@ -1529,9 +1544,9 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
   // Lane E2: a task's route goes by the task's stored engine. A task the core owns is answered by the core's own handlers (or refused), never by the readers below.
   // Matched by string, not by a path pattern, so the route inventory (named-scopes) reads no new route here.
   const entry = parseTaskEntryRoute(url.pathname);
-  if (entry === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (entry === undefined) throw routeNotServed();
   // A method the route table has no row for is not a route here either (developer-routes.ts refuses it before sign-in; this keeps the router's own answer the same).
-  if (!TASK_ROUTE_PATTERNS.some((pattern) => pattern.test(url.pathname)) || devRouteOf(request.method, url.pathname) === undefined) throw agentXError("NOT_FOUND", "route not found");
+  if (!TASK_ROUTE_PATTERNS.some((pattern) => pattern.test(url.pathname)) || devRouteOf(request.method, url.pathname) === undefined) throw routeNotServed();
   const entryTaskId = safeDecode(entry.taskIdSegment);
   if (await isCoreTask(deps, entryTaskId)) return serveCoreTaskRoute(deps.coreTasks, request, caller, entryTaskId, () => Promise.resolve(answerAsMissing(entryTaskId)));
   // A task the retired spec 056 workflow started has no reader any more: it answers exactly like a missing task.

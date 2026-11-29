@@ -4,6 +4,7 @@
 //
 // This package imports nothing of Code's, so the keys, tones, words and action ids a client may want to recognise are inlined below; `tests/contract/code-api-standing.test.ts` proves they equal the ones Code computes with.
 import { z } from "zod";
+import { TaskStatusReaderSchema } from "./task-status.js";
 
 /** The pill keys Code serves today (a newer Code may add one: read `pill.key` as a string). */
 export const STANDING_PILL_KEYS = ["needs_you", "needs_role", "working", "fixing", "waiting", "in_review", "stopped", "merged", "closed"] as const;
@@ -70,3 +71,20 @@ export type TaskStanding = z.infer<typeof TaskStandingSchema>;
 
 /** The same shape as the route table names it (`tasks.read`): the offers are an untyped list here (a schema with a transform has no JSON Schema), and a client reads them with `TaskStandingSchema`. */
 export const TaskStandingWireSchema = z.object({ ...standingShape, actions: z.array(z.unknown()).optional() }).passthrough();
+
+/**
+ * Where a task stands as a WORK-LIST ROW says it (`GET /v1/dev/tasks?detail=1` and `?involved=1`, member `standing`): the pill, phase, step and who it waits on for the person reading, from the same rule as the task read's `standing`. A row
+ * carries neither the offers (`actions`) nor the strip (`steps`): those are the task read's. Tolerant like `TaskStandingSchema`: unknown members pass through, keys are plain strings, and the pill carries its own words and tone.
+ */
+export const TaskRowStandingSchema = z.object({ phase: standingShape.phase, step: standingShape.step, pill: standingShape.pill, waitingOn: standingShape.waitingOn }).passthrough();
+export type TaskRowStanding = z.infer<typeof TaskRowStandingSchema>;
+
+/**
+ * What a client reads off a work-list row (or an involved-list row) for its status: `standing` (this reader's pill) and `statusView` (the person-free status line, `taskStatusText`). A member a Code without it does not serve, or one that does
+ * not read, is absent (never a parse failure): the client then falls back or says "Status unavailable". Every other member of the row passes through.
+ */
+export const TaskListRowStatusSchema = z.object({
+  standing: TaskRowStandingSchema.optional().catch(undefined),
+  statusView: TaskStatusReaderSchema.optional().catch(undefined),
+}).passthrough();
+export type TaskListRowStatus = z.infer<typeof TaskListRowStatusSchema>;

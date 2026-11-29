@@ -3,7 +3,7 @@
 // membership. The sign-in service (company-preapprovals-list) reads the company's own partition and logs the read; this module only forwards it and
 // shapes the answer: the email's hash, the role, the status, the times. Never the link's secret or its hash, never who made or used it.
 import { z } from "zod";
-import { CompanyPreapprovalListSchema, OrgIdSchema, agentXError, type CompanyPreapprovalList } from "@agentx/contracts";
+import { routeNotServed, CompanyPreapprovalListSchema, OrgIdSchema, agentXError, type CompanyPreapprovalList } from "@agentx/contracts";
 import type { ChannelMembersInvokeResult } from "./developer-routes.js";
 
 const Hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -47,7 +47,7 @@ export const COMPANY_INVITES_UNAVAILABLE = "The company's invites could not be r
 
 /** The list for the route, once it has checked the caller's live owner or admin role in `companyId`. Absent forwarder: "not found", as the other invite routes answer without theirs. */
 export async function listCompanyPreapprovals(list: ((companyId: string) => Promise<StoredPreapprovals | false>) | undefined, companyId: string, nowMs: number): Promise<CompanyPreapprovalList> {
-  if (list === undefined) throw agentXError("NOT_FOUND", "not found");
+  if (list === undefined) throw routeNotServed("not found");
   let stored: StoredPreapprovals | false;
   try { stored = await list(companyId); } catch { stored = false; }
   if (stored === false) throw agentXError("RUNTIME_UNAVAILABLE", COMPANY_INVITES_UNAVAILABLE);

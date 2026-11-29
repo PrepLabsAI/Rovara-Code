@@ -1,4 +1,4 @@
-import {
+import { routeNotServed, errorBody,
   AgentXError,
   OperationRequestSchema,
   ProjectDefinitionSchema,
@@ -134,13 +134,14 @@ export function createBrokerHandler(dependencies: {
         return json(200, { operation }, requestId);
       }
 
-      throw agentXError("NOT_FOUND", "route not found");
+      throw routeNotServed();
     } catch (error) {
       if (error instanceof AgentXError) {
-        return json(error.statusCode, { error: { code: error.code, message: error.message } }, requestId);
+        // The legacy workspace API has always sent `message` with its `CODE: ` prefix; clients may read it, so the text stays exactly as it was. `reason` and `writes` are additive.
+        return json(error.statusCode, { error: { ...errorBody(error).error, message: error.message } }, requestId);
       }
       const message = error instanceof Error ? error.message : "invalid request";
-      return json(400, { error: { code: "CONFIG_INVALID", message } }, requestId);
+      return json(400, errorBody({ code: "CONFIG_INVALID", message }), requestId);
     }
   };
 }
