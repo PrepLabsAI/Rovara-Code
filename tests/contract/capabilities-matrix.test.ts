@@ -156,6 +156,8 @@ describe("who can do what: the table", () => {
       expect(Object.keys(CAPABILITIES[id]).filter((field) => ["company", "project", "taskWith"].includes(field)), id).toEqual([]);
     }
     expect(Object.keys(CAPABILITIES["project.saved_env"]).filter((field) => ["company", "task", "taskWith"].includes(field))).toEqual([]);
+    // `isWorking` (wiki corrections) asks this row as a member: owner and admin reach it through the maintainer role the engine mapping gives them.
+    expect(Object.keys(CAPABILITIES["project.wiki.correct"]).filter((field) => ["company", "task", "taskWith"].includes(field))).toEqual([]);
   });
 
   it("cannot be changed at run time: the rows and their lists are frozen", () => {

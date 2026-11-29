@@ -359,6 +359,19 @@ describe("the deployed decision cards: People co-owners (web task channel C6)", 
     if (card === undefined || item === undefined) throw new Error("no card");
     return { card, item };
   }
+  // ROLES 2c: the card's money follows the task's STARTER (and the person its next step is charged to), whoever else is listed as an owner (DEC 254zzz398). The payer read is faked so the starter and the payer can differ.
+  it("shows a card's cost to the member who started the task even when the step is charged to no one or to a co-owner, and to the charged co-owner too, never to another co-owner", async () => {
+    const t = await peopleWorld([[PA, "owner"], [PB, "owner"], [PC, "owner"]]);
+    await t.world.store.put({ item: { ...await t.world.store.get(taskKey(t.taskId)), runEstimate: { lowUsd: 4.37, highUsd: 12.71 } } as never });
+    const revealed = async (personId: string) => (await listFor(t, personId)).find((item) => item.taskId === t.taskId)?.revealMoney;
+    const payer = vi.spyOn(t.runtime.flow.deps.access, "checkStep");
+    payer.mockResolvedValue({ allowed: false } as never);
+    expect([await revealed(PA), await revealed(PB), await revealed(PC)]).toEqual([true, false, false]);
+    payer.mockResolvedValue({ allowed: true, owner: { personId: PB } } as never);
+    expect([await revealed(PA), await revealed(PB), await revealed(PC)]).toEqual([true, true, false]);
+    payer.mockRestore();
+  });
+
   const decided = async (t: World) => (await t.stored(t.taskId)).stage !== "PLAN_REVIEW";
 
   it("lists the card for a co-owner and approves it; the decision is recorded as the co-owner, with the point's proof for the co-owner", async () => {
@@ -655,6 +668,18 @@ describe("the plan card's feature line (lead 4 PCF)", () => {
     for (const taskId of [member, admin]) await t.features().setTaskFeature({ taskId, project: "payments", featureId: parent.id, source: "tracker" }, { type: "system", id: "tracker" });
     expect(await planFeature(t, "dev-a", member)).toMatchObject({ line: "Feature: Checkout v2 (from the Linear parent)", feature: { id: parent.id, source: "tracker" }, canChange: true, canCreate: false });
     expect(await planFeature(t, "dev-b", admin)).toMatchObject({ canChange: true, canCreate: true });
+  });
+
+  // ROLES 2c: who may replace a feature that was chosen on purpose is the "manager": a company owner or admin, or the project's administrator. The task's own person may file (`mayFile`) but may not replace a deliberate choice.
+  it("lets a company admin or the project's administrator who owns the task change a chosen feature, and a plain member owner not", async () => {
+    const t = await withFeatures();
+    const feature = await t.features().create({ name: "Payments" }, { type: "system", id: "test" });
+    const mine = { member: await t.waitingTask("dev-a"), admin: await t.waitingTask("dev-b") };
+    for (const taskId of Object.values(mine)) await t.features().setTaskFeature({ taskId, project: "payments", featureId: feature.id, source: "chosen" }, { type: "system", id: "test" });
+    expect(await planFeature(t, "dev-a", mine.member)).toMatchObject({ canChange: false });
+    expect(await planFeature(t, "dev-b", mine.admin)).toMatchObject({ canChange: true });
+    t.grants.set("dev-a|payments", "administrator");
+    expect(await planFeature(t, "dev-a", mine.member)).toMatchObject({ canChange: true });
   });
 
   it("an item whose feature line does not read is left off the card, and the card stays", () => {

@@ -2955,6 +2955,14 @@ function wrapTaskDepsForCompanyReads(taskDeps: DeveloperTaskRouteDependencies, s
   };
 }
 
+/**
+ * Whether a checked task read shows a task's cost: the task is of the caller's company, and the caller is a company owner or admin or the task's requester. A deployment that reads no membership (`role` undefined) has
+ * always let the requester alone decide: the role defaults to a member's, as `grantMay` does, never to an admin's.
+ */
+export function checkedTaskMoneyVisible(role: unknown, companyId: string | undefined, developerId: string): (task: DeveloperTaskRecord) => Promise<boolean> {
+  return async (task) => recordInCompany(task, companyId) && taskMay(role ?? "member", "task.money.view", taskOwnerView(task)?.developerId === developerId ? "requester" : undefined);
+}
+
 async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   if (deps.tasks === undefined) throw agentXError("NOT_FOUND", "developer tasks are not set up in this deployment");
   const checked = isCheckedTaskRead(request, url);
@@ -2972,9 +2980,7 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   const companyId = checked || commenting ? await resolveCompany(checkedCompanies, caller.developerId) : undefined;
   const taskDeps = developerTaskRouteDependencies(scope === undefined ? deps : { ...deps, documentClient: scope.client }, caller);
   if (checked && companies !== undefined) {
-    // A deployment that reads no membership (`membership` stays unread) has always let the requester alone decide: the role defaults to a member's, as `grantMay` does.
-    taskDeps.taskMoneyVisible = async (task) => recordInCompany(task, companyId)
-      && taskMay(membership?.role ?? "member", "task.money.view", taskOwnerView(task)?.developerId === caller.developerId ? "requester" : undefined);
+    taskDeps.taskMoneyVisible = checkedTaskMoneyVisible(membership?.role, companyId, caller.developerId);
   }
   const checkedDeps = wrapTaskDepsForCompanyReads(taskDeps, scope);
   const result = await routeDeveloperTaskRequest({
