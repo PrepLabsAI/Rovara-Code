@@ -286,8 +286,7 @@ export async function readCompanyAudit(store: Reader, companyId: string, query: 
   if (position.phase === "events") {
     const stop = await eventsPhase(scan, stores.events ?? store, position.after);
     if ("resume" in stop) return finish(stop.resume);
-    // Every old row is older than every event: none is wanted once the events scan has gone past `from`.
-    if (!stop.legacy) return finish(undefined);
+    // The old rows are read even when the events scan went past `from`: an `AUDIT#` row can be NEWER than an event (an older broker, during a rollout or after a rollback, still writes them).
   }
   return finish(await legacyPhase(scan, store, legacyAfter));
 }

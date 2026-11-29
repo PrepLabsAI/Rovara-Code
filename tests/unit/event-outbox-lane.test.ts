@@ -1,8 +1,8 @@
 // EVENTS-2: an event is staged in the same transaction as the change it records, waits in a partition of its own, is relayed to its queue by the core relay, and is never set aside. What a person relies on:
 // an event exists if and only if its change committed; a stuck event never fails a batch that carries other records (so it can never stall the State stream) and never holds back a dispatch message;
 // an older relay cannot see it (so a rollback cannot lose it); a stop request records its event once.
-import { describe, expect, it } from "vitest";
-import { AuditLogError, EVENTS_AUDIT_QUEUE, OUTBOX_PENDING_INDEX, type QueueService, when } from "@agentx/contracts";
+import { describe, expect, it, vi } from "vitest";
+import { AuditLogError, EVENTS_AUDIT_QUEUE, OUTBOX_PENDING_INDEX, type JsonValue, type QueueService, type StoredDocument, when } from "@agentx/contracts";
 import { stageAuditEvent, stageUsageEvent } from "../../packages/broker/src/events/stage.js";
 import { relayCoreOutboxStream } from "../../packages/broker/src/aws/core-outbox-stream.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -59,19 +59,52 @@ describe("a retry of a committed event, and rows a role outside the broker may w
     expect((await store.transact([stageAuditEvent(audit("a-1", { action: "task.closed" }))])).applied).toBe(false);
   });
 
+  const forged = (id: string, queue: string, partition: string, extra: Record<string, JsonValue> = {}): StoredDocument => ({
+    pk: `ORG#${COMPANY}#OUTBOX#${id}`, sk: "OUTBOX", entityType: "OUTBOX", companyId: COMPANY, id, queue, body: { forged: true }, attributes: {}, status: "PENDING", attempts: 0,
+    [OUTBOX_PENDING_INDEX.partitionAttribute]: partition, [OUTBOX_PENDING_INDEX.sortAttribute!]: "2026-11-29T10:00:00.000Z", ...extra,
+  });
+  const honest = (id: string, action: string, over: Record<string, JsonValue> = {}) => forged(id, EVENTS_AUDIT_QUEUE, `EVENTS#${COMPANY}`, { groupId: COMPANY, body: audit(id, { action }) as unknown as JsonValue, ...over });
+
   it("never sends a `signin_` or `company_` row that names a dispatch queue (a role outside the broker may write the key, not the row's values), and says so without failing the batch", async () => {
     const { store, queues, outbox } = setup();
-    const forged = (id: string, queue: string, partition: string) => ({
-      pk: `ORG#${COMPANY}#OUTBOX#${id}`, sk: "OUTBOX", entityType: "OUTBOX", companyId: COMPANY, id, queue, body: { forged: true }, attributes: {}, status: "PENDING", attempts: 0,
-      [OUTBOX_PENDING_INDEX.partitionAttribute]: partition, [OUTBOX_PENDING_INDEX.sortAttribute!]: "2026-11-29T10:00:00.000Z",
-    });
     await store.put({ item: forged("signin_forged", "task-dispatch", `PENDING#${COMPANY}`) });
     await store.put({ item: forged("company_forged", "task-dispatch", `EVENTS#${COMPANY}`) });
-    await store.put({ item: forged("signin_honest", EVENTS_AUDIT_QUEUE, `EVENTS#${COMPANY}`) });
+    await store.put({ item: honest("signin_honest", "signin.succeeded") });
     const report = await outbox.relay({ companyId: COMPANY });
     expect(report).toMatchObject({ delivered: 1, failed: 0, dead: 0 });
     expect((await queues.queue("task-dispatch").then((queue) => queue.receive({ maxMessages: 10 })))).toEqual([]);
-    expect((await store.get({ pk: `ORG#${COMPANY}#OUTBOX#signin_forged`, sk: "OUTBOX" }))?.["status"]).toBe("PENDING");
+  });
+
+  it("refuses an audit-queue row of an outside writer that is in the dispatch partition, names another company, has another group or carries an action its prefix may not", async () => {
+    const { store, queues, outbox } = setup();
+    await store.put({ item: honest("signin_wrongpartition", "signin.succeeded", { [OUTBOX_PENDING_INDEX.partitionAttribute]: `PENDING#${COMPANY}` }) });
+    await store.put({ item: honest("signin_othercompany", "signin.succeeded", { body: audit("signin_othercompany", { action: "signin.succeeded", company: "org_bbbbbbbbbbbbbbbbbbbb" }) as unknown as JsonValue }) });
+    await store.put({ item: honest("signin_othergroup", "signin.succeeded", { groupId: "org_bbbbbbbbbbbbbbbbbbbb" }) });
+    await store.put({ item: honest("signin_wrongaction", "member.role_changed") });
+    await store.put({ item: honest("company_wrongaction", "signin.succeeded") });
+    await store.put({ item: honest("company_ok", "member.role_changed") });
+    expect(await outbox.relay({ companyId: COMPANY })).toMatchObject({ delivered: 1, failed: 0, dead: 0 });
+    const sent = (await (await queues.queue(EVENTS_AUDIT_QUEUE)).receive({ maxMessages: 10 })).map((message) => (message.body as { id: string }).id);
+    expect(sent).toEqual(["company_ok"]);
+  });
+
+  it("sets a refused row aside, so it takes no relay slot and is logged once", async () => {
+    const { store, outbox } = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await store.put({ item: forged("signin_forged", "task-dispatch", `PENDING#${COMPANY}`) });
+    await outbox.relay({ companyId: COMPANY });
+    await outbox.relay({ companyId: COMPANY });
+    expect((await store.get({ pk: `ORG#${COMPANY}#OUTBOX#signin_forged`, sk: "OUTBOX" }))?.["status"]).toBe("DEAD");
+    expect(await pendingIn(store, `PENDING#${COMPANY}`)).toHaveLength(0);
+    expect(warn.mock.calls.filter(([line]) => String(line).includes("outbox.relay_refused"))).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it("refuses ANY event row whose body names another company than its key", async () => {
+    const { store, queues, outbox } = setup();
+    await store.put({ item: honest("evt-mismatch", "task.started", { body: audit("evt-mismatch", { company: "org_bbbbbbbbbbbbbbbbbbbb" }) as unknown as JsonValue }) });
+    expect(await outbox.relay({ companyId: COMPANY })).toMatchObject({ delivered: 0, failed: 0 });
+    expect(await (await queues.queue(EVENTS_AUDIT_QUEUE)).receive({ maxMessages: 10 })).toEqual([]);
   });
 });
 

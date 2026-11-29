@@ -465,6 +465,14 @@ async function dropUnlessReconnected(ctx: Omit<SlackInstallContext, "signInTable
   return true;
 }
 
+/** The audit event of Slack removing the workspace: one per removal (its id is made from the company, team and connection), so Slack's retry after a failure writes it and a repeat changes nothing. */
+async function recordRemoval(ctx: Omit<SlackInstallContext, "signInTableName">, send: Send, companyId: string, input: SlackWorkspaceRemovedEvent, at: string, connectedAt: string): Promise<void> {
+  const id = `company_${createHash("sha256").update(`slack_removed\0${companyId}\0${input.teamId}\0${connectedAt}`).digest("hex").slice(0, 40)}`;
+  try {
+    await send(new PutCommand(companyEventStep(ctx.tableName, { action: "slack.workspace_removed", company: companyId, at, system: "slack", id, changes: [...change("team_id", input.teamId), ...change("reason", input.reason)] }).Put));
+  } catch (error) { if (!(error instanceof Error) || error.name !== "ConditionalCheckFailedException") throw error; }
+}
+
 export async function handleSlackWorkspaceRemoved(ctx: Omit<SlackInstallContext, "signInTableName">, input: SlackWorkspaceRemovedEvent): Promise<{ outcome: "disconnected" | "ignored" }> {
   const send: Send = (command) => ctx.documentClient.send(command);
   const binding = await readBinding(send, ctx.tableName, input.teamId);
@@ -475,7 +483,8 @@ export async function handleSlackWorkspaceRemoved(ctx: Omit<SlackInstallContext,
   if (record !== undefined && (record.teamId !== input.teamId || Date.parse(record.connectedAt) > input.eventTime * 1000)) return { outcome: "ignored" };
   // Already marked (Slack's retry after a failed drop, or tokens_revoked after app_uninstalled): drop again (idempotent), no second audit row.
   if (record?.status === "disconnected") {
-    await dropUnlessReconnected(ctx, companyId, input.teamId, record.connectedAt);
+    // The audit event too: the first attempt may have marked and dropped and then failed to write it (the event has a fixed id per removal, so a repeat is harmless).
+    if (await dropUnlessReconnected(ctx, companyId, input.teamId, record.connectedAt)) await recordRemoval(ctx, send, companyId, input, record.disconnectedAt ?? eventAt, record.connectedAt);
     return { outcome: "ignored" };
   }
   const at = new Date(ctx.now()).toISOString();
@@ -495,9 +504,7 @@ export async function handleSlackWorkspaceRemoved(ctx: Omit<SlackInstallContext,
   // Marked first, dropped second: a failure here is retried by Slack (the ingress answers 500), and the drop is idempotent.
   if (record === undefined) await ctx.wiring.slack.drop(companyId, input.teamId);
   else if (!await dropUnlessReconnected(ctx, companyId, input.teamId, record.connectedAt)) return { outcome: "ignored" };
-  try {
-    await send(new PutCommand(companyEventStep(ctx.tableName, { action: "slack.workspace_removed", company: companyId, at, system: "slack", changes: [...change("team_id", input.teamId), ...change("reason", input.reason)] }).Put));
-  } catch (error) { if (!(error instanceof Error) || error.name !== "ConditionalCheckFailedException") throw error; }
+  await recordRemoval(ctx, send, companyId, input, at, record?.connectedAt ?? "none");
   companyLog(companyId, ctx.wiring.log)({ event: "slack.workspace_removed", teamId: input.teamId, reason: input.reason, actor: "slack" });
   return { outcome: "disconnected" };
 }

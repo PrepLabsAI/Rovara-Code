@@ -461,6 +461,13 @@ describe("the audit read: the event log first, then what was written before it",
     expect(seen.filter((key) => key.startsWith("ID#"))).toEqual([]);
   });
 
+  it("an old-format row NEWER than an event is still found by a `from` filter that stops the events scan (an older broker writes them during a rollout or after a rollback)", async () => {
+    const store = newStore();
+    await collectAudit({ store, now: () => new Date("2026-11-10T09:00:00.000Z") }, { v: 2, id: "evt_early", company: COMPANY_A, time: "2026-11-10T09:00:00.000Z", action: "task.started", outcome: { result: "success" }, actor: { type: "person", id: "dev_ada" } });
+    await plantAuditRow(store, COMPANY_A, "old_during_rollback", { companyId: COMPANY_A, at: "2026-11-12T12:00:00.000Z" });
+    expect(ids(await readCompanyAudit(store, COMPANY_A, { from: "2026-11-11T00:00:00.000Z" }, { now: () => NOW }))).toEqual(["old_during_rollback"]);
+  });
+
   it("a late event (a higher number, an older time) is still found by a `from` filter, and a scan ends only well past `from`", async () => {
     const store = newStore();
     // A is collected at 10:00 with time 10:00; B is collected at 10:05 with time 09:00 (it waited in the relay): B has the higher number.

@@ -124,8 +124,10 @@ export function createTransactionalOutbox(dependencies: TransactionalOutboxDepen
     const closeResume = durableCloseResume(item);
     const key = { pk: item.pk, sk: item.sk };
     if (invalidRelayRow(item, companyId)) { failed(); return; }
-    if (outsideWriterRefused(item, companyId)) {
+    if (refusedRow(item, companyId)) {
+      // Not an event it may be: logged once and set aside (DEAD, kept until its time-to-live), so it never takes a relay slot again. Never counted as a failure.
       console.warn(JSON.stringify({ event: "outbox.relay_refused", companyId, outboxId: item.id }));
+      await recordRelayFailure(store, { key, ops: [change.set("status", "DEAD"), change.set(store.ttlAttribute ?? "expiresAt", Math.floor(now().getTime() / 1_000) + retainSeconds), ...leaveIndex], condition: when.eq("status", "PENDING") });
       return;
     }
     const owner = randomBytes(16).toString("hex");
@@ -228,9 +230,20 @@ async function recordRelayFailure(store: TransactionalOutboxDependencies["store"
   catch { return false; }
 }
 
-function outsideWriterRefused(item: StoredDocument, companyId: string): boolean {
+/** The actions each outside writer's ids may carry: the sign-in function's outcomes, and the company, member, project and trail events of the identity and operator functions. */
+const OUTSIDE_WRITER_ACTIONS: ReadonlyArray<readonly [RegExp, RegExp]> = [[/^signin_/u, /^signin\.(?:succeeded|refused)$/u], [/^company_/u, /^(?:company|member|project|slack|linear|github|tracker)\./u]];
+
+/**
+ * A row the relay will not send. Every event row must carry its own company (the collector stores by the body's company, so a body naming another company would put an entry in that company's trail). A row an outside writer may write
+ * (`OUTSIDE_WRITER_ID`: IAM limits the key, not the values) must also be an audit event in the event partition, bound for the audit queue and grouped by its company, of an action its prefix may carry.
+ */
+function refusedRow(item: StoredDocument, companyId: string): boolean {
+  const body = item.body as { company?: unknown; action?: unknown } | null | undefined;
+  if (isEventRow(item) && body?.company !== companyId) return true;
   if (typeof item.id !== "string" || !OUTSIDE_WRITER_ID.test(item.id)) return false;
-  return !(item.queue === EVENTS_AUDIT_QUEUE && item[OUTBOX_PENDING_INDEX.partitionAttribute] === eventPartition(companyId));
+  const family = OUTSIDE_WRITER_ACTIONS.find(([prefix]) => prefix.test(item.id as string))?.[1];
+  return !(item.queue === EVENTS_AUDIT_QUEUE && item[OUTBOX_PENDING_INDEX.partitionAttribute] === eventPartition(companyId) && item.groupId === companyId
+    && typeof body?.action === "string" && family?.test(body.action) === true);
 }
 
 /** Validate before claiming or logging any row identity. Corrupt ownership stays pending. */

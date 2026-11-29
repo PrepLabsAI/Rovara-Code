@@ -641,6 +641,27 @@ describe("review round 1", () => {
     expect(await handleSlackWorkspaceRemoved(ctx, { source: "agentx.slack-workspace-removed", teamId: "T0ACME", reason: "tokens_revoked", eventTime: now })).toEqual({ outcome: "ignored" });
     expect(eventsOf(w.db, "slack.workspace_removed")).toHaveLength(1);
   });
+  it("the removal's audit event is not lost when its write fails: Slack's retry writes it, once", async () => {
+    const w = world();
+    await w.connect("acme-code");
+    const ctx = { documentClient: w.db, tableName: "State", now: w.nowMs, wiring: w.wiring };
+    const removed = { source: "agentx.slack-workspace-removed" as const, teamId: "T0ACME", reason: "app_uninstalled" as const, eventTime: Math.floor(w.nowMs() / 1000) };
+    const send = w.db.send.bind(w.db);
+    let failing = true;
+    vi.spyOn(w.db, "send").mockImplementation(async (command) => {
+      const item = (command as { input?: { Item?: Record<string, unknown> } }).input?.Item;
+      if (failing && item?.["entityType"] === "OUTBOX") throw new Error("store unavailable");
+      return send(command);
+    });
+    await expect(handleSlackWorkspaceRemoved(ctx, removed)).rejects.toThrow("store unavailable");
+    expect(eventsOf(w.db, "slack.workspace_removed")).toEqual([]);
+    failing = false;
+    // Slack retries: the workspace is already marked, and the event is written now.
+    expect(await handleSlackWorkspaceRemoved(ctx, removed)).toEqual({ outcome: "ignored" });
+    expect(eventsOf(w.db, "slack.workspace_removed")).toHaveLength(1);
+    expect(await handleSlackWorkspaceRemoved(ctx, { ...removed, reason: "tokens_revoked" })).toEqual({ outcome: "ignored" });
+    expect(eventsOf(w.db, "slack.workspace_removed")).toHaveLength(1);
+  });
   it("Slack's side refuses an answer that is not ok, not 200, or not a bot grant; the broker refuses a malformed or failed invoke reply", async () => {
     const w = world({ "not-ok": { team: ACME, okFalseWithToken: true }, "http-500": { team: ACME, status: 500 }, "acme-code": { team: ACME } });
     for (const code of ["not-ok", "http-500"]) expect((await w.connect(code)).body.error).toEqual(uniform);
