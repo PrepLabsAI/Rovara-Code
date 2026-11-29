@@ -178,6 +178,9 @@ place; this records what it is, so a change to any piece can be made deliberatel
   disallowed. Trusted publishing matches the repository by name, so a rename means updating it on
   npm and the `repository.url` that `scripts/release/pack-cli.ts` writes. See
   [npm-package.md](npm-package.md).
+  The Code API package `@preplabsai/rovara-code-api` publishes from its own `npm-code-api` job beside the CLI's; its
+  one-time setup (a hand-published first version, then its own Trusted Publisher) is in
+  [npm-package.md](npm-package.md#the-code-api-package).
 - **Repository variables** (Settings, Secrets and variables, Actions, Variables):
   `AGENTX_PUBLISH_ROLE_ARN` (the role above), `AGENTX_ECR_PUBLIC_ALIAS=i7z2k3a8`,
   `AGENTX_NPM_PACKAGE=@preplabsai/rovara-code` and `AGENTX_PUBLISH_ENABLED=true`. Setting the last

@@ -77,6 +77,19 @@ The packager embeds the chosen package name, including a `--name` override, into
 generated login/resume commands and MCP client installation snippets. Existing
 installation and authentication boundaries remain in force.
 
+## The Code API package
+
+`@preplabsai/rovara-code-api` (`packages/code-api`) carries the contracts a client of Rovara Code's API builds against: the route table, the refusal codes and the API version. `release.yml`'s own `npm-code-api` job publishes it at the same version as the CLI (the tag without its `v`), through the same trusted publishing, with the same "already published, skipping" check. It runs beside the CLI's `npm` job and nothing waits on it, so a failure there never stops the CLI or the installer; re-run it alone with "Re-run failed jobs". The CLI's publish is untouched. `scripts/release/pack-code-api.ts` (`npm run release:pack-code-api -- --version <x.y.z> --out <dir>`) stages the package (its manifest at that version, the `dist/` JavaScript and types that have a source file, the README and the licence files) and packs it; run it from a clean checkout after `npm ci && npm run build`. The folder's own `package.json` keeps version `0.1.0`, because the workspace links the package at that exact version, and stays `private` so a hand `npm publish` in the folder cannot work; the packed manifest never carries that flag.
+
+A client installs it at an exact version (`npm install --save-exact @preplabsai/rovara-code-api zod`).
+
+The package name is new on npm, so a one-time owner setup comes before the first release that carries it. The `npm-code-api` job fails until this is done (the CLI and the installer are not affected):
+
+1. Publish a first version by hand, as the CLI's was: from the commit you will tag, run `npm run build` and `npm run release:pack-code-api -- --version <the next tag's version> --out ./code-api-release`, then `npm publish ./code-api-release/preplabsai-rovara-code-api-<version>.tgz --access public` (signed in as an owner or developer of the `preplabsai` organization; npm asks for a one-time password). Publish it before pushing the tag: the workflow then finds that version and skips it.
+2. On npmjs.com, open the package's Settings, Trusted Publisher, and choose GitHub Actions: organization `PrepLabsAI`, repository `Rovara-Code`, workflow filename `release.yml`, no environment. Under publishing access, require two-factor authentication and disallow tokens, as for the CLI.
+
+If the repository is renamed, update this Trusted Publisher, the CLI's, and `repository.url` in `scripts/release/pack-cli.ts` and in `packages/code-api/package.json`.
+
 References: [npm public scoped packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/),
 [npm organizations](https://docs.npmjs.com/creating-an-organization/),
 [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).

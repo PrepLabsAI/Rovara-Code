@@ -373,6 +373,45 @@ jobs:
           # this public repository.
           npm publish "$RUNNER_TEMP"/cli/*.tgz --access public
 
+  # The Code API package (@preplabsai/rovara-code-api), at the same version as the CLI. Its own job, after `release` like `npm` and in parallel with it, and nothing
+  # waits on it: a failed package publish (the one-time owner setup in docs/npm-package.md not done yet, a registry blip) must never stop the CLI or the installer.
+  # Re-run it alone with "Re-run failed jobs". The same trusted publishing (GitHub-hosted runner, no token, no provenance flag) and the same skip when that version is
+  # already on the registry (a hand-published first version, or a re-run). The name is fixed, not a repository variable, because Cloud installs it by name.
+  npm-code-api:
+    needs: release
+    # #1570: as `images`, on the direct need's result.
+    if: "!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .node-version, cache: npm, registry-url: "https://registry.npmjs.org" }
+      - run: npm ci
+      # release:pack-code-api packs packages/code-api's built dist/ (gitignored): without this, a fresh checkout has nothing to pack.
+      - run: npm run build
+      # Trusted publishing (OIDC, no stored token) needs a newer npm than Node 22 ships.
+      - run: npm install -g npm@11
+      - env:
+          VERSION: ${{ github.ref_name }}
+          NAME: "@preplabsai/rovara-code-api"
+        run: |
+          VERSION="${VERSION#v}"
+          npm run release:pack-code-api -- --version "$VERSION" --out "$RUNNER_TEMP/code-api"
+          TARBALL="$RUNNER_TEMP/code-api/preplabsai-rovara-code-api-$VERSION.tgz"
+          if published=$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null) && [ -n "$published" ]; then
+            # A version already on the registry (a hand-published first version, or a re-run) is kept, never overwritten. Say so when its bytes are not this tag's.
+            built="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | openssl base64 -A)"
+            if [ "$published" != "$built" ]; then
+              echo "::warning::$NAME@$VERSION is on the registry but its integrity ($published) and this tag's tarball ($built) differ; check how it was published"
+            fi
+            echo "$NAME@$VERSION is already published; skipping npm publish"
+            exit 0
+          fi
+          npm publish "$RUNNER_TEMP/code-api/preplabsai-rovara-code-api-$VERSION.tgz" --access public
+
   # The Launch in AWS button's installer: its quick-create template and the setup page's code, in
   # the public installer bucket (docs/releases.md, one-time owner setup). After npm, so latest/
   # never points at a CLI that is not published yet; the versioned files before latest/, which

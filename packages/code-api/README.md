@@ -3,7 +3,24 @@
 The contracts of Rovara Code's API that a client may build against: the route table (`ROUTES`), the refusal codes and the error envelope (`errors.ts`), the client scopes, and the API version
 (`CODE_API_VERSION`, `CODE_API_MIN_CLIENT`). Browser-safe: no `node:` import, and `zod` is the only peer dependency. Nothing here runs the engine.
 
-Code owns this package. Cloud (and any other client) builds it from Code at a pinned commit; it is not published to npm.
+Code owns this package. It is published to npm as `@preplabsai/rovara-code-api` with each release, in its own job beside the CLI's, once the one-time npm setup is done (docs/npm-package.md), at the release's version (the tag without its `v`). The npm version names a release of Code; the API's own version is `CODE_API_VERSION`, and a client reads that to know which routes exist.
+
+## Install
+
+```sh
+npm install --save-exact @preplabsai/rovara-code-api zod
+```
+
+Pin an exact version, never a range: a range lets a later install pick up a Code release your client was not tested against, and the skew rules below assume the client's pin is a version you chose. It loads in a browser bundle as well as in Node (no `node:` import); `zod` (`^4.6.6`) is the one peer dependency.
+
+```ts
+import { ROUTES, CODE_API_VERSION } from "@preplabsai/rovara-code-api";
+import { agentXError } from "@preplabsai/rovara-code-api/errors";
+```
+
+This folder's `package.json` is `private` on purpose, so a hand `npm publish` here cannot work; the tarball comes from `npm run release:pack-code-api` (release.yml's `npm-code-api` job), whose manifest never carries that flag.
+
+The package ships compiled JavaScript and TypeScript types only (`dist/`), this README and the licence files. It holds the contracts, not the engine: it imports nothing but `zod` and its own files, and none of the broker's or worker's code.
 
 ## Skew
 

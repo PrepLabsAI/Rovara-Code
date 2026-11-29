@@ -375,11 +375,60 @@ describe("release workflow", () => {
 
   it("does not persist a git credential after checkout in the images, release and npm jobs", async () => {
     const wf = await workflow();
-    for (const name of ["images", "release", "npm"]) {
+    for (const name of ["images", "release", "npm", "npm-code-api"]) {
       const checkout = wf.jobs[name]!.steps.find((s) => s.uses?.startsWith("actions/checkout"));
       expect(checkout, name).toBeDefined();
       expect(checkout!.with?.["persist-credentials"], name).toBe(false);
     }
+  });
+
+  it("publishes the Code API package in its own job, by the same trusted publishing and the same already-published skip, that the installer does not wait on, and leaves the CLI's npm job as it was", async () => {
+    const wf = await workflow();
+    const cliSteps = wf.jobs.npm!.steps;
+    // The CLI's job holds no trace of the package: a failed package publish can never fail it.
+    expect(cliSteps.map((s) => s.run ?? "").join("\n")).not.toContain("code-api");
+    expect(cliSteps.map((s) => s.run ?? "").join("\n")).toContain('npm publish "$RUNNER_TEMP"/cli/*.tgz --access public');
+    const job = wf.jobs["npm-code-api"];
+    expect(job).toBeDefined();
+    // Same trigger, runner and permissions as the CLI's job (GitHub-hosted: npm's provenance check refuses self-hosted runners), but nothing waits on it.
+    expect(job!.needs).toBe("release");
+    expect(job!.if).toBe("!cancelled() && needs.release.result == 'success' && vars.AGENTX_PUBLISH_ENABLED == 'true'");
+    expect(job!["runs-on"]).toBe("ubuntu-latest");
+    expect(job!.permissions).toEqual({ contents: "read", "id-token": "write" });
+    for (const [name, other] of Object.entries(wf.jobs)) {
+      const needs = other.needs === undefined ? [] : Array.isArray(other.needs) ? other.needs : [other.needs];
+      expect(needs, `${name} must not wait on npm-code-api`).not.toContain("npm-code-api");
+    }
+    expect(wf.jobs.installer?.needs).toBe("npm");
+    const steps = job!.steps;
+    const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout"));
+    expect(checkout?.with?.["persist-credentials"]).toBe(false);
+    const runs = steps.map((s) => s.run ?? "");
+    const indexOf = (needle: string) => runs.findIndex((r) => r.includes(needle));
+    const publishIndex = indexOf("npm publish");
+    // Install, build and the npm 11 upgrade (trusted publishing) come before the pack and publish, like the CLI's job.
+    expect(indexOf("npm ci")).toBeGreaterThanOrEqual(0);
+    expect(indexOf("npm ci")).toBeLessThan(indexOf("npm run build"));
+    expect(indexOf("npm run build")).toBeLessThan(indexOf("npm install -g npm@11"));
+    expect(indexOf("npm install -g npm@11")).toBeLessThan(publishIndex);
+    const api = steps[publishIndex]!;
+    // The same version, from the same tag, and a fixed name (the CLI's name is a repository variable; this package's name is not).
+    expect(api.env).toEqual({ VERSION: "${{ github.ref_name }}", NAME: "@preplabsai/rovara-code-api" });
+    expect(api.run).toContain('VERSION="${VERSION#v}"');
+    expect(api.run).toContain('npm run release:pack-code-api -- --version "$VERSION" --out "$RUNNER_TEMP/code-api"');
+    expect(api.run).toMatch(/npm view "\$NAME@\$VERSION" dist\.integrity/);
+    expect(api.run).toMatch(/already published[^\n]*skipping/);
+    expect(api.run!.indexOf("npm view")).toBeLessThan(api.run!.indexOf("npm publish"));
+    // The skip compares the registry's integrity with the local tarball's and warns (it does not fail) when they differ, then still skips.
+    expect(api.run).toMatch(/openssl dgst -sha512/);
+    expect(api.run).toMatch(/::warning::[^\n]*differ/);
+    expect(api.run).toMatch(/skipping npm publish"\n\s*exit 0/);
+    // The exact file, never a glob: a name or version that drifted publishes nothing.
+    expect(api.run).toContain('npm publish "$RUNNER_TEMP/code-api/preplabsai-rovara-code-api-$VERSION.tgz" --access public');
+    expect(api.run).not.toContain("*.tgz");
+    expect(job!["timeout-minutes"]).toBe(15);
+    expect(api.run).not.toContain("--provenance");
+    expect(api.run).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|--tag|--otp/);
   });
 
   it("skips npm publish instead of failing when the version is already on the registry", async () => {
