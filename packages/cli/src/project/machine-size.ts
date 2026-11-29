@@ -75,6 +75,14 @@ function choiceLine(choice: MachineChoice, chosen: string | null, suggested: str
   return `  ${mark} ${clean(choice.id)}  ${clean(choice.label)}${cost}${suggestedTag}`;
 }
 
+function measuredLines(view: MachineSizeView): string[] {
+  const lines: string[] = [];
+  if (typeof view.measuredRuns === "number") lines.push(`  Measured runs: ${String(view.measuredRuns)}`);
+  if (typeof view.measuredPeakMemoryMiB === "number") lines.push(`  Measured peak memory: ${String(view.measuredPeakMemoryMiB)} MiB`);
+  if (typeof view.testTimeMs === "number") lines.push(`  Measured test time: ${formatDuration(view.testTimeMs)}`);
+  return lines;
+}
+
 function machineSizeText(project: string, view: MachineSizeView): string {
   const out: string[] = [`Machine size for ${clean(project)}:`];
   const suggested = view.suggestedSize ?? view.suggestedRowId ?? null;
@@ -87,15 +95,7 @@ function machineSizeText(project: string, view: MachineSizeView): string {
   }
   out.push(`  Suggested size: ${formatSize(suggested, choices, "none (not measured)")}`);
   out.push(`  Chosen size: ${formatSize(chosen, choices, "none yet")}`);
-  if (typeof view.measuredRuns === "number") {
-    out.push(`  Measured runs: ${String(view.measuredRuns)}`);
-  }
-  if (typeof view.measuredPeakMemoryMiB === "number") {
-    out.push(`  Measured peak memory: ${String(view.measuredPeakMemoryMiB)} MiB`);
-  }
-  if (typeof view.testTimeMs === "number") {
-    out.push(`  Measured test time: ${formatDuration(view.testTimeMs)}`);
-  }
+  out.push(...measuredLines(view));
   const storedOnly = view.storedOnlyLine === undefined ? undefined : clean(view.storedOnlyLine).trim();
   if (storedOnly !== undefined && storedOnly !== "") {
     out.push(`  ${storedOnly}`);
