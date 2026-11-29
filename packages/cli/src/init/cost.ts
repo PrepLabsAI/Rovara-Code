@@ -11,7 +11,7 @@ import type { ModelRole } from "./prerequisites.js";
 
 export const PRICES_CHECKED = "September 2026 (the x86 EC2 and Fargate prices checked November 2026)";
 const HOURS_PER_MONTH = 730;
-/** The EC2 type a worker launches as unless a project's runs say otherwise (the picker's default row: 4 vCPU, 16 GB x86). */
+/** The EC2 type a worker launches as unless a project's runs say otherwise (the picker's default row: 2 vCPU, 8 GB x86, m6i.large). */
 export const EC2_WORKER_TYPE = MACHINE_LAUNCH_TYPES[MACHINE_DEFAULT_ROW]!.instanceType;
 
 // Checked against AWS pricing sources using the per-item dates in PRICES_CHECKED (us-east-1 list prices):

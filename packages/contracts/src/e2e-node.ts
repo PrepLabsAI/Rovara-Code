@@ -309,7 +309,7 @@ export type E2ECommandRecipe = z.infer<typeof CommandRecipeSchema>;
 
 /**
  * The smallest, largest and default size of the data volume a recipe may ask for, in MiB. The volume is a tmpfs, so every MiB of it is runner memory, next to the app container, its
- * seed and the executor: two concurrent groups at the cap use 1 GiB of the 8 GiB of the smallest size (`m6i.large`; the default size has 16 GiB). The cap stays at 512 until the sizes real apps ask for are measured live.
+ * seed and the executor: two concurrent groups at the cap use 1 GiB of the 8 GiB of the smallest size (`m6i.large`, which is also the default size). The cap stays at 512 until the sizes real apps ask for are measured live.
  */
 export const E2E_DATA_VOLUME_MIN_MIB = 16;
 

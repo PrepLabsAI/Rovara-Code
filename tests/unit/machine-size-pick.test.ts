@@ -11,7 +11,7 @@ import { wireDocumentClient } from "../support/wire-document-client.js";
 const COMPANY_A = "org_aaaaaaaaaaaaaaaaaaaa";
 const COMPANY_B = "org_bbbbbbbbbbbbbbbbbbbb";
 const NOW = Date.parse("2026-11-29T12:00:00.000Z");
-const DEFAULT_PICK = { rowId: "x86_64-4-16", machine: { instanceType: "m6i.xlarge" }, reason: { code: "unmeasured_default", runs: 0 } };
+const DEFAULT_PICK = { rowId: "x86_64-2-8", machine: { instanceType: "m6i.large" }, reason: { code: "unmeasured_default", runs: 0 } };
 
 function world() {
   const db = new FakeDynamoDb();
@@ -33,7 +33,7 @@ function world() {
 }
 
 describe("the size a worker launches as", () => {
-  it("a project with no measurements and no choice launches the standard x86 size, 4 vCPU / 16 GB", async () => {
+  it("a project with no measurements and no choice launches the standard x86 size, 2 vCPU / 8 GB", async () => {
     const w = world();
     expect(await w.pick(w.workspace(COMPANY_A, "api"))).toEqual(DEFAULT_PICK);
   });
@@ -54,7 +54,7 @@ describe("the size a worker launches as", () => {
     w.ran(COMPANY_A, "other", 100, 5);
     w.ran(COMPANY_B, "api", 100, 5);
     expect(await w.pick(w.workspace(COMPANY_A, "api"))).toMatchObject({ rowId: "x86_64-8-32", reason: { code: "measured_memory", runs: 3 } });
-    expect(await w.pick(w.workspace(COMPANY_B, "api"))).toMatchObject({ rowId: "x86_64-4-16", reason: { code: "measured_default", runs: 5 } });
+    expect(await w.pick(w.workspace(COMPANY_B, "api"))).toMatchObject({ rowId: "x86_64-2-8", reason: { code: "measured_default", runs: 5 } });
   });
 
   it("remembers the pick for the workspace, so the runs that end on that machine are recorded against it", async () => {

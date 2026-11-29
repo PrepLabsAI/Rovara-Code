@@ -66,10 +66,10 @@ describe("a project's stored size facts", () => {
 
   it("the view shows the pick, what Rovara would pick without the choice, and what was measured", async () => {
     const { deps } = world();
-    expect(await machineSizeView(deps, COMPANY, "api")).toMatchObject({ pick: { rowId: "x86_64-4-16", reason: { code: "unmeasured_default" } }, override: null, measured: { runs: 0, peakMemoryMiB: null } });
-    await setMachineChoice(deps, { orgId: COMPANY, project: "api", rowId: "x86_64-2-8" });
+    expect(await machineSizeView(deps, COMPANY, "api")).toMatchObject({ pick: { rowId: "x86_64-2-8", reason: { code: "unmeasured_default" } }, override: null, measured: { runs: 0, peakMemoryMiB: null } });
+    await setMachineChoice(deps, { orgId: COMPANY, project: "api", rowId: "x86_64-4-16" });
     const view = await machineSizeView(deps, COMPANY, "api");
-    expect(view).toMatchObject({ pick: { rowId: "x86_64-2-8", reason: { code: "admin_override" } }, auto: { rowId: "x86_64-4-16" }, override: "x86_64-2-8" });
+    expect(view).toMatchObject({ pick: { rowId: "x86_64-4-16", reason: { code: "admin_override" } }, auto: { rowId: "x86_64-2-8" }, override: "x86_64-4-16" });
     expect(view.choices.map((choice) => choice.id)).toEqual(["x86_64-2-8", "x86_64-4-16", "x86_64-8-32", "x86_64-16-64", "x86_64-32-128"]);
   });
 
