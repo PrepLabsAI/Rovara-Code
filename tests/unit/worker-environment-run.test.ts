@@ -11,6 +11,8 @@ import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPor
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 
+/** Calls a typed tool the way the model's session does. */
+const use = (tools: ReturnType<typeof createEnvironmentTools>["tools"], name: string, params: unknown): Promise<unknown> => (tools.find((tool) => tool.name === name) as unknown as { execute: (...args: unknown[]) => Promise<unknown> }).execute("1", params);
 const OPERATION = "11111111-1111-4111-8111-111111111111";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
@@ -29,7 +31,7 @@ interface Options {
   withAi?: boolean;
   prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string }) => Promise<void>;
   files?: (repo: string) => { ok: boolean };
-  limits?: Partial<typeof SETUP_AGENT_LIMITS_DEFAULT>;
+  limits?: Partial<Record<keyof typeof SETUP_AGENT_LIMITS_DEFAULT, number>>;
   cost?: number;
 }
 
@@ -43,7 +45,7 @@ async function world(options: Options = {}) {
   const sandboxes: Array<{ id: string; rootPath: string }> = [];
   const calls = new Map<string, number>();
   let sessionsOpened = 0;
-  let restored: string[] = [];
+  const restored: string[] = [];
   const opsFor = (id: string): BashOperations => ({
     async exec(command, _cwd, opts) {
       const key = `${id}|${command}`;
@@ -132,7 +134,7 @@ describe("what starts the AI", () => {
       exit: ({ command }) => (command === "npm ci" ? 1 : 0),
       prompt: async ({ bash, tools }) => {
         await bash.exec("npm install", "/work", { onData: () => undefined });
-        await tools.find((tool) => tool.name === "report_repo")!.execute("1", { install: ["npm install"], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }], outcome: "ok" } as never, undefined as never, undefined as never, undefined as never);
+        await use(tools, "report_repo", { install: ["npm install"], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }], outcome: "ok" });
       },
     });
     await runEnvironmentSession(w.input);
@@ -150,8 +152,8 @@ describe("what starts the AI", () => {
     const w = await world({
       withAi: true, exit: ({ command }) => (command === "npm ci" ? 1 : 0),
       prompt: async ({ tools }) => {
-        await tools.find((tool) => tool.name === "ask")!.execute("1", { kind: "token", name: "NPM_TOKEN", why: "private registry" } as never, undefined as never, undefined as never, undefined as never);
-        await tools.find((tool) => tool.name === "report_repo")!.execute("2", { install: [], checks: [], outcome: "needs_you" } as never, undefined as never, undefined as never, undefined as never);
+        await use(tools, "ask", { kind: "token", name: "NPM_TOKEN", why: "private registry" });
+        await use(tools, "report_repo", { install: [], checks: [], outcome: "needs_you" });
       },
     });
     await runEnvironmentSession(w.input);
@@ -180,7 +182,7 @@ describe("the run's AI budget", () => {
   it("a repository the run could not reach ends `needs you: run budget used`, and the run is still done", async () => {
     const w = await world({
       repos: ["web", "api"], withAi: true, limits: { budgetCents: 1 }, exit: ({ command }) => (command === "npm ci" ? 1 : 0),
-      prompt: async ({ tools }) => { await tools.find((tool) => tool.name === "report_repo")!.execute("1", { install: [], checks: [], outcome: "failed" } as never, undefined as never, undefined as never, undefined as never); },
+      prompt: async ({ tools }) => { await use(tools, "report_repo", { install: [], checks: [], outcome: "failed" }); },
     });
     const result = await runEnvironmentSession(w.input);
     expect(result.environmentRunSummary.stop).toBe("done");
@@ -191,7 +193,7 @@ describe("the run's AI budget", () => {
 describe("the typed tools", () => {
   it("refuse a secret-shaped name, a line with a secret, and more asks than a repository may have", async () => {
     const tools = createEnvironmentTools();
-    const call = (name: string, params: unknown) => tools.tools.find((tool) => tool.name === name)!.execute("1", params as never, undefined as never, undefined as never, undefined as never);
+    const call = (name: string, params: unknown) => use(tools.tools, name, params);
     await call("ask", { kind: "token", name: "ghp" + "_0123456789abcdef0123456789abcdef0123" });
     await call("report_repo", { install: ["npm ci --token=ghp" + "_0123456789abcdef0123456789abcdef0123"], checks: [], outcome: "ok" });
     expect([tools.asks().length, tools.report()]).toEqual([0, undefined]);

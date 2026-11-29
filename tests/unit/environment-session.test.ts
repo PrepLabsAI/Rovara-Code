@@ -7,6 +7,9 @@ import { projectMetaKey } from "@agentx/contracts";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { readEnvironmentSession, recordRepoResult, startEnvironmentSession, stopEnvironmentSession, type EnvironmentSessionDeps } from "../../packages/broker/src/core/environment/session.js";
+import { setupAgentWireOf } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { SetupAgentWireSchema } from "@agentx/contracts";
+import { SESSION_LIMITS } from "../../packages/broker/src/core/environment/session.js";
 import { environmentRunEndOf } from "../../packages/broker/src/core/environment/session-end.js";
 import { TEST_COMPANY } from "../support/test-owner.js";
 
@@ -171,5 +174,20 @@ describe("how the run ends", () => {
   it("is a person's stop only when a stop was recorded", () => {
     expect(environmentRunEndOf({ setupAgentStop: { by: "p1", at } }, { kind: "task" }, { status: "CANCELLED", result: undefined, error: undefined }, at).status).toBe("stopped");
     expect(environmentRunEndOf({}, { kind: "task" }, { status: "CANCELLED", result: undefined, error: undefined }, at).status).toBe("failed");
+  });
+});
+
+describe("what the worker is sent", () => {
+  it("carries the session's descriptor and fixed limits, never a setting, and reads back through the contract", () => {
+    const wire = setupAgentWireOf({
+      setupAgentLimits: { ...SESSION_LIMITS }, preparedBase: [{ repositoryId: "api", baseCommitSha: COMMIT_API }] as never,
+      environmentRun: { reason: "again", repos: [{ repo: "api", commit: COMMIT_API, startedFrom: "record" }] },
+    });
+    expect(SetupAgentWireSchema.parse(wire).environmentRun).toEqual({ reason: "again", repos: [{ repo: "api", startedFrom: "record" }] });
+    expect(wire.limits.budgetCents).toBe(300);
+    expect(wire.commits).toEqual([{ repository: "api", commit: COMMIT_API }]);
+  });
+  it("sends an ordinary setup run without the descriptor (an old worker still reads it)", () => {
+    expect(setupAgentWireOf({ setupAgentLimits: { ...SESSION_LIMITS }, preparedBase: [] as never }).environmentRun).toBeUndefined();
   });
 });

@@ -100,8 +100,6 @@ interface Reported {
   noAutomatedTests?: { looked: string[] };
 }
 
-const pause = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
-
 /** The ways a place the agent may look for tests could be named in the row, by what the scan found: a short fixed list the run fills only when a repository has no check at all. */
 function lookedPlaces(scan: ScanRepo): string[] {
   const places = new Set<string>(["package_scripts", "tests_folder", "ci_workflows", "makefile"]);
@@ -158,7 +156,7 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
     limits: input.limits, now,
     spendCents: runSpendCents, nextTurnCents: () => (spend === undefined || session === undefined ? 0 : spend.reserveCents()),
     onStop: () => { watchdog.noteStop(); void session?.abort().catch(() => undefined); },
-    onEntry: (entry) => { const { n: _n, ...rest } = entry; emit(rest); },
+    onEntry: (entry) => { emit(entry); },
   });
   let tick: ReturnType<typeof setInterval> | undefined;
   let unregister: (() => void) | undefined;
@@ -187,7 +185,7 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
   // The agent's shell and file tools follow the repository's sandbox: one model session for the whole run.
   const delegatingOps: BashOperations = { exec: (command, cwd, options) => { if (currentOps === undefined) throw new Error("no sandbox"); return currentOps.exec(command, cwd, options); } };
   const rows = new Map<string, Reported>();
-  let endedWord: EnvironmentRunResult["environmentRunSummary"]["stop"] = "done";
+  let endedWord: EnvironmentRunResult["environmentRunSummary"]["stop"] | undefined;
   try {
     tick = setInterval(() => { void talk(); }, ports.tickMs ?? 5_000);
     tick.unref?.();
@@ -230,7 +228,7 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
     await sandbox?.dispose().catch(() => undefined);
     await network.stop().catch(() => undefined);
   }
-  return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endedWord, ...(cannot === undefined ? {} : { cannot }) } };
+  return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endedWord ?? "infrastructure", ...(cannot === undefined ? {} : { cannot }) } };
 
   // ---- one repository
   async function runRepo(repository: SetupAgentRepository): Promise<Reported> {
@@ -257,8 +255,7 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
     const run = async (text: string, seconds: number): Promise<{ exitCode: number | null; seconds: number; tail: string; timedOut: boolean }> => {
       const started = now();
       seen.record = undefined;
-      let exitCode: number | null = null;
-      try { exitCode = (await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds })).exitCode; } catch { exitCode = null; }
+      const exitCode = await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds }).then((result) => result.exitCode, () => null);
       return { exitCode, seconds: Math.round((now() - started) / 1000), tail: lastOf()?.tail ?? "", timedOut: lastOf()?.timedOut === true };
     };
     // ---- deterministic phase: no AI, $0

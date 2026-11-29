@@ -11,7 +11,7 @@ function input(access: "manage" | "view" | "none", method: string, path: string,
   return {
     request: { method, path, headers: {}, body: body === undefined ? undefined : JSON.stringify(body) } as never, path: path.split("?")[0]!, principal: { personId: "p1", companyId: TEST_COMPANY } as never, companyId: TEST_COMPANY,
     flow: { store, projects: { latest: async () => ({ definition: { revision: 1, repositories: [] }, archived: false }) } } as never, wiring: { standing: standingOf(access) } as never,
-    session: { repositories: async () => undefined }, audit: { stage: () => [], record: async () => undefined } as never, now: () => 0,
+    session: { repositories: async () => undefined }, audit: { stage: () => [], record: async () => undefined }, now: () => 0,
   };
 }
 const run = (access: "manage" | "view" | "none", method: string, path: string, body?: unknown) => routeHostedEnvironmentSession(input(access, method, path, body));
@@ -23,7 +23,7 @@ describe("the Get ready session's routes", () => {
     expect([["PUT", BASE], ["GET", `${BASE}/stop`], ["POST", `${BASE}/journal`], ["GET", "/v1/dev/projects/shop/environment/api"]].some(([method, path]) => isEnvironmentSessionPath(path!, method!))).toBe(false);
   });
   it("lets a member read (no run yet) and its journal, and refuses a start and a stop with 403", async () => {
-    expect(JSON.parse((await run("view", "GET", BASE)).body!)).toMatchObject({ status: "none", repos: [], todos: [] });
+    expect(JSON.parse((await run("view", "GET", BASE)).body)).toMatchObject({ status: "none", repos: [], todos: [] });
     expect((await run("view", "GET", `${BASE}/journal`)).statusCode).toBe(200);
     expect((await run("view", "POST", BASE, { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e11" })).statusCode).toBe(403);
     expect((await run("view", "POST", `${BASE}/stop`, { requestId: "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e11" })).statusCode).toBe(403);

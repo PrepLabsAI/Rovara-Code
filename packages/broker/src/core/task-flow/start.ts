@@ -76,6 +76,15 @@ function parseRequest(value: unknown): StartDeveloperTaskRequest {
  */
 export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string | undefined; /** SESSION-1: the Get ready session's descriptor. The preparation only clones, at exactly these commits (the wiki build's mode). */ environment?: NonNullable<TaskRecord["environmentRun"]> | undefined; /** DEC 254zzz431: what the project's last ended run found (a re-run only), kept on the task and sent to the worker. */ carryOver?: SetupCarryOver | undefined }
 
+/**
+ * What a preparation that only CLONES (a wiki build, a Get ready session: SESSION-1) adds to the prepare payload, pinned to the commits the broker read; anything else runs in best effort (W-PREP: a task never
+ * fails because the project's setup or tests fail; only a task's start sets this, the setup check stays strict).
+ */
+function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined): { requires: boolean; payload: Record<string, JsonValue> } {
+  const pins = run?.wikiBuild?.wire.pins.map((pin) => ({ repository: pin.repo, commit: pin.commit })) ?? run?.setupAgent?.environment?.repos.map((pin) => ({ repository: pin.repo, commit: pin.commit }));
+  return pins === undefined ? { requires: false, payload: { setupMode: "best_effort" } } : { requires: true, payload: { readOnly: true, pins } };
+}
+
 /** The task record's own fields for a setup run: its purpose, the limits it started with and, on a re-run, what the last ended run found (DEC 254zzz431). Nothing for any other task. */
 function setupRunFields(start: SetupAgentStart | undefined): Pick<TaskRecord, "purpose" | "setupAgentLimits" | "setupAgentCarryOver" | "environmentRun"> | Record<string, never> {
   return start === undefined ? {} : { purpose: "setup_agent", setupAgentLimits: start.limits, ...(start.carryOver === undefined ? {} : { setupAgentCarryOver: start.carryOver }), ...(start.environment === undefined ? {} : { environmentRun: start.environment }) };
@@ -229,21 +238,17 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     if (error instanceof AgentXError) return refused(error);
     throw error;
   }
+  const clone = clonePrepareOf(run);
   const prepare = buildOperation(deps, {
     workspace, kind: "prepare", requestId: newId(deps), operationId: prepareOperationId, now: receivedAt, recordRequest: false,
-    // A wiki build's preparation only clones (read-only: no devcontainer, no setup command) and refuses a repository that is not at the commit the broker pinned.
+    // A wiki build's or a Get ready session's preparation only clones (read-only: no devcontainer, no setup command) and refuses a repository that is not at the commit the broker pinned.
     dispatch: {
       kind: "prepare", projectRevision: revision,
       payload: {
         ...(meta.meta === undefined ? {} : { meta: JSON.parse(JSON.stringify(meta.meta)) as JsonValue }),
-        ...(run?.wikiBuild === undefined ? {} : { readOnly: true, pins: run.wikiBuild.wire.pins.map((pin) => ({ repository: pin.repo, commit: pin.commit })) }),
-        // SESSION-1: the Get ready session's preparation is a clone only, pinned to the commits the broker read when the person pressed the button (no project install, so a broken old install never reaches the run).
-        ...(run?.setupAgent?.environment === undefined ? {} : { readOnly: true, pins: run.setupAgent.environment.repos.map((pin) => ({ repository: pin.repo, commit: pin.commit })) }),
-        // W-PREP: a task never fails because the project's setup or tests fail: its own preparation runs in best effort and the outcome says what was not checked. Only a task's start sets this (the setup check stays
-        // strict); a wiki build only clones (read-only, pinned) and runs none of the project's commands. The Get-ready (setup) run is a task start too: a broken project no longer fails its own repair run's preparation.
-        ...(run?.wikiBuild === undefined && run?.setupAgent?.environment === undefined ? { setupMode: "best_effort" as const } : {}),
+        ...clone.payload,
       },
-      ...(meta.meta === undefined && run?.wikiBuild === undefined && run?.setupAgent?.environment === undefined ? {} : { requires: [...(meta.meta === undefined ? [] : [META_PREPARE_FEATURE]), ...(run?.wikiBuild === undefined && run?.setupAgent?.environment === undefined ? [] : ["task.agentRun", PREPARE_PINS_FEATURE])] }),
+      ...(meta.meta === undefined && !clone.requires ? {} : { requires: [...(meta.meta === undefined ? [] : [META_PREPARE_FEATURE]), ...(clone.requires ? ["task.agentRun", PREPARE_PINS_FEATURE] : [])] }),
     },
     requester: { personId: developerId, provider: principal.provider },
   });
