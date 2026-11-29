@@ -307,12 +307,12 @@ describe("WIKI-AGENTS-OFF: a build never gives the wiki to agents; only a person
     expect(await wikiAgentSwitchIsOn(agents(on), "beacon")).toBe(true);
   });
 
-  it("a project whose switch row was already written by the old first-build default keeps that row through a later build", async () => {
+  it("a switch row the old first-build default wrote reads as off and is left in place by a later build", async () => {
     const w = oneRepo();
     const row = { ...wikiAgentSwitchKey(COMPANY_A, "beacon"), entityType: "WIKI_AGENT_SWITCH", companyId: COMPANY_A, project: "beacon", on: true, changedAt: "2026-11-20T00:00:00.000Z", by: "first_build" };
     await w.store.put({ item: row });
     await finish(w, [goodDraft, goodDraft]);
-    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(true);
+    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(false);
     expect(await w.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toMatchObject({ on: true, by: "first_build", changedAt: "2026-11-20T00:00:00.000Z" });
   });
 
