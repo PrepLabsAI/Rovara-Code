@@ -10,6 +10,7 @@ import { DEV_ROUTES, devRouteOf, type DevRoute } from "../../packages/broker/src
 import { CLIENT_MEMBERS_NOT_ALLOWED, type DeveloperApiConfiguration, type DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
 import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
 import { isEnvironmentScanPath } from "../../packages/broker/src/core-host/environment-scan-routes.js";
+import { isEnvironmentSessionPath } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { taskScreenRoute } from "../../packages/broker/src/core-host/task-screen-routes.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { developerTokenVerifier } from "../../packages/broker/src/developer/verify-token.js";
@@ -25,7 +26,8 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
  * a task of a company that is not on the core has none of these reads. The mount's own matcher says which rows these are, so this list cannot drift from it.
  */
 const CORE_ONLY_ID = "11111111-1111-4111-8111-111111111111";
-const coreOnlyRow = (path: string): boolean => taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET");
+const coreOnlyRow = (path: string): boolean => taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET")
+  || (["GET", "POST"] as const).some((method) => isEnvironmentSessionPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method));
 const sample = (path: string) => path.replaceAll("{emailHash}", "a".repeat(64)).replaceAll("{inviteId}", "a".repeat(64)).replace(/\{[A-Za-z]+\}/g, "x1");
 
 // ---- The table ----
@@ -117,8 +119,8 @@ describe("every /v1/dev route the broker registers", () => {
     expect(found.size).toBeGreaterThan(30);
     expect([...found].filter((path) => !tablePaths.has(path)), "router paths with no table row").toEqual([]);
     expect([...tablePaths].filter((path) => !found.has(path) && !coreOnlyRow(path)), "table rows no router names").toEqual([]);
-    // The core-only rows are exactly the task page's new reads and the environment scan (core-host/environment-scan-routes.ts).
-    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/scan", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
+    // The core-only rows are exactly the task page's new reads, the environment scan and the Get ready session's four rows (core-host/environment-scan-routes.ts, environment-session-routes.ts).
+    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/scan", "/v1/dev/projects/{}/environment/session", "/v1/dev/projects/{}/environment/session/journal", "/v1/dev/projects/{}/environment/session/stop", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
   });
 
   // The task router, called directly: a method and path it serves touches its dependencies (here a trap); one it does
