@@ -1,7 +1,7 @@
 // A task's model access (ruling R29): the proxy's address and a key minted for this task alone, from the
 // control plane through the operation's callback capability. The worker holds no provider secret; the key
 // stays in memory until shortly before it expires, is asked for once at a time, and is never logged.
-import { type RateQuoteV1, type RunPrice, agentXError } from "@agentx/contracts";
+import { MODEL_ACCESS_ADDRESS_CA_HEADER, type RateQuoteV1, type RunPrice, agentXError } from "@agentx/contracts";
 import { parseModelAccess, refuseModelAccess } from "./cx-c/model-access-response.js";
 import { acceptedRunPrice } from "./cx-c/run-price-ceiling.js";
 
@@ -15,6 +15,8 @@ export interface ModelAccess {
   /** The run price this run accepted (the first one, kept inside across renewals): what pricing uses when there is no quote. Absent: the answer had none. */
   acceptedRunPrice?: RunPrice;
   baseUrl: string;
+  /** #1690: the authority that issued `baseUrl`'s certificate, when the install issued it (the gateway's internal entrance): requests to that origin trust it alone. */
+  caCertificate?: string;
   apiKey: string;
   /** Epoch milliseconds. */
   expiresAt: number;
@@ -44,11 +46,14 @@ export function lazyModelProxy(input: { baseUrl: string; source: () => Promise<M
   try { origin = new URL(input.baseUrl); } catch { origin = undefined; }
   if (origin === undefined || !/^https?:$/u.test(origin.protocol)) throw agentXError("CONFIG_INVALID", "the worker's model proxy address is not an http or https URL");
   return { baseUrl: input.baseUrl, runPrice: async () => (await input.source()).runPrice,
-    gatewayPricing: async () => { const answer = await input.source(); return { rateQuote: answer.rateQuote, runPrice: answer.acceptedRunPrice === undefined ? answer.runPrice : { ...answer.acceptedRunPrice, expiresAt: Math.max(answer.acceptedRunPrice.expiresAt, answer.runPrice?.expiresAt ?? 0) } }; }, async apiKey(this: { baseUrl: string }) {
+    gatewayPricing: async () => { const answer = await input.source(); return { rateQuote: answer.rateQuote, runPrice: answer.acceptedRunPrice === undefined ? answer.runPrice : { ...answer.acceptedRunPrice, expiresAt: Math.max(answer.acceptedRunPrice.expiresAt, answer.runPrice?.expiresAt ?? 0) } }; }, async apiKey(this: { baseUrl: string; caCertificate?: string }) {
     const answer = await input.source();
     // The runtime binds this method to a fresh request-local proxy object. URL and key are taken from ONE answer,
     // before returning either to the transport; simultaneous requests cannot overwrite each other's address.
     this.baseUrl = answer.baseUrl;
+    // #1690: and the address's own certificate authority, from the same answer (an answer without one clears it: never another address's authority).
+    if (answer.caCertificate === undefined) delete this.caCertificate;
+    else this.caCertificate = answer.caCertificate;
     return answer.apiKey;
   } };
 }
@@ -65,7 +70,8 @@ export function modelAccessSource(input: ModelAccessSourceInput): () => Promise<
     if (current !== undefined && Math.min(current.expiresAt - MODEL_ACCESS_MARGIN_MS, current.runPrice?.expiresAt ?? Infinity) > now()) return current;
     pending ??= (async () => {
       try {
-        const response = await transport(url, { method: "GET", headers: { "x-agentx-callback-capability": input.capability } });
+        // #1690: this worker trusts an address's own certificate authority when the answer sends one (model-runtime pinned-origin-fetch.ts), so it may be told the gateway's internal entrance.
+        const response = await transport(url, { method: "GET", headers: { "x-agentx-callback-capability": input.capability, [MODEL_ACCESS_ADDRESS_CA_HEADER]: "1" } });
         if (!response.ok) await refuseModelAccess(response, input.requiredPriceModel);
         const answer = parseModelAccess(await response.json().catch(() => undefined), input.fallbackBaseUrl, input.allowLocalHttp);
         ceiling = acceptedRunPrice(answer.runPrice, input.requiredPriceModel, ceiling, now);

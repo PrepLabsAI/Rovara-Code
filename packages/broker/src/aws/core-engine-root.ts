@@ -180,6 +180,7 @@ import { MODEL_ACCESS_PATH } from "../core/model-gateway/route.js";
 import { CallbackCapabilities } from "../callbacks.js";
 import type { TokenSigner } from "../developer/tokens.js";
 import { coreModelGatewayWiring, gatewayModelAccessFromEnvironment, gatewayModelKeysModules, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import type { GatewayParameterReader } from "../core-host/gateway-worker-entry.js";
 import { hostedAnswersModel } from "../core-host/gateway-answers.js";
 import type { HostedLearningContext } from "../core-host/hosted-learning.js";
 import { hostedStartRoute } from "../core/answers/model-start-router.js";
@@ -287,6 +288,8 @@ export interface BrokerCoreRootInputs {
    * for the gateway. Configured without these: the core callback layer refuses to build (never a worker that cannot reach its model, silently).
    */
   taskTokens?: () => { signer: TokenSigner; issuer: string } | undefined;
+  /** #1690: the broker's SSM read of its install gateway's worker entrance and authority (core-host/gateway-worker-entry.ts). Absent (tests, the legacy install): workers keep the gateway setting. */
+  gatewayParameters?: GatewayParameterReader;
   /**
    * DEC 243c: what the model gateway offers one company's agents (the contract is `OfferedAgentModels`; the gateway serves it, docs/architecture/agent-model-choice.md). With it (or, from the environment, when ROVARA_CORE_AGENT_MODEL_CHOICE is unset or `on` and the model
    * gateway is configured) each company chooses its agents' models on the web page from that list; switched off (`ROVARA_CORE_AGENT_MODEL_CHOICE=off`), every core step runs on ROVARA_CORE_AGENT_MODEL.
@@ -830,7 +833,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
   const attention = attentionEmailFromEnvironment({ env, lambda: () => new LambdaClient({ maxAttempts: 1 }), documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, callbackSigningKey: inputs.callbackSigningKey, now: () => now().getTime(), membershipOf, log });
   // L2b: read when first needed (a serving switch only); a broken setting throws in fixed words and refuses the runtime.
-  const modelGateway = () => coreModelGatewayWiring(env, inputs.taskTokens);
+  // #1690: workers are told the install gateway's worker entrance where it exists (SSM); the broker's own calls keep the gateway setting.
+  const modelGateway = () => coreModelGatewayWiring(env, inputs.taskTokens, inputs.gatewayParameters);
   // L4-AG: the hosted answers model for each company (one gateway adapter for the deployment, made when first needed, never for an install without the gateway).
   // Only a built model is kept: a first attempt that found no signer yet is tried again on the next runtime build.
   let answersModelFor: ReturnType<typeof hostedAnswersModel>;

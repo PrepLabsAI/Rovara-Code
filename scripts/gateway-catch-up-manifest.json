@@ -513,8 +513,8 @@
       "reason": "a per-company limit (one probe at a time, 6 a minute) inside the Bedrock check handler; byte-identical to Rovara Cloud pr/bedrock-byo-check-fixes-cloud-20261125 @ c9878e235"
     },
     "infra/lib/model-gateway.ts": {
-      "blob": "blob:c70a461645dcfc22865041ea8fdef2a3b7e059ae",
-      "reason": "#1685: holds the one gateway stack (ModelGatewayStack, the install stack moved from self-hosted-model-gateway.ts, with the learning and answers routes' tables); the Cloud-only layout is renamed CloudModelGatewayStack, its template unchanged, until the release pipeline deploys the one stack for beta and production"
+      "blob": "blob:159ca3c64908ebbd382d5d6e0f96da303b5b5a08",
+      "reason": "#1685: holds the one gateway stack (ModelGatewayStack, the install stack moved from self-hosted-model-gateway.ts, with the learning and answers routes' tables); the Cloud-only layout is renamed CloudModelGatewayStack, its template unchanged, until the release pipeline deploys the one stack for beta and production. #1690: the one stack also writes its worker entrance (the internal load balancer, tied to the gateway host) to SSM beside the certificate authority, and names the authority parameter from contracts"
     }
   }
 }

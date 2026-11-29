@@ -1,4 +1,4 @@
-import { AgentXError, PAYER_UNRESOLVED, TASK_TOKEN_SECONDS, REVIEWER_GRANT_SECONDS, splitRunPriceBaseBand, type RateQuoteV1, type RunPrice } from "@agentx/contracts";
+import { AgentXError, MODEL_ACCESS_ADDRESS_CA_HEADER, PAYER_UNRESOLVED, TASK_TOKEN_SECONDS, REVIEWER_GRANT_SECONDS, splitRunPriceBaseBand, type RateQuoteV1, type RunPrice } from "@agentx/contracts";
 import type { CallbackCapabilities } from "../../callbacks.js";
 import type { BrokerRequest, BrokerResponse } from "../../handler.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -13,6 +13,12 @@ export type ModelGateway = Omit<TaskTokenDeps, "now"> & {
   gatewayUrl: string; runPrice?: (model: string) => Promise<RunPrice | undefined>;
   /** Task cost truth: the gateway's rate quote for the company's source and one model. Sent beside the run price for PRICING only (never signed into the token), and also to a reviewer key slot, which gets no run price. */
   rateQuote?: (companyId: string, model: string) => Promise<RateQuoteV1 | undefined>;
+  /**
+   * #1690: where a WORKER reaches the gateway, when that is not `gatewayUrl`: the install gateway's internal load balancer (no 30-second limit) and the authority that issued its
+   * certificate, which the worker trusts for that origin only. Undefined, a read that fails, or a worker that does not send MODEL_ACCESS_ADDRESS_CA_HEADER: the worker is told
+   * `gatewayUrl`, as before. The broker's own calls never use it.
+   */
+  workerEntry?: () => Promise<{ baseUrl: string; caCertificate: string } | undefined>;
 };
 const fixedRefusals = new Set([
   "CALLBACK_FORBIDDEN: callback capability is required", "CALLBACK_FORBIDDEN: invalid capability",
@@ -44,9 +50,13 @@ export async function handleModelAccess(flow: TaskFlowDeps, capabilities: Callba
       // The quote is read for the one model the token allows; a read that fails is no quote (the worker prices from the run price, or the catalog row for a slot).
       const quote = minted.models.length === 1 && gateway.rateQuote !== undefined ? await gateway.rateQuote(minted.companyId, minted.models[0]!).catch(() => undefined) : undefined;
       deadline.check();
+      // #1690: only a worker that says it trusts an address's own authority is told the entrance (an older one would drop the authority and fail every call).
+      const entry = request.headers[MODEL_ACCESS_ADDRESS_CA_HEADER] === "1" ? await gateway.workerEntry?.().catch(() => undefined) : undefined;
+      deadline.check();
+      const address = entry === undefined ? { baseUrl: gateway.gatewayUrl } : { baseUrl: entry.baseUrl, caCertificate: entry.caCertificate };
       // Only these three metadata fields may be logged; never the token or a description.
       flow.log?.({ operationId: scope.operationId, iat: minted.expiresAt / 1000 - (scope.reviewerSlot === undefined ? TASK_TOKEN_SECONDS : REVIEWER_GRANT_SECONDS), exp: minted.expiresAt / 1000 });
-      return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ baseUrl: gateway.gatewayUrl, apiKey: minted.token, expiresAt: minted.expiresAt, ...(runPrice === undefined ? {} : splitRunPriceBaseBand(runPrice)), ...(quote === undefined ? {} : { rateQuote: quote }) }) };
+      return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ ...address, apiKey: minted.token, expiresAt: minted.expiresAt, ...(runPrice === undefined ? {} : splitRunPriceBaseBand(runPrice)), ...(quote === undefined ? {} : { rateQuote: quote }) }) };
     });
   } catch (error) {
     if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return { statusCode: 503, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ error: { code: "RUNTIME_UNAVAILABLE", message: "AgentX does not know this model's price, so it did not start the run" } }) };

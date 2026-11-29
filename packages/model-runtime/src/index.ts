@@ -1,4 +1,5 @@
 import { MissingProviderSecret, type ModelRole } from "./config.js";
+import { pinnedOriginFetch } from "./pinned-origin-fetch.js";
 import { openRouterRouting, readProviderKey, requireKeyedModel } from "./config.js";
 import { ROUTE_PROVIDER, bedrockClaudeModelIds, catalogModel, catalogModelByName, proxyGeographyOfModelId } from "./catalog.js";
 import { gatewayModelCost } from "./gateway-cost.js";
@@ -70,6 +71,11 @@ export interface ModelProxyOptions {
   localCatalogPricing?: boolean;
   /** The proxy's origin, without a path: Pi adds /v1/messages. */
   baseUrl: string;
+  /**
+   * #1690: the certificate authority of `baseUrl`'s own certificate, when the install issued it (the model gateway's internal entrance). Requests to that origin trust it
+   * alone (pinned-origin-fetch.ts). Set with `baseUrl` by the key source (`apiKey` below), from the same model-access answer.
+   */
+  caCertificate?: string;
   apiKey: string | (() => Promise<string>);
   /**
    * The model the broker chose for this work (Task 27): one model under `route.alias`, spoken in `route.api`, whatever model was
@@ -288,16 +294,19 @@ async function createProxiedModelRuntime(selected: ModelIdentifier & { thinkingL
 }
 
 /** Resolve the existing proxy key method against a request-local receiver; never mix a refreshed key with another answer's URL. */
-function proxyRequestKey(proxy: ModelProxyOptions, api?: InvocationModelRoute["api"]): ((model: Model<Api>) => Promise<string>) | undefined {
+function proxyRequestKey(proxy: ModelProxyOptions, api?: InvocationModelRoute["api"]): ((model: Model<Api>) => Promise<ProxyRequestKey>) | undefined {
   if (typeof proxy.apiKey !== "function") return undefined;
   const key = proxy.apiKey;
   return async (model) => {
     const request = { ...proxy };
     const apiKey = await key.call(request);
     model.baseUrl = api === undefined || api === "anthropic-messages" ? request.baseUrl : `${request.baseUrl.replace(/\/+$/u, "")}/v1`;
-    return apiKey;
+    // #1690: the address's own certificate authority, from the same answer as the address and the key.
+    return { apiKey, ...(request.caCertificate === undefined ? {} : { caCertificate: request.caCertificate }) };
   };
 }
+/** One request's proxy credential, and (#1690) the authority of the address it goes to when the install issued that address's certificate. */
+interface ProxyRequestKey { apiKey: string; caCertificate?: string }
 
 /**
  * DEC 254f/254g: the most output tokens a routed call to a model other than Claude on the Anthropic Messages route (the model gateway's agent route, which translates it to Bedrock
@@ -404,7 +413,7 @@ async function installPauseOf(response: Response, routed: boolean, chatgpt: bool
   return isRovaraAiPaused(response.status, (await response.clone().text().catch(() => "")).slice(0, 65_536));
 }
 
-function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<string>,
+function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, routing: Record<string, unknown> | undefined, transport: typeof fetch = fetch, onUsage = (record: Record<string, unknown>) => console.info(JSON.stringify(record)), plan?: ChatGptPlan, proxyKey?: (model: Model<Api>) => Promise<ProxyRequestKey>,
   /** A routed model (Task 27): its API, which picks the client, and the catalog identity its usage is reported under. */
   route?: { api: InvocationModelRoute["api"]; identity: ModelIdentifier }) {
   model = { ...model };
@@ -432,8 +441,10 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
   const errorText = (ordinary: string): string => installPaused ? ROVARA_AI_PAUSED_MESSAGE : runPriceRefused ? RUN_PRICE_REFUSED_MESSAGE : gatewayStop !== undefined ? GATEWAY_STOPS[gatewayStop].message : ordinary;
   let returnedModel: string | undefined;
   let returnedProvider: string | undefined;
+  // #1690: set per request from the proxy key's answer: the address's origin, trusting only its own authority. Otherwise the ordinary transport.
+  let pinned: typeof fetch | undefined;
   const observedFetch: typeof fetch = async (input, init) => {
-    const response = await transport(input, init);
+    const response = await (pinned ?? transport)(input, init);
     installPaused = await installPauseOf(response, route !== undefined, plan !== undefined);
     if (!response.ok) failureStatus = response.status;
     // The proxy's body is read for a 422 only (never a stream), classified and dropped.
@@ -520,7 +531,11 @@ function safeProviderStream(provider: KeyedModelProvider, model: Model<Api>, con
         }
       }
       // A proxy key is asked for each time too: it is minted for an hour, and a task can run longer.
-      if (proxyKey !== undefined) key = { apiKey: await proxyKey(model) };
+      if (proxyKey !== undefined) {
+        const proxied = await proxyKey(model);
+        key = { apiKey: proxied.apiKey };
+        pinned = proxied.caCertificate === undefined ? undefined : pinnedOriginFetch(model.baseUrl, proxied.caCertificate, transport);
+      }
       // ChatGPT requests are not retried here: a plan's limit does not lift in seconds, and the fallback is ready.
       // Pi 1.4+ hands each request an identity: a detailed User-Agent and, while install telemetry is on, attribution to Pi (OpenRouter's HTTP-Referer and X-OpenRouter-Title, and the like). Rovara's settings turn
       // telemetry off, and the attribution is dropped here as well, so no request announces Pi whatever a caller's settings say.
