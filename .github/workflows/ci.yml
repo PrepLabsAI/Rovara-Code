@@ -653,7 +653,7 @@ jobs:
       - name: Build the worker image
         run: |
           node scripts/ci-images.ts verify node-build
-          node scripts/ci-images.ts dockerfile environments/base/Dockerfile.universal "$RUNNER_TEMP/worker.Dockerfile"
+          node scripts/ci-images.ts dockerfile environments/base/Dockerfile "$RUNNER_TEMP/worker.Dockerfile"
           start=$(date +%s)
           docker build -f "$RUNNER_TEMP/worker.Dockerfile" -t agentx-worker:ci .
           echo "build_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"

@@ -143,6 +143,8 @@ describe("worker image reuse", () => {
     tags?: string[] | null;
     commitExists?: boolean;
     diffStatus?: number;
+    /** What the registry's image config says (default amd64); "none" makes the manifest unreadable. */
+    architecture?: string;
   } = {}) {
     const calls: string[][] = [];
     const result = (status: number, stdoutText = "", stderr = "") => ({ status, stdout: stdoutText, stderr });
@@ -159,6 +161,10 @@ describe("worker image reuse", () => {
             Parameters: [{ ParameterKey: "WorkerImageUri", ParameterValue: state.workerImageUri ?? deployedImage }],
           }));
         }
+        if (args[0] === "ecr" && args[1] === "batch-get-image") {
+          return state.architecture === "none" ? result(254, "", "ImageNotFound") : result(0, JSON.stringify({ schemaVersion: 2, config: { digest: `sha256:${"c".repeat(64)}` } }));
+        }
+        if (args[0] === "ecr" && args[1] === "get-download-url-for-layer") return result(0, "https://registry.example/config-blob\n");
         if (args[0] === "ecr") {
           const tags = state.tags === undefined ? ["release-20260923T184917Z-8dfd5856e382"] : state.tags;
           return result(state.describeImagesStatus ?? 0, JSON.stringify(tags));
@@ -169,6 +175,7 @@ describe("worker image reuse", () => {
         calls.push([command, ...args]);
         if (command === "git" && args[0] === "cat-file") return result(state.commitExists === false ? 128 : 0);
         if (command === "git" && args[0] === "diff") return result(state.diffStatus ?? 0);
+        if (command === "curl") return result(0, JSON.stringify({ os: "linux", architecture: state.architecture ?? "amd64" }));
         throw new Error(`unexpected ${command} ${args.join(" ")}`);
       },
     };
@@ -195,6 +202,9 @@ describe("worker image reuse", () => {
     ["ECR cannot describe the image", { describeImagesStatus: 254 }, /ECR could not describe/],
     ["the image is from another repository", { workerImageUri: `${repositoryUri}-other@sha256:${"b".repeat(64)}` }, /is not in/],
     ["the runtime stack is missing", { runtimeStack: false }, /is not deployed/],
+    // The arm64 release before the x86 flip: its inputs may be unchanged, but it is not what this release runs.
+    ["the deployed image is arm64", { architecture: "arm64" }, /the deployed worker image is linux\/arm64, not linux\/amd64/],
+    ["the registry does not say what platform the deployed image is", { architecture: "none" }, /platform the registry did not say/],
   ])("builds a new image when %s", (_name, state, reason) => {
     const { runner } = fakeRunner(state);
     expect(reusableWorkerImage(runner, options, repositoryUri)).toBeUndefined();
