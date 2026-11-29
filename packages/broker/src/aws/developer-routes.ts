@@ -2954,13 +2954,20 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   return result;
 }
 
+/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; any other method or shape is not this route's. */
+function routeEnvironmentPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+))?$/u.exec(url.pathname);
+  if (match === null || (request.method === "GET") !== (match[2] === undefined) || !["GET", "PUT"].includes(request.method)) return undefined;
+  return routeEnvironment(deps, caller, request, match[1]!, match[2]);
+}
+
 function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
   // The preview is read-only; the core resolves live company membership and project access.
   if (/^\/v1\/dev\/projects\/([^/]+)\/start-estimates$/u.test(url.pathname)) return routeStartEstimates(deps, caller, request);
   const machineSize = /^\/v1\/dev\/projects\/([^/]+)\/machine-size$/u.exec(url.pathname);
   if (machineSize !== null && (request.method === "GET" || request.method === "POST")) return routeMachineSize(deps, caller, request, machineSize[1]!);
-  const environment = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+))?$/u.exec(url.pathname);
-  if (environment !== null && (request.method === "GET" ? environment[2] === undefined : request.method === "PUT" && environment[2] !== undefined)) return routeEnvironment(deps, caller, request, environment[1]!, environment[2]);
+  const environment = routeEnvironmentPath(deps, caller, request, url);
+  if (environment !== undefined) return environment;
   const settings = /^\/v1\/dev\/projects\/([^/]+)\/settings$/.exec(url.pathname);
   if (settings !== null) return projectSettingsRoute(deps, caller, request, settings[1]!);
   if (url.pathname === "/v1/dev/company/settings-compliance") return projectSettingsComplianceRoute(deps, caller, url);

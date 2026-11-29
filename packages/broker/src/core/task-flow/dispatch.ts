@@ -450,9 +450,20 @@ export async function environmentFor(deps: TaskFlowDeps, workspace: WorkspaceRec
   throw agentXError("RUNTIME_UNAVAILABLE", "the saved setup this workspace runs from could not be pinned right now; trying again");
 }
 
+/** The setup check (strict: no best-effort mode, not read-only) does not run on a saved setup it cannot use; a task never refuses (it installs nothing there and its pull request says so). */
+function unusableEnvironmentWords(spec: OperationRecord["dispatch"], environment: EnvironmentUse): string | undefined {
+  if (spec.payload["setupMode"] !== undefined || spec.payload["readOnly"] === true) return undefined;
+  const unusable = unusableRepositories(environment.pins);
+  return unusable.length === 0 ? undefined : ENVIRONMENT_WORDS.strictUnusable(unusable);
+}
+
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
-  const forWorker = toWorker(definition);
+  // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
+  const environment = await environmentFor(deps, rebuild.workspace, definition);
+  const unusable = unusableEnvironmentWords(spec, environment);
+  if (unusable !== undefined) return unusable;
+  const forWorker = toWorker(withEnvironmentCommands(definition, environment));
   if (typeof forWorker === "string") return forWorker;
   const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true, features });
   if (typeof registries === "string") return registries;
@@ -532,15 +543,11 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   if (spec.kind === "prepare") {
     const project = await deps.projects.revision(workspace.projectName, workspace.projectRevision);
     if (project === undefined) return "the project revision this task was started on is gone";
-    const environment = await environmentFor(deps, workspace, project.definition);
-    // The setup check (strict: no best-effort mode) does not run on a saved setup it cannot use; a task never refuses (it installs nothing there and its pull request says so).
-    const unusable = spec.payload["setupMode"] === undefined && spec.payload["readOnly"] !== true ? unusableRepositories(environment.pins) : [];
-    if (unusable.length > 0) return ENVIRONMENT_WORDS.strictUnusable(unusable);
     // A1: the project's private package registries (where they are, never a credential), for the PREPARE only: the run of the approved setup and readiness commands. A preparation that only reads carries none; a task, a publication and
     // a push (below, and every other kind) never do. The worker asks for each credential by name, with the preparation's own grant (core/project-registries/exchange.ts). A worker that cannot take the field is refused: setup would
     // otherwise run without the registry and fail on a 401. An install that cannot serve them (or a CodeArtifact registry its rules refuse) ends the preparation with a fixed sentence.
     // A pinned preparation reads exactly the repositories it pinned (see `onlyPinned`); the registries are the project's own.
-    const prepared = await preparedProject(deps, withEnvironmentCommands(project.definition, environment), spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
+    const prepared = await preparedProject(deps, project.definition, spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
     if (typeof prepared === "string") return prepared;
     const { forWorker, registries, rebuildBuild } = prepared;
     // L4-NETG follow-up (DEC 254zzz90): the exact S3 hosts the project's allowed websites name, for a worker that lists the feature and only when there are some. The gateway-mode worker publishes them to its host's egress gateway; the allowed
