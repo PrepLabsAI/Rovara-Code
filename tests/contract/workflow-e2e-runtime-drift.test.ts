@@ -95,7 +95,7 @@ describe("a runner whose environment drifted from the admitted runtime refuses t
 
   it("refuses on another architecture too, and when the probe cannot answer (fail closed)", async () => {
     const { admitted } = await setup(undefined);
-    for (const probe of [() => ({ os: admitted.os, arch: "x64" }), () => { throw new Error("os.release failed"); }]) {
+    for (const probe of [() => ({ os: admitted.os, arch: admitted.arch === "x64" ? "arm64" : "x64" }), () => { throw new Error("os.release failed"); }]) {
       const again = await setup(probe);
       await again.run();
       expect(again.createHost).not.toHaveBeenCalled();
@@ -114,7 +114,7 @@ describe("a runner whose environment drifted from the admitted runtime refuses t
 
   it("the production runtime always carries the probe, and it reads this host's platform, kernel release and architecture", () => {
     const runtime = createWorkflowE2EApplicationRuntime({ EXECUTOR_IMAGE: "123456789012.dkr.ecr.us-east-1.amazonaws.com/rovara-executor@sha256:" + "a".repeat(64) },
-      { platform: "linux", arch: "arm64", release: () => "6.18.56-125.164.amzn2023.aarch64" });
-    expect(runtime.hostEnvironment?.()).toEqual({ os: "linux 6.18.56-125.164.amzn2023.aarch64", arch: "arm64" });
+      { platform: "linux", arch: "x64", release: () => "6.18.56-125.164.amzn2023.x86_64" });
+    expect(runtime.hostEnvironment?.()).toEqual({ os: "linux 6.18.56-125.164.amzn2023.x86_64", arch: "x64" });
   });
 });

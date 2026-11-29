@@ -684,7 +684,7 @@ describe("mixed fleets are refused cleanly, and nothing stored before this chang
       return (await handleWorkerRequest(new Request("http://worker/ping"), state)).json() as Promise<{ invocationFeatures: string[]; invocationFeatureDiagnostics?: Record<string, unknown> }>;
     };
     // An executor image from before this change has no label (the format prints nothing): the feature is withheld, with a fixed reason.
-    const old = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "arm64", docker: dockerFor(""), intervalMs: 60_000 });
+    const old = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: dockerFor(""), intervalMs: 60_000 });
     const before = await ping(old);
     expect(before.invocationFeatures).not.toContain(E2E_MODEL_SESSION_SYNC_FEATURE);
     old.start();
@@ -695,7 +695,7 @@ describe("mixed fleets are refused cleanly, and nothing stored before this chang
     expect(oldImage.invocationFeatures).not.toContain(E2E_MODEL_SESSION_SYNC_FEATURE);
     expect(oldImage.invocationFeatureDiagnostics).toMatchObject({ [E2E_MODEL_SESSION_SYNC_FEATURE]: { status: "unavailable", reason: "executor-image-lacks-session-sync" } });
     // Positive control: the same worker with the labelled image lists it.
-    const fresh = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "arm64", docker: dockerFor("v1"), intervalMs: 60_000 });
+    const fresh = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: dockerFor("v1"), intervalMs: 60_000 });
     fresh.start();
     await vi.waitFor(() => expect(fresh.current()).toEqual({ status: "ready" }));
     await vi.waitFor(async () => expect((await ping(fresh)).invocationFeatures).toContain(E2E_MODEL_SESSION_SYNC_FEATURE));

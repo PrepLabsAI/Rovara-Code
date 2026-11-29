@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { E2ERepositoryInspectionSchema, E2ESetupProposalSchema, canonicalJson, createCandidateManifest, inspectE2ERepository, inspectE2ERepositoryBeforeContractApiTargets,
   proposeE2ESetup, verifyE2ESetupProposal } from "@agentx/contracts";
+import { WEB_API_LEGACY_ARM_PROFILE_ID, WEB_API_RUNTIME_PROFILE_ID } from "@agentx/contracts";
 import { PROFILE } from "../support/e2e-application-plan-fixtures.js";
 
 // Task 3.4 (Ruling DA): discovery proposes `api-1` for a web app whose project contract names it in `targetAccounts`. An inspection or setup proposal stored before that
@@ -27,7 +28,8 @@ describe("inspections and setup proposals stored before a web app's contract cou
     expect(verifyE2ESetupProposal(proposal, snapshot, snapshot.candidate)).toEqual(proposal);
     const inspection = E2ERepositoryInspectionSchema.parse(stored[name].inspection);
     const rebuilt = proposeE2ESetup({ inspection, snapshot, expectedCandidate: snapshot.candidate, readyProfiles: [{ kind: "web", profileId: PROFILE }] });
-    expect(canonicalJson(rebuilt)).toBe(canonicalJson(proposal));
+    // X86 PR-4a: a proposal stored with the retired arm64 profile still verifies (above); a new proposal over the same inspection names the x64 profile and nothing else differs.
+    expect(canonicalJson(rebuilt)).toBe(canonicalJson(proposal).replaceAll(WEB_API_LEGACY_ARM_PROFILE_ID, WEB_API_RUNTIME_PROFILE_ID));
   });
 
   it.each(["orders-contract-app", "accounts-app"] as const)("derives the %s fixture exactly as it did: its contract names no API target, so nothing moved", (name) => {
