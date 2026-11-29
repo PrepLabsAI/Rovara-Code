@@ -10,8 +10,8 @@ import { publishAgentModelChoice } from "./stored-agent-model-choice.js";
 //
 // Nothing here is built without a reader: a deployment without one keeps the single-model route of L2b (gateway-model-access.ts), byte for byte.
 import {
-  OfferedAgentModelsSchema, agentModelIdentity, agentModelName,
-  type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type OfferedAgentModel, type OrgId,
+  OfferedAgentModelsSchema, agentModelIdentity, agentModelName, canonicalModelName,
+  type AuditSink, type Approvers, type DocumentStore, type InvocationModelRoute, type ModelIdentifier, type ModelSelectionState, type OfferedAgentModel, type OrgId,
 } from "@agentx/contracts";
 import { createModelSelection, type ModelSelectionSeams, type ModelSelectionService } from "../core/model-selection/service.js";
 
@@ -113,6 +113,8 @@ export interface AgentModelChoiceInputs {
   reader: OfferedModelsReader;
   /** The install's default model's gateway name (ROVARA_CORE_AGENT_MODEL): what a step runs on while the company has chosen none. */
   defaultModel: () => Promise<string>;
+  /** Whether `defaultModel` is the company's own engine model (`rovara company model set`) rather than the install's. Absent: it is the install's. */
+  companyModelSet?: () => Promise<boolean>;
   now: () => number;
   /** How long a read of the list may take (default OFFERED_MODELS_TIMEOUT_MS). */
   readTimeoutMs?: number;
@@ -121,6 +123,35 @@ export interface AgentModelChoiceInputs {
 const NO_PRICES = { find: () => undefined, findCap: () => undefined };
 // The gateway enforces the company's one combined budget and meters what a model costs; a model's price is not the engine's to decide, and no failed call is learned here (the gateway's refusal ends the step).
 const NO_USABILITY = { async unusable(): Promise<ReadonlySet<string>> { return new Set<string>(); }, async markUnusable(): Promise<void> {} };
+
+const CHECKING_STAGES: ReadonlySet<string> = new Set(["plan_check", "code_review", "security_review"]);
+
+/**
+ * #1713: the page's view of the setting on the deployed core (`GET /v1/app/agent-models`). The choice itself is unchanged; two things are named as they are here:
+ *   - a step that runs on the company's own model (it set one) because nothing else was set says so (INSTALL_MODEL, "your company's model"), not "Rovara's default";
+ *   - each model shows the list price the gateway's offered list carries for it, where it carries one (display only: the gateway meters and holds the budget).
+ */
+export function hostedStateView(state: ModelSelectionState, input: { offered: readonly OfferedAgentModel[]; companyModelSet: boolean }): ModelSelectionState {
+  const priceOf = (model: ModelIdentifier) => {
+    const name = agentModelName(model);
+    const price = name === undefined ? undefined : input.offered.find((entry) => entry.model === name)?.price;
+    return price === undefined ? undefined : { input: price.inputUsdPerMillion, output: price.outputUsdPerMillion, source: "catalog" as const };
+  };
+  const install = state.install;
+  const companyModel = (model: ModelIdentifier): boolean => input.companyModelSet && install !== null && canonicalModelName(model) === canonicalModelName(install);
+  const steps = state.steps.map((step) => {
+    if (step.effective === undefined) return step;
+    const price = step.effective.priceUsdPerMillion ?? priceOf(step.effective.model);
+    // A checking step's BUILTIN_DEFAULT is Rovara's own pick (a model of another AI company, or the same company's when none is usable): it keeps its words.
+    const reason = step.effective.reason === "BUILTIN_DEFAULT" && !CHECKING_STAGES.has(step.stage) && companyModel(step.effective.model) ? "INSTALL_MODEL" as const : step.effective.reason;
+    return { ...step, effective: { ...step.effective, reason, ...(price === undefined ? {} : { priceUsdPerMillion: price }) } };
+  });
+  const models = state.models.map((entry) => {
+    const price = entry.priceUsdPerMillion ?? priceOf(entry.model);
+    return price === undefined ? entry : { ...entry, priced: true, priceUsdPerMillion: price };
+  });
+  return { ...state, steps, models };
+}
 
 export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentModelChoice {
   const view = createOfferedModelsView({ reader: inputs.reader, companyId: inputs.companyId, now: inputs.now, ...(inputs.readTimeoutMs === undefined ? {} : { timeoutMs: inputs.readTimeoutMs }) });
@@ -138,7 +169,13 @@ export function createAgentModelChoice(inputs: AgentModelChoiceInputs): AgentMod
   const service = (audit?: AuditSink): ModelSelectionService => {
     const underlying = audit === undefined ? base : build(audit);
     return { ...underlying,
-      async state() { const state = await underlying.state(); await publish().catch(() => undefined); return state; },
+      async state() {
+        const state = await underlying.state();
+        await publish().catch(() => undefined);
+        // The list was just read for the state (reused within its TTL); a list or setting that cannot be read now only leaves the prices and the words as they were.
+        const [offered, companyModelSet] = await Promise.all([view.list().catch(() => []), (inputs.companyModelSet?.() ?? Promise.resolve(false)).catch(() => false)]);
+        return hostedStateView(state, { offered, companyModelSet });
+      },
       async apply(...args) { const result = await underlying.apply(...args); if (result.ok) await publish(); return result; },
     };
   };
@@ -153,7 +190,7 @@ export function agentModelChoiceFromRegistry(input: {
   registry: { require(point: "storage"): DocumentStore; require(point: "audit-sink"): AuditSink; require(point: "approvers"): Approvers };
   companyId: OrgId;
   reader: OfferedModelsReader | undefined;
-  modelAccess: { route(): Promise<InvocationModelRoute | undefined> };
+  modelAccess: { route(): Promise<InvocationModelRoute | undefined>; isCompanyModel?(): Promise<boolean> };
   now: () => number;
 }): AgentModelChoice | undefined {
   if (input.reader === undefined) return undefined;
@@ -164,6 +201,7 @@ export function agentModelChoiceFromRegistry(input: {
       if (declared === undefined) throw new OfferedModelsUnavailable();
       return declared.alias;
     },
+    ...(input.modelAccess.isCompanyModel === undefined ? {} : { companyModelSet: () => input.modelAccess.isCompanyModel!() }),
   });
 }
 

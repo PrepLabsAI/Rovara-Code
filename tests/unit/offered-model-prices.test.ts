@@ -2,7 +2,7 @@
 // without prices reads exactly as before), checked strictly (a price that is not two amounts refuses the WHOLE list, never a partial one), and
 // passed through untouched to the page; the engine's choice, its stored validation and the dispatcher's copy work the same with or without it.
 import { describe, expect, it } from "vitest";
-import { OfferedAgentModelsSchema, agentModelIdentity, type Principal } from "@agentx/contracts";
+import { OfferedAgentModelsSchema, agentModelIdentity, agentModelName, type Principal } from "@agentx/contracts";
 import { createAgentModelChoice, type OfferedModelsReader } from "../../packages/broker/src/core-host/gateway-model-selection.js";
 import { dispatcherStoredAgentModelChoice } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
 import { createLocalOwnerApprovers } from "../../packages/broker/src/ports/policy-defaults.js";
@@ -50,5 +50,21 @@ describe("the engine with a priced list", () => {
     const row = (await w.h.store.get(modelSelectionPolicyKey(w.company)))!;
     expect(JSON.stringify(row["agentModelValidation"])).not.toContain("price");
     expect((row["agentModelValidation"] as { offered: { models: unknown[] } }).offered.models).toEqual(PRICED.models.map(({ model }) => ({ model })));
+  });
+
+  it("#1713: the page's state shows each step's and each model's price where the list carries one, and none where it does not", async () => {
+    const w = await world();
+    expect(await w.choice.service().apply(w.owner, { action: "set", stage: "build", choice: { model: agentModelIdentity("qwen.qwen3-coder-480b-a35b-v1:0") }, expectedRevision: 0 }, { fresh: true })).toMatchObject({ ok: true });
+    const state = await w.choice.service().state();
+    const step = (stage: string) => state.steps.find((entry) => entry.stage === stage)!.effective!;
+    expect(step("plan")).toMatchObject({ model: agentModelIdentity("claude-sonnet-5-5"), priceUsdPerMillion: { input: 3, output: 15, source: "catalog" } });
+    expect(step("build").model).toEqual(agentModelIdentity("qwen.qwen3-coder-480b-a35b-v1:0"));
+    expect(step("build")).not.toHaveProperty("priceUsdPerMillion");
+    const model = (name: string) => state.models.find((entry) => agentModelName(entry.model) === name)!;
+    expect(model("claude-sonnet-5-5")).toMatchObject({ priced: true, priceUsdPerMillion: { input: 3, output: 15, source: "catalog" } });
+    expect(model("qwen.qwen3-coder-480b-a35b-v1:0")).toMatchObject({ priced: false });
+    expect(model("qwen.qwen3-coder-480b-a35b-v1:0")).not.toHaveProperty("priceUsdPerMillion");
+    // The engine's choice is the same with the price shown.
+    expect(await w.choice.stepModels.choose({ stage: "build" })).toMatchObject({ ok: true, step: { route: { alias: "qwen.qwen3-coder-480b-a35b-v1:0" } } });
   });
 });
