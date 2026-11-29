@@ -102,8 +102,7 @@ beforeAll(async () => { module = await loadSlackBroker() as unknown as Module; }
 async function companyBroker(connectorTypes: Record<string, ConnectorType>) {
   const db = new FakeDynamoDb();
   const githubBindings = new GithubInstallationBindings(db, "state");
-  await githubBindings.backfill(async () => []);
-  await githubBindings.claim(COMPANY, 77, "example", "operator");
+  await githubBindings.claimOperator(COMPANY, { installationId: 77, accountLogin: "example" });
   const { brokerInput } = createBroker({ slack: false, connectorTypes, extra: {
     documentClient: db, githubBindings,
     githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => 77) },

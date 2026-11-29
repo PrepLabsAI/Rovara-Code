@@ -49,7 +49,8 @@ function queryOf(url: URL, allowed: ReadonlySet<string>): Record<string, unknown
 }
 
 async function companyOfCaller(config: CompanyReadsConfiguration, caller: CompanyReadCaller): Promise<string> {
-  if (config.companyOf === undefined) return IMPLICIT_COMPANY_ID;
+  // #1650: no membership reader is no company (never the built-in placeholder).
+  if (config.companyOf === undefined) throw agentXError("AUTH_REQUIRED", COMPANY_READ_REFUSED);
   let company: unknown;
   try {
     company = await config.companyOf(caller.developerId);
@@ -57,7 +58,7 @@ async function companyOfCaller(config: CompanyReadsConfiguration, caller: Compan
     rethrowMembershipReadFailure(error);
     throw agentXError("AUTH_REQUIRED", COMPANY_READ_REFUSED);
   }
-  if (typeof company !== "string" || !OrgIdSchema.safeParse(company).success) throw agentXError("AUTH_REQUIRED", COMPANY_READ_REFUSED);
+  if (typeof company !== "string" || company === IMPLICIT_COMPANY_ID || !OrgIdSchema.safeParse(company).success) throw agentXError("AUTH_REQUIRED", COMPANY_READ_REFUSED);
   return company;
 }
 

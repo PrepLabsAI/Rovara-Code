@@ -25,14 +25,13 @@ const PR_URL = `${REPO_URL}/pull/7`;
 const BOUND = 77;
 const LEGACY_PR_URL = `${REPO_URL}/pull/1`;
 
-interface WorldOptions { bindInstallation?: string | false; marker?: boolean }
+interface WorldOptions { bindInstallation?: string | false }
 
-/** The staging shape: the backfill marker is written, installation 77 is bound to one company, and the broker input has no top-level githubBindings. */
+/** The staging shape: installation 77 is bound to one company, and the broker input has no top-level githubBindings. */
 async function hostedWorld(options: WorldOptions = {}) {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
-  if (options.marker !== false) await bindings.backfill(async () => []);
-  if (options.bindInstallation !== false) await bindings.claim(options.bindInstallation ?? ORG, BOUND, "acct-a", "operator");
+  if (options.bindInstallation !== false) await bindings.claimOperator(options.bindInstallation ?? ORG, { installationId: BOUND, accountLogin: "acct-a" });
   // A core task (stamped core) with its neutral change-request link, head row, pinned repository and tracking row: what the core flow writes when it publishes.
   db.set({ ...taskRecordKey(TASK), companyId: ORG, project: "demo", startingRevision: 1, workflow: { stage: "WAIT_FOR_MERGE", pullRequests: [{ repositoryId: "demo", number: 7, url: PR_URL, candidateDigest: DIGEST }] } });
   db.set(coreTaskMarkItem(ORG, TASK, { engine: "core", areas: { flow: "core", build: "core", merge: "core" }, flags: "fixture", stampedAt: "2026-11-22T00:00:00.000Z" }).item);
@@ -123,9 +122,8 @@ describe("the core branch is live on the host-shaped broker (clientProjects.bind
 describe("a pull request event the core does not take is ignored on the same broker", () => {
   const cases: Array<[string, Parameters<typeof hostedWorld>[0]]> = [
     ["a binding of the built-in company", { bindInstallation: IMPLICIT_COMPANY_ID }],
-    ["an installation with no binding row (no backfill yet)", { bindInstallation: false, marker: false }],
     ["an installation bound to a NAMED company", {}],
-    ["an installation with no binding row after the backfill marker", { bindInstallation: false }],
+    ["an installation with no binding row", { bindInstallation: false }],
   ];
   it.each(cases)("%s: 202 IGNORED, no delivery row, no wake", async (_name, options) => {
     const w = await hostedWorld(options);

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE } from "@agentx/contracts";
 import { companyRouteHarness, TASK, PERSON, TIME } from "../support/company-route-harness.js";
 
 export const GOLDEN_CASES = ["task-found", "task-missing", "empty-list", "paged-list", "project-grant", "project-channel", "project-none"] as const;
@@ -40,10 +40,11 @@ it.each(["project", "status", "stale-updatedAt"] as const)("filtered legacy gold
   expect(actual).toBe(readFileSync(`tests/fixtures/company-check-goldens/filtered-${filter}-legacy.json`, "utf8").trimEnd());
 });
 
-// #1650: the built-in placeholder company has no projects or tasks of its own; a caller resolved to it is listed none of the tasks, whatever the filter.
-it.each(["project", "status", "stale-updatedAt"] as const)("lists the built-in company's caller no task: %s", async (filter) => {
+// #1650: the built-in placeholder company is no company: a caller whose membership names it is refused as one in no company, and listed no task, whatever the filter.
+it.each(["project", "status", "stale-updatedAt"] as const)("refuses the built-in company's caller: %s", async (filter) => {
   const { h, path } = filteredWorld(filter);
   h.deps.companies = { companyOf: async () => IMPLICIT_COMPANY_ID };
-  const body = JSON.parse((await h.read(path)).body) as { tasks?: unknown };
-  expect(body.tasks).toEqual([]);
+  const body = JSON.parse((await h.read(path)).body) as { tasks?: unknown; error?: unknown };
+  expect(body.tasks).toBeUndefined();
+  expect(body.error).toEqual({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
 });

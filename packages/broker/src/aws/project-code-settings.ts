@@ -15,9 +15,10 @@
 //   - A stale revision is refused with Code's fixed words; the body is validated at runtime (strict); refusals never echo what was sent.
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  CODE_SETTINGS_STALE_MESSAGE, ON_THE_WEBSITE_MESSAGE, CodeSettingsBodySchema, CodeSettingsSchema, DEFAULT_CODE_SETTINGS, IMPLICIT_COMPANY_ID, agentXError, type CodeSettings, type OrgId,
+  CODE_SETTINGS_STALE_MESSAGE, ON_THE_WEBSITE_MESSAGE, CodeSettingsBodySchema, CodeSettingsSchema, DEFAULT_CODE_SETTINGS, agentXError, type CodeSettings, type OrgId,
 } from "@agentx/contracts";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
+import { requireNamedCompany } from "./company-layout.js";
 
 export const NOT_A_PROJECT_ADMIN = "only the project's administrators or a company administrator can change its merge rules";
 export const CODE_SETTINGS_BODY = "send a requestId, the revision you read, and only allowSelfApproval, mergeMethod or codeReviewers";
@@ -70,7 +71,8 @@ export async function putCodeSettings(store: Store & { now: () => number; log(en
   if (!input.mayChange) throw agentXError("FORBIDDEN", NOT_A_PROJECT_ADMIN);
   const body = CodeSettingsBodySchema.safeParse(input.body);
   if (!body.success) throw agentXError("CONFIG_INVALID", CODE_SETTINGS_BODY);
-  const companyId = input.companyId ?? IMPLICIT_COMPANY_ID;
+  // #1650: a change names its company (never the built-in placeholder).
+  const companyId: OrgId = requireNamedCompany(input.companyId);
   const current = await readCodeSettings(store, companyId, input.project);
   if (body.data.expectedRevision !== current.revision) throw agentXError("CHANGE_STALE", CODE_SETTINGS_STALE_MESSAGE);
   const next = {

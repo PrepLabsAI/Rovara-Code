@@ -1,7 +1,7 @@
 // #1612, #1659: link an install's GitHub App installations and its own Slack workspace to the install's company. Operator-run (init and upgrade), re-runnable, a preview unless
 // `apply`; every write is conditional, and nothing bound to another company is touched.
-//   1. GitHub: each installation the operator lists (init and upgrade read them from the GitHub App). One with no binding yet is claimed for the install's company; one bound to it
-//      already is left; one bound to anything else is a conflict, never moved.
+//   1. GitHub: each installation the operator lists (init and upgrade read them from the GitHub App). One with no binding yet (#1650: or bound to the built-in placeholder, which is
+//      no binding) is claimed for the install's company; one bound to it already is left; one bound to any other company is a conflict, never moved.
 //   2. The workspace: with no binding it is bound to the install's company; bound to it already is left; bound to anything else is a conflict.
 // Reports carry counts and fixed outcomes only.
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
@@ -60,10 +60,12 @@ export async function linkInstallConnections(deps: InstallConnectionsDependencie
 
 async function claimInstallation(deps: InstallConnectionsDependencies, companyId: string, installation: { installationId: number; accountLogin: string }, apply: boolean, into: InstallConnectionCounts): Promise<void> {
   into.found++;
-  const binding = await get(deps, { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: "BINDING" });
+  const stored = await get(deps, { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: "BINDING" });
+  // #1650: a binding to the built-in placeholder is claimable as an absent one (the claim's conditional write replaces only that).
+  const binding = stored?.["companyId"] === IMPLICIT_COMPANY_ID ? undefined : stored;
   if (binding !== undefined) { into[binding["companyId"] === companyId ? "existing" : "conflicts"]++; return; }
   // A claim audit row with no binding is an earlier claim's leftover: never claim over it.
-  if (await get(deps, { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: "AUDIT#CLAIM" }) !== undefined) { into.conflicts++; return; }
+  if (stored === undefined && await get(deps, { pk: `GITHUB_INSTALLATION#${installation.installationId}`, sk: "AUDIT#CLAIM" }) !== undefined) { into.conflicts++; return; }
   if (apply) {
     try { await new GithubInstallationBindings(deps.documentClient, deps.tableName, deps.now).claimOperator(companyId, installation); }
     catch (error) { if (!conditional(error)) throw error; into.conflicts++; return; }

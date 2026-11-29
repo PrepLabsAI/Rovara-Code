@@ -2,6 +2,7 @@
 // authorization over a fake GitHub (its fetch seam). Two companies throughout; every refusal before the GitHub check is one answer.
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
@@ -66,7 +67,6 @@ function world(users: Record<string, GitHubUser> = {
   const client = new GitHubAppCredentialProvider({ credentialRef: "github-app", appId: APP_ID, getPrivateKey: async () => "unused",
     getAppSecret: async () => JSON.stringify({ slug: "rovara-test", clientId: "Iv1.client", clientSecret: CLIENT_SECRET }), fetchImplementation: github.fetch, now: () => now });
   const bindings = new GithubInstallationBindings(h.db, "State", () => now);
-  h.db.set({ pk: "GITHUB_INSTALLATION_BINDING", sk: "BACKFILL" });
   const logs: unknown[] = [];
   let seed = 0;
   h.deps.companies = companyMembershipFromDynamo(h.db, "SignIn");
@@ -146,7 +146,7 @@ describe("claim with an installation id", () => {
     const answer = await w.claim({ state, code: "alice-code", installationId: 101, setupAction: "install" });
     expect(answer.status).toBe(200);
     expect(answer.body).toMatchObject({ status: "connected", alreadyConnected: false, installation: { installationId: 101, accountLogin: "acme", accountType: "Organization" }, githubUser: { id: 7, login: "alice" } });
-    expect(await w.bindings.ownerOf(101)).toBe(A);
+    expect((await w.bindings.ownersOf([101]))[0]).toBe(A);
     expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).toMatchObject({ companyId: A, boundBy: PERSON });
     expect([...w.db.items.values()].find((row) => row.entityType === "GITHUB_INSTALLATION_CLAIM_AUDIT")).toMatchObject({ companyId: A, actor: PERSON, installationId: 101 });
     expect(w.logs).toEqual([{ companyId: A, event: "github.binding_claimed", installationId: 101, actor: PERSON }]);
@@ -192,7 +192,7 @@ describe("claim with an installation id", () => {
     const missing = await w.claim({ state: await w.startState(), code: "alice-code", installationId: 999 });
     for (const answer of [typed, reader, missing]) { expect(answer.status).toBe(403); expect(answer.body.error).toEqual(uniform); }
     expect(refusedBody(typed.raw)).toBe(refusedBody(reader.raw));
-    expect(await w.bindings.ownerOf(101)).toBeUndefined();
+    expect((await w.bindings.ownersOf([101]))[0]).toBeUndefined();
   });
   it("another App's installation and an Enterprise account never bind", async () => {
     const w = world({ "x-code": { id: 7, login: "alice", installations: [{ ...ACME, app_id: 1 }, { id: 404, account: { login: "ent", id: 5, type: "Enterprise" } }], admins: ["acme"] } });
@@ -212,7 +212,7 @@ describe("claim with an installation id", () => {
     // Without control of it, the same bound id is the uniform refusal: no oracle.
     const blind = await w.claim({ state: await w.startState(), code: "carol-code", installationId: 202 });
     expect(blind.status).toBe(403); expect(blind.body.error).toEqual(uniform);
-    expect(await w.bindings.ownerOf(202)).toBe(B);
+    expect((await w.bindings.ownersOf([202]))[0]).toBe(B);
     expect(blind.raw).not.toMatch(/org_|beta|bob/);
   });
   it("two companies racing for one installation: exactly one wins, the other gets 409", async () => {
@@ -224,7 +224,7 @@ describe("claim with an installation id", () => {
     const [first, second] = await Promise.all([claimAs(PERSON, "session", stateA, "a1"), claimAs(PERSON_B, "session-b", stateB, "b1")]);
     const statuses = [first.status, second.status].sort();
     expect(statuses).toEqual([200, 409]);
-    const owner = await w.bindings.ownerOf(101);
+    const owner = (await w.bindings.ownersOf([101]))[0];
     expect([A, B]).toContain(owner);
     expect([...w.db.items.values()].filter((row) => row.entityType === "GITHUB_INSTALLATION_CLAIM_AUDIT")).toHaveLength(1);
   });
@@ -233,10 +233,12 @@ describe("claim with an installation id", () => {
     const results = await Promise.all([w.bindings.claimPerson(A, { installationId: 7, accountLogin: "x" }, PERSON), w.bindings.claimPerson(B, { installationId: 7, accountLogin: "x" }, PERSON_B)]);
     expect([...results].sort()).toEqual(["bound", "taken"]);
   });
-  it("before the backfill marker every unbound installation stays the implicit company's: the person path binds nothing", async () => {
-    const w = world(); w.db.delete("GITHUB_INSTALLATION_BINDING", "BACKFILL");
+  it("#1650: an installation bound to the built-in placeholder is unbound: the company that connects it claims it", async () => {
+    const w = world();
+    w.db.set({ pk: "GITHUB_INSTALLATION#101", sk: "BINDING", entityType: "GITHUB_INSTALLATION_BINDING", installationId: 101, accountLogin: "acme", companyId: IMPLICIT_COMPANY_ID, boundAt: TIME, boundBy: "operator-backfill" });
     const answer = await w.claim({ state: await w.startState(), code: "alice-code", installationId: 101 });
-    expect(answer.status).toBe(409); expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).toBeUndefined();
+    expect(answer.status).toBe(200);
+    expect(w.db.get("GITHUB_INSTALLATION#101", "BINDING")).toMatchObject({ companyId: A, boundBy: PERSON });
   });
 });
 
@@ -257,12 +259,12 @@ describe("state", () => {
     answers.push(await w.claim({ state: "Z".repeat(43), code: "alice-code", installationId: 101 }));
     for (const answer of answers) { expect(answer.status).toBe(403); expect(refusedBody(answer.raw)).toBe(refusedBody(answers[0]!.raw)); }
     expect(w.github.requests).toHaveLength(0);
-    expect(await w.bindings.ownerOf(101)).toBeUndefined();
+    expect((await w.bindings.ownersOf([101]))[0]).toBeUndefined();
   });
   it("A's state cannot claim for B even when B's admin also controls the installation", async () => {
     const w = world(); const stateA = await w.startState();
     w.as(PERSON_B, B); const answer = await w.claim({ state: stateA, code: "bob-code", installationId: 202 });
-    expect(answer.body.error).toEqual(uniform); expect(await w.bindings.ownerOf(202)).toBeUndefined();
+    expect(answer.body.error).toEqual(uniform); expect((await w.bindings.ownersOf([202]))[0]).toBeUndefined();
   });
   it("a plain member's claim is the uniform refusal and does not spend the admin's state or reach GitHub", async () => {
     const w = world(); const state = await w.startState();
@@ -287,7 +289,7 @@ describe("no installation id: list, then choose", () => {
     const w = world();
     w.as(PERSON_B, B); await w.claim({ state: await w.startState(), code: "bob-code", installationId: 202 });
     w.as(PERSON, A);
-    const before = await w.bindings.ownerOf(101);
+    const before = (await w.bindings.ownersOf([101]))[0];
     const listed = await w.claim({ state: await w.startState(), code: "alice-code" });
     expect(listed.status).toBe(200);
     expect(listed.body).toMatchObject({ status: "choose", githubUser: { id: 7, login: "alice" } });
@@ -296,7 +298,7 @@ describe("no installation id: list, then choose", () => {
       { installationId: 202, accountLogin: "beta", accountType: "Organization", suspended: false, connection: "another_company" },
       { installationId: 303, accountLogin: "alice", accountType: "User", suspended: false, connection: "unbound" },
     ]);
-    expect(await w.bindings.ownerOf(101)).toBe(before);
+    expect((await w.bindings.ownersOf([101]))[0]).toBe(before);
     const ticket = listed.body.ticket as string;
     expect(JSON.stringify([...w.db.items.values()])).not.toContain(ticket);
     // An id outside the checked list is refused; the ticket is then spent.
@@ -312,7 +314,7 @@ describe("no installation id: list, then choose", () => {
     w.as(PERSON, A, "admin", "other-session"); expect((await w.choose({ ticket, installationId: 101 })).body.error).toEqual(uniform);
     w.as(PERSON, A); const ok = await w.choose({ ticket, installationId: 101 });
     expect(ok.status).toBe(200); expect(ok.body).toMatchObject({ status: "connected", installation: { installationId: 101 }, githubUser: { id: 7, login: "alice" } });
-    expect(await w.bindings.ownerOf(101)).toBe(A);
+    expect((await w.bindings.ownersOf([101]))[0]).toBe(A);
     expect((await w.choose({ ticket, installationId: 101 })).body.error).toEqual(uniform);
     const second = (await w.claim({ state: await w.startState(), code: "l2" })).body.ticket as string;
     const taken = await w.choose({ ticket: second, installationId: 202 });
@@ -327,7 +329,7 @@ describe("no installation id: list, then choose", () => {
     w.as(PERSON_B, B); expect((await w.choose({ ticket: t2, installationId: 101 })).body.error).toEqual(uniform);
     // A state is not a ticket.
     w.as(PERSON, A); expect((await w.choose({ ticket: await w.startState(), installationId: 101 })).body.error).toEqual(uniform);
-    expect(await w.bindings.ownerOf(101)).toBeUndefined();
+    expect((await w.bindings.ownersOf([101]))[0]).toBeUndefined();
   });
   it("setup_action=request answers the waiting state, spends the state, and binds nothing", async () => {
     const w = world(); const state = await w.startState();
@@ -400,17 +402,7 @@ describe("review round 1: every spend condition, GitHub control edges and limits
   ] as const)("%s refuses the whole answer", async (_name, target, shape) => {
     const w = world({ "x": { id: 7, login: "alice", ...shape } as unknown as GitHubUser });
     expect((await w.claim({ state: await w.startState(), code: "x", installationId: target })).body.error).toEqual(uniform);
-    expect(await w.bindings.ownerOf(target)).toBeUndefined();
-  });
-  it("store: the backfill marker removed between the check and the write binds nothing", async () => {
-    const w = world();
-    const send = w.db.send.bind(w.db);
-    w.db.send = (async (command: { constructor: { name: string } }) => {
-      if (command.constructor.name === "TransactWriteCommand") w.db.delete("GITHUB_INSTALLATION_BINDING", "BACKFILL");
-      return send(command as never);
-    });
-    expect(await w.bindings.claimPerson(A, { installationId: 9, accountLogin: "x" }, PERSON)).toBe("taken");
-    expect(w.db.get("GITHUB_INSTALLATION#9", "BINDING")).toBeUndefined();
+    expect((await w.bindings.ownersOf([target]))[0]).toBeUndefined();
   });
   it("the read names the person who connected only while they are still in the company", async () => {
     const w = world();

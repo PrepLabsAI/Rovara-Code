@@ -159,7 +159,7 @@ export function createCanarySession(deps: CanarySessionDependencies): (event: un
     if (plain.length !== 1 || plain[0]!.personId !== c.developerId) return refuse();
     // The session is a shared-method (installMethod) GitHub session: the same live check the callback and the refresh run, so a company that has its own sign-in is refused.
     // A failed read refuses the canary's session (nothing is minted); it never throws out of the check.
-    const mayMint = await companyMayMint({ company, slackCompany: async () => undefined, companyless: async () => false }, c.developerId, "github", c.companyId, undefined, false, true).catch((error: unknown) => { if (isMembershipReadFailure(error)) return false; throw error; });
+    const mayMint = await companyMayMint({ company, slackCompany: async () => undefined, companyless: async () => false }, c.developerId, "github", c.companyId, undefined, true).catch((error: unknown) => { if (isMembershipReadFailure(error)) return false; throw error; });
     if (!mayMint) return refuse();
     return plain.length;
   }

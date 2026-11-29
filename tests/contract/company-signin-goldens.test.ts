@@ -5,15 +5,13 @@ import { createHash } from "node:crypto";
 import type * as CryptoModule from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { httpEvent, identityHarness, T0, VERIFIER, CLI_REDIRECT, authorizeQuery, OIDC_ISSUER } from "../support/developer-fakes.js";
+import { httpEvent, identityHarness, T0, VERIFIER, CLI_REDIRECT, authorizeQuery } from "../support/developer-fakes.js";
 import { signInClientsThroughLambda } from "../../packages/broker/src/aws/developer-routes.js";
 import { createAdminChangeBroker } from "../support/admin-change-broker.js";
 import { expectLinearScaling } from "../support/scaling.js";
 import { companyRouteHarness, PERSON } from "../support/company-route-harness.js";
 import { CompanySignInStore } from "../../packages/broker/src/developer/company-membership.js";
-import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
-import { ownerKeyForSubject } from "../../packages/broker/src/aws/lambda.js";
-import { AgentXErrorCodeSchema, IMPLICIT_COMPANY_ID } from "@agentx/contracts";
+import { AgentXErrorCodeSchema } from "@agentx/contracts";
 
 const entropy = vi.hoisted(() => ({ n: 0 }));
 vi.mock("node:crypto", async (original) => ({
@@ -58,20 +56,7 @@ const client = { clientId: "golden-web", name: "Golden", audience: "golden-web",
 export const GOLDEN_NAMES = ["slack", "oidc-admin", "registered-client", "browser", "wrong-team", "revoked-developer", "removed-client", "client-planners", "access-token", "access-id", "discovery", "configuration"] as const;
 async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): Promise<unknown> {
   const h = world();
-  const legacy = enabled && ["slack", "oidc-admin", "registered-client", "browser", "revoked-developer"].includes(name);
   if (enabled) h.deps.company = new CompanySignInStore({ documentClient: h.db, tableName: "signin", now: h.now });
-  if (legacy) {
-    const method = name === "oidc-admin" || name === "registered-client" ? "oidc" : "slack";
-    const issuer = method === "oidc" ? OIDC_ISSUER : "https://slack.com";
-    const subject = method === "oidc" ? "person" : "U0SHARED";
-    const developerId = ownerKeyForSubject(issuer, subject);
-    await h.deps.store.upsertDeveloper({ developerId, provider: method, issuer, subject, displayName: "Person", email: "person@example.test", slackUserId: "U0SHARED" });
-    const existing = await h.deps.store.createSession({ developerId, amr: method, slackUserId: "U0SHARED" });
-    expect((await h.refresh(existing.refreshToken)).status).toBe(200);
-    // The comparison starts after the legacy refresh; its disposable session is not part of the scenario.
-    for (const item of [...h.db.items.values()]) if (!["DEVELOPER", "DEVELOPER_EMAIL", "COMPANY_MEMBERSHIP"].includes(item.entityType as string)) h.db.delete(item.pk as string, item.sk as string);
-    entropy.n = 0;
-  }
   const responses: unknown[] = [];
   if (name === "discovery" || name === "configuration") {
     responses.push(await h.http(httpEvent("GET", name === "discovery" ? "/v1/auth/.well-known/openid-configuration" : "/v1/auth/.well-known/agentx-configuration")));
@@ -80,14 +65,6 @@ async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): P
     const admin = await createAdminChangeBroker({ signInClients: registry });
     // #1650: the harness now seeds its project in a company's partition, which draws two fewer ids than the old registration did; keep the recorded id stream.
     entropy.n += 2;
-    if (enabled) {
-      const input = admin.brokerInput as { developer: { companies?: ReturnType<typeof companyMembershipFromDynamo> } };
-      // Use the actual administrator fixture's owner key, not a token's company claim.
-      const adminRow = admin.db.find((row) => row.entityType === "MEMBERSHIP" && row.role === "administrator")[0]!;
-      const actualPerson = String(adminRow.ownerKey);
-      admin.db.set({ pk: `COMPANY_MEMBER#${actualPerson}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: actualPerson, companyId: IMPLICIT_COMPANY_ID, role: "admin", joinedAt: new Date(T0).toISOString() });
-      input.developer.companies = companyMembershipFromDynamo(admin.db, "signin");
-    }
     for (const change of [
       { kind: "register_sign_in_client" as const, clientId: client.clientId, registration: { name: client.name, audience: client.audience, redirectUris: [], loopback: true } },
       { kind: "register_sign_in_client" as const, clientId: client.clientId, registration: { name: client.name, audience: client.audience, redirectUris: [], loopback: true, scopes: client.scopes } },
@@ -97,9 +74,6 @@ async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): P
       responses.push(planned);
       expect(planned.status).toBe(201);
       responses.push(await admin.apply((planned.body.change as { changeId: string }).changeId, "cli"));
-      // ANSWER-2 adds one opaque registry UUID per enabled mutation. Give the old
-      // request-id stream its original deterministic inputs; response bytes stay untouched.
-      if (enabled) entropy.n--;
       responses.push(await admin.admin("GET", "/v1/admin/sign-in-clients"));
     }
   } else if (name === "access-token" || name === "access-id") {
@@ -109,20 +83,9 @@ async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): P
     broker.db.set({ pk: "SIGNIN_CLIENTS", sk: `CLIENT#${client.clientId}`, entityType: "SIGN_IN_CLIENT", ...client, secretHash: createHash("sha256").update(secret).digest("hex") });
     broker.db.set({ ...broker.db.get("SESSION#session", "META")!, clientId: client.clientId });
     Object.assign(broker.claims, { aud: client.audience, azp: client.clientId });
-    if (enabled) {
-      broker.db.set({ pk: `COMPANY_MEMBER#${PERSON}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: PERSON, companyId: IMPLICIT_COMPANY_ID, role: "member", joinedAt: new Date(T0).toISOString(), joinedVia: "legacy" });
-      broker.deps.companies = companyMembershipFromDynamo(broker.db, "SignIn");
-    }
     const answered = await broker.read("/v1/dev/access", { method: "POST", headers: { authorization: name === "access-id" ? `Basic ${Buffer.from(`${client.clientId}:${secret}`).toString("base64")}` : `Bearer ${Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url")}.${Buffer.from(JSON.stringify(broker.claims)).toString("base64url")}.c2ln` }, body: JSON.stringify(name === "access-id" ? { developerId: PERSON } : {}) });
-    if (enabled) {
-      // DEC 253z: company mode adds exactly the live company and role (the built-in company has no stored name). Everything else stays byte-identical.
-      const body = JSON.parse(answered.body) as Record<string, unknown>;
-      expect([body.companyId, body.companyRole, "companyName" in body]).toEqual([IMPLICIT_COMPANY_ID, "member", false]);
-      delete body.companyId; delete body.companyRole;
-      answered.body = JSON.stringify(body);
-    }
     responses.push(answered);
-    expect(broker.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toHaveLength(enabled ? 1 : 0);
+    expect(broker.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toHaveLength(0);
     return { responses, items: canonical([...broker.db.items.values()].filter((row) => row.entityType !== "COMPANY_MEMBERSHIP").sort((a, b) => `${String(a.pk)}/${String(a.sk)}`.localeCompare(`${String(b.pk)}/${String(b.sk)}`))) };
   } else if (name === "browser") {
     const start = await h.http(httpEvent("GET", "/v1/auth/browser/authorize?return_to=/review/11111111-1111-4111-8111-111111111111"));
@@ -159,7 +122,7 @@ async function captureRaw(name: typeof GOLDEN_NAMES[number], enabled = false): P
       }
     }
   }
-  expect(h.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toHaveLength(legacy ? 1 : 0);
+  expect(h.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toHaveLength(0);
   return { responses, items: rows(h, enabled) };
 }
 
@@ -175,12 +138,18 @@ const NO_COMPANY_PROJECTS: Partial<Record<typeof GOLDEN_NAMES[number], [string, 
   "access-id": ['\\"projects\\":[{\\"name\\":\\"shared-project\\",\\"access\\":\\"granted\\"}]', '\\"projects\\":[]'],
 };
 
+/**
+ * #1650: these scenarios matched in company mode only by seating the person in the built-in placeholder company (the legacy seat, or a placeholder membership). Nobody joins the
+ * placeholder now and a placeholder member is not invited, so company mode answers them differently (install-company-signin.test.ts); only the no-company-layer bytes are pinned.
+ */
+const PLACEHOLDER_ONLY: ReadonlySet<typeof GOLDEN_NAMES[number]> = new Set(["slack", "oidc-admin", "registered-client", "browser", "revoked-developer", "client-planners", "access-token", "access-id"]);
+
 it.each(GOLDEN_NAMES)("unchanged sign-in bytes and rows: %s", async (name) => {
   const recorded = readFileSync(`tests/fixtures/signin-company-goldens/${name}.json`, "utf8").trimEnd();
   const swap = NO_COMPANY_PROJECTS[name];
   if (swap !== undefined) expect(recorded).toContain(swap[0]);
   const expected = swap === undefined ? recorded : recorded.replace(swap[0], swap[1]);
-  for (const enabled of [false, true]) {
+  for (const enabled of PLACEHOLDER_ONLY.has(name) ? [false] : [false, true]) {
     const actual = JSON.stringify(await capture(name, enabled));
     expect(actual, `company mode ${enabled}`).toBe(expected);
   }

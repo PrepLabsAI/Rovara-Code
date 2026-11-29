@@ -1,5 +1,5 @@
 // MEMBERSHIP-READ-FAILS-SAFE, the sign-in server's mint paths (follow-up to tests/unit/removed-member-refresh.test.ts): a read that FAILS is the retryable 503 and ends nothing; a read that
-// ANSWERS keeps its old refusal. One test per path the first pass missed: the code grant (the code must still be usable), the companyless check and the legacy seat at a refresh.
+// ANSWERS keeps its old refusal. One test per path the first pass missed: the code grant (the code must still be usable) and the companyless check. #1650: the legacy seat is gone.
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID } from "@agentx/contracts";
 import { COMPANY_A, SHARED_RAW_IDS } from "../../packages/testing/src/isolation/two-company.js";
@@ -43,44 +43,21 @@ describe("the mint check", () => {
     expect(await invites.companylessEligible(person), "a person who has a membership row is not companyless").toBe(false);
   });
 
-  it("a legacy-seat person at a refresh: a THROTTLED seat write is the retryable failure (never 'may not mint', which revokes); a lost race is the refusal it always was", async () => {
+  it("#1650: the built-in placeholder seats nobody: a mint for it, or a placeholder-only member's mint with no company, is refused and writes nothing", async () => {
     const now = () => Date.UTC(2026, 10, 25);
-    const legacy = (db: FakeDynamoDb, subject: string) => {
-      const person = ownerKeyForSubject("https://x.example", subject);
-      db.set({ pk: `DEVELOPER#${person}`, sk: "META", entityType: "DEVELOPER", provider: "oidc", issuer: "https://x.example", subject, revoked: false, firstSignInAt: "2026-11-01T00:00:00.000Z", lastSignInAt: "2026-11-01T00:00:00.000Z" });
-      return person;
-    };
     const db = new FakeDynamoDb({ seed: 3 });
     const company = new CompanySignInStore({ documentClient: db, tableName: "signin", now });
     const deps = { company, slackCompany: async () => undefined, companyless: async () => false };
-    expect(await companyMayMint(deps, legacy(db, "control"), "oidc", IMPLICIT_COMPANY_ID, undefined, true), "control: the seat is written").toBe(true);
-    const throttled = legacy(db, "throttled");
-    db.injectFault({ command: "TransactWriteCommand", error: { name: "ProvisionedThroughputExceededException", message: "throttled" }, times: 1 });
-    await expect(companyMayMint(deps, throttled, "oidc", IMPLICIT_COMPANY_ID, undefined, true)).rejects.toSatisfy(isMembershipReadFailure);
-    expect(await companyMayMint(deps, throttled, "oidc", IMPLICIT_COMPANY_ID, undefined, true), "the retry seats the person").toBe(true);
-    const raced = legacy(db, "raced");
-    db.injectFault({ command: "TransactWriteCommand", error: { name: "ConditionalCheckFailedException", message: "lost the race" }, times: 1 });
-    expect(await companyMayMint(deps, raced, "oidc", IMPLICIT_COMPANY_ID, undefined, true), "a lost race re-reads and finds no seat: refused").toBe(false);
-    // A CANCELLED transaction is a lost race only when a condition failed; a cancellation for any other reason (throttled, conflicting) is a failed write.
-    const cancelled = legacy(db, "cancelled");
-    for (const Code of ["ThrottlingError", "TransactionConflict"]) {
-      db.injectFault({ command: "TransactWriteCommand", error: { name: "TransactionCanceledException", message: Code, cancellationReasons: [{ Code }, { Code: "None" }] }, times: 1 });
-      await expect(companyMayMint(deps, cancelled, "oidc", IMPLICIT_COMPANY_ID, undefined, true), Code).rejects.toSatisfy(isMembershipReadFailure);
-    }
-    expect(await companyMayMint(deps, cancelled, "oidc", IMPLICIT_COMPANY_ID, undefined, true), "the retry seats the person").toBe(true);
-    const lost = legacy(db, "lost");
-    db.injectFault({ command: "TransactWriteCommand", error: { name: "TransactionCanceledException", message: "condition", cancellationReasons: [{ Code: "ConditionalCheckFailed" }, { Code: "None" }] }, times: 1 });
-    expect(await companyMayMint(deps, lost, "oidc", IMPLICIT_COMPANY_ID, undefined, true), "a cancellation WITH a failed condition is the real lost race: refused").toBe(false);
-  });
-
-  it("a legacy-seat person at a refresh: a failed read or write inside the join is the retryable failure, never 'may not mint'", async () => {
-    const db = new FakeDynamoDb({ seed: 2 });
-    const company = new CompanySignInStore({ documentClient: db, tableName: "signin", now: () => Date.UTC(2026, 10, 25) });
-    const person = "a".repeat(64);
-    const deps = { company, slackCompany: async () => undefined, companyless: async () => false };
-    // No membership row: the built-in company's legacy seat is attempted. Every call the join makes after the first read fails.
-    db.injectFault({ command: "GetCommand", match: (input) => !(input.Key as { pk: string }).pk.startsWith("COMPANY_MEMBER#"), error: { name: "ProvisionedThroughputExceededException", message: "throttled" }, times: 1000 });
-    await expect(companyMayMint(deps, person, "oidc", IMPLICIT_COMPANY_ID, undefined, true)).rejects.toSatisfy(isMembershipReadFailure);
+    // What the legacy seat took: an old sign-in record with no membership row.
+    const person = ownerKeyForSubject("https://x.example", "old");
+    db.set({ pk: `DEVELOPER#${person}`, sk: "META", entityType: "DEVELOPER", provider: "oidc", issuer: "https://x.example", subject: "old", revoked: false, firstSignInAt: "2026-11-01T00:00:00.000Z", lastSignInAt: "2026-11-01T00:00:00.000Z" });
+    const before = JSON.stringify(db.find(() => true));
+    for (const installMethod of [undefined, true] as const) expect(await companyMayMint(deps, person, "oidc", IMPLICIT_COMPANY_ID, undefined, installMethod)).toBe(false);
+    expect(await companyMayMint(deps, person, "oidc", undefined, undefined), "no company: only the companyless path").toBe(false);
+    expect(JSON.stringify(db.find(() => true)), "no seat is written").toBe(before);
+    db.set({ pk: `COMPANY_MEMBER#${person}`, sk: "COMPANY", entityType: "COMPANY_MEMBERSHIP", personId: person, companyId: IMPLICIT_COMPANY_ID, role: "member", joinedAt: "2026-11-01T00:00:00.000Z" });
+    expect(await companyMayMint(deps, person, "oidc", undefined, undefined), "a placeholder-only member holds no session").toBe(false);
+    expect(await companyMayMint(deps, person, "oidc", IMPLICIT_COMPANY_ID, undefined), "nor one for the placeholder").toBe(false);
   });
 });
 

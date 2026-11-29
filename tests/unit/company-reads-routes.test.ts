@@ -114,12 +114,11 @@ describe("who may read: a company administrator, resolved from membership", () =
     expect(probe.queries()).toBe(0);
   });
 
-  it("is one company, the implicit one, when the install has no company resolver (today's behaviour); an old row with no company is not shown (#1650)", async () => {
+  it("#1650: refuses when the install has no company resolver (no company, never the built-in placeholder)", async () => {
     const store = newStore();
     await plantAuditRow(store, IMPLICIT_COMPANY_ID, "evt_old", {});
     await seedAudit(store, COMPANY_A, { eventId: "evt_a", at: "2026-11-10T10:00:00.000Z" });
-    const page = await read({ store }, ADA, url(AUDIT)) as { records: Array<{ eventId: string }> };
-    expect(page.records.map((record) => record.eventId)).toEqual([]);
+    await expect(read({ store }, ADA, url(AUDIT))).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
   });
 
   it.todo("refuses a token without the company audit scope (waits for the scope table: lane ID's named scopes)");

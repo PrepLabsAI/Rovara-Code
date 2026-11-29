@@ -1,7 +1,7 @@
 // Guided onboarding PR 6: several repositories in one project, one project per repository (bulk), and the repository picker, with company
 // isolation: two companies, each with its own GitHub installation; an unbound, a suspended and an unknown repository too.
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { IMPLICIT_COMPANY_ID, NOT_IN_A_COMPANY_MESSAGE, orgProjectCatalogKey, type ClientRepositoriesResponse } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, orgProjectCatalogKey, type ClientRepositoriesResponse } from "@agentx/contracts";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { REPOSITORIES_NOT_AVAILABLE } from "../../packages/broker/src/aws/client-project-create.js";
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
@@ -39,11 +39,10 @@ type Membership = { companyId: string; role: "owner" | "admin" | "member"; revok
 async function world(company: string = A, options: { live?: boolean; administrator?: boolean; membership?: Membership; bindings?: boolean; amr?: "oidc" | "slack" } = {}) {
   const h = companyRouteHarness();
   const bindings = new GithubInstallationBindings(h.db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(A, 77, "acme-a", "operator");
-  await bindings.claim(A, 78, "acme-a2", "operator");
-  await bindings.claim(A, 66, "paused", "operator");
-  await bindings.claim(B, 88, "acme-b", "operator");
+  await bindings.claimOperator(A, { installationId: 77, accountLogin: "acme-a" });
+  await bindings.claimOperator(A, { installationId: 78, accountLogin: "acme-a2" });
+  await bindings.claimOperator(A, { installationId: 66, accountLogin: "paused" });
+  await bindings.claimOperator(B, { installationId: 88, accountLogin: "acme-b" });
   const amr = options.amr ?? "oidc";
   h.claims.azp = "web-app"; h.claims.amr = amr; h.claims.scope = "projects:create";
   h.db.set({ ...h.db.get("SESSION#session", "META")!, clientId: "web-app", amr, administrator: options.administrator ?? true, endsAt: 4_000_000_000 });
@@ -303,15 +302,16 @@ describe("company owners and admins create projects", () => {
     const created = await h.call("/v1/dev/client/projects", { repository: "example/demo" });
     expect(JSON.stringify(created) + "\n").toBe(readFileSync("tests/fixtures/github-company-goldens/client-create-legacy.json", "utf8"));
     expect(JSON.stringify(await h.call("/v1/dev/client/projects", {})) + "\n").toBe(readFileSync("tests/fixtures/github-company-goldens/client-missing-field-legacy.json", "utf8"));
-    // #1650: the built-in placeholder company holds no projects, so a Rovara administrator signed in to it is refused on every route and nothing is written.
+    // #1650: the built-in placeholder company holds no projects, so a person whose membership names it is refused on every route and nothing is written.
     const member = await world(IMPLICIT_COMPANY_ID, { membership: { companyId: IMPLICIT_COMPANY_ID, role: "member" } });
-    await member.bindings.claim(IMPLICIT_COMPANY_ID, 99, "loose", "operator");
+    await member.bindings.claimOperator(IMPLICIT_COMPANY_ID, { installationId: 99, accountLogin: "loose" });
     const before = member.projectRows().length;
     for (const [path, body] of [["/v1/dev/client/projects", { repository: "loose/x" }], ["/v1/dev/client/projects", { repositories: ["loose/y"] }], ["/v1/dev/client/projects/bulk", { repositories: ["loose/z"] }],
       ["/v1/dev/client/repositories/available", undefined], ["/v1/dev/client/repositories", undefined]] as const) {
       const response = await member.call(path, body);
-      expect(response.statusCode).toBe(403);
-      expect(json(response).error).toEqual({ code: "FORBIDDEN", message: NOT_IN_A_COMPANY_MESSAGE });
+      // #1650: a placeholder membership is no company: the person is refused at the access check, as one in no company is.
+      expect(response.statusCode).toBe(401);
+      expect(json(response).error).toMatchObject({ code: "AUTH_REQUIRED" });
     }
     expect(member.projectRows()).toHaveLength(before);
   });

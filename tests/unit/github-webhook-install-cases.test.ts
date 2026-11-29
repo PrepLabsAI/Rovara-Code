@@ -50,8 +50,7 @@ const appJson = (webhookSecret?: string): Reply => ({ SecretString: JSON.stringi
 async function trackedTask() {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(ORG, 77, "acct-a", "operator");
+  await bindings.claimOperator(ORG, { installationId: 77, accountLogin: "acct-a" });
   const url = "https://github.com/example/demo/pull/7";
   db.set({ ...taskRecordKey(TASK), companyId: ORG, project: "demo", startingRevision: 1, workflow: { stage: "WAIT_FOR_MERGE", pullRequests: [{ repositoryId: "demo", number: 7, url, candidateDigest: DIGEST }] } });
   db.set(coreTaskMarkItem(ORG, TASK, { engine: "core", areas: { flow: "core", build: "core", merge: "core" }, flags: "fixture", stampedAt: "2026-11-22T00:00:00.000Z" }).item);
@@ -186,8 +185,7 @@ describe("registering the same project revision again under DynamoDB's map order
     // #1650: a project is registered in its company (the name-only admin route refuses), its repository checked against the company's GitHub App binding.
     const db = new FakeDynamoDb();
     const bindings = new GithubInstallationBindings(db, "state");
-    await bindings.backfill(async () => []);
-    await bindings.claim(ORG, 77, "example", "operator");
+    await bindings.claimOperator(ORG, { installationId: 77, accountLogin: "example" });
     const { brokerInput } = createBroker({ slack: false, extra: {
       documentClient: db, githubBindings: bindings,
       githubPullRequests: { reconcilePullRequest: vi.fn(), getPullRequest: vi.fn(), updatePullRequest: vi.fn(), installationIdFor: vi.fn(async () => 77) },

@@ -117,14 +117,12 @@ describe("the access check names the person's company from live membership", () 
     expect(Object.keys(answer.body).sort()).toEqual(["administrator", "developerId", "displayName", "nameChosen", "notices", "projects"]);
   });
 
-  it("the built-in company has no stored profile: company and role, no name", async () => {
+  it("#1650: a membership in the built-in placeholder company is no company: the access check refuses it, even with a profile stored for it", async () => {
     const w = world();
-    const answer = await w.asPerson(CAROL);
-    expect(company(answer.body)).toEqual({ companyId: IMPLICIT_COMPANY_ID, companyRole: "admin", companyName: undefined });
-    expect("companyName" in answer.body).toBe(false);
-    // Once a profile is stored for it, its name is answered.
     w.company(IMPLICIT_COMPANY_ID, "Founders");
-    expect((await w.asPerson(CAROL)).body.companyName).toBe("Founders");
+    const answer = await w.asPerson(CAROL);
+    expect(answer.status).toBe(401);
+    expect(company(answer.body)).toEqual({ companyId: undefined, companyRole: undefined, companyName: undefined });
   });
 
   it("a company created through the sign-in store is read by the same key", async () => {

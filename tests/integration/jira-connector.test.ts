@@ -88,8 +88,7 @@ async function setupFake(fakeOptions: { tokenAuth?: boolean } = {}) {
   const secrets = { read: vi.fn(async (name: string) => (name === "agentx/connectors/jira-agentx-sa" ? JSON.stringify({ apiKey: TOKEN }) : undefined)) };
   const db = new FakeDynamoDb();
   const githubBindings = new GithubInstallationBindings(db, "state");
-  await githubBindings.backfill(async () => []);
-  await githubBindings.claim(TEST_COMPANY, 77, "example", "operator");
+  await githubBindings.claimOperator(TEST_COMPANY, { installationId: 77, accountLogin: "example" });
   // #1650: the Slack team is the test company's, as every Slack workspace now reaches the product only through its company.
   const { workspaces, companies } = slackCompanyFake({ teams: [team] });
   const { handler, brokerInput } = createBroker({

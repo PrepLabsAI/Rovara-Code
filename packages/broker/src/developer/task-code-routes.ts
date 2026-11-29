@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
-  AppNoteSchema, COMMENT_RATE, CommentTargetSchema, IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, PAGE_API_BODY_MAX_BYTES, WORKFLOW_THREAD_NOTES_MAX,
+  AppNoteSchema, COMMENT_RATE, CommentTargetSchema, INDEX_EXPIRY_ATTRIBUTE, PAGE_API_BODY_MAX_BYTES, WORKFLOW_THREAD_NOTES_MAX,
   AgentXError, agentXError, cleanCommentText, redactText,
   type AppNote, type CommentDocument, type CommentTarget, type TaskComment,
 } from "@agentx/contracts";
@@ -198,7 +198,7 @@ function steerMessage(note: AppNote): TaskMessageView {
  */
 function noteOf(item: Record<string, unknown>, deps: RouteDeps): AppNote | undefined {
   const named = rowCompany(item);
-  if (named === null || (named !== undefined && named !== (deps.companyId ?? IMPLICIT_COMPANY_ID))) return undefined;
+  if (named === null || (named !== undefined && named !== deps.companyId)) return undefined;
   const { pk: _pk, sk: _sk, entityType: _type, companyId: _company, orgId: _org, [INDEX_EXPIRY_ATTRIBUTE]: _expires, ...fields } = item;
   void _pk; void _sk; void _type; void _company; void _org; void _expires;
   const parsed = AppNoteSchema.safeParse(fields);

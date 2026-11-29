@@ -21,8 +21,7 @@ const URL = "https://github.com/example/demo/pull/7";
 async function world() {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
-  await bindings.backfill(async () => []);
-  await bindings.claim(ORG, 77, "acct-a", "operator");
+  await bindings.claimOperator(ORG, { installationId: 77, accountLogin: "acct-a" });
   db.set({ ...taskRecordKey(TASK), companyId: ORG, project: "demo", startingRevision: 1, workflow: { stage: "WAIT_FOR_MERGE", pullRequests: [{ repositoryId: "demo", number: 7, url: URL, candidateDigest: DIGEST }] } });
   db.set(coreTaskMarkItem(ORG, TASK, { engine: "core", areas: { flow: "core", build: "core", merge: "core" }, flags: "fixture", stampedAt: "2026-11-22T00:00:00.000Z" }).item);
   db.set({ ...githubWorkflowPullRequestKey("example/demo", 7), entityType: "GITHUB_WORKFLOW_PR", repositoryFullName: "example/demo", repositoryId: "demo", number: 7, url: URL, taskId: TASK, workspaceId: "workspace", candidateDigest: DIGEST });

@@ -31,26 +31,30 @@ it("an atomic preapproval can join exactly one of two people racing", async () =
 it("first admin joins through the real server, and both code redemption and refresh recheck membership", async () => {
   const h = world(); h.deps.company = h.company;
   // This test exercises token revocation after a future successful fresh sign-in check.
-  await h.invoke({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email, role: "admin", expiresInHours: 1 });
-  const back = await h.signIn("oidc", "person");
-  const code = back.searchParams.get("code")!;
-  expect(await h.company.membership(personId)).toMatchObject({ role: "admin" });
-  await h.invoke({ kind: "company-member-revoke", companyId: IMPLICIT_COMPANY_ID, personId });
+  await h.invoke({ kind: "company-create", name: "Company", firstAdminEmail: email, expiresInHours: 1 });
+  const signIn = async () => (await h.signIn("oidc", "person", { query: { company: companyId } })).searchParams.get("code")!;
+  const code = await signIn();
+  expect(await h.company.membership(personId)).toMatchObject({ companyId, role: "admin" });
+  await h.invoke({ kind: "company-member-revoke", companyId, personId });
   expect((await h.exchange(code)).status).toBe(400);
-  await h.invoke({ kind: "company-member-restore", companyId: IMPLICIT_COMPANY_ID, personId });
-  const signed = await h.exchange((await h.signIn("oidc", "person")).searchParams.get("code")!);
+  await h.invoke({ kind: "company-member-restore", companyId, personId });
+  const signed = await h.exchange(await signIn());
   expect(signed.status).toBe(200);
-  await h.invoke({ kind: "company-member-revoke", companyId: IMPLICIT_COMPANY_ID, personId });
+  await h.invoke({ kind: "company-member-revoke", companyId, personId });
   expect((await h.refresh(signed.body.refresh_token as string)).status).toBe(400);
   expect(h.db.find((row) => row.entityType === "SESSION")).toEqual([expect.objectContaining({ revokedReason: "company_changed" })]);
 });
 
-it("refresh gives the existing implicit-company developer one legacy membership", async () => {
+it("#1650: a session from before the company layer ends at its refresh, and nobody is seated in the built-in placeholder", async () => {
   const h = world();
   const signed = await h.exchange((await h.signIn("oidc", "person")).searchParams.get("code")!);
   h.deps.company = h.company;
-  expect((await h.refresh(signed.body.refresh_token as string)).status).toBe(200);
-  expect(h.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toEqual([expect.objectContaining({ personId, companyId: IMPLICIT_COMPANY_ID, joinedVia: "legacy", role: "member" })]);
+  expect((await h.refresh(signed.body.refresh_token as string)).status).toBe(400);
+  expect(h.db.find((row) => row.entityType === "COMPANY_MEMBERSHIP")).toEqual([]);
+  expect(h.db.find((row) => String(row.pk).includes(IMPLICIT_COMPANY_ID))).toEqual([]);
+  // Nor by a pre-approval: the operator refuses one for the placeholder.
+  expect(await h.invoke({ kind: "company-preapprove", companyId: IMPLICIT_COMPANY_ID, email, role: "admin", expiresInHours: 1 })).toEqual({ ok: false, error: "invalid_request" });
+  await expect(h.company.preapprove(IMPLICIT_COMPANY_ID, email, "member", 1)).rejects.toThrow();
 });
 
 it.each([null, [], "company-create", 1, undefined].map((event) => [event]))("company-mode dispatch refuses malformed root input: %s", async (event) => {

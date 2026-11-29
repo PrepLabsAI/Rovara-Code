@@ -1,6 +1,6 @@
 // Top-level Lambda event & HTTP route dispatchers for the AWS broker (extracted and decomposed from aws/broker.ts).
 import {
-  ActorRefSchema, AgentXError, CORE_OFFERED_MODELS_ADMIN_PATH, OrgIdSchema, SLACK_CHANNEL, WEB_API_RUNTIME_PROFILE_ID, agentXError, companyLog, isAdminChangePressEvent, type OfferedAgentModels,
+  ActorRefSchema, AgentXError, CORE_OFFERED_MODELS_ADMIN_PATH, IMPLICIT_COMPANY_ID, OrgIdSchema, SLACK_CHANNEL, WEB_API_RUNTIME_PROFILE_ID, agentXError, companyLog, isAdminChangePressEvent, type OfferedAgentModels,
 } from "@agentx/contracts";
 import { z } from "zod";
 import type { AuthenticatedIdentity } from "../auth.js";
@@ -168,7 +168,7 @@ async function handleGithubBindingEvent(
   const source = eventSource(event);
   if (source === "agentx.github-binding-claim") {
     try {
-      const input = z.object({ source: z.literal("agentx.github-binding-claim"), installationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), companyId: OrgIdSchema }).strict().parse(event);
+      const input = z.object({ source: z.literal("agentx.github-binding-claim"), installationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), companyId: OrgIdSchema.refine((id) => id !== IMPLICIT_COMPANY_ID) }).strict().parse(event);
       const bindings = hooks.operatorGithubBindings(dependencies);
       if (dependencies.githubBindingInstallations === undefined) throw githubBindingRefusal();
       const installation = await dependencies.githubBindingInstallations.get(input.installationId);
@@ -179,17 +179,6 @@ async function handleGithubBindingEvent(
     } catch (error) {
       hooks.operatorEventRefused("github.binding_claim_refused", error);
       return json({ error: { code: "GITHUB_NOT_CONNECTED", message: "the GitHub installation is not connected" } }, "github-binding-claim", 403);
-    }
-  }
-  if (source === "agentx.github-binding-backfill") {
-    try {
-      const input = z.object({ source: z.literal("agentx.github-binding-backfill"), continuation: z.number().int().positive().max(1_000_000).optional() }).strict().parse(event);
-      const bindings = hooks.operatorGithubBindings(dependencies);
-      if (dependencies.githubBindingInstallations === undefined) throw githubBindingRefusal();
-      return json(await bindings.backfillPage(page => dependencies.githubBindingInstallations!.page(page), input.continuation), "github-binding-backfill");
-    } catch (error) {
-      hooks.operatorEventRefused("github.binding_backfill_refused", error);
-      return json({ error: "backfill_failed" }, "github-binding-backfill", 500);
     }
   }
   return undefined;
