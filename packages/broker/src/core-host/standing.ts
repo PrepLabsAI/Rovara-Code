@@ -4,10 +4,6 @@ import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { agentXError, type AuditEvent, type AuditSink, type OrgId, type OrgRole } from "@agentx/contracts";
 import type { BrokerRequest } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
-import type { EvalDiscoveryConfirmDeps } from "../core/eval-plan/eval-discovery.js";
-import type { EvalWrapperDeps } from "../core/setup-agent/eval-wrapper.js";
-import type { SetupAgentDeps } from "../core/environment/run-state.js";
-import type { HostedSetupApproval } from "./setup-approval.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export const SETUP_RUN_PROJECT_NOT_FOUND = "project not found";
@@ -32,25 +28,6 @@ export interface HostedSetupRunWiring {
   standing(personId: string, companyId: OrgId, project: string): Promise<SetupRunStanding>;
   /** Whether the install's model gateway is configured (it meters and prices a run). False: a start is refused. */
   modelAccessConfigured(): boolean;
-  /** The code host's file read at a commit, for re-reading a proposal's citations. Absent: every item is `unchecked`. */
-  readFile?: SetupAgentDeps["readFile"];
-  /** L4-D: the hosted approval of a setup candidate (setup-approval.ts). Absent: confirm, discard and decide are not served. */
-  approval?: HostedSetupApproval | undefined;
-  /**
-   * L4-EVC: the eval card (DEC 254zzz20). The company's monthly eval cap (the bound `eval-reservation` adapter's source; absent: no eval can be confirmed here) and the code host's file read for the
-   * broker's own hashing of the confirmed files. Served only together with `approval` (whose gate decides the eval spend item and whose members read the live roles).
-   */
-  eval?: { monthlyCap?: EvalDiscoveryConfirmDeps["monthlyCap"];
-    /** L4-T3: whether the project's own AI provider is connected (the bound adapter's answer). Absent: the card says neither, as before. */
-    providerConnected?: (scope: { company: string; project: string }) => Promise<boolean | undefined>; readFile?: EvalDiscoveryConfirmDeps["readFile"];
-    /** L4-EVW4: the project's repositories as code host targets (`createEvalWrapperTargets`), for the wrapper file's detection on the default branch and the pull request a person asks for. Absent: nothing is read from or written to a host. */
-    wrapperTargets?: EvalWrapperDeps["targets"];
-    /** D5: true only where a health runner reads the person's yes (`readEvalHealthRequest`). Absent: the card shows no health button and `eval-health` is not served. The hosted engine wires it (core-engine-root.ts). */
-    healthRuns?: boolean;
-    /** L4-E12: whether this install's test services are off right now (the hosted broker's `!testServicesEnabled(env)`), for the free dry run's words. Absent: read as on. */
-    testServicesOff?: () => boolean;
-    /** L4-EVH: starts the health run for the project's waiting yes (the broker claims it and hands it to a worker). Best effort; never throws, and the person's answer does not wait on the worker. Absent: nothing starts here (the card shows no button). */
-    healthRun?: (project: string) => Promise<unknown> } | undefined;
   /** A person's display name, for "stopped by". Absent or unknown: "Unknown". */
   displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
 }

@@ -11,7 +11,7 @@ import { admitSecretName, BEING_REMOVED_MESSAGE, type ConnectionSecrets } from "
 import type { RegistrySecretStore } from "../../packages/broker/src/core/project-registries/company-registry-control.js";
 import { projectSecretReader } from "../../packages/broker/src/core/project-secrets/store.js";
 import { deleteProjectSecrets } from "../../packages/broker/src/core/project-secrets/erase.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { COMPANY_A, COMPANY_B } from "../support/wiki-build-fixtures.js";
 
 const ENV = "staging";

@@ -10,20 +10,18 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 //
 // A CANDIDATE check is the proof a setup proposal needs before it can be applied (`apply.ts`): it runs on a revision of the project that is stored but not yet the project's latest, so what is being proved reaches
 // no task until the owner approves it, and its mark is kept on the proposal, not on the project.
-import {
-  INDEX_EXPIRY_ATTRIBUTE, agentXError, change, projectMetaKey, redactText, when, workspaceProjectIndexAttributes,
-  type DocumentKey, type ProjectDefinition, type TransactItem,
-} from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, agentXError, change, projectMetaKey, redactText, when, type DocumentKey, type ProjectDefinition, type TransactItem } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import { buildOperation } from "../task-flow/accept.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceKey, OPERATION_SK_PREFIX } from "../task-flow/keys.js";
-import { legacyWorkspaceKey } from "../task-flow/legacy-keys.js";
 import { fromDocument, toDocument, type WorkspaceRecord } from "../task-flow/records.js";
 import { iso, log, newId } from "../task-flow/support.js";
 import { releaseAdmission } from "../task-flow/admission.js";
 import { prepareWatchItem } from "../task-flow/prepare-watch.js";
 import { releaseSlots } from "../test-env/saved-env-slots.js";
+import { workspaceProjectIndexAttributes } from "@agentx/contracts";
+import { legacyWorkspaceKey } from "../task-flow/legacy-keys.js";
 
 /** The longest a preparation may be PREPARING before the check reads as failed. The preparation watch ends it at the same limit (`PREPARATION_TIMEOUT_MS`, task-flow/prepare-watch.ts; a test holds the two equal). */
 export const SETUP_CHECK_STUCK_MS = 50 * 60_000;
@@ -214,11 +212,6 @@ export async function closeSetupCheck(deps: TaskFlowDeps, workspaceId: string): 
     await releaseAdmission(deps, workspace.machineReservationId);
     // A saved image's rebuild gives its two slots back on every end (it succeeded, failed, was stopped, timed out or was refused its machine): this is the one place every end passes. Never throws.
     if (record["purpose"] === "saved_env_rebuild" && typeof record["jobId"] === "string") await releaseSlots(deps.store, deps.companyId, record["jobId"]);
-    // A record with a `purpose` is not the project's own check (a saved image's rebuild, say): it never resumes the project's setup-paused tasks, whatever the project's mark says.
-    if (workspace.status === "READY" && record["candidate"] !== true && record["purpose"] === undefined && typeof record["project"] === "string" && typeof record["revision"] === "number") {
-      const { resumeSetupPausedTasks } = await import("../setup-agent/auto-resume.js");
-      await resumeSetupPausedTasks(deps, record["project"], { kind: "check_passed", revision: record["revision"], workspaceId }).catch((error: unknown) => log(deps, { event: "setup_check.resume_failed", error: error instanceof Error ? error.name : "unknown" }));
-    }
     return true;
   } catch (error) {
     log(deps, { event: "setup_check.close_failed", error: error instanceof Error ? error.name : "unknown" });

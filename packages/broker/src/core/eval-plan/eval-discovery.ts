@@ -26,7 +26,6 @@ import { listEvalWrapperFiles, needsOf, recordEvalWrapperTest, wrapperFileFor } 
 import type { SessionMembers } from "../sessions/access.js";
 import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "../task-flow/keys.js";
-import type { SetupDefinition } from "../environment/run-state.js";
 import { evalDollarsOf } from "../setup-agent/eval-cost.js";
 import { proposeEvalSpendApproval, readEvalSpendItem, roleFor } from "./eval-spend.js";
 import { setupAgentKey, setupPartition, type RunScope } from "../environment/keys.js";
@@ -116,6 +115,9 @@ export async function recordEvalDiscovery(deps: EvalDiscoveryRecordDeps, run: Ru
 function commitFor(commits: ReadonlyArray<{ repository: string; commit: string }>, repository: string | undefined): { repository: string; commit: string } | undefined {
   return repository === undefined ? (commits.length === 1 ? commits[0] : undefined) : commits.find((entry) => entry.repository === repository);
 }
+
+/** What the eval flow reads of a project's revision: its repositories as the registered records say (the address, and the code host that serves it). */
+export interface SetupDefinition { repositories: ReadonlyArray<{ name: string; url: string; host?: { kind: string } | undefined }> }
 
 export interface EvalDiscoveryConfirmDeps {
   store: DocumentStore;

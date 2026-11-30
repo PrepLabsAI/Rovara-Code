@@ -10,7 +10,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { buildsOf, rebuildNow } from "../core/environment/builds.js";
 import type { SavedEnvDeps } from "../core/test-env/saved-env.js";
 import { documentSavedEnvStore } from "../core/test-env/saved-env-store.js";
-import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, type HostedSetupRunWiring } from "./setup-run-routes.js";
+import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, type HostedSetupRunWiring } from "./standing.js";
 
 export interface HostedBuildsWiring {
   /** The install's saved-environments switch. */

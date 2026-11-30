@@ -123,7 +123,7 @@ describe("the core's handlers on the deployed API", () => {
     const { app, companyOf, remember } = await world2();
     const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ origin: () => "https://api.example" }) });
     const caller = remember(FAKE_COMPANY);
-    for (const request of [get("/v1/app/sessions"), get("/v1/app/decisions"), get("/v1/app/projects/payments/how-we-work"), get("/v1/app/projects/payments/browser-testing"), get("/v1/app/projects/payments/ci-eval-check")]) {
+    for (const request of [get("/v1/app/sessions"), get("/v1/app/decisions"), get("/v1/app/projects/payments/how-we-work"), get("/v1/app/projects/payments/ci-eval-check")]) {
       const answer = await routes.route(request, caller);
       expect(answer?.statusCode, request.path).toBe(404);
       // The same code and words as before (a Cloud already running reads them), and the stable reason a client picks its words by, instead of reading the sentence.

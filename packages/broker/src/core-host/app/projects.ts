@@ -1,12 +1,9 @@
 // Lane L9-wire: registering and listing projects on the document store, by Cloud's keys (`projectRevisionKey`, `orgProjectCatalogKey`), which `createStoreProjectSource` (L6a) reads.
 // A registration that equals the latest revision is a repeat (200); anything else is the next revision (201). Only the owner registers a project (the routes check the principal).
-import {
-  ProjectDefinitionSchema, agentXError, canonicalJson, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, projectPk, when,
-  type DocumentStore, type JsonValue, type OrgId, type ProjectDefinition,
-} from "@agentx/contracts";
+import { ProjectDefinitionSchema, agentXError, canonicalJson, orgProjectCatalogKey, projectMetaKey, projectPk, when, type DocumentStore, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createStoreProjectSource } from "../../core/task-flow/project-source.js";
 import { planLocalProjectIncarnation, projectMetaSnapshot, projectIncarnationRegistration } from "../../core/project-incarnation.js";
-import { waitingSetupApply } from "../../core/environment/setup-apply.js";
+import { projectRevisionKey } from "@agentx/contracts";
 
 /** The revision row: the definition. (The no-automated-tests fact lives in the repository's Environment record now; no revision row carries it.) */
 function revisionRow(companyId: OrgId, definition: ProjectDefinition) {
@@ -23,8 +20,6 @@ export async function registerProject(store: DocumentStore, companyId: OrgId, va
   const sent = (value as { repositories?: Array<{ name?: unknown; url?: unknown }> }).repositories ?? [];
   const odd = sent.find((repository) => typeof repository.url !== "string" || !isPlainRepositoryUrl(repository.url));
   if (odd !== undefined) throw agentXError("CONFIG_INVALID", `project: repository ${typeof odd.name === "string" ? odd.name.slice(0, 63) : "?"}: the address has a backslash, a space, a control or non-ASCII character; write it as a plain https address`);
-  // A setup waiting for the owner's approval holds the project's next revision number: another revision waits until it is decided or discarded.
-  if ((await waitingSetupApply(store, companyId, parsed.data.name)) !== undefined) throw agentXError("WORKSPACE_BUSY", "A setup is waiting for this project. If its check passed, approve or reject it; otherwise discard it. Then try again.");
   const source = createStoreProjectSource(store, companyId);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const name = parsed.data.name;

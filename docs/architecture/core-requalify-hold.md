@@ -22,7 +22,7 @@ The renewed machine serves two kinds of work. Neither is ever started by the cor
 2. **Project setup runs** (`PROJECT_SETUP#<id>` executions).
    - These are started only by `aws/broker.ts`, which calls `assertNoRequalifyHold` and fences on the hold (around lines 2398 and 2435).
    - No file under `core`, `core-host` or `local` builds a project setup execution or its key. `local/invoke-signer.ts` signs a `project-setup-smoke` invocation it is given, but nothing in `local` creates one; the only producers are `aws/broker.ts`, `aws/dispatcher.ts` and `aws/ec2-delivery.ts`.
-   - The core's own setup work is a separate thing: the setup agent (a task with `purpose: "setup_agent"`, `core/setup-agent/agent.ts`) and its setup checks (`core/setup-agent/check.ts`). Both run on the core's own worker machines (`deps.machines`), never on the registered runtime.
+   - The core's own setup work is a separate thing: the setup agent (a task with `purpose: "setup_agent"`, `core/environment/run-state.ts`) and its setup checks (`core/workspace/task-less-check.ts`). Both run on the core's own worker machines (`deps.machines`), never on the registered runtime.
 
 Two more facts back this up:
 - The core's round verification is wired only on the laptop: `local/app/app.ts` builds `createLocalE2EAuthority`. The deployed core host (`core-host/core-runtime.ts`) passes no `e2e` dependencies to the task flow, so a core task on AWS has no application-round path at all.

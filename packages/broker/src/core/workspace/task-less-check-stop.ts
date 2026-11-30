@@ -12,7 +12,6 @@ import { isTerminalStatus, recordOperationResult } from "../task-flow/results.js
 import { iso, log } from "../task-flow/support.js";
 import { locateWorkspace, workspaceKeys } from "../task-flow/workspace-location.js";
 import { setupCheckRecordKey, closeSetupCheck, type SetupCheckMark } from "./task-less-check.js";
-import { setupApplyKey } from "../environment/setup-apply.js";
 
 /** The words a stopped check's preparation records (and the project page reads as the failing step). */
 export const SETUP_CHECK_STOPPED_MESSAGE = "the setup check was stopped before it finished";
@@ -72,7 +71,6 @@ export async function stopSetupCheck(deps: TaskFlowDeps, workspaceId: string): P
 export async function stopProjectSetupChecks(deps: TaskFlowDeps, project: string): Promise<{ stopped: number; nothingRunning: boolean }> {
   const marks: Array<SetupCheckMark | undefined> = [
     (await deps.store.get(projectMetaKey(deps.companyId, project)))?.["setupCheck"] as SetupCheckMark | undefined,
-    (await deps.store.get(setupApplyKey(deps.companyId, project)))?.["check"] as SetupCheckMark | undefined,
   ];
   const seen = new Set<string>();
   let stopped = 0;

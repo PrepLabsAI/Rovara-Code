@@ -7,17 +7,12 @@ import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  EVAL_PLAN_DELIVERY_ACTION, EVAL_QUESTION_REMOVED_HASH, SetupEvalDiscoveryReportSchema, attestRovaraOnlyBaseCheckout, createDocumentBaseScoreCache, evalCodeHash, evalCommandFingerprintOf, evalPlanCommandHolds,
-  evalJudgePinOf, evalQuestionHash, evalResultFromArtifact,
-  type Approvers, type EvalBaseRecord, type EvalReservationAdapter, type OrgRole, type Principal, type SetupEvalDiscoveryReport,
-} from "@agentx/contracts";
+import { EVAL_PLAN_DELIVERY_ACTION, EVAL_QUESTION_REMOVED_HASH, SetupEvalDiscoveryReportSchema, createDocumentBaseScoreCache, evalCodeHash, evalCommandFingerprintOf, evalPlanCommandHolds, evalJudgePinOf, evalQuestionHash, type Approvers, type EvalBaseRecord, type EvalReservationAdapter, type OrgRole, type Principal, type SetupEvalDiscoveryReport } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { EVAL_SPEND_KIND, createEvalSpendSubject, evalPlanKey, evalSpendKey } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
-import { EVAL_NO_CAP_MESSAGE, confirmEvalDiscovery, evalDiscoveryKey, readEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/environment/callback.js";
+import { EVAL_NO_CAP_MESSAGE, confirmEvalDiscovery, evalDiscoveryKey, readEvalDiscovery, type EvalDiscoveryConfirmDeps, recordEvalDiscovery } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
 import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
 import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { deployedSessionMembers } from "../../packages/broker/src/core-host/deployed-decisions.js";
@@ -28,7 +23,6 @@ import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspac
 import { taskKey } from "../../packages/broker/src/developer/task-records.js";
 import { evalHostSourcesFor, evalPlanSourcesFor, plannedFreshEvalSandbox, type EvalFreshHost } from "../../packages/worker/src/verification/eval-wiring.js";
 import { pinnedEvalFreshCheck, pinnedEvalPlan, withEvalPinnedCandidate } from "../../packages/worker/src/verification/eval-plan-source.js";
-import { produceEvalDiscoveryReport } from "../../packages/worker/src/verification/eval-discovery-producer.js";
 import { EVAL_PLAN_QUESTIONS_CHANGED, runFinalCheckEval } from "../../packages/worker/src/verification/eval-final-check.js";
 import type { FreshEvalSandboxConfig } from "../../packages/worker/src/verification/eval-bridged-exec.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
@@ -99,7 +93,8 @@ async function world(companyId: string, options: { store?: MemoryDocumentStore; 
   await store.put({ item: { ...taskKey(taskId), taskId, workspaceId, project, companyId, purpose: "setup_agent", preparedBase: [{ repositoryId: "web", baseCommitSha: repo.baseSha }] } });
   await store.put({ item: { ...setupAgentKey(companyId, project), entityType: "SETUP_AGENT", taskId } });
   const operation = { kind: "task", workflowMode: "SETUP_AGENT", status: "RUNNING", workspaceId, companyId };
-  const callback = (body: unknown, op: object = operation, as = companyId) => handleSetupAgentCallback({ store, companyId: as, now: () => NOW, log: (e) => logs.push(e) }, op as never, body);
+  // The run's report is recorded straight (the callback kind that carried it is gone with the setup agent's own run; the broker's record and its checks are the same function).
+  const callback = async (body: { kind: string; report?: unknown; [key: string]: unknown }) => recordEvalDiscovery({ store, now: () => NOW, log: (e) => logs.push(e) }, { orgId: companyId, project, taskId }, body.report);
   const reads: string[] = [];
   const deps: EvalDiscoveryConfirmDeps = { store, companyId, now: () => NOW, members, ...(options.cap === null ? {} : { monthlyCap: async () => options.cap ?? 50_000_000 }),
     latest: async (p) => (p === project ? { definition: { repositories: [{ name: "web", url: "https://github.com/acme/web" }] } } : undefined), readFile: gitReader(repo.dir, reads), log: (e) => logs.push(e) };
@@ -157,18 +152,6 @@ describe("the report through the setup run's existing callback", () => {
     expect(SetupEvalDiscoveryReportSchema.safeParse({ schemaVersion: 1, suites: many }).success).toBe(true);
     await expect(w.callback({ kind: "eval_discovery", report: { schemaVersion: 1, suites: many } })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     expect(await w.store.get(evalDiscoveryKey(A, project, w.taskId))).toBeUndefined();
-  });
-  it("refuses a report from a run that is not this company's setup run: another company's task, a non-setup run, a run that ended, another company's install (mutants: the run checks)", async () => {
-    const w = await world(A);
-    // The task names company B: from A's install, the run is not A's.
-    await w.store.put({ item: { ...(await w.store.get(taskKey(w.taskId)))!, companyId: B } });
-    await expect(w.callback({ kind: "eval_discovery", report: reportOf() })).rejects.toMatchObject({ code: "CALLBACK_FORBIDDEN" });
-    const v = await world(A);
-    await expect(v.callback({ kind: "eval_discovery", report: reportOf() }, { ...v.operation, workflowMode: "CHECKS" })).rejects.toMatchObject({ code: "CALLBACK_FORBIDDEN" });
-    await expect(v.callback({ kind: "eval_discovery", report: reportOf() }, { ...v.operation, status: "SUCCEEDED" })).rejects.toMatchObject({ code: "CALLBACK_FORBIDDEN" });
-    await expect(v.callback({ kind: "eval_discovery", report: reportOf() }, v.operation, B)).rejects.toMatchObject({ code: "CALLBACK_FORBIDDEN" });
-    await expect(v.callback({ kind: "eval_discovery", report: reportOf() }, { ...v.operation, companyId: B })).rejects.toMatchObject({ code: "CALLBACK_FORBIDDEN" });
-    expect(await v.store.get(evalDiscoveryKey(A, project, v.taskId))).toBeUndefined();
   });
   it("refuses a run with no recorded commit: the worker cannot name the commit (mutant: preparedBase is the only source)", async () => {
     const w = await world(A);
@@ -477,34 +460,3 @@ describe("DEC 253q: the worker checks the pinned scoring file", () => {
   });
 });
 
-describe("one fake end to end: the setup run's producer discovers, an admin confirms, a task runs, the eval result appears", () => {
-  it("the agent's draft becomes the report, the confirmed plan reaches the CHECKS run and the final check compares", async () => {
-    const draft = { suites: [{ selection: "evals/demo", repository: "web", questions: [{ id: "q2", category: "safety", path: "evals/demo/q2.txt" }, { id: "q1", category: "ordinary", path: "evals/demo/q1.txt" }],
-      command, report, model: MODEL, modelVersion: VERSION, judge: JUDGE, subsetSupported: true, maxCallsPerQuestion: 2, maxCostMicrosPerQuestion: 10 }] };
-    let produced: SetupEvalDiscoveryReport | undefined;
-    const { w, sources } = await confirmedToCheck({ report: async (world) => {
-      const tracked = new Map([["web", new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", world.repo.baseSha], { cwd: world.repo.dir, encoding: "utf8" }).trim().split("\n"))]]);
-      const out = await produceEvalDiscoveryReport({ draft, repositories: [{ name: "web", directory: world.repo.dir }], tracked, image: IMAGE });
-      if (!("report" in out)) throw new Error(`no report: ${JSON.stringify(out)}`);
-      produced = out.report;
-      return out.report;
-    } });
-    expect(produced).toEqual(reportOf());
-    expect((await readEvalDiscovery({ store: w.store, companyId: A }, project))).toMatchObject({ state: "confirmed", confirmedSelection: "evals/demo" });
-    const reports = await realpath(await mkdtemp(join(tmpdir(), "edc-e2e-"))); roots.push(reports);
-    const ports = { roundKind: "check_unsealed" as const, ...sources,
-      meter: { reserve: async () => ({ call: async () => ({ class: "ok" as const, calls: 1, costMicros: 1 }), close: async () => undefined }) },
-      runner: async (r: { side: "old" | "new"; ids: readonly string[]; runs: 1 | 2 | 3; call: (frame: never) => Promise<unknown> }) => {
-        for (let i = 0; i < r.ids.length * r.runs; i++) await r.call({} as never);
-        const file = `report-${r.side}-${r.runs}.json`;
-        await writeFile(join(reports, file), JSON.stringify({ schemaVersion: 1, measures: [{ name: "accuracy", unit: "fraction", direction: "up_good", value: 1 }],
-          questions: r.ids.map(id => ({ id, samples: Array.from({ length: r.runs }, () => ({ pass: true, answer: id === "q1" ? "a" : "b" })) })) }));
-        return { report: { root: reports, cwd: ".", argument: file, notBeforeMs: Date.now() - 1000 }, facts: { total: r.ids.length * r.runs, run: r.ids.length * r.runs, notRun: 0, byClass: {}, overrunStop: false },
-          calls: 0, costMicros: 0, changedPromptCalls: r.side === "new" ? r.ids.length : 0, seconds: 1, attestation: attestRovaraOnlyBaseCheckout({ baseCommit: w.repo.baseSha }) };
-      } };
-    const facts = { status: "verified", candidateDigest: "9".repeat(64), signal: new AbortController().signal };
-    const artifact = await withEvalPinnedCandidate(w.repo.repositories, w.repo.candidates, new AbortController().signal, () => runFinalCheckEval(EVAL_REQUEST, ports as never, facts));
-    expect(artifact, JSON.stringify(artifact)).toMatchObject({ outcome: "done", evalConfigured: true, basis: { judgePin, model: MODEL, modelVersion: VERSION, oldRuns: 3 } });
-    expect(evalResultFromArtifact(artifact).label).toBe("No regression measured (eval)");
-  });
-});

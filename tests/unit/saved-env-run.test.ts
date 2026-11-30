@@ -1,15 +1,12 @@
 // SI-2 (saved images step 2): the rebuild as an ordinary SYSTEM RUN. The real system starter and the real rebuild start over the task-flow harness: the install flag and the company's consent are its gate (the
 // project's upkeep switch is never read), a place of the project's monthly count is its cap, the audit record comes first, its machine time is attributed, its machine is admitted when the dispatcher starts it, and
 // it is watched and closed like every preparation. Each guard has a test that fails if the guard is removed (the mutants are in MUTANTS.md).
-import { describe, expect, it, vi } from "vitest";
-import {
-  INDEX_EXPIRY_ATTRIBUTE, SAVED_ENV_BUILD_WATCH_MS, SAVED_ENV_COMPANY_SLOTS, SAVED_ENV_INSTALL_SLOTS, SAVED_ENV_JOB_LEASE_MS, WORKER_INVOCATION_FEATURES, WORKSPACE_PROJECT_INDEX, change, projectMetaKey, projectPk, queryAll, systemOwnerIdOf,
-  workspaceProjectIndexValue, type Admission, type AuditEvent, type OrgId,
-} from "@agentx/contracts";
+import { describe, expect, it } from "vitest";
+import { INDEX_EXPIRY_ATTRIBUTE, SAVED_ENV_BUILD_WATCH_MS, SAVED_ENV_COMPANY_SLOTS, SAVED_ENV_INSTALL_SLOTS, SAVED_ENV_JOB_LEASE_MS, WORKSPACE_PROJECT_INDEX, change, projectMetaKey, projectPk, queryAll, systemOwnerIdOf, workspaceProjectIndexValue, type Admission, type AuditEvent, type OrgId } from "@agentx/contracts";
 import { readAutomaticRunsUse, setAutomaticRunsCap } from "../../packages/broker/src/core/automatic-runs/cap.js";
 import { closeSetupCheck, setupCheckRecordKey, startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { createSystemStarter, type SystemStartInput, type SystemStartResult } from "../../packages/broker/src/core/system-runs/starter.js";
-import { effectiveSystemRunsGate, systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
+import { effectiveSystemRunsGate } from "../../packages/broker/src/core/system-runs/consent.js";
 import { readSystemRunUsage } from "../../packages/broker/src/core/system-runs/usage.js";
 import { createHostedSystemRuns } from "../../packages/broker/src/core-host/system-runs.js";
 import { parseCoreSwitch } from "../../packages/broker/src/core-host/flags.js";
@@ -28,10 +25,9 @@ import { companySlotKey, installSlotKey, pickSlots, releaseSlots, slotClaimItems
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import { BASE_IMAGE, COMPANY, HEAD, PROJECT, approve, environmentBody, savedWorld, type SavedWorld } from "../support/saved-env-harness.js";
 import { newRequestId } from "../support/task-flow-harness.js";
+import { WORKER_INVOCATION_FEATURES } from "@agentx/contracts";
+import { systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
 
-// The real resume is replaced by a spy: the tests below look at whether a rebuild's close ever calls it (it must not), and that a project's own check's close still does.
-const resumed = vi.hoisted(() => ({ calls: [] as unknown[][] }));
-vi.mock("../../packages/broker/src/core/setup-agent/auto-resume.js", () => ({ resumeSetupPausedTasks: async (...args: unknown[]) => { resumed.calls.push(args); return 0; } }));
 
 const ids = { orgId: COMPANY, projectId: PROJECT };
 const ON = { ROVARA_SAVED_ENVIRONMENTS: "1" };
@@ -555,24 +551,16 @@ describe("what a rebuild's end does", () => {
     expect((await w.h.store.get(projectMetaKey(COMPANY, PROJECT)))?.["setupCheck"]).toBeUndefined();
   });
 
-  it("a rebuild's close never resumes the project's setup-paused tasks; the close of the project's own check still does", async () => {
-    resumed.calls.length = 0;
+  it("a rebuild's close gives its slots back", async () => {
     const w = await world();
     const { workspaceId } = (await ask(w)) as { workspaceId: string };
     await w.h.store.update({ key: workspaceKey(COMPANY, workspaceId), ops: [change.set("status", "READY"), change.set("activeOperationId", null)] });
     expect(await w.h.store.get(companySlotKey(COMPANY, 0))).toMatchObject({ jobId: w.job.jobId });
     expect(await closeSetupCheck(w.h.deps, workspaceId)).toBe(true);
     expect(await workspaceOf(w, workspaceId)).toMatchObject({ status: "CLOSED", closedFrom: "READY" });
-    expect(resumed.calls).toHaveLength(0);
     // S2: and the close of a rebuild that succeeded gave its slots back; another job's slot is not touched by it.
     expect(await w.h.store.get(companySlotKey(COMPANY, 0))).toBeUndefined();
     expect(await w.h.store.get(installSlotKey(0))).toBeUndefined();
-    // The control: the project's own check, closed READY, asks for the resume.
-    await w.h.store.put({ item: { ...projectMetaKey(COMPANY, PROJECT), entityType: "PROJECT_META" } });
-    const check = await startProjectSetupCheck(w.h.deps, { project: PROJECT, requestId: newRequestId(), startedBy: PERSON });
-    await w.h.store.update({ key: workspaceKey(COMPANY, check.workspaceId), ops: [change.set("status", "READY"), change.set("activeOperationId", null)] });
-    expect(await closeSetupCheck(w.h.deps, check.workspaceId)).toBe(true);
-    expect(resumed.calls).toHaveLength(1);
   });
 
   it("MONEY: the machine of a rebuild is admitted when the dispatcher starts it, like any workspace's: a refusal ends the preparation with the admission's sentence, and no machine runs", async () => {
