@@ -84,7 +84,7 @@ import { hostedStandingInstructions } from "../core-host/standing-instructions.j
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
 import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
-import { deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
+import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/eval-plan/eval-plan-source.js";
 import { createEvalStandInDescriptorSource } from "../core/eval-plan/eval-stand-in-descriptor.js";

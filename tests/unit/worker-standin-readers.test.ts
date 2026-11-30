@@ -51,9 +51,6 @@ describe("tables: the repository's own SQL, names and kinds only", () => {
   });
 });
 
-describe("operations: the OpenAPI description's operations, by the host its servers name, with the shape of the example answer", () => {
-});
-
 describe("operations: the OpenAPI description's operations, by the host its servers name", () => {
   it("reads the host and the operations of a tracked description; an operation id is the one the pools are joined by", async () => {
     expect(openApiHostOf(OPENAPI)).toBe("api.tiktok.com");

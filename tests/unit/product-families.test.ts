@@ -8,7 +8,6 @@ import { evalApprovalSentence } from "../../packages/broker/src/core/setup-agent
 import { PRODUCT_WIRES } from "../../packages/model-gateway/src/product-wires.js";
 import { evalFramePin, evalModelBodyPin, evalModelPathPattern } from "../../packages/worker/src/verification/eval-wiring.js";
 import { evalHelperRow } from "../../packages/worker/src/verification/eval-bridged-exec.js";
-import { findMissingEnvVars } from "../../packages/worker/src/verification/eval-dry-run.js";
 
 const enc = new TextEncoder();
 const frame = (row: string, path: string, body: unknown, over: Record<string, unknown> = {}) => ({ row, method: "POST", path, query: "", headers: [], body: enc.encode(typeof body === "string" ? body : JSON.stringify(body)), ...over });
@@ -115,13 +114,9 @@ describe("the approval sentence says whose key pays", () => {
   });
 });
 
-describe("the dry run: variables the box sets are never reported missing", () => {
-  it("an app reading OPENAI_* or ANTHROPIC_* (or any row's variable) is not told they are missing, and a variable the box does not set still is", () => {
-    const said = (name: string) => `Error: ${name} is not set`;
-    for (const name of PRODUCT_BOX_VARIABLES) expect(findMissingEnvVars(said(name)), name).toEqual([]);
+describe("the sandbox variables the product rows set", () => {
+  it("any row's variable is in the box list, so an app reading OPENAI_* or ANTHROPIC_* finds it set", () => {
     for (const name of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "GEMINI_API_KEY", "GOOGLE_VERTEX_BASE_URL", "AWS_REGION"]) expect(PRODUCT_BOX_VARIABLES).toContain(name);
-    expect(findMissingEnvVars("Error: Missing required environment variable: OPENROUTER_API_KEY")).toEqual(["OPENROUTER_API_KEY"]);
-    expect(findMissingEnvVars("Error: DATABASE_URL is not set")).toEqual(["DATABASE_URL"]);
   });
   it("the box variables are exactly the union of the rows' own (a variable added to a row in one place is in the other)", () => {
     expect([...PRODUCT_BOX_VARIABLES].sort()).toEqual([...new Set(PRODUCT_ROWS.flatMap((row) => PRODUCT_FAMILIES[row].boxVariables))].sort());

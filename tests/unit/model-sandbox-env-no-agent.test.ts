@@ -16,7 +16,7 @@ const worker = "packages/worker/src";
 /** What runs the coding agent, learning, answers, the setup agent, the wiki agent and the reviewers' sessions on the worker. */
 const AGENT_SIDE = [
   `${worker}/agent-step.ts`, `${worker}/agent-run/run-agent-step.ts`, `${worker}/agent-run/connector-bridge.ts`, `${worker}/agent-run/grounding.ts`, `${worker}/pi-session.ts`, `${worker}/model-access.ts`,
-  `${worker}/design-review-sessions.ts`, `${worker}/setup-agent.ts`, `${worker}/setup-agent-run.ts`, `${worker}/wiki-agent.ts`, `${worker}/e2e-model-proxy.ts`, `${worker}/main.ts`,
+  `${worker}/design-review-sessions.ts`, `${worker}/sandbox-shell.ts`, `${worker}/wiki-agent.ts`, `${worker}/e2e-model-proxy.ts`, `${worker}/main.ts`,
 ];
 /** What builds and runs the product sandbox (the eval's fresh check sandbox) and its model access. */
 const SANDBOX_SIDE = [`${worker}/verification/eval-bridged-exec.ts`, `${worker}/verification/eval-gateway-access.ts`, `${worker}/product-gateway-egress.ts`, `${worker}/model-sandbox-env.ts`, `${worker}/model-bridge.ts`, `${worker}/model-helper-bridge-backend.ts`];
