@@ -90,6 +90,36 @@ describe("the two-phase preparation (START)", () => {
     expect(f.clones()).toBe(1);
   });
 
+  it("the clone phase fetches no registry token and writes no registry config; the install phase asks for it", async () => {
+    const f = await fixture("phase-registry", withCommands("phase-registry"));
+    const root = await f.root();
+    const asked: string[] = [];
+    const registries = [{ name: "internal-npm", kind: "codeartifact", format: "npm", url: "https://acme-111122223333.d.codeartifact.us-east-1.amazonaws.com/npm/internal/" }] as never;
+    const provider = async (registry: string) => { asked.push(registry); return { token: "tk".repeat(20) }; };
+    await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "clone", registries, registryCredentialProvider: provider });
+    expect(asked, "the clone phase asks for nothing").toEqual([]);
+    await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "install", registries, registryCredentialProvider: provider, commandRunner: async () => ok });
+    expect(asked, "the install phase does").toEqual(["internal-npm"]);
+  });
+
+  it("the clone phase on a workspace that is already installed (a one-pass preparation ran) does not mark it pending, and the install phase after it runs nothing", async () => {
+    const f = await fixture("phase-installed", withCommands("phase-installed"));
+    const root = await f.root();
+    const ran: string[] = [];
+    const runner = async (c: { executable: string }) => { ran.push(c.executable); return ok; };
+    await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, commandRunner: runner });
+    expect(ran).toEqual(["install", "build", "test-all"]);
+    const cloned = await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "clone", commandRunner: runner });
+    expect(cloned.installPending, "already installed").toBeUndefined();
+    await prepareWorkspace({ rootPath: root, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "install", commandRunner: runner });
+    expect(ran, "nothing ran again").toEqual(["install", "build", "test-all"]);
+    // A strict one-pass workspace (no setupOutcome) is installed too.
+    const strictRoot = await f.root();
+    await prepareWorkspace({ rootPath: strictRoot, project: f.project, materializer: f.materializer, commandRunner: runner });
+    const strictClone = await prepareWorkspace({ rootPath: strictRoot, project: f.project, materializer: f.materializer, bestEffort: {}, phase: "clone", commandRunner: runner });
+    expect(strictClone.installPending).toBeUndefined();
+  });
+
   it("is refused for a strict preparation, a read-only one and a saved environment", async () => {
     const f = await fixture("phase-refuse", {});
     for (const extra of [{}, { bestEffort: {}, readOnly: true }]) {

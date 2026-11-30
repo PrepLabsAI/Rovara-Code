@@ -353,8 +353,9 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
  * (a best-effort install always leaves a `setupOutcome`), so the reading steps can start at once and the install phase finishes the same manifest.
  */
 async function prepareClonePhase(options: PrepareWorkspaceOptions): Promise<PreparationManifest> {
-  const { phase: _phase, ...rest } = options;
-  void _phase;
+  // The clone phase is only a clone: no registry token is fetched or written, no private install, no test service (the install phase has its own grant and runs them).
+  const { phase: _phase, registries: _registries, registryCredentialProvider: _provider, privateInstall: _privateInstall, testServices: _testServices, ...rest } = options;
+  void _phase; void _registries; void _provider; void _privateInstall; void _testServices;
   const manifest = await prepareWorkspaceOnce({ ...rest, readOnly: true });
   return clonePhaseLeavesPending(manifest) ? writeManifest(resolve(options.rootPath), { ...manifest, installPending: true }) : manifest;
 }
@@ -378,7 +379,6 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   const materializer = savedEnv ?? options.materializer ?? cloneRepository;
   const readOnly = options.readOnly === true;
   const target = readOnly ? undefined : devcontainerTarget(canonicalRoot, project);
-  // START: the two phases are for a task's own best-effort start of a project with no dev container (a dev container must exist before any step).
   const runtimeBackingPath = options.trustedRuntimeBackingOwner === undefined
     ? undefined
     : resolve(canonicalRoot, RUNTIME_BACKING_DIRECTORY);

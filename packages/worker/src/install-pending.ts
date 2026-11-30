@@ -27,8 +27,12 @@ export function assertPhaseAllowed(phase: "clone" | "install" | undefined, facts
 /** The prepare option a payload's phase sets (none when it names none). */
 export const preparePhaseOf = (payload: { phase?: "clone" | "install" | undefined }): { phase?: "clone" | "install" } => (payload.phase === undefined ? {} : { phase: payload.phase });
 
-/** After the clone phase: the install is pending unless it already ran (a best-effort install always leaves a `setupOutcome`) or the manifest is already marked. */
-export const clonePhaseLeavesPending = (manifest: Pending & { setupOutcome?: unknown }): boolean => manifest.setupOutcome === undefined && manifest.installPending !== true;
+/**
+ * After the clone phase: the install is pending unless it already ran or the manifest is already marked. A read-only clone writes no `readinessCommandKeys`; every install (strict or best effort) writes them, and a best-effort
+ * one also leaves a `setupOutcome`, so a workspace with either is installed and the clone phase on it changes nothing.
+ */
+export const clonePhaseLeavesPending = (manifest: Pending & { setupOutcome?: unknown; readinessCommandKeys?: unknown }): boolean =>
+  manifest.setupOutcome === undefined && manifest.readinessCommandKeys === undefined && manifest.installPending !== true;
 
 /** A complete manifest is reused as it is, except that one the clone phase left pending is finished by every call but the clone phase again. */
 export const isPrepared = (manifest: Pending & { complete: boolean }, phase: "clone" | "install" | undefined): boolean => manifest.complete && (manifest.installPending !== true || phase === "clone");
