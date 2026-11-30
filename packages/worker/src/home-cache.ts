@@ -6,6 +6,12 @@
 // `<workspace root>/.agentx-cache`, the way `PYTHONUSERBASE` does for `pip --user` (task-sandbox.ts). The folder is the sandbox's (a real directory with a `.gitignore` of `*`), never committed
 // (`.agentx-*` is in ROVARA_NEVER_COMMIT), token-scanned and wiped with a tainted workspace, and never shared across workspaces or seeded into the clean-copy proof.
 //
+// Lifetime and trust: the cache lives as long as its workspace, which serves the same owner's later tasks of the project (like `node_modules`, `.venv` and `.agentx-python`), so what one task's agent
+// plants there reaches that owner's later tasks. It never crosses owners, projects or hosts, and no trusted step reads it. It also holds CONFIG and BINARIES a tool reads back on its own: cargo's
+// `config.toml` (a `[target] runner`), Gradle's `init.d` and `gradle.properties`, Maven wrapper distributions, corepack's package-manager binaries. That is the power the agent already has over `node_modules`
+// and `build.gradle`; the rule that keeps it so is that registry configuration for Gradle or cargo stays in `.agentx-registry-*` and never in GRADLE_USER_HOME or CARGO_HOME. A cache over ~5 GiB (or a
+// volume with under ~4 GiB free) is dropped whole before a preparation's setup (home-cache-prune.ts).
+//
 // HOME and XDG_CONFIG_HOME are never set here: config files (`.npmrc`, `pip.conf`, `~/.m2/settings.xml`, git config) stay per container, so a planted config cannot redirect a later registry session.
 import { join, resolve } from "node:path";
 
