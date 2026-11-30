@@ -3,7 +3,10 @@
  * kept here until the gateway deploys from Code (#1478, phase 2). The value must equal the one the website stack of the same
  * environment is deployed with: the gateway's own-Bedrock source for agents and the website's connect screen read the same list.
  *
- * - beta: `openai,bedrock`: company-key OpenAI and the company's own Bedrock for its agents (DEC 254zzz524, beta proof first).
+ * - beta: `openai,bedrock,openrouter`: company-key OpenAI, the company's own Bedrock for its agents (DEC 254zzz524), and OpenRouter
+ *   (OPENROUTER-LIVE, batch 7). The `openrouter` entry is deployed LAST: only after batch 7's gateway image (#1752) is on beta, its consumers are
+ *   on Code everywhere (broker and worker) and Cloud's picker release (the live-list acceptance) is out; it must equal Cloud's
+ *   ops/pipeline/switches.json beta row, and it starts the daily OpenRouter list fetch (model-gateway.ts openRouterFetchEnvironment).
  * - production: `openai`, as production runs today; production joins `bedrock` in its own commit, after the beta agent proof
  *   (PRODUCTION_SOURCE_KINDS allows it; PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL makes a production deploy name its kinds).
  */
@@ -19,7 +22,7 @@ export interface GatewaySwitches {
 
 const SWITCHES: GatewaySwitches = Object.freeze({
   environments: Object.freeze({
-    beta: Object.freeze({ aiSourceKinds: "openai,bedrock" }),
+    beta: Object.freeze({ aiSourceKinds: "openai,bedrock,openrouter" }),
     production: Object.freeze({ aiSourceKinds: "openai" }),
   }),
 });
