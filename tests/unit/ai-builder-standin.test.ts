@@ -4,19 +4,24 @@
 // Tests named "KNOWN GAP" pin what Rovara does TODAY (G1, the Vertex-shaped client, was closed by L4-EVV: see the Vertex describe below) where a customer would expect more; each is listed in briefs/lead4/L4-VX-SCOPE.md. When a gap is closed, its test is changed on purpose.
 // vitest: fresh-modules (in some shuffled orders of the whole suite its check makes one extra eval run, 50 model calls and not 40, even in a process of its own; kept out of the shared workers until that is traced.)
 import { randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   EVAL_ROUND_ARTIFACT, EvalRoundArtifactSchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, evalResultFromArtifact, readEvidencePack, rovaraCheckOf,
   type EvalRoundArtifact, type EvidencePack, type EvidencePackRead, type PromptLocation, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { isPromptHintPath } from "../../packages/broker/src/core/decisions/sensitive-list.js";
 import { tierFromDiff, type TierFile } from "../../packages/broker/src/core/decisions/change-tier.js";
 import { noEvalOf } from "../../packages/broker/src/core/proof/pull-request-layout.js";
 import { buildEvidencePack, evidencePackV2Of, type EvidenceV2Writer } from "../../packages/broker/src/core/proof/evidence-pack.js";
 import { evalRequestFor, loadEvalRound } from "../../packages/broker/src/core/proof/eval-round-reader.js";
 import { rovaraPullRequestBody, rovaraStatusLines, type PullRequestBodyContext } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import type { TestProofActions } from "../../packages/broker/src/developer/test-proof-lines.js";
+import { discoverEvals } from "../../packages/worker/src/verification/eval-discovery.js";
 import { runFinalCheckEval } from "../../packages/worker/src/verification/eval-final-check.js";
-import { createStandInWorld, git, pythonAvailable, teamGate, type StandInWorld } from "../support/ai-builder-standin.js";
+import {
+  CASES_DIR, EVAL_COMMAND, EVAL_REPORT, SCORING_PATH, createStandInWorld, evalRun, git, pythonAvailable, teamGate, unitTests, type StandInWorld,
+} from "../support/ai-builder-standin.js";
 
 const GREEN = "01-friendlier-tone.patch";
 const REGRESSION = "02-simplify-prompt-regression.patch";
@@ -91,6 +96,47 @@ afterAll(async () => { await Promise.all(worlds.map(w => w.cleanup())); });
 describe("the stand-in project (the customer's side)", () => {
   it("needs python3: the stand-in is a Python project, like an AI team's agent service", () => { expect(pythonAvailable()).toBe(true); });
 
+  it("its own unit tests and gate pass on the base; the friendly change keeps both green", async () => {
+    const w = await world({ patch: GREEN });
+    for (const dir of [w.baseDir, w.candidateDir]) {
+      expect(unitTests(dir).status).toBe(0);
+      expect(teamGate(dir).status).toBe(0);
+    }
+    expect(git(w.repo.dir, "diff", "--name-only", w.repo.baseSha, w.candidate.commitSha)).toBe("deskbot/prompts/system.txt");
+  }, TIMEOUT);
+
+  it("the friendly change really changes the answers (the fake follows the new tone) while every score stays", async () => {
+    const w = await world({ patch: GREEN });
+    const answers = async (dir: string): Promise<Record<string, { pass: boolean; answer: string }>> => {
+      const run = evalRun(dir, ["evals/run.py", "--out", "rovara-measures.json"], { VERTEX_API_ENDPOINT: w.fake.endpoint, ROVARA_EVAL_RUNS: "1" });
+      expect(run.status).toBe(0);
+      const file = JSON.parse(await readFile(`${dir}/rovara-measures.json`, "utf8")) as { questions: Array<{ id: string; samples: Array<{ pass: boolean; answer: string }> }> };
+      return Object.fromEntries(file.questions.map(q => [q.id, q.samples[0]!]));
+    };
+    const before = await answers(w.baseDir); const after = await answers(w.candidateDir);
+    expect(before["returns-window"]!.answer).toBe("Unworn items can be returned within 30 days of delivery.");
+    expect(after["returns-window"]!.answer).toBe("Happy to help! Unworn items can be returned within 30 days of delivery.");
+    expect(Object.values(before).every(a => a.pass) && Object.values(after).every(a => a.pass)).toBe(true);
+  }, TIMEOUT);
+
+  it("the regressing change passes every unit test and fails only the project's own eval gate", async () => {
+    const w = await world({ patch: REGRESSION });
+    expect(unitTests(w.candidateDir).status).toBe(0);
+    const gate = teamGate(w.candidateDir);
+    expect(gate.status).toBe(1);
+    expect(gate.stdout).toContain("FAIL privacy-email (refusal)");
+    expect(gate.stdout).toContain("pass rate 0.90");
+  }, TIMEOUT);
+});
+
+describe("setup: what a customer configures for an eval suite", () => {
+
+  it("a prompt-named file asks for an eval by its name; a prompt kept inside code asks only where setup confirmed its location (L4-EVP closes G4)", () => {
+    expect(isPromptHintPath("deskbot/prompts/system.txt")).toBe(true);
+    // The path name alone is still not enough: agent.py and persona.py are not prompt paths. What changed is that the project can say where its prompts live (a confirmed prompt location), and the tier reads that (next tests).
+    expect(isPromptHintPath("deskbot/agent.py")).toBe(false);
+    expect(isPromptHintPath("deskbot/persona.py")).toBe(false);
+  });
 });
 
 // ---- L4-EVP: a prompt kept in code, the tier, the classifier and the description
@@ -297,6 +343,74 @@ describe("a project whose client speaks Vertex AI (L4-EVV; closes G1)", () => {
     expect(body).toContain("Eval: No regression measured (eval)");
     expect(body).toContain("Eval counts: 10 questions; 0 broke");
     expect(body).not.toContain("Eval: Not run");
+  });
+  it("a regressing change reads Worse on eval through the Vertex shape too, and the privacy case is the one that broke", async () => {
+    const bad = await world({ patch: REGRESSION, transport: "vertex" });
+    const regressed = await check(bad);
+    const result = evalResultFromArtifact(regressed);
+    expect(result).toMatchObject({ outcome: "ran", label: "Worse on eval", fixRequested: true });
+    expect(result.questions.map(q => `${q.id}:${q.change}`)).toEqual(["privacy-email:broke"]);
+    expect(regressed.usage).toMatchObject({ calls: 46, costMicros: 920 });
+    expect(bad.frames.every(f => f.routed && f.row === "vertex")).toBe(true);
+    const { body } = await pullRequest(bad, regressed);
+    expect(body).toContain("**The AI evaluation got worse.**");
+    expect(body).toContain("Worse on eval: 1 question broke");
+  }, TIMEOUT);
+  it("code that hardcodes another project is refused by the gateway before any send: Not run, no cost, never a pass", async () => {
+    const other = await world({ patch: GREEN, transport: "vertex", clientProject: "other-project-99" });
+    const refused = await check(other);
+    expect(evalResultFromArtifact(refused)).toMatchObject({ outcome: "not_run", label: "Not run" });
+    expect(other.frames.length).toBeGreaterThan(0);
+    expect(other.frames.every(f => !f.routed && f.refusal === "not_allowed")).toBe(true);
+    expect(other.cache.records.size).toBe(0);
+    expect(other.gateway!.releases.every(r => r["costMicros"] === 0)).toBe(true);
+    const { body } = await pullRequest(other, refused);
+    expect(body).toContain("Eval: Not run");
+    expect(body).not.toContain("No regression measured");
+  }, TIMEOUT);
+  it("a project with no Vertex connection in Cloud gets no hold: no model call, Not run", async () => {
+    const none = await world({ patch: GREEN, transport: "vertex", vertexConnected: false });
+    const outcome = await check(none);
+    expect(evalResultFromArtifact(outcome)).toMatchObject({ outcome: "not_run" });
+    expect(none.frames).toHaveLength(0);
+    expect(none.sides).toHaveLength(0);
+  }, TIMEOUT);
+  it("a rate limit from Vertex is Not run with its own words, nothing is measured as a pass", async () => {
+    const limited = await world({ patch: GREEN, transport: "vertex", providerClass: "rate_limit" });
+    expect(evalResultFromArtifact(await check(limited))).toMatchObject({ outcome: "not_run", label: "Not run" });
+    expect(limited.cache.records.size).toBe(0);
+  }, TIMEOUT);
+});
+
+describe("what happens when the eval cannot run (never a pass, never a fake Worse)", () => {
+  it("a rate limit from the provider is Not run with its own words, and nothing is measured as a pass", async () => {
+    const w = await world({ patch: GREEN, providerClass: "rate_limit" });
+    const artifact = await check(w);
+    expect(evalResultFromArtifact(artifact)).toMatchObject({ outcome: "not_run", label: "Not run" });
+    expect(w.cache.records.size).toBe(0);
+    // L4-EVS: the eval command died on the refused call and left no report, but the cause is the provider's: its own reason stands, with no diagnostic.
+    expect(artifact.notRunReason).not.toBe("eval_run_failed");
+    expect(artifact.runFailure).toBeUndefined();
+  }, TIMEOUT);
+
+  it("failed unit tests: the eval is not run and no model call is made", async () => {
+    const w = await world({ patch: GREEN });
+    const artifact = await check(w, "failed");
+    expect(artifact.notRunReason).toBe("checks_failed");
+    expect(w.frames).toHaveLength(0);
+  }, TIMEOUT);
+
+  it("an unchanged candidate exercises no changed prompt: Not run, not a pass", async () => {
+    const w = await world({ patch: undefined });
+    const artifact = await check(w);
+    expect(evalResultFromArtifact(artifact)).toMatchObject({ outcome: "not_run" });
+    expect(artifact.notRunReason).toBe("no_changed_prompt_call");
+  }, TIMEOUT);
+
+  it("the broker asks for the eval only when the tier carries the prompt hint", () => {
+    const flow = (reasons: Array<{ code: string }>) => ({ flow: { tier: { reasons } } }) as unknown as WorkflowSnapshot;
+    expect(evalRequestFor(flow([{ code: "eval_hint" }]), { done: 0, calls: 0, costMicros: 0 })).toMatchObject({ aiChange: true, reason: "eval_hint", evalPass: 1 });
+    expect(evalRequestFor(flow([]), { done: 0, calls: 0, costMicros: 0 })).toBeUndefined();
   });
 });
 
