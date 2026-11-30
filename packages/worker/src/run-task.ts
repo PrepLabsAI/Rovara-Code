@@ -2,7 +2,7 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, promptLocationsOf, type BrowserEvidenceSignInAnswer } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, promptLocationsOf, type BrowserEvidenceSignInAnswer, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -59,6 +59,7 @@ import { createKnowledgePropose } from "./knowledge-propose-tool.js";
 import { rovaraSkillFiles } from "./knowledge/skills.js";
 import { WIKI_READ_REPORT_FIELD, prepareWikiForStep } from "./wiki-agent.js";
 import { placeEvalFiles } from "./eval-files.js";
+import { hideCheckReports } from "./verification/check-report-paths.js";
 import { runAgentStep, type AgentStepResult, type RunAgentStepInput } from "./agent-run/run-agent-step.js";
 import {
   createWorkspacePiSession,
@@ -977,6 +978,8 @@ async function runTask(
     // invocation, there is nothing: the stage runs as it would without memory. The report says which lessons reached the prompt; a failure to send it loses only a counter.
     // Lessons replay, the file arm: the lessons file and pointer the broker built for this test copy are placed in its checkout, kept out of the candidate. Only a replay copy's stage carries them.
     if (invocation.payload.evalFiles !== undefined) await placeEvalFiles(invocation.payload.evalFiles, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase));
+    // The selected checks' own report files (pytest --junitxml and the like) are Rovara's output, not code: kept out of every candidate snapshot before the agent starts, so a check run never counts as a code change nor reaches the pull request.
+    await hideDeclaredCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), onDiagnostic);
     const learned = await prepareLearnedContext({ raw: invocation.payload.learnedContext, mode: payloadMode, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase) });
     if (learned.report !== undefined) await emit("progress", { [LEARNED_LOAD_REPORT_FIELD]: learned.report }).catch(() => undefined);
     // The wiki's pages this step was given (and how many paragraphs are marked out of date): the task page's "Wiki pages this task read" starts from it.
@@ -1704,6 +1707,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
   if (readiness.length === 0 && invocation.payload.workflowE2EAdmission === undefined) throw agentXError("CONFIG_INVALID", NO_PROJECT_CHECK);
   const events = new EventBatcher(dependencies.eventSink);
   const repositories = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep);
+  // The checks' own report files stay out of the candidate here too: this stage may run in a worker that never saw the coding run.
+  await hideDeclaredCheckReports(readiness, canonicalRoot, repositories, (message) => { void events.append("progress", { message }).catch(() => undefined); });
   const candidateBefore = await readCandidateRepositories(repositories);
   const recorder = new CommandRecorder({ fingerprint: (signal) => recorderFingerprint(repositories.map((repository) => ({ name: repository.repositoryId, directory: repository.directory })), signal) });
   // Test environment (wire-testenv): the approved environment's plan narrows its test checks and sets the round's budget. Absent unless the broker sent it; a plan that does not fit the commands is ignored.
@@ -2552,6 +2557,12 @@ async function saveTestProof(sink: ArtifactSink, proof: NonNullable<Awaited<Retu
   } catch {
     await events.append("progress", { message: "AgentX could not save its check of the new tests against the original code." }).catch(() => undefined);
   }
+}
+
+/** Hides the report files the selected checks declare from every candidate snapshot (verification/check-report-paths.ts); a declared path outside the repositories is refused and noted, never hidden. */
+async function hideDeclaredCheckReports(readiness: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<CandidateRepositoryInput>, note: (message: string) => void): Promise<void> {
+  const { refused } = await hideCheckReports(readiness, root, repositories);
+  if (refused.length > 0) note(`Rovara did not hide ${refused.length === 1 ? "a check report path" : `${String(refused.length)} check report paths`} (${refused.slice(0, 3).join(", ")}): outside the project's repositories, or Git or Rovara state.`);
 }
 
 /** The digest of the code in every prepared repository as it is now, or undefined when it cannot be read (the checks' own read then fails as it always did). */
