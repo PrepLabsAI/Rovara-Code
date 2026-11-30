@@ -15,7 +15,7 @@ import { z } from "zod";
 import { agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
 import {
-  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
+  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
   EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, repoReadiness, reportOf, summaryOf, todosOf,
   type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo,
 } from "@preplabsai/rovara-code-api";
@@ -24,6 +24,7 @@ import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.
 import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "../setup-agent/agent.js";
 import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "../setup-agent/keys.js";
 import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
+import { oneReason, reviewOf } from "./review.js";
 import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";
 import { earlierRowsOf, ownSpendOf, planCarry, type Carried } from "./session-carry.js";
 import { readLocations } from "./session-locations.js";
@@ -201,6 +202,7 @@ const RowSchema = z.object({
   verified: z.boolean(), asks: z.array(z.unknown()), aiCents: z.number().int().min(0), notes: z.array(z.string()), at: z.string(),
   // SAVE: set on the row's ITEM (not in the row the worker's report made) when the draft was saved, by a person or by Rovara itself.
   saved: z.object({ revision: z.number().int().min(1), via: z.enum(["auto_save", "session"]).catch("session"), at: z.string() }).optional().catch(undefined),
+  review: EnvironmentReviewSchema.optional().catch(undefined),
 }).passthrough();
 type Row = z.infer<typeof RowSchema>;
 
@@ -273,7 +275,7 @@ function rowPart(row: Row) {
     outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
     draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
     ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
-    ...(row.saved === undefined ? {} : { saved: row.saved }),
+    ...(row.saved === undefined ? {} : { saved: row.saved }), ...(row.review === undefined ? {} : { review: row.review }),
   };
 }
 
@@ -306,11 +308,13 @@ function derivedStopId(taskId: string, requestId: string): string {
 
 // ---- the repository row (the worker's `repo_result`)
 
-const ReportedLine = z.object({ text: z.string().min(1).max(ENVIRONMENT_LIMITS.lineChars) }).strict();
+// `why`: the AI's one-line reason for a line it added or changed (shown to the person who reviews the draft); optional, and kept only when it reads as plain words (review.ts).
+const ReportedLine = z.object({ text: z.string().min(1).max(ENVIRONMENT_LIMITS.lineChars), why: z.string().max(400).optional() }).strict();
 const ReportedCheck = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u), label: z.string().min(1).max(ENVIRONMENT_LIMITS.labelChars), text: z.string().min(1).max(ENVIRONMENT_LIMITS.lineChars),
   kind: z.enum(["test", "lint", "typecheck", "security", "migration", "build", "smoke", "other"]).optional(),
   reportPath: z.string().max(256).optional(), coveragePath: z.string().max(256).optional(), sarifPath: z.string().max(256).optional(), selectArgs: z.array(z.string().max(256)).max(8).optional(),
+  why: z.string().max(400).optional(),
   /** What the run saw when it ran the check once: only the status and seconds (a slow check reads `slow`). */
   result: z.object({ status: z.enum(["passed", "failed", "slow"]), seconds: z.number().int().min(0).max(100_000) }).strict().optional(),
 }).strict();
@@ -330,6 +334,13 @@ export const RepoResultBodySchema = z.object({
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
 
+/** The AI's one-line reason per line or check text, for the lines it gave one (a reason that does not read as plain words is dropped). */
+function whyOf(body: Pick<RepoResultBody, "install" | "checks">): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of [...body.install, ...body.checks]) { const reason = oneReason(line.why); if (reason !== undefined) out.set(line.text, reason); }
+  return out;
+}
+
 /** The scan of the row's repository through the memo; one of another commit, or not `read`, says nothing about this row's lines. */
 async function scanOfRow(deps: Pick<RepoResultDeps, "scan">, run: RunScope, body: Pick<RepoResultBody, "repo" | "commit">): Promise<ScanRepo | undefined> {
   const scan = await Promise.resolve(deps.scan?.(run.project, body.repo)).catch(() => undefined);
@@ -342,7 +353,9 @@ function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath:
   let refused = false;
   const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
     const source = sourceOf(basis, where, line.text);
-    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...line, source }];
+    const { why: _why, ...plain } = line as T & { why?: unknown };
+    void _why;
+    if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...plain, source } as unknown as T & { source: LineSource }];
     refused = true; notes.push(left); return [];
   };
   const install = body.install.flatMap((line) => keep(line, "install", "An install line was left out because it is not a plain command."));
@@ -395,6 +408,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
   const earlier = pinned.draftFrom === undefined ? undefined : await earlierLinesOf(deps.store, { ...run, taskId: pinned.draftFrom }, body.repo);
   const { install, checks, notes, refused } = assignSources({ scan, base, earlier }, body, `repo/${body.repo}`);
   const change = changeOf(base, install, checks);
+  const review = reviewOf({ scan, base, install, checks, noAutomatedTests: body.noAutomatedTests !== undefined, why: whyOf(body) });
   const at = new Date(deps.now()).toISOString();
   return {
     repo: body.repo, commit: body.commit, startedFrom: body.startedFrom, outcome: refused && body.outcome === "ok" ? "limits" : body.outcome,
@@ -402,7 +416,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
     verified: body.verified && !refused, asks: body.asks, aiCents: body.aiCents, notes, at,
-    ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(image === undefined ? {} : { image }),
+    ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }
 

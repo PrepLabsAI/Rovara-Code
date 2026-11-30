@@ -82,6 +82,15 @@ describe("the builds route", () => {
     await h.seed();
     expect((await h.call("POST", { requestId: REQ })).body["status"]).toBe("nothing_to_do");
   });
+  it("nothing to build from leaves nothing waiting: the read shows no queued row, and a second press says `nothing_to_do` again (never `in_flight`)", async () => {
+    const h = await setup({ approved: false });
+    await h.seed();
+    expect((await h.call("POST", { requestId: REQ })).body["status"]).toBe("nothing_to_do");
+    expect((await h.call("GET")).body["builds"]).toEqual([]);
+    const again = await h.call("POST", { requestId: REQ_2 });
+    expect(again.body["status"]).toBe("nothing_to_do");
+    expect(again.body["builds"]).toMatchObject({ builds: [] });
+  });
   it("another company's person and a malformed press get fixed refusals", async () => {
     const h = await setup();
     await h.seed();

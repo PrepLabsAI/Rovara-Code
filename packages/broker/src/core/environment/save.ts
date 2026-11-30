@@ -17,6 +17,7 @@ import { ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS, En
 import { lineProblem, type LineProblem } from "@agentx/environment";
 import { projectIncarnationSettlement, requireProjectIncarnation } from "../project-incarnation.js";
 import { environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironment, readEnvironmentPointer, readEnvironmentRevision, type EnvironmentRepository } from "./store.js";
+import { sameCheckFields } from "./session-lines.js";
 import { readDraft, sourcePool, takeSource, type Draft, type DraftCheck } from "./save-draft.js";
 import { refuseSecretsOnBorrowedLines } from "./secret-lines.js";
 
@@ -150,11 +151,15 @@ function linesOf(request: EnvironmentSaveRequest, parent: EnvironmentRevision | 
   });
   // "No automated tests" left out means the draft's (or the revision's) own claim, kept as it was said; one sent is dated now.
   const claim = request.noAutomatedTests !== undefined ? { at: savedAt, looked: request.noAutomatedTests.looked } : draft !== undefined ? draft.noAutomatedTests : parent?.noAutomatedTests;
-  return { install, checks, noAutomatedTests: claim === undefined ? undefined : { at: claim.at, looked: [...claim.looked] }, proved: draft?.proved === true && draft.pending.length === 0 && sameTexts(draft.install, install) && sameTexts(draft.checks, checks), pending: draft?.pending };
+  return { install, checks, noAutomatedTests: claim === undefined ? undefined : { at: claim.at, looked: [...claim.looked] }, proved: draft?.proved === true && draft.pending.length === 0 && sameTexts(draft.install, install) && sameChecks(draft.checks, checks), pending: draft?.pending };
 }
 
 /** The same lines in the same order (what a run proved is exactly its own lines: an edited line was not). */
 const sameTexts = (a: ReadonlyArray<{ text: string }>, b: ReadonlyArray<{ text: string }>): boolean => a.length === b.length && a.every((line, index) => line.text === b[index]!.text);
+
+/** The same checks: the same text AND the same fields, limit included (a check whose kind, report path, test selection or time limit a person changed was not what the run proved). */
+const sameChecks = (draft: readonly DraftCheck[], now: readonly EnvironmentCheck[]): boolean =>
+  draft.length === now.length && draft.every((check, index) => check.text === now[index]!.text && sameCheckFields(check, now[index]!) && (check.timeoutSeconds ?? null) === (now[index]!.timeoutSeconds ?? null));
 
 export function refuseSelection(check: Pick<NonNullable<EnvironmentSaveRequest["checks"]>[number], "selectArgs" | "kind">, command: ReturnType<typeof refuseLine>, index: number): void {
   if (check.selectArgs === undefined) return;

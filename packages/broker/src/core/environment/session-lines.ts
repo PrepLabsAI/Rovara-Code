@@ -65,6 +65,10 @@ export function changeOf(base: BaseRecord, install: ReadonlyArray<{ text: string
   return same(base.lines.install, install) && same(base.lines.checks, checks) ? "same_as_saved" : "differs_from_saved";
 }
 
+/** The fields of a check that say WHAT it runs and reports (not its source, result, limit or baseline): two checks with the same text and these equal are the same check. */
+const CHECK_FIELDS = ["id", "label", "kind", "reportPath", "coveragePath", "sarifPath", "selectArgs"] as const;
+export const sameCheckFields = (a: object, b: object): boolean => CHECK_FIELDS.every((field) => JSON.stringify((a as Record<string, unknown>)[field] ?? null) === JSON.stringify((b as Record<string, unknown>)[field] ?? null));
+
 /** The saved record a run was pinned to, read again. A store fault or a row that does not read is `unreadable`, never "nothing saved". */
 export async function baseRecordOf(store: Pick<DocumentStore, "get">, scope: Omit<RunScope, "taskId">, repo: string, pin: RepoPin["base"]): Promise<BaseRecord> {
   if (pin === undefined) return { state: "none" };
