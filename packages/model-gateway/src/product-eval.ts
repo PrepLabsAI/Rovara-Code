@@ -309,13 +309,13 @@ export class ProductEvalStages {
     return undefined;
   }
 
-  /** The dollars (micros) this task has settled on the product meter: its own task row, nothing of another task, company or project. Reads only; 503 when the meter cannot be read. */
+  /** The dollars (micros) this task has settled on the product meter PLUS what its calls in flight still hold (their worst case, until they settle): its own task row, nothing of another task, company or project. The stage hold is on its own `eval.<id>` row, so it is not in this figure. Reads only; 503 when the meter cannot be read. */
   async spent(claims: TaskClaims): Promise<{ status: number; body: Record<string, unknown> }> {
     const context = this.#context; if (context === undefined) return UNAVAILABLE;
     try {
       const rows = await context.meter.read({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid });
       const task = rows.find((row) => row.item === "task");
-      return { status: 200, body: { costMicros: task === undefined ? 0 : Math.max(0, Math.floor(task.spentMicros)) } };
+      return { status: 200, body: { costMicros: task === undefined ? 0 : Math.max(0, Math.floor(task.spentMicros + task.reservedMicros)) } };
     } catch { return UNAVAILABLE; }
   }
 

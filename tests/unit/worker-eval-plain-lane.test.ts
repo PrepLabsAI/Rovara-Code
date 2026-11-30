@@ -102,12 +102,12 @@ describe.each(PRODUCT_PLAIN_ROWS)("the %s lane of the stage's hold egress", (row
     expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
     expect(g.plainSent()).toHaveLength(1);
   });
-  it("a call the caller stops reading before its settle leaves the cost unknown: the release says so and nothing more is sent", async () => {
+  it("a call the caller stops reading before its settle stops the stage (the gateway meters the call itself, so the release is NOT unknown) and nothing more is sent", async () => {
     const g = gateway(); const hold = await holdOf(g);
     for await (const event of hold.egress.forward(hold.scope, frameOf(row))) { if (event.kind === "head") break; }
     expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
     await hold.release({ calls: 1, costMicros: 0, unknown: false });
-    expect(g.releases()[0]).toMatchObject({ unknown: true });
+    expect(g.releases()[0]).toMatchObject({ unknown: false });
     expect(g.plainSent()).toHaveLength(1);
   });
   it("the product egress's own refusals reach the stage with fixed words and send nothing: another path, a query, a method, another row's frame, a wrong scope", async () => {
@@ -272,8 +272,8 @@ describe.each(PRODUCT_PLAIN_ROWS)("round 2 (%s): a queued call is re-checked aft
     expect(g.plainSent()).toHaveLength(1);
     for (const each of out) expect(settleOf(each)).toMatchObject({ class: "cap", refusal: "cap", costMicros: 0 });
     await hold.release({ calls: 1, costMicros: 0, unknown: false });
-    // the refused calls were never sent, so they are not counted: one call, cost unknown
-    expect(g.releases()[0]).toMatchObject({ calls: 1, unknown: true });
+    // the refused calls were never sent, so they are not counted: one call, and no unknown cost (the gateway metered it)
+    expect(g.releases()[0]).toMatchObject({ calls: 1, unknown: false });
   });
   it("F1: a release while calls are queued sends none of them", async () => {
     const g = gateway(slow(40)); const hold = await holdOf(g, 5, 1_000);
@@ -378,3 +378,55 @@ describe("round 2: every non-ok class fails the round at the exec, never a silen
       expect(g.plainSent()).toHaveLength(1);
     });
 });
+
+describe.each(PRODUCT_PLAIN_ROWS)("round 3 (%s): a lost unscoped call stops the stage but never books the approved hold again", (row) => {
+  const slow = (ms = 40): Answer => async () => { await new Promise(resolve => setTimeout(resolve, ms)); return OK(); };
+
+  it("M1: one call sent and a queued one aborted before sending: the release says one call and unknown false, and nothing more goes out", async () => {
+    const g = gateway(slow()); const hold = await holdOf(g, 5, 1_000);
+    const stop = new AbortController();
+    const first = events(hold, frameOf(row));
+    const queued = events(hold, frameOf(row), hold.scope, stop.signal).then(out => ({ out }), (error: unknown) => ({ error }));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    stop.abort();
+    expect(settleOf(await first).class).toBe("ok");
+    expect("error" in await queued).toBe(true);
+    expect(g.plainSent()).toHaveLength(1);
+    // the stage stops (nothing more is sent), and the hold is released as it is
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
+    await hold.release({ calls: 1, costMicros: 0, unknown: false });
+    expect(g.releases()).toEqual([{ scope: SCOPE, calls: 1, costMicros: 0, unknown: false }]);
+  });
+  it("M1: a call the caller stops reading mid-answer (sent, cost metered by the gateway itself) stops the stage and the release still says unknown false, even when the meter reports unknown", async () => {
+    const g = gateway(); const hold = await holdOf(g, 5, 1_000);
+    for await (const event of hold.egress.forward(hold.scope, frameOf(row))) { if (event.kind === "head") break; }
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
+    await hold.release({ calls: 1, costMicros: 0, unknown: true });
+    expect(g.releases()).toEqual([{ scope: SCOPE, calls: 1, costMicros: 0, unknown: false }]);
+    expect(g.plainSent()).toHaveLength(1);
+  });
+  it("M1: through the stage's meter, a call that runs past the call deadline is cut, stops the stage, and the release is unknown false (the gateway meters the call; the hold is not booked on top)", async () => {
+    const g = gateway(slow(300));
+    const reservation = (await createEvalMeter(accessOf(g), { callTimeoutMs: 30 }).reserve({ approval: grant, calls: 3, costMicros: 300 }))!;
+    const result = await reservation.call(frameOf(row));
+    expect(result.class).toBe("provider_error");
+    await reservation.close();
+    expect(g.releases()).toHaveLength(1);
+    expect(g.releases()[0]).toMatchObject({ unknown: false });
+  });
+  it("M1: a stage that used a scoped (Gemini) call keeps the old rule: a lost scoped call is unknown", async () => {
+    const g = gateway(); const hold = await holdOf(g, 5, 1_000);
+    for await (const event of hold.egress.forward(hold.scope, geminiFrame())) { if (event.kind === "head") break; }
+    await hold.release({ calls: 1, costMicros: 0, unknown: false });
+    expect(g.releases()[0]).toMatchObject({ unknown: true });
+  });
+  it("M2: $1 approved at $0.40 a call: at most two calls go out when the gateway's meter is written before each answer ends", async () => {
+    const g = gateway(OK, { spent: (calls) => calls * 400_000 });
+    const hold = await holdOf(g, 10, 1_000_000);
+    const classes: string[] = [];
+    for (let i = 0; i < 5; i++) classes.push(settleOnce(await events(hold, frameOf(row))));
+    expect(classes).toEqual(["ok", "ok", "cap", "cap", "cap"]);
+    expect(g.plainSent()).toHaveLength(2);
+  });
+});
+const settleOnce = (list: ModelEgressEvent[]): string => settleOf(list).class;

@@ -517,4 +517,22 @@ describe("PRODUCT-AI S3 round 2: /v1/product/eval/spent tells the worker what th
     const plain = await productGateway({});
     expect((await spentOf(plain.deps)).status).toBe(404);
   });
+  it("round 3 (M2): the call's meter write lands BEFORE its answer ends (a reader of /spent the moment the answer ends sees it), and open holds count as spent", async () => {
+    const g = await bound();
+    const order: string[] = [];
+    const settle = g.productMeter.settle.bind(g.productMeter);
+    g.productMeter.settle = (async (...args: Parameters<typeof settle>) => { order.push("settle"); return settle(...args); });
+    const sink = new MemorySink();
+    const end = sink.end.bind(sink);
+    sink.end = () => { order.push("end"); end(); };
+    await handleGateway(g.deps, { method: "POST", url: OPENAI_CHAT, headers: { "content-type": "application/json", "x-api-key": mint() }, body: (async function* () { yield Buffer.from(JSON.stringify(chat)); })() }, sink);
+    expect(sink.status).toBe(200);
+    expect(order.indexOf("settle")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("settle")).toBeLessThan(order.indexOf("end"));
+    expect((await spentOf(g.deps)).json).toEqual({ costMicros: 20 });
+    // a call still in flight (its hold open) counts: the figure never drops below what could be spent
+    const held = await g.productMeter.reserve({ scope: productScope, caps: { task: 1e9, projectMonth: 1e9, companyMonth: 1e9 }, estimateMicros: 300 });
+    expect(held.ok).toBe(true);
+    expect((await spentOf(g.deps)).json).toEqual({ costMicros: 320 });
+  });
 });

@@ -232,7 +232,11 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
   function stageHold(scope: string, heldCalls: number, heldCost: number): EvalModelHold {
     const handle = Object.freeze({}) as unknown as ModelEgressScope;
     let forwarded = 0; let known = 0; let unknown = false; let stopped = false; let released = false; let open = 0;
+    // PRODUCT-AI S3 round 3 (M1): the stage's own (scoped) calls are charged by the stage's hold, so a lost cost there keeps the whole hold (`unknown`). An unscoped lane call (Bedrock, the plain-token rows) is charged by the gateway
+    // itself, spend-first, on the real rows: a lost one only STOPS the stage. Reporting it as unknown would make the gateway book the whole approved hold again on top of the real spend.
+    let scopedForwarded = 0; let laneUsed = false;
     const lost = (): EvalGatewayUnknownCost => { unknown = true; return new EvalGatewayUnknownCost(); };
+    const laneLost = (): EvalGatewayUnknownCost => { stopped = true; return new EvalGatewayUnknownCost(); };
 
     // RF-5: Bedrock calls (and, PRODUCT-AI S3, the plain-token rows') go one at a time (the gateway admits one call in flight per company and source; a second at once would read `busy`, which is a cap refusal and would make the round Not run).
     let laneTurn: Promise<void> = Promise.resolve();
@@ -249,23 +253,25 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
     /** One unscoped product call (Bedrock, OpenAI, OpenRouter, Anthropic), outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), checked again AFTER waiting for the previous call and after the dollar read (a queued call never goes out behind a lost cost or a release), the same unknown-cost rule (no settle: unknown), and a non-ok or overrun settle stops the stage. */
     async function* laneCall(lane: { readonly egress: ModelEgress; readonly wire: ModelEgressFamily }, input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
       if (closed() || forwarded >= heldCalls) { yield* ownRefusal("cap", lane.wire); return; }
-      forwarded++; open++;
+      forwarded++; laneUsed = true;
       let delivered = false;
       const before = laneTurn;
       let next!: () => void;
       laneTurn = new Promise<void>(resolve => { next = resolve; });
       try {
         await before;
-        if (signal?.aborted === true) throw lost();
+        // Aborted while it waited: nothing was sent, so it is not counted and costs nothing.
+        if (signal?.aborted === true) { forwarded--; delivered = true; throw laneLost(); }
         // Nothing is sent when the stage closed while this call waited or the next call could pass the approved dollars: the call is not counted and its cost is not unknown.
         if (!(await canSend())) { stopped = true; forwarded--; delivered = true; yield* ownRefusal("cap", lane.wire); return; }
         for await (const event of lane.egress.forward(handle, input, signal === undefined ? undefined : { signal })) {
-          if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw lost(); delivered = true; stopped = stopped || stopsStage(event); }
+          if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw laneLost(); delivered = true; stopped = stopped || stopsStage(event); }
           yield event;
         }
       } finally {
-        open--; next();
-        if (!delivered) unknown = true;
+        next();
+        // A call that was sent and did not settle (cut, or the caller stopped reading): the gateway meters it itself; the stage stops.
+        if (!delivered) stopped = true;
       }
     }
 
@@ -288,7 +294,7 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
       // The #704 rule's second line, checked after the last await before sending: nothing more once the stage was released or
       // stopped (an overrun settle, an unknown cost), its held count is used, or its known spend reached the held cost.
       if (released || stopped || unknown || forwarded >= heldCalls || known >= heldCost) { yield* ownRefusal("cap", family); return; }
-      forwarded++; open++;
+      forwarded++; scopedForwarded++; open++;
       // Set when the settle is handed over. A caller that stops reading before it (the meter's own answer limit) leaves the
       // call's cost unknown here too, and its body is cancelled at once.
       let delivered = false; let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -372,7 +378,7 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
         const final = {
           calls: Math.max(theirs.calls, forwarded),
           costMicros: Math.max(theirs.costMicros, known),
-          unknown: theirs.unknown || unknown || open > 0,
+          unknown: (theirs.unknown && !(laneUsed && scopedForwarded === 0)) || unknown || open > 0,
         };
         if (!(await release(scope, final))) throw new Error("eval hold could not be released");
       },

@@ -125,12 +125,13 @@ describe("the Bedrock lane of the stage's hold egress", () => {
     expect(settleOf(await events(hold)).class).toBe("cap");
     expect(g.bedrockSent()).toHaveLength(1);
   });
-  it("a call the caller stops reading before its settle leaves the cost unknown: the release says so and nothing more is sent", async () => {
+  it("a call the caller stops reading before its settle stops the stage and the release says unknown false; nothing more is sent", async () => {
     const g = gateway(() => eventStream(BINARY)); const hold = await holdOf(g);
     for await (const event of hold.egress.forward(hold.scope, bedrockFrame())) { if (event.kind === "head") break; }
     expect(settleOf(await events(hold)).class).toBe("cap");
     await hold.release({ calls: 1, costMicros: 0, unknown: false });
-    expect(g.releases()[0]).toMatchObject({ unknown: true });
+    // round 3 (M1): the gateway meters a Bedrock call itself, spend-first, so a call the caller stopped reading stops the stage but is not an unknown cost (it would book the whole hold again)
+    expect(g.releases()[0]).toMatchObject({ unknown: false });
     expect(g.bedrockSent()).toHaveLength(1);
   });
   it("the product egress's own refusals reach the stage with fixed words and send nothing: a model ARN, a feature header, another operation, a query, a wrong scope", async () => {
