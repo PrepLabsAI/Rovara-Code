@@ -7,18 +7,6 @@ import nativeP0Config from "../../vitest.native-p0.config.js";
 import nightlyConfig from "../../vitest.nightly.config.js";
 import { moduleMockingFiles, nativeP0Files, nightlyOnlyFiles, postDeployFiles, sharedGroupNames, sharedModuleGroups } from "../support/vitest-shared-config.js";
 
-/** `npm test`'s configuration as a plain run builds it. A pull request's "the ones this change can reach" run sets ROVARA_NIGHTLY_TESTS=1 (ci.yml) and runs this file too whenever the change adds a test file, so the plain profile is built with it unset. */
-async function plainConfig(): Promise<typeof config> {
-  const previous = process.env.ROVARA_NIGHTLY_TESTS;
-  delete process.env.ROVARA_NIGHTLY_TESTS;
-  try {
-    vi.resetModules();
-    return (await import("../../vitest.config.js")).default;
-  } finally {
-    if (previous !== undefined) process.env.ROVARA_NIGHTLY_TESTS = previous;
-  }
-}
-
 describe("the test runner's configuration", () => {
   it("gives every test, CDK synths included, 60 seconds", () => {
     expect(config.test?.testTimeout).toBe(60_000);
@@ -34,14 +22,14 @@ describe("the test runner's configuration", () => {
     expect(nativeP0Config.test?.testTimeout).toBe(config.test?.testTimeout);
   });
 
-  it("leaves the nightly-only tests out of `npm test` and runs them, and nothing else, in the nightly profile", async () => {
+  it("leaves the nightly-only tests out of `npm test` and runs them, and nothing else, in the nightly profile", () => {
     expect(nightlyOnlyFiles).toContain("tests/unit/eval-question-simulation.test.ts");
     // #1236: the detectors' growth check runs nightly, and in a pull request only when the change reaches it.
     expect(nightlyOnlyFiles).toContain("tests/unit/worker-env-detect-growth.test.ts");
     // #1256: and the 256 KiB hostile-file sweep, split from worker-env-detect-hardening (whose fast checks run in every run).
     expect(nightlyOnlyFiles).toContain("tests/unit/worker-env-detect-redos.test.ts");
     expect(nightlyOnlyFiles).not.toContain("tests/unit/worker-env-detect-hardening.test.ts");
-    expect((await plainConfig()).test?.exclude).toEqual(expect.arrayContaining(nightlyOnlyFiles));
+    expect(config.test?.exclude).toEqual(expect.arrayContaining(nightlyOnlyFiles));
     expect(nightlyConfig.test?.include).toEqual([...nightlyOnlyFiles, ...postDeployFiles]);
     expect(nightlyConfig.test?.passWithNoTests).toBe(false);
     expect(nightlyConfig.test?.globalSetup).toEqual(config.test?.globalSetup);
