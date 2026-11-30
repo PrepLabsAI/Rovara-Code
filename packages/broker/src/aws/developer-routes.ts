@@ -68,6 +68,7 @@ import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type Machine
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { environmentRoute } from "./environment-routes.js";
+import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -2776,6 +2777,36 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
   }
 }
 
+/** The row `project.addresses.change` (its own row: NOT the website-approval row browser testing uses): a live owner or admin of THIS company, or this project's administrator, read now. */
+export async function mayChangeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, companyId: string | undefined, orgId: string, project: string): Promise<boolean> {
+  const membership = await deps.companies?.membershipOf?.(caller.developerId);
+  if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.addresses.change")) return true;
+  return grantMay(undefined, "project.addresses.change", { name: project, role: (await projectGrant(memberActions(deps), project, caller.developerId, orgId))?.role });
+}
+
+/** NETWORK-B: `GET .../addresses` (any member who may use the project), `POST .../addresses` and `POST .../addresses/remove` (a live company owner or admin, or the project's administrator). */
+async function routeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, action: "read" | "add" | "remove"): Promise<unknown> {
+  try {
+    const companyId = await resolveCompany(deps.companies, caller.developerId);
+    const project = decodeClientProjectName(rawProject);
+    const projects = await listProjects(deps, caller, companyId);
+    if (!projects.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
+    const orgId = requireNamedCompany(companyId);
+    const row = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, orgId, project) as { definition?: { network?: { allowedDomains?: unknown } } } | undefined;
+    const raw = row?.definition?.network?.allowedDomains;
+    const fileDomains = Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : [];
+    const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+    return await addressesRoute({
+      action, store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, fileDomains, personId: caller.developerId,
+      mayChange: () => mayChangeAddresses(deps, caller, companyId, orgId, project),
+      ...(action === "read" ? {} : { body: jsonBody(request) }),
+    });
+  } catch (error) {
+    if (error instanceof AgentXError) throw error;
+    throw agentXError("RUNTIME_UNAVAILABLE", "The project's allowed addresses are unavailable. Try again in a moment.");
+  }
+}
+
 /** No SDK or parser causes leave the hosted route. */
 async function routeMachineSize(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string): Promise<unknown> {
   try { return await checkedMachineSize(deps, caller, request, rawProject); }
@@ -3030,9 +3061,20 @@ async function routePersonProjectRegistration(deps: DeveloperRouteDependencies, 
   return deps.registerPersonProject(caller.developerId, companyId, jsonBody(request));
 }
 
+/** NETWORK-B: the project's allowed-address rows (`GET`/`POST .../addresses`, `POST .../addresses/remove`); undefined for any other path. */
+function routeAddressesRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const found = /^\/v1\/dev\/projects\/([^/]+)\/addresses(\/remove)?$/u.exec(url.pathname);
+  if (found === null) return undefined;
+  const byMethod: Record<string, "read" | "add" | "remove" | undefined> = { GET: found[2] === undefined ? "read" : undefined, POST: found[2] === undefined ? "add" : "remove" };
+  const action = Object.hasOwn(byMethod, request.method) ? byMethod[request.method] : undefined;
+  return action === undefined ? undefined : routeAddresses(deps, caller, request, found[1]!, action);
+}
+
 function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const projectResponse = routeDeveloperProjectAndWorkspaceRequest(deps, caller, request, url);
   if (projectResponse !== undefined) return projectResponse;
+  const addressesResponse = routeAddressesRequest(deps, caller, request, url);
+  if (addressesResponse !== undefined) return addressesResponse;
   if (request.method === "PUT" && url.pathname === "/v1/dev/me/name") return setMyName(deps, caller, request);
   if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
   const lessonsResponse = routeDeveloperLessonsRequest(deps, caller, request, url);

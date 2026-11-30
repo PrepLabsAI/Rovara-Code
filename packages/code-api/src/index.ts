@@ -6,6 +6,7 @@ export * from "./company-records.js";
 export * from "./environment.js";
 export * from "./errors.js";
 export * from "./package-key-words.js";
+export * from "./project-addresses.js";
 export * from "./events/index.js";
 export * from "./routes.js";
 export * from "./scopes.js";

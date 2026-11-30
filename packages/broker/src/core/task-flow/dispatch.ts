@@ -50,6 +50,7 @@ import type { TaskFlowDeps } from "./deps.js";
 import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project-registries/prepare.js";
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
+import { readEffectiveAddresses } from "../addresses/store.js";
 import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
@@ -522,7 +523,10 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   if (typeof forWorker === "string") return forWorker;
   // A Get ready session's clone-only preparation installs the company's private packages (its install lines then run offline from that cache); every other read-only preparation carries no registries.
   const installs = prepareInstallsCompanyPackages(spec);
-  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: (spec.payload["readOnly"] === true && !installs) || (spec.payload["phase"] === "clone" && features.includes(PREPARE_PHASES_FEATURE)), companyOnly: installs, features,
+  // NETWORK-B: the registry host check reads the project's whole list (its file's addresses plus the exact hosts a person allowed; a PATTERN a person typed never satisfies it). The S3 lift reads the project's FILE only: no address
+  // typed or allowed here can be an S3 name (addresses refuse them), so a bucket host reaches a machine only through the project's own reviewed file.
+  const addresses = await readEffectiveAddresses(deps.store, deps.companyId, rebuild.workspace.projectName, definition.network?.allowedDomains, { exactOnly: true });
+  const registries = await registriesForPrepare({ project: { ...definition, network: { ...definition.network, allowedDomains: addresses } }, companyId: deps.companyId, install: deps.projectRegistries, readOnly: (spec.payload["readOnly"] === true && !installs) || (spec.payload["phase"] === "clone" && features.includes(PREPARE_PHASES_FEATURE)), companyOnly: installs, features,
     // A task's own start (best-effort setup, sent only to a worker that takes it) and a Get ready session go on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
     bestEffort: installs || (spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE)),
     onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });

@@ -3,13 +3,16 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/setup-agent/agent.js";
-import { approvedHostsOf, hostAskDigest, hostDecisionRequestId, listHostAsks, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
+import { readAddresses } from "../../packages/broker/src/core/addresses/store.js";
+import { hostAskDigest, hostDecisionRequestId, listHostAsks, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import type { FakeWorld } from "../support/core-host-fakes.js";
 import { FAKE_COMPANY, RUN, post, setupWorld } from "../support/hosted-setup-world.js";
 
 const HOST = "deps.exampledeps.dev";
 const DECIDE = `${RUN}/host-decide`;
+/** The hosts on the project's allowed addresses (what Allow writes). */
+const allowedHostsOf = async (world: FakeWorld) => (await readAddresses(world.store, FAKE_COMPANY, "payments")).addresses.map((entry) => entry.host);
 const table = (world: FakeWorld) => ({ store: world.store, now: () => world.clock.now });
 
 async function seedRun(world: FakeWorld, project: string): Promise<string> {
@@ -43,9 +46,9 @@ describe("the website ask of a run that waited its 2 hours", () => {
     // An admin allows it (the run that asked is long gone): decided.
     const answered = await call(post(DECIDE, bodyFor(made.ask)), person("p-admin", FAKE_COMPANY, "admin"));
     expect(answered.status, answered.raw).toBe(200);
-    expect(await approvedHostsOf(table(world), FAKE_COMPANY, "payments")).toEqual([HOST]);
+    expect(await allowedHostsOf(world)).toEqual([HOST]);
     // The setup run again: the website is on the project's list, so the run needs no ask for it.
     const third = await seedRun(world, "payments");
-    expect((await requestHostAsk(table(world), { orgId: FAKE_COMPANY, project: "payments", host: HOST, taskId: third, projectDomains: await approvedHostsOf(table(world), FAKE_COMPANY, "payments") })).outcome).toBe("already_allowed");
+    expect((await requestHostAsk(table(world), { orgId: FAKE_COMPANY, project: "payments", host: HOST, taskId: third, projectDomains: await allowedHostsOf(world) })).outcome).toBe("already_allowed");
   });
 });
