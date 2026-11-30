@@ -29,8 +29,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.10": "7c0d277452d77c08d9b04ea8567aaa786680ecabb553c95b015f7308c4377d89",
   // 1.11 (COMPANY-MOVE part A): the eight rows for the company's own limits, rules, AI choice and lessons switch (`company.limits.read/save`, `company.rules.read/save`, `company.ai_source.read/save`, `company.learning_switch.read/save`; the four saves are `webAppOnly`). No new refusal code.
   "1.11": "00a4dec7c7256479861c4f85bbb7212189f836c247a41c2973a740ee2489cca3",
-  // 1.12 (SESSION-2): `environment.session.start` takes `continueOf` and `note` and answers `carried`; the run's read adds `continue`, `cost.earlierAiCents` and, per repository, `baseRevision`, `change` and `carriedFrom`; `startedFrom` gains `draft`. All additive and read tolerantly; an older Code refuses the new request members (the request is strict), so a client never starts a full run it calls Continue.
-  "1.12": "2058333a7b15083b32fc91e8d4bdb22150c72a6ce5d78deab32517d4dd9322bf",
+  // 1.12 (SESSION-2, then WRONG-CHECK readers in the same batch: the task reads and the proof index carry the self-check revisions and per-check criteria, all optional and tolerant; one bump for the whole batch, its line recomputed before release): `environment.session.start` takes `continueOf` and `note` and answers `carried`; the run's read adds `continue`, `cost.earlierAiCents` and, per repository, `baseRevision`, `change` and `carriedFrom`; `startedFrom` gains `draft`. All additive and read tolerantly; an older Code refuses the new request members (the request is strict), so a client never starts a full run it calls Continue.
+  "1.12": "9699735c9979c149b70fa7733744b6c7c1af22795a4466158092c7a912ae90f5",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
