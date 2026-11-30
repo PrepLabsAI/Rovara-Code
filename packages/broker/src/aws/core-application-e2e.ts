@@ -10,8 +10,8 @@ import { createApplicationPublicationFence } from "../core/e2e/publication-fence
 import { readProjectReadyE2ERuntimes, runtimeRowReader } from "../core/e2e/runtime-readiness.js";
 import { readAccountRegistryEntries } from "../core/e2e/account-registry.js";
 import { acceptStep } from "../core/task-flow/stage-machine.js";
-import { RENEWAL_FAILED_REASON, accountsNeedRenewal, recordSignIns, renewAfterPassedRound, renewWithSnapshot, signInOutcomes, type BrowserRenewalDeps } from "../core/setup-agent/browser-testing-renewal.js";
-import { readPaused } from "../core/setup-agent/browser-testing-state.js";
+import { RENEWAL_FAILED_REASON, accountsNeedRenewal, recordSignIns, renewAfterPassedRound, renewWithSnapshot, signInOutcomes, type BrowserRenewalDeps } from "../core/browser-testing/renewal.js";
+import { readPaused } from "../core/browser-testing/state.js";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { dispatchRowItem } from "../core/task-flow/dispatch-rows.js";
 import { readTask, workspaceOperations } from "../core/task-flow/reads.js";

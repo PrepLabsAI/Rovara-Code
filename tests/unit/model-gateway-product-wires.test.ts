@@ -1,13 +1,16 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { caps as agentCaps, mint, now, scope as agentScope, sse } from "./model-gateway-fixture.js";
+import { caps as agentCaps, MemorySink, mint, now, scope as agentScope, sse } from "./model-gateway-fixture.js";
 import { change, cid, iss, maintainer, pid, productCall, productGateway, productScope, storeKit, PRODUCT_COMPANY_OWNER } from "./model-gateway-product-fixture.js";
 import { openRouterRows } from "./model-gateway-openrouter-rows.js";
 import { PRODUCT_KEY_REFUSED, PRODUCT_NOT_SET_UP, PRODUCT_PROVIDER_QUOTA, PRODUCT_PROVIDER_REFUSED, type ProductKeySource } from "../../packages/model-gateway/src/product-route.js";
 import { createProductCaps } from "../../packages/model-gateway/src/product-route.js";
 import type { CapsSource } from "../../packages/model-gateway/src/caps.js";
-import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
+import { PRODUCT_MODEL_UNPRICED, PRODUCT_OPENROUTER_TEXT_ONLY } from "../../packages/model-gateway/src/guard.js";
+import { EVAL_SPENT_PATH, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
+import { handleGateway, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
+import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
 import { guardOpenAiResponses, PRODUCT_RESPONSES_REFUSED } from "../../packages/model-gateway/src/product-openai.js";
 import { guardOpenAi, OPENAI_IMAGE_HOLD_TOKENS } from "../../packages/model-gateway/src/learning-openai.js";
 import { LEARNING_OWNER, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider } from "../../packages/model-gateway/src/product-keys.js";
@@ -278,6 +281,24 @@ describe("openrouter entry", () => {
     }
     expect(reserve).not.toHaveBeenCalled(); expect(w.calls).toHaveLength(0);
   });
+  it("PRODUCT-AI S3: a text-part array or an image on the OpenRouter wire is refused in ONE fixed word (not the generic refusal), before any hold; a plain string still goes", async () => {
+    const rows = await openRouterRows([ROUTER], { now });
+    const w = world(() => ({ status: 200, body: chatAnswer() }));
+    const g = await gateway({ openrouter: {} }, w, { openRouter: rows });
+    const reserve = vi.spyOn(g.productMeter, "reserve");
+    for (const content of [[{ type: "text", text: "hi" }], [{ type: "image_url", image_url: { url: dataUrl } }], [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url: dataUrl } }], []]) {
+      const sink = await productCall(g.deps, OPENROUTER_CHAT, { ...body, messages: [{ role: "user", content }] });
+      expect(sink.status, JSON.stringify(content).slice(0, 60)).toBe(400);
+      expect(sink.text()).toContain(PRODUCT_OPENROUTER_TEXT_ONLY);
+    }
+    // The generic word stays for every other refusal on the wire (a free model, an unknown field).
+    expect((await productCall(g.deps, OPENROUTER_CHAT, { ...body, seed: 1 })).text()).not.toContain(PRODUCT_OPENROUTER_TEXT_ONLY);
+    expect(reserve).not.toHaveBeenCalled(); expect(w.calls).toHaveLength(0);
+    expect((await productCall(g.deps, OPENROUTER_CHAT, body)).status).toBe(200);
+    // The OpenAI wire still takes text parts and images (the word is OpenRouter's alone).
+    const openai = await gateway({ openai: {} }, world(() => ({ status: 200, body: chatAnswer() })));
+    expect((await productCall(openai.deps, OPENAI_CHAT, { ...chat, messages: [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url: dataUrl } }] }] })).status).toBe(200);
+  });
   it("is not mounted without the live list (no list, no OpenRouter calls) and answers insufficient credits as used-up quota, free", async () => {
     const w = world(() => ({ status: 402, body: (async function* () { yield Buffer.from("{}"); })() }));
     const none = await gateway({ openrouter: {} }, w);
@@ -438,5 +459,80 @@ describe("as deployed (the install's charge receipts on)", () => {
       const receipt = settle.mock.calls.at(-1)![0].receipt;
       expect(receipt).toMatchObject({ billing: "external_provider", source: { kind: "company_key", id: `src_${provided}`, provider: provided }, model: { provider: provided }, status: "final" });
     }
+  });
+});
+
+describe("PRODUCT-AI S3: the eval stage's connected test counts a mounted plain-token wire (their eval rows exist now)", () => {
+  async function stagesWith(wired: Wired, transports: { openai?: ProviderTransport; openrouter?: ProviderTransport; anthropic?: ProviderTransport }) {
+    const kit = storeKit();
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals(kit.store, () => now), budget: storedEvalBudget(kit.store), now: () => now });
+    await productGateway({ kit, keys: keySource(kit.store, wired), connect: false, evalStages: stages, chatTransports: transports });
+    return stages;
+  }
+  const live = () => new AbortController().signal;
+  const t = world(() => ({ status: 200, body: chatAnswer() })).transport;
+  it("a project with only its own OpenAI, OpenRouter or Anthropic source is connected when that wire is mounted, and not when it is not", async () => {
+    // OpenRouter is mounted only with its live list; the stage test covers the two wires that need no list.
+    for (const provider of ["openai", "anthropic"] as const) {
+      expect(await (await stagesWith({ [provider]: {} }, { [provider]: t })).connected({ iss, cid, pid }, live()), provider).toBe(true);
+      expect(await (await stagesWith({ [provider]: {} }, {})).connected({ iss, cid, pid }, live()), `${provider} not mounted`).toBe(false);
+    }
+    // A source of another provider than the mounted wire does not count.
+    expect(await (await stagesWith({ anthropic: {} }, { openai: t })).connected({ iss, cid, pid }, live())).toBe(false);
+  });
+  it("a project with no source at all is not connected, and an aborted read throws", async () => {
+    const stages = await stagesWith({}, { openai: t, anthropic: t });
+    expect(await stages.connected({ iss, cid, pid }, live())).toBe(false);
+    const stop = new AbortController(); stop.abort();
+    await expect(stages.connected({ iss, cid, pid }, stop.signal)).rejects.toThrow();
+  });
+});
+
+describe("PRODUCT-AI S3 round 2: /v1/product/eval/spent tells the worker what this task has settled on the product meter", () => {
+  async function spentOf(deps: GatewayDependencies, token = mint(), path = EVAL_SPENT_PATH, method = "POST") {
+    const sink = new MemorySink();
+    await handleGateway(deps, { method, url: path, headers: { "content-type": "application/json", "x-api-key": token }, body: (async function* () { yield Buffer.from("{}"); })() }, sink);
+    return { status: sink.status, json: (() => { try { return JSON.parse(sink.text()) as Record<string, unknown>; } catch { return {}; } })() };
+  }
+  async function bound() {
+    const kit = storeKit();
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals(kit.store, () => now), budget: storedEvalBudget(kit.store), now: () => now });
+    const w = world(() => ({ status: 200, body: chatAnswer() }));
+    const g = await productGateway({ kit, keys: keySource(kit.store, { openai: {} }), connect: false, evalStages: stages, chatTransports: { openai: w.transport } });
+    return g;
+  }
+  it("reads zero before any call, then the task's settled product spend (the same figure the meter holds), for this task only", async () => {
+    const g = await bound();
+    expect(await spentOf(g.deps)).toEqual({ status: 200, json: { costMicros: 0 } });
+    expect((await productCall(g.deps, OPENAI_CHAT, chat)).status).toBe(200);
+    expect(await spentOf(g.deps)).toEqual({ status: 200, json: { costMicros: 20 } });
+    expect((await rowsOf(g.productMeter)).find((r) => r.item === "task")!.spentMicros).toBe(20);
+    // another task of the same project sees none of it
+    expect((await spentOf(g.deps, mint({ tid: "another-task" }))).json).toEqual({ costMicros: 0 });
+  });
+  it("needs a task token, is a POST control only, and does not exist without eval stages", async () => {
+    const g = await bound();
+    expect((await spentOf(g.deps, "not-a-token")).status).toBe(401);
+    expect((await spentOf(g.deps, mint(), `${EVAL_SPENT_PATH}?x=1`)).status).toBe(404);
+    const plain = await productGateway({});
+    expect((await spentOf(plain.deps)).status).toBe(404);
+  });
+  it("round 3 (M2): the call's meter write lands BEFORE its answer ends (a reader of /spent the moment the answer ends sees it), and open holds count as spent", async () => {
+    const g = await bound();
+    const order: string[] = [];
+    const settle = g.productMeter.settle.bind(g.productMeter);
+    g.productMeter.settle = (async (...args: Parameters<typeof settle>) => { order.push("settle"); return settle(...args); });
+    const sink = new MemorySink();
+    const end = sink.end.bind(sink);
+    sink.end = () => { order.push("end"); end(); };
+    await handleGateway(g.deps, { method: "POST", url: OPENAI_CHAT, headers: { "content-type": "application/json", "x-api-key": mint() }, body: (async function* () { yield Buffer.from(JSON.stringify(chat)); })() }, sink);
+    expect(sink.status).toBe(200);
+    expect(order.indexOf("settle")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("settle")).toBeLessThan(order.indexOf("end"));
+    expect((await spentOf(g.deps)).json).toEqual({ costMicros: 20 });
+    // a call still in flight (its hold open) counts: the figure never drops below what could be spent
+    const held = await g.productMeter.reserve({ scope: productScope, caps: { task: 1e9, projectMonth: 1e9, companyMonth: 1e9 }, estimateMicros: 300 });
+    expect(held.ok).toBe(true);
+    expect((await spentOf(g.deps)).json).toEqual({ costMicros: 320 });
   });
 });

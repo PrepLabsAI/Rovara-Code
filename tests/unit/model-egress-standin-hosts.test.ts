@@ -2,7 +2,7 @@
 // Batch 17: the batch-16 form of these cases (#984 adds the narrow Google Vertex AI group, owner decision 2026-11-17); the test-round case that read modelHostBlockList / findRedirectEscapes /
 // builtinModelCatalog stays dropped (owner DEC 254zzz24).
 import { describe, expect, it } from "vitest";
-import { hostAlreadyAllowed, refuseSetupHost } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { hostAlreadyAllowed, refuseSetupHost } from "../../packages/broker/src/core/environment/host-refusal.js";
 
 describe("Google hosts and the default allow list (batch 16: #984 adds the narrow Google Vertex AI group, owner decision 2026-11-17)", () => {
   const vertexHost = "us-central1-aiplatform.googleapis.com";

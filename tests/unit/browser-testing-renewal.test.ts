@@ -1,6 +1,5 @@
 // Browser testing, Lane B (owner decision 421, MUST): the 90-day expiry renewal of the test accounts, the first failed sign-in read as a setup fault, and the per-account result of the first real check.
 // A project approved through the page writes its accounts once; without renewal every company's browser checks would stop signing in on day 90.
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -11,12 +10,12 @@ import { accountDefinitionRow, accountLatestRow, e2eAccountDefinitionKey, e2eAcc
 import { readAccountRegistryEntries } from "../../packages/broker/src/core/e2e/account-registry.js";
 import {
   RENEWAL_FAILED_REASON, accountsNeedRenewal, planAccountRenewals, recordSignIns, renewAfterPassedRound, renewWithSnapshot, signInOutcomes, type BrowserRenewalDeps,
-} from "../../packages/broker/src/core/setup-agent/browser-testing-renewal.js";
-import { BROWSER_SIGNIN_SK_PREFIX, browserStateKey } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
-import { readApproved } from "../../packages/broker/src/core/setup-agent/browser-testing-proposal.js";
+} from "../../packages/broker/src/core/browser-testing/renewal.js";
+import { BROWSER_SIGNIN_SK_PREFIX, browserStateKey } from "../../packages/broker/src/core/browser-testing/state.js";
+import { readApproved } from "../../packages/broker/src/core/browser-testing/proposal.js";
 import { E2E_OWNER_SENTENCES } from "../../packages/broker/src/e2e/owner-sentences.js";
-import { FAKE_COMPANY } from "../support/core-host-fakes.js";
-import { browserGet, browserPost, browserWorld, storeWith } from "../support/browser-testing-world.js";
+import { BROWSER_REPOSITORY, memoryObjects, seedApprovedBrowserTesting, storeWith } from "../support/browser-testing-world.js";
+import { FAKE_COMPANY, createFakeWorld } from "../support/core-host-fakes.js";
 import { NOW, binding, planFixture, snapshotOf, webApiRow } from "../support/e2e-application-plan-fixtures.js";
 import { evaluateApplicationPlanApproval } from "../../packages/broker/src/e2e/application-plan-approval.js";
 import type { E2EAccountRegistryEntry } from "../../packages/broker/src/e2e/application-account-registry.js";
@@ -31,21 +30,19 @@ const APPLICATION = "@agentx/accounts-web-fixture";
 const PROFILES = ["orders-viewer", "orders-owner", "orders-owner-b"];
 const pairs = PROFILES.map((profileId) => ({ applicationId: APPLICATION, profileId }));
 
-/** A company with browser testing approved on the accounts app: its three accounts written at approval time, expiring in 90 days. */
+/** A company with browser testing approved on the accounts app: its three accounts written at approval time, expiring in 90 days (seeded as the approval wrote them: `seedApprovedBrowserTesting`). */
 async function approvedWorld() {
-  const w = await browserWorld({ snapshot: () => ACCOUNTS });
-  await w.refresh();
-  expect((await w.call(browserPost("check", { requestId: randomUUID(), expectedDraftRevision: 1 }), w.owner)).status).toBe(200);
-  await w.passCheck();
-  const offer = (await w.offered(w.owner))!;
-  expect((await w.call(browserPost("decision", { requestId: offer.requestId, outcome: "approve", seen: { revision: offer.revision, artifactDigest: offer.artifactDigest } }), w.owner)).status).toBe(200);
-  const approvedAt = w.world.clock.now;
-  const row = (await w.world.store.get(projectRevisionKey(FAKE_COMPANY, "payments", 2)))!;
-  const approval = row["setupApproval"] as { proposalRef: string; proposalSha256: string; candidateDigest: string };
-  const approved = (await readApproved(w.objects, approval, { name: "demo", url: "https://github.com/example/demo.git", defaultBranch: "main" }, row["registeredBy"] as string))!;
+  const objects = memoryObjects();
+  const world = createFakeWorld({ objects });
+  const w = { world, objects };
+  const approvedAt = world.clock.now;
+  const seeded = await seedApprovedBrowserTesting({ store: world.store, objects, companyId: FAKE_COMPANY, project: "payments", snapshot: ACCOUNTS, approvedAt });
+  const approval = seeded.approval;
+  const row = (await world.store.get(projectRevisionKey(FAKE_COMPANY, "payments", 2)))!;
+  const approved = (await readApproved(objects, approval, BROWSER_REPOSITORY, row["registeredBy"] as string))!;
   /** The renewal's dependencies at `days` after the approval. */
-  const at = (days: number, store: DocumentStore = w.world.store): BrowserRenewalDeps => ({ store, companyId: FAKE_COMPANY, objects: w.objects, now: () => approvedAt + days * DAY, log: () => undefined });
-  const entries = async (options: { earlierFor?: () => boolean } = {}) => (await readAccountRegistryEntries({ store: w.world.store }, FAKE_COMPANY, "payments", pairs, options)).entries;
+  const at = (days: number, store: DocumentStore = world.store): BrowserRenewalDeps => ({ store, companyId: FAKE_COMPANY, objects, now: () => approvedAt + days * DAY, log: () => undefined });
+  const entries = async (options: { earlierFor?: () => boolean } = {}) => (await readAccountRegistryEntries({ store: world.store }, FAKE_COMPANY, "payments", pairs, options)).entries;
   return { w, approvedAt, approval, approved, at, entries };
 }
 type Approved = Awaited<ReturnType<typeof approvedWorld>>;
@@ -161,15 +158,13 @@ describe("renewing the test accounts' 90-day definitions (same definition, no ne
     expect((await planAccountRenewals(a.at(89), "payments", a.approved.snapshot, a.approval.proposalSha256)).accounts).toBe(3);
   });
 
-  it("a failed renewal is a served fault the page shows, and a later success clears it", async () => {
+  it("a failed renewal is a fault the state row keeps, and a later success clears it", async () => {
     const a = await approvedWorld();
     const failing = storeWith(a.w.world.store, { transact: async (): Promise<never> => { throw new Error("store down"); } });
     expect(await renewWithSnapshot(a.at(89, failing), "payments", a.approved.snapshot, a.approval.proposalSha256)).toEqual({ status: "failed" });
     expect((await a.w.world.store.get(browserStateKey(FAKE_COMPANY, "payments")))?.["renewalFault"]).toMatchObject({ code: "accounts-refresh-failed" });
-    expect(((await a.w.call(browserGet(), a.w.owner)).body as { faults: string[] }).faults).toContain("accounts-refresh-failed");
     expect(await renewWithSnapshot(a.at(89), "payments", a.approved.snapshot, a.approval.proposalSha256)).toEqual({ status: "renewed", accounts: 3 });
     expect((await a.w.world.store.get(browserStateKey(FAKE_COMPANY, "payments")))?.["renewalFault"]).toBeUndefined();
-    expect(((await a.w.call(browserGet(), a.w.owner)).body as { faults: string[] }).faults).not.toContain("accounts-refresh-failed");
   });
 
   it("a renewal that loses a race to another renewal plans again and writes once", async () => {
@@ -269,13 +264,13 @@ describe("how the first real sign-in went", () => {
     expect([...outcomes.entries()].sort()).toEqual([["mixed", "ok"], ["orders-owner", "ok"], ["orders-viewer", "refused"]]);
   });
 
-  it("is kept per kind of user and served by the page, 'not tried yet' (null) until a real check reports", async () => {
+  it("is kept per kind of user, nothing until a real check reports", async () => {
     const a = await approvedWorld();
     const deps = a.at(1);
-    const accounts = async () => ((await a.w.call(browserGet(), a.w.owner)).body as { accounts: Array<{ profileId: string; lastSignIn: { status: string } | null }> }).accounts;
-    expect((await accounts()).map((account) => account.lastSignIn)).toEqual([null, null, null]);
+    const rows = async () => await queryAll(a.w.world.store, { pk: projectPk(FAKE_COMPANY, "payments"), sk: { op: "beginsWith", prefix: BROWSER_SIGNIN_SK_PREFIX } });
+    expect(await rows()).toEqual([]);
     await recordSignIns(deps, "payments", new Map([["orders-owner", "ok" as const], ["orders-viewer", "refused" as const]]));
-    expect((await accounts()).map((account) => [account.profileId, account.lastSignIn?.status ?? null])).toEqual([["orders-viewer", "refused"], ["orders-owner", "ok"], ["orders-owner-b", null]]);
+    expect((await rows()).map((row) => [row["profileId"], row["status"]]).sort()).toEqual([["orders-owner", "ok"], ["orders-viewer", "refused"]]);
     expect((await queryAll(a.w.world.store, { pk: projectPk(FAKE_COMPANY, "payments"), sk: { op: "beginsWith", prefix: BROWSER_SIGNIN_SK_PREFIX } })).map((row) => row["profileId"]).sort()).toEqual(["orders-owner", "orders-viewer"]);
   });
 

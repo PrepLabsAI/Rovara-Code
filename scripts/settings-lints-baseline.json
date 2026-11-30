@@ -80,7 +80,7 @@
     "packages/broker/src/core-host/system-runs.ts": 1,
     "packages/broker/src/core/design-review/switch.ts": 4,
     "packages/broker/src/core/script-tokens/switch.ts": 1,
-    "packages/broker/src/core/setup-agent/eval-environment-source.ts": 2,
+    "packages/broker/src/core/eval-plan/eval-environment-source.ts": 2,
     "packages/broker/src/core/test-env/baseline-task.ts": 1,
     "packages/broker/src/core/test-env/draft.ts": 2,
     "packages/broker/src/core/test-env/environment.ts": 1,

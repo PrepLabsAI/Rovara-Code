@@ -13,7 +13,8 @@ import { EVAL_QUESTION_LIMIT } from "./eval-check.js";
 import { EvalCommandSchema, EvalPlanQuestionSchema, EvalReportPathSchema, evalCommandFingerprintOf } from "./eval-plan-record.js";
 import { EvalOutputShapeSchema } from "./eval-wrapper.js";
 import { sha256HexOf } from "./service-catalog-verify.js";
-import { VENDOR_FAMILIES, modelBelongsToFamily, type VendorFamily } from "./vendor-family.js";
+import { PRODUCT_FAMILIES, PRODUCT_ROWS, productFamilyOf, productPlainOf, type ProductJudgeFamily } from "./product-families.js";
+import { VENDOR_FAMILIES, modelBelongsToFamily } from "./vendor-family.js";
 
 /** The most suites one report offers, the most distinct question files one suite names (the broker reads each on confirm), and the per-question bounds a report may ask for. */
 export const EVAL_DISCOVERY_SUITES_MAX = 4;
@@ -46,19 +47,29 @@ export const EVAL_VERTEX_ROW = "vertex";
  * models of every vendor, so it names no vendor family: its pin family is the API shape's own word, and `modelBelongsToRow` accepts any model name some vendor family owns.
  */
 export const EVAL_BEDROCK_ROW = "bedrock";
-export const EVAL_PRODUCT_ROWS: Readonly<Record<string, VendorFamily | typeof EVAL_BEDROCK_ROW>> = Object.freeze({ [EVAL_PRODUCT_ROW]: "google", [EVAL_VERTEX_ROW]: "google", [EVAL_BEDROCK_ROW]: EVAL_BEDROCK_ROW });
+/** PRODUCT-AI S3: the OpenRouter row (the OpenAI wire on the project's own OpenRouter key). It serves models of every vendor, so, like Bedrock, its pin family is its own word. The OpenAI and Anthropic rows are named in the product family table. */
+export const EVAL_OPENROUTER_ROW = "openrouter";
+export const EVAL_PRODUCT_ROWS: Readonly<Record<string, ProductJudgeFamily>> = Object.freeze(Object.fromEntries(PRODUCT_ROWS.map((row) => [row, PRODUCT_FAMILIES[row].judgeFamily])));
 /**
  * RF-5, money: a Bedrock call is billed by AWS to the company's own account and counted by the gateway's per-call hold under the company cap. It is not on the eval's own cost line (that line reads 0 for Bedrock calls; the stage still
  * counts the calls). These are the words a person is told wherever that line is shown for a Bedrock eval. The owner's question on this line is open (DEFERRED RF-5-BEDROCK-COST-LINE); the words do not claim more than that.
  */
 export const EVAL_BEDROCK_COST_WORDS = "Bedrock calls are billed to your own AWS account and counted by the company's gateway cap.";
-/** Whether a model name is one this row's API serves: one vendor family's for a Google row, any vendor family's for the Bedrock row. */
-const modelBelongsToRow = (model: unknown, family: VendorFamily | typeof EVAL_BEDROCK_ROW): boolean => (family === EVAL_BEDROCK_ROW ? VENDOR_FAMILIES.some(vendor => modelBelongsToFamily(model, vendor)) : modelBelongsToFamily(model, family));
+/**
+ * PRODUCT-AI S3, money: a call on the OpenAI, OpenRouter or Anthropic row is billed by the provider to the project's own key and counted per call by the gateway under the app-test AI limit (spend-first, outside the stage's own cost line, which reads 0 for it,
+ * as Bedrock's does). The words a person is told wherever an eval's approval sentence is shown for such a row; Bedrock keeps its own (RF-5). Every other row has none.
+ */
+export const evalOwnKeyCostWords = (row: unknown): string | undefined => {
+  if (row === EVAL_BEDROCK_ROW) return EVAL_BEDROCK_COST_WORDS;
+  const spec = productPlainOf(row);
+  return spec === undefined ? undefined : `${spec.label} calls are billed to this project's own ${spec.label} key and counted by the app-test AI limit.`;
+};
+/** Whether a model name is one this row's API serves: one vendor family's for a Google, OpenAI or Anthropic row, any vendor family's for a row that serves every vendor (Bedrock, OpenRouter). */
+const modelBelongsToRow = (model: unknown, family: ProductJudgeFamily): boolean => (family === EVAL_BEDROCK_ROW || family === EVAL_OPENROUTER_ROW ? VENDOR_FAMILIES.some(vendor => modelBelongsToFamily(model, vendor)) : modelBelongsToFamily(model, family));
 /** L4-T3: the words a person knows each row by. A row this install cannot run has no label (the card then says nothing about a provider). */
-const EVAL_PRODUCT_ROW_LABELS: Readonly<Record<string, string>> = Object.freeze({ [EVAL_PRODUCT_ROW]: "Google Gemini", [EVAL_VERTEX_ROW]: "Vertex AI", [EVAL_BEDROCK_ROW]: "Amazon Bedrock" });
-export const evalProductRowLabel = (row: unknown): string | undefined => (typeof row === "string" && Object.hasOwn(EVAL_PRODUCT_ROW_LABELS, row) ? EVAL_PRODUCT_ROW_LABELS[row] : undefined);
+export const evalProductRowLabel = (row: unknown): string | undefined => productFamilyOf(row)?.label;
 /** The rows a setup draft may name for its eval's provider. Absent is `gemini`. */
-export const EVAL_DRAFT_PROVIDERS = ["gemini", "vertex", "bedrock"] as const;
+export const EVAL_DRAFT_PROVIDERS = PRODUCT_ROWS;
 export type EvalDraftProvider = (typeof EVAL_DRAFT_PROVIDERS)[number];
 /**
  * The project and location a sandbox client of a `vertex` eval row is told (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`). They are Rovara's, never the customer's: the worker does not know the connected ones, and the
@@ -68,7 +79,7 @@ export type EvalDraftProvider = (typeof EVAL_DRAFT_PROVIDERS)[number];
 export const EVAL_VERTEX_PLACEHOLDER = Object.freeze({ projectId: "rovara-eval-project", location: "rovara-eval1" });
 /** The route every eval model call takes: the gateway's product route, on the customer's own connected key (DEC 240b, 253k). */
 export const EVAL_PRODUCT_ROUTE = "gateway";
-const familyOfRow = (row: string): VendorFamily | typeof EVAL_BEDROCK_ROW | undefined => (Object.hasOwn(EVAL_PRODUCT_ROWS, row) ? EVAL_PRODUCT_ROWS[row] : undefined);
+const familyOfRow = (row: string): ProductJudgeFamily | undefined => (Object.hasOwn(EVAL_PRODUCT_ROWS, row) ? EVAL_PRODUCT_ROWS[row] : undefined);
 
 /** DEC 253q: the eval's judge as the setup run names it: a rule (exact match and the like: no model) or a model and its exact version, each with the file that holds its scoring rule or prompt. */
 export const EvalJudgeSchema = z.discriminatedUnion("kind", [

@@ -9,7 +9,7 @@
 import { queryAll, type DocumentStore } from "@agentx/contracts";
 import { PROJECT_SECRET_WORDS, type EnvironmentLine } from "@preplabsai/rovara-code-api";
 import type { EnvironmentRevision } from "@preplabsai/rovara-code-api";
-import { setupPartition } from "../setup-agent/keys.js";
+import { setupPartition } from "../environment/keys.js";
 import { copySource } from "./session-lines.js";
 import { invalid, type EnvironmentWrite } from "./save.js";
 

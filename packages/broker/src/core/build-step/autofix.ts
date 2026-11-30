@@ -27,7 +27,7 @@ import { commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/sta
 import { iso, log } from "../task-flow/support.js";
 import { toDocument } from "../task-flow/records.js";
 import { startChecksRerun, startReview } from "./start.js";
-import { setupOutcomeFacts } from "../setup-agent/outcome.js";
+import { setupOutcomeFacts } from "../prepare/outcome.js";
 
 /** One more automatic round: a coding run, the checks and two reviews. A deliberately high figure; the cap is checked against spend plus this. It is the most a round is ever estimated at: see `fitRoundEstimateUsd`. */
 export const AUTOFIX_ROUND_ESTIMATE_USD = 3;

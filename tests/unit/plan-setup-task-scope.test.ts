@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { EVAL_NOT_READ_LINE } from "@agentx/contracts";
 import { GENERAL_FAKES_MAX_SERVICES, canonicalPlanJson, createCandidateManifest, createWorkflowSnapshot, generalFakesPayloadOf, type GeneralFakesSetting, type PlanSetupChangeItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { approvedCodingPlan } from "../../packages/broker/src/core/build-step/plan-input.js";
-import { fakesFor, flagUnplannedMocks, isUnplannedMock, mockFactsOf, mockPrLines, mocksInPlay, plannedMocksOf, type MockSourceFacts } from "../../packages/broker/src/core/setup-agent/plan-setup.js";
+import { fakesFor, flagUnplannedMocks, isUnplannedMock, mockFactsOf, mockPrLines, mocksInPlay, plannedMocksOf, type MockSourceFacts } from "../../packages/broker/src/core/plan/plan-setup.js";
 import { assessRisk, type RiskInput } from "../../packages/broker/src/core/proof/risk.js";
 import { rovaraStatusLines, evalSetupSection, setupChangeSection } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import { planDocument } from "../support/plan-documents.js";

@@ -16,7 +16,7 @@ import { testOwnerPrincipal } from "../support/test-owner.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { createCoreHostApp, coreTaskMarkKey, coreTaskMarkOf, type CoreHostApp, type CoreTaskMark } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import { setupCheckRecordItem } from "../../packages/broker/src/core/setup-agent/check.js";
+import { setupCheckRecordItem } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, isCoreTask, isCoreWorkspace, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { ROUTES, TaskListRowStatusSchema, routeIdOf } from "@preplabsai/rovara-code-api";
 import { workspaceOwner } from "../../packages/broker/src/aws/admin-reads.js";

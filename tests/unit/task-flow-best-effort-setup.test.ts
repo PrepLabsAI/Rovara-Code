@@ -3,8 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { PREPARE_BEST_EFFORT_FEATURE, WORKER_INVOCATION_FEATURES, projectMetaKey, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { readOutcome } from "../../packages/broker/src/services/callbacks.js";
-import { buildSetupCheck, relayCheck } from "../../packages/broker/src/core/setup-agent/check.js";
-import { prepareLinesOf, setupOutcomeFacts, setupOutcomeNotice } from "../../packages/broker/src/core/setup-agent/outcome.js";
+import { buildSetupCheck, relayCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
+import { prepareLinesOf, setupOutcomeFacts, setupOutcomeNotice } from "../../packages/broker/src/core/prepare/outcome.js";
 import { readTask, taskViewOf, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -40,7 +40,7 @@ async function finishPrepare(h: Harness, workspaceId: string, result: unknown) {
 describe("a person's failed setup check does not refuse a start", () => {
   it("the check fails (strict: PREPARATION_FAILED, status failed) and the start still goes through", async () => {
     const { h } = await world();
-    const { setupStateOf } = await import("../../packages/broker/src/core/setup-agent/check.js");
+    const { setupStateOf } = await import("../../packages/broker/src/core/workspace/task-less-check.js");
     const own = buildSetupCheck(h.deps, { project: "payments", revision: 1, startedBy: "local-owner", requestId: newRequestId(), candidate: false });
     expect((await h.store.transact(own.items)).applied).toBe(true);
     await relayCheck(h.deps, own);

@@ -13,7 +13,7 @@
 import { routeNotServed, errorBody, AgentXError, INTAKE_WAIT_REASON_WORDS, IntakeDismissBodySchema, IntakeStartBodySchema, WikiProjectSchema, agentXError, type IntakeWaitingList, type OrgId } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 /** What the routes need of the company's hosted intake (aws/hosted-intake.ts `HostedIntake` is this). */

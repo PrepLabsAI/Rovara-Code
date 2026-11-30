@@ -21,11 +21,10 @@ import {
   type WorkflowDecisionRequest,
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, setupChangeLines } from "@agentx/contracts";
+import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema } from "@agentx/contracts";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
-import { setupHostItems } from "./setup-host-items.js";
 import { setupAskItems } from "./setup-ask-items.js";
 import { createDecisionGate } from "../core/decisions/approval-gate.js";
 import { CARD_REFUSAL_OF_GATE } from "../core/decisions/performer.js";
@@ -58,6 +57,7 @@ import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
 import { APPROVAL_PROOF_METHOD, issueApprovalProof, issueKnownFailingApprovalProof, type HostedChatApproval, type ApprovalProofInput } from "./hosted-approvers.js";
 import type { ChatThreads } from "./chat-threads.js";
+import { setupChangeLines } from "@agentx/contracts";
 
 /** The company's own records of its people, as the broker keeps them. A read that fails throws (the caller refuses); `undefined` is "none". */
 export interface DeployedPeople {
@@ -397,8 +397,6 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       }
       // An older task past the bound is not shown here (it is still decided on its own page); the log says the listing was cut.
       if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
-      // The websites a setup run asked for: only the people who may decide one (a company owner or admin) are shown the card.
-      items.push(...await setupHostItems({ store: deps.store, now: nowMs }, companyId, roleMay(viewer.role, "project.setup.website"), log));
       // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects.
       items.push(...await setupAskItems({
         store: deps.store, projects: deps.projects, log, wantedLater,

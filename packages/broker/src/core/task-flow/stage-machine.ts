@@ -68,10 +68,10 @@ import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, environmentRunFeatures, redactBlockReason } from "@agentx/contracts";
-import { setupAgentWireOf } from "../setup-agent/agent.js";
-import { endSetupAgentTask } from "../setup-agent/end.js";
+import { setupAgentWireOf } from "../environment/run-state.js";
+import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
-import { closeSetupCheck } from "../setup-agent/check.js";
+import { closeSetupCheck } from "../workspace/task-less-check.js";
 
 type ChangeOp = ReturnType<typeof change.set>;
 

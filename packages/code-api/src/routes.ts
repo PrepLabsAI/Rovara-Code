@@ -147,8 +147,6 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/client/projects/{project}/archive", requires: "full" },
   { method: "GET", path: "/v1/dev/client/projects/{project}/restore-preview", requires: "full" },
   { method: "POST", path: "/v1/dev/client/projects/{project}/restore", requires: "full" },
-  // L2-5 c: "no evals" for the project's latest finished setup run (the same people as the skips); full access only.
-  { method: "PUT", path: "/v1/dev/client/projects/{project}/setup-status/eval-none", requires: "full" },
   // Tasks: read.
   { method: "GET", path: "/v1/dev/projects", requires: "tasks:read" },
   // M1 STATUS (Code API 1.6): the task list, ordinary, `?detail=1` and `?involved=1`. Only each row's status members are named (`standing`, `statusView`: where the task stands for the reader, and the person-free status line); the list's other members
@@ -393,18 +391,10 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/test-environment/approve", requires: "full" },
   // L4-MF1: a project's saved environment image panel (read only: fixed words, counts and times; off with the install's saved-environments switch). Like the test environment: full access only.
   { method: "GET", path: "/v1/app/projects/{project}/environment-image", requires: "full" },
-  // Guided onboarding L2-3: a project's setup run (it spends model money and runs the repository's commands): full access only, then a live company owner or admin, or the project's
-  // administrator, to change; a project user may read it.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/stop", requires: "full" },
+  // NETWORK-B / L4-SF (d): the project's address list (core-host/host-decide-routes.ts), kept when the old setup agent's routes were removed: the run's journal with the addresses it asked for (any live role on the project reads;
+  // each open ask carries `canDecide` and its `approval`), and Allow or refuse one (a company owner or admin, or the project's administrator; bound to the exact ask). Full access only.
   { method: "GET", path: "/v1/app/projects/{project}/setup-agent/journal", requires: "full" },
-  // L4-P1: "Re-check setup" (core-host/setup-run-routes.ts `routeHostedSetupCheck`): the project's plain setup check, started by a person. Full access only; any live role on the project reads where it stands; a live company owner or
-  // admin, or the project's administrator, starts it (the audit record first). No AI, no model key.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-check", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-check", requires: "full" },
-  // SETUP-CHECK-WATCH: "Stop check" (the same routeHostedSetupCheck): ends the project's running check, closes its workspace and releases its machine. The same people as start; the audit record first.
-  { method: "POST", path: "/v1/app/projects/{project}/setup-check/stop", requires: "full" },
+  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/host-decide", requires: "full" },
   // Wiki W0: a project's free file map (code host listings only: no model call, nothing spent or stored): full access only, then a live company owner or admin, or the project's administrator, to make one;
   // any person with a role on the project reads a kept one.
   { method: "GET", path: "/v1/app/projects/{project}/wiki-map", requires: "full" },
@@ -418,11 +408,7 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/agents", requires: "full" },
   // Lead 4 L4-LP3W: the team's approved lessons an agent is told in the page's code area (any live role on the project; nothing is written).
   { method: "GET", path: "/v1/app/projects/{project}/wiki/pages/{pageId}/lessons", requires: "full" },
-  // L4-D (DEC 254z b): "Use this setup" (a candidate and its check), dropping it, and deciding it (the risk-based approver rule: a project maintainer for low and
   // medium risk, a company owner or admin for high).
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/confirm", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/discard", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/decide", requires: "full" },
   // Lead 4 C1: the wiki's corrections (core-host/wiki-corrections-routes.ts): full access only, then the caller's role on the project is read live (any role reads what it may do; a contributor adds notes and
   // marks; a maintainer approves, resolves and reads the disputed list). Additive: no existing row changed.
   { method: "GET", path: "/v1/app/projects/{project}/wiki/pages/{pageId}/corrections", requires: "full" },
@@ -451,10 +437,6 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/refresh", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/agents", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/delete", requires: "full" },
-  // L4-SC (DEC 254z c): "Update setup" after a merged plan's setup change: the offers (managers only), making a candidate from one (the same flow as confirm: check, then the risk-based decision above), and "Not now".
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/updates", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/updates/prepare", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/updates/dismiss", requires: "full" },
   // Lead 4 J3: the start box's path suggestion (core-host/start-suggest-routes.ts): full access only, then any live role on the project. Starts nothing, stores nothing.
   { method: "POST", path: "/v1/app/projects/{project}/code/suggest", requires: "full" },
   // Lead 4 J1: the smart Just answer (core-host/answer-routes.ts): full access only, then any live role on the project. It spends on the company's own key through the gateway's answers purpose.
@@ -463,17 +445,13 @@ export const ROUTES: readonly Route[] = [
   // Lead 4 J5: answers feed the wiki. "Not right" is the asker's own press (core-host/answer-routes.ts); the gap list is read from the answer records, maintainers only (core-host/wiki-corrections-routes.ts). Additive.
   { method: "POST", path: "/v1/app/projects/{project}/answers/{answerId}/not-right", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/wiki/gaps", requires: "full" },
-  // L4-SF (d): allow or refuse a website a setup run asked for: a company owner or admin (the high-risk rule), bound to the exact ask.
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/host-decide", requires: "full" },
-  // SETUP-LIMITS: the project's setup-run limits (core-host/setup-run-routes.ts, core/setup-agent/limits.ts): full access only, then any live role on the project reads them; the people who start a run change them.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/limits", requires: "full" },
-  { method: "PUT", path: "/v1/app/projects/{project}/setup-agent/limits", requires: "full" },
   // Lead 4 N1: the nightly upkeep switch (core-host/upkeep-routes.ts): full access only, then any live role on the project reads it; a live company owner or admin, or the project's administrator, switches it.
   { method: "GET", path: "/v1/app/projects/{project}/upkeep", requires: "full" },
   { method: "PUT", path: "/v1/app/projects/{project}/upkeep", requires: "full" },
   // L4-EVCI2: the setup card's "Eval check from your CI" (core-host/eval-check-routes.ts): full access only, then any live role on the project reads the confirmed check; a live company owner or admin, or the project's administrator, reads the proposals and confirms one (or none).
   { method: "GET", path: "/v1/app/projects/{project}/ci-eval-check", requires: "full" },
   { method: "PUT", path: "/v1/app/projects/{project}/ci-eval-check", requires: "full" },
+  { method: "POST", path: "/v1/app/projects/{project}/ci-eval-check/approve", requires: "full" },
   // Audit gap 11b: a project's ticket-sharing settings (core-host/ticket-updates-routes.ts, the laptop's core-host/app/intake.ts route): full access only, then any live role on the project reads; a live company
   // owner or admin, or the project's administrator, changes them.
   // R1 + L1 6.2b: a project's waiting tickets (Linear app intake on the core) at the one address the laptop, MCP and CLI use (core-host/intake-routes.ts); full access only, and the route checks the live standing on the project.
@@ -501,13 +479,6 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "PUT", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "DELETE", path: "/v1/app/company/package-registries", requires: "full" },
-  // L4-EVC (DEC 254zzz20): the project's ONE eval card (dollars), its single approval (confirm and approve the eval's spend in one act: the live owner/admin/maintainer rule). Full access only, like the setup candidate.
-  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/eval", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-approve", requires: "full" },
-  // L4-EVW2 (DEC 254zzz20 D2): "Try again" for Rovara's proposed wrapper file (a pull request on the repository that a person merges; Rovara never merges it): full access only, then the live owner/admin/maintainer rule.
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-wrapper", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-decide", requires: "full" },
-  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/eval-health", requires: "full" },
   // DEC 254zzz39 (6): the task owner's "Accept findings" on the web page, the one route that may accept a SECURITY finding on a core task (core-host/dev-routes.ts TASK_PAGE_FINDINGS): full access only, then the
   // web app's own client and the task's owner. Additive: no existing row changed.
   { method: "POST", path: "/v1/app/tasks/{taskId}/review-findings", requires: "full" },

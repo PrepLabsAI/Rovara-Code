@@ -3,7 +3,7 @@
 // card (`setup_host`, host-ask.ts) carries it until NETWORK-B moves it under the same kind. Names are read again with the rule that wrote them; one a redactor would change is dropped, never shown.
 import { redactText, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { SESSION_ASK_NEEDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
-import { setupAgentKey } from "../setup-agent/keys.js";
+import { setupAgentKey } from "../environment/keys.js";
 import { readRows } from "./session.js";
 
 /** One thing Get ready needs for one repository. `at` is when the row was written (the card's age and its version). */

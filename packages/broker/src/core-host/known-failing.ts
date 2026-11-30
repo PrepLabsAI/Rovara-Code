@@ -4,7 +4,7 @@ import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { alreadyFailingForResults } from "../core/proof/verification-result.js";
 import { testingViewOf } from "../core/proof/testing-section.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { setupOutcomeFacts } from "../core/setup-agent/outcome.js";
+import { setupOutcomeFacts } from "../core/prepare/outcome.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { DeployedPeople } from "./deployed-decisions.js";

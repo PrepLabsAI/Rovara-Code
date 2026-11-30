@@ -59,9 +59,7 @@ describe("the /v1/app route table", () => {
     ["GET", "/v1/app/script-tokens", "full"], ["POST", "/v1/app/script-tokens", "full"], ["POST", "/v1/app/script-tokens/tok_1/revoke", "full"],
     ["POST", "/v1/app/people/p1/erase", "full"],
     // Guided onboarding L2-3: the hosted setup run.
-    ["GET", "/v1/app/projects/payments/setup-agent", "full"], ["POST", "/v1/app/projects/payments/setup-agent", "full"], ["POST", "/v1/app/projects/payments/setup-agent/stop", "full"],
-    ["GET", "/v1/app/projects/payments/setup-agent/journal", "full"],
-    // Web task channel C7: the in-app inbox (core/notify/inbox.ts over core-host/inbox-routes.ts).
+            // Web task channel C7: the in-app inbox (core/notify/inbox.ts over core-host/inbox-routes.ts).
     ["GET", "/v1/app/inbox", "tasks:read"], ["POST", "/v1/app/inbox/read", "tasks:read"], ["POST", "/v1/app/notify/unsubscribe", "full"],
     // L4-U5b: the project notices (setup needs repair, upkeep paused) in the person's own inbox. Project-level words, so a full sign-in only (an AI tool's tasks:read token never reads them).
     ["GET", "/v1/app/inbox/project-notices", "full"],
@@ -74,8 +72,7 @@ describe("the /v1/app route table", () => {
     // Lead 4 L4-MF3: the company-wide agent directory (a live company owner or administrator reads it).
     ["GET", "/v1/app/agents", "full"],
     // L4-D: confirm, discard and decide a setup candidate.
-    ["POST", "/v1/app/projects/payments/setup-agent/confirm", "full"], ["POST", "/v1/app/projects/payments/setup-agent/discard", "full"], ["POST", "/v1/app/projects/payments/setup-agent/decide", "full"],
-    // Lead 4 C1: the wiki's corrections (additive: no existing row changed).
+        // Lead 4 C1: the wiki's corrections (additive: no existing row changed).
     ["GET", "/v1/app/projects/payments/wiki/pages/overview/corrections", "full"], ["POST", "/v1/app/projects/payments/wiki/pages/overview/notes", "full"],
     ["POST", "/v1/app/projects/payments/wiki/pages/overview/notes/note0001/approve", "full"], ["POST", "/v1/app/projects/payments/wiki/pages/overview/notes/note0001/delete", "full"],
     ["POST", "/v1/app/projects/payments/wiki/pages/overview/notes/note0001/suggest-lesson", "full"], ["POST", "/v1/app/projects/payments/wiki/pages/overview/notes/note0001/acknowledge", "full"], ["POST", "/v1/app/projects/payments/wiki/pages/overview/flags", "full"],
@@ -85,26 +82,22 @@ describe("the /v1/app route table", () => {
     ["POST", "/v1/app/org/report/features/ft_00000000000000000001/rename", "full"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/merge", "full"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/state", "full"],
     ["POST", "/v1/app/tasks/t1/feature", "full"],
     // L4-P1: "Re-check setup".
-    ["GET", "/v1/app/projects/payments/setup-check", "full"], ["POST", "/v1/app/projects/payments/setup-check", "full"], ["POST", "/v1/app/projects/payments/setup-check/stop", "full"],
-    // Lead 4 W4: the wiki build controls.
+        // Lead 4 W4: the wiki build controls.
     ["GET", "/v1/app/projects/payments/wiki-build", "full"], ["POST", "/v1/app/projects/payments/wiki-build", "full"], ["POST", "/v1/app/projects/payments/wiki-build/continue", "full"], ["POST", "/v1/app/projects/payments/wiki-build/stop", "full"],
     ["POST", "/v1/app/projects/payments/wiki-build/refresh", "full"], ["POST", "/v1/app/projects/payments/wiki-build/agents", "full"], ["POST", "/v1/app/projects/payments/wiki-build/delete", "full"],
     // L4-SC: the Update setup offers, making a candidate from one, and "Not now".
-    ["GET", "/v1/app/projects/payments/setup-agent/updates", "full"], ["POST", "/v1/app/projects/payments/setup-agent/updates/prepare", "full"], ["POST", "/v1/app/projects/payments/setup-agent/updates/dismiss", "full"],
-    // Lead 4 J3: the start box's path suggestion.
+        // Lead 4 J3: the start box's path suggestion.
     ["POST", "/v1/app/projects/payments/code/suggest", "full"],
     // Lead 4 J1: the smart Just answer.
     ["POST", "/v1/app/projects/payments/answers", "full"],
     // Lead 4 J5: answers feed the wiki (additive: no existing row changed).
     ["POST", "/v1/app/projects/payments/answers/a0123456789/not-right", "full"], ["GET", "/v1/app/projects/payments/wiki/gaps", "full"],
     // L4-SF: allow or refuse a website a setup run asked for.
-    ["POST", "/v1/app/projects/payments/setup-agent/host-decide", "full"],
-    // SETUP-LIMITS: the project's setup-run limits.
-    ["GET", "/v1/app/projects/payments/setup-agent/limits", "full"], ["PUT", "/v1/app/projects/payments/setup-agent/limits", "full"],
+        // SETUP-LIMITS: the project's setup-run limits.
     // Lead 4 N1: the nightly upkeep switch.
     ["GET", "/v1/app/projects/payments/upkeep", "full"], ["PUT", "/v1/app/projects/payments/upkeep", "full"],
     // L4-EVCI2: the setup card's eval check from the customer's CI (additive: no existing row changed).
-    ["GET", "/v1/app/projects/payments/ci-eval-check", "full"], ["PUT", "/v1/app/projects/payments/ci-eval-check", "full"],
+    ["GET", "/v1/app/projects/payments/ci-eval-check", "full"], ["PUT", "/v1/app/projects/payments/ci-eval-check", "full"], ["POST", "/v1/app/projects/payments/ci-eval-check/approve", "full"],
     // L4-B5: the task's log of questions, answers and decisions (core/task-log/read.ts), for whoever may read the session.
     ["GET", "/v1/app/sessions/s1/log", "tasks:read"],
     // #1589: the task's agent activity (core-host/app/session-activity.ts), for whoever may read the session; missing, hosted Code refused it "route not found" before auth.
@@ -116,10 +109,8 @@ describe("the /v1/app route table", () => {
     // PRIVATE-PACKAGES P1b: the company's package tokens (status line, set or replace, delete; no row answers a value).
     ["GET", "/v1/app/company/package-registries", "full"], ["PUT", "/v1/app/company/package-registries", "full"], ["DELETE", "/v1/app/company/package-registries", "full"],
     // L4-EVC (DEC 254zzz20): the eval card and its one approval.
-    ["GET", "/v1/app/projects/payments/setup-agent/eval", "full"], ["POST", "/v1/app/projects/payments/setup-agent/eval-approve", "full"], ["POST", "/v1/app/projects/payments/setup-agent/eval-decide", "full"], ["POST", "/v1/app/projects/payments/setup-agent/eval-health", "full"],
-    // L4-EVW2 (DEC 254zzz20 D2): Rovara's proposed wrapper file, tried again.
-    ["POST", "/v1/app/projects/payments/setup-agent/eval-wrapper", "full"],
-    // Audit gap 11b: a project's ticket-sharing settings (the laptop's intake/updates route; additive: no existing row changed).
+        // L4-EVW2 (DEC 254zzz20 D2): Rovara's proposed wrapper file, tried again.
+        // Audit gap 11b: a project's ticket-sharing settings (the laptop's intake/updates route; additive: no existing row changed).
     ["GET", "/v1/app/projects/payments/intake/updates", "full"], ["PUT", "/v1/app/projects/payments/intake/updates", "full"],
     // DEC 254zzz39 (6): the task owner's Accept findings on the web page (a security finding needs it). Additive: no existing row changed.
     ["POST", "/v1/app/tasks/t1/review-findings", "full"],

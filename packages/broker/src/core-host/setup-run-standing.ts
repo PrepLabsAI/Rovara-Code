@@ -1,6 +1,6 @@
 import type { CapabilityId } from "@preplabsai/rovara-code-api";
 import { roleMay } from "../developer/role-may.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 
 /**
  * Whether a person's standing on a project (`SetupRunStanding`: read live by the wiring, `setupRunStandingFrom`) passes a row of the capability table. The standing says WHY the person manages the project

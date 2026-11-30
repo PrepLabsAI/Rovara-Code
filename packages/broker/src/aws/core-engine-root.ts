@@ -60,7 +60,7 @@ import {
 import { wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { hostedMergeDependencies } from "./hosted-merge-deps.js";
 import { createCoreHostApp, type CoreHostApp } from "../core-host/app.js";
-import { CORE_DISPATCH_QUEUE, codeAdapterModules, type CodeModuleDeps } from "../core-host/code-modules.js";
+import { CORE_DISPATCH_QUEUE, type CodeModuleDeps } from "../core-host/code-modules.js";
 import { resolveTaskPeopleAccess, type TaskPeopleDependencies, type CheckTaskPerson } from "../developer/task-people.js";
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import { taskOwnerKey } from "../developer/task-records.js";
@@ -68,16 +68,16 @@ import { listedStepVerdict } from "./hosted-step-owner.js";
 import { hostedMachineCapacity } from "../core-host/machine-capacity.js";
 import { isWholeLimit, MAX_PER_PERSON, MAX_PER_ORGANIZATION, readWorkspaceLimits } from "../developer/limits.js";
 import { costUsdOf } from "../core/cost/ledger.js";
-import { estimatePathOf, recordRunCost, runCostInputOf } from "../core/cost/estimate.js";
+import { estimatePathOf, recordRunCost } from "../core/cost/estimate.js";
 import { withSharedMergeRecovery, policyCiReporting } from "./core-job-services.js";
 import type { CoreServiceWiring, CoreRuntimeOptions, CoreService, CoreServiceName } from "../core-host/core-runtime.js";
 import type { CiReporting } from "../core-host/core-wiring-guard.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../core-host/dev-routes.js";
-import { SETUP_RUN_NOT_ALLOWED, type SetupRunStanding } from "../core-host/setup-run-routes.js";
-import { createHostedSetupApproval } from "../core-host/setup-approval.js";
-import { readyProfilesFor, sandboxAvailableFor } from "../core/setup-agent/browser-testing-sandbox.js";
-import { headOf } from "../core/setup-agent/snapshot.js";
+import { SETUP_RUN_NOT_ALLOWED, type SetupRunStanding } from "../core-host/standing.js";
 import { createHostedTestEnvironmentApproval } from "../core-host/test-environment-approval.js";
+import { createHostedEvalApproval } from "../core-host/eval-approval.js";
+import { createHostedHostApproval } from "../core-host/host-approval.js";
+import { boundEvalMonthlyCap } from "../core/eval-plan/eval-reservation.js";
 import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
 import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run-charges-http.js";
@@ -87,11 +87,9 @@ import { codeHostForRecord } from "../plugins/routing.js";
 import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
 import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { decideFromChat } from "../core-host/chat-decision.js";
-import { createEvalPlanSources } from "../core/setup-agent/eval-plan-source.js";
-import { createEvalStandInDescriptorSource } from "../core/setup-agent/eval-stand-in-descriptor.js";
-import { boundEvalMonthlyCap, boundEvalProviderConnected } from "../core/setup-agent/eval-reservation.js";
-import { createEvalWrapperTargets } from "../core/setup-agent/eval-wrapper-targets.js";
-import { createEvalEnvironmentSource, evalSavedEnvDepsOf, repositoryPathsOf, type EvalEnvironmentSource } from "../core/setup-agent/eval-environment-source.js";
+import { createEvalPlanSources } from "../core/eval-plan/eval-plan-source.js";
+import { createEvalStandInDescriptorSource } from "../core/eval-plan/eval-stand-in-descriptor.js";
+import { createEvalEnvironmentSource, evalSavedEnvDepsOf, repositoryPathsOf, type EvalEnvironmentSource } from "../core/eval-plan/eval-environment-source.js";
 import type { EvalPlanSources } from "../core/proof/eval-plan-delivery.js";
 import { approvalProofKeyOf } from "../core-host/hosted-approvers.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
@@ -100,7 +98,7 @@ import {
 } from "../core-host/hosted-modules.js";
 import { USAGE_EVENT_TYPE, createUsageBooking } from "../core-host/usage-booking.js";
 import { wireHostedTierReview } from "../core-host/hosted-tier-review.js";
-import { createLessonsApi, type LessonsApi } from "../core-host/lessons-api.js";
+import { type LessonsApi } from "../core-host/lessons-api.js";
 import { createLessonsSlackSwitchApi, type LessonsSlackSwitchApi } from "../core-host/lessons-slack-switch-api.js";
 import { createKnowledgeSwitchApi, type KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedSystemRunsFor, hostedUpkeepOn, readSystemRunsSwitch, upkeepAvailableFor } from "../core-host/system-runs.js";
@@ -122,7 +120,7 @@ import { readUpkeepCap, type UpkeepCapReader } from "../core/upkeep/cap.js";
 import { upkeepCapReaderFromEnvironment } from "../core-host/upkeep-cap-http.js";
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { listProjectMembers } from "./admin-actions.js";
-import { createKnowledgeApi, scriptTokenAuthenticator, type KnowledgeApi } from "../core-host/knowledge-api.js";
+import { type KnowledgeApi } from "../core-host/knowledge-api.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, type CoreLessons, type CoreLessonsOptions } from "../core-host/lessons.js";
 import type { CoreAdapterModule } from "../core-host/registry.js";
@@ -149,10 +147,10 @@ import { SYSTEM_OWNER_NOT_ALLOWED, isSystemPrincipal, systemStartVerdict, system
 import { readWikiBuildPointer } from "../core/wiki-build/run.js";
 import { Membership, companyMembershipFromDynamo, membershipKey, ownPartitionRow } from "./company-check.js";
 import { grantKeyFor, namedCompany } from "./company-layout.js";
-import { coreTaskEntryFrom, taskActionMethodsOf, type CoreEntryCaller, type CoreTaskEntry } from "./engine-boundary.js";
-import { coreAppEntryFrom, type CoreAppEntry } from "./core-app-routes.js";
+import { coreTaskEntryFrom, type CoreEntryCaller, type CoreTaskEntry } from "./engine-boundary.js";
+import { type CoreAppEntry } from "./core-app-routes.js";
 import { auditSinkForDeployedCaller, hostedSessionCapSeconds } from "./hosted-wiring.js"; import { attentionEmailFromEnvironment, attentionEmailModule } from "./attention-email.js"; import { LambdaClient } from "@aws-sdk/client-lambda";
-import { hostedServiceCatalog, hostedWorkersRunTestServices } from "./hosted-test-services.js";
+import { hostedServiceCatalog } from "./hosted-test-services.js";
 import { createTaskTestEnvironment } from "../core/test-env/seam.js";
 import { savedEnvEnabled } from "../core/test-env/saved-env-switch.js";
 import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
@@ -161,7 +159,6 @@ import { savedEnvRoleSessionsFromEnvironment, type SavedEnvRoleSessions } from "
 import { companySecretsFromEnvironment } from "./company-secrets-sessions.js";
 import { projectSecretReader } from "../core/project-secrets/store.js";
 import { companyRegistryStore, companyRegistryStoreOf } from "../core/project-registries/company-registry-store.js";
-import { savedEnvImageModules } from "./ecr-image-registry.js";
 import { baseFlakyTests } from "../core/test-env/base-flaky.js";
 import { flakyFactsPort } from "../lessons/knowledge-facts.js";
 import { isCoreJobEvent } from "../core-host/jobs.js";
@@ -177,19 +174,17 @@ import { createPersonEraseRoute, type PersonEraseCaller } from "../core-host/per
 import { resumePersonErases, type PersonEraseDeps, type PersonEraseObjects } from "../core/people/erase.js";
 import { createCallbackService, type CallbackServiceOptions } from "../services/index.js";
 import { createTaskTokenDescriber } from "../core/model-gateway/describer.js";
-import { evalHealthRunDeps, evalHealthRunsAvailable, kickEvalHealth } from "../core-host/eval-health-wiring.js";
+import { evalHealthRunDeps, evalHealthRunsAvailable } from "../core-host/eval-health-wiring.js";
 import { MODEL_ACCESS_PATH } from "../core/model-gateway/route.js";
 import { CallbackCapabilities } from "../callbacks.js";
 import type { TokenSigner } from "../developer/tokens.js";
-import { coreModelGatewayWiring, gatewayModelAccessFromEnvironment, gatewayModelKeysModules, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
+import { coreModelGatewayWiring, gatewayModelAccessFromEnvironment, taskTokensFromEnvironment } from "../core-host/gateway-model-access.js";
 import type { GatewayParameterReader } from "../core-host/gateway-worker-entry.js";
 import { hostedAnswersModel } from "../core-host/gateway-answers.js";
 import type { HostedLearningContext } from "../core-host/hosted-learning.js";
 import { hostedStartRoute } from "../core/answers/model-start-router.js";
 import { adminOfferedModelsFromEnvironment, offeredModelsReaderFromEnvironment } from "../core-host/offered-models-http.js";
 import { companyEngineModelRoute, companyEngineModelStartCheck, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
-import { evalReservationModules } from "../core-host/eval-authority-http.js";
-import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
 import { companyRecordsGatewayFromEnvironment } from "../core-host/company-records-gateway.js";
 import { createCompanyModelChoices, type OfferedModelsReader } from "../core-host/gateway-model-selection.js";
 import { RepositoryGrantService } from "../repository-access.js";
@@ -203,11 +198,24 @@ import { createTaskLogHooks } from "../core/task-log/hooks.js";
 import { hostedPlanSummaryOf } from "../core-host/plan-summary.js";
 import { companyMilestones, withMilestoneSweep } from "./milestone-home.js";
 import type { DocumentMilestones } from "../core/milestones/milestones.js";
-import { createHostedIntake, hostedTicketUpdates, hostedTrackerFor, intakeFenceKeyOf, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js";
+import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js";
 import { linearCommentAuthorResolver } from "./linear-account-links.js";
 import type { LinearConnections } from "./linear-connections.js";
-import { createWikiOnEvents, readWikiTaskUse } from "../core/wiki/agent-context.js";
-import { creatorMayUseProject, engineProjectRole, grantMay, roleMay } from "../developer/role-may.js";
+import { createWikiOnEvents } from "../core/wiki/agent-context.js";
+import { engineProjectRole, grantMay, roleMay } from "../developer/role-may.js";
+import { codeAdapterModules } from "../core-host/code-modules.js";
+import { runCostInputOf } from "../core/cost/estimate.js";
+import { createLessonsApi } from "../core-host/lessons-api.js";
+import { createKnowledgeApi, scriptTokenAuthenticator } from "../core-host/knowledge-api.js";
+import { taskActionMethodsOf } from "./engine-boundary.js";
+import { coreAppEntryFrom } from "./core-app-routes.js";
+import { savedEnvImageModules } from "./ecr-image-registry.js";
+import { gatewayModelKeysModules } from "../core-host/gateway-model-access.js";
+import { evalReservationModules } from "../core-host/eval-authority-http.js";
+import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
+import { createHostedIntake, intakeFenceKeyOf } from "./hosted-intake.js";
+import { readWikiTaskUse } from "../core/wiki/agent-context.js";
+import { creatorMayUseProject } from "../developer/role-may.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -910,14 +918,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const lessonsByCompany = new Map<string, CoreLessons>();
   // R1 + L1 6.2: each company's milestones host, built outside lessons (`aws/milestone-home.ts`).
   const milestonesByCompany = new Map<string, DocumentMilestones>();
-  // L4-EVW4 (DEC 254zzz43, folded in from #1025): the project's repositories as the eval wrapper card reads and (on a person's click) writes them. One per company, over that company's own flow, registry view and scope:
-  // the pinned address, the host that serves it and `{ orgId: company }`. The setup run's callback gets NO wrapper wiring: nothing but a person's POST opens a pull request.
-  const wrapperTargetsByCompany = new Map<string, ReturnType<typeof createEvalWrapperTargets>>();
-  const wrapperTargetsOf = (companyId: OrgId, flow: Parameters<typeof createEvalWrapperTargets>[0]["flow"], registry: Parameters<typeof createEvalWrapperTargets>[0]["registry"]): ReturnType<typeof createEvalWrapperTargets> => {
-    let found = wrapperTargetsByCompany.get(companyId);
-    if (found === undefined) { found = createEvalWrapperTargets({ flow, registry, companyId, now: () => now().getTime() }); wrapperTargetsByCompany.set(companyId, found); }
-    return found;
-  };
   // L4-HW2: the company's learning port, asked for only where the lessons switch names the company (nothing is made, no token minted, for any other), and never allowed to break the runtime: a throw is "no port".
   // DEC 254zzz63: the port reads the company's own learning model from the company's own core store (its settings row), per call.
   const learningOf = (companyId: OrgId, settings: NonNullable<HostedLearningContext["settings"]>): CoreLessonsOptions["learning"] => {
@@ -1102,7 +1102,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // R1 + L1 6.2: a ticket's own plan-ready and closed moments are written only where the ticket write-back is wired (the company has the Linear connection).
           ticketMoments: inputs.linearIntake !== undefined && milestones !== undefined,
           ...(lessons === undefined ? {} : { humanEdit: lessons.host.noteHumanEdit }),
-          upkeep: { administers: upkeep.administers, setupRead: (orgId, project) => (orgId === companyId ? readSetupBrokenNotice({ flow: flow.deps, store: flow.deps.store, companyId, now: () => now().getTime() }, project) : Promise.resolve(undefined)), setupLink: (project) => projectPageUrl(originOf(), project) },
+          upkeep: { administers: upkeep.administers, setupRead: (orgId, project) => (orgId === companyId ? readSetupBrokenNotice({ flow: flow.deps }, project) : Promise.resolve(undefined)), setupLink: (project) => projectPageUrl(originOf(), project) },
         });
         wireHostedApplicationE2E({ ...inputs, flow: flow.deps, companyId, objects: registry.require("object-storage"), runtimeCatalogId: env["AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID"] ?? "", capture: inputs.applicationSource });
         composeHostedPrFeedbackRoutes(flow.deps);
@@ -1197,17 +1197,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           standing: setupRunStanding,
           hostFor: (repository) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
         };
-        // L4-D (DEC 254z b): "Use this setup" with the risk-based approval, over the company's approvers point and its people's live membership and grants (also the live members the eval health run reads).
-        const setupApproval = createHostedSetupApproval({
-          flow: runtime.flow.deps, store: runtime.flow.deps.store, approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
-          people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
-          // Browser testing: a browser testing candidate is approved only here, by a live company owner or admin, with its stored proposal read again from the company's own object storage.
-          objects: registry.require("object-storage"),
-        });
-        // L4-EVH (DEC 254zzz20 D5): the opt-in eval health run is offered only where a run can really happen (the model gateway, a bound reservation adapter and its cap source), and a person's yes starts it.
-        const modelGatewayConfigured = (() => { try { return modelGateway() !== undefined; } catch { return false; } })();
-        const healthRuns = evalHealthRunsAvailable({ registry, modelGatewayConfigured });
-        const healthDeps = healthRuns ? evalHealthRunDeps({ registry, environment: env, companyId: runtime.companyId, now: () => now().getTime(), members: setupApproval.evalMembers, flow: runtime.flow.deps, modelGatewayConfigured }) : undefined;
         return {
           origin: inputs.origin,
           startEstimates: (project) => hostedPreviewContext({ store: runtime.flow.deps.store, companyId: runtime.companyId, project, now, rateQuote: previewRates, workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: runtime.flow.deps.store, companyId: runtime.companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } }),
@@ -1235,26 +1224,16 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           }),
           // L4-MF1: the project's saved environment image panel, read only. Hosted has no image registry wired, so it stays off (404) until the install switch is on.
           savedEnv: { enabled: savedEnvEnabled(env), deps: () => hostedSavedEnvDeps({ registry, flow: runtime.flow.deps, companyId: runtime.companyId, env, now: () => now().getTime(), image: workerImageSource({ env, read: inputs.gatewayParameters }) }) },
-          // Guided onboarding L2-3: the hosted setup run. Its model use is the gateway's (configured: the run is metered); citations are re-read from the company's own code host.
+          // The Get ready run's own wiring: the live standing and the person's display name (the model use is the gateway's).
           setupRun: {
             standing: setupRunStanding,
             modelAccessConfigured: () => { try { return modelGateway() !== undefined; } catch { return false; } },
-            readFile: (repository, path, commit, readOptions) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } })
-              .fileAtRevision({ url: repository.url }, path, commit, { orgId: runtime.companyId }, { ...(readOptions.untilLine === undefined ? {} : { untilLine: readOptions.untilLine }), timeoutMs: readOptions.timeoutMs, maxBytes: 262_144 }),
             displayName: displayNameOf,
-            // L4-EVC (DEC 254zzz20): the eval card. The monthly cap comes only from the install's bound `eval-reservation` adapter (no adapter: no eval is confirmed); the broker hashes the confirmed files from the company's own code host.
-            eval: {
-              ...(boundEvalMonthlyCap(registry) === undefined ? {} : { monthlyCap: boundEvalMonthlyCap(registry)! }),
-              ...(boundEvalProviderConnected(registry) === undefined ? {} : { providerConnected: boundEvalProviderConnected(registry)! }),
-              readFile: (repository, path, commit, readOptions) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } })
-                .fileAtRevision({ url: repository.url }, path, commit, { orgId: runtime.companyId }, { timeoutMs: readOptions.timeoutMs, maxBytes: readOptions.maxBytes }),
-              wrapperTargets: (project) => wrapperTargetsOf(runtime.companyId, runtime.flow.deps, registry)(project),
-              ...(healthDeps === undefined ? {} : { healthRuns: true, healthRun: (project: string) => kickEvalHealth(healthDeps, project) }),
-              // L4-E12: hosted test services run only where the operator set TestServiceImages=mirrored (and the switch is on): otherwise the dry run's words say they are off on this install.
-              testServicesOff: () => !hostedWorkersRunTestServices(env),
-            },
-            // L4-D (DEC 254z b): "Use this setup" with the risk-based approval, over the company's approvers point and its people's live membership and grants.
-            approval: setupApproval,
+            // NETWORK-B: Allow or refuse an address a Get ready run asked for (a company owner or admin, or the project's administrator), through the ONE approval gate over the company's approvers point.
+            hostApproval: createHostedHostApproval({
+              flow: runtime.flow.deps, store: runtime.flow.deps.store, approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
+              people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
+            }),
           },
           // Wiki W0: the free file map reads the company's own code host (company-bound, listings only) and uses the setup run's live standing; no model key is involved.
           wikiMap: wikiMapWiring,
@@ -1274,26 +1253,23 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L4-U5b: the project notices in the person's own inbox are checked against the same live reads the notice delivery uses (does the person still administer the project, is the setup still broken).
           projectNotices: {
             administers: upkeepPartsFor(registry, runtime.companyId).administers,
-            setupRead: (orgId, project) => (orgId === runtime.companyId ? readSetupBrokenNotice({ flow: runtime.flow.deps, store: runtime.flow.deps.store, companyId: runtime.companyId, now: () => now().getTime() }, project) : Promise.resolve(undefined)),
+            setupRead: (orgId, project) => (orgId === runtime.companyId ? readSetupBrokenNotice({ flow: runtime.flow.deps }, project) : Promise.resolve(undefined)),
             },
           // L4-EVCI2: the setup card's eval check from the customer's CI. The same live standing; the workflow files are read through the company's own code host (company-bound, listings and one file at a time).
           evalCheck: {
             standing: setupRunStanding,
             readerFor: async (companyId, repository) => companyId !== runtime.companyId ? undefined : ciDefinitionReaderOf(codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }), repository, { orgId: companyId }),
-          },
-          // Browser testing in a project's setup (owner decisions 417, 420, 421): the same live standing (only a company owner or admin changes anything), the ONE approval gate, the company's own code host and object
-          // storage, and the project's own runtime binding for the sandbox.
-          browserTesting: {
-            standing: setupRunStanding, approval: setupApproval, objects: registry.require("object-storage"),
-            capture: async (companyId, repository) => {
-              if (companyId !== runtime.companyId || inputs.applicationSource === undefined) throw new Error("source capture is not available here");
-              const commit = await headOf(codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }), repository, { orgId: companyId });
-              return inputs.applicationSource(repository.url, commit);
+            // SETUP-AGENT-REMOVAL Q1: approving an eval's spend from the CI eval check. The approvers point's proof for the act, the live members, the cap only from the install's bound `eval-reservation` adapter (none: no eval is
+            // approved), and the broker's own reads of the question files from the company's own code host.
+            eval: {
+              approval: createHostedEvalApproval({
+                flow: runtime.flow.deps, store: runtime.flow.deps.store, approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
+                people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
+              }),
+              ...(boundEvalMonthlyCap(registry) === undefined ? {} : { monthlyCap: boundEvalMonthlyCap(registry)! }),
+              readFile: (repository, path, commit, readOptions) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } })
+                .fileAtRevision({ url: repository.url }, path, commit, { orgId: runtime.companyId }, { timeoutMs: readOptions.timeoutMs, maxBytes: readOptions.maxBytes }),
             },
-            readyProfiles: async (companyId, project) => (companyId !== runtime.companyId ? [] : readyProfilesFor({ store: runtime.flow.deps.store, companyId, project, runtimeCatalogId: env["AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID"] ?? "", now: now().getTime() },
-              (await runtime.flow.deps.projects.latest(project))?.definition.revision ?? 0)),
-            sandboxAvailable: async (companyId, project) => (companyId !== runtime.companyId ? false : sandboxAvailableFor({ store: runtime.flow.deps.store, companyId, project, runtimeCatalogId: env["AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID"] ?? "", now: now().getTime() },
-              (await runtime.flow.deps.projects.latest(project))?.definition.revision ?? 0)),
           },
           // Audit gap 11b: the project's ticket-sharing settings. The same live standing; the trackers a hosted company's tickets are written back to (Linear, over its own connection: hosted-intake.ts).
           ticketUpdates: { standing: setupRunStanding, trackers: HOSTED_TICKET_TRACKERS },
@@ -1575,7 +1551,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // Guided onboarding L2-3: a hosted setup run's callback (its journal, website asks, polls and eval report). No person types a command into a hosted run (the command route is
           // the laptop page's only), so nothing is ever handed over.
           // L4-E7: and the stand-in writer's sample data goes to this install's object storage (the broker's own bucket access; keys are `private/<company>/standins/<project>/<digest>`).
-          setupAgent: { mayStillRun: async () => false, standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }),
+          setupAgent: { standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }),
             // SAVE: a repository the run proved clean is saved as its next revision at once; anything else waits for a person's Save.
             autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.

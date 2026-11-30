@@ -56,7 +56,7 @@ import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
-import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
+import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";

@@ -30,7 +30,7 @@ import { workspaceOperations } from "../task-flow/reads.js";
 import { acceptStep, commitWorkflow, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
-import { setupContextOf } from "../setup-agent/outcome.js";
+import { setupContextOf } from "../prepare/outcome.js";
 import { startPullRequestUpdate } from "./maintain.js";
 import { approvedCodingPlan } from "./plan-input.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";

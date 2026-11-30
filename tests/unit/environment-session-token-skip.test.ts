@@ -7,7 +7,7 @@ import { createSessionStartExtras } from "../../packages/broker/src/core-host/ap
 import { environmentRoute } from "../../packages/broker/src/aws/environment-routes.js";
 import { recordRepoResult } from "../../packages/broker/src/core/environment/session.js";
 import { recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
-import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { environmentRepoRowKey } from "../../packages/broker/src/core/environment/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMPANY, createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
 

@@ -39,7 +39,7 @@ for (const durable of [false, true]) for (const source of ["bedrock_byo", "openr
     expect((await w.meter.reserve({ scope: { ...scope, cid: `org_${"b".repeat(20)}` }, caps, estimateMicros: 1, customerSource: source, routeClass: "agent" })).ok).toBe(true);
     if (durable) {
       expect(await w.fresh().reserve({ scope: { ...scope, tid: "task_restart" }, caps, estimateMicros: 1, customerSource: source, routeClass: "agent" })).toMatchObject(blocked);
-      expect(w.wire.items(tables.meter).filter(row => String(row.sk).startsWith("SOURCESTOP#"))).toHaveLength(6);
+      expect(w.wire.items(tables.meter).filter(row => String(row.sk).startsWith("SOURCESTOP#"))).toHaveLength(3);
     }
   });
   it(`one in-flight customer call, including across month/restart; settlement releases only its slot (${durable}, ${source})`, async () => {
@@ -67,7 +67,7 @@ it("Dynamo reserve transaction fences a stop set after its pre-read", async () =
   await w.meter.settle(held.reservation, 0);
   const transact = w.db.transact.bind(w.db); let raced = false;
   vi.spyOn(w.db, "transact").mockImplementation(async (...args) => {
-    if (!raced) { raced = true; await w.db.put(tables.meter, { pk: companyPartition(scope.iss, scope.cid), sk: "SOURCESTOP#bedrock_byo", stopped: true, stopId: "raced", stoppedAt: w.now(), source: "bedrock_byo" }); }
+    if (!raced) { raced = true; await w.db.put(tables.meter, { pk: companyPartition(scope.iss, scope.cid), sk: `SOURCESTOP#bedrock_byo#agent#${scope.pid}`, stopped: true, stopId: "raced", stoppedAt: w.now(), source: "bedrock_byo", routeClass: "agent", pid: scope.pid }); }
     return transact(...args);
   });
   expect(await w.reserve()).toMatchObject({ ok: false, reason: "overrun" });

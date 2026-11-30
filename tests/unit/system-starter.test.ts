@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, SYSTEM_RUN_AI_KINDS, SYSTEM_RUN_FREE_KINDS, SYSTEM_RUN_JOB, SYSTEM_RUN_KIND_WORDS, SYSTEM_RUN_KINDS, SYSTEM_RUN_REASONS, SYSTEM_RUN_REASON_WORDS, AUTOMATIC_JOB_WORDS, SystemRunUsageSchema, UPKEEP_ORIGIN, WORKER_INVOCATION_FEATURES, projectMetaKey, queryAll, systemOwnerIdOf, systemRunOrigin, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { readAutomaticRunsUse, setAutomaticRunsCap } from "../../packages/broker/src/core/automatic-runs/cap.js";
-import { setupStateOf, type SetupCheckMark } from "../../packages/broker/src/core/setup-agent/check.js";
+import { setupStateOf, type SetupCheckMark } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { createSystemStarter, type SystemStartInput, type SystemStartResult } from "../../packages/broker/src/core/system-runs/starter.js";
 import { readSystemRunUsage, systemRunUsagePartition } from "../../packages/broker/src/core/system-runs/usage.js";
 import { setUpkeepEnabled, upkeepIsOn } from "../../packages/broker/src/core/upkeep/settings.js";

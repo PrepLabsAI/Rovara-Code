@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readEnvironmentSession, recordRepoResult, startEnvironmentSession, stopEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
-import { setupAgentWireOf } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { setupAgentWireOf } from "../../packages/broker/src/core/environment/run-state.js";
 import { SetupAgentWireSchema } from "@agentx/contracts";
 import { SESSION_LIMITS } from "../../packages/broker/src/core/environment/session.js";
 import { environmentRunEndOf } from "../../packages/broker/src/core/environment/session-end.js";

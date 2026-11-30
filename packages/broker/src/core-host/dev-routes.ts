@@ -38,8 +38,6 @@ import type { TaskMoneyV1 } from "@agentx/contracts";
 //   - the project's saved environment image (`GET /v1/app/projects/<p>/environment-image`, L4-MF1): read only, the Environment panel's own view (`savedEnvPanel`, fixed words, counts and times) from the company's
 //     saved-environment row for that project, for a person the company lets read that project (any project role; `canReset` is always false here). Saved environments are off on a hosted install until the
 //     install switch is on: then it answers a plain 404 "Saved environments are off for this install", never made-up data. Reset and the setting are not on the core here;
-//   - the setup run (`/v1/app/projects/<p>/setup-agent...`, guided onboarding L2-3): start, re-run, stop, the journal, confirm and discard, for a live company owner or admin or the
-//     project's administrator (a project user reads it), and deciding a setup candidate (L4-D) with the risk-based approver rule; the rules are setup-run-routes.ts's;
 //   - a project's ticket-sharing settings (`/v1/app/projects/<p>/intake/updates`, audit gap 11b): the laptop's GET and PUT, any project role reads, a live company owner or admin or the project's administrator changes (ticket-updates-routes.ts);
 //   - script tokens (`/v1/app/script-tokens...`): list and revoke; MAKING one needs a live company owner/admin role and the Rovara website's own client (DEC 254zzz73: no step-up; DEC 254zzz91: website only). A token's own requests are not accepted
 //     here either (the broker's sign-in decides that).
@@ -92,7 +90,8 @@ import { documentSavedEnvStore } from "../core/test-env/saved-env-store.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import { AGENT_MODELS_PATH, agentModelRoute } from "./agent-model-routes.js";
 import type { AgentModelChoice } from "./gateway-model-selection.js";
-import { isSetupCheckPath, isSetupRunPath, routeHostedSetupCheck, routeHostedSetupRun, type HostedSetupRunWiring } from "./setup-run-routes.js";
+import { type HostedSetupRunWiring } from "./standing.js";
+import { isHostDecidePath, routeHostedHostDecide } from "./host-decide-routes.js";
 import { isWikiMapPath, routeHostedWikiMap, type HostedWikiMapWiring } from "./wiki-map-routes.js";
 import { scriptTokenRoute } from "../core/script-tokens/authenticate.js";
 import { isWikiPath, routeHostedWiki, type HostedWikiWiring } from "./wiki-routes.js";
@@ -108,7 +107,6 @@ import { hostedAnswerService, isAnswersPath, routeHostedAnswers, type HostedAnsw
 import { isStartSuggestPath, routeHostedStartSuggest, type HostedStartSuggestWiring } from "./start-suggest-routes.js";
 import { isUpkeepPath, routeHostedUpkeep, type HostedUpkeepWiring } from "./upkeep-routes.js";
 import { isEvalCheckPath, routeHostedEvalCheck, type HostedEvalCheckWiring } from "./eval-check-routes.js";
-import { isBrowserTestingPath, routeHostedBrowserTesting, type HostedBrowserTestingWiring } from "./browser-testing-routes.js";
 import { isAgentDirectoryPath, routeHostedAgentDirectory } from "./agent-directory-routes.js";
 import { isSystemRunsPath, routeHostedSystemRuns } from "./system-runs-routes.js";
 import { isCompanyRecordsPath, routeCompanyRecords } from "./company-records-routes.js";
@@ -290,8 +288,6 @@ export interface CoreDevWiring {
   projectNotices?: { administers(orgId: string, developerId: string, project: string): Promise<boolean>; setupRead?(orgId: string, project: string): Promise<{ key: string; failedStep: string; fixReady: boolean } | undefined> } | undefined;
   /** L4-EVCI2: the setup card's eval check from the customer's CI (`/v1/app/projects/<p>/ci-eval-check`, eval-check-routes.ts). Absent: that path says "not on the core yet". */
   evalCheck?: HostedEvalCheckWiring;
-  /** Browser testing in a project's setup (`/v1/app/projects/<p>/browser-testing...`, browser-testing-routes.ts). Absent: those paths say "not on the core yet". */
-  browserTesting?: HostedBrowserTestingWiring;
   /** DEC 254zzz94: the Merge button on a finished task (`/v1/app/tasks/<id>/merge`, hosted-merge-routes.ts). Absent: those paths say merging from Rovara is not set up. */
   merge?: HostedMergeWiring;
   /** Audit gap 11b: a project's ticket-sharing settings (`/v1/app/projects/<p>/intake/updates`, ticket-updates-routes.ts). Absent: that path says "not on the core yet". */
@@ -347,9 +343,9 @@ function tokenIdOf(raw: string): string {
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
 const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
-  isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
+  isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
+  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -915,11 +911,10 @@ async function assertScriptTokenWikiAccess(ctx: RouteContext): Promise<void> {
 }
 
 async function handleSetupAndWikiRoute(ctx: RouteContext): Promise<RouteOutcome> {
-  if (isSetupRunPath(ctx.path, ctx.request.method) || isSetupCheckPath(ctx.path, ctx.request.method)) {
-    // Guided onboarding L2-3: the company's own runtime, the caller's live standing on the project (read inside), the request's audit sink naming the caller.
-    const wiring = requireWired(ctx.target.wiring.setupRun);
-    return await (isSetupCheckPath(ctx.path, ctx.request.method) ? routeHostedSetupCheck : routeHostedSetupRun)({
-      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, client: ctx.caller.client, webApp: ctx.caller.webApp === true, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring,
+  if (isHostDecidePath(ctx.path, ctx.request.method)) {
+    // NETWORK-B: the address list's two routes (the run's journal with its address asks, and Allow or refuse): the company's own runtime, the caller's live standing on the project (read inside), the request's audit sink naming the caller.
+    return await routeHostedHostDecide({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, client: ctx.caller.client, webApp: ctx.caller.webApp === true, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.setupRun),
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }
@@ -958,14 +953,7 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     // L4-EVCI2: the company's own runtime, the caller's live standing on the project (read inside), the request's audit sink naming the caller.
     return await routeHostedEvalCheck({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.evalCheck),
-      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log,
-    });
-  }
-  if (isBrowserTestingPath(ctx.path, ctx.request.method)) {
-    // Browser testing: the company's own runtime, the caller's LIVE standing on the project (read inside; only a company owner or admin changes anything), the request's audit sink naming the caller.
-    return await routeHostedBrowserTesting({
-      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.browserTesting),
-      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log, webApp: ctx.caller.webApp === true,
     });
   }
   if (isKnownFailingPath(ctx.path, ctx.request.method)) {

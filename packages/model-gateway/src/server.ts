@@ -1130,7 +1130,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         early = usage.finish();
         if (early === undefined) throw new Error("provider unavailable");
         settlementUsage = early;
-        try { const reported = provider.reportedCostMicros?.(); if (reported !== undefined) settlementReported = reported; } catch { /* no reported cost */ }
+        settlementReported = reportedCostOf(provider) ?? settlementReported;
         const settledNow = await settleOnce();
         if (settledNow?.ok === true && !settledNow.estimated && settledNow.micros > 0 && validUsage(early) && hasUsage(early)) successHeaders = { ...JSON_HEADERS, [route.costHeader]: usdOf(settledNow.micros) };
       }
@@ -1143,10 +1143,13 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     }
     // Incomplete/malformed SSE is a failed stream, never a silent partial success.
     if (counts === undefined) { providerFault = true; throw new Error("provider unavailable"); }
-    sink.end(); completed = true;
-    settlementUsage = counts;
     // A provider-reported cost (OpenRouter) counts only for a call that completed with readable usage; settleAmount applies its rules.
-    try { const reported = provider.reportedCostMicros?.(); if (reported !== undefined) settlementReported = reported; } catch { /* no reported cost */ }
+    settlementUsage = counts;
+    settlementReported = reportedCostOf(provider) ?? settlementReported;
+    // PRODUCT-AI S3 round 3 (M2): a product call that is not a stage event settles BEFORE its answer ends, as a cost-header route does, so a caller that reads `/v1/product/eval/spent` the moment the answer ends sees this call's spend
+    // (the worker's dollar guard asks right then). The answer was read whole and is complete; the settle is the one the `finally` below would run.
+    if (route.product && events === undefined) { completed = true; await settleOnce(); }
+    sink.end(); completed = true;
   } catch (error) {
     // Who stopped the call and how far it got: the log's reason, and (a Bedrock route) what the call is settled at instead of the hold.
     if (error instanceof NotSentError) notSentState = true;
@@ -1168,6 +1171,10 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     // Exactly one settle event, after the call settled.
     if (events !== undefined) { try { await events.finish({ completed, ...(refusedCode === undefined ? {} : { code: refusedCode }) }); } catch { /* The sink ends or destroys itself. */ } }
   }
+}
+/** What the provider reported it cost (OpenRouter), or undefined when it reported nothing or the reader fails. Never throws. */
+function reportedCostOf(provider: { reportedCostMicros?: () => number | undefined }): number | undefined {
+  try { return provider.reportedCostMicros?.(); } catch { return undefined; }
 }
 /** Whole micro-dollars as a plain decimal USD string (six places), by integer arithmetic: no float noise. */
 const usdOf = (micros: number): string => `${Math.floor(micros / 1_000_000)}.${String(micros % 1_000_000).padStart(6, "0")}`;

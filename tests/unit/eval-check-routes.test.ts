@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { GITHUB_ACTIONS_APP_ID, type AuditEvent, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { isEvalCheckPath, routeHostedEvalCheck, type HostedEvalCheckWiring } from "../../packages/broker/src/core-host/eval-check-routes.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { EVAL_CHECK_WORDS, ciDefinitionReaderOf, setEvalCheck } from "../../packages/broker/src/core/ci-evidence/eval-check-card.js";
 import { evalCheckEvidencePort, evalCheckKey } from "../../packages/broker/src/core/ci-evidence/eval-check-setting.js";
 import { parseCiEvidenceSettings } from "@agentx/contracts";
@@ -81,9 +81,11 @@ const task = (org: OrgId, project: string) => ({ orgId: org, project });
 const EVALS = { name: "evals", source: ACTIONS };
 
 describe("the path", () => {
-  it("is GET and PUT of one project's ci-eval-check, nothing else", () => {
+  it("is GET and PUT of one project's ci-eval-check, and POST of its approve act, nothing else", () => {
     expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check", "GET")).toBe(true);
     expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check", "PUT")).toBe(true);
+    expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check/approve", "POST")).toBe(true);
+    for (const method of ["GET", "PUT", "DELETE"] as const) expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check/approve", method)).toBe(false);
     for (const [path, method] of [["/v1/app/projects/beacon/ci-eval-check", "POST"], ["/v1/app/projects/beacon/ci-eval-check", "DELETE"], ["/v1/app/projects/beacon/ci-eval-check/x", "GET"], ["/v1/app/projects/beacon/ci-eval-checks", "GET"], ["/v1/app/projects/a/b/ci-eval-check", "GET"]] as const) expect(isEvalCheckPath(path, method), `${method} ${path}`).toBe(false);
   });
 });

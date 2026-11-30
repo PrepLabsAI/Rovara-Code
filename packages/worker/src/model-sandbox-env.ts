@@ -9,7 +9,7 @@
 // Rules, each with a test: the names are F0a's allow-list (`MODEL_REDIRECT_ENV_NAMES`; a loader, proxy or AWS variable can never be written by a row); a row id is a plain id (it goes into a URL); the helper's address is .9 of a run
 // network; the metadata variables belong to a Vertex row only; two rows may not set one variable to two values (the readiness run chooses which client to point); a value is a printable word (no line break can add a variable).
 // A row's FIRST `env_var` redirect is used; the others (a client that needs a per-client choice) are the readiness run's. The per-exec real-call token segment (`/x/<token>`) is F1-c's, not here, except for a Bedrock product row (RF-5), whose endpoint is built with the exec's token passed in (`bedrockSandboxVariables`).
-import { MODEL_REDIRECT_ENV_NAMES, type CompanyGatewayRow, type ModelCatalogRow } from "@agentx/contracts";
+import { MODEL_REDIRECT_ENV_NAMES, productPlainOf, type CompanyGatewayRow, type ModelCatalogRow } from "@agentx/contracts";
 import { MODEL_HELPER_ALIAS } from "./run-network.js";
 import { isModelHelperAddress } from "./model-helper-block.js";
 import type { ServiceEnvironment } from "./service-env.js";
@@ -82,6 +82,17 @@ export function bedrockSandboxVariables(rowId: string, bridgeToken: string): Rea
     ["AWS_REGION", MODEL_BEDROCK_PLACEHOLDER_REGION], ["AWS_DEFAULT_REGION", MODEL_BEDROCK_PLACEHOLDER_REGION],
     ["AWS_EC2_METADATA_DISABLED", "true"],
   ];
+}
+
+/**
+ * PRODUCT-AI S3: the variables of a plain-token product row (OpenAI, OpenRouter, Anthropic) in the eval sandbox: the SDK's base URL (the helper's address, the row, the exec's bridge token and the path the SDK adds its operation to, all from the
+ * product family table) and the dummy key. Nothing real: the gateway holds the project's key. Throws the module's one error for a row that is not a plain-token row or a token that is not plain.
+ */
+export function plainProductVariables(rowId: string, bridgeToken: string): ReadonlyArray<readonly [name: string, value: string]> {
+  const spec = productPlainOf(rowId);
+  if (spec === undefined || !ROW_ID.test(rowId) || !BRIDGE_TOKEN_SEGMENT.test(bridgeToken)) return refuse();
+  const { baseUrl: name, basePath, keys } = spec.plain.sandbox;
+  return [[name, `${MODEL_HELPER_BASE_URL}/p/${rowId}/x/${bridgeToken}${basePath}`], ...keys.map((key): readonly [string, string] => [key, MODEL_DUMMY_KEY])];
 }
 
 function baseUrl(rowId: string, variable: string, pathPrefix: string | undefined): string {

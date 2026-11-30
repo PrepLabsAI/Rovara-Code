@@ -6,7 +6,7 @@ import { codeHostForRecord } from "../plugins/routing.js";
 import { autoSaveEnvironment, type AutoSaveRow } from "../core/environment/auto-save.js";
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../core/environment/scan.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
-import type { RunScope } from "../core/setup-agent/keys.js";
+import type { RunScope } from "../core/environment/keys.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 
 export type SessionRepositories = (companyId: OrgId, project: string) => Promise<{ handles: readonly ScanRepositoryHandle[]; names: readonly string[] } | undefined>;

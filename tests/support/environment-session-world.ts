@@ -3,7 +3,7 @@
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { projectMetaKey, type OrgId } from "@agentx/contracts";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { recordRepoResult, type EnvironmentSessionDeps } from "../../packages/broker/src/core/environment/session.js";
 import { carryItems, recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";

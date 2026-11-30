@@ -10,7 +10,7 @@ import { restoreEnvironment } from "../../packages/broker/src/core/environment/r
 import { saveEnvironment, writeRevision } from "../../packages/broker/src/core/environment/save.js";
 import { normalizedLine } from "../../packages/broker/src/core/environment/secret-lines.js";
 import { readEnvironment, type EnvironmentRepository } from "../../packages/broker/src/core/environment/store.js";
-import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { environmentRepoRowKey } from "../../packages/broker/src/core/environment/keys.js";
 import { TEST_COMPANY } from "../support/test-owner.js";
 
 const ORG = TEST_COMPANY;

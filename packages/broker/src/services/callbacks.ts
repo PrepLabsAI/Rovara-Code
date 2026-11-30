@@ -37,7 +37,7 @@ import { acceptedCloseForRun } from "../core/task-flow/close-recovery-state.js";
 import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.js";
 import { iso } from "../core/task-flow/support.js";
 import { parseKnowledgeCommit } from "../core/meta-repo/prepare-meta.js";
-import { installPendingOfResult, setupOfResult } from "../core/setup-agent/outcome.js";
+import { installPendingOfResult, setupOfResult } from "../core/prepare/outcome.js";
 import { stopOfBody } from "../core/task-flow/typed-stop.js";
 import { PLAN_RETENTION } from "../core/plan/store.js";
 import { processPlanAnswer } from "../core/plan/process.js";
@@ -48,7 +48,7 @@ import { CONTEXT_TOOLS_CALL_PATH, CONTEXT_TOOLS_PATH, GATEWAY_MCP_PATH, handleCo
 import type { ContextSourcesRuntime } from "../context-sources/runtime.js";
 import { readDesignTemplate } from "../core/design-review/template.js";
 import { DESIGN_REVIEW_RESULT_MAX_BYTES } from "../core/design-review/outcome.js";
-import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/setup-agent/callback.js";
+import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/environment/callback.js";
 import { handleWikiBuildCallback, type WikiBuildCallbackDeps } from "../core/wiki-build/callback.js";
 import type { RepositoryCredential, RepositoryGrantService } from "../repository-access.js";
 import { registryCredentialRoute } from "../core/project-registries/operations.js";
@@ -58,11 +58,11 @@ import { handleModelAccess, MODEL_ACCESS_PATH, type ModelGateway } from "../core
 
 /** A worker callback's path; the action is lower-case letters, digits and hyphens (`e2e-admission` has a digit). */
 export const ROUTE = /^\/v1\/internal\/workspaces\/([0-9a-f-]{36})\/operations\/([0-9a-f-]{36})\/([a-z0-9-]+)$/u;
-import { savedEnvLeaseContext, savedEnvLoginContext } from "../core/test-env/saved-env-operations.js";
 import { savedEnvPushLoginCore, savedEnvResultCore, savedEnvFallbackCore, type SavedEnvLeaseContext } from "../core/test-env/saved-env-lease.js";
 import { exchangeSavedEnvLoginCore } from "../core/test-env/saved-env-login.js";
 import { savedEnvPullLogin, type SavedEnvDeps } from "../core/test-env/saved-env.js";
 import { savedEnvWorkerRouteOf } from "../aws/dev-route-scopes.js";
+import { savedEnvLeaseContext, savedEnvLoginContext } from "../core/test-env/saved-env-operations.js";
 
 export const CAPABILITY_HEADER = "x-agentx-callback-capability";
 export { PLAN_RETENTION };
@@ -492,8 +492,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       if (action === "pull-request-update") return json(200, await updatePullRequest(deps.flow, operation, bodyOf(request)));
       if (action === "setup-agent") {
         const run = deps.setupAgent!;
-        return json(200, await handleSetupAgentCallback({ ...run, store: deps.flow.store, companyId: deps.flow.companyId, now: () => (deps.flow.now?.() ?? new Date()).getTime(),
-          log: (entry) => deps.flow.log?.({ component: "setup-agent", ...entry }) }, operation, bodyOf(request)));
+        return json(200, await handleSetupAgentCallback({ ...run, store: deps.flow.store, companyId: deps.flow.companyId, now: () => (deps.flow.now?.() ?? new Date()).getTime() }, operation, bodyOf(request)));
       }
       if (action === "wiki-build") {
         const run = deps.wikiBuild!;

@@ -24,7 +24,7 @@
 // - No header value, token, provider word or error text is logged or thrown.
 import {
   createKeyEchoScanner, keyEchoNeedles, classOfRefusal, familyErrorBody, modelEgressAllowedHeaders, parseModelEgressFrame, refusalResponse, sanitizeResponseHeaders,
-  MODEL_EGRESS_MIN_KEY_CHARS,
+  MODEL_EGRESS_MIN_KEY_CHARS, isInboundCredentialHeader, productFamilyOf, productPlainOf, productPlainTarget,
   type KeyEchoScanner, type ModelEgressFamily, type ModelEgress, type ModelEgressClass, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
 } from "@agentx/contracts";
 
@@ -100,8 +100,11 @@ export type ProductGatewayTokenSource = () => Promise<string>;
 export interface ProductGatewayEgressOptions {
   /** The gateway's base: https, or http only to this machine. */
   readonly gatewayUrl: string;
-  /** Defaults to Gemini. Bedrock product traffic is off unless this is explicitly `bedrock`. */
-  readonly family?: "gemini" | "bedrock";
+  /**
+   * The product row this egress serves. Defaults to Gemini. Bedrock product traffic is off unless this is explicitly `bedrock`. PRODUCT-AI S3: `openai` (Chat Completions and Responses), `openrouter` and `anthropic` are the plain-token rows: their paths, queries,
+   * header allow list and gateway path come from the product family table (`productFamilyOf`, `productPlainTarget`), and a frame for another row is refused.
+   */
+  readonly family?: "gemini" | "bedrock" | "openai" | "openrouter" | "anthropic";
   /** The current task token (in the worker: `async () => (await modelAccessSource(...)()).apiKey`). Asked once per call. */
   readonly tokenSource: ProductGatewayTokenSource;
   /** Injected for tests; default the Node built-in. */
@@ -144,7 +147,9 @@ function* refused(family: ModelEgressFamily, word: ModelEgressRefusal, options: 
   const headers: Array<[string, string]> = [...answer.headers, ...(options.retryAfter === undefined ? [] : [["retry-after", options.retryAfter] as [string, string]])];
   yield { kind: "head", status: answer.status, headers };
   yield { kind: "chunk", bytes: answer.body };
-  yield settled(answer.status, word === "cap" ? "cap" : word === "key_refused" || word === "rate_limit" || word === "quota" || word === "overloaded" ? word : "refused", word);
+  const end = settled(answer.status, word === "cap" ? "cap" : word === "key_refused" || word === "rate_limit" || word === "quota" || word === "overloaded" ? word : "refused", word);
+  // The call before this one settled above its reservation: the stage's one call over, which stops it (as the Gemini lane's overrun settle does).
+  yield options.overrun === true ? { ...end, overrun: true } : end;
 }
 function* unreachable(family: ModelEgressFamily, status = 502): Generator<ModelEgressEvent> {
   yield { kind: "head", status, headers: [["content-type", "application/json"]] };
@@ -181,6 +186,25 @@ function gatewayError(bytes: Uint8Array | undefined): { type: string; message: s
   } catch { return undefined; }
 }
 
+/** The gateway path and query a checked frame may take on this row, or undefined (refused before any request). Bedrock: the contract's four operations, no query. A plain-token row: only its own row's frames, on the table's exact paths and queries (the gateway path may carry a prefix: OpenRouter's `/api`). Gemini: the two calls of the contract. */
+function productTarget(family: NonNullable<ProductGatewayEgressOptions["family"]>, plain: boolean, frame: ModelEgressFrame): { path: string; query: string } | undefined {
+  if (family === "bedrock") { const path = bedrockPath(frame.path, frame.query); return path === undefined ? undefined : { path, query: "" }; }
+  if (plain) return frame.row === family ? productPlainTarget(family, frame.path, frame.query) : undefined;
+  const match = PATH.exec(frame.path);
+  if (match === null || !MODEL.test(match[2] as string)) return undefined;
+  const query = productQuery(frame.query, match[3] as string);
+  return query === undefined ? undefined : { path: frame.path, query };
+}
+/** The headers that leave: the family's allow list, each once with a plain value. A plain-token row also drops anything that could carry a credential, whatever the allow list says (the sandbox holds only a dummy; the task token is added by the caller). */
+function outboundHeaders(frame: ModelEgressFrame, allowed: readonly string[], plain: boolean): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of frame.headers) {
+    const lower = name.toLowerCase();
+    if (allowed.includes(lower) && !(plain && isInboundCredentialHeader(lower)) && HEADER_VALUE.test(value) && headers[lower] === undefined) headers[lower] = value;
+  }
+  return headers;
+}
+
 /**
  * The product bridge's `ModelEgress` for a deployed install. The scope is not read: the task token alone names the company,
  * project and task to the gateway. Throws only for an unusable address or token source (configuration), never on a call.
@@ -188,14 +212,17 @@ function gatewayError(bytes: Uint8Array | undefined): { type: string; message: s
 export function createProductGatewayEgress(options: ProductGatewayEgressOptions): ModelEgress {
   const base = gatewayBase(options.gatewayUrl);
   const family = options.family ?? "gemini";
-  const allowedHeaders = family === "bedrock" ? modelEgressAllowedHeaders("bedrock") : ALLOWED_HEADERS;
+  // The wire shape the sandbox's client speaks: the refusal bodies, the header allow list and the key scanner follow it.
+  const wire: ModelEgressFamily = productFamilyOf(family)?.wire ?? "gemini";
+  const plain = productPlainOf(family) !== undefined;
+  const allowedHeaders = family === "bedrock" || plain ? modelEgressAllowedHeaders(wire) : ALLOWED_HEADERS;
   if (typeof options.tokenSource !== "function") throw new Error("the product gateway needs a task token source");
   const transport = options.fetch ?? fetch;
   const responseLimit = typeof options.responseBytes === "number" && Number.isSafeInteger(options.responseBytes) && options.responseBytes > 0 ? options.responseBytes : PRODUCT_BRIDGE_RESPONSE_BYTES;
 
   async function* forward(input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
     const parsed = parseModelEgressFrame(input);
-    if (!parsed.ok) { yield* refused(family, parsed.refusal); return; }
+    if (!parsed.ok) { yield* refused(wire, parsed.refusal); return; }
     const frame = parsed.frame;
     if (family === "bedrock" && frame.headers.some(([name]) => /^(?:x-amz-bedrock-|x-amzn-bedrock-)/iu.test(name))) {
       const message = BEDROCK_REFUSALS[0].message;
@@ -204,36 +231,22 @@ export function createProductGatewayEgress(options: ProductGatewayEgressOptions)
       yield settled(400, "refused", "not_allowed");
       return;
     }
-    let path: string | undefined;
-    let query: string | undefined;
-    if (family === "bedrock") {
-      path = bedrockPath(frame.path, frame.query);
-      query = "";
-    } else {
-      const match = PATH.exec(frame.path);
-      if (match !== null && MODEL.test(match[2] as string)) {
-        path = frame.path;
-        query = productQuery(frame.query, match[3] as string);
-      }
-    }
-    if (frame.method !== "POST" || path === undefined || query === undefined) { yield* refused(family, "not_allowed"); return; }
-    const headers: Record<string, string> = {};
-    for (const [name, value] of frame.headers) {
-      const lower = name.toLowerCase();
-      if (allowedHeaders.includes(lower) && HEADER_VALUE.test(value) && headers[lower] === undefined) headers[lower] = value;
-    }
+    const target = productTarget(family, plain, frame);
+    if (frame.method !== "POST" || target === undefined) { yield* refused(wire, "not_allowed"); return; }
+    const { path, query } = target;
+    const headers = outboundHeaders(frame, allowedHeaders, plain);
     let token: string | undefined;
     try { const value = await options.tokenSource(); token = typeof value === "string" && TOKEN.test(value) && value.length >= MODEL_EGRESS_MIN_KEY_CHARS ? value : undefined; } catch { token = undefined; }
-    if (token === undefined) { yield* refused(family, "not_allowed"); return; }
+    if (token === undefined) { yield* refused(wire, "not_allowed"); return; }
 
     let response: Response;
     try {
-      response = await transport(`${base}${PRODUCT_BRIDGE_CONTRACT.routePrefix}${family}${path}${query === "" ? "" : `?${query}`}`, {
+      response = await transport(`${base}${PRODUCT_BRIDGE_CONTRACT.routePrefix}${productFamilyOf(family)?.segment ?? family}${path}${query === "" ? "" : `?${query}`}`, {
         method: "POST", redirect: "error", ...(signal === undefined ? {} : { signal }),
         headers: { ...headers, [PRODUCT_BRIDGE_CONTRACT.tokenHeader]: token },
         body: frame.body,
       });
-    } catch { yield* unreachable(family); return; }
+    } catch { yield* unreachable(wire); return; }
 
     if (response.status !== 200) {
       const error = gatewayError(await boundedBytes(response, ERROR_BODY_BYTES));
@@ -249,9 +262,9 @@ export function createProductGatewayEgress(options: ProductGatewayEgressOptions)
         }
       }
       const word = error === undefined ? undefined : GATEWAY_REFUSALS[error.type];
-      if (word === undefined) { yield* unreachable(family, response.status >= 400 && response.status <= 599 ? response.status : 502); return; }
+      if (word === undefined) { yield* unreachable(wire, response.status >= 400 && response.status <= 599 ? response.status : 502); return; }
       const retry = response.headers.get("retry-after");
-      yield* refused(family, word, {
+      yield* refused(wire, word, {
         ...(word === "cap" && error?.message === OVER_BY_ONE_CALL ? { overrun: true } : {}),
         ...(retry !== null && /^\d{1,4}$/u.test(retry) ? { retryAfter: retry } : {}),
       });

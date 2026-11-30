@@ -19,7 +19,7 @@ import {
 import { SANDBOX_TARGET, executionFor, proveCommandPort } from "../execution-target.js";
 import type { PreparationManifest } from "../prepare.js";
 import type { RepositoryCredentialProvider } from "../repository-credentials.js";
-import { credentialShapedVariables } from "../setup-agent.js";
+import { credentialShapedVariables } from "../sandbox-shell.js";
 import { TaskSandbox, TASK_SANDBOX_LABEL } from "../task-sandbox.js";
 import type { DockerCli } from "../docker-cli.js";
 import { buildRepositoriesOf, proveAndBuildSavedImage, realBuildPorts, type BuildSandbox, type SavedEnvBuildInput, type SavedEnvBuildPorts } from "./build.js";

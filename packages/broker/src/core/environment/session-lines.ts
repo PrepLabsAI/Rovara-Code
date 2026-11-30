@@ -7,7 +7,7 @@
 // (scan or CI, with its redacted quote); else the earlier row's line keeps its source; else `agent`. So a line a person saved never reads "added by Rovara" after Update with Rovara.
 import { queryAll, redactText, type DocumentStore } from "@agentx/contracts";
 import type { SESSION_CHANGES, ScanRepo } from "@preplabsai/rovara-code-api";
-import { environmentRepoRowKey, environmentRepoRowPrefix, setupPartition, type RunScope } from "../setup-agent/keys.js";
+import { environmentRepoRowKey, environmentRepoRowPrefix, setupPartition, type RunScope } from "./keys.js";
 import type { EnvironmentRunDescriptor } from "../task-flow/records.js";
 import { readPinnedRevision } from "./store.js";
 

@@ -194,14 +194,13 @@ describe("eval approvals and budgets (the records Cloud's settings routes write)
 });
 
 describe("learning key source (#57, PRODUCT-LEARNING-CONNECT-ROUTE): the company's own learning accounts in the same sealed store", () => {
-  it("is the company's learning document only, never a project's or the product sources', never linked; each provider answers only its own account", async () => {
+  it("is the company's learning document only, never the company's product sources' and never borrowed by a project; each provider answers only its own account", async () => {
     const k = kit();
     const keys = storedLearningKeys(k.store);
     expect(await keys.connected(ISS, A, "anthropic")).toBe(false);
     const anthropic = ["sk", "ant", randomBytes(16).toString("hex")].join("-");
     const openai = ["sk", "proj", randomBytes(16).toString("hex")].join("-");
-    // Never in a project or in the company's product sources; only a company admin.
-    await expect(k.store.connect({ ...change(A, PROJECT, 0), sourceId: "src_anthropic", provider: "anthropic", key: anthropic })).rejects.toThrow(new ProductKeyError("invalid"));
+    // Never in the company's product sources; only a company admin. (A project's OWN Anthropic key is its own document: PRODUCT-AI S4, below.)
     await expect(k.store.connect({ ...change(A, PRODUCT_COMPANY_OWNER, 0, admin), sourceId: "src_anthropic", provider: "anthropic", key: anthropic })).rejects.toThrow(new ProductKeyError("invalid"));
     await expect(k.store.connect({ ...change(A, PRODUCT_COMPANY_OWNER, 0, admin), sourceId: "src_openai", provider: "openai", key: openai })).rejects.toThrow(new ProductKeyError("invalid"));
     await expect(k.store.connect({ ...change(A, LEARNING_OWNER, 0, maintainer), sourceId: "src_anthropic", provider: "anthropic", key: anthropic })).rejects.toThrow(new ProductKeyError("forbidden"));
@@ -222,16 +221,17 @@ describe("learning key source (#57, PRODUCT-LEARNING-CONNECT-ROUTE): the company
     // Two companies never meet.
     expect(await keys.connected(ISS, B, "anthropic")).toBe(false);
     expect(await keys.keyFor(ISS, B, "anthropic")).toBeUndefined();
-    // Never linked into a project (it is not among the company's product sources at all).
-    await expect(k.store.link({ ...change(A, PROJECT, 0), sourceId: "src_lnk", companySourceId: "src_anthropic" })).rejects.toThrow(new ProductKeyError("not_found"));
-    expect(await k.store.choices(ISS, A)).toEqual([]);
+    // Never borrowed by a project: the product side resolves nothing from the learning document; a project's own key is a separate source that never becomes the company's account.
+    expect(await k.store.resolve(ISS, A, PROJECT, "anthropic")).toBeUndefined();
+    const projectKey = ["sk", "ant", randomBytes(16).toString("hex")].join("-");
+    await k.store.connect({ ...change(A, PROJECT, 0), sourceId: "src_anthropic", provider: "anthropic", key: projectKey });
+    expect(await k.store.useKey(ISS, A, (await k.store.resolve(ISS, A, PROJECT, "anthropic"))!)).toBe(projectKey);
+    expect(await keys.keyFor(ISS, A, "anthropic")).toBe(anthropic);
     // A Gemini learning account is not a product source: the product route never resolves it.
     await k.store.connect({ ...change(A, LEARNING_OWNER, 2, admin), sourceId: "src_gemini", provider: "gemini", key: geminiKey() });
     expect(await k.store.resolve(ISS, A, PROJECT, "gemini")).toBeUndefined();
-    // The learning document never links to the company's product sources either.
-    // (Company B: its learning document is empty, so only that rule can refuse it.)
-    await k.store.connect({ ...change(B, PRODUCT_COMPANY_OWNER, 0, admin), sourceId: "src_shared", provider: "gemini", key: geminiKey() });
-    await expect(k.store.link({ ...change(B, LEARNING_OWNER, 0, admin), sourceId: "src_lnk", companySourceId: "src_shared" })).rejects.toThrow(new ProductKeyError("invalid"));
+    // The learning document never takes the company's product-only providers (company B: its learning document is empty, so only that rule can refuse it).
+    await expect(k.store.connect({ ...change(B, LEARNING_OWNER, 0, admin), sourceId: "src_vertex", provider: "vertex", key: "{}" })).rejects.toThrow(new ProductKeyError("invalid"));
     // A provider refusal is recorded on that account (shown in Settings), never on another one.
     await keys.refused?.(ISS, A, "openai");
     const marked = await k.store.view(ISS, A, LEARNING_OWNER);

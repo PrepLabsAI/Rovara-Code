@@ -1,7 +1,6 @@
 // L4-EVP: the setup agent PROPOSES prompt locations, a maintainer confirms them with the setup candidate, and they are stored with the setup revision. Reader rules, the candidate, the risk and who approves it, and isolation between projects.
 import { describe, expect, it } from "vitest";
-import { ProjectDefinitionSchema, sanitizeSetupProposal, setupItemHandling, setupItemRisk, setupItemsOf, workerProjectDefinition, type PromptLocation, type SetupProposal, type SetupVerification } from "@agentx/contracts";
-import { SETUP_CONFIRM_WORDS, chooseCandidateItems, promptLocationsFromProposal } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { ProjectDefinitionSchema, sanitizeSetupProposal, setupItemHandling, setupItemRisk, setupItemsOf, workerProjectDefinition, type PromptLocation, type SetupProposal } from "@agentx/contracts";
 import { setupProposalFormatLines } from "../../packages/worker/src/setup-draft.js";
 
 const COMMIT = "a".repeat(40);
@@ -65,62 +64,6 @@ describe("the setup agent proposes prompt locations", () => {
     const words = setupProposalFormatLines(undefined).join("\n");
     expect(words).toContain("promptLocations");
     expect(words).toContain("cite that same file");
-  });
-});
-
-describe("the candidate takes the confirmed locations", () => {
-  const definition = { repositories: [{ name: "app" }, { name: "web" }], promptLocations: undefined as unknown };
-  const proposal = read({ ...SETUP, promptLocations: [ONE, { repo: "web", path: "web/prompt.ts", kind: "file", from: cite("web/prompt.ts", "web") }] });
-  const ids = proposal.promptLocations!.map((item) => item.id);
-  const verdicts = (over: Record<string, SetupVerification> = {}): Record<string, SetupVerification> => ({ [ids[0]!]: "verified", [ids[1]!]: "verified", ...over });
-  const locationOf = (id: string) => proposal.promptLocations!.find((item) => item.id === id)!.value;
-
-  it("with no choice made, uses only what the code host confirmed", () => {
-    const made = promptLocationsFromProposal(proposal, verdicts({ [ids[1]!]: "unchecked" }), definition);
-    expect(made.used).toEqual([ids[0]]);
-    expect(made.locations).toEqual([locationOf(ids[0]!)]);
-    expect(made.left).toEqual([]);
-  });
-  it("only the chosen ids, and a repository the project does not have is left out", () => {
-    expect(promptLocationsFromProposal(proposal, verdicts(), definition, new Set([ids[1]!])).used).toEqual([ids[1]]);
-    expect(promptLocationsFromProposal(proposal, verdicts(), { repositories: [{ name: "web" }] }).left).toEqual([{ id: ids[0], reason: "unverified" }]);
-  });
-  it("adds to the locations the project already has (an agent's proposal never removes one), once", () => {
-    const have: PromptLocation[] = [locationOf(ids[0]!), { repo: "app", path: "keep.py", kind: "file" }];
-    const made = promptLocationsFromProposal(proposal, verdicts(), { ...definition, promptLocations: have });
-    expect(made.locations.map((l) => l.path)).toEqual(["deskbot/agent.py", "keep.py", "web/prompt.ts"]);
-    // The one the project already held adds nothing, so it is not "used".
-    expect(made.used).toEqual([ids[1]]);
-  });
-  it("refuses to take the list past its limit", () => {
-    const have = Array.from({ length: 40 }, (_, index): PromptLocation => ({ repo: "app", path: `p${index}.py`, kind: "file" }));
-    const made = promptLocationsFromProposal(proposal, verdicts(), { ...definition, promptLocations: have });
-    expect(made.used).toEqual([]);
-    expect(made.left.map((entry) => entry.reason)).toEqual(["too_many", "too_many"]);
-  });
-});
-
-describe("what a confirm takes (chooseCandidateItems: the item ids a person may choose)", () => {
-  const withSetup = read({ ...SETUP, promptLocations: [ONE] });
-  const setupId = withSetup.setup[0]!.id;
-  const locId = withSetup.promptLocations![0]!.id;
-  const definition = { repositories: [{ name: "app", path: "repo/app" }], promptLocations: undefined as unknown };
-  const all: Record<string, SetupVerification> = { [setupId]: "verified", [locId]: "verified" };
-  const refused = (verdicts: Record<string, SetupVerification>, itemIds: string[] | undefined, def: typeof definition = definition) => () => chooseCandidateItems(withSetup, verdicts, def, itemIds);
-
-  // DEC 254zzz495 (N3): an empty setup can always be used, so the person's explicit empty choice is no longer refused; it takes nothing and changes no command.
-  it("an empty choice is the empty setup: nothing taken, nothing refused", () => {
-    const empty = chooseCandidateItems(withSetup, all, definition, []);
-    expect(empty.made).toEqual({ used: [], unchecked: [], left: [] });
-    expect(empty.locations.used).toEqual([]);
-  });
-  it("an unknown id is refused, alone or beside a location id", () => {
-    expect(refused(all, ["nope"])).toThrow(SETUP_CONFIRM_WORDS.unknownItem);
-    expect(refused(all, [locId, "nope"])).toThrow(SETUP_CONFIRM_WORDS.unknownItem);
-  });
-  it("a location that failed its re-read, alone, is refused; with an unchecked one chosen by hand it is allowed", () => {
-    expect(refused({ ...all, [locId]: "unverified" }, [locId])).toThrow(SETUP_CONFIRM_WORDS.nothing);
-    expect(chooseCandidateItems(withSetup, { ...all, [locId]: "unchecked" }, definition, [locId]).locations.unchecked).toEqual([locId]);
   });
 });
 

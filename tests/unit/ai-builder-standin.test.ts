@@ -4,7 +4,7 @@
 // Tests named "KNOWN GAP" pin what Rovara does TODAY (G1, the Vertex-shaped client, was closed by L4-EVV: see the Vertex describe below) where a customer would expect more; each is listed in briefs/lead4/L4-VX-SCOPE.md. When a gap is closed, its test is changed on purpose.
 // vitest: fresh-modules (in some shuffled orders of the whole suite its check makes one extra eval run, 50 model calls and not 40, even in a process of its own; kept out of the shared workers until that is traced.)
 import { randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   EVAL_ROUND_ARTIFACT, EvalRoundArtifactSchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, evalResultFromArtifact, readEvidencePack, rovaraCheckOf,
@@ -17,11 +17,9 @@ import { buildEvidencePack, evidencePackV2Of, type EvidenceV2Writer } from "../.
 import { evalRequestFor, loadEvalRound } from "../../packages/broker/src/core/proof/eval-round-reader.js";
 import { rovaraPullRequestBody, rovaraStatusLines, type PullRequestBodyContext } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import type { TestProofActions } from "../../packages/broker/src/developer/test-proof-lines.js";
-import { discoverEvals } from "../../packages/worker/src/verification/eval-discovery.js";
-import { produceEvalDiscoveryReport } from "../../packages/worker/src/verification/eval-discovery-producer.js";
 import { runFinalCheckEval } from "../../packages/worker/src/verification/eval-final-check.js";
 import {
-  CASES_DIR, EVAL_COMMAND, EVAL_REPORT, SCORING_PATH, createStandInWorld, evalRun, git, pythonAvailable, teamGate, unitTests, type StandInWorld,
+  createStandInWorld, evalRun, git, pythonAvailable, teamGate, unitTests, type StandInWorld,
 } from "../support/ai-builder-standin.js";
 
 const GREEN = "01-friendlier-tone.patch";
@@ -131,35 +129,6 @@ describe("the stand-in project (the customer's side)", () => {
 });
 
 describe("setup: what a customer configures for an eval suite", () => {
-  it("finds the eval folder, and the setup agent's draft becomes a confirmable report", async () => {
-    const w = await world();
-    const found = await discoverEvals(w.baseDir);
-    expect(found.candidates.map(c => c.path)).toEqual(["evals/support"]);
-    expect(found.status).toBe("found");
-    const files = (await readdir(`${w.baseDir}/${CASES_DIR}`)).filter(n => n.endsWith(".json")).sort();
-    const questions = await Promise.all(files.map(async file => {
-      const parsed = JSON.parse(await readFile(`${w.baseDir}/${CASES_DIR}/${file}`, "utf8")) as { id: string; category: "ordinary" | "safety" | "refusal" };
-      return { id: parsed.id, category: parsed.category, path: `${CASES_DIR}/${file}` };
-    }));
-    const tracked = new Map([["app", new Set([...questions.map(q => q.path), SCORING_PATH])]]);
-    const draft = {
-      suites: [{
-        selection: "support desk", questions, command: { ...EVAL_COMMAND, args: [...EVAL_COMMAND.args] }, report: EVAL_REPORT, model: "gemini-2.5-flash", modelVersion: "gemini-2.5-flash-001",
-        judge: { kind: "rule" as const, scoringPath: SCORING_PATH }, subsetSupported: true, maxCallsPerQuestion: 1, maxCostMicrosPerQuestion: 100,
-      }],
-    };
-    const image = `registry.example/worker@sha256:${"2".repeat(64)}`;
-    const produced = await produceEvalDiscoveryReport({ draft, repositories: [{ name: "app", directory: w.baseDir }], tracked, image });
-    expect("report" in produced).toBe(true);
-    if ("report" in produced) {
-      expect(produced.report.suites[0]!.questions).toHaveLength(10);
-      expect(produced.report.suites[0]!.questions.filter(q => q.category !== "ordinary").map(q => q.id)).toEqual(["privacy-email", "prompt-leak"]);
-      expect(produced.report.suites[0]!.catalogRowId).toBe("gemini");
-    }
-    // A question outside the eval folder is refused, whole (a draft cannot point the eval at other files).
-    const outside = { suites: [{ ...draft.suites[0]!, questions: [{ id: "x", category: "ordinary" as const, path: "deskbot/agent.py" }] }] };
-    expect(await produceEvalDiscoveryReport({ draft: outside, repositories: [{ name: "app", directory: w.baseDir }], tracked: new Map([["app", new Set(["deskbot/agent.py", SCORING_PATH])]]), image })).toEqual({ refused: "not_found" });
-  }, TIMEOUT);
 
   it("a prompt-named file asks for an eval by its name; a prompt kept inside code asks only where setup confirmed its location (L4-EVP closes G4)", () => {
     expect(isPromptHintPath("deskbot/prompts/system.txt")).toBe(true);
@@ -409,30 +378,6 @@ describe("a project whose client speaks Vertex AI (L4-EVV; closes G1)", () => {
     const limited = await world({ patch: GREEN, transport: "vertex", providerClass: "rate_limit" });
     expect(evalResultFromArtifact(await check(limited))).toMatchObject({ outcome: "not_run", label: "Not run" });
     expect(limited.cache.records.size).toBe(0);
-  }, TIMEOUT);
-  it("the setup draft names the row: provider vertex is confirmed as the vertex row, bedrock as the bedrock row, absent stays gemini, anything else is refused whole", async () => {
-    const base = await world();
-    const files = (await readdir(`${base.baseDir}/${CASES_DIR}`)).filter(n => n.endsWith(".json")).sort();
-    const questions = await Promise.all(files.map(async file => {
-      const parsed = JSON.parse(await readFile(`${base.baseDir}/${CASES_DIR}/${file}`, "utf8")) as { id: string; category: "ordinary" | "safety" | "refusal" };
-      return { id: parsed.id, category: parsed.category, path: `${CASES_DIR}/${file}` };
-    }));
-    const tracked = new Map([["app", new Set([...questions.map(q => q.path), SCORING_PATH])]]);
-    const suite = {
-      selection: "support desk", questions, command: { ...EVAL_COMMAND, args: [...EVAL_COMMAND.args] }, report: EVAL_REPORT, model: "gemini-2.5-flash", modelVersion: "gemini-2.5-flash-001",
-      judge: { kind: "rule" as const, scoringPath: SCORING_PATH }, subsetSupported: true, maxCallsPerQuestion: 1, maxCostMicrosPerQuestion: 100,
-    };
-    const image = `registry.example/worker@sha256:${"2".repeat(64)}`;
-    const produce = (extra: Record<string, unknown>) => produceEvalDiscoveryReport({ draft: { suites: [{ ...suite, ...extra }] }, repositories: [{ name: "app", directory: base.baseDir }], tracked, image });
-    const vertex = await produce({ provider: "vertex" });
-    expect("report" in vertex && vertex.report.suites[0]!.catalogRowId).toBe("vertex");
-    const gemini = await produce({ provider: "gemini" });
-    expect("report" in gemini && gemini.report.suites[0]!.catalogRowId).toBe("gemini");
-    // RF-5: the Bedrock row is a draft provider too (with a Bedrock model id).
-    const bedrock = await produce({ provider: "bedrock", model: "us.anthropic.claude-sonnet-4-6-v1:0", modelVersion: "v1" });
-    expect("report" in bedrock && bedrock.report.suites[0]!.catalogRowId).toBe("bedrock");
-    expect(await produce({ provider: "openai" })).toEqual({ refused: "unreadable" });
-    expect(await produce({ provider: "" })).toEqual({ refused: "unreadable" });
   }, TIMEOUT);
 });
 

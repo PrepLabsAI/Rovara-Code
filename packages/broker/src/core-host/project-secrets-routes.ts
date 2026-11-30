@@ -15,7 +15,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { deleteProjectSecret, projectSecretsView, putProjectSecret, type ProjectSecretControlDeps } from "../core/project-secrets/control.js";
 import type { RegistrySecretStore } from "../core/project-registries/company-registry-control.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedProjectSecretsWiring {

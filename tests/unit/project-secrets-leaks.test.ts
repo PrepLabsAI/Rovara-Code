@@ -15,7 +15,7 @@ import { RunnerKillUnconfirmedError } from "../../packages/worker/src/collected-
 import { runContainerCommand, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
 import { taskContainerExec, type DockerCli } from "../../packages/worker/src/docker-cli.js";
 import { readExecEnvFile, removeLeftoverExecEnvFolders, withExecEnvFile } from "../../packages/worker/src/exec-env-file.js";
-import { assertSetupSandboxExecArgs } from "../../packages/worker/src/setup-agent.js";
+import { assertSetupSandboxExecArgs } from "../../packages/worker/src/sandbox-shell.js";
 import { prepareWorkspace, type PreparationCommandRunner, type PreparationManifest, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import { createProjectSecretsInjection } from "../../packages/worker/src/project-secrets.js";
 import { RegistryTokenLeakError } from "../../packages/worker/src/registry-guard.js";

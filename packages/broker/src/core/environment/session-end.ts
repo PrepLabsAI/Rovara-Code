@@ -5,7 +5,7 @@ import { gatewayStopOfText, stopWords, change, when, type DocumentStore, type St
 import { z } from "zod";
 import { taskKey } from "../task-flow/keys.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
-import { SETUP_AGENT_FAILURES, refusalOf } from "../setup-agent/agent.js";
+import { SETUP_AGENT_FAILURES, refusalOf } from "./run-state.js";
 import { heldUnusedOf, settleUnusedMessages } from "./session-held.js";
 import { writeEndLine } from "./session-report.js";
 

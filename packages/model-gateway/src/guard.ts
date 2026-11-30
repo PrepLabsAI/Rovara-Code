@@ -24,6 +24,8 @@ export interface GuardedRequest { ok: true; hasTools: boolean; inputBounded: boo
 const bad = (): GuardFailure => ({ ok: false, status: 400, code: "invalid_request", message: "request not allowed" });
 /** A product call's model with no price row: no worst case to hold, so it is refused before any hold (PRODUCT-AI S2). */
 export const PRODUCT_MODEL_UNPRICED = "This model has no known price, so it can't be used for product AI calls yet.";
+/** The OpenRouter product wire takes each message's content as one plain string (its policy-checked request has no part arrays); a text-part array or an image is refused in these words, before any hold. */
+export const PRODUCT_OPENROUTER_TEXT_ONLY = "OpenRouter calls take each message's content as one plain string here: send text parts joined into a string, and no images.";
 export const tooLarge = (): GuardFailure => ({ ok: false, status: 413, code: "request_too_large", message: "the request is too large" });
 /** The model the request names: one of the token's own models, or (product route: the app names its own) any well-formed model name, to be priced below. */
 const modelNamed = (model: unknown, models: readonly string[], product: boolean): model is string => typeof model === "string" && (product ? /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u.test(model) : models.includes(model));

@@ -9,7 +9,7 @@ import {
   parseBuildSystemProfiles,
   type BuildSystemProfile,
 } from "@agentx/contracts";
-import { setExtraSubcommandPrograms } from "./setup-agent-journal.js";
+import { setExtraSubcommandPrograms } from "./run-governor.js";
 
 let installed: readonly BuildSystemProfile[] = [];
 

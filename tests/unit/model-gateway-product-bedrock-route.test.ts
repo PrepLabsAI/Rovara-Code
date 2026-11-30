@@ -1,5 +1,5 @@
 // DEC 238 slice 2: the product route on a company's OWN Bedrock. The customer's tests call `/v1/product/bedrock/model/{id}/{op}` with
-// the task token; the gateway signs for the company's role (a project's own, or the company's it links to), passes AWS's bytes
+// the task token; the gateway signs for the PROJECT's own role (never the company's: PRODUCT-AI S4), passes AWS's bytes
 // back unchanged, counts the usage at list price under the one combined company cap, and writes no billable line. Two companies in
 // every isolation test; nothing opens a socket.
 import { denyNetwork } from "./model-gateway-no-network.js";
@@ -53,7 +53,7 @@ class Sessions implements BedrockSessionSource {
   async credentials(row: ProductKeyRow, connection: { roleArn: string }): Promise<AssumeResult> { this.asked.push({ row, roleArn: connection.roleArn }); return this.result(row); }
   forget(row: ProductKeyRow): void { this.forgotten.push(row); }
 }
-interface Setup { company?: string; project?: string; link?: boolean; connection?: string; none?: boolean }
+interface Setup { company?: string; project?: string; companyOnly?: boolean; connection?: string; none?: boolean }
 async function gateway(options: { transport?: (request: ProviderRequest, region: string, credentials: AwsCredentials) => ReturnType<ProviderTransport>; companyMonth?: number; connect?: Setup[]; evalStages?: ProductEvalStages; noBedrock?: boolean } = {}) {
   const kit = storeKit({ bedrockCheck: OK });
   const sessions = new Sessions();
@@ -65,11 +65,9 @@ async function gateway(options: { transport?: (request: ProviderRequest, region:
     const co = s.company ?? A; const project = s.project ?? pid; company++;
     const base = { iss, cid: co, requestId: crypto.randomUUID(), actor: admin };
     if (s.none === true) continue;
-    // A company-level source (the agents' too), then either a link from the project or the project's own role.
-    if (s.link === true) {
-      await kit.store.connect({ ...base, owner: PRODUCT_COMPANY_OWNER, expectedRevision: 0, sourceId: "src_bedrock", provider: "bedrock", key: s.connection ?? connectionText(co) });
-      await kit.store.link({ ...base, requestId: crypto.randomUUID(), owner: project, expectedRevision: 0, actor: maintainer, sourceId: "src_bdrlink", companySourceId: "src_bedrock" });
-    } else await kit.store.connect({ ...base, owner: project, expectedRevision: 0, actor: maintainer, sourceId: "src_bdr", provider: "bedrock", key: s.connection ?? connectionText(co) });
+    // `companyOnly`: only the company-level source (the agents' own), which a project never borrows; else the project's own role.
+    if (s.companyOnly === true) await kit.store.connect({ ...base, owner: PRODUCT_COMPANY_OWNER, expectedRevision: 0, sourceId: "src_bedrock", provider: "bedrock", key: s.connection ?? connectionText(co) });
+    else await kit.store.connect({ ...base, owner: project, expectedRevision: 0, actor: maintainer, sourceId: "src_bdr", provider: "bedrock", key: s.connection ?? connectionText(co) });
   }
   void company;
   const g = await productGateway({
@@ -323,13 +321,18 @@ describe("Bedrock product route: Bedrock's errors", () => {
   });
 });
 
-describe("Bedrock product route: the project's own role, or a link to the company's", () => {
-  it("a project linked to the company's Bedrock calls through the company's role (the company's key-store row)", async () => {
-    const g = await gateway({ connect: [{ link: true }] });
+describe("Bedrock product route: the project's own role, never the company's", () => {
+  it("a company's Bedrock the project did not connect is never used for the project's calls (no link, nothing borrowed)", async () => {
+    const g = await gateway({ connect: [{ companyOnly: true }] });
+    const sink = await call(g, url(CLAUDE, "converse"));
+    expect(sink.status).toBe(404); expect(err(sink).error.message).toBe(PRODUCT_NOT_SET_UP);
+    expect(g.sessions.asked).toEqual([]); expect(g.sent).toHaveLength(0);
+  });
+  it("the project's own role signs with its own key-store row; removing it ends the calls", async () => {
+    const g = await gateway({ connect: [{}] });
     expect((await call(g, url(CLAUDE, "converse"))).status).toBe(200);
-    expect(g.sessions.asked).toEqual([{ row: expect.objectContaining({ cid: A, owner: PRODUCT_COMPANY_OWNER, sourceId: "src_bedrock" }) as ProductKeyRow, roleArn: roleOf(A) }]);
-    // Removing the company's source ends every linked project's calls at once.
-    await g.kit.store.remove({ iss, cid: A, owner: PRODUCT_COMPANY_OWNER, requestId: crypto.randomUUID(), expectedRevision: 1, actor: admin, sourceId: "src_bedrock" });
+    expect(g.sessions.asked).toEqual([{ row: expect.objectContaining({ cid: A, owner: pid, sourceId: "src_bdr" }) as ProductKeyRow, roleArn: roleOf(A) }]);
+    await g.kit.store.remove({ iss, cid: A, owner: pid, requestId: crypto.randomUUID(), expectedRevision: 1, actor: maintainer, sourceId: "src_bdr" });
     const after = await call(g, url(CLAUDE, "converse"));
     expect(after.status).toBe(404); expect(err(after).error.message).toBe(PRODUCT_NOT_SET_UP);
     expect(g.sent).toHaveLength(1);

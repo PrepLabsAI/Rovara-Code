@@ -21,8 +21,8 @@ import {
 } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
-import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "../setup-agent/agent.js";
-import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "../setup-agent/keys.js";
+import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "./run-state.js";
+import { environmentRepoRowKey, environmentRepoRowPrefix, expiryOf, setupAgentKey, setupPartition, type RunScope } from "./keys.js";
 import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from "./store.js";
 import { oneReason, reviewOf } from "./review.js";
 import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";

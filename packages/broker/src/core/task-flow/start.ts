@@ -46,7 +46,7 @@ import { hashJson, iso, limitsOf, log, newId, redactedTitle, storedRequestText }
 import { assertRepositoryHostsKnown } from "../../plugins/routing.js";
 import { codeHostMetaHeadReader } from "../meta-repo/head-reader.js";
 import { META_PREPARE_FEATURE, metaPrepareFor } from "../meta-repo/prepare-meta.js";
-import { setupAgentPointerItem } from "../setup-agent/agent.js";
+import { setupAgentPointerItem } from "../environment/run-state.js";
 import { developerIdOf } from "../sessions/create.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
 import { setupDriftAtStart } from "../setup-agent/recheck.js";

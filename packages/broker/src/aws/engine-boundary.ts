@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { errorBody, AgentXErrorCodeSchema, OrgIdSchema, agentXError, type ActorRef, type ConversationRef, type DeveloperSignInMethod } from "@agentx/contracts";
 import { workspaceKey, taskPointerKey as scopedTaskPointerKey } from "../core/task-flow/keys.js";
-import { setupCheckRecordKey } from "../core/setup-agent/check.js";
+import { setupCheckRecordKey } from "../core/workspace/task-less-check.js";
 import { coreTaskMarkKey, coreTaskMarkOf, type CoreTaskMark } from "../core-host/core-task-mark.js";
 import { type DeployedCaller } from "../core-host/dev-routes.js";
 import { answerTaskRoute } from "../core-host/task-route-answer.js";

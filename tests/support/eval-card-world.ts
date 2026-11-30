@@ -1,4 +1,5 @@
-// Shared world for the L4-EVC tests (tests/unit/eval-setup-card.test.ts and the hosted route test): one company's store, people, setup runs that reported an eval, the card and the one-act approval.
+// Shared world for the L4-EVC tests (tests/unit/eval-setup-card.test.ts and the CI eval check approve test): one company's store, people, setup runs that reported an eval and the one-act approval.
+// SETUP-AGENT-REMOVAL: the report is recorded straight into the store (the `eval_discovery` callback and the eval card are gone); `seen` is worked out from the same figures the broker holds.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -9,11 +10,9 @@ import { evalCommandFingerprintOf, type Approvers, type DocumentStore, type OrgR
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
-import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { confirmEvalDiscovery, readEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
-import { EVAL_SPEND_KIND, createEvalSpendSubject, readEvalSpendItem, readEvalSpendRecord } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { confirmEvalDiscovery, evalProposalDollars, readEvalDiscovery, recordEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
+import { EVAL_SPEND_KIND, createEvalSpendSubject, readEvalSpendItem, readEvalSpendRecord } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";
 import { deployedSessionMembers } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -85,32 +84,37 @@ function makeCompany(companyId: string, roles: Record<string, Role> = { ...ROLES
     if (result.status === "refused") throw new Error(`refused:${result.reason}`);
   };
   const state = { cap: CAP as number | undefined };
-  /** A setup run that reported `report` for files `files`. */
-  async function run(files: Record<string, string>, report: SetupEvalDiscoveryReport) {
+  /** The project's latest Get ready run, which read `files` at one commit (its `preparedBase`) and reported nothing. */
+  async function getReady(files: Record<string, string>) {
     const repo = await repository(files);
     const workspaceId = randomUUID(); const taskId = randomUUID();
     await store.put({ item: { ...workspaceKey(companyId, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId } });
     await store.put({ item: { ...(await workspaceKeys({ store, companyId }, workspaceId)).taskPointerKey(), taskId } });
     await store.put({ item: { ...taskKey(taskId), taskId, workspaceId, project, companyId, purpose: "setup_agent", preparedBase: [{ repositoryId: "web", baseCommitSha: repo.baseSha }] } });
     await store.put({ item: { ...setupAgentKey(companyId, project), entityType: "SETUP_AGENT", taskId } });
-    const operation = { kind: "task", workflowMode: "SETUP_AGENT", status: "RUNNING", workspaceId, companyId };
-    await handleSetupAgentCallback({ store, companyId, now: () => NOW, log: () => undefined }, operation, { kind: "eval_discovery", report });
+    return { repo, taskId };
+  }
+  /** A setup run that reported `report` for files `files`. */
+  async function run(files: Record<string, string>, report: SetupEvalDiscoveryReport) {
+    const { repo, taskId } = await getReady(files);
+    await recordEvalDiscovery({ store, now: () => NOW, log: () => undefined }, { orgId: companyId, project, taskId }, report);
     const deps = (over: Partial<EvalDiscoveryConfirmDeps> = {}): EvalDiscoveryConfirmDeps => ({ store, companyId, now: () => NOW, members, ...(state.cap === undefined ? {} : { monthlyCap: async () => state.cap, healthRuns: true }),
       latest: async (p) => (p === project ? { revision: 7, definition: { repositories: [{ name: "web", url: "https://github.com/acme/web" }] } } : undefined), readFile: gitReader(repo.dir), approve: decide, ...over });
     const digest = async () => (await readEvalDiscovery({ store, companyId }, project))!.reportDigest;
-    const card = (as: Principal = person(companyId, "admin")) => readEvalCard({ store, companyId, members, monthlyCap: async () => state.cap }, project, as);
+    /** The dollars a person is shown for the selected questions of the first suite (the broker's own figures, under the company's cap). */
+    const shown = () => { const dollars = evalProposalDollars(report.suites[0]!.questions.length, report.suites[0]!, state.cap!)!; return { perCheckHighMicros: dollars.perCheckHighMicros, monthlyCapMicros: dollars.monthlyCapMicros }; };
     /** The person's yes as the hosted route sends it: the paths and the dollars they were shown. */
     const approve = async (as: Principal = person(companyId, "admin"), over: Record<string, unknown> = {}, depsOver: Partial<EvalDiscoveryConfirmDeps> = {}) => {
-      const seen = (await card(as)).suites[0]!.seen;
+      const seen = shown();
       return confirmEvalDiscovery(deps(depsOver), project, { taskId, reportDigest: await digest(), selection: "evals/demo", paths: report.suites[0]!.questions.map(q => q.path), approve: true, seen, ...over }, as);
     };
     const confirmOnly = async (as: Principal = person(companyId, "admin")) =>
       confirmEvalDiscovery(deps(), project, { taskId, reportDigest: await digest(), selection: "evals/demo", paths: report.suites[0]!.questions.map(q => q.path) }, as);
-    return { repo, taskId, deps, digest, card, approve, confirmOnly };
+    return { repo, taskId, deps, digest, shown, approve, confirmOnly };
   }
   const table = { store, companyId, members };
   const record = () => readEvalSpendRecord(table, project);
   const item = () => readEvalSpendItem(table, project);
-  return { store, companyId, members, roles, state, run, approved, record, item, table, decide, gate, setDecider: (p: Principal) => { decider = p; } };
+  return { store, companyId, members, roles, state, run, getReady, approved, record, item, table, decide, gate, setDecider: (p: Principal) => { decider = p; } };
 }
 

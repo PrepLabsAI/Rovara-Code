@@ -2,7 +2,7 @@
 // and whether it was saved already. The row is the broker's own record: its sources were assigned by the broker (from SCAN's memo at the row's commit) when it was written, so a line equal to the row's takes the row's source.
 import { agentXError, type DocumentKey, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { ENVIRONMENT_WORDS, type EnvironmentCheck, type EnvironmentSource } from "@preplabsai/rovara-code-api";
-import { environmentRepoRowKey } from "../setup-agent/keys.js";
+import { environmentRepoRowKey } from "../environment/keys.js";
 import { copySource } from "./session-lines.js";
 
 /** A line of a draft or of a saved revision, for finding the source of an equal line. */

@@ -5,13 +5,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SANDBOX_EGRESS_PROBE_IDS } from "../../packages/contracts/src/index.js";
 import { e2eRegisteredRuntimeKey, readProjectAdmittedE2ERuntimes, readProjectReadyE2ERuntimes, readReadyE2ERuntimeProfiles } from "../../packages/broker/src/aws/e2e-runtime-readiness.js";
-import { readyProfilesFor, sandboxAvailableFor } from "../../packages/broker/src/core/setup-agent/browser-testing-sandbox.js";
-import { BROWSER_TESTING_WORDS } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
-import { FAKE_COMPANY } from "../support/core-host-fakes.js";
-import { BT, browserGet, browserPost, browserWorld } from "../support/browser-testing-world.js";
-import { NOW, PROFILE, binding, inferredSnapshot, registeredProbeIds, shaCanonical, webApiRow } from "../support/e2e-application-plan-fixtures.js";
-
-const uuid = () => crypto.randomUUID();
+import { NOW, PROFILE, binding, registeredProbeIds, shaCanonical, webApiRow } from "../support/e2e-application-plan-fixtures.js";
 
 /** A READY row of this kind listing exactly these probes (split into positive and negative; the digest recomputed so the row still parses whole). */
 function rowListing(kind: "web" | "api", probeIds: readonly string[]) {
@@ -71,41 +65,6 @@ describe("every reader a browser or API check goes through is gated on the egres
   });
 });
 
-describe("the core's browser testing seams read the same gate", () => {
-  async function company(rows: Parameters<typeof catalog>[0]) {
-    const w = await browserWorld({ snapshot: () => inferredSnapshot, sandboxFrom: (store, companyId, project) => sandboxAvailableFor({ store, companyId, project, runtimeCatalogId: "catalog", now: NOW }, 1) });
-    for (const [kind, row] of Object.entries(rows) as Array<["web" | "api", ReturnType<typeof webApiRow>]>) await w.world.store.put({ item: { ...e2eRegisteredRuntimeKey("catalog", PROFILE, kind), ...row } as never });
-    return w;
-  }
-  const seam = (w: Awaited<ReturnType<typeof company>>) => ({ store: w.world.store, companyId: FAKE_COMPANY, project: "payments", runtimeCatalogId: "catalog", now: NOW });
-
-  it("an unqualified runtime: the sandbox is unavailable, no profile can be named, the page serves the existing real fault and the check route refuses with the existing sentence", async () => {
-    const stale = "app-private-denial-v1";
-    const w = await company({ web: rowListing("web", without(listedBy("web"), stale)), api: rowListing("api", without(listedBy("api"), stale)) });
-    expect(await sandboxAvailableFor(seam(w), 1)).toBe(false);
-    expect(await readyProfilesFor(seam(w), 1)).toEqual([]);
-    await w.refresh();
-    const view = (await w.call(browserGet(), w.owner)).body;
-    expect(view).toMatchObject({ sandboxAvailable: false, faults: ["sandbox-unavailable"] });
-    const refused = await w.call(browserPost("check", { requestId: uuid(), expectedDraftRevision: 1 }, BT), w.owner);
-    expect(refused.status).toBe(503);
-    expect(refused.body["error"]).toMatchObject({ message: BROWSER_TESTING_WORDS.sandboxUnavailable });
-  });
-
-  it("a qualified runtime: the sandbox is available, the profiles are named, the page has no fault and the check runs", async () => {
-    const w = await company({ web: rowListing("web", listedBy("web")), api: rowListing("api", listedBy("api")) });
-    expect(await sandboxAvailableFor(seam(w), 1)).toBe(true);
-    expect(await readyProfilesFor(seam(w), 1)).toEqual([{ kind: "web", profileId: PROFILE }, { kind: "api", profileId: PROFILE }]);
-    await w.refresh();
-    expect((await w.call(browserGet(), w.owner)).body).toMatchObject({ sandboxAvailable: true, faults: [] });
-    expect((await w.call(browserPost("check", { requestId: uuid(), expectedDraftRevision: 1 }, BT), w.owner)).status).toBe(200);
-  });
-
-  it("a project with a runtime binding and no runtime row at all is unavailable too", async () => {
-    expect(await sandboxAvailableFor(seam(await company({})), 1)).toBe(false);
-  });
-});
-
 // ---- the census
 
 const root = new URL("../../packages/", import.meta.url).pathname;
@@ -126,7 +85,6 @@ describe("census: who can start or plan a browser or API check, and who reads th
       "broker/src/aws/core-application-e2e.ts",                    // the core's planning context: the READY runtimes a plan may name
       "broker/src/aws/e2e-runtime-readiness.ts",                   // the gated reader itself
       "broker/src/core/e2e/application-readiness.ts",              // the core's selection before approval and dispatch: the rows a round is admitted on
-      "broker/src/core/setup-agent/browser-testing-sandbox.ts",    // the Browser testing page and its check route: sandboxAvailable and the profiles a proposal may name
     ]);
   });
 
@@ -157,7 +115,6 @@ describe("census: who can start or plan a browser or API check, and who reads th
     expect(filesMatching(/\bwebApiRuntimeRowProvesSandbox\b/u)).toEqual([
       "broker/src/aws/e2e-feature-verifier-catalog.ts",            // the registrar's own doc comment: it writes the egress probes on both rows so each row can prove it
       "broker/src/aws/e2e-runtime-readiness.ts",
-      "broker/src/core/setup-agent/browser-testing-sandbox.ts",
       "contracts/src/e2e-web-api-qualification.ts",
     ]);
   });

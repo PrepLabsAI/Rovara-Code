@@ -15,10 +15,10 @@ import { describe, expect, it, vi } from "vitest";
 import { WORKER_INVOCATION_FEATURES, type CodeMilestone, projectMetaKey, queryAll, type DocumentStore, type JsonValue, type OrgId, type ProjectDefinition, type WorkflowSnapshot } from "@agentx/contracts";
 import { claimAutomaticRun, readAutomaticRunsUse, setAutomaticRunsCap } from "../../packages/broker/src/core/automatic-runs/cap.js";
 import { startImplementation } from "../../packages/broker/src/core/build-step/start.js";
-import { SETUP_CHECK_STUCK_MS, setupStateOf } from "../../packages/broker/src/core/setup-agent/check.js";
+import { SETUP_CHECK_STUCK_MS, setupStateOf } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { RECHECK_RETRY_DELAY_MS, RECHECK_WAIT_MAX_MS, SETUP_CHECKING_WORDS, SETUP_NEEDS_REPAIR_WARNING, advanceCurrentRecheck, classifySetupRecheck, driftTaskKey, readSetupRepairCard, setupGateBeforeBuild, setupRecheckLineOf, type RecheckRow } from "../../packages/broker/src/core/setup-agent/recheck.js";
-import { readSetupSnapshot, snapshotItem, takeSetupSnapshot } from "../../packages/broker/src/core/setup-agent/snapshot.js";
-import { setupPartition } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { readSetupSnapshot, snapshotItem, takeSetupSnapshot } from "../../packages/broker/src/core/environment/snapshot.js";
+import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
 import { readTask, taskViewOf, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -158,7 +158,7 @@ describe("the drift check at task start", () => {
 
 /** A passing check the project's own mark points at (the way a person's "check the setup" leaves it). */
 async function readyCheckMark(w: World): Promise<{ workspaceId: string; revision: number; startedAt: string; startedBy: string }> {
-  const { buildSetupCheck, relayCheck } = await import("../../packages/broker/src/core/setup-agent/check.js");
+  const { buildSetupCheck, relayCheck } = await import("../../packages/broker/src/core/workspace/task-less-check.js");
   const check = buildSetupCheck(w.h.deps, { project: "payments", revision: 1, startedBy: "local-owner", requestId: newRequestId(), candidate: false });
   expect((await w.h.store.transact(check.items)).applied).toBe(true);
   await relayCheck(w.h.deps, check);
@@ -361,7 +361,7 @@ describe("no failed setup refuses a start (DEC 254zzz447 lifted the re-check's; 
   const startRequest = (w: World) => w.h.flow.start(w.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Change a thing", workflow: true, workflowPath: "QUICK" });
   /** A person's own "check the setup" that FAILED, written as the project's mark (what the setup-check route does). */
   async function personsFailedCheck(w: World): Promise<void> {
-    const { buildSetupCheck, relayCheck } = await import("../../packages/broker/src/core/setup-agent/check.js");
+    const { buildSetupCheck, relayCheck } = await import("../../packages/broker/src/core/workspace/task-less-check.js");
     const own = buildSetupCheck(w.h.deps, { project: "payments", revision: 1, startedBy: "local-owner", requestId: newRequestId(), candidate: false });
     expect((await w.h.store.transact(own.items)).applied).toBe(true);
     await relayCheck(w.h.deps, own);
@@ -586,7 +586,7 @@ describe("what the re-check says, and what blocks", () => {
     expect(await readSetupRepairCard(w.h.deps, "payments")).toBeDefined();
     // Someone fixed the setup outside Rovara and ran "check the setup" again: it passed, and its mark replaced the failed one.
     w.h.clock.advance(120);
-    const { buildSetupCheck, relayCheck } = await import("../../packages/broker/src/core/setup-agent/check.js");
+    const { buildSetupCheck, relayCheck } = await import("../../packages/broker/src/core/workspace/task-less-check.js");
     const again = buildSetupCheck(w.h.deps, { project: "payments", revision: 1, startedBy: "local-owner", requestId: newRequestId(), candidate: false });
     expect((await w.h.store.transact(again.items)).applied).toBe(true);
     await relayCheck(w.h.deps, again);

@@ -33,7 +33,7 @@ import {
 import type { WikiBuildStarter } from "../core/wiki-build/run.js";
 import type { WikiBuildStarterInput } from "../core/wiki-build/starter.js";
 import { ensureCoreInUse } from "./core-task-mark.js";
-import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
 import { hostOf, wikiMapServiceOf, type HostedWikiMapWiring } from "./wiki-map-routes.js";
 import { standingMay } from "./setup-run-standing.js";
 

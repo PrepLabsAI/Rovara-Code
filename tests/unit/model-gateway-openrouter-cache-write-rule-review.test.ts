@@ -46,7 +46,7 @@ const durableTables = () => { const tables = { meter: "meter", ledger: "ledger",
 const durable = (wire: WireDynamo, tables: { meter: string; ledger: string; markers: string }) => new DynamoMeter({ db: new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "fixture", secretAccessKey: "fixture" }), transport: wire.transport }), tables, now: () => now });
 
 type Extra = { write?: number; part?: boolean };
-const stopOf = (meter: unknown) => (meter as { sourceStop(iss: string, cid: string, source: string, routeClass: string): Promise<unknown> }).sourceStop(claims.iss, claims.cid, "openrouter", "agent");
+const stopOf = (meter: unknown) => (meter as { sourceStop(iss: string, cid: string, source: string, routeClass: string, pid: string): Promise<unknown> }).sourceStop(claims.iss, claims.cid, "openrouter", "agent", claims.pid);
 const cases: [string, Extra][] = [["write tokens", { write: 2 }], ["a write cost part only", { part: true }]];
 it.each(cases.flatMap(([name, extra]) => [false, true].map(isDurable => [name, extra, isDurable] as const)))("R1 stream, write only in the FINAL usage chunk after the content streamed (%s, durable=%s): stopped, settled safely, latched", async (_name, extra, isDurable) => {
  const { tables, wire } = durableTables();

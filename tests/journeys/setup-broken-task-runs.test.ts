@@ -5,15 +5,10 @@
 //   the journey      the task is started anyway (it was refused with "failed its last check" before), its preparation succeeds with `setupOutcome: failed`, the task reaches the plan, runs to a pull request, and
 //                    the pull request's "Test setup" section and the task's one-line notice say the setup did not finish.
 //   no Environment   a project that has no saved Environment (and still carries an old failing `setup` list nobody reads) runs the task with nothing installed, and the pull request says no setup is saved.
-import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { WorkerInvocationSchema, projectMetaKey, type ProjectDefinition } from "@agentx/contracts";
+import { projectMetaKey, type ProjectDefinition } from "@agentx/contracts";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { environmentCurrentKey, environmentDigest, environmentRevisionKey } from "../../packages/broker/src/core/environment/store.js";
-import { prepareWorkspace } from "../../packages/worker/src/prepare.js";
-import { takeCoreInvocation } from "../support/core-browser-journey.js";
-import { mkdtemp } from "node:fs/promises";
-import { join } from "node:path";
 import { createJourneyWorld, type JourneyWorld } from "./harness/hosted-core.js";
 import { buildUntilPullRequest, planUntilCard, startTask } from "./harness/task.js";
 
@@ -37,33 +32,6 @@ async function saveBrokenEnvironment(world: JourneyWorld): Promise<void> {
 }
 
 describe("journey: a project whose install fails still runs a task and the pull request says so", () => {
-  it("the setup check of that project stays strict: its preparation fails (PREPARATION_FAILED) and the check reads failed", async () => {
-    world = await createJourneyWorld({ definition: BROKEN, members: true });
-    await saveBrokenEnvironment(world);
-    const admin = world.addWebPerson({ name: "Ada Admin", subject: "ada", role: "admin", grant: "administrator" });
-    const started = await admin.ask("POST", "/v1/app/projects/payments/setup-check", { requestId: randomUUID() });
-    expect(started.status, JSON.stringify(started.body)).toBeLessThan(300);
-    const record = world.harness.db.find((row) => row.entityType === "SETUP_CHECK")[0] as { workspaceId: string } | undefined;
-    expect(record, JSON.stringify(started.body)).toBeDefined();
-    const checkWorkspace = record!.workspaceId;
-    const delivered = await takeCoreInvocation(world.harness, checkWorkspace, "prepare");
-    const invocation = WorkerInvocationSchema.parse(delivered.invocation);
-    if (invocation.kind !== "prepare") throw new Error("the core did not deliver a preparation");
-    expect(invocation.payload, "the check carries no mode: it is strict").not.toHaveProperty("setupMode");
-    const failure = await prepareWorkspace({
-      rootPath: await mkdtemp(join(world.root, "check-")), project: invocation.payload.project, creationIdentity: invocation.workspaceId, taskShell: { kind: "local" },
-      materializer: async (_repository, destination) => { const { execFileSync } = await import("node:child_process"); execFileSync("git", ["clone", "--quiet", world!.repository, destination]); },
-    }).then(() => undefined, (error: Error) => error);
-    expect(failure?.message, "the real setup command failed the strict preparation").toMatch(/^setup step 0 \(false in repo\/demo\) exited 1/);
-    // The core records the preparation's end (the setup check's workspace has no task, so its result is recorded by the flow itself, as the setup-check tests do).
-    await world.harness.runtime.flow.recordResult({ workspaceId: checkWorkspace, operationId: invocation.operationId, fence: invocation.fence, status: "FAILED", error: failure!.message });
-    const read = await admin.ask("GET", "/v1/app/projects/payments/setup-check");
-    expect(read.status, JSON.stringify(read.body)).toBe(200);
-    expect(read.body).toMatchObject({ status: "failed" });
-    // And that failed check refuses nothing: before W-PREP this start was refused with "failed its last check".
-    expect(await startTask(world), "the task starts").toMatch(/^[0-9a-f-]{36}$/u);
-    world.proof.assertAllCore({ callbacks: false });
-  }, 180_000);
 
   it("a task on that project starts, its preparation succeeds in best effort, it runs to a pull request, and the pull request and the task say the setup did not finish", async () => {
     world = await createJourneyWorld({ definition: BROKEN });
@@ -107,7 +75,7 @@ describe("journey: a project whose install fails still runs a task and the pull 
     world.proof.assertAllCore();
   }, 240_000);
 
-  it("a saved Environment made for another repository address is not used: the task starts, the pull request says so, and the setup check says it could not use it", async () => {
+  it("a saved Environment made for another repository address is not used: the task starts, the pull request says so", async () => {
     world = await createJourneyWorld({ definition: BROKEN, members: true });
     const flow = world.harness.runtime.flow.deps;
     await flow.store.put({ item: { ...projectMetaKey(flow.companyId, "payments"), entityType: "PROJECT_META", companyId: flow.companyId, project: "payments", incarnationRevision: 1, status: "active" } });
@@ -125,13 +93,6 @@ describe("journey: a project whose install fails still runs a task and the pull 
     const pullRequest = await buildUntilPullRequest(world, taskId);
     expect(pullRequest.draft.body).toContain("The saved setup for demo was made for another repository address, so nothing was installed there before this work started.");
     expect(((await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { environment?: unknown }).environment).toEqual([{ repo: "demo", state: "address_changed" }]);
-    // The setup check does not run on a setup it cannot use.
-    const admin = world.addWebPerson({ name: "Ada Admin", subject: "ada", role: "admin", grant: "administrator" });
-    const started = await admin.ask("POST", "/v1/app/projects/payments/setup-check", { requestId: randomUUID() });
-    expect(started.status, JSON.stringify(started.body)).toBeLessThan(300);
-    await world.harness.runtime.flow.dispatchOnce({ maxMessages: 10 });
-    const read = await admin.ask("GET", "/v1/app/projects/payments/setup-check");
-    expect(read.body).toMatchObject({ status: "failed", failedStep: "setup: The saved setup for demo could not be used, so the setup was not checked." });
     world.proof.assertAllCore({ callbacks: false });
   }, 360_000);
 

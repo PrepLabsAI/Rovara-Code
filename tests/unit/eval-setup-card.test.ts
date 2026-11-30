@@ -1,4 +1,4 @@
-// L4-EVC (DEC 254zzz20 D5, D6, D8): the eval's ONE setup card. One approval in plain dollars (the confirm and the spend approval in one act, through the existing approvers); a changed eval set rides on the
+// L4-EVC (DEC 254zzz20 D5, D6, D8): the eval approval (the setup card itself is gone with the setup agent). One approval in plain dollars (the confirm and the spend approval in one act, through the existing approvers); a changed eval set rides on the
 // earlier approval while it stays inside the approved limit, and asks again (with its reason) when it does not; the health run is opt-in. Every guard has a named mutant in
 // briefs/lead4/L4-EVC-MUTANTS-20261118.md, each broken by hand and seen to fail one of these tests.
 import { randomUUID } from "node:crypto";
@@ -6,10 +6,9 @@ import { describe, expect, it } from "vitest";
 import { EvalDiscoveryConfirmBodySchema, EvalSpendApprovalRecordSchema, evalCommandFingerprintOf, evalQuestionHash, type Principal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { dollarRangeOf, dollarsOf, evalDollarsOf } from "../../packages/broker/src/core/setup-agent/eval-cost.js";
-import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { readEvalDiscovery } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
+import { readEvalDiscovery } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
 import { evalHealthState, finishEvalHealthRequest, readEvalHealthRequest, requestEvalHealthCheck } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
-import { evalSpendKey, proposeEvalSpendApproval, readApprovedEvalPlan } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
+import { evalSpendKey, proposeEvalSpendApproval, readApprovedEvalPlan, readEvalSpendItem } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
 import { A, B, CAP, COST_PER_CASE, MODEL, NOW, ROLES, VERSION, command, company, filesOf, person, project, reportOf, reportPath, type Role } from "../support/eval-card-world.js";
 
 describe("the dollars on the card", () => {
@@ -81,13 +80,6 @@ describe("one approval (D8)", () => {
     await r.approve(person(A, "admin"));
     expect((await w.record())).toMatchObject({ state: "approved", digest: waiting.digest, revision: waiting.revision });
   });
-  it("the card after approval shows the approved dollars and the opt-in health button with its cost", async () => {
-    const w = company(A); const r = await w.run(filesOf(2), reportOf());
-    await r.approve();
-    const after = await readEvalCard({ store: w.store, companyId: A, members: w.members, monthlyCap: async () => CAP, healthRuns: true }, project, person(A, "admin"));
-    expect(after.spend).toMatchObject({ state: "approved", perPr: "about $0.20-$1.80", monthly: "$50.00" });
-    expect(after.health).toMatchObject({ state: "none", label: "Check my evals now (about $0.60)", cost: "$0.60", seenCostMicros: 600_000 });
-  });
 });
 
 describe("a changed eval set (D6)", () => {
@@ -115,22 +107,17 @@ describe("a changed eval set (D6)", () => {
   it("a set that grew past the approved limit asks again: the eval reads 'Needs approval: your eval set grew past the approved $X' and its spend stops until a new card is approved", async () => {
     const { w } = await approvedOnce();
     const second = await w.run(filesOf(3), reportOf(3));
-    const preview = (await second.card()).suites[0]!;
-    expect(preview.versusApproved).toEqual({ within: false, words: "Needs approval: your eval set grew past the approved $1.80" });
     const answer = await second.confirmOnly();
     expect(answer.evalSpend).toMatchObject({ state: "waiting", card: { needsApproval: "Needs approval: your eval set grew past the approved $1.80", perPr: "about $0.30-$2.70" } });
     expect(await readApprovedEvalPlan({ store: w.store, companyId: A }, project)).toBeUndefined();
     expect(w.approved).toHaveLength(1);
-    const card = await readEvalCard({ store: w.store, companyId: A, members: w.members, monthlyCap: async () => CAP }, project, person(A, "admin"));
-    expect(card.spend).toMatchObject({ state: "waiting", needsApproval: "Needs approval: your eval set grew past the approved $1.80" });
+    expect(await readEvalSpendItem({ store: w.store, companyId: A, members: w.members }, project)).toMatchObject({ state: "waiting", card: { needsApproval: "Needs approval: your eval set grew past the approved $1.80" } });
   });
   it("more calls than the approved ceiling ask again even when the dollars stay small (calls are held to the approved ceiling too)", async () => {
     const { w } = await approvedOnce();
     // 30 cases at 20 calls and a micro-dollar each: the dollars are tiny and inside the approved high figure, the calls (1,800) are past the approved 400.
     const second = await w.run(filesOf(30), reportOf(30, { maxCallsPerQuestion: 20, maxCostMicrosPerQuestion: 1 }));
-    const preview = (await second.card()).suites[0]!;
-    expect(preview.seen.perCheckHighMicros).toBeLessThan(1_800_000);
-    expect(preview.versusApproved).toMatchObject({ within: false });
+    expect(second.shown().perCheckHighMicros).toBeLessThan(1_800_000);
     const answer = await second.confirmOnly();
     expect(answer.evalSpend).toMatchObject({ state: "waiting", card: { needsApproval: "Needs approval: your eval set grew past the approved $1.80" } });
     expect(w.approved).toHaveLength(1);
@@ -173,15 +160,15 @@ describe("a changed eval set (D6)", () => {
 });
 
 describe("two companies", () => {
-  it("a person of company B can neither confirm nor approve company A's eval, and B's card shows nothing of A's", async () => {
+  it("a person of company B can neither confirm nor approve company A's eval, and B reads nothing of A's", async () => {
     const store = new MemoryDocumentStore();
     const a = company(A, { ...ROLES }, store); const b = company(B, { ...ROLES }, store);
     const ra = await a.run(filesOf(2), reportOf(2));
     await expect(ra.approve(person(B, "admin"))).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(await store.get(evalSpendKey(A, project))).toBeUndefined();
     await ra.approve(person(A, "admin"));
-    const card = await readEvalCard({ store, companyId: B, members: b.members, monthlyCap: async () => CAP }, project, person(B, "admin"));
-    expect(card.state).toBe("none"); expect(card.spend).toBeUndefined(); expect(card.suites).toEqual([]); expect(card.report).toBeUndefined();
+    expect(await readEvalDiscovery({ store, companyId: B }, project)).toBeUndefined();
+    expect(await readEvalSpendItem({ store, companyId: B, members: b.members }, project)).toBeUndefined();
     expect(await requestEvalHealthCheck({ store, companyId: B, now: () => NOW, members: b.members }, project, { requestId: randomUUID(), seenCostMicros: 600_000 }, person(B, "admin")).catch(e => (e as { code: string }).code)).toBe("CHANGE_STALE");
   });
 });
@@ -234,32 +221,5 @@ describe("the health run is opt-in (D5)", () => {
     expect(await ask(w, person(A, "admin"), { requestId: id })).toMatchObject({ requested: true, duplicate: true });
     expect(await reader(w)).toBeUndefined();
     expect(await ask(w)).toMatchObject({ requested: true, duplicate: false });
-  });
-});
-
-// L4-T3 (G2, G3): the card names the AI provider the evals call, from what discovery found, and says whether the company's own connection to it stands (the bound adapter's answer, the one the spend gate's
-// authority rests on). Unknown (a laptop, a gateway that does not say) says neither. Mutants: briefs/lead4/l4-t3/MUTANTS.md.
-describe("the eval card names the provider and its connection (L4-T3)", () => {
-  const read = (w: ReturnType<typeof company>, providerConnected: ((scope: { company: string; project: string }) => Promise<boolean | undefined>) | undefined, role = "admin", companyId: string = A) =>
-    readEvalCard({ store: w.store, companyId, members: w.members, monthlyCap: async () => CAP, ...(providerConnected === undefined ? {} : { providerConnected }) }, project, person(companyId, role));
-  it.each([["gemini", "Google Gemini"], ["vertex", "Vertex AI"]])("a reported %s eval says it calls %s, before and after the approval", async (row, label) => {
-    const w = company(A); const run = await w.run(filesOf(2), reportOf(2, { catalogRowId: row }));
-    const before = await read(w, async () => false);
-    expect(before).toMatchObject({ state: "propose", provider: label, connected: false }); expect(before.suites[0]).toMatchObject({ provider: label });
-    await run.approve();
-    expect(await read(w, async () => false)).toMatchObject({ state: "approved", provider: label, connected: false });
-    expect(await read(w, async () => true)).toMatchObject({ state: "approved", provider: label, connected: true });
-  });
-  it.each([["no source (a laptop)", undefined], ["no answer", async () => undefined], ["a fault", async () => { throw new Error("private gateway detail"); }], ["a non-boolean", async () => "yes" as never]])("%s: `connected` is absent, the provider is still named, and nothing leaks", async (_name, source) => {
-    const w = company(A); await w.run(filesOf(2), reportOf(2));
-    const card = await read(w, source);
-    expect(card.provider).toBe("Google Gemini"); expect(card).not.toHaveProperty("connected"); expect(JSON.stringify(card)).not.toContain("private gateway detail");
-  });
-  it("a rejected eval says nothing about a provider or a connection (there is nothing to connect for)", async () => {
-    const w = company(A); const run = await w.run(filesOf(2), reportOf(2)); await run.approve();
-    const raw = (await w.store.get(evalSpendKey(A, project)))!; const { approvedBy: _gone, ...rest } = raw as Record<string, unknown>; void _gone;
-    await w.store.put({ item: { ...rest, state: "rejected" } as never });
-    const card = await read(w, async () => false);
-    expect(card.state).toBe("rejected"); expect(card).not.toHaveProperty("provider"); expect(card).not.toHaveProperty("connected");
   });
 });

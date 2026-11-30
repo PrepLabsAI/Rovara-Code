@@ -16,65 +16,48 @@ import { handleGateway } from "../../packages/model-gateway/src/server.js";
 const code = async (p: Promise<unknown>) => { try { await p; return "ok"; } catch (e) { return e instanceof ProductKeyError ? e.code : `other:${String(e)}`; } };
 const DAY = 86_400_000;
 
-async function companyLinked() {
+/** A company Gemini source, and what an old release wrote for each project: a link record with no key of its own (`link` no longer exists, PRODUCT-AI S4). */
+async function companyWithOldLinks() {
   const kit = storeKit();
   const key = geminiKey();
   await kit.store.connect({ ...change(COMPANY, 0), sourceId: "src_shared", provider: "gemini", key });
   await kit.store.connect({ ...change(COMPANY, 1), sourceId: "src_other", provider: "gemini", key: geminiKey() });
-  for (const project of ["web", "api"]) await kit.store.link({ ...change(project, 0, maintainer), sourceId: "src_link", companySourceId: "src_shared" });
+  const company = (await kit.store.view(iss, cid, COMPANY)).sources.find((c) => c.sourceId === "src_shared")!;
+  const companyDoc = [...kit.table.rows.keys()].find((k) => k.endsWith("#doc#_company"))!;
+  for (const project of ["web", "api"]) kit.table.rows.set(companyDoc.replace("#doc#_company", `#doc#${project}`), { version: 1, item: { sources: [{ sourceId: "src_link", provider: "gemini", connectedBy: maintainer.id, connectedAt: 1, updatedAt: 1, link: "src_shared", linkedAt: company.connectedAt }], removed: [] } });
   return { kit, key };
 }
 
-describe("F1-d M1: removing a company source removes it everywhere at once", () => {
-  it("after removal nothing returns the key for linked projects, deletion is scheduled with a 7-day window, and it is no longer offered", async () => {
-    const { kit, key } = await companyLinked();
-    const before = (await kit.store.resolve(iss, cid, "web", "gemini"))!;
-    expect(await kit.store.useKey(iss, cid, before)).toBe(key);
-    await kit.store.remove({ ...change(COMPANY, 2), sourceId: "src_shared" });
+describe("F1-d M1 (after PRODUCT-AI S4): a company source serves no project; removing it schedules its key's deletion", () => {
+  it("a company source never answers for a project (old link records included); its removal is scheduled with a 7-day window; the product route is not set up before and after", async () => {
+    const { kit, key } = await companyWithOldLinks();
     for (const project of ["web", "api"]) {
       expect(await kit.store.resolve(iss, cid, project, "gemini")).toBeUndefined();
-      expect((await kit.store.view(iss, cid, project)).sources[0]).toMatchObject({ sourceId: "src_link", available: false });
+      expect((await kit.store.view(iss, cid, project)).sources[0]).toMatchObject({ sourceId: "src_link", hasKey: false, available: false });
     }
-    // Even a resolution taken before removal no longer opens the key (the row left AWSCURRENT in the same transaction).
-    expect(await kit.store.useKey(iss, cid, before)).toBeUndefined();
+    const g0 = await productGateway({ kit, connect: false });
+    const before = await productCall(g0.deps);
+    expect(before.status).toBe(404); expect(before.text()).toContain(PRODUCT_NOT_SET_UP); expect(g0.productCalls).toHaveLength(0);
+    await kit.store.remove({ ...change(COMPANY, 2), sourceId: "src_shared" });
     const row = [...kit.table.rows.entries()].find(([k]) => k.includes("#key#_company#src_shared#"))![1].item;
     expect(row.stage).toBe("scheduled_deletion");
     expect(row.purgeAfter).toBe(Math.floor((1_800_000_000_000 + PRODUCT_RECOVERY_DAYS * DAY) / 1000));
-    expect((await kit.store.choices(iss, cid)).map((c) => c.sourceId)).toEqual(["src_other"]);
     expect((await kit.store.view(iss, cid, COMPANY)).removed).toEqual([{ sourceId: "src_shared", provider: "gemini", recoverUntil: 1_800_000_000_000 + 7 * DAY }]);
-    // And the product route answers "not set up" for a linked project, sending nothing.
+    void key;
     const g = await productGateway({ kit, connect: false });
     const sink = await productCall(g.deps);
     expect(sink.status).toBe(404); expect(sink.text()).toContain(PRODUCT_NOT_SET_UP); expect(g.productCalls).toHaveLength(0);
   });
-  it("a link can't commit against a company source removed between the read and the write", async () => {
-    const kit = storeKit();
-    await kit.store.connect({ ...change(COMPANY, 0), sourceId: "src_shared", provider: "gemini", key: geminiKey() });
-    // Simulate the race directly: bump the company document's version after the link has read it.
-    const original = kit.table.transact.bind(kit.table);
-    kit.table.transact = async (writes) => {
-      if (writes.some((w) => "check" in w)) await kit.store.remove({ ...change(COMPANY, 1), sourceId: "src_shared" });
-      kit.table.transact = original; return original(writes);
-    };
-    expect(await code(kit.store.link({ ...change(pid, 0, maintainer), sourceId: "src_link", companySourceId: "src_shared" }))).toBe("stale");
-    expect((await kit.store.view(iss, cid, pid)).sources).toEqual([]);
-  });
 });
 
-describe("REVIEW-1 L2 and L3: links and warnings follow the exact source", () => {
-  it("a company source id re-used after its window is a new source: old links stay unavailable and never spend through it", async () => {
-    const { kit } = await companyLinked();
+describe("REVIEW-1 L2 and L3: an old link never follows a re-used company id; warnings follow the exact source", () => {
+  it("a company source id re-used after its window is a new source: an old link stays unavailable and never spends through it", async () => {
+    const { kit } = await companyWithOldLinks();
     await kit.store.remove({ ...change(COMPANY, 2), sourceId: "src_shared" });
     kit.advance(PRODUCT_RECOVERY_DAYS * DAY + 1);
     await kit.store.connect({ ...change(COMPANY, 3), sourceId: "src_shared", provider: "gemini", key: geminiKey() });
     expect(await kit.store.resolve(iss, cid, "web", "gemini")).toBeUndefined();
-    expect((await kit.store.view(iss, cid, "web")).sources[0]).toMatchObject({ linkedTo: "src_shared", available: false });
-  });
-  it("a recovered company source keeps serving its links", async () => {
-    const { kit, key } = await companyLinked();
-    await kit.store.remove({ ...change(COMPANY, 2), sourceId: "src_shared" });
-    await kit.store.recover({ ...change(COMPANY, 3), sourceId: "src_shared" });
-    expect(await kit.store.useKey(iss, cid, (await kit.store.resolve(iss, cid, "web", "gemini"))!)).toBe(key);
+    expect((await kit.store.view(iss, cid, "web")).sources[0]).toMatchObject({ hasKey: false, available: false });
   });
   it("a late 401 from the old key never marks a freshly rotated key", async () => {
     const kit = await connected();

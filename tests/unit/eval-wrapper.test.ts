@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { EVAL_WRAPPER_NODE_PATH, EVAL_WRAPPER_PYTHON_PATH, change, evalCommandFingerprintOf, evalWrapperFor, type CodeHost, type EvalOutputShape, type SetupEvalDiscoveryReport } from "@agentx/contracts";
 import { FakeCodeHost, FakeHostModel } from "@agentx/broker/fakes";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { setupPartition } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
 import {
   EVAL_WRAPPER_SK_PREFIX, OPENING_STALE_MS, detectEvalWrappers, dismissEvalWrapper, listEvalWrapperFiles, listEvalWrappers, needsOf, openEvalWrapperPullRequest, readEvalWrapperDismissed, recordEvalWrapperTest, refreshEvalWrappers, reopenEvalWrapper, wrapperFileFor,
   type EvalWrapperDeps,

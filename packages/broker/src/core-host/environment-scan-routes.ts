@@ -9,7 +9,7 @@ import { SCAN_WORDS, type ScanRepo } from "@preplabsai/rovara-code-api";
 import type { ThreadEntry } from "@agentx/environment";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../core/environment/scan.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 
 export interface HostedScanWiring {
   /** The person's standing on the project in THIS company, read live. Throws when it cannot be read. */

@@ -27,7 +27,7 @@ import { readTask } from "../core/task-flow/reads.js";
 import { createFeatureStore, featureView, type FeatureActor, type FeatureRecord } from "../core/report/feature-store.js";
 import { mayReplaceTaskFeature, planFeatureChoices } from "../core/report/plan-feature.js";
 import { readCompanyReportTasks } from "../core/report/read.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 import { roleMay } from "../developer/role-may.js";
 
 export interface HostedReportWiring {

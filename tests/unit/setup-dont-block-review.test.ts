@@ -3,10 +3,10 @@
 // the admins' notice through the one marker) does the rest. The hourly pass settles every project whose upkeep is ON. Mutants are listed in the PR body with the test that kills each.
 import { describe, expect, it } from "vitest";
 import { WORKER_INVOCATION_FEATURES, projectMetaKey, queryAll, systemOwnerIdOf, type DocumentStore, type OrgId, type ProjectDefinition } from "@agentx/contracts";
-import { startProjectSetupCheck } from "../../packages/broker/src/core/setup-agent/check.js";
+import { startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { RECHECK_RETRY_DELAY_MS, adoptNightlyBreak, advanceCurrentRecheck, readSetupRepairCard, type RecheckRow } from "../../packages/broker/src/core/setup-agent/recheck.js";
-import { setupPartition } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { takeSetupSnapshot, snapshotItem } from "../../packages/broker/src/core/setup-agent/snapshot.js";
+import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
+import { takeSetupSnapshot, snapshotItem } from "../../packages/broker/src/core/environment/snapshot.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { queueSetupBroken } from "../../packages/broker/src/core/notify/index.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";

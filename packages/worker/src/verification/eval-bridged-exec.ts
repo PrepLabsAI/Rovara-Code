@@ -15,7 +15,7 @@ import { realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix } from "node:path";
-import { seedLockHolds, EMPTY_EVAL_STAND_IN_COUNTS, EVAL_INSTALL_STEP_MAX_MS, evalStandInEngineOfPort, EVAL_QUESTION_LIMIT, isEvalStandInPlanHost, type EvalStandInRunReport, EVAL_BEDROCK_ROW, EVAL_VERTEX_PLACEHOLDER, EVAL_VERTEX_ROW, EvalEnvironmentSchema, agentXError, attestRovaraOnlyBaseCheckout, type EvalBaseAttestation, type EvalEnvironment, type EvalInstallCommand, type ModelEgress, type ModelEgressFrame } from "@agentx/contracts";
+import { seedLockHolds, EMPTY_EVAL_STAND_IN_COUNTS, EVAL_INSTALL_STEP_MAX_MS, evalStandInEngineOfPort, EVAL_QUESTION_LIMIT, isEvalStandInPlanHost, type EvalStandInRunReport, EVAL_BEDROCK_ROW, EVAL_VERTEX_PLACEHOLDER, EVAL_VERTEX_ROW, EvalEnvironmentSchema, productFamilyOf, productPlainOf, agentXError, attestRovaraOnlyBaseCheckout, type EvalBaseAttestation, type EvalEnvironment, type EvalInstallCommand, type ModelEgress, type ModelEgressFamily, type ModelEgressFrame } from "@agentx/contracts";
 import { checkoutSeedReader } from "../service-seed-lock.js";
 import { seedPathInRepository } from "../eval-repository-path.js";
 import { createProcessCandidateGit } from "../e2e-candidate-source.js";
@@ -26,7 +26,7 @@ import { MODEL_BLACKHOLE_ADDRESS, isModelHelperAddress, modelHostAddHostArgs, pl
 import { modelHelperOffer, startModelHelper, type StartedModelHelper } from "../model-helper-network.js";
 import { SERVED_MODEL_FAMILIES, type ModelReplySet } from "@agentx/contracts/model-helper";
 import { buildModelReplyBundle, modelReplyBundleBytes, modelReplyBundleDigest } from "../model-reply-bundle.js";
-import { MODEL_DUMMY_KEY, MODEL_HELPER_BASE_URL, MODEL_METADATA_PORT, bedrockSandboxVariables } from "../model-sandbox-env.js";
+import { MODEL_DUMMY_KEY, MODEL_HELPER_BASE_URL, MODEL_METADATA_PORT, bedrockSandboxVariables, plainProductVariables } from "../model-sandbox-env.js";
 import { CHECK_SANDBOX_HOSTNAME, SINKHOLE_ALIAS, checkSandboxHostsFile, checkSandboxNames, checkSandboxResolvConf, readSealedDnsRecord, sealedDnsHelperRunArgs, waitForSealedDnsHelper, type RunHostEntry, type SealedDnsRecord } from "../check-sandbox.js";
 import { RUN_NETWORK_CREATED_LABEL, RUN_NETWORK_EXPIRES_LABEL, RUN_NETWORK_LABEL, RUN_NETWORK_WORKSPACE_LABEL, runNetworkHelperIp, type ServicesNetwork } from "../run-network.js";
 import type { DockerCli } from "../docker-cli.js";
@@ -129,8 +129,10 @@ export function bridgeMadeEnd(fields: Readonly<Record<string, unknown>>): boolea
   return fields["event"] === "refused" || fields["class"] === "refused" || fields["event"] === "dropped" || (fields["event"] === "call" && fields["reason"] !== undefined);
 }
 
-/** The API shape of an eval product row, for the bridge's error bodies (`bedrock` answers `{message}`, Vertex and Gemini their own). */
-const evalRowFamily = (row: string): "bedrock" | "vertex" | "gemini" => (row === EVAL_BEDROCK_ROW ? "bedrock" : row === EVAL_VERTEX_ROW ? "vertex" : "gemini");
+/** The API shape of an eval product row, for the bridge's error bodies (`bedrock` answers `{message}`, Vertex, Gemini, OpenAI and Anthropic their own), from the product family table. A row it does not know reads as Gemini (the parser has refused it already). */
+const evalRowFamily = (row: string): ModelEgressFamily => productFamilyOf(row)?.wire ?? "gemini";
+/** The helper's own line for the eval's row (`rows.json`): family, the row's API prefix where it has one, and the local AWS front for Bedrock. */
+export const evalHelperRow = (row: string): Record<string, string> => { const helper = productFamilyOf(row)?.helper; return { id: row, family: helper?.family ?? "gemini", ...(helper?.pathPrefix === undefined ? {} : { pathPrefix: helper.pathPrefix }), ...(helper?.routesTo === undefined ? {} : { routesTo: helper.routesTo }) }; };
 
 interface RunState { changedPromptCalls: number; open: number; blocked: boolean }
 
@@ -577,6 +579,9 @@ export function freshEvalEnvironment(input: { rowId: string; token: string; side
       ["GOOGLE_CLOUD_PROJECT", EVAL_VERTEX_PLACEHOLDER.projectId], ["GOOGLE_CLOUD_LOCATION", EVAL_VERTEX_PLACEHOLDER.location],
       ...VERTEX_METADATA_VARIABLES.map((name): [string, string] => [name, `${vertexMetadataAddress(input.helperIp)}`]),
     ]
+    : productPlainOf(input.rowId) !== undefined
+    // PRODUCT-AI S3: OpenAI, OpenRouter and Anthropic: the SDK's base URL (the exec's bridge token in it, never the gateway's task token) and a dummy key, both from the product family table.
+    ? plainProductVariables(input.rowId, input.token).map(([name, value]): [string, string] => [name, value])
     : [[GEMINI_BASE_URL_VARIABLE, base], ...GEMINI_KEY_VARIABLES.map((name): [string, string] => [name, MODEL_DUMMY_KEY])];
   const lines: [string, string][] = [
     ...model,
@@ -821,7 +826,7 @@ export function createFreshEvalSandbox(config: FreshEvalSandboxConfig): FreshEva
         // 2. The helper's run files beside the socket (its one mount): the row it serves and an empty reply bundle (mode real answers from the bridge only).
         // A dry run answers every model call from a scripted reply (mode `scripted`, no bridge socket: nothing can reach the gateway, so nothing can cost money); a paid run's helper has no scripted reply (mode `real` over the bridge).
         const bundle = buildModelReplyBundle(dryRun ? DRY_RUN_REPLY_SETS : []);
-        await writeFile(join(bridgeDir, "rows.json"), JSON.stringify([{ id: config.rowId, family: evalRowFamily(config.rowId), ...(config.rowId === EVAL_BEDROCK_ROW ? { routesTo: "local_aws_front" } : {}) }]), { mode: 0o644 });
+        await writeFile(join(bridgeDir, "rows.json"), JSON.stringify([evalHelperRow(config.rowId)]), { mode: 0o644 });
         await writeFile(join(bridgeDir, "replies.json"), modelReplyBundleBytes(bundle), { mode: 0o644 });
         // 3. The round network and the helper on it (.9), serving only the sandbox's address (.4), real mode over the bridge socket.
         helper = await startModelHelper(docker, {

@@ -7,8 +7,8 @@ import {
   EVAL_SPEND_SUBJECT, SETUP_PROPOSAL_SUBJECT, APPROVAL_PROOF_METHOD, createHostedApprovers, issueEvalSpendApprovalProof, issueSetupApprovalProof, issueApprovalProof, approvalProofKeyOf,
 } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { EVAL_SPEND_KIND } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
-import { evalSpendCardOf } from "../../packages/broker/src/core-host/setup-approval.js";
+import { EVAL_SPEND_KIND } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
+import { evalSpendCardOf } from "../../packages/broker/src/core-host/eval-approval.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
 
 const A = COMPANY_A.orgId; const B = COMPANY_B.orgId;

@@ -2,7 +2,7 @@
 import { HostedSavedEnvRegistryAuthSchema, type AdapterRegistry, type CodeHost } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createSavedEnvCleanupDeps } from "../core/test-env/saved-env-real.js";
-import { headOf } from "../core/setup-agent/snapshot.js";
+import { headOf } from "../core/environment/snapshot.js";
 import { codeHostForRepositoryAddress } from "../plugins/routing.js";
 
 /** The digest part of an image reference (`...@sha256:<64 hex>`), or undefined when it is not pinned by digest. */

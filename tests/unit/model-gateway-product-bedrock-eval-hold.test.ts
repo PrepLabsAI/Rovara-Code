@@ -1,5 +1,5 @@
 // RF-5 review (Opus, 2026-11-25): the eval hold's "the project's product key is connected" read counted only Gemini and Vertex keys, so an
-// eval on a project whose only product source is Bedrock (its own role, or a link to the company's saved role) was refused at the hold
+// eval on a project whose only product source is Bedrock (its own role; a link to the company's role no longer exists, PRODUCT-AI S4) was refused at the hold
 // ("Not run") before any call. A saved Bedrock source now counts; no source at all, or a Bedrock source on a gateway that has no Bedrock
 // built, still does not. Nothing opens a socket.
 import { beforeAll, describe, expect, it } from "vitest";
@@ -25,16 +25,18 @@ const sessions: BedrockSessionSource = {
   forget() { /* none */ },
 };
 
-type How = "own" | "link" | "none" | "linkThenCompanyRemoved";
+type How = "own" | "companyOnly" | "oldLink" | "none";
 async function gatewayWith(how: How, options: { bedrockBuilt?: boolean } = {}) {
   const kit = storeKit({ bedrockCheck: OK });
   const base = { iss, cid, requestId: crypto.randomUUID(), actor: admin };
   if (how === "own") await kit.store.connect({ ...base, owner: pid, expectedRevision: 0, actor: maintainer, sourceId: "src_bdr", provider: "bedrock", key: connectionText });
-  if (how === "link" || how === "linkThenCompanyRemoved") {
-    await kit.store.connect({ ...base, owner: PRODUCT_COMPANY_OWNER, expectedRevision: 0, sourceId: "src_bedrock", provider: "bedrock", key: connectionText });
-    await kit.store.link({ ...base, requestId: crypto.randomUUID(), owner: pid, expectedRevision: 0, actor: maintainer, sourceId: "src_bdrlink", companySourceId: "src_bedrock" });
+  if (how === "companyOnly" || how === "oldLink") await kit.store.connect({ ...base, owner: PRODUCT_COMPANY_OWNER, expectedRevision: 0, sourceId: "src_bedrock", provider: "bedrock", key: connectionText });
+  if (how === "oldLink") {
+    // What an old release wrote (`link` is gone): a project source with no key of its own, pointing at the company's.
+    const company = (await kit.store.view(iss, cid, PRODUCT_COMPANY_OWNER)).sources[0]!;
+    const docKey = [...kit.table.rows.keys()].find((k) => k.endsWith("#doc#_company"))!.replace("#doc#_company", `#doc#${pid}`);
+    kit.table.rows.set(docKey, { version: 1, item: { sources: [{ sourceId: "src_bdrlink", provider: "bedrock", connectedBy: maintainer.id, connectedAt: 1, updatedAt: 1, link: company.sourceId, linkedAt: company.connectedAt }], removed: [] } });
   }
-  if (how === "linkThenCompanyRemoved") await kit.store.remove({ ...base, requestId: crypto.randomUUID(), owner: PRODUCT_COMPANY_OWNER, expectedRevision: 1, sourceId: "src_bedrock" });
   const stages = new ProductEvalStages({ approvals: { current: async () => approval, roleOf: async () => "maintainer" }, now: () => now });
   return productGateway({
     kit, connect: false, evalStages: stages, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1_000_000_000 }),
@@ -50,8 +52,8 @@ async function hold(deps: GatewayDependencies) {
 
 describe("the eval hold counts a saved Bedrock source as the project's connected product key", () => {
   it("the project's own role: the hold is granted", async () => { expect(await hold((await gatewayWith("own")).deps)).toBe(200); });
-  it("a link to the company's saved role: the hold is granted", async () => { expect(await hold((await gatewayWith("link")).deps)).toBe(200); });
+  it("only the company's saved role (nothing linked, nothing borrowed): refused", async () => { expect(await hold((await gatewayWith("companyOnly")).deps)).not.toBe(200); });
   it("no source at all: still refused", async () => { expect(await hold((await gatewayWith("none")).deps)).not.toBe(200); });
-  it("a link whose company role was removed: refused (the link resolves to nothing)", async () => { expect(await hold((await gatewayWith("linkThenCompanyRemoved")).deps)).not.toBe(200); });
+  it("an old link document (the company's role still saved): reads as not set up, refused", async () => { expect(await hold((await gatewayWith("oldLink")).deps)).not.toBe(200); });
   it("a saved Bedrock source on a gateway without Bedrock built: refused (it could not serve a call)", async () => { expect(await hold((await gatewayWith("own", { bedrockBuilt: false })).deps)).not.toBe(200); });
 });

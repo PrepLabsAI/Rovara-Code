@@ -6,7 +6,7 @@
 // is no longer waiting for a token has nothing pending, and one that waits again is asked again (the skip was about the earlier row). Nothing here holds a token.
 import { agentXError, queryAll, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { pendingTokenWords, type Pending } from "@preplabsai/rovara-code-api";
-import { setupAgentKey, setupPartition, expiryOf, type RunScope } from "../setup-agent/keys.js";
+import { setupAgentKey, setupPartition, expiryOf, type RunScope } from "../environment/keys.js";
 import { earlierRowsOf } from "./session-carry.js";
 
 const SKIP_PREFIX = "ENVSKIP#";

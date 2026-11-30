@@ -2,9 +2,9 @@
 // for a NEW ask), so an admin can allow the website later, and the setup run again finds it allowed. The run again joins the same open ask (never a second card) until it is decided.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/environment/run-state.js";
 import { readAddresses } from "../../packages/broker/src/core/addresses/store.js";
-import { hostAskDigest, hostDecisionRequestId, listHostAsks, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
+import { hostAskDigest, hostDecisionRequestId, listHostAsks, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import type { FakeWorld } from "../support/core-host-fakes.js";
 import { FAKE_COMPANY, RUN, post, setupWorld } from "../support/hosted-setup-world.js";

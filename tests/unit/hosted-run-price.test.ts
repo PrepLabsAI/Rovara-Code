@@ -7,7 +7,7 @@ import { signingWorld } from "../support/model-gateway.js";
 import { runPriceFor } from "../support/hosted-run-price.js";
 import { describe, expect, it, vi } from "vitest";
 import { operationModelProxy } from "../../packages/worker/src/design-review-sessions.js";
-import { invocationModelPrice } from "../../packages/worker/src/setup-agent-price.js";
+import { invocationModelPrice } from "../../packages/worker/src/model-price.js";
 import { assertGatewayRunPrices } from "../../packages/cli/src/deploy/gateway-price-preflight.js";
 const route = { alias: "company-alias", catalog: "zai.glm-5", api: "anthropic-messages" } as const;
 const price = { companyId: "org_aaaaaaaaaaaaaaaaaaaa", model: route.alias, provider: "bedrock", sourceId: "operator-ai", connectionRevision: "r1", catalogModel: "zai.glm-5", snapshotHash: "a".repeat(64), snapshotVersion: 7, inputUsdPerMillion: 10,

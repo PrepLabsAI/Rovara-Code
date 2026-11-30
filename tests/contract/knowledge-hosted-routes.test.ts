@@ -198,6 +198,10 @@ describe("the knowledge routes at the developer router", () => {
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);
     others.splice(others.indexOf("GET /v1/dev/company/egress-addresses full") + 1, 0, ...movedIntake);
+    // SETUP-AGENT-REMOVAL (rule D, declared change): the one row `PUT /v1/dev/client/projects/{project}/setup-status/eval-none` is gone (nothing finds evals for a person to confirm any more). It is put back where it stood, so the pin proves exactly that row is gone and every other row is as before.
+    const removedEvalNone = "PUT /v1/dev/client/projects/{project}/setup-status/eval-none full";
+    expect(all).not.toContain(removedEvalNone);
+    others.splice(others.indexOf("POST /v1/dev/client/projects/{project}/restore full") + 1, 0, removedEvalNone);
     expect(createHash("sha256").update(others.join("\n")).digest("hex")).toBe(OTHER_ROWS_DIGEST);
     // L4-JA7 (rule D): the pin above moved only by the four hosted knowledge-switch rows; with exactly those removed the digest is the one the table had before.
     const switchRows = others.filter((row) => row.includes("/lessons/local-tools "));

@@ -9,7 +9,6 @@ import {
 import { COMPANY_A } from "../../packages/testing/src/isolation/two-company.js";
 import { namedCompanyLatestRevisionRow } from "../../packages/broker/src/aws/company-layout.js";
 import { createApplicationSelectionReader } from "../../packages/broker/src/core/e2e/application-readiness.js";
-import { readSetupApply, setupApplyKey, storeSetupCandidate, type SetupApplyDeps } from "../../packages/broker/src/core/setup-agent/apply.js";
 import { operationKey, workspaceKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { startManualPublication } from "../../packages/broker/src/core/task-flow/manual-publication.js";
@@ -115,18 +114,6 @@ describe("a stored project with a generic registry entry (arch rule 8)", () => {
     expect(prepare.payload.project).toMatchObject({ name: "payments", repositories: [{ name: "demo" }] });
     expect(Object.hasOwn(prepare.payload.project, "registries")).toBe(false);
     expect(JSON.stringify(prepare)).not.toContain("acme-npm-token");
-  });
-
-  it("the setup proposal the approver reads, from a candidate revision that holds one, still reads", async () => {
-    const h = createHarness();
-    await h.registerProject();
-    const deps = ({ flow: h.deps, store: h.store, companyId: h.deps.companyId, now: () => h.clock.now, starter: undefined, latest: async () => undefined }) as unknown as SetupApplyDeps;
-    await storeSetupCandidate(deps, { project: "payments", by: "local-owner", requestId: newRequestId(), taskId: "", baseRevision: 1, candidate: { ...definition, revision: 2 }, replyExtra: {}, alsoTransact: [] });
-    expect((await readSetupApply(deps, "payments"))?.setup).toEqual([]);
-    await put(h, "payments", 2, withRegistries(GENERIC, { revision: 2 }), { candidate: true });
-    const read = await readSetupApply(deps, "payments");
-    expect(read).toBeDefined();
-    expect((await h.store.get(setupApplyKey(h.deps.companyId, "payments")))?.["entityType"]).toBe("SETUP_APPLY");
   });
 
   it("the application readiness reader reads the pinned revision (and is refused only by a rule kept at use)", async () => {

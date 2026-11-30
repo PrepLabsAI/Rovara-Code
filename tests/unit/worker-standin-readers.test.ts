@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { standInOperationId, standInPoolRoutes, buildOpenApiFake, type StandInWriterSet } from "@agentx/contracts";
 import { openApiHostOf, readOperationSeams, readTableSeams, tablesOfSql } from "../../packages/worker/src/standin-readers.js";
-import { standInRequestOf } from "../../packages/worker/src/standin-shapes.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -52,7 +51,7 @@ describe("tables: the repository's own SQL, names and kinds only", () => {
   });
 });
 
-describe("operations: the OpenAPI description's operations, by the host its servers name, with the shape of the example answer", () => {
+describe("operations: the OpenAPI description's operations, by the host its servers name", () => {
   it("reads the host and the operations of a tracked description; an operation id is the one the pools are joined by", async () => {
     expect(openApiHostOf(OPENAPI)).toBe("api.tiktok.com");
     expect(openApiHostOf({ servers: [{ url: "http://insecure.example.test" }, { url: "https://localhost" }, { url: "https://10.0.0.1" }] })).toBeUndefined();
@@ -60,9 +59,6 @@ describe("operations: the OpenAPI description's operations, by the host its serv
     const operations = await readOperationSeams([r.repository], r.tracked);
     expect(operations).toHaveLength(1);
     expect(operations[0]).toMatchObject({ host: "api.tiktok.com", method: "GET", path: "/user/info", id: standInOperationId("GET", "api.tiktok.com", "/user/info") });
-    const request = await standInRequestOf([r.repository], r.tracked);
-    expect(request?.operations.map((operation) => operation.id)).toEqual([operations[0]!.id]);
-    expect(request?.operations[0]?.fields.map((field) => field.path)).toEqual(["data.display_name", "data.followers"]);
     // The same name joins the writer's answers to the stand-in's operation.
     const fake = buildOpenApiFake(OPENAPI, "openapi.json");
     if (fake.status !== "built") throw new Error("fixture");

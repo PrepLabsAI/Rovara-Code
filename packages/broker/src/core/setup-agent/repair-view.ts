@@ -5,7 +5,6 @@
 // approval (`fixReady`) offers "Approve new setup", anything else "Fix setup". The action only POINTS at the page's existing flows (the setup run, the approval); nothing is started or approved here.
 import { setupDriftWords } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import { readSetupApply, type SetupApplyDeps } from "./apply.js";
 import { readSetupRepairCard } from "./recheck.js";
 import { SETUP_REPAIR_WORDS, inertSetupStep, setupRepairCardOf } from "./recheck-rows.js";
 
@@ -22,30 +21,19 @@ export interface SetupRepairView {
   actions: Array<{ id: "fix_setup" | "approve_new_setup"; label: string }>;
 }
 
-/** A checked candidate waits for approval only while it was drafted from the setup that is current now (a candidate of an older revision is not this card's fix). Never throws. */
-async function fixReadyOf(deps: Pick<SetupApplyDeps, "store" | "companyId" | "now"> & { flow: TaskFlowDeps }, project: string): Promise<boolean> {
-  try {
-    const apply = await readSetupApply(deps, project);
-    const latest = await deps.flow.projects.latest(project);
-    return apply !== undefined && apply.state === "checking" && apply.checkState.status === "ready" && latest !== undefined && apply.baseRevision === latest.definition.revision;
-  } catch {
-    return false;
-  }
-}
-
 /** What the admins' notice reads at delivery (`AttentionDeliveryDependencies.upkeep.setupRead`): the open card's re-check key, the failing step and whether a checked fix waits. Undefined when the setup is no longer broken. */
-export async function readSetupBrokenNotice(deps: Pick<SetupApplyDeps, "store" | "companyId" | "now"> & { flow: TaskFlowDeps }, project: string): Promise<{ key: string; failedStep: string; fixReady: boolean } | undefined> {
+export async function readSetupBrokenNotice(deps: { flow: TaskFlowDeps }, project: string): Promise<{ key: string; failedStep: string; fixReady: boolean } | undefined> {
   const card = await readSetupRepairCard(deps.flow, project);
-  return card === undefined ? undefined : { key: card.key, failedStep: card.failedStep, fixReady: await fixReadyOf(deps, project) };
+  return card === undefined ? undefined : { key: card.key, failedStep: card.failedStep, fixReady: false };
 }
 
 export async function setupRepairViewOf(
-  deps: Pick<SetupApplyDeps, "store" | "companyId" | "now"> & { flow: TaskFlowDeps },
+  deps: { flow: TaskFlowDeps },
   project: string, input: { canManage: boolean },
 ): Promise<SetupRepairView | undefined> {
   const card = await readSetupRepairCard(deps.flow, project);
   if (card === undefined) return undefined;
-  const fixReady = await fixReadyOf(deps, project);
+  const fixReady = false;
   const own = setupRepairCardOf(inertSetupStep(card.failedStep));
   const classes = setupDriftWords(card.classes);
   return {
