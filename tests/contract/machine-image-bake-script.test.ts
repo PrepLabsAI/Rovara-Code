@@ -1,11 +1,11 @@
-// MACHINE-IMAGE: packages/worker/ec2/machine-image.sh run against fake docker, aws and systemctl (no AWS, no root).
+// MACHINE-IMAGE: infra/machine-image.sh run against fake docker, aws and systemctl (no AWS, no root).
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const script = new URL("../../packages/worker/ec2/machine-image.sh", import.meta.url).pathname;
+const script = new URL("../../infra/machine-image.sh", import.meta.url).pathname;
 const WORKER = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production@sha256:${"a".repeat(64)}`;
 const EXECUTOR = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-executor@sha256:${"c".repeat(64)}`;
 const VERIFIER = `node@sha256:${"b".repeat(64)}`;
@@ -55,7 +55,7 @@ describe("machine-image.sh bake", () => {
   it("holds two images when the release has no executor image", () => {
     const m = machine({ "/agentx/production/worker-image": WORKER, "/agentx/production/worker-executor-image": "none" });
     expect(m.run("bake").status).toBe(0);
-    expect(JSON.parse(readFileSync(join(m.seed, "manifest.json"), "utf8")).images).toEqual([WORKER, VERIFIER]);
+    expect((JSON.parse(readFileSync(join(m.seed, "manifest.json"), "utf8")) as { images: string[] }).images).toEqual([WORKER, VERIFIER]);
   });
 
   it("fails, and writes no completion marker, when the worker image setting cannot be read", () => {

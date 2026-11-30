@@ -300,7 +300,7 @@ function runBootFunction(name: string, args: string[], environment: Record<strin
 }
 
 describe("the baked machine image seeds a new workspace volume's Docker store (MACHINE-IMAGE)", () => {
-  const machineImageScript = new URL("../../packages/worker/ec2/machine-image.sh", import.meta.url).pathname;
+  const machineImageScript = new URL("../../infra/machine-image.sh", import.meta.url).pathname;
   const seeded = (options: { complete?: boolean; existingStore?: boolean; failCopy?: boolean } = {}) => {
     const root = mkdtempSync(join(tmpdir(), "boot-seed-"));
     const seed = join(root, "seed");

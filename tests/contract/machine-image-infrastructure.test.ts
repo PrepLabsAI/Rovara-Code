@@ -14,9 +14,11 @@ import { skipLambdaBundling } from "../support/skip-bundling.js";
 
 skipLambdaBundling();
 
-type Resource = { Type: string; Properties: Record<string, any> };
+type Resource = { Type: string; Properties: Record<string, unknown> };
+type Statement = { Sid?: string; Action: string | string[]; Resource: unknown; Effect: string; Condition?: unknown };
+const prop = <T = unknown>(resource: Resource, key: string): T => resource.Properties[key] as T;
 const bootScript = readFileSync(new URL("../../packages/worker/ec2/boot.sh", import.meta.url), "utf8");
-const bakeScript = readFileSync(new URL("../../packages/worker/ec2/machine-image.sh", import.meta.url), "utf8");
+const bakeScript = readFileSync(new URL("../../infra/machine-image.sh", import.meta.url), "utf8");
 
 describe("the machine image pipeline", () => {
   let template: Template;
@@ -31,22 +33,22 @@ describe("the machine image pipeline", () => {
   it("is one manual pipeline: stock Amazon Linux 2023 x86, one component, tests on, no schedule", () => {
     const [pipeline] = ofType("AWS::ImageBuilder::ImagePipeline");
     expect(ofType("AWS::ImageBuilder::ImagePipeline")).toHaveLength(1);
-    expect(pipeline!.Properties.Name).toBe(MACHINE_IMAGE_PIPELINE_NAME);
-    expect(pipeline!.Properties.ImageTestsConfiguration).toMatchObject({ ImageTestsEnabled: true });
-    expect(pipeline!.Properties.Schedule).toBeUndefined();
+    expect(prop(pipeline!, "Name")).toBe(MACHINE_IMAGE_PIPELINE_NAME);
+    expect(prop(pipeline!, "ImageTestsConfiguration")).toMatchObject({ ImageTestsEnabled: true });
+    expect(prop(pipeline!, "Schedule")).toBeUndefined();
     const [recipe] = ofType("AWS::ImageBuilder::ImageRecipe");
-    expect(JSON.stringify(recipe!.Properties.ParentImage)).toContain(":imagebuilder:us-east-1:aws:image/amazon-linux-2023-x86/x.x.x");
+    expect(JSON.stringify(prop(recipe!, "ParentImage"))).toContain(":imagebuilder:us-east-1:aws:image/amazon-linux-2023-x86/x.x.x");
     expect(MACHINE_IMAGE_PARENT("us-east-1", "aws")).toBe("arn:aws:imagebuilder:us-east-1:aws:image/amazon-linux-2023-x86/x.x.x");
-    expect(recipe!.Properties.Components).toHaveLength(1);
+    expect(prop(recipe!, "Components")).toHaveLength(1);
   });
 
   it("gives the recipe and the component the same content-derived version, and publishes it for the release step", () => {
     const [component] = ofType("AWS::ImageBuilder::Component");
     const [recipe] = ofType("AWS::ImageBuilder::ImageRecipe");
-    expect(component!.Properties.Version).toBe(contentVersion(component!.Properties.Data));
-    expect(recipe!.Properties.Version).toBe(component!.Properties.Version);
-    expect(component!.Properties.Version).toMatch(/^1\.0\.\d+$/);
-    expect(Object.keys(template.toJSON().Outputs)).toEqual(expect.arrayContaining(["MachineImagePipelineArn", "MachineImageRecipeVersion"]));
+    expect(prop(component!, "Version")).toBe(contentVersion(prop<string>(component!, "Data")));
+    expect(prop(recipe!, "Version")).toBe(prop(component!, "Version"));
+    expect(prop(component!, "Version")).toMatch(/^1\.0\.\d+$/);
+    expect(Object.keys(template.toJSON().Outputs as object)).toEqual(expect.arrayContaining(["MachineImagePipelineArn", "MachineImageRecipeVersion"]));
   });
 
   it("bakes in the build phase and verifies in the test phase, each with the same script and the one verifier image boot.sh pulls", () => {
@@ -58,7 +60,7 @@ describe("the machine image pipeline", () => {
       expect(text).toContain(`/usr/local/libexec/rovara-machine-image ${command} us-east-1 /agentx/production/ ${verifierImageOf(bootScript)}`);
     }
     const [component] = ofType("AWS::ImageBuilder::Component");
-    expect(parse(component!.Properties.Data)).toEqual(document);
+    expect(parse(prop<string>(component!, "Data"))).toEqual(document);
   });
 
   it("keeps the seed where boot.sh looks for it", () => {
@@ -68,17 +70,17 @@ describe("the machine image pipeline", () => {
 
   it("builds in the worker network with HTTPS egress only and the instance profile below", () => {
     const [group] = ofType("AWS::EC2::SecurityGroup");
-    expect(group!.Properties.SecurityGroupEgress).toEqual([expect.objectContaining({ IpProtocol: "tcp", FromPort: 443, ToPort: 443 })]);
-    expect(group!.Properties.SecurityGroupIngress).toBeUndefined();
+    expect(prop(group!, "SecurityGroupEgress")).toEqual([expect.objectContaining({ IpProtocol: "tcp", FromPort: 443, ToPort: 443 })]);
+    expect(prop(group!, "SecurityGroupIngress")).toBeUndefined();
     const [infrastructure] = ofType("AWS::ImageBuilder::InfrastructureConfiguration");
-    expect(infrastructure!.Properties.InstanceTypes).toEqual(["m6i.large"]);
-    expect(infrastructure!.Properties.TerminateInstanceOnFailure).toBe(true);
-    expect(infrastructure!.Properties.InstanceMetadataOptions.HttpTokens).toBe("required");
-    expect(Object.keys(template.toJSON().Parameters)).toEqual(expect.arrayContaining(["VpcId", "PrivateSubnetId"]));
+    expect(prop(infrastructure!, "InstanceTypes")).toEqual(["m6i.large"]);
+    expect(prop(infrastructure!, "TerminateInstanceOnFailure")).toBe(true);
+    expect(prop<{ HttpTokens: string }>(infrastructure!, "InstanceMetadataOptions").HttpTokens).toBe("required");
+    expect(Object.keys(template.toJSON().Parameters as object)).toEqual(expect.arrayContaining(["VpcId", "PrivateSubnetId"]));
   });
 
   it("lets the build machines read the two image settings and pull the worker repository, and nothing else of their own", () => {
-    const statements = ofType("AWS::IAM::Policy").flatMap((p) => p.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown; Effect: string }>);
+    const statements = ofType("AWS::IAM::Policy").flatMap((p) => prop<{ Statement: Statement[] }>(p, "PolicyDocument").Statement);
     const actions = statements.flatMap((s) => [s.Action].flat());
     expect(new Set(actions)).toEqual(new Set(["ssm:GetParameter", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]));
     const ssm = statements.find((s) => s.Action === "ssm:GetParameter")!;
@@ -101,7 +103,7 @@ describe("the release roles' rights for the machine image", () => {
     const app = buildAgentXApp();
     const pipeline = app.node.children.find((c): c is Stack => Stack.isStack(c) && c.stackName === "AgentXReleasePipeline")!;
     const policies = Object.values(Template.fromStack(pipeline).toJSON().Resources as Record<string, Resource>).filter((r) => r.Type === "AWS::IAM::Policy");
-    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement as Array<{ Sid?: string; Action: string | string[]; Resource: unknown; Condition?: unknown }>);
+    const statements = policies.flatMap((p) => prop<{ Statement: Statement[] }>(p, "PolicyDocument").Statement);
     const byId = (sid: string) => statements.find((s) => s.Sid === sid)!;
     expect(JSON.stringify(byId("StartMachineImageBake").Resource)).toContain(`image-pipeline/${MACHINE_IMAGE_PIPELINE_NAME}`);
     expect(JSON.stringify(byId("PinMachineImage").Resource)).toContain(`parameter/agentx/production/${QUALIFIED_AMI_SETTING_NAME}`);

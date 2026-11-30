@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // MACHINE-IMAGE: what the baked worker machine image, boot.sh and the release step agree on. No imports besides node:crypto, so the release script can load it before the build.
 
-/** Where the image holds Docker's store with the worker, executor and verifier images (packages/worker/ec2/machine-image.sh writes it, boot.sh's seed_docker_store reads it). */
+/** Where the image holds Docker's store with the worker, executor and verifier images (infra/machine-image.sh writes it, boot.sh's seed_docker_store reads it). */
 export const MACHINE_IMAGE_SEED_DIR = "/opt/rovara/docker-seed";
 /** The AMI tag that says which images (and which recipe) an AMI was baked for. */
 export const MACHINE_IMAGE_KEY_TAG = "rovara:image-key";

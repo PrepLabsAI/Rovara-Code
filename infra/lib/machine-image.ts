@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import {
   CfnOutput,
   CfnParameter,
+  type App,
   Stack,
   type StackProps,
   aws_ec2 as ec2,
@@ -17,7 +18,7 @@ import { AGENTX_PRODUCTION_WORKER_REPOSITORY } from "./release-pipeline.js";
 
 /**
  * MACHINE-IMAGE: the pre-built machine image of every release. EC2 Image Builder boots the stock Amazon Linux 2023 x86 image, installs Docker, pulls the worker, executor and verifier
- * images into a Docker data root (`/opt/rovara/docker-seed`, see packages/worker/ec2/machine-image.sh), proves the result on a second machine booted from it, and publishes an AMI.
+ * images into a Docker data root (`/opt/rovara/docker-seed`, see infra/machine-image.sh), proves the result on a second machine booted from it, and publishes an AMI.
  * The release step (scripts/release/machine-image.ts) starts the pipeline and pins the AMI through the setting the session provisioner already reads (`worker-qualified-ami-x86`);
  * boot.sh copies the seed into each new workspace volume. The stock image stays the fallback: without a pin, or without the seed, a worker boots exactly as it did.
  *
@@ -35,7 +36,7 @@ export { MACHINE_IMAGE_STACK };
 /** The Image Builder managed image (Amazon Linux 2023, x86_64), newest version: the same family the launch template's public parameter names. */
 export const MACHINE_IMAGE_PARENT = (region: string, partition: string): string => `arn:${partition}:imagebuilder:${region}:aws:image/amazon-linux-2023-x86/x.x.x`;
 
-const bakeScript = (): string => readFileSync(resolve(process.cwd(), "packages/worker/ec2/machine-image.sh"), "utf8");
+const bakeScript = (): string => readFileSync(resolve(process.cwd(), "infra/machine-image.sh"), "utf8");
 const bootScript = (): string => readFileSync(resolve(process.cwd(), "packages/worker/ec2/boot.sh"), "utf8");
 
 /** One Image Builder phase: the script is written to a file and run with the same arguments in the build and the test phase. */
@@ -169,4 +170,15 @@ export class MachineImageStack extends Stack {
     new CfnOutput(this, MACHINE_IMAGE_STACK_OUTPUTS.pipelineArn, { value: pipeline.attrArn });
     new CfnOutput(this, MACHINE_IMAGE_STACK_OUTPUTS.recipeVersion, { value: version });
   }
+}
+
+/** The stack selector (like agentxInstaller): present only for the legacy install, and only when asked for. */
+export function maybeMachineImageStack(app: App, naming: AgentXNaming, deploymentRegion: string | undefined): MachineImageStack | undefined {
+  if (naming.env !== undefined || app.node.tryGetContext(MACHINE_IMAGE_CONTEXT_KEY) !== "enabled") return undefined;
+  return new MachineImageStack(app, "AgentXMachineImage", {
+    description: "AgentX pre-built worker machine image (EC2 Image Builder)",
+    env: { region: deploymentRegion ?? "us-east-1" },
+    terminationProtection: true,
+    naming,
+  });
 }
