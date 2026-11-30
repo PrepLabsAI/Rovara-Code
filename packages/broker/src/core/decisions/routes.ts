@@ -8,7 +8,7 @@
 // decided, needs the confirmation page, or refused. Only a decided answer is recorded and reported as approved; a surface never says "Approved" for anything else.
 // Mounting is one call (routeDecisionCards).
 import {
-  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS_LATER, DECISION_RUN_LIMIT_KINDS, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
+  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS, DECISION_KINDS_LATER, DECISION_RUN_LIMIT_KINDS, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
   type DecisionAnswered, type DecisionCard, type DecisionCardsView, type DecisionEvidenceOpenedAnswer, type DecisionNeedsConfirmation, type DecisionRefusalReason, type DecisionRejectReason, type DecisionTab, type DecisionTabId,
 } from "@agentx/contracts";
 import { StatusReply } from "./status-reply.js";
@@ -201,7 +201,8 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
   }
   if (request.method !== "POST") return undefined;
   const parsedId = DecisionCardIdSchema.safeParse(rawId.replace("/", ":"));
-  if (!parsedId.success) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
+  // The id pattern reads any kind word (a client built earlier still lists a newer kind); this server acts only on the kinds it knows, so an unknown kind is a card that does not exist.
+  if (!parsedId.success || !(DECISION_KINDS as readonly string[]).includes(parsedId.data.slice(0, parsedId.data.indexOf(":")))) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
   const cardId = parsedId.data;
   const nowIso = (): string => new Date(deps.now()).toISOString();
   const who = { orgId: caller.orgId, developerId: caller.developerId };

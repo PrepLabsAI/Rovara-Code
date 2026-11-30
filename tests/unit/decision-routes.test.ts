@@ -126,6 +126,8 @@ describe("nothing is bulk and only the caller's own cards exist", () => {
     await expect(t.call(OTHER, "POST", t.path("approve_plan:plan1", "approve"), { requestId: REQ(16), shownDigest: digest })).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(t.call(ME, "POST", t.path("approve_plan:nope", "approve"), { requestId: REQ(17), shownDigest: digest })).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(t.call(ME, "POST", "/v1/app/decisions/not_a_kind/x1/approve", { requestId: REQ(18), shownDigest: digest })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    // A kind this server does not know is a card that does not exist, whatever the body says (the id pattern reads any kind word so an older client lists a newer kind; ASK).
+    await expect(t.call(ME, "POST", "/v1/app/decisions/plan/x1/approve", { digest: "x" })).rejects.toMatchObject({ code: "NOT_FOUND", statusCode: 404 });
     expect(await t.call(ME, "POST", "/v1/app/decisions/%E0%A4%A/approve", { requestId: REQ(18) })).toBeUndefined();
     expect(await t.call(ME, "POST", "/v1/app/decisions/not-a-card/approve", { requestId: REQ(18) })).toBeUndefined();
     expect(t.performer.approve).not.toHaveBeenCalled();
