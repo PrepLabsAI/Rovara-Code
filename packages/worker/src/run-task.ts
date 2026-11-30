@@ -60,7 +60,7 @@ import { createKnowledgePropose } from "./knowledge-propose-tool.js";
 import { rovaraSkillFiles } from "./knowledge/skills.js";
 import { WIKI_READ_REPORT_FIELD, prepareWikiForStep } from "./wiki-agent.js";
 import { placeEvalFiles } from "./eval-files.js";
-import { discardCheckReports, hideCheckReports } from "./verification/check-report-paths.js";
+import { discardCheckReports, hideCheckReports, restoreTrackedReports, trackedReportRestoredLine } from "./verification/check-report-paths.js";
 import { runAgentStep, type AgentStepResult, type RunAgentStepInput } from "./agent-run/run-agent-step.js";
 import {
   createWorkspacePiSession,
@@ -710,6 +710,8 @@ async function runTask(
       },
       candidateIdentity: async () => JSON.stringify(await readCandidateRepositories(candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep))),
       onCandidateDrift: () => { candidateCheckDrift = true; reportedChecksCandidate = undefined; },
+      // A check that rewrote a report file the repository tracks has not changed the code: it is put back to its committed version before the candidate is read again (check-report-paths.ts).
+      afterChecks: () => restoreDeclaredCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase), onDiagnostic),
     }),
     // I-3: an earlier settle's report is stale once the agent has a regression to fix.
     onExtraTry: (firstRound) => { firstRoundChecks = firstRound; reportedChecks = undefined; },
@@ -1794,6 +1796,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     } catch {
       await events.append("progress", { message: "AgentX could not safely update the workspace check history." });
     }
+    // A report file the repository tracks, rewritten by a check, is put back to its committed version first: the round did not change the code.
+    await restoreDeclaredCheckReports(readiness, canonicalRoot, repositories, (message) => { void events.append("progress", { message }).catch(() => undefined); });
     let candidateAfter = await readCandidateRepositories(repositories);
     await dependencies.artifactSink({ name: "checks.json", mediaType: "application/json", content: checksArtifactContent(checks) });
     // TE-C6: what the broker may excuse as flaky (only checks whose every failing test passed on the rerun). Informational for the worker: a failed save leaves the failure standing.
@@ -2584,6 +2588,12 @@ async function hideDeclaredCheckReports(readiness: ReadonlyArray<ProjectCommand>
   const reasons = new Set<string>();
   const { refused } = await hideCheckReports(readiness, root, repositories, (_declared, why) => { reasons.add(why); });
   if (refused.length > 0) note(`Rovara did not hide ${refused.length === 1 ? "a check report path" : `${String(refused.length)} check report paths`} (${refused.slice(0, 3).join(", ")}): ${[...reasons].join("; ")}.`);
+}
+
+/** After a check ran: puts a declared report file the repository tracks back to its committed version and says so (verification/check-report-paths.ts). Never fails the stage. */
+async function restoreDeclaredCheckReports(readiness: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<CandidateRepositoryInput>, note: (message: string) => void): Promise<void> {
+  const restored = await restoreTrackedReports(readiness, root, repositories).catch(() => []);
+  if (restored.length > 0) note(trackedReportRestoredLine(restored));
 }
 
 /** The digest of the code in every prepared repository as it is now, or undefined when it cannot be read (the checks' own read then fails as it always did). */

@@ -46,6 +46,8 @@ export interface VerificationOptions {
   candidateIdentity?: () => Promise<string>;
   /** Clears the worker's candidate binding when preparation fails or the check changes the candidate. */
   onCandidateDrift?: () => void;
+  /** Called once a check round has ended and before the candidate is read again: the stage puts back a tracked report file a check rewrote (check-report-paths.ts), so the round does not read as a change of the code. A failure is not one. */
+  afterChecks?: () => Promise<void>;
   /**
    * Called when the agent is given its extra try, with the first round's report (`regression`, extraTry `given`). It is
    * the result if no second settle follows and the signal did not fire (Ruling N); a stopped run reports stopped.
@@ -183,6 +185,7 @@ export function verificationExtension(options: VerificationOptions): InlineExten
               roundStartedAtMs: started, budgetMs: Math.max(0, budgetMs - (Date.now() - started)), signal: options.signal,
             });
           if (candidateBefore !== undefined && options.candidateIdentity !== undefined) {
+            await options.afterChecks?.().catch(() => undefined);
             const candidateAfter = await options.candidateIdentity();
             if (candidateAfter !== candidateBefore) {
               options.onCandidateDrift?.();

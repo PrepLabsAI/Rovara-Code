@@ -7,7 +7,8 @@
 //     takes it OUT of the tree (isolated-git.ts `dropCommittedReports`), so the check run no longer changes the candidate and the report is not in the reviewed commit or the pull request (only when the base is known: without it nothing
 //     tells a committed report from committed code, and it is refused as before). A report the base tracks is never dropped.
 //   - The hiding lives in worker memory only, and review, publication and a restarted worker read the work tree without it. So once a stage has read its reports, `discardCheckReports` deletes the untracked ones (as the multi-repository check root already does).
-import { lstat, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ProjectCommand } from "@agentx/contracts";
 import { hideFromCandidate, withIsolatedGit } from "../isolated-git.js";
@@ -100,22 +101,41 @@ async function refusalAt(found: Parameters<typeof refusalOf>[0] | undefined, com
   return found === undefined ? OUTSIDE : refusalOf(found, committed);
 }
 
-async function acceptedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>, committed: boolean): Promise<{ accepted: AcceptedReport[]; refused: string[]; why: Map<string, Refusal> }> {
-  const result = { accepted: [] as AcceptedReport[], refused: [] as string[], why: new Map<string, Refusal>() };
+interface Declared { report: AcceptedReport | undefined; refusal: Refusal | undefined }
+
+/** Where one declared path lands: the repository it is in (undefined when outside every one) and why it is refused (undefined when it is a report to hide). */
+async function classify(declared: string, root: string, command: ProjectCommand, lexical: ReadonlyArray<{ repository: ReportRepository; directory: string }>, committed: boolean): Promise<Declared> {
+  const target = resolve(root, command.cwd, declared);
+  const found = locate(target, lexical);
+  const refusal = await refusalAt(found, committed);
+  if (found === undefined) return { report: undefined, refusal };
+  return { report: { repository: found.owner.repository, directory: found.owner.directory, relative: found.relative, absolute: target, label: `${found.owner.repository.repositoryId}/${found.relative}` }, refusal };
+}
+
+/** A declared report that the task's base tracks, with the base known. */
+const isTracked = (report: AcceptedReport | undefined, refusal: Refusal | undefined): boolean => report?.repository.baseCommitSha !== undefined && refusal === "already in the repository's code";
+
+interface Placed { accepted: AcceptedReport[]; refused: string[]; why: Map<string, Refusal>; tracked: AcceptedReport[] }
+
+/** Files one classified declared path under `result`: a report to hide, a report the base tracks (not hidden, restored after a check), or a refusal. `seen` keeps each report once. */
+function place(result: Placed, seen: Set<string>, declared: string, { report, refusal }: Declared): void {
+  if (report !== undefined && refusal === undefined) {
+    if (!seen.has(report.label)) { seen.add(report.label); result.accepted.push(report); }
+    return;
+  }
+  result.refused.push(declared);
+  result.why.set(declared, refusal ?? OUTSIDE);
+  // A declared report the task's base tracks (the base is known): real code of the repository, so it is not hidden; the stage puts it back after a check rewrites it (`restoreTrackedReports`).
+  if (isTracked(report, refusal) && !seen.has(`tracked:${report!.label}`)) { seen.add(`tracked:${report!.label}`); result.tracked.push(report!); }
+}
+
+async function acceptedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>, committed: boolean): Promise<Placed> {
+  const result: Placed = { accepted: [], refused: [], why: new Map<string, Refusal>(), tracked: [] };
   if (commands === undefined || commands.length === 0 || repositories.length === 0) return result;
   const lexical = repositories.map((repository) => ({ repository, directory: resolve(repository.directory) })).sort((left, right) => right.directory.length - left.directory.length);
   const seen = new Set<string>();
   for (const command of commands) {
-    for (const declared of declaredReportPaths(command)) {
-      const target = resolve(root, command.cwd, declared);
-      const found = locate(target, lexical);
-      const refusal = await refusalAt(found, committed);
-      if (found === undefined || refusal !== undefined) { result.refused.push(declared); result.why.set(declared, refusal ?? OUTSIDE); continue; }
-      const label = `${found.owner.repository.repositoryId}/${found.relative}`;
-      if (seen.has(label)) continue;
-      seen.add(label);
-      result.accepted.push({ repository: found.owner.repository, directory: found.owner.directory, relative: found.relative, absolute: target, label });
-    }
+    for (const declared of declaredReportPaths(command)) place(result, seen, declared, await classify(declared, root, command, lexical, committed));
   }
   return result;
 }
@@ -149,3 +169,39 @@ export async function discardCheckReports(commands: ReadonlyArray<ProjectCommand
   }
   return deleted;
 }
+
+/** The bytes HEAD holds at `path` of the repository at `directory`, or undefined when HEAD holds no file there (or Git cannot be read: nothing is restored on a guess). */
+async function committedBytes(directory: string, path: string): Promise<Buffer | undefined> {
+  try {
+    return await withIsolatedGit(directory, "read", async (git) => await git.bytes(["cat-file", "blob", `${await git.headCommit()}:${path}`], { index: "none", maxBuffer: RESTORE_MAX_BYTES }));
+  } catch {
+    return undefined;
+  }
+}
+const RESTORE_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A check's report file that the task's base TRACKS (so it is real code of the repository and is not hidden) is rewritten by every check run. After a check ran, each such declared path whose file differs from the version HEAD
+ * holds is written back to that version, and nothing else is touched: the run no longer changes the candidate, so the stage does not stop with "the code changed after its checks ran". Only a regular file at a plain path is
+ * written (never through a link), only the declared report paths, and only where HEAD holds the file (an agent that deleted it keeps its deletion). A file that is not a declared report, or a base that is unknown, is never restored.
+ * Returns the paths put back, as `repositoryId/path`.
+ */
+export async function restoreTrackedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>): Promise<string[]> {
+  const { tracked } = await acceptedReports(commands, root, repositories, true);
+  const restored: string[] = [];
+  for (const report of tracked) {
+    const committed = await committedBytes(report.directory, report.relative);
+    const info = await lstat(report.absolute).catch(() => undefined);
+    if (committed === undefined || (info !== undefined && !info.isFile())) continue;
+    if (info !== undefined && (await readFile(report.absolute).catch(() => undefined))?.equals(committed) === true) continue;
+    try {
+      const handle = await open(report.absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
+      try { await handle.writeFile(committed); } finally { await handle.close(); }
+      restored.push(report.label);
+    } catch { /* a file that cannot be written is left; the stage then sees the change as before */ }
+  }
+  return restored;
+}
+
+/** The activity line for a tracked report put back (the path is the project's own). */
+export const trackedReportRestoredLine = (labels: readonly string[]): string => `Rovara put ${labels.length === 1 ? "a check report" : `${String(labels.length)} check reports`} back to the committed version after the checks ran (${labels.slice(0, 3).join(", ")}).`;
