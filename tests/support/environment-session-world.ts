@@ -7,6 +7,8 @@ import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.j
 import { recordRepoResult, type EnvironmentSessionDeps } from "../../packages/broker/src/core/environment/session.js";
 import { carryItems, recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
+import { sessionAutoSave } from "../../packages/broker/src/aws/environment-session-wiring.js";
+import type { AuditEvent, AuditSink } from "@agentx/contracts";
 import { TEST_COMPANY } from "./test-owner.js";
 
 export const ORG: OrgId = TEST_COMPANY;
@@ -28,7 +30,7 @@ export const scanOf = (commit: string, extra: Record<string, unknown> = {}) => (
 
 /** The image workers run on in the tests' installs, unless a test says otherwise. */
 export const WORKER_IMAGE = `registry.test/worker@sha256:${"1".repeat(64)}`;
-export interface WorldOptions { scan?: unknown; starts?: string[]; /** The install's worker image setting now (default: one image; `undefined` explicitly: not known). */ image?: string | undefined; /** The image of the machine that runs the runs (default: the setting's); `undefined`: the worker never says. */ machine?: string | undefined }
+export interface WorldOptions { /** Rovara saves a clean repository as its row is stored (SAVE); every audit event it stages is in `staged`. */ autoSave?: boolean; scan?: unknown; starts?: string[]; /** The install's worker image setting now (default: one image; `undefined` explicitly: not known). */ image?: string | undefined; /** The image of the machine that runs the runs (default: the setting's); `undefined`: the worker never says. */ machine?: string | undefined }
 
 export async function world(options: WorldOptions = {}) {
   const store = new MemoryDocumentStore();
@@ -70,10 +72,13 @@ export async function world(options: WorldOptions = {}) {
     },
   };
   const scope = (taskId: string) => ({ orgId: ORG, project: PROJECT, taskId });
+  const staged: AuditEvent[] = [];
+  const audit: AuditSink = { stage: (event) => { staged.push(event); return []; }, record: async () => undefined };
+  const autoSave = options.autoSave === true ? sessionAutoSave({ companyId: ORG, store, now: () => clock, audit, projects: { latest: async () => { const found = await deps.latest(PROJECT); return found === undefined ? undefined : { definition: found.definition } as never; } } }) : undefined;
   const record = async (taskId: string, body: unknown) => {
     // The worker names the image of its machine at the start of every run (the `image` callback).
     if (machine.value !== undefined) await recordRunImage({ store }, scope(taskId), { kind: "image", image: machine.value });
-    return recordRepoResult({ store, now: () => clock, scan: deps.scan }, scope(taskId), body);
+    return recordRepoResult({ store, now: () => clock, scan: deps.scan, autoSave }, scope(taskId), body);
   };
   /** The run ends the way a stop or a finish does: the task is closed and says how it ended. */
   const end = async (taskId: string, status: "done" | "stopped" | "failed" = "stopped") => {
@@ -85,7 +90,7 @@ export async function world(options: WorldOptions = {}) {
     clock += 60_000;
     return saveEnvironment({ store, now: () => clock }, { orgId: ORG, project: PROJECT, repository: { name: repo, url: REPOSITORIES[repo], path: `repo/${repo}` }, by: "p1", body: { expectedRevision, install: install.map((text) => ({ text })), checks: checks.map(([id, text]) => ({ id, label: id, text })) } });
   };
-  return { store, deps, started, cancelled, heads, image, machine, scans: () => scans, scope, record, end, save, advance: (ms: number) => { clock += ms; }, now: () => clock };
+  return { store, deps, started, cancelled, heads, image, machine, staged, audit, scans: () => scans, scope, record, end, save, advance: (ms: number) => { clock += ms; }, now: () => clock };
 }
 export type World = Awaited<ReturnType<typeof world>>;
 

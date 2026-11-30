@@ -23,6 +23,8 @@ const ROWS: Array<[string, string, string]> = [
   ["GET", `${P}/environment/session?task=t1`, "read"],
   ["POST", `${P}/environment/session/stop`, "stop"],
   ["GET", `${P}/environment/session/journal?task=t1&after=7`, "journal"],
+  ["GET", `${P}/environment/builds`, "builds"],
+  ["POST", `${P}/environment/builds`, "rebuild now"],
 ];
 
 async function setUp(core: "wired" | "absent" | "silent") {
@@ -49,14 +51,14 @@ describe("the hosted developer router and the core host's environment routes", (
       const answer = await callOn(deps, method, path, authorization, method === "POST" ? {} : undefined);
       expect(answer.status).toBe(404);
       expect(answer.body).toMatchObject({ error: { code: "NOT_FOUND" } });
-      expect((answer.body["error"] as { message: string; reason?: string }).message).toMatch(path.includes("/scan") ? /environment scan is not available/ : /Get ready session is not available/);
+      expect((answer.body["error"] as { message: string; reason?: string }).message).toMatch(path.includes("/scan") ? /environment scan is not available/ : path.includes("/builds") ? /Saved machines are not available/ : /Get ready session is not available/);
       expect((answer.body["error"] as { reason?: string }).reason).not.toBe("route_not_served");
     }
   });
 
   it("leaves the router's own environment routes alone: a repository named scan or session is still a PUT, and a method the core does not serve is not forwarded", async () => {
     const { deps, authorization, route } = await setUp("wired");
-    for (const [method, path] of [["PUT", `${P}/environment/scan`], ["PUT", `${P}/environment/session`], ["DELETE", `${P}/environment/scan`], ["POST", `${P}/environment/scan`], ["GET", `${P}/environment/session/stop`], ["POST", `${P}/environment/session/journal`]] as const) {
+    for (const [method, path] of [["PUT", `${P}/environment/scan`], ["PUT", `${P}/environment/session`], ["PUT", `${P}/environment/builds`], ["DELETE", `${P}/environment/scan`], ["POST", `${P}/environment/scan`], ["GET", `${P}/environment/session/stop`], ["POST", `${P}/environment/session/journal`]] as const) {
       await callOn(deps, method, path, authorization, method === "GET" || method === "DELETE" ? undefined : {});
     }
     expect(route).not.toHaveBeenCalled();

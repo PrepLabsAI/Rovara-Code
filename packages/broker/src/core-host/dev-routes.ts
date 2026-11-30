@@ -101,6 +101,7 @@ import type { HostedTestEnvironmentDecider } from "./hosted-test-environment-dec
 import { z } from "zod";
 import { isReportPath, routeHostedReport, type HostedReportWiring } from "./report-routes.js";
 import { isWikiBuildPath, routeHostedWikiBuild, type HostedWikiBuildWiring } from "./wiki-build-routes.js";
+import { isEnvironmentBuildsPath, routeHostedEnvironmentBuilds, type HostedBuildsWiring } from "./environment-builds-routes.js";
 import { isEnvironmentScanPath, routeHostedEnvironmentScan } from "./environment-scan-routes.js";
 import { isEnvironmentSessionPath, routeHostedEnvironmentSession, type HostedSessionWiring } from "./environment-session-routes.js";
 import { hostedAnswerService, isAnswersPath, routeHostedAnswers, type HostedAnswersWiring } from "./answer-routes.js";
@@ -231,7 +232,7 @@ export interface CoreDevWiring {
    * L4-MF1: the project's saved environment image, read only (`GET /v1/app/projects/<p>/environment-image`). `enabled` is the install's saved-environments switch (`savedEnvEnabled(env)`); off, the read answers
    * `SAVED_ENV_OFF` (404), never invented data. Served only with `canReadProject`. Absent: "not on the core yet".
    */
-  savedEnv?: { enabled: boolean };
+  savedEnv?: HostedBuildsWiring;
   /** Script tokens' list and revoke (the token store is the core's; the audit sink is the registry's). */
   scriptTokens?: { enabled?: () => boolean };
   /**
@@ -345,7 +346,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
+  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
 ];
 
@@ -1029,6 +1030,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
     return await routeHostedEnvironmentSession({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, client: ctx.caller.client, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps,
       wiring: requireWired(ctx.target.wiring.setupRun), session: requireWired(ctx.target.wiring.environmentSession), audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log,
+    });
+  }
+  if (isEnvironmentBuildsPath(ctx.path, ctx.request.method)) {
+    // SAVE: the project's saved machines and Rebuild now; the caller's live standing on the project is read inside (any project role reads, a project administrator rebuilds).
+    return await routeHostedEnvironmentBuilds({
+      request: ctx.request, path: ctx.path, personId: ctx.caller.principal.personId, companyId: ctx.target.runtime.companyId, store: ctx.target.runtime.flow.deps.store, audit: auditOf(ctx.target, ctx.caller),
+      wiring: requireWired(ctx.target.wiring.setupRun), builds: ctx.target.wiring.savedEnv ?? { enabled: false }, now: () => nowOf(ctx.target),
     });
   }
   if (isEnvironmentScanPath(ctx.path, ctx.request.method)) {

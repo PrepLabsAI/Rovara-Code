@@ -27,6 +27,7 @@ import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from
 import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";
 import { earlierRowsOf, ownSpendOf, planCarry, type Carried } from "./session-carry.js";
 import { readLocations } from "./session-locations.js";
+import type { AutoSaveRow } from "./auto-save.js";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
 
 /** The limits a session runs with: fixed numbers, not a setting. The run's AI total is `SESSION_BUDGET_CENTS.run` (the worker holds each repository to `repo`). */
@@ -198,6 +199,8 @@ const RowSchema = z.object({
   baseRevision: z.number().int().min(0).optional().catch(undefined), change: z.enum(SESSION_CHANGES).optional().catch(undefined), carriedFrom: z.string().optional().catch(undefined), image: z.string().optional().catch(undefined),
   install: z.array(z.unknown()), checks: z.array(z.unknown()), noAutomatedTests: z.object({ at: z.string(), looked: z.array(z.string()) }).passthrough().optional(),
   verified: z.boolean(), asks: z.array(z.unknown()), aiCents: z.number().int().min(0), notes: z.array(z.string()), at: z.string(),
+  // SAVE: set on the row's ITEM (not in the row the worker's report made) when the draft was saved, by a person or by Rovara itself.
+  saved: z.object({ revision: z.number().int().min(1), via: z.enum(["auto_save", "session"]).catch("session"), at: z.string() }).optional().catch(undefined),
 }).passthrough();
 type Row = z.infer<typeof RowSchema>;
 
@@ -206,7 +209,7 @@ async function readRows(deps: Pick<EnvironmentSessionDeps, "store">, scope: RunS
   const items = await queryAll(deps.store, { pk: setupPartition(scope.orgId, scope.project), sk: { op: "beginsWith", prefix: environmentRepoRowPrefix(scope.taskId) } });
   for (const item of items) {
     if (item["taskId"] !== scope.taskId || item["orgId"] !== scope.orgId || item["project"] !== scope.project) continue;
-    const row = RowSchema.safeParse(item["row"]);
+    const row = RowSchema.safeParse({ ...(item["row"] as object), saved: item["savedAs"] });
     if (row.success) out.set(row.data.repo, row.data);
   }
   return out;
@@ -259,13 +262,19 @@ const reportPart = (report: ReturnType<typeof reportOf>): { report?: NonNullable
 function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean): SessionRepo {
   return {
     repo: entry.repo, commit: entry.commit, startedFrom: row?.startedFrom ?? entry.startedFrom, readiness: repoReadiness({ row, running }),
-    ...(row === undefined ? {} : {
-      outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
-      draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
-      ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
-    }),
+    ...(row === undefined ? {} : rowPart(row)),
     asks: (row?.asks ?? []) as SessionRepo["asks"], notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
   } as SessionRepo;
+}
+
+/** What a stored row adds to its repository's view: the draft, how it compares with the saved record, what it was made against and whether it was saved since. */
+function rowPart(row: Row) {
+  return {
+    outcome: row.outcome, ...(row.reason === undefined ? {} : { reason: row.reason }), verified: row.verified,
+    draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
+    ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
+    ...(row.saved === undefined ? {} : { saved: row.saved }),
+  };
 }
 
 // ---- stop
@@ -341,7 +350,11 @@ function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath:
   return { install, checks, notes, refused };
 }
 
-export interface RepoResultDeps { store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined }
+export interface RepoResultDeps {
+  store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
+  /** SAVE: called once with the row that was just stored; saves it as the repository's next revision when it is clean (auto-save.ts). Best effort: whatever it does or throws, the row stands and the report is answered. */
+  autoSave?: ((run: RunScope, row: AutoSaveRow) => Promise<unknown>) | undefined;
+}
 
 /**
  * Keeps one repository's row of the run (the first write stands). The repository and its commit must be the ones the broker pinned for this run. Sources are assigned here (see the file header); a line that fails the
@@ -360,7 +373,9 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
     item: { ...environmentRepoRowKey(run, body.repo), entityType: "ENV_SESSION_REPO", orgId: run.orgId, project: run.project, taskId: run.taskId, row: JSON.parse(JSON.stringify(row)) as never, ...expiryOf(deps.now()) },
     condition: when.absent(),
   });
-  return written.applied ? { stored: true } : { stored: false, repeated: true };
+  if (!written.applied) return { stored: false, repeated: true };
+  await Promise.resolve(deps.autoSave?.(run, row as unknown as AutoSaveRow)).catch(() => undefined);
+  return { stored: true };
 }
 
 /** The repository's pin in this run. A repository the run kept from an earlier one is not in `repos`, so the worker can never overwrite or confirm it; a start the run did not pin is refused. */

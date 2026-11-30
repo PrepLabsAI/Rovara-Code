@@ -2749,7 +2749,7 @@ async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: Deve
 }
 
 /** ENVREC: `GET .../environment` (any member who may use the project) and `PUT .../environment/{repo}` (the project's administrator, or a live company owner or admin). */
-async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined): Promise<unknown> {
+async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined, tail?: "revisions" | "restore"): Promise<unknown> {
   try {
     const companyId = await resolveCompany(deps.companies, caller.developerId);
     const project = decodeClientProjectName(rawProject);
@@ -2762,8 +2762,8 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
     try { repo = rawRepo === undefined ? undefined : decodeURIComponent(rawRepo); } catch { throw agentXError("NOT_FOUND", "repository not found"); }
     const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
     return await environmentRoute({
-      method: request.method === "PUT" ? "PUT" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
-      personId: caller.developerId, ...(request.method === "PUT" ? { body: jsonBody(request) } : {}),
+      method: request.method === "PUT" ? "PUT" : request.method === "POST" ? "POST" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
+      ...(tail === undefined ? {} : { tail }), personId: caller.developerId, ...(request.method === "PUT" || request.method === "POST" ? { body: jsonBody(request) } : {}),
       maySave: async () => {
         const membership = await deps.companies?.membershipOf?.(caller.developerId);
         if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.environment.save")) return true;
@@ -2887,17 +2887,17 @@ async function forwardToCore(deps: DeveloperRouteDependencies, caller: Developer
 const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");
 
 /**
- * SCAN and SESSION-1: `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
+ * SCAN and SESSION-1 (and SAVE's `GET|POST .../environment/builds`): `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
  * environment-session-routes.ts). A repository literally named "scan" or "session" is still `PUT .../environment/{repo}` (a different method, handled by routeEnvironmentPath).
  */
 function routeEnvironmentCorePath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|session(?:\/stop|\/journal)?)$/u.exec(url.pathname);
+  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|builds|session(?:\/stop|\/journal)?)$/u.exec(url.pathname);
   if (match === null) return undefined;
   const tail = match[1]!;
   const get = request.method === "GET";
   const post = request.method === "POST";
   if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" ? post : get || post)) return undefined;
-  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : "The Get ready session is not available on this install.");
+  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : tail === "builds" ? "Saved machines are not available on this install." : "The Get ready session is not available on this install.");
 }
 
 async function routeDeveloperProjectsList(deps: DeveloperRouteDependencies, caller: DeveloperCaller): Promise<unknown> {
@@ -2991,11 +2991,15 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   return result;
 }
 
-/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; any other method or shape is not this route's. */
+/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; SAVE: GET `.../{repo}/revisions` and POST `.../{repo}/restore`. Any other method or shape is not this route's. */
 function routeEnvironmentPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+))?$/u.exec(url.pathname);
-  if (match === null || (request.method === "GET") !== (match[2] === undefined) || !["GET", "PUT"].includes(request.method)) return undefined;
-  return routeEnvironment(deps, caller, request, match[1]!, match[2]);
+  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+)(?:\/(revisions|restore))?)?$/u.exec(url.pathname);
+  if (match === null) return undefined;
+  const tail = match[3] as "revisions" | "restore" | undefined;
+  // `GET` is the project's view (no repository) or a repository's history; `PUT` saves one repository; `POST .../restore` puts an earlier revision back.
+  const served = tail === "revisions" ? request.method === "GET" : tail === "restore" ? request.method === "POST" : request.method === "GET" ? match[2] === undefined : request.method === "PUT" && match[2] !== undefined;
+  if (!served) return undefined;
+  return routeEnvironment(deps, caller, request, match[1]!, match[2], tail);
 }
 
 function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
