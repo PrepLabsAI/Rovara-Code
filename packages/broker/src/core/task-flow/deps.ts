@@ -6,6 +6,7 @@ import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/con
 import type { TaskSharing } from "./share.js";
 import type { ProjectRegistriesInstall } from "../project-registries/prepare.js";
 import type { MoneyStop } from "./money-stop.js";
+import type { MachineCapacity } from "../machine-queue/queue.js";
 import type { TierReviewCall, TierReviewMeter } from "../build-step/tier-review-calls.js";
 import type { TaskTestEnvironment } from "../test-env/seam.js";
 import type { SavedEnvDispatchLease } from "../test-env/saved-env-dispatch-lease.js";
@@ -265,6 +266,11 @@ export interface TaskFlowDeps {
    * booked, and each model run is admitted (`run.start`) before it is handed to a worker that reports usage while it runs. Absent (the laptop): today's Stop, close and dispatch.
    */
   moneyStop?: MoneyStop;
+  /**
+   * The queue in front of the worker machine (core/machine-queue): a run asks for a slot just before its machine is started, and waits in line when its company or the install has none free. Absent (a laptop, a test that
+   * does not ask for it): every run gets its machine at once, as before.
+   */
+  capacity?: MachineCapacity;
   admission: Admission;
   audit: AuditSink;
   /**

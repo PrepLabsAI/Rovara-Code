@@ -1,5 +1,6 @@
 import { hostedAutofixDayBudgetHasRoom } from "../../core-host/autofix-day-budget.js";
 import { readHostedAdmissionSettings } from "../../core-host/hosted-modules.js";
+import { hostedMachineCapacity } from "../../core-host/machine-capacity.js";
 // Engine host (migration plan v3.2 lane E2, step 4): the dispatcher's half of the core engine.
 //
 // The dispatcher Lambda reads two queues: the spec 056 DispatchQueue (the old workflow's tasks, until it is removed: #1274) and the core's dispatch queue through an event source mapping of its
@@ -330,6 +331,8 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
         // for it), so this store has no secret behind it and the dispatcher needs no company-secrets role.
         projectRegistries: { company: companyRegistryStoreOf(companyId, companyRegistryEntriesOnly({ store: registry.require("storage"), now: () => now().getTime() })) },
         ...(inputs.moneyStop === undefined ? {} : { moneyStop: inputs.moneyStop(registry, companyId) }),
+        // The task queue's slot request, before a machine is started (the same caps as the broker's pump grants by).
+        capacity: hostedMachineCapacity(registry.require("storage")),
         ...(inputs.taskCapUsd === undefined ? {} : { taskCapUsd: inputs.taskCapUsd(registry, companyId) }),
         // L4-ART: the flow's reader of saved documents (the approved plan, a diff, the eval rounds), held to THIS company's own workspaces (an outside key or another company's workspace reads as "not there").
         // The dispatcher's role reads only the admission objects today, so a read of the others fails closed here until the install grants it (the first eval round needs no read at all).

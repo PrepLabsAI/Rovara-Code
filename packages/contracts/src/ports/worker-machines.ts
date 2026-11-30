@@ -74,8 +74,11 @@ export type MachineErrorCode =
   /** The adapter's backend could not be reached or has no capacity. Retry later. */
   | "unavailable";
 
+/** Why an adapter had no machine to give: the provider had none free (`capacity`), or the account's own limit is reached (`quota`). Set only on an `unavailable` error; the task queue then keeps the run in line instead of spending its retries. */
+export type MachineShortage = "capacity" | "quota";
+
 export class MachineError extends Error {
-  constructor(readonly code: MachineErrorCode, message: string) {
+  constructor(readonly code: MachineErrorCode, message: string, readonly shortage?: MachineShortage) {
     super(message);
     this.name = "MachineError";
   }

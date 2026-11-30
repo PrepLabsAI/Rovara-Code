@@ -60,6 +60,7 @@ import type { OperationRecord, WorkspaceRecord } from "./records.js";
 import type { PlaybookMode } from "../playbook/service.js";
 import { invocationTooBigForWiki, wikiContextForStep } from "./wiki-step.js";
 import { chooseStepModel, heldStepModel, type OperationModelChoice, type StepModelOutcome } from "./step-model.js";
+import { backOffForShortage, releaseSlot, requestSlot } from "../machine-queue/queue.js";
 
 /** How long a capability the worker is given lives: nine hours, as Cloud's. */
 const CAPABILITY_SECONDS = 32_400;
@@ -109,6 +110,8 @@ export interface DispatchReport {
   failed: number;
   /** Nothing to do: a repeat, an operation already ended, or a message that is not ours. */
   dropped: number;
+  /** Put in line for a machine (the task queue): acknowledged, and sent again when its turn comes. Present only when something was queued. */
+  queued?: number;
 }
 
 const retryDelay = (receiveCount: number): number => Math.min(60, 2 ** Math.min(receiveCount, 6));
@@ -138,7 +141,7 @@ export async function runDispatchOnce(deps: TaskFlowDeps, options: { maxMessages
     } finally {
       if (OrgIdSchema.safeParse(deps.companyId).success) log(deps, { event: "task_flow.dispatch_delivery", ...delivery, messageId: message.messageId, receiveCount: message.receiveCount });
     }
-    report[outcome] += 1;
+    report[outcome] = (report[outcome] ?? 0) + 1;
   }
   return report;
 }
@@ -262,9 +265,14 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     await queue.changeVisibility(message.receiptHandle, seconds);
     return "retried";
   };
+  // A machine the provider or the account had none of (an EC2 capacity or quota error) is no failed try: the run goes back in line at its place and the install's cap is held down for a few minutes (core/machine-queue).
+  const retryOrRequeue = async (error: MachineError, started: string | undefined, workspace: WorkspaceRecord): Promise<Outcome> =>
+    started === undefined && error.shortage !== undefined && deps.capacity !== undefined ? queueAfterShortage(deps, queue, message, operation, workspace, delivery) : retryLater();
   /** Ends the operation, and acks only if it is now ended: an operation left held with its message gone would hold the workspace for ever. */
   const endAndAck = async (status: "FAILED" | "INTERRUPTED", error: string): Promise<Outcome> => {
     if (!(await endOperation(deps, operation, status, error))) return retryLater();
+    // A slot this run was granted and never used goes back with it (the reconcile would find it later; this is the quick way).
+    await releaseSlot(deps, operation.workspaceId, { onlyGranted: true, operationId: operation.id }).catch(() => false);
     await queue.ack(message.receiptHandle);
     return "failed";
   };
@@ -293,30 +301,13 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   if (stepModel?.ok === false) return endAndAck("FAILED", stepModel.sentence);
 
   // A deployed install's per-run stop (money-stop.ts): a model run is not handed to a worker when its task or the company's day is at its cap; it ends with the fixed reason.
-  if (deps.moneyStop !== undefined && operation.dispatch.kind === "task") {
-    const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
-    const gate = typeof taskId === "string" && taskId !== ""
-      ? await deps.admission.admit({ companyId: deps.companyId, idempotencyKey: `${RUN_START_ACTION}:${operation.id}`, action: RUN_START_ACTION, projectName: workspace.projectName, subject: { type: "task", id: taskId } })
-      : { allowed: false as const, code: "spend_unknown", message: "" };
-    if (!gate.allowed) {
-      if (!isSpendStopCode(gate.code)) return endAndAck("FAILED", gate.message);
-      // A run its task's or the day's cap refuses ends as a spend stop (CANCELLED with its reason, which blocks the step with the fixed words), not as a failure a retry policy would repeat.
-      const now = iso(deps);
-      await deps.store.update({
-        key: (await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).operationKey(operation.id),
-        ops: [change.set("status", "CANCEL_REQUESTED"), change.set("stopReason", gate.code), change.set("stopRequestedAt", now), change.set("updatedAt", now)],
-        condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), when.eq("status", "DISPATCHING"))),
-      });
-      try {
-        await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "CANCELLED", error: spendStopReason(gate.code) });
-      } catch (error) {
-        if (!(error instanceof AgentXError)) throw error;
-        return retryLater();
-      }
-      await queue.ack(message.receiptHandle);
-      return "failed";
-    }
-  }
+  const stopped = await runStartGate(deps, queue, message, operation, workspace, { retryLater, endAndAck });
+  if (stopped !== undefined) return stopped;
+
+  // The queue in front of the machine (core/machine-queue): the money check above came first, so a run that cannot be paid for never takes a place. A run with no free slot is put in line and its message is acknowledged
+  // (waiting spends none of its receives); the pump sends it again when its turn comes.
+  const queuedForSlot = await queueUnlessSlot(deps, queue, message, operation, workspace, delivery);
+  if (queuedForSlot !== undefined) return queuedForSlot;
 
   let reservationId: string | undefined;
   // A machine that does not exist yet is new spend: ask admission once for it (each machine of the workspace has its own key), before it starts.
@@ -393,7 +384,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
       switch (error.code) {
         case "not_ready":
         case "unavailable":
-          return retryLater();
+          return retryOrRequeue(error, startedMachineId, workspace);
         case "not_found":
           // The machine is gone: forget it, and the next try starts another.
           await forgetMachine(deps, workspace.id, workspace.machine?.machineId, workspace.machineReservationId ?? reservationId);
@@ -405,6 +396,60 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
     }
     throw error;
   }
+}
+
+/**
+ * The per-run stop's gate (money-stop.ts, moved unchanged out of handleWorkerDispatch, task queue slice, complexity ratchet): `run.start` is asked before each model run is handed to a worker, and again when a run that waited
+ * in line is granted its machine. Undefined: the run may go on.
+ */
+async function runStartGate(
+  deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord,
+  moves: { retryLater: () => Promise<Outcome>; endAndAck: (status: "FAILED" | "INTERRUPTED", error: string) => Promise<Outcome> },
+): Promise<Outcome | undefined> {
+  const { retryLater, endAndAck } = moves;
+  if (deps.moneyStop !== undefined && operation.dispatch.kind === "task") {
+    const taskId = (await deps.store.get((await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).taskPointerKey()))?.["taskId"];
+    const gate = typeof taskId === "string" && taskId !== ""
+      ? await deps.admission.admit({ companyId: deps.companyId, idempotencyKey: `${RUN_START_ACTION}:${operation.id}`, action: RUN_START_ACTION, projectName: workspace.projectName, subject: { type: "task", id: taskId } })
+      : { allowed: false as const, code: "spend_unknown", message: "" };
+    if (!gate.allowed) {
+      if (!isSpendStopCode(gate.code)) return endAndAck("FAILED", gate.message);
+      // A run its task's or the day's cap refuses ends as a spend stop (CANCELLED with its reason, which blocks the step with the fixed words), not as a failure a retry policy would repeat.
+      const now = iso(deps);
+      await deps.store.update({
+        key: (await workspaceKeys({ store: deps.store, companyId: operation.companyId }, operation.workspaceId)).operationKey(operation.id),
+        ops: [change.set("status", "CANCEL_REQUESTED"), change.set("stopReason", gate.code), change.set("stopRequestedAt", now), change.set("updatedAt", now)],
+        condition: when.and(when.eq("fence", operation.fence), when.or(when.eq("status", "ACCEPTED"), when.eq("status", "DISPATCHING"))),
+      });
+      try {
+        await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "CANCELLED", error: spendStopReason(gate.code) });
+      } catch (error) {
+        if (!(error instanceof AgentXError)) throw error;
+        return retryLater();
+      }
+      // The money check is asked again at the grant (this is that check): a run it refuses gives its granted slot back.
+      await releaseSlot(deps, operation.workspaceId, { onlyGranted: true, operationId: operation.id }).catch(() => false);
+      await queue.ack(message.receiptHandle);
+      return "failed";
+    }
+  }
+  return undefined;
+}
+
+/** The slot a run needs before its machine is started: undefined when it has one (go on); when it must wait, it is in line and its message is acknowledged. */
+async function queueUnlessSlot(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord, delivery: DeliveryLog): Promise<Outcome | undefined> {
+  if (deps.capacity === undefined || (await requestSlot(deps, operation, workspace)).kind === "held") return undefined;
+  delivery.decision = "queued";
+  await queue.ack(message.receiptHandle);
+  return "queued";
+}
+
+/** The provider or the account had no machine to give: the run goes back in line at its place (its message acknowledged) and the install's cap is held down for a few minutes. */
+async function queueAfterShortage(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord, delivery: DeliveryLog): Promise<Outcome> {
+  await backOffForShortage(deps, operation, workspace);
+  delivery.decision = "queued";
+  await queue.ack(message.receiptHandle);
+  return "queued";
 }
 
 /**
@@ -663,7 +708,11 @@ async function forgetMachine(deps: TaskFlowDeps, workspaceId: string, machineId:
   if (machineId === undefined) return;
   // Only the machine this handler saw is forgotten: a concurrent delivery may have recorded another since.
   const forgotten = await deps.store.update({ key: (await workspaceKeys(deps, workspaceId)).workspaceKey, ops: [change.remove("machine"), change.remove("machineReservationId")], condition: when.eq(["machine", "machineId"], machineId) });
-  if (forgotten.applied) await releaseAdmission(deps, reservationId);
+  if (forgotten.applied) {
+    await releaseAdmission(deps, reservationId);
+    // The machine is gone, so is its slot: the next try asks for one again.
+    await releaseSlot(deps, workspaceId).catch(() => false);
+  }
 }
 
 /**

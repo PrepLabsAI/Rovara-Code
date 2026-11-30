@@ -1,5 +1,5 @@
 // The retired SETUP_WATCH, on the core store and result path. Watches include prepares that never reached a machine.
-import { companyScoped, when, type TransactItem } from "@agentx/contracts";
+import { change, companyScoped, when, type TransactItem } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
 import { readWorkspace } from "./stage-machine.js";
 import { readOperation, recordOperationResult, isTerminalStatus } from "./results.js";
@@ -81,4 +81,12 @@ async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operatio
     return true;
   }
   return false;
+}
+
+/**
+ * Moves the end of a preparation's watch: its limit becomes `limitMs` from the operation's creation (never shorter than the default). A preparation that waits in line for a machine is not running, so the task queue lengthens the
+ * limit while it waits and sets it to 50 minutes from the grant. A repeat, or a row that is gone, changes nothing.
+ */
+export async function extendPrepareWatch(deps: TaskFlowDeps, operation: { createdAt: string; workspaceId: string }, limitMs: number): Promise<void> {
+  await deps.store.update({ key: prepareWatchKey(deps.companyId, operation.createdAt, operation.workspaceId), ops: [change.set("limitMs", Math.max(PREPARATION_TIMEOUT_MS + 1, Math.trunc(limitMs)))], condition: when.present() }).catch(() => undefined);
 }

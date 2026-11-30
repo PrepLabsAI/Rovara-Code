@@ -15,6 +15,7 @@ import type { OperationRecord, TaskRecord, WorkspaceRecord } from "./records.js"
 import { readWorkspace } from "./stage-machine.js";
 import { iso, log } from "./support.js";
 import { flushBeforeClose } from "./money-stop.js";
+import { closeSlotItems } from "../machine-queue/queue.js";
 import { announceTaskEnd } from "./task-end.js";
 import { DocumentStoreError } from "@agentx/contracts";
 
@@ -43,6 +44,8 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
   if (!holdsSlot && task.releasedAt === undefined) log(deps, { event: "task_flow.close_without_slot", taskId: task.taskId });
   const items: TransactItem[] = [
     ...(holdsSlot ? releaseItems(task.charge, task.taskId) : []),
+    // The machine queue: the workspace's machine slot goes back, and a run still in line leaves it, in the close's own transaction.
+    ...await closeSlotItems(deps, task.workspaceId, workspace?.activeOperationId),
     { kind: "update", key: location.taskPointerKey(), ops: [change.set("cancelledAt", now), change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")] },
     ...stageAudit(deps, { eventId: `task.closed:${task.taskId}`, actor, action: "task.closed", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
   ];
