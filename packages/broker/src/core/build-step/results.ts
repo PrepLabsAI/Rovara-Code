@@ -37,11 +37,14 @@ export interface Ended { status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRU
 
 const recordOf = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {});
 
-/** Why a step stopped when its run ended FAILED or INTERRUPTED: the reason a failed result records too (Cloud's `workflowRunEndedReason`). */
+/**
+ * Why a step stopped when its run did not finish: the block reason a failed result records. A run that FAILED because the worker could not take a snapshot of the changed code (after it repaired what it could and
+ * tried again) says why, in one of the worker's fixed phrases (CANDIDATE_CAPTURE_REASONS). Any other end, and every INTERRUPTED or CANCELLED one whatever its error says, keeps the step's own words, which the stop
+ * handling (WORKFLOW_CODING_STOPPED_REASONS, the owner-stopped sentences) reads.
+ */
 export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: string, error?: string): string {
   const step = mode === "CHECKS" ? "verification retry" : mode === "REVIEW" ? "independent review" : "implementation";
-  // A run that could not take a snapshot of the changed code says why, in one of the worker's fixed phrases (CANDIDATE_CAPTURE_REASONS).
-  return candidateCaptureBlockReasonIn(error) ?? `${step} operation ended ${status.toLowerCase()}`;
+  return (status === "FAILED" ? candidateCaptureBlockReasonIn(error) : undefined) ?? `${step} operation ended ${status.toLowerCase()}`;
 }
 
 /** A rerun of the checks that ran on other code than the code the task holds. */

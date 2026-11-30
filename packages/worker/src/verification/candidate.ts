@@ -2,27 +2,53 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { AgentXError, CANDIDATE_CAPTURE_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateCaptureCause, type CandidateManifest } from "@agentx/contracts";
-import { commitLock, lockIn, openDirectory, readFileIn, releaseLock, type DirectoryLock, type HeldDirectory } from "../candidate-fs.js";
-import { gitCauseOf } from "../git-failure-cause.js";
+import { commitLock, isLockHeldError, lockIn, openDirectory, readFileIn, releaseLock, type DirectoryLock, type HeldDirectory } from "../candidate-fs.js";
+import { DETERMINISTIC_CAUSES, captureCauseOf, logDeterministicFailure, logSelfRepair, repairBeforeRetry, type CandidateRepair } from "../candidate-self-repair.js";
 import { CANDIDATE_EXCLUDE_PATHSPEC, snapshotTree, withIsolatedGit, type IsolatedGit } from "../isolated-git.js";
 export { CANDIDATE_EXCLUDE_PATHSPEC };
 
 const INDEX_BYTES = 512 * 1024 * 1024;
 
 /**
- * A candidate repository whose code could not be read or committed. The message is the sentence the worker always said, plus, when Git's failure is one of a few known ones, one plain phrase from the fixed
- * table `CANDIDATE_CAPTURE_REASONS` ("a file Git ignores was in the way"); the broker finds the phrase and the task page shows it. Git's own text, a path or a command line is never copied: the failure stays in `cause`.
+ * A candidate repository whose code could not be read or committed. The message is the sentence the worker always said, plus one plain phrase from the fixed table `CANDIDATE_CAPTURE_REASONS` ("a file Git ignores was in
+ * the way"; "of a problem AgentX could not name" when nothing says); the broker finds the phrase and the task page shows it. Git's own text, a path or a command line is never copied: the failure stays in `cause`.
  */
 export class CandidateSnapshotError extends Error {
-  /** The label of the known Git failure, when there is one; the worker log carries the same label (`gitCause`). */
-  readonly reason: CandidateCaptureCause | undefined;
+  /** The label of the failure; the worker log carries the same label for a Git failure (`gitCause`). */
+  readonly reason: CandidateCaptureCause;
   constructor(sentence: string, cause: unknown) {
-    // `gitCauseOf` reads the cause chain UNDER the error it is given, so the failure is given as the cause of a stand-in.
-    const label = gitCauseOf(new Error("candidate snapshot", { cause }))?.cause;
-    const reason = label === undefined || label === "other" ? undefined : label;
-    super(reason === undefined ? sentence : `${sentence}: ${CANDIDATE_CAPTURE_REASONS[reason]}`, { cause });
+    const reason = captureCauseOf(cause);
+    super(`${sentence}: ${CANDIDATE_CAPTURE_REASONS[reason]}`, { cause });
     this.reason = reason;
   }
+}
+
+/**
+ * Takes one repository's snapshot (`attempt`), and when it fails for a cause the worker can repair (a held lock, a full disk, a file Git was not allowed to read) repairs and tries once more, inside the same run
+ * (candidate-self-repair.ts). A refusal that says what the project must change (an AgentXError, except a lock someone holds) passes through. Anything else becomes a CandidateSnapshotError with its one fixed phrase.
+ */
+export async function snapshotWithRepair<T>(input: CandidateRepositoryInput, sentence: string, attempt: () => Promise<T>): Promise<T> {
+  let failure: unknown;
+  try { return await attempt(); } catch (error) { failure = error; }
+  if (failure instanceof AgentXError && !isLockHeldError(failure)) throw failure;
+  const first = captureCauseOf(failure);
+  const repair = await repairBeforeRetry(first, input);
+  if (repair.retry) {
+    try {
+      const result = await attempt();
+      logSelfRepair(first, { ...repair.log, outcome: "fixed" });
+      return result;
+    } catch (error) {
+      failure = error;
+      if (error instanceof AgentXError && !isLockHeldError(error)) throw error;
+      logSelfRepair(first, { ...repair.log, outcome: "still-failing" });
+    }
+  } else if (repair.log["action"] !== "none") {
+    logSelfRepair(first, { ...repair.log, outcome: "nothing-done" });
+  }
+  const last = captureCauseOf(failure);
+  if (DETERMINISTIC_CAUSES.has(last)) logDeterministicFailure(last);
+  throw new CandidateSnapshotError(sentence, failure);
 }
 
 export interface CandidateRepositoryInput {
@@ -35,6 +61,8 @@ export interface CandidateRepositoryInput {
   sweep?: () => Promise<void>;
   /** The commit the task started from; it must be an ancestor of HEAD. */
   baseCommitSha?: string;
+  /** What this snapshot may do beyond the repository's folder when it fails for a repairable cause (a full disk, a file Git was not allowed to read). Absent: those causes go to the person. */
+  repair?: CandidateRepair;
 }
 
 export interface CandidateRepositoryIdentity {
@@ -149,8 +177,7 @@ export async function readCandidateRepositories(
       || (input.baseCommitSha !== undefined && !/^[a-f0-9]{40}$/.test(input.baseCommitSha))) throw new Error("candidate repository identities are invalid");
     const directory = resolve(input.directory);
     await input.sweep?.().catch(() => undefined);
-    try {
-      const identity = await withIsolatedGit(directory, "write", async (git) => {
+    const identity = await snapshotWithRepair(input, `candidate repository ${input.repositoryId} is not a readable Git worktree`, () => withIsolatedGit(directory, "write", async (git) => {
         const commit = (await git.text(["rev-parse", "--verify", `${await git.headCommit()}^{commit}`], { index: "none" })).trim();
         if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("invalid git object identity");
         // The base's ancestry is checked FIRST (TE-B9: the snapshot below reads the base too, and must not answer first with its own message). Exit status 1: HEAD does not descend from the base (the agent rewrote
@@ -165,16 +192,12 @@ export async function readCandidateRepositories(
         const tree = await snapshotTree(git, commit, input.baseCommitSha);
         if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid git object identity");
         return { commit, tree };
-      });
-      candidates.push({
-        repositoryId: input.repositoryId, commitSha: identity.commit, treeSha: identity.tree,
-        ...(input.baseCommitSha === undefined ? {} : { baseCommitSha: input.baseCommitSha }),
-      });
-    } catch (error) {
-      // A refusal (such as a nested repository) says what the project must change; anything else is unreadable.
-      if (error instanceof AgentXError) throw error;
-      throw new CandidateSnapshotError(`candidate repository ${input.repositoryId} is not a readable Git worktree`, error);
-    }
+      }));
+    // A refusal (such as a nested repository) says what the project must change and passes through `snapshotWithRepair`; anything else is unreadable.
+    candidates.push({
+      repositoryId: input.repositoryId, commitSha: identity.commit, treeSha: identity.tree,
+      ...(input.baseCommitSha === undefined ? {} : { baseCommitSha: input.baseCommitSha }),
+    });
   }
   return candidates;
 }
@@ -200,12 +223,7 @@ export async function commitCandidateWorktree(
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/.test(input.repositoryId)
       || (input.baseCommitSha !== undefined && !/^[a-f0-9]{40}$/.test(input.baseCommitSha))) throw new Error("candidate repository identities are invalid");
     await input.sweep?.().catch(() => undefined);
-    try {
-      committed.push(await withIsolatedGit(resolve(input.directory), "write", (git) => commitRepository(git, input)));
-    } catch (error) {
-      if (error instanceof AgentXError) throw error;
-      throw new CandidateSnapshotError(`candidate repository ${input.repositoryId} could not be safely committed`, error);
-    }
+    committed.push(await snapshotWithRepair(input, `candidate repository ${input.repositoryId} could not be safely committed`, () => withIsolatedGit(resolve(input.directory), "write", (git) => commitRepository(git, input))));
   }
   return committed;
 }

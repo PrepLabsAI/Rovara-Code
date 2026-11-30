@@ -56,6 +56,8 @@ export const CANDIDATE_CAPTURE_REASONS = {
   "no-space": "the disk was full",
   "permission-denied": "Git was not allowed to read or write a file",
   "ignore-check-failed": "Git could not check which files it ignores",
+  // A failure with no label of its own (REPORTS-FOLLOWUPS M7): one fixed phrase, never the failure's text.
+  "other": "of a problem AgentX could not name",
 } as const;
 export type CandidateCaptureCause = keyof typeof CANDIDATE_CAPTURE_REASONS;
 
@@ -64,8 +66,20 @@ export function candidateCaptureReasonIn(text: string | undefined): string | und
   return text === undefined ? undefined : Object.values(CANDIDATE_CAPTURE_REASONS).find((phrase) => text.includes(phrase));
 }
 
-/** What a task page says when the worker could not take a snapshot of the changed code, for a phrase of `CANDIDATE_CAPTURE_REASONS`. */
-export const candidateCaptureBlockReason = (phrase: string): string => `AgentX couldn't capture the changed code because ${phrase}. Retry, or close the task.`;
+/** The start of every block reason `candidateCaptureBlockReason` makes. */
+export const CANDIDATE_CAPTURE_BLOCK_PREFIX = "AgentX couldn't capture the changed code because";
+
+/**
+ * What a task page says when the worker could not take a snapshot of the changed code, for a phrase of `CANDIDATE_CAPTURE_REASONS`. The worker has already repaired what it can and tried once more
+ * (worker/src/candidate-self-repair.ts), so only a person's Retry, or closing the task, is left.
+ */
+export const candidateCaptureBlockReason = (phrase: string): string => `${CANDIDATE_CAPTURE_BLOCK_PREFIX} ${phrase}. Retry, or close the task.`;
+
+/** Whether `reason` is exactly one of the block reasons `candidateCaptureBlockReason` makes (a fixed table sentence; never free text that merely starts the same way). */
+export function isCandidateCaptureBlockReason(reason: string | undefined): boolean {
+  return reason !== undefined && reason.startsWith(CANDIDATE_CAPTURE_BLOCK_PREFIX)
+    && Object.values(CANDIDATE_CAPTURE_REASONS).some((phrase) => reason === candidateCaptureBlockReason(phrase));
+}
 
 /** The block reason for a worker error text that carries one of the phrases; nothing when it carries none. */
 export function candidateCaptureBlockReasonIn(text: string | undefined): string | undefined {
@@ -2469,7 +2483,9 @@ export function workflowAutoFixCounts(decisions: readonly WorkflowDecision[]): W
 
 /** Block reasons only a person can resolve: sending the work back to coding never helps, so the broker never does it on its own. */
 function personOnlyBlock(blockReason: string | undefined): boolean {
+  // A snapshot the worker could not take, after it repaired what it can and tried again (REPORTS-FOLLOWUPS): new code does not fix it, and the same workspace gives the same answer, so a retry is a person's choice.
   return blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE || blockReason === WORKFLOW_BLOCK_REASONS.leftoverProcesses || blockReason === WORKFLOW_BLOCK_REASONS.setupChangedFiles
+    || isCandidateCaptureBlockReason(blockReason)
     || [WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX]
       .some((prefix) => blockReason?.startsWith(prefix) === true);
 }

@@ -36,7 +36,8 @@ import {
 } from "./devcontainer.js";
 import { devcontainerMounts } from "./devcontainer-file-paths.js";
 import type { FileOpsTarget } from "./file-ops-exec.js";
-import { sweepFileOps } from "./sandbox-file-tools.js";
+import { repairFolderPermissions, sweepFileOps } from "./sandbox-file-tools.js";
+import { freeWorkspaceSpace, type CandidateRepair } from "./candidate-self-repair.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import { runSetupAgentInvocation } from "./setup-agent-invocation.js";
 import { runWikiBuildInvocation } from "./wiki-build-invocation.js";
@@ -85,7 +86,7 @@ import { assistantText, checksArtifactContent, compactCheckReport, finalCheckRep
 import { currentWorkspaceSafety } from "./workspace-safety.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
-import { isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
+import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { collectBrowserEvidence} from "./browser-evidence-run.js";
 import { saveBrowserEvidence } from "./browser-evidence-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
@@ -482,7 +483,15 @@ async function runTask(
       }
     }
   }
-  const candidateSweep = fileTools === undefined ? undefined : async (directory: string): Promise<void> => { await sweepFileOps(fileTools, canonicalRoot, directory); };
+  // Before every snapshot the file tools' leftover temporary files are swept; when a snapshot fails for a cause the worker can repair, it frees Rovara's own caches (a full disk) or gives the repository's files back to the sandbox's
+  // user (a file Git was not allowed to read), and tries once more (candidate-self-repair.ts).
+  const candidateSweep: CandidateHelpers = {
+    ...(fileTools === undefined ? {} : { sweep: async (directory: string): Promise<void> => { await sweepFileOps(fileTools, canonicalRoot, directory); } }),
+    repair: (directory: string): CandidateRepair => ({
+      freeSpace: () => freeWorkspaceSpace(canonicalRoot),
+      ...(fileTools === undefined ? {} : { fixPermissions: () => repairFolderPermissions(fileTools, canonicalRoot, directory) }),
+    }),
+  };
 
   if (step?.kind === "agent") {
     const { brokerUrl, ...hooks } = dependencies.agentRun!;
@@ -705,7 +714,10 @@ async function runTask(
     // I-3: an earlier settle's report is stale once the agent has a regression to fix.
     onExtraTry: (firstRound) => { firstRoundChecks = firstRound; reportedChecks = undefined; },
     onDiagnostic,
-    ...(dependencies.originalCode === undefined ? defaultOriginalCode(manifest, canonicalRoot, checkRunners.originalCode) : { originalCode: dependencies.originalCode }),
+    ...(dependencies.originalCode === undefined
+      // REPORTS-FOLLOWUPS S2: a run on the original code first deletes the candidate's own report files (the round's results were read before it).
+      ? defaultOriginalCode(manifest, canonicalRoot, beforeOriginalRuns(checkRunners.originalCode ?? gitOriginalCode, async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); }))
+      : { originalCode: dependencies.originalCode }),
     // TE-C6: only when the plan says so (the broker sends the flag only to a worker that lists TASK_FLAKY_RERUN_FEATURE): a failing test of a test check that passed before is rerun once before the extra turn is decided.
     ...(invocation.payload.testEnvironment?.flakyRerun === true ? { flakyRerun: { rootPath: canonicalRoot, checks: invocation.payload.testEnvironment.checks } } : {}),
   });
@@ -1672,7 +1684,7 @@ interface ChecksStageContext {
   dependencies: TaskInvocationDependencies;
   manifest: PreparationManifest;
   canonicalRoot: string;
-  candidateSweep: ((directory: string) => Promise<void>) | undefined;
+  candidateSweep: CandidateHelpers | undefined;
   checkHistory: Awaited<ReturnType<typeof readCheckHistory>>;
   localShell: boolean;
   hostedFakes: ReturnType<typeof hostedFakesLauncherFor>;
@@ -1806,6 +1818,10 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     // Proof and evidence (wire-proof): the checks' own test reports are read before TESTPROOF runs the original code. Only when the broker asked (its proof switch is on); informational.
     // The baseline run of a scanner on the original code (P4) takes time from the same budget the test proof below has.
     const evidenceStarted = Date.now();
+    // REPORTS-FOLLOWUPS S2: every run on the original code first deletes the candidate's own report files (the reports the round produced were read above). The original-code round trip leaves a hidden report alone, so
+    // without this a before run could meet the candidate's report on disk.
+    const discardReports = async (): Promise<void> => { await discardCheckReports(readiness, canonicalRoot, repositories).catch(() => undefined); };
+    const proofOriginalCode = beforeOriginalRuns(dependencies.testProofOriginalCode ?? runners.originalCode ?? gitOriginalCode, discardReports);
     if (invocation.payload.evidenceCapture === true && !stop.signal.aborted) {
       // Test services: the rounds' usage record rides in the raw file (the broker labels it; nothing of it was reaching the evidence). Read before the services stop.
       const servicesRecord = await testServices?.usageRecord().catch(() => undefined);
@@ -1813,12 +1829,12 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       const repositoryEdges = await repositoryChecks.evidence({ kind: runners.kind, signal: stop.signal, budgetMs: roundBudgetMs - roundSpentMs });
       const edgesSpentMs = Date.now() - edgesStarted;
       await saveEvidenceRaw({ repositoryEdges, sink: dependencies.artifactSink, rootPath: canonicalRoot, plan, entries: round.entries, repositories, candidateBefore, roundStartedAtMs: roundStarted, selection: testEnv?.selection, ...(servicesRecord === undefined ? {} : { testServices: servicesRecord }), coveragePaths: invocation.payload.testEnvironment?.checks.map((check) => check.coveragePath), ...(flaky === undefined || flaky.size === 0 ? {} : { flaky }), ...(baselineClaim === undefined ? {} : { baselineClaim }), ...(baselineClaims === undefined ? {} : { baselineClaims }),
-        baseline: { runners, signal: stop.signal, budgetMs: roundBudgetMs - roundSpentMs - edgesSpentMs, ...(dependencies.testProofOriginalCode === undefined ? {} : { originalCode: dependencies.testProofOriginalCode }) } });
+        baseline: { runners, signal: stop.signal, budgetMs: roundBudgetMs - roundSpentMs - edgesSpentMs, originalCode: proofOriginalCode } });
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
         await saveBrowserEvidence({
           recipe: invocation.payload.browserEvidence, repositories, candidateTrees: new Map(candidateBefore.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: canonicalRoot, runners, sandboxName: sandbox?.name,
-          originalCode: dependencies.testProofOriginalCode ?? gitOriginalCode, docker: dependencies.docker ?? fileToolsDocker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: stop.signal,
+          originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? gitOriginalCode, discardReports), docker: dependencies.docker ?? fileToolsDocker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: stop.signal,
           budgetMs: roundBudgetMs - (Date.now() - roundStarted), sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: (message) => events.append("progress", { message }),
           ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),
         });
@@ -1830,7 +1846,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     // original code's run left that git ignores (build output, caches) are not removed and can remain for the stages after this one.
     if (status === "verified" && plan.source === "project" && !stop.signal.aborted) {
       const testProof = await runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
-        budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: dependencies.testProofOriginalCode });
+        budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode });
       // Read only when the proof ran, and deliberately fail-closed: a read failure here fails the task rather than reporting a candidate nobody confirmed.
       // The after-snapshot is read after the proof run too: whatever it left behind in the candidate is then seen by the broker as drift.
       const afterProof = await readCandidateRepositories(repositories);
@@ -1931,7 +1947,7 @@ interface FeedbackReviewStageContext {
   dependencies: TaskInvocationDependencies;
   canonicalRoot: string;
   manifest: PreparationManifest;
-  candidateSweep: ((directory: string) => Promise<void>) | undefined;
+  candidateSweep: CandidateHelpers | undefined;
   fileTools: FileOpsTarget | undefined;
   fileToolsNote: string | undefined;
   feedbackTimeoutMs: number | undefined;
@@ -2140,7 +2156,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
 
 /** #1303: what the REVIEW arm reads from the run around it. */
 interface FinishReviewContext extends FinishContext {
-  candidateSweep: ((directory: string) => Promise<void>) | undefined;
+  candidateSweep: CandidateHelpers | undefined;
   session: PiSessionHandle;
   memorySection: string;
   wiki: Awaited<ReturnType<typeof prepareWikiForStep>> | undefined;
@@ -2243,7 +2259,7 @@ async function finishReview(stage: FinishReviewContext): Promise<TaskInvocationR
 interface FinishImplementContext extends FinishContext {
   readReportedChecksCandidate: () => CandidateRepository[] | undefined;
   publishChecks: () => Promise<void>;
-  candidateSweep: ((directory: string) => Promise<void>) | undefined;
+  candidateSweep: CandidateHelpers | undefined;
   before: string | undefined;
   fileChanges: FileChangeAttempts;
   completedRetainedPrefix: boolean;
@@ -2579,6 +2595,12 @@ async function candidateDigestOrUndefined(manifest: PreparationManifest, root: s
   }
 }
 
+/** What a candidate snapshot is given besides the repository: the sweep of the file tools' leftovers before it, and the repairs of one repository's folder after a failure. */
+interface CandidateHelpers {
+  sweep?: (directory: string) => Promise<void>;
+  repair?: (directory: string) => CandidateRepair;
+}
+
 /**
  * The candidate inputs for every prepared repository, each with the task's base commit: the base the broker pinned
  * when it sent one, otherwise the commit preparation resolved (absent for an old manifest without a usable commit).
@@ -2589,7 +2611,7 @@ function candidateInputs(
   manifest: PreparationManifest,
   root: string,
   base?: ReadonlyArray<{ repositoryId: string; baseCommitSha: string }>,
-  sweep?: (directory: string) => Promise<void>,
+  helpers?: CandidateHelpers,
 ): CandidateRepositoryInput[] {
   return manifest.repositories.map((repository) => {
     const baseCommitSha = base?.find((entry) => entry.repositoryId === repository.name)?.baseCommitSha
@@ -2598,7 +2620,8 @@ function candidateInputs(
     return {
       repositoryId: repository.name, directory,
       ...(baseCommitSha === undefined ? {} : { baseCommitSha }),
-      ...(sweep === undefined ? {} : { sweep: () => sweep(directory) }),
+      ...(helpers?.sweep === undefined ? {} : { sweep: () => helpers.sweep!(directory) }),
+      ...(helpers?.repair === undefined ? {} : { repair: helpers.repair(directory) }),
     };
   });
 }

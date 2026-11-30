@@ -5,9 +5,10 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { CANDIDATE_CAPTURE_REASONS, candidateCaptureBlockReason, candidateCaptureBlockReasonIn, candidateCaptureReasonIn } from "@agentx/contracts";
+import { CANDIDATE_CAPTURE_REASONS, WORKFLOW_CODING_STOPPED_REASONS, candidateCaptureBlockReason, candidateCaptureBlockReasonIn, candidateCaptureReasonIn, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { blockReasonOfFailedRun, runEndedReason } from "../../packages/broker/src/core/build-step/results.js";
+import { plainBlockReason } from "../../packages/broker/src/developer/workflow-messages.js";
 import { CandidateSnapshotError, commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import { GIT_CAUSES } from "../../packages/worker/src/git-failure-cause.js";
 import { describeFailure } from "../../packages/worker/src/worker-log.js";
@@ -38,8 +39,8 @@ async function workspace(): Promise<{ directory: string; repositories: Array<{ r
 const gitFailure = (stderr: string, code = 128): Error => Object.assign(new Error(`Command failed: git -C /srv/secret-project add --all\n${stderr}`), { cmd: "git -C /srv/secret-project add --all", code, stderr });
 
 describe("the reason a snapshot failed, as one plain phrase", () => {
-  it("has a phrase for every Git cause label except `other`, and none of them is Git's text, a path or a command", () => {
-    expect(Object.keys(CANDIDATE_CAPTURE_REASONS).sort()).toEqual(GIT_CAUSES.filter((cause) => cause !== "other").sort());
+  it("has a phrase for every Git cause label, `other` included, and none of them is Git's text, a path or a command", () => {
+    expect(Object.keys(CANDIDATE_CAPTURE_REASONS).sort()).toEqual([...GIT_CAUSES].sort());
     for (const phrase of Object.values(CANDIDATE_CAPTURE_REASONS)) {
       expect(phrase).toMatch(/^[A-Za-z' ]{10,60}$/u);
       expect(phrase).not.toMatch(/\/|fatal|error|\.git/iu);
@@ -62,12 +63,20 @@ describe("the reason a snapshot failed, as one plain phrase", () => {
     expect(describeFailure(error).gitCause).toBe(error.reason);
   });
 
-  it("keeps the old sentence alone for a failure that is not from Git, or that Git words in a way no label covers", () => {
-    expect(new CandidateSnapshotError("candidate repository api could not be safely committed", new Error("candidate HEAD moved while it was being updated")).message)
-      .toBe("candidate repository api could not be safely committed");
+  it("says the one fixed `other` phrase for a failure that is not from Git, or that Git words in a way no label covers (M7)", () => {
+    const other = `candidate repository api could not be safely committed: ${CANDIDATE_CAPTURE_REASONS.other}`;
+    expect(new CandidateSnapshotError("candidate repository api could not be safely committed", new Error("candidate HEAD moved while it was being updated")).message).toBe(other);
     const unknown = new CandidateSnapshotError("candidate repository api could not be safely committed", gitFailure("fatal: something new"));
-    expect(unknown.message).toBe("candidate repository api could not be safely committed");
-    expect(unknown.reason).toBeUndefined();
+    expect(unknown.message).toBe(other);
+    expect(unknown.reason).toBe("other");
+  });
+
+  it("S1: a path that merely contains `index.lock` in the command line is not a held lock", () => {
+    const error = new CandidateSnapshotError("candidate repository api is not a readable Git worktree", Object.assign(
+      new Error("Command failed: git add -- docs/index.lock\nfatal: pathspec 'docs/index.lock' did not match any files"),
+      { cmd: "git add -- docs/index.lock", code: 128, stderr: "fatal: pathspec 'docs/index.lock' did not match any files" }));
+    expect(error.reason).toBe("pathspec-no-match");
+    expect(describeFailure(error).gitCause).toBe("pathspec-no-match");
   });
 
   it("says why the ignore check failed, when that is what failed", () => {
@@ -121,5 +130,30 @@ describe("what the broker puts on the task page", () => {
       expect(candidateCaptureBlockReasonIn(error)).toBeUndefined();
       expect(runEndedReason("REVIEW", "FAILED", error)).toBe("independent review operation ended failed");
     }
+  });
+});
+
+describe("where the reason travels on", () => {
+  it("M1: Slack and Ask say the reason, for every phrase, instead of the generic words", () => {
+    for (const phrase of Object.values(CANDIDATE_CAPTURE_REASONS)) {
+      const reason = candidateCaptureBlockReason(phrase);
+      expect(plainBlockReason(reason)).toBe(reason);
+    }
+    expect(plainBlockReason("implementation operation ended failed")).toBe("The run stopped unexpectedly.");
+  });
+  it("M1: free text that only starts like the reason is not passed on", () => {
+    const lookalike = "AgentX couldn't capture the changed code because /srv/customer/secret.py was wrong. Retry, or close the task.";
+    expect(isCandidateCaptureBlockReason(lookalike)).toBe(false);
+    expect(plainBlockReason(lookalike)).not.toContain("secret.py");
+  });
+  it("M2: a run that was stopped keeps the stop's own words, whatever its error says", () => {
+    const error = `candidate repository api could not be safely committed: ${CANDIDATE_CAPTURE_REASONS["index-lock"]}`;
+    for (const status of ["INTERRUPTED", "CANCELLED"] as const) {
+      expect(runEndedReason("IMPLEMENT", status, error)).toBe(`implementation operation ended ${status.toLowerCase()}`);
+      expect(blockReasonOfFailedRun("IMPLEMENT", { status, error }, {} as never)).toBe(`implementation operation ended ${status.toLowerCase()}`);
+    }
+    expect(WORKFLOW_CODING_STOPPED_REASONS).toContain(runEndedReason("IMPLEMENT", "INTERRUPTED", error));
+    expect(plainBlockReason(runEndedReason("IMPLEMENT", "INTERRUPTED", error))).toBe("Coding was stopped before it finished. Choose Retry to run it again.");
+    expect(runEndedReason("IMPLEMENT", "FAILED", error)).toBe(candidateCaptureBlockReason(CANDIDATE_CAPTURE_REASONS["index-lock"]));
   });
 });

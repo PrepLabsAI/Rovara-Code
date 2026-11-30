@@ -37,6 +37,16 @@ export interface OriginalCode {
   run<T>(work: () => Promise<T>): Promise<T>;
 }
 
+/**
+ * An original-code provider whose every run first calls `before` (the stage deletes the candidate's own check reports, which the original-code round trip leaves where they are). The provider's own behaviour is unchanged.
+ */
+export function beforeOriginalRuns<Repositories>(provider: (repositories: Repositories) => OriginalCode, before: () => Promise<void>): (repositories: Repositories) => OriginalCode {
+  return (repositories) => {
+    const inner = provider(repositories);
+    return { run: async (work) => { await before(); return await inner.run(work); } };
+  };
+}
+
 /** The agent's files could not be restored exactly. They are kept under ORIGINAL_CODE_REF; the task must not go on. */
 export class AgentFilesRestoreError extends Error {
   /** True when the files were not restored because a command that was stopped could not be confirmed stopped (nothing in the workspace may be touched). */

@@ -7,7 +7,7 @@ export type GitCause = (typeof GIT_CAUSES)[number];
 const GIT_CAUSE_PATTERNS: ReadonlyArray<readonly [GitCause, RegExp]> = [
   ["ignored-path", /paths are ignored by one of your \.gitignore files/u],
   ["beyond-symlink", /is beyond a symbolic link/u],
-  ["index-lock", /index\.lock|Unable to create '[^']*\.lock'/u],
+  ["index-lock", /Unable to create '[^']*\.lock'|\.lock': File exists|Another git process seems to be running/u],
   ["pathspec-no-match", /did not match any files?/u],
   ["bad-object", /Not a valid object name|bad object|bad (?:tree|commit|blob) object|failed to unpack tree object|missing (?:blob|tree|commit)\b|unable to read (?:tree|sha1 file)/iu],
   ["no-space", /No space left on device/u],
@@ -16,19 +16,23 @@ const GIT_CAUSE_PATTERNS: ReadonlyArray<readonly [GitCause, RegExp]> = [
 const IGNORE_CHECK_FAILED = /could not tell which hidden paths Git already ignores/u;
 
 /** The `cause` chain under an error: a few levels, never a cycle. */
-function causeChain(error: unknown): Error[] {
+export function causeChain(error: unknown): Error[] {
   const chain: Error[] = [];
   for (let current: unknown = error instanceof Error ? error.cause : undefined; current instanceof Error && chain.length < 5 && !chain.includes(current); current = current.cause) chain.push(current);
   return chain;
 }
 
-/** Node's exec error for a failed `git` command: its stderr and message text, and its exit status when it is a plausible one. */
+/**
+ * Node's exec error for a failed `git` command: what Git itself printed (stderr), and its exit status when it is a plausible one. Only what Git printed is matched: the error's own message also carries the command line, and a
+ * path in it (a folder or file named `index.lock`, say) must not read as Git's complaint. An error with no stderr falls back to its message without that first line.
+ */
 function gitFailureIn(chain: readonly Error[]): { text: string; exitCode?: number } | undefined {
   const failed = chain.find((entry) => typeof (entry as { cmd?: unknown }).cmd === "string" && (entry as unknown as { cmd: string }).cmd.startsWith("git "));
   if (failed === undefined) return undefined;
   const { code, stderr } = failed as unknown as { code?: unknown; stderr?: unknown };
   const exitCode = typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 255 ? code : undefined;
-  return { text: `${typeof stderr === "string" ? stderr : ""}\n${failed.message}`, ...(exitCode === undefined ? {} : { exitCode }) };
+  const text = typeof stderr === "string" && stderr !== "" ? stderr : failed.message.replace(/^Command failed:[^\n]*\n?/u, "");
+  return { text, ...(exitCode === undefined ? {} : { exitCode }) };
 }
 
 /**
