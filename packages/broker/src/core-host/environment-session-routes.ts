@@ -2,6 +2,7 @@
 //   POST ...            start the run (`{requestId, repos?}`): 202 started, 200 a repeat of the request id. Pins each repository's head (one host call each); NEVER scans in the request.
 //   GET  ...?task=<id>  ONE read of a run (the current or last one without `task`): to-dos, per-repository draft and readiness, asks, cost. Any member who may use the project.
 //   POST .../stop       stop the running run (`{requestId}`).
+//   POST .../skip       keep the person's choice to go on without a package token for one repository (`{repo, skipped}`).
 //   GET  .../journal    the commands the run ran, redacted, with the last 4 KiB of each one's output (`?after=<n>`): the read-only Terminal.
 // Who: the same people who may Save an Environment (a live company owner or admin, or the project's administrator) start and stop; any other member reads. Another company's person, a missing project and a
 // malformed name all answer the same 404. The run is a `setup_agent` task, so its start goes through the task flow (the admission, the open-workspace limits and the audit row in the start's own transaction).
@@ -13,11 +14,12 @@ import { startTask } from "../core/task-flow/start.js";
 import { cancelTask } from "../core/task-flow/cancel.js";
 import { readSetupJournal } from "../core/setup-agent/journal.js";
 import { listHostAsks } from "../core/setup-agent/host-ask.js";
-import { EnvironmentSessionStopRequestSchema } from "@preplabsai/rovara-code-api";
+import { EnvironmentSessionSkipRequestSchema, EnvironmentSessionStopRequestSchema } from "@preplabsai/rovara-code-api";
 import { startIdempotencyKey } from "../core/task-flow/keys.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { livePersonLabel } from "../core/sessions/live-steer.js";
 import { carryItems } from "../core/environment/session-carry.js";
+import { setTokenSkip } from "../core/environment/session-skip.js";
 import { readEnvironmentSession, startEnvironmentSession, stopEnvironmentSession, SESSION_LIMITS, type EnvironmentSessionDeps } from "../core/environment/session.js";
 import type { SessionRepositories } from "../aws/environment-session-wiring.js";
 import { sessionHeads } from "../aws/environment-session-wiring.js";
@@ -45,12 +47,15 @@ export interface HostedSessionInput {
   log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
-const SESSION_PATH = /^\/v1\/dev\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/environment\/session(?:\/(stop|journal))?$/u;
+const SESSION_PATH = /^\/v1\/dev\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/environment\/session(?:\/(stop|journal|skip))?$/u;
 const PROJECT_NOT_FOUND = "project not found";
 export const isEnvironmentSessionPath = (path: string, method: string): boolean => {
   const match = SESSION_PATH.exec(path);
-  return match !== null && (match[2] === undefined ? method === "GET" || method === "POST" : match[2] === "stop" ? method === "POST" : method === "GET");
+  return match !== null && (match[2] === undefined ? method === "GET" || method === "POST" : match[2] === "stop" || match[2] === "skip" ? method === "POST" : method === "GET");
 };
+
+/** The start, the stop and the skip are for the people who may save; a read is for any member. */
+const changesThings = (tail: string | undefined, method: string): boolean => tail === "stop" || tail === "skip" || (tail === undefined && method === "POST");
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
 const bodyOf = (request: BrokerRequest): unknown => {
@@ -70,7 +75,7 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
     let standing: Awaited<ReturnType<typeof standingOf>>;
     try { standing = await standingOf(setupInput, project); } catch (error) { if (error instanceof AgentXError) throw error; throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
     if (standing.access === "none") throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
-    if ((tail === "stop" || (tail === undefined && input.request.method === "POST")) && standing.access !== "manage") throw agentXError("FORBIDDEN", SETUP_RUN_NOT_ALLOWED);
+    if (changesThings(tail, input.request.method) && standing.access !== "manage") throw agentXError("FORBIDDEN", SETUP_RUN_NOT_ALLOWED);
     const basis = (standing as { basis: SetupRunBasis }).basis;
     const deps: EnvironmentSessionDeps = {
       store: flow.store, companyId, now: input.now,
@@ -112,6 +117,7 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
     };
     if (tail === undefined && input.request.method === "POST") { const started = await startEnvironmentSession(deps, project, bodyOf(input.request)); return json(started.status, started.started); }
     if (tail === undefined) return json(200, await readEnvironmentSession(deps, project, taskParam(input.request)));
+    if (tail === "skip") return json(200, await skipOf(input, project));
     if (tail === "stop") { await auditStop(input, setupInput, project, basis); const stopped = await stopEnvironmentSession(deps, project, bodyOf(input.request), input.principal.personId); return json(stopped.status, stopped.view); }
     return json(200, await journalOf(input, deps, project));
   } catch (error) {
@@ -149,6 +155,13 @@ async function journalOf(input: HostedSessionInput, deps: EnvironmentSessionDeps
   const entries = await readSetupJournal({ store: input.flow.store }, scope, after);
   const asks = (await listHostAsks({ store: input.flow.store, now: input.now }, input.companyId, project, ["open", "approved", "refused"])).filter((ask) => ask.taskId === run.taskId).slice(0, 20);
   return { entries, hosts: asks.map((ask) => ({ host: ask.host, state: ask.state })) };
+}
+
+/** `POST .../session/skip {repo, skipped}`: the person's choice to go on without a package token for one repository (kept, so a reload shows it). Same people as Continue (the route's `manage` check above). */
+async function skipOf(input: HostedSessionInput, project: string): Promise<{ repo: string; skipped: boolean }> {
+  const body = EnvironmentSessionSkipRequestSchema.safeParse(bodyOf(input.request));
+  if (!body.success) throw agentXError("CONFIG_INVALID", `${body.error.issues[0]?.path.join(".") || "body"}: ${body.error.issues[0]?.message ?? "invalid"}`);
+  return setTokenSkip({ store: input.flow.store, now: input.now }, { orgId: input.companyId, project }, { ...body.data, by: input.principal.personId });
 }
 
 /** Stop is audited first, as the old route's was: nothing is stopped when the record cannot be written. */

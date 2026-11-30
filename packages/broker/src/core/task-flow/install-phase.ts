@@ -1,0 +1,102 @@
+// START (S2): the install phase of a task's two-phase preparation, on the broker. The clone phase (the task's first operation) leaves the workspace readable with its install pending: the worker says so in its result and the
+// workspace record keeps `installPending` (set in the same transaction that releases the workspace). The reading steps (Understand, the plan, the plan check) run at once. The install phase is its own prepare-kind operation
+// (`phase: "install"`), started when the plan is ready for its owner, or at the latest when a step that edits, checks or publishes is due (`acceptStep`). Nothing runs beside it: the workspace has one operation at a time.
+//
+// How the install phase ends (results.ts, prepare-result.ts):
+//   - SUCCEEDED: `installPending` goes in the same transaction as the workspace's release; the task's `setupOutcome` is kept (stage-machine.ts `handlePrepareEnded`) and the step that waited is started.
+//   - FAILED or INTERRUPTED (a lost machine, a refusal, the watch's 50 minutes): the workspace is PREPARATION_FAILED, exactly the stop a failed preparation has always been (the task reads setup failed, with the install's own words).
+//   - CANCELLED (a person's Stop): the workspace is READY and the install stays pending, the task goes on; the next step that needs the install starts it again (the worker resumes: finished setup steps are skipped).
+//   - A task closed meanwhile: the close interrupts the operation, closes the workspace and gives back the machine and its slot, as for any operation (close.ts).
+import { INSTALL_PENDING_READING_MODES, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, change, when, type JsonValue } from "@agentx/contracts";
+import type { TaskFlowDeps } from "./deps.js";
+import { buildOperation } from "./accept.js";
+import { taskKey } from "./keys.js";
+import { prepareWatchItem } from "./prepare-watch.js";
+import { readTask } from "./reads.js";
+import { fromDocument, type OperationRecord, type TaskRecord, type WorkspaceRecord } from "./records.js";
+import type { StepOutcome } from "./outcome.js";
+import { iso, log } from "./support.js";
+import { locateWorkspace, workspaceKeys } from "./workspace-location.js";
+
+/** The line the install operation's timeline starts with. */
+export const INSTALL_STARTED_EVENT = "Installing the project's dependencies and running its setup steps";
+
+/** The payload of the install phase: the same best-effort preparation, finishing the clone the first operation made. It carries no `meta` (the clone phase materialized it) and no pins. */
+const INSTALL_PAYLOAD: Record<string, JsonValue> = { setupMode: "best_effort", phase: "install" };
+
+/**
+ * What a task's first preparation adds to its payload to be the clone phase: a workflow task whose project has no dev container (owner Q1 and Q2) and whose pinned Environment has something to install or check (a project
+ * with nothing to run has no install phase to wait for). Nothing for any other task, which prepares in one pass. The dispatcher sends it only to a worker that lists `prepare.phases.v1`.
+ */
+export const clonePhaseFields = (workflow: boolean, project: { devcontainer?: unknown }, environment: { setup: readonly unknown[]; readiness: readonly unknown[] }): Record<string, JsonValue> =>
+  (workflow && project.devcontainer === undefined && environment.setup.length + environment.readiness.length > 0 ? { phase: "clone" } : {});
+
+/** Whether this operation is the install phase of a two-phase preparation. */
+export const isInstallPhase = (operation: Pick<OperationRecord, "kind" | "dispatch">): boolean => operation.kind === "prepare" && operation.dispatch.payload["phase"] === "install";
+
+/** Whether a step of this kind and mode must wait for the install: everything except the steps that only read (a plain run with no mode edits, so it waits too). */
+export const stepNeedsInstall = (kind: "prepare" | "task" | "publish" | "maintain", mode: string | undefined): boolean => kind !== "task" || mode === undefined || !INSTALL_PENDING_READING_MODES.has(mode);
+
+/** What an ended preparation does to the workspace record: the status it is released to, and the install mark (set by a clone phase that says so, removed by an install that succeeded). */
+export function workspaceAfterPrepare(operation: Pick<OperationRecord, "kind" | "dispatch">, status: string, outcome: StepOutcome | undefined): { status: "READY" | "PREPARATION_FAILED"; ops: Array<ReturnType<typeof change.set>> } {
+  const install = isInstallPhase(operation);
+  const released = status === "SUCCEEDED" || (install && status === "CANCELLED");
+  const ops = status !== "SUCCEEDED" ? [] : install ? [change.remove("installPending")] : outcome?.kind === "prepared" && outcome.installPending === true ? [change.set("installPending", true)] : [];
+  return { status: released ? "READY" : "PREPARATION_FAILED", ops };
+}
+
+/** A person's Stop of the install keeps the task (the install stays pending and starts again with the next step that needs it): its slot, prompt and admission are not given back. */
+export const installStopKeepsTask = (operation: Pick<OperationRecord, "kind" | "dispatch">, status: string): boolean => isInstallPhase(operation) && status === "CANCELLED";
+
+/** One request id per state of the workspace (its fence), so a repeated start of the same install is the first one's duplicate. */
+const installRequestId = (workspace: Pick<WorkspaceRecord, "id" | "fence">): string => `agentx-install:${workspace.id}:${workspace.fence}`;
+
+/**
+ * Starts the install phase on an idle workspace whose install is pending: one operation, the workspace held BUSY for it under the next fence, and a watch row so a lost start or a stuck install ends as a failed preparation does.
+ * Returns whether this call started it; false for a workspace that is busy, already installed, closing, or that another call just started the install of (nothing is written then).
+ */
+export async function startInstallPhase(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId" | "developerId" | "provider" | "closedAt" | "closeOperationId">, workspace: WorkspaceRecord): Promise<boolean> {
+  if (workspace.installPending !== true || workspace.status !== "READY" || workspace.activeOperationId !== null || task.closedAt !== undefined || task.closeOperationId !== undefined) return false;
+  const location = await workspaceKeys(deps, workspace.id);
+  const requestId = installRequestId(workspace);
+  if (await deps.store.get(location.operationRequestKey(workspace.ownerKey, requestId)) !== undefined) return false;
+  const now = iso(deps);
+  const built = buildOperation(deps, {
+    workspace: { pk: workspace.pk, id: workspace.id, ownerKey: workspace.ownerKey, fence: workspace.fence + 1 },
+    kind: "prepare", requestId, now, firstEvent: INSTALL_STARTED_EVENT,
+    // A worker that does not list the phases is never sent the install (its one pass would find the manifest complete and run nothing): the dispatcher ends the operation with the "worker is too old" words.
+    dispatch: { kind: "prepare", projectRevision: workspace.projectRevision, payload: { ...INSTALL_PAYLOAD }, requires: [PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE] },
+    requester: { personId: task.developerId, provider: task.provider },
+  });
+  const applied = await deps.store.transact([
+    { kind: "check", key: taskKey(task.taskId), condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt"), when.notExists("closeOperationId")) },
+    {
+      kind: "update", key: location.workspaceKey,
+      ops: [change.set("status", "BUSY"), change.set("activeOperationId", built.operation.id), change.set("fence", workspace.fence + 1), change.set("updatedAt", now)],
+      condition: when.and(when.eq("status", "READY"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), when.eq("installPending", true)),
+    },
+    ...built.items,
+    prepareWatchItem(deps.companyId, now, workspace.id, built.operation.id, task.taskId),
+  ]);
+  if (!applied.applied) return false;
+  log(deps, { event: "task_flow.install_phase_started", workspaceId: workspace.id, operationId: built.operation.id });
+  // Handed to its queue now; a relay from a timer does it too if this one is lost.
+  await deps.outbox.relay({ companyId: deps.companyId, ids: [built.operation.id] }).catch((error: unknown) => log(deps, { event: "task_flow.relay_failed", error: error instanceof Error ? error.name : "unknown" }));
+  return true;
+}
+
+/**
+ * After a plan step or its check ended well: when the workflow now waits for its owner (or for the code) and nothing else holds the workspace, the install starts, so it runs while the person reads the plan. A task
+ * that is closed, finished, blocked, or whose workspace is busy again (the check, a second planning run) is left alone: the next step that needs the install starts it.
+ */
+export async function startInstallAfterPlan(deps: TaskFlowDeps, operation: Pick<OperationRecord, "kind" | "workflowMode" | "workspaceId">, status: string): Promise<void> {
+  if (operation.kind !== "task" || status !== "SUCCEEDED" || (operation.workflowMode !== "PLAN" && operation.workflowMode !== "PLAN_CRITIQUE")) return;
+  const location = await locateWorkspace(deps, operation.workspaceId);
+  const workspace = fromDocument<WorkspaceRecord>(location?.workspace);
+  if (location === undefined || workspace?.installPending !== true || workspace.status !== "READY" || workspace.activeOperationId !== null) return;
+  const taskId = (await deps.store.get(location.taskPointerKey()))?.["taskId"];
+  const task = typeof taskId === "string" ? await readTask(deps, taskId) : undefined;
+  const state = task?.workflow?.state;
+  if (task === undefined || task.workspaceId !== workspace.id || task.workflow === undefined || state === "COMPLETE" || state === "BLOCKED") return;
+  await startInstallPhase(deps, task, workspace);
+}

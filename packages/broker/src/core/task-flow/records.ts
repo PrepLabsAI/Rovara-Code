@@ -133,6 +133,11 @@ export interface WorkspaceRecord {
   /** How many machines this workspace has had; the admission key of the next start is made from it, so each machine is admitted once. */
   machineGeneration?: number;
   preparationManifest?: string;
+  /**
+   * START: the workspace was prepared in two phases and the second (the install) has not finished. Set when the clone phase's result says so, removed when the install phase succeeds; a step that edits, checks or publishes
+   * is started only once it is gone (`acceptStep` starts the install first). Absent = installed (every workspace made before the two phases reads that way).
+   */
+  installPending?: true;
   /** The sparse by-project index keys (WORKSPACE_PROJECT_INDEX). */
   workspaceProject: string;
   workspaceCreatedAt: string;

@@ -591,7 +591,7 @@ async function loadCompleteManifest(
   }
   if (
     manifest.schemaVersion !== 2 ||
-    !manifest.complete ||
+    !manifest.complete || manifest.installPending === true ||
     manifest.projectName !== invocation.payload.project.name ||
     manifest.projectRevision !== invocation.projectRevision
   ) {

@@ -5,11 +5,14 @@ import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type Conta
 import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
 import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
+import { installPendingResult, preparePhaseOf } from "./install-pending.js";
 import { publishEgressS3Allow } from "./sandbox-egress-allow.js";
 import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
 import { createRegistryCredentialProvider } from "./registry-credentials.js";
+import { createProjectSecretsInjection, createProjectSecretsProvider, secretNamesOfCommands } from "./project-secrets.js";
 import { removeLeftoverRegistryConfigs } from "./registry-config.js";
+import { removeLeftoverExecEnvFolders } from "./exec-env-file.js";
 import { getReadyInstallOf, privateInstallOptionsFor, registryOptionsOf, rememberRegistryTokens, removeLeftoverPrivateInstall } from "./private-install.js";
 import { runTaskInvocation } from "./run-task.js";
 import { publishWorkspace } from "./publish.js";
@@ -72,6 +75,8 @@ process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 // N9: a preparation that crashed may have left a package registry's config (and its token) in the workspace; it is removed before any task runs.
 await removeLeftoverRegistryConfigs(rootPath).catch(() => 0);
+// SECRETS: the env files of an exec (a command's variables, project secrets among them) that a crashed worker left behind.
+await removeLeftoverExecEnvFolders().catch(() => 0);
 // R56: where a project without a devcontainer runs its commands comes from the environment (always the task sandbox on EC2),
 // so a bad AGENTX_TASK_SHELL, or a request for the local shell on EC2, stops the worker here, not on its first task.
 if (taskShellSelection().kind === "sandbox") {
@@ -149,6 +154,8 @@ const state = createWorkerServerState(
         const cloneCredentials = rememberCredentials(createRepositoryCredentialProvider({ controlPlaneUrl, invocation }));
         // The package registry's token is remembered the same way, for the saved-image build's secret scan (it is gone from the machine by then).
         const registryTokens = rememberRegistryTokens(createRegistryCredentialProvider({ controlPlaneUrl, invocation }));
+        // SECRETS: the project secrets the setup lines a person wrote name, fetched once from the broker (the grant is the proof); their values are remembered for the saved-image build's secret scan.
+        const projectSecrets = createProjectSecretsInjection({ names: secretNamesOfCommands(invocation.payload.project.setup), provider: createProjectSecretsProvider({ controlPlaneUrl, invocation }) });
         // Test services (Prove): a candidate check that carries a dependency plan reports its usage record in the result, under the contract's key `testServicesUsage`.
         const testServicesUsage = collectTestServicesUsage();
         // L4-NETG follow-up: the project's exact S3 hosts for the host's egress gateway (gateway-mode workers only), before any setup command runs in a sandbox.
@@ -165,6 +172,8 @@ const state = createWorkerServerState(
           ...(invocation.payload.readOnly === true ? { readOnly: true } : {}),
           // W-PREP: a task's own start (never the setup check) runs in best effort: a failed setup step or test command is recorded in `setupOutcome`, not thrown.
           ...bestEffortOf(invocation.payload),
+          // START: the clone phase, then the install phase, of a task's own best-effort start (absent = one pass).
+          ...preparePhaseOf(invocation.payload),
           // Meta repo lane A3: the project's meta repository, read-only and sparse.
           ...(invocation.payload.meta === undefined ? {} : { meta: invocation.payload.meta }),
           // P1: the heads the broker pinned for a setup run.
@@ -173,6 +182,7 @@ const state = createWorkerServerState(
           // Saved environments (SH25): start from the project's saved image; any problem sets up fresh.
           ...(invocation.payload.savedEnv === undefined ? {} : { savedEnv: savedEnvOptionsOf(invocation.payload.savedEnv, createSavedEnvLoginProvider({ controlPlaneUrl, invocation }), undefined, createSavedEnvFallbackReporter({ controlPlaneUrl, invocation })) }),
           ...registryOptionsOf(invocation.payload, registryTokens.provider),
+          projectSecrets,
           // Private packages P2a: the install container for the company's package registry, before any setup command or sandbox (private-install.ts). A read-only preparation installs only for a saved-environment rebuild.
           privateInstall: privateInstallOptionsFor({ operationId: invocation.operationId, provider: registryTokens.provider, savedEnvBuild: invocation.payload.savedEnvBuild !== undefined, readOnlyInstall: getReadyInstallOf(invocation.payload) }),
           ...(invocation.payload.testServices === undefined ? {} : { testServices: { dependencies: invocation.payload.testServices.dependencies, operationId: invocation.operationId, cancellation: cancellationController, onUsageRecord: testServicesUsage.collect, fixtureSet: createWorkerCallbackSinks({ controlPlaneUrl, invocation }).fixtureSet } }),
@@ -183,7 +193,7 @@ const state = createWorkerServerState(
             rootPath, controlPlaneUrl, invocation, manifest, docker: createDockerCli(),
             // The workspace root is shared by everything on this machine: any other running operation means the build would not be in a workspace of its own.
             otherOperations: async () => (anotherOperationActive(state, invocation.operationId) ? [{ id: "another-operation", rootPath }] : []),
-            cloneCredentialValues: () => [...cloneCredentials.values(), ...registryTokens.values()],
+            cloneCredentialValues: () => [...cloneCredentials.values(), ...registryTokens.values(), ...projectSecrets.values()],
           });
         }
         if (invocation.payload.setupProve !== undefined) {
@@ -209,6 +219,8 @@ const state = createWorkerServerState(
           ...preparedBaseResult(manifest),
           // W-PREP: what a best-effort preparation did with the project's setup (absent for a strict one).
           ...setupOutcomeResult(manifest),
+          // START: the clone phase says its install is still to run (the broker then orders the install phase before any step that edits or checks).
+          ...installPendingResult(manifest),
           ...testServicesUsage.result(),
         };
       }

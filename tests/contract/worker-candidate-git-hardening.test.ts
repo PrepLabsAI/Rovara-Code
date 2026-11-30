@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setLockWaitForTests } from "../../packages/worker/src/candidate-self-repair.js";
 import { candidateUnchangedSinceBase, commitCandidateWorktree, readCandidateRepositories, readCommittedCandidateSourceExport } from "../../packages/worker/src/verification/candidate.js";
 
 // Real git, no mocks. The coding agent controls the candidate repository's `.git/config`, `.gitattributes` and hooks, and keeps running while the
@@ -278,7 +279,9 @@ describe("honest repositories give the same trees, commits and exports as plain 
     const head = await git(box.directory, "rev-parse", "HEAD");
     await writeFile(join(box.directory, "tracked.txt"), "changed\n");
     await writeFile(join(box.directory, ".git", "index.lock"), "");
-    await expect(commitCandidateWorktree(inputOf(box))).rejects.toThrow(/the repository is locked by .*index\.lock/);
+    // The worker waits a short, bounded time for a held lock and tries once more; then it says so in one fixed phrase, without the path (REPORTS-FOLLOWUPS M3).
+    const restore = setLockWaitForTests(100, 20);
+    try { await expect(commitCandidateWorktree(inputOf(box))).rejects.toThrow(/^candidate repository .* could not be safely committed: Git's index was locked$/); } finally { restore(); }
     expect(await git(box.directory, "rev-parse", "HEAD")).toBe(head);
   });
 });

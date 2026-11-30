@@ -356,13 +356,13 @@ describe("reading the proposed checks of a plan", () => {
 describe("a planning run reports the dry run and is never failed by it", () => {
   const SECRET_PLAN_CHECK = { label: "App has the token", kind: "file-contains", cwd: FOLDER, path: "src/app.js", text: "BASE-TOKEN", proves: ["1"], expectOnBase: "pass" };
 
-  async function planningRun(options: { answer: string; planDryRun?: typeof runPlanDryRun; cancel?: boolean; structured?: boolean }) {
+  async function planningRun(options: { answer: string; planDryRun?: typeof runPlanDryRun; cancel?: boolean; structured?: boolean; /** START: the clone phase ran and the install did not. */ installPending?: boolean }) {
     const ws = workspace();
     const root = ws.root;
     await mkdir(join(root, ".agentx"), { recursive: true });
     await writeFile(join(root, ".agentx/preparation-manifest.json"), JSON.stringify({ schemaVersion: 2, projectName: "x", projectRevision: 1,
       repositories: [{ name: REPO_PATH, path: REPO_PATH, defaultBranch: "main", resolvedCommit: ws.baseSha, resolvedAt: new Date().toISOString() }],
-      completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, updatedAt: new Date().toISOString() }));
+      completedSetupSteps: [], readinessResults: [], creationIdentity: "fixture", arch: process.arch, complete: true, ...(options.installPending === true ? { installPending: true } : {}), updatedAt: new Date().toISOString() }));
     const adapter: PiSessionAdapter = { async create({ sessionDirectory }) {
       const sessionFile = join(sessionDirectory, "fixture.jsonl");
       await writeFile(sessionFile, "");
@@ -390,6 +390,22 @@ describe("a planning run reports the dry run and is never failed by it", () => {
     }).then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
     return { result, sent, artifacts, ws };
   }
+
+  it("START: a plan written on a clone whose install has not run tries nothing and reports nothing (the checks would read broken on a tree with no dependencies), and the plan is still saved; the same plan after the install is tried", async () => {
+    const answer = codingPlanText([SECRET_PLAN_CHECK]);
+    const tried: string[] = [];
+    const fake: typeof runPlanDryRun = async (input) => {
+      tried.push(input.planText);
+      return { schemaVersion: "workflow-plan-dry-run/v1", status: "COMPLETE", planSha256: sha256(input.planText), checks: [], totalMs: 1 };
+    };
+    const pending = await planningRun({ answer, planDryRun: fake, installPending: true });
+    expect(pending.result.ok).toBe(true);
+    expect(pending.artifacts.some((artifact) => artifact.name === "plan.md"), "the plan is saved").toBe(true);
+    expect(tried, "no check is tried while the install is pending").toEqual([]);
+    expect(pending.sent.some((event) => event.type === "progress" && Object.hasOwn(event.payload as object, "planDryRun")), "no report either").toBe(false);
+    await planningRun({ answer, planDryRun: fake });
+    expect(tried, "once installed, the checks are tried").toHaveLength(1);
+  });
 
   it("tries the saved plan's proposed checks and sends the fixed report before the result; the plan is uploaded as it was", async () => {
     const answer = codingPlanText([SECRET_PLAN_CHECK]);

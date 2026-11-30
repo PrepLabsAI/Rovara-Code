@@ -25,9 +25,14 @@ describe("the one route table", () => {
     // SCAN: one developer row for a repository's free scan, GET /v1/dev/projects/{project}/environment/scan (187 became 188).
     // SESSION-1: four developer rows for the Get ready session (start, read, stop, journal) under .../environment/session, after the scan row (192 after 188).
     // COMPANY-MOVE part A: eight app rows for the company's own limits, rules, AI choice and lessons switch (GET and PUT each), before the package registries' rows (113 became 121).
+    // SAVE: four developer rows after the save row (revisions, restore, builds read and start): 192 became 196.
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([192, 121]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("17972fce709c05b12deb47fd5031dd93697ce4a98986dc47e46326622a0e6555");
+    // NETWORK-B: three developer rows for a project's allowed addresses (read, add, remove) under /v1/dev/projects/{project}/addresses, after the Environment save row (192 became 195).
+    // PACKAGE-KEY-WIRING: one developer row for "Skip for now", POST /v1/dev/projects/{project}/environment/session/skip, after the session stop row (195 became 196 with NETWORK-B merged first).
+    // SAVE: four developer rows (a repository's revisions and restore, the project's builds read and Rebuild now), after the addresses rows (196 became 200).
+    // SECRETS: three developer rows for a project's secrets, GET /v1/dev/projects/{project}/secrets and PUT/DELETE .../secrets/{name}, after SAVE's rows (200 became 203).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([203, 121]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("d8231d6e1f8d65fd92f263007d0ea142b6ab4d86f1389c051de3df3adb786988");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
   });
 
@@ -43,7 +48,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.journal", "environment.save", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });

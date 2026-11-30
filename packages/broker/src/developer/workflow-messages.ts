@@ -6,7 +6,7 @@ import {
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { splitTextAtLines } from "@agentx/contracts";
-import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf } from "@agentx/contracts";
+import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
 import { isE2EPlanCorrectionBlockReason } from "./task-records.js";
@@ -152,6 +152,8 @@ export function plainBlockReason(blockReason: string | undefined): string {
   // BROWSER-SKIP-HONESTY: a refused or skipped browser round says so in the plain words, wherever this reason is shown.
   const browserRunner = browserRunnerSentenceOf(blockReason);
   if (browserRunner !== undefined) return browserRunner;
+  // The worker could not take a snapshot of the changed code: the reason is one of its fixed sentences (a phrase table, no Git text or path), so it is shown as it is.
+  if (isCandidateCaptureBlockReason(blockReason)) return slackText(blockReason);
   const visible = visibleBlockReason(blockReason);
   if (visible !== undefined) return slackText(blockReasonSentence(visible));
   const reworded = REWORDED_REASONS.get(blockReason);

@@ -73,6 +73,8 @@
     "infra/lib/installer.ts::CliPackage": 1,
     "infra/lib/installer.ts::GitHubOwner": 1,
     "infra/lib/installer.ts::InstallName": 1,
+    "infra/lib/machine-image.ts::PrivateSubnetId": 1,
+    "infra/lib/machine-image.ts::VpcId": 1,
     "infra/lib/model-gateway.ts::CertificateArn": 1,
     "infra/lib/model-gateway.ts::CloudSettingsRoleArn": 1,
     "infra/lib/model-gateway.ts::CodeTaskKeyIds": 1,

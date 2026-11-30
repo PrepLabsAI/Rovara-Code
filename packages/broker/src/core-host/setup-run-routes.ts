@@ -56,7 +56,7 @@ import { developerIdOf } from "../core/sessions/create.js";
 import { SetupAgentStartBodySchema, SetupAgentStopBodySchema, getSetupAgent, readState, startSetupAgent, stopSetupAgent, type SetupAgentDeps } from "../core/setup-agent/agent.js";
 import type { SetupApplyDeps } from "../core/setup-agent/apply.js";
 import { SETUP_APPLY_KIND, SetupConfirmBodySchema, confirmSetupAgent, discardSetupApply, readSetupApply, setupCandidateRisk, waitingSetupApply } from "../core/setup-agent/apply.js";
-import { setupApproverWord, setupApproverAllows, setupHostApproverAllows, type SetupRisk } from "../core/setup-agent/setup-risk.js";
+import { setupApproverWord, setupApproverAllows, addressesChangeAllows, setupHostApproverAllows, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import { dismissSetupUpdate, markSetupUpdateApplied, prepareSetupUpdate, readSetupUpdates } from "../core/setup-agent/plan-update.js";
 import type { GateResult } from "../core/decisions/approval-gate.js";
 import { SETUP_HOST_NEEDS_ADMIN, evalSpendCardOf, setupApproverRefusal, setupCardOf, setupDecisionRequestId, setupHostCardOf, type HostedSetupApproval } from "./setup-approval.js";
@@ -325,7 +325,7 @@ async function decide(input: HostedSetupRunInput, approval: HostedSetupApproval,
 }
 
 /**
- * Allow or refuse a website the setup run asked for (L4-SF d): the high-risk rule on the person's live standing (a company owner or admin, either answer), the point's proof bound to the
+ * Allow or refuse a website the setup run asked for (L4-SF d, NETWORK-B): the person's live standing (a company owner or admin, or the project's administrator: `project.addresses.change`; either answer), the point's proof bound to the
  * exact ask, then the gate (which loads the ask again, re-checks the rule and the host's own refusal list on approval). The ask is found by the project and host the person named, in THIS company only.
  */
 async function decideHost(input: HostedSetupRunInput, approval: HostedSetupApproval, project: string, raw: unknown): Promise<BrokerResponse> {
@@ -334,7 +334,7 @@ async function decideHost(input: HostedSetupRunInput, approval: HostedSetupAppro
   const personId = input.principal.personId;
   let who: Awaited<ReturnType<HostedSetupApproval["standing"]>>;
   try { who = await approval.standing(personId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
-  if (!setupHostApproverAllows(who)) throw agentXError("FORBIDDEN", SETUP_HOST_NEEDS_ADMIN);
+  if (!addressesChangeAllows(who)) throw agentXError("FORBIDDEN", SETUP_HOST_NEEDS_ADMIN);
   const host = body.host.toLowerCase();
   const ask = await readOpenHostAsk({ store: flow.store, now: input.now }, companyId, project, host);
   if (ask === undefined) throw agentXError("CHANGE_STALE", SETUP_NO_HOST_WAITING);
@@ -514,10 +514,10 @@ export async function routeHostedSetupRun(input: HostedSetupRunInput): Promise<B
       const after = Number(new URL(input.request.path, "http://core").searchParams.get("after") ?? "0");
       if (!Number.isInteger(after) || after < 0 || after > 400) throw agentXError("CONFIG_INVALID", "after: a journal position");
       const state = await readState(deps, project, latest.definition.revision);
-      // An open ask carries what the person decides it on (L4-SF d): the id and digest of the ask as it stands, and whether THIS person may (a company owner or admin, read now).
+      // An open ask carries what the person decides it on (L4-SF d): the id and digest of the ask as it stands, and whether THIS person may (a company owner or admin or the project's administrator, read now).
       let mayDecide = false;
       if (input.wiring.approval !== undefined) {
-        try { mayDecide = setupHostApproverAllows(await input.wiring.approval.standing(input.principal.personId, project)); } catch { mayDecide = false; }
+        try { mayDecide = addressesChangeAllows(await input.wiring.approval.standing(input.principal.personId, project)); } catch { mayDecide = false; }
       }
       const asks = (await listHostAsks({ store: flow.store, now: input.now }, companyId, project, ["open", "approved", "refused"])).slice(0, 50)
         .map((ask) => ({

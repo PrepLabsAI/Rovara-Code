@@ -5,6 +5,7 @@ import type { RepositoryGrantService } from "../../repository-access.js";
 import type { BrokerRequest, BrokerResponse } from "../../handler.js";
 import type { ProjectSource, TaskFlowDeps } from "../task-flow/deps.js";
 import { locateWorkspace } from "../task-flow/workspace-location.js";
+import { readEffectiveAddresses } from "../addresses/store.js";
 import { REGISTRY_REQUESTS_MAX_PER_OPERATION, exchangeRegistryCredentialCore, type RegistryExchangeContext } from "./exchange.js";
 import { prepareInstallsCompanyPackages, type ProjectRegistriesInstall } from "./prepare.js";
 
@@ -14,6 +15,8 @@ const readOnlyOf = (dispatch: unknown): boolean => {
   const spec = typeof dispatch === "object" && dispatch !== null ? dispatch as Parameters<typeof prepareInstallsCompanyPackages>[0] : {};
   return typeof spec.payload === "object" && spec.payload !== null && spec.payload.readOnly === true && !prepareInstallsCompanyPackages(spec);
 };
+/** START: the operation is the install phase of a two-phase preparation. */
+const installPhaseOf = (dispatch: unknown): boolean => (dispatch as { payload?: { phase?: unknown } } | null | undefined)?.payload?.phase === "install";
 const number = (value: unknown): number | undefined => (typeof value === "number" && Number.isInteger(value) ? value : undefined);
 
 export function registryExchangeContext(input: {
@@ -39,13 +42,14 @@ export function registryExchangeContext(input: {
         ...(requesterId === undefined ? {} : { requesterId }),
         // A preparation that only reads was offered no registry (prepare.ts), so it is given none here either.
         kind: word(operation["kind"]), status: word(operation["status"]), readOnly: readOnlyOf(operation["dispatch"]), fence: number(operation["fence"]),
-        projectName: word(workspace["projectName"]), projectRevision: number(workspace["projectRevision"]),
+        projectName: word(workspace["projectName"]), projectRevision: number(workspace["projectRevision"]), installPhase: installPhaseOf(operation["dispatch"]),
         workspace: { status: word(workspace["status"]), activeOperationId: typeof active === "string" ? active : null, fence: number(workspace["fence"]) },
       };
     },
     async readProject(project, revision) {
       const found = await input.projects.revision(project, revision);
-      return found === undefined ? undefined : { registries: found.definition.registries ?? [], allowedDomains: found.definition.network?.allowedDomains ?? [] };
+      // NETWORK-B: the project's whole list, so a registry host a person allowed is one the credential exchange accepts (an exact host only: a pattern a person typed never approves a registry).
+      return found === undefined ? undefined : { registries: found.definition.registries ?? [], allowedDomains: await readEffectiveAddresses(store, companyId, project, found.definition.network?.allowedDomains, { exactOnly: true }) };
     },
     async countRequest(workspaceId, operationId) {
       const location = await locateWorkspace({ store, companyId }, workspaceId);

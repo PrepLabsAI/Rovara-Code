@@ -55,7 +55,8 @@ const CREDENTIAL_ENV_SUFFIXES = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "APIKE
 /** A URL with a user and password in it, such as postgres://user:password@host. */
 const URL_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]*@/i;
 
-function reservedEnvName(name: string): boolean {
+/** A name AgentX, the worker or the system relies on (PATH, AWS_*, GIT_*, ...): no command env and no project secret may use it. */
+export function reservedEnvName(name: string): boolean {
   const upper = name.toUpperCase();
   return RESERVED_ENV_NAMES.has(upper) || RESERVED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }

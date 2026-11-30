@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 // Nothing from packages/ is imported at the top of this file: the release builds run `npm ci` and then this script on a fresh checkout, with no `dist/` anywhere, and contracts source reaches
@@ -356,6 +356,7 @@ export async function releaseProduction(
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
       "5. Refuse foundation drift on routine releases; publish the EC2 worker image and model settings to SSM.",
       "5b. Where AgentXApiAddress exists, refuse an empty or different PublicApiUrl, and a foundation firewall that does not allow its host.",
+      "5c. Where AgentXMachineImage exists, pin the machine image holding these images (or the one an earlier release baked) and start the bake for these images without waiting; a failure only warns.",
       "6. Update the control plane after the worker settings.",
       options.createSlackOrchestrator
         ? "7. Build or reuse the Slack orchestrator image and create or update AgentXSlackOrchestrator."
@@ -450,6 +451,19 @@ export async function releaseProduction(
     "--outputs-file",
     "cdk.out/agentx-production-runtime-outputs.json",
   ]);
+
+  // MACHINE-IMAGE: starts the bake of the AMI holding these images and pins the one an earlier release started. It never fails the release: the import and every read are inside this promise
+  // chain, and a throw anywhere only logs MACHINE-IMAGE-NOT-BAKED (the literal is repeated here because the import that holds the constant is itself inside the chain).
+  await import("./release-machine-image.js")
+    .then(({ releaseMachineImageStep }) => releaseMachineImageStep({
+      runner,
+      region: options.region,
+      workerImage,
+      readExecutorImage: () => stackParameter(describeStack(runner, options.region, RUNTIME_STACK), "ExecutorImageUri"),
+      readBootScript: () => readFileSync(resolve("packages/worker/ec2/boot.sh"), "utf8"),
+      log: (line) => process.stdout.write(`\n${line}\n`),
+    }))
+    .catch((error: unknown) => process.stdout.write(`\nMACHINE-IMAGE-NOT-BAKED: ${error instanceof Error ? error.message : String(error)}\n`));
 
   // The control plane goes last. The worker parses invocations strictly, so a broker that sends a
   // field an older worker image does not know about fails the task. Publishing the image first

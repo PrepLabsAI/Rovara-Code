@@ -42,9 +42,10 @@ function foundSource(value: FoundSource, kind: "scan" | "ci"): LineSource {
   return { kind, ...(typeof value.detector === "string" ? { detector: value.detector } : {}), ...(typeof value.file === "string" ? { file: value.file } : {}), ...(quote === undefined ? {} : { quote }) };
 }
 
-const sourceIn = (lines: KnownLines["install"] | undefined, text: string): LineSource | undefined => copySource(lines?.find((line) => line.text === text)?.source);
-const scanSourceIn = (scan: ScanRepo | undefined, where: "install" | "checks", text: string): LineSource | undefined => {
-  const found = copySource((scan?.[where] as KnownLines["install"] | undefined)?.find((line) => line.text === text)?.source);
+// A check is the same check when its id AND command match (a second check that only shares the command is another check); an install line has no id.
+const sourceIn = (lines: ReadonlyArray<{ text: string; id?: string; source?: unknown }> | undefined, text: string, id?: string): LineSource | undefined => copySource(lines?.find((line) => line.text === text && line.id === id)?.source);
+const scanSourceIn = (scan: ScanRepo | undefined, where: "install" | "checks", text: string, id?: string): LineSource | undefined => {
+  const found = sourceIn(scan?.[where], text, id);
   return found?.kind === "scan" || found?.kind === "ci" ? found : undefined;
 };
 
@@ -52,9 +53,9 @@ const scanSourceIn = (scan: ScanRepo | undefined, where: "install" | "checks", t
 export interface SourceBasis { scan: ScanRepo | undefined; base: BaseRecord | undefined; earlier: KnownLines | undefined }
 
 /** One line's source: the saved record's, else the scan's, else the earlier row's, else the agent's. */
-export function sourceOf(basis: SourceBasis, where: "install" | "checks", text: string): LineSource {
-  const saved = basis.base?.state === "ok" ? sourceIn(basis.base.lines[where], text) : undefined;
-  return saved ?? scanSourceIn(basis.scan, where, text) ?? sourceIn(basis.earlier?.[where], text) ?? { kind: "agent" };
+export function sourceOf(basis: SourceBasis, where: "install" | "checks", text: string, id?: string): LineSource {
+  const saved = basis.base?.state === "ok" ? sourceIn(basis.base.lines[where], text, id) : undefined;
+  return saved ?? scanSourceIn(basis.scan, where, text, id) ?? sourceIn(basis.earlier?.[where], text, id) ?? { kind: "agent" };
 }
 
 /** How the lines a run ended with compare with the record it was made against: nothing saved, the same text in the same order, or different. Undefined when the record could not be read. */
@@ -64,6 +65,10 @@ export function changeOf(base: BaseRecord, install: ReadonlyArray<{ text: string
   const same = (a: ReadonlyArray<{ text: string }>, b: ReadonlyArray<{ text: string }>): boolean => a.length === b.length && a.every((line, index) => line.text === b[index]!.text);
   return same(base.lines.install, install) && same(base.lines.checks, checks) ? "same_as_saved" : "differs_from_saved";
 }
+
+/** The fields of a check that say WHAT it runs and reports (not its source, result, limit or baseline): two checks with the same text and these equal are the same check. */
+const CHECK_FIELDS = ["id", "label", "kind", "reportPath", "coveragePath", "sarifPath", "selectArgs"] as const;
+export const sameCheckFields = (a: object, b: object): boolean => CHECK_FIELDS.every((field) => JSON.stringify((a as Record<string, unknown>)[field] ?? null) === JSON.stringify((b as Record<string, unknown>)[field] ?? null));
 
 /** The saved record a run was pinned to, read again. A store fault or a row that does not read is `unreadable`, never "nothing saved". */
 export async function baseRecordOf(store: Pick<DocumentStore, "get">, scope: Omit<RunScope, "taskId">, repo: string, pin: RepoPin["base"]): Promise<BaseRecord> {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { neverCommitRefusal, type WorkerInvocation } from "@agentx/contracts";
+import { neverCommitRefusal, workingBranchName, type WorkerInvocation } from "@agentx/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowGitFileTransportForTests } from "../../packages/worker/src/git.js";
 import { maintainPullRequest } from "../../packages/worker/src/maintain-pull-request.js";
@@ -35,6 +35,20 @@ afterEach(async () => {
 });
 
 describe("pull request maintenance", () => {
+  it("START: refuses to push to a pull request from a workspace whose install phase has not run, before any credential or push", async () => {
+    const fixture = await createFixture("append");
+    const manifestPath = join(fixture.root, ".agentx", "preparation-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, installPending: true }), "utf8");
+    const credentials = vi.fn(async () => ({}));
+    const sink = vi.fn();
+    await expect(maintainPullRequest({ rootPath: fixture.root, invocation: fixture.invocation, credentialProvider: credentials, pullRequestUpdateSink: sink }))
+      .rejects.toThrow("WORKSPACE_NOT_READY: workspace preparation manifest is missing or stale");
+    expect(credentials).not.toHaveBeenCalled();
+    expect(sink).not.toHaveBeenCalled();
+    expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
+  });
+
   it("refuses to append to a Git LFS repository, and pushes nothing", async () => {
     const fixture = await createFixture("append");
     await writeFile(join(fixture.checkout, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n", "utf8");
@@ -166,7 +180,10 @@ describe("pull request maintenance", () => {
     })).rejects.toThrow(/FAILED/);
     expect(sink).not.toHaveBeenCalled();
     expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
-    await expect(git(fixture.bare, ["rev-parse", `refs/heads/agentx/${invocation.operationId}`]))
+    // The gates built a branch of their own (W-BRANCH: `rovara/validate-<6 hex>`), never the pull request's head branch.
+    const validationBranch = workingBranchName({ title: "validate", operationId: invocation.operationId });
+    expect(validationBranch).not.toBe(fixture.headBranch);
+    await expect(git(fixture.bare, ["rev-parse", `refs/heads/${validationBranch}`]))
       .resolves.toMatch(/^[a-f0-9]{40}\n$/);
   });
 

@@ -67,10 +67,13 @@ export function readPackageKeyFindings(repo: string, files: readonly PackageKeyF
   return { repo, registries, committedTokens };
 }
 
-/** Step 1: before any install. A known token-only registry (GitHub Packages) with no company token stored makes the repository `untested: missing` with zero installs. */
+/**
+ * Step 1: before any install. A known token-only registry (GitHub Packages) with no company token stored makes the repository `untested: missing` with zero installs, but ONLY when a LOCKFILE resolves packages from
+ * that host. A `.npmrc` / `.yarnrc` line alone is the standard shape of a repository that only PUBLISHES there (publishConfig), so it goes through one install attempt and the dynamic check (step 2) catches a 401.
+ */
 export function detectStaticPackageKeys(input: { repo: string; files: readonly PackageKeyFile[]; hasCompanyToken: HasCompanyToken }): StaticPackageKeyResult {
   const findings = readPackageKeyFindings(input.repo, input.files);
-  const needed = findings.registries.find((registry) => PACKAGE_KEY_KNOWN_HOSTS[registry.host] !== undefined && !input.hasCompanyToken(registry.host));
+  const needed = findings.registries.find((registry) => PACKAGE_KEY_KNOWN_HOSTS[registry.host] !== undefined && registry.sources.includes("lockfile") && !input.hasCompanyToken(registry.host));
   return needed === undefined ? findings : { ...findings, untested: packageKeyUntested("missing", needed.host, needed.scopes) };
 }
 

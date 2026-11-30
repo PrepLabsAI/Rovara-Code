@@ -78,6 +78,7 @@ export * from "./package-key.js";
 export * from "./package-key-detect.js";
 export { PUBLIC_PACKAGE_HOSTS, hostOfUrl, parseNpmrc } from "./package-key-parse.js";
 export * from "./company-package-registries.js";
+export * from "./project-secrets.js";
 export * from "./attribution.js";
 export * from "./provenance.js";
 export * from "./meta-project.js";
@@ -198,7 +199,6 @@ export * from "./default-allow-domains.js";
 // L4-NETG: the sandbox-side registry deny list and the worker sandbox egress setting. Additive.
 export * from "./sandbox-deny-domains.js";
 export * from "./worker-sandbox-egress.js";
-export * from "./egress.js";
 export * from "./refusal-words.js";
 export * from "./agent-sessions-node.js";
 export * from "./chains.js";
@@ -291,7 +291,6 @@ export * from "./reviewed-project-restore.js";
 export * from "./app-working-branches.js";
 
 export * from "./stage-models.js";
-export * from "./app-allowed-websites.js";
 
 // V3: the fixed line a refused process publish carries.
 export * from "./stage-model-publish-refusal.js";
@@ -540,3 +539,4 @@ export * from "./run-price.js";
 export * from "./gateway-model-identity.js";
 export * from "./slack-company-tokens.js";
 export * from "./task-person-attributes.js";
+export * from "./machine-image.js";

@@ -28,6 +28,12 @@ function builtinSets(): ModelHostSets {
   return builtin;
 }
 
+/** The catalog's own model host names and host suffixes (lower case), for a check that a pattern would cover none of them. */
+export function builtinModelHostLists(): { readonly hosts: readonly string[]; readonly suffixes: readonly string[] } {
+  const sets = builtinSets();
+  return { hosts: [...sets.hosts], suffixes: [...sets.suffixes] };
+}
+
 /** A host as it is compared: trimmed, lower case, without trailing dots. */
 export function normalizeModelHostCandidate(raw: string): string {
   return raw.trim().toLowerCase().replace(/\.+$/u, "");

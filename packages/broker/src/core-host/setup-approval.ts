@@ -18,12 +18,13 @@ import { createSetupProposalSubject } from "../core/setup-agent/apply.js";
 import { createBrowserApprovalSteps } from "../core/setup-agent/browser-testing-approval.js";
 import { createEvalSpendSubject } from "../core/setup-agent/eval-spend.js";
 import { createSetupHostSubject } from "../core/setup-agent/host-ask.js";
-import { setupApproverWord, setupApproverAllows, setupHostApproverAllows, type SetupApproverStanding, type SetupRisk } from "../core/setup-agent/setup-risk.js";
+import { setupApproverWord, setupApproverAllows, addressesChangeAllows, type SetupApproverStanding, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { deployedSessionMembers } from "./deployed-decisions.js";
 import { issueEvalSpendApprovalProof, issueSetupHostApprovalProof, issueSetupApprovalProof, type SetupHostApprovalProofInput, type SetupApprovalProofInput } from "./hosted-approvers.js";
 
 export const SETUP_NEEDS_ADMIN = "This setup change reaches outside the project's commands (an address, a secret, a registry, an integration or something Rovara does not recognise), so a company owner or admin must approve it.";
+// Cloud exact-matches this sentence (tests/unit/setup-address-copy-sentences.test.ts), so it is NOT reworded for the project administrator (NETWORK-B round 2); change it together with Cloud.
 export const SETUP_HOST_NEEDS_ADMIN = "An address for a setup run changes what the project's code can reach, so only a company owner or admin can allow or refuse it.";
 export const SETUP_NEEDS_MAINTAINER = "Only the project's maintainers, or a company owner or admin, can decide this setup.";
 
@@ -109,11 +110,11 @@ export function createHostedSetupApproval(options: HostedSetupApprovalOptions): 
       ...(options.objects === undefined ? {} : { browserTesting: createBrowserApprovalSteps({ store: options.store, companyId, objects: options.objects, standing }) }),
     },
   });
-  // L4-SF (d): a website ask is high risk always, so a company owner or admin decides it (either answer), on their live standing read inside the decision. The ask's own checks (no private, paste or
+  // L4-SF (d), NETWORK-B: a website ask is high risk always, so a company owner or admin, or the project's own administrator (the row `project.addresses.change`), decides it (either answer), on their live standing read inside the decision. The ask's own checks (no private, paste or
   // tunnel names; the refusal list read again on approval) are the host-ask subject's, unchanged.
   const hostSubject = createSetupHostSubject({
-    store: options.store,
-    approval: { mayDecide: async (approver, input) => approver.companyId === companyId && setupHostApproverAllows(await standing(approver.personId, input.project)), refusal: SETUP_HOST_NEEDS_ADMIN },
+    store: options.store, audit: options.audit,
+    approval: { mayDecide: async (approver, input) => approver.companyId === companyId && addressesChangeAllows(await standing(approver.personId, input.project)), refusal: SETUP_HOST_NEEDS_ADMIN },
   });
   // L4-EVC: the project's eval spend item, decided by a company owner or admin or the project's maintainer, read live inside the decision (eval-spend.ts `roleFor`).
   const evalMembers = deployedSessionMembers(companyId, options.people);

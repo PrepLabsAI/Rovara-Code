@@ -66,6 +66,8 @@ const ROWS = {
   "project.setup.approve_high": { company: OWNER_ADMIN, words: "Approve a high risk setup change" },
   "project.setup.reject": { company: OWNER_ADMIN, project: ["project_admin"], words: "Reject a setup change" },
   "project.setup.website": { company: OWNER_ADMIN, words: "Allow or refuse a website for a setup run" },
+  // NETWORK-B: a project's allowed addresses (add, remove, and Allow of an address a setup run asked for). The project's own administrator may too (owner decision 2026-11-30); this row is NOT `project.setup.website`, which also guards browser testing.
+  "project.addresses.change": { company: OWNER_ADMIN, project: ["project_admin"], words: "Allow, add or remove an address a project's machines may reach" },
   "project.test_env.approve_low": { company: OWNER_ADMIN, project: ["project_admin"], words: "Approve a low or medium risk test environment" },
   "project.test_env.approve_high": { company: OWNER_ADMIN, words: "Approve a high risk test environment" },
   // Company, people and connections (PR 2a). Each row's holders are copied from the site it replaced; the grid in tests/contract/capabilities-matrix.test.ts was written from those sites first.
@@ -107,6 +109,8 @@ const ROWS = {
   "project.members": { company: OWNER_ADMIN, project: ["project_admin"], words: "See and change a project's members" },
   "project.machine_size": { company: OWNER_ADMIN, project: ["project_admin"], words: "Choose a project's machine size" },
   "project.environment.save": { company: OWNER_ADMIN, project: ["project_admin"], words: "Save a project's environment" },
+  // SECRETS: a project's secrets. Names and status are read by anyone who may read the project (`project.read`); no row ever reads a value.
+  "project.secrets.write": { company: OWNER_ADMIN, project: ["project_admin"], words: "Set, replace or delete a project's secrets" },
   "project.known_failing": { company: OWNER_ADMIN, project: ["project_admin"], words: "Mark a check as already failing, or undo the mark" },
   "project.setup.skip": { company: OWNER_ADMIN, project: ["project_admin"], words: "Set a setup row aside, or say the project runs no evals" },
   // A company owner or admin who is not the project's administrator may change only the per-task budget (aws/project-settings.ts keeps that field check).

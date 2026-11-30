@@ -147,6 +147,6 @@ describe("the panel read on the deployed API", () => {
 describe("the hosted wiring", () => {
   it("core-engine-root wires the read from the install's saved-environments switch (hosted has no registry, so it stays off until that switch is on)", () => {
     const source = readFileSync(new URL("../../packages/broker/src/aws/core-engine-root.ts", import.meta.url), "utf8");
-    expect(source).toContain("savedEnv: { enabled: savedEnvEnabled(env) }");
+    expect(source).toContain("savedEnv: { enabled: savedEnvEnabled(env), deps:");
   });
 });

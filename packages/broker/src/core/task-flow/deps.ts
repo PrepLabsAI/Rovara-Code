@@ -284,6 +284,10 @@ export interface TaskFlowDeps {
    * asks for their credentials at `registry-credentials` (core/project-registries). Absent: the install serves none, and a project that declares registries is refused with a fixed sentence at its prepare.
    */
   projectRegistries?: ProjectRegistriesInstall | undefined;
+  /**
+   * SECRETS: where a project secret's value is read from, for the worker exchange at `project-secrets` (core/project-secrets/exchange.ts) and nothing else. Absent: the install serves none (no company-secrets role).
+   */
+  projectSecrets?: { read(orgId: OrgId, project: string, name: string): Promise<string | undefined> } | undefined;
   access: TaskAccess;
   /** Final delivery authority, independent of step admission. PARKED means the exact dispatch was durably paused; only an explicit owner retry resumes it. Local installs use their accepted owner authority. */
   deliveryAccess?: (deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord) => Promise<"ALLOWED" | "PARKED">;

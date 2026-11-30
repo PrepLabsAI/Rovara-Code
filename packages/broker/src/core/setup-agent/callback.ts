@@ -22,11 +22,12 @@ import { agentXError, change, when, type DocumentStore, type OrgId, type TestEnv
 import { taskKey } from "../task-flow/keys.js";
 import { SETUP_AGENT_WORKFLOW_MODE } from "./agent.js";
 import { finishSetupCommand, readSetupCommand, takeSetupCommand } from "./command.js";
-import { listHostAsks, approvedHostsOf, requestHostAsk } from "./host-ask.js";
+import { listHostAsks, requestHostAsk } from "./host-ask.js";
+import { readAddresses, readProjectProdDeny } from "../addresses/store.js";
 import { SETUP_JOURNAL_BATCH_MAX, appendSetupJournal } from "./journal.js";
 import { recordEvalDiscovery, type EvalDiscoveryLogEvent } from "./eval-discovery.js";
 import { recordEvalDependencyList, type EvalDependencyListLogEvent } from "./eval-dependency-list.js";
-import { recordRepoResult, startLinesFor } from "../environment/session.js";
+import { recordRepoResult, startLinesFor, type RepoResultDeps } from "../environment/session.js";
 import { recordLocations } from "../environment/session-locations.js";
 import { recordRunImage } from "../environment/session-carry.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
@@ -50,6 +51,8 @@ export interface SetupAgentCallbackDeps {
   standInObjects?: FixtureObjectPort | undefined;
   /** SESSION-1: the scan of one repository of a project through SCAN's memo, for assigning the sources of a repository's row. Absent or failing: every line reads as the agent's. */
   scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
+  /** SAVE: saves a repository's row as its next revision when the row is clean (core/environment/auto-save.ts), right after the row is stored. Absent: nothing is saved by Rovara. */
+  autoSave?: RepoResultDeps["autoSave"];
   /** Fixed-word log lines (the eval discovery's); never the body. */
   log?: ((entry: { event: EvalDiscoveryLogEvent | EvalDependencyListLogEvent; reason?: string }) => void) | undefined;
 }
@@ -113,6 +116,11 @@ async function noteSetupRunSeen(deps: Pick<SetupAgentCallbackDeps, "store" | "no
   await deps.store.update({ key: taskKey(run.taskId), ops: [change.set("setupAgentSeenAt", new Date(deps.now()).toISOString())], condition: when.present() }).catch(() => undefined);
 }
 
+/** NETWORK-B: the production deny list that refuses an ask without a card: the host's own when it wired one, else the project's own (its approved test environment). A list that cannot be read leaves the ask to the Allow, which reads it again and fails closed. */
+async function askProdDeny(deps: SetupAgentCallbackDeps, run: { orgId: OrgId; project: string }): Promise<TestEnvProdDeny | undefined> {
+  try { return await (deps.prodDeny?.(run.project) ?? readProjectProdDeny(deps.store, run.orgId, run.project, deps.now())); } catch { return undefined; }
+}
+
 /** Handles one setup callback. Throws CALLBACK_FORBIDDEN for an operation that is not a running setup run, CONFIG_INVALID for a body that is not one of its shapes. */
 export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, operation: SetupAgentOperation, rawBody: unknown): Promise<object> {
   const run = await setupRunOfOperation(deps, operation);
@@ -129,8 +137,8 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
     case "journal":
       return appendSetupJournal(table, run, body.entries);
     case "host": {
-      const projectDomains = [...(deps.installDomains?.() ?? []), ...(await approvedHostsOf(table, run.orgId, run.project))];
-      const prodDeny = await deps.prodDeny?.(run.project).catch(() => undefined);
+      const projectDomains = [...(deps.installDomains?.() ?? []), ...((await readAddresses(table.store, run.orgId, run.project)).addresses.map((entry) => entry.host))];
+      const prodDeny = await askProdDeny(deps, run);
       // Who typed the command that hit the website, from the broker's own stored command of THIS run (a place that is not this run's, or a command not yet handed over, names nobody).
       const via = body.viaCommandSeq === undefined ? undefined : await readSetupCommand(table, run, body.viaCommandSeq);
       const typedBy = via !== undefined && via.state !== "queued" ? via.by : undefined;
@@ -151,7 +159,7 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
     case "eval_dry_run":
       return await recordEvalDependencyList({ ...table, ...(deps.log === undefined ? {} : { log: deps.log }) }, run, body.list);
     case "repo_result":
-      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
+      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan, autoSave: deps.autoSave }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "image":
       return await recordRunImage({ store: deps.store }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "locations":

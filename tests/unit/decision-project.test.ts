@@ -29,10 +29,11 @@ const ITEMS: Record<DecisionKind, DecisionItem> = {
   second_review_notice: { ...base("srn1"), kind: "second_review_notice", message: "The second-opinion model your company chose no longer qualifies." },
   approve_fixture_set: { ...base("fxs1"), kind: "approve_fixture_set", dependency: "payments-api", origin: "recorded", entries: 4, faults: 1, scanClean: true, schemaSynth: false, firstFromTestAccount: false },
   approve_request: { ...base("spr_aaaaaaaaaaaaaaaaaaaa", { openPath: "/app/decisions/approve_request/spr_aaaaaaaaaaaaaaaaaaaa" }), kind: "approve_request", prefix: "spr" },
+  setup_ask: { ...base("ask1", { openPath: "/app/projects/payments?tab=environment" }), kind: "setup_ask", need: "token", repo: "api", name: "NPM_TOKEN" },
 };
 const DEFAULT_RISK: Record<DecisionKind, DecisionRisk> = {
   approve_plan: "low", approve_requirements: "low", approve_design: "low", merge: "low", answer_question: "low", choose_checks: "low", approve_dependency: "medium", approve_e2e_plan: "medium",
-  review_feedback: "low", autofix_ask: "medium", approve_setting: "high", approve_spend: "low", approve_test_env: "medium", confirm_env_change: "medium", spec_choice: "low", fix_setup: "medium", setup_host: "medium", second_review_notice: "low", approve_fixture_set: "medium", approve_request: "high",
+  review_feedback: "low", autofix_ask: "medium", approve_setting: "high", approve_spend: "low", approve_test_env: "medium", confirm_env_change: "medium", spec_choice: "low", fix_setup: "medium", setup_host: "medium", second_review_notice: "low", approve_fixture_set: "medium", approve_request: "high", setup_ask: "low",
 };
 const cardOf = (item: DecisionItem, locks = {}) => {
   const result = cardOfItem(item, locks);
@@ -57,6 +58,29 @@ describe("every touchpoint becomes a card", () => {
     const projection = projectDecisionCards(Object.values(ITEMS));
     expect(projection.dropped).toBe(0);
     expect(projection.cards).toHaveLength(DECISION_KINDS.length - 1); // requirements + design of one task are one card
+  });
+});
+
+describe("a setup ask (what Get ready needs from a person)", () => {
+  const ask = ITEMS.setup_ask as Extract<DecisionItem, { kind: "setup_ask" }>;
+  it("only opens the Environment tab: no approve, no reject, and the question is Code's fixed words", () => {
+    const card = cardOf(ask);
+    expect(card.actions).toEqual([{ kind: "open", label: "Open the environment", href: "/app/projects/payments?tab=environment", method: "GET" }]);
+    expect(card.recommended.action).toBe("open");
+    expect(card.rejectReasons).toEqual([]);
+    expect(card.question).toBe("A token for a private package registry is needed. Add it in the project's secrets, then run Get ready again.");
+    expect(card.evidence.map((chip) => `${chip.label}: ${chip.value}`)).toEqual(["Repository: api", "Needs: A package registry token", "Named: NPM_TOKEN"]);
+  });
+  it("says each need in its own words and leaves the name off when the run gave none", () => {
+    for (const need of ["token", "secret", "version", "choice"] as const) {
+      const card = cardOf({ ...ask, need, name: undefined });
+      expect(card.evidence).toHaveLength(2);
+      expect(card.question.length).toBeGreaterThan(20);
+    }
+    expect(new Set((["token", "secret", "version", "choice"] as const).map((need) => cardOf({ ...ask, need }).question)).size).toBe(4);
+  });
+  it("is dropped, never shown, when its link is not a path of this server", () => {
+    expect(cardOfItem({ ...ask, openPath: "https://evil.example/app/projects/x" })).toBeUndefined();
   });
 });
 

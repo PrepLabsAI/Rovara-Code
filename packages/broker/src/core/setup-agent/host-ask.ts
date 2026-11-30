@@ -6,20 +6,21 @@
 //   - hosts refused WITHOUT a card (`host-refusal.ts`), counted per run and kind;
 //   - the decision subject the approval gate decides: approving or refusing an ask is the owner's act, proved by the local page's session through the Approvers seam, bound to the ask as the owner saw it.
 //
-// An approved ask is a record, nothing more: it adds no authority of its own and changes no project. `approvedHostsOf` lists them, and the install's machines read that list when they start (the local worker's
-// website list); an approval never reaches a machine that is already running.
+// Allowing an ask puts the host on the project's allowed addresses (core/addresses/store.ts) in the SAME transaction as the decision, with an audit record; a machine that starts afterwards reads that list. A
+// machine that is already running keeps what it was given. The ask row itself only remembers the answer.
 //
 // Stored like Cloud's (all in the project's own partition unless said): `SETUP_HOST_ASK#<host>` the ask; `SETUP_HOST_OPEN_COUNT` the number of open asks (the cap); `SETUP_HOST_REFUSED#<task>#<kind>` the per-run
 // count of hosts refused without a card; and, in `SETUP_HOST_OPEN#<company>`, one index row per open ask so the cards of a whole company are one read.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
-  INDEX_EXPIRY_ATTRIBUTE, SetupHostSchema, agentXError, change, orgScoped, projectPk, queryAll, when,
-  type DocumentStore, type JsonValue, type OrgId, type Principal, type StoredDocument, type TestEnvProdDeny, type TransactItem,
+  INDEX_EXPIRY_ATTRIBUTE, AgentXError, SetupHostSchema, agentXError, change, orgScoped, projectPk, queryAll, when,
+  type AuditSink, type DocumentStore, type JsonValue, type OrgId, type Principal, type StoredDocument, type TestEnvProdDeny, type TransactItem,
 } from "@agentx/contracts";
 import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "../task-flow/keys.js";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "../decisions/approval-gate.js";
+import { stageAllow } from "../addresses/store.js";
 import { HOST_ASK_SK_PREFIX, SETUP_KEEP_SECONDS, hostAskKey, hostRefusedCountKey } from "./keys.js";
 import { SETUP_HOST_REFUSALS, hostAlreadyAllowed, refuseSetupHost, type SetupHostRefusal } from "./host-refusal.js";
 
@@ -113,11 +114,6 @@ export async function listOpenHostAsksOfCompany(table: Table, orgId: OrgId): Pro
     return live !== undefined && live.state === "open" && live.askedAt === indexed.data.askedAt && !rowExpired(live, nowMs) ? live : undefined;
   }));
   return found.filter((ask): ask is SetupHostAsk => ask !== undefined).sort((a, b) => b.askedAt.localeCompare(a.askedAt));
-}
-
-/** The hosts the owner approved for a project, for the install's machines to read when they start. An approval is a record: it reaches no machine that is already running. */
-export async function approvedHostsOf(table: Table, orgId: OrgId, project: string): Promise<string[]> {
-  return (await listHostAsks(table, orgId, project, ["approved"])).map((ask) => ask.host).sort();
 }
 
 /** How many hosts a run was refused without a card, by kind (a fixed vocabulary: the run's summary shows counts, never names). */
@@ -234,17 +230,6 @@ async function recountOpenAsks(table: Table, orgId: OrgId, project: string): Pro
   return (await table.store.update({ key: countKey(orgId, project), ops: [change.set("open", real)], condition: when.eq("open", seen) })).applied;
 }
 
-/** The owner takes an approved website back: the host reads as refused (and may be asked about again at once), so a machine that starts from now on does not reach it. A machine already running keeps its list. */
-export async function forgetApprovedHost(table: Table, orgId: OrgId, project: string, host: string, by: string): Promise<boolean> {
-  const at = new Date(table.now()).toISOString();
-  const written = await table.store.update({
-    key: hostAskKey(orgId, project, host.trim().toLowerCase()),
-    ops: [change.set("state", "refused"), change.set("decidedAt", at), change.set("decidedBy", by), change.set("expiresAt", at), change.set("refusalWords", "The owner took the approval back.")],
-    condition: when.and(when.eq("entityType", "SETUP_HOST_ASK"), when.eq("state", "approved")),
-  });
-  return written.applied;
-}
-
 // ---- the decision
 
 /** The subject kind the approval gate decides for a host ask. */
@@ -284,10 +269,26 @@ async function openAskBySubject(store: Pick<DocumentStore, "query">, orgId: OrgI
 }
 
 /**
+ * What approving an ask writes besides the ask row. The host is checked against the refusal list AGAIN (the list or the deny list may have changed since the ask), then Allow WORKS: the host goes on the project's
+ * list in the decision's own transaction (a lost race or a full list refuses the whole decision and the ask stays open). `stageAllow` applies the same rules as the person's route: AI model hosts, the project's production deny
+ * list (read there when this subject was wired none, as hosted is), public suffixes and shared cloud names. An ask is always an exact name, never a pattern.
+ */
+async function stageApproval(options: { store: DocumentStore; audit?: AuditSink | undefined; prodDeny?: ((project: string) => Promise<TestEnvProdDeny | undefined>) | undefined; sandboxDenied?: ((project: string) => readonly string[]) | undefined }, ask: SetupHostAsk, by: string, at: string): Promise<readonly TransactItem[]> {
+  const prodDeny = options.prodDeny === undefined ? undefined : await options.prodDeny(ask.project);
+  const refusal = refuseSetupHost(ask.host, prodDeny, options.sandboxDenied?.(ask.project));
+  if (refusal !== undefined) throw new SubjectRefusal("invalid", SETUP_HOST_REFUSAL_WORDS[refusal]);
+  try {
+    return (await stageAllow({ store: options.store, audit: options.audit }, { orgId: ask.orgId, project: ask.project, host: ask.host, via: "ask", by, at, prodDeny, sandboxDenied: options.sandboxDenied?.(ask.project) })).items;
+  } catch (error) {
+    throw error instanceof AgentXError && error.code === "CONFIG_INVALID" ? new SubjectRefusal("invalid", error.message.replace(/^CONFIG_INVALID: /u, "")) : error;
+  }
+}
+
+/**
  * The gate's subject for a host ask. Approving lets the install's machines reach the host when they next start; refusing keeps the host out for a week. It decides nothing about the project's code. The owner is the
  * approver (Code's one company has one owner); a repository collaborator's comment is never one (`SubjectRefusal`). Both outcomes settle the ask, its index row and the open counter in the decision's transaction.
  */
-export function createSetupHostSubject(options: { store: DocumentStore; approval?: SetupHostApproval | undefined; prodDeny?: (project: string) => Promise<TestEnvProdDeny | undefined>; sandboxDenied?: ((project: string) => readonly string[]) | undefined }): DecisionSubject {
+export function createSetupHostSubject(options: { store: DocumentStore; /** The audit sink the address record's audit entry is staged with (absent: no entry). */ audit?: AuditSink | undefined; approval?: SetupHostApproval | undefined; prodDeny?: (project: string) => Promise<TestEnvProdDeny | undefined>; sandboxDenied?: ((project: string) => readonly string[]) | undefined }): DecisionSubject {
   return {
     kind: SETUP_HOST_KIND,
     async load(companyId, subjectId): Promise<LoadedSubject | undefined> {
@@ -322,10 +323,8 @@ export function createSetupHostSubject(options: { store: DocumentStore; approval
         { kind: "update", key: countKey(ask.orgId, ask.project), ops: [change.add("open", -1)], condition: when.gt("open", 0) },
       ];
       if (attempt.outcome === "approve") {
-        // The host is checked against the refusal list AGAIN: the list or the deny list may have changed since the ask.
-        const refusal = refuseSetupHost(ask.host, options.prodDeny === undefined ? undefined : await options.prodDeny(ask.project), options.sandboxDenied?.(ask.project));
-        if (refusal !== undefined) throw new SubjectRefusal("invalid", SETUP_HOST_REFUSAL_WORDS[refusal]);
-        return { ops: [change.set("state", "approved"), change.set("decidedAt", at), change.set("decidedBy", approver.personId)], extra: open, result: { host: ask.host, state: "approved" } };
+        const staged = await stageApproval(options, ask, approver.personId, at);
+        return { ops: [change.set("state", "approved"), change.set("decidedAt", at), change.set("decidedBy", approver.personId)], extra: [...open, ...staged], result: { host: ask.host, state: "approved" } };
       }
       if (attempt.outcome === "reject") {
         return {

@@ -68,6 +68,7 @@ import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type Machine
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { environmentRoute } from "./environment-routes.js";
+import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -2749,7 +2750,7 @@ async function checkedMachineSize(deps: DeveloperRouteDependencies, caller: Deve
 }
 
 /** ENVREC: `GET .../environment` (any member who may use the project) and `PUT .../environment/{repo}` (the project's administrator, or a live company owner or admin). */
-async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined): Promise<unknown> {
+async function routeEnvironment(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, rawRepo: string | undefined, tail?: "revisions" | "restore"): Promise<unknown> {
   try {
     const companyId = await resolveCompany(deps.companies, caller.developerId);
     const project = decodeClientProjectName(rawProject);
@@ -2762,8 +2763,8 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
     try { repo = rawRepo === undefined ? undefined : decodeURIComponent(rawRepo); } catch { throw agentXError("NOT_FOUND", "repository not found"); }
     const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
     return await environmentRoute({
-      method: request.method === "PUT" ? "PUT" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
-      personId: caller.developerId, ...(request.method === "PUT" ? { body: jsonBody(request) } : {}),
+      method: request.method === "PUT" ? "PUT" : request.method === "POST" ? "POST" : "GET", store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, repositories, ...(repo === undefined ? {} : { repo }),
+      ...(tail === undefined ? {} : { tail }), personId: caller.developerId, ...(request.method === "PUT" || request.method === "POST" ? { body: jsonBody(request) } : {}),
       maySave: async () => {
         const membership = await deps.companies?.membershipOf?.(caller.developerId);
         if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.environment.save")) return true;
@@ -2773,6 +2774,36 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
   } catch (error) {
     if (error instanceof AgentXError) throw error;
     throw agentXError("RUNTIME_UNAVAILABLE", "The Environment is unavailable. Try again in a moment.");
+  }
+}
+
+/** The row `project.addresses.change` (its own row: NOT the website-approval row browser testing uses): a live owner or admin of THIS company, or this project's administrator, read now. */
+export async function mayChangeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, companyId: string | undefined, orgId: string, project: string): Promise<boolean> {
+  const membership = await deps.companies?.membershipOf?.(caller.developerId);
+  if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.addresses.change")) return true;
+  return grantMay(undefined, "project.addresses.change", { name: project, role: (await projectGrant(memberActions(deps), project, caller.developerId, orgId))?.role });
+}
+
+/** NETWORK-B: `GET .../addresses` (any member who may use the project), `POST .../addresses` and `POST .../addresses/remove` (a live company owner or admin, or the project's administrator). */
+async function routeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, action: "read" | "add" | "remove"): Promise<unknown> {
+  try {
+    const companyId = await resolveCompany(deps.companies, caller.developerId);
+    const project = decodeClientProjectName(rawProject);
+    const projects = await listProjects(deps, caller, companyId);
+    if (!projects.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
+    const orgId = requireNamedCompany(companyId);
+    const row = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, orgId, project) as { definition?: { network?: { allowedDomains?: unknown } } } | undefined;
+    const raw = row?.definition?.network?.allowedDomains;
+    const fileDomains = Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : [];
+    const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+    return await addressesRoute({
+      action, store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, fileDomains, personId: caller.developerId,
+      mayChange: () => mayChangeAddresses(deps, caller, companyId, orgId, project),
+      ...(action === "read" ? {} : { body: jsonBody(request) }),
+    });
+  } catch (error) {
+    if (error instanceof AgentXError) throw error;
+    throw agentXError("RUNTIME_UNAVAILABLE", "The project's allowed addresses are unavailable. Try again in a moment.");
   }
 }
 
@@ -2887,17 +2918,24 @@ async function forwardToCore(deps: DeveloperRouteDependencies, caller: Developer
 const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");
 
 /**
- * SCAN and SESSION-1: `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
+ * SCAN and SESSION-1 (and SAVE's `GET|POST .../environment/builds`): `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop`, `POST .../environment/session/skip` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
  * environment-session-routes.ts). A repository literally named "scan" or "session" is still `PUT .../environment/{repo}` (a different method, handled by routeEnvironmentPath).
  */
 function routeEnvironmentCorePath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|session(?:\/stop|\/journal)?)$/u.exec(url.pathname);
+  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|builds|session(?:\/stop|\/skip|\/journal)?)$/u.exec(url.pathname);
   if (match === null) return undefined;
   const tail = match[1]!;
   const get = request.method === "GET";
   const post = request.method === "POST";
-  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" ? post : get || post)) return undefined;
-  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : "The Get ready session is not available on this install.");
+  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" || tail === "session/skip" ? post : get || post)) return undefined;
+  return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : tail === "builds" ? "Saved machines are not available on this install." : "The Get ready session is not available on this install.");
+}
+
+/** SECRETS: `GET .../projects/{project}/secrets` and `PUT|DELETE .../secrets/{name}` are the core host's alone (core-host/project-secrets-routes.ts); the core checks the live standing and answers no value. */
+function routeProjectSecretsPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const match = /^\/v1\/dev\/projects\/[^/]+\/secrets(?:\/([^/]+))?$/u.exec(url.pathname);
+  if (match === null || (match[1] === undefined ? request.method !== "GET" : request.method !== "PUT" && request.method !== "DELETE")) return undefined;
+  return forwardToCore(deps, caller, request, "Project secrets are not available on this install.");
 }
 
 async function routeDeveloperProjectsList(deps: DeveloperRouteDependencies, caller: DeveloperCaller): Promise<unknown> {
@@ -2991,11 +3029,15 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   return result;
 }
 
-/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; any other method or shape is not this route's. */
+/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; SAVE: GET `.../{repo}/revisions` and POST `.../{repo}/restore`. Any other method or shape is not this route's. */
 function routeEnvironmentPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+))?$/u.exec(url.pathname);
-  if (match === null || (request.method === "GET") !== (match[2] === undefined) || !["GET", "PUT"].includes(request.method)) return undefined;
-  return routeEnvironment(deps, caller, request, match[1]!, match[2]);
+  const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+)(?:\/(revisions|restore))?)?$/u.exec(url.pathname);
+  if (match === null) return undefined;
+  const tail = match[3] as "revisions" | "restore" | undefined;
+  // `GET` is the project's view (no repository) or a repository's history; `PUT` saves one repository; `POST .../restore` puts an earlier revision back.
+  const served = tail === "revisions" ? request.method === "GET" : tail === "restore" ? request.method === "POST" : request.method === "GET" ? match[2] === undefined : request.method === "PUT" && match[2] !== undefined;
+  if (!served) return undefined;
+  return routeEnvironment(deps, caller, request, match[1]!, match[2], tail);
 }
 
 function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
@@ -3003,6 +3045,8 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (/^\/v1\/dev\/projects\/([^/]+)\/start-estimates$/u.test(url.pathname)) return routeStartEstimates(deps, caller, request);
   const machineSize = /^\/v1\/dev\/projects\/([^/]+)\/machine-size$/u.exec(url.pathname);
   if (machineSize !== null && (request.method === "GET" || request.method === "POST")) return routeMachineSize(deps, caller, request, machineSize[1]!);
+  const projectSecrets = routeProjectSecretsPath(deps, caller, request, url);
+  if (projectSecrets !== undefined) return projectSecrets;
   const environmentCore = routeEnvironmentCorePath(deps, caller, request, url);
   if (environmentCore !== undefined) return environmentCore;
   const environment = routeEnvironmentPath(deps, caller, request, url);
@@ -3030,9 +3074,20 @@ async function routePersonProjectRegistration(deps: DeveloperRouteDependencies, 
   return deps.registerPersonProject(caller.developerId, companyId, jsonBody(request));
 }
 
+/** NETWORK-B: the project's allowed-address rows (`GET`/`POST .../addresses`, `POST .../addresses/remove`); undefined for any other path. */
+function routeAddressesRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const found = /^\/v1\/dev\/projects\/([^/]+)\/addresses(\/remove)?$/u.exec(url.pathname);
+  if (found === null) return undefined;
+  const byMethod: Record<string, "read" | "add" | "remove" | undefined> = { GET: found[2] === undefined ? "read" : undefined, POST: found[2] === undefined ? "add" : "remove" };
+  const action = Object.hasOwn(byMethod, request.method) ? byMethod[request.method] : undefined;
+  return action === undefined ? undefined : routeAddresses(deps, caller, request, found[1]!, action);
+}
+
 function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const projectResponse = routeDeveloperProjectAndWorkspaceRequest(deps, caller, request, url);
   if (projectResponse !== undefined) return projectResponse;
+  const addressesResponse = routeAddressesRequest(deps, caller, request, url);
+  if (addressesResponse !== undefined) return addressesResponse;
   if (request.method === "PUT" && url.pathname === "/v1/dev/me/name") return setMyName(deps, caller, request);
   if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
   const lessonsResponse = routeDeveloperLessonsRequest(deps, caller, request, url);

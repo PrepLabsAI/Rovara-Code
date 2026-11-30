@@ -753,7 +753,7 @@ describe("production release pipeline", () => {
       const history = policyOf(roleMatch).find((statement) => statement.Sid === "RecordCodeHistory");
       expect(history?.Action).toEqual(["ssm:GetParameter", "ssm:PutParameter"]);
       expect(JSON.stringify(history?.Resource)).toContain(`parameter/agentx/release/code-history/${stage}`);
-      expect(policyOf(roleMatch).flatMap(actionsOf).filter((action) => action.startsWith("ssm:")).sort()).toEqual(["ssm:GetParameter", "ssm:PutParameter", "ssm:PutParameter"]);
+      expect(policyOf(roleMatch).flatMap(actionsOf).filter((action) => action.startsWith("ssm:")).sort()).toEqual(stage === "production" ? ["ssm:GetParameter", "ssm:GetParameter", "ssm:PutParameter", "ssm:PutParameter", "ssm:PutParameter"] : ["ssm:GetParameter", "ssm:PutParameter", "ssm:PutParameter"]); // production also reads and writes the machine image pin and the pending-bake setting (MACHINE-IMAGE); beta does it as its release role in the beta account
     }
   });
 
@@ -851,6 +851,7 @@ describe("production release pipeline", () => {
     expect(
       statements.filter((statement) => statement.Resource === "*").flatMap(actionsOf).sort(),
     ).toEqual([
+      "ec2:DescribeImages", // MACHINE-IMAGE: reads AMIs (no resource-level permission exists for it)
       "ecr:GetAuthorizationToken",
       "ecr:GetAuthorizationToken",
       "ecs:DescribeServices",
@@ -905,6 +906,11 @@ describe("beta release access (#1242, #1578)", () => {
       "EcrAuthorization",
       "ReleaseImageRepositories",
       "ReadReleaseStacks",
+      "StartMachineImageBake",
+      "ReadMachineImageBuilds",
+      "DescribeMachineImages",
+      "TagMachineImages",
+      "PinMachineImage",
       "BetaModelGatewayRepository",
       "BetaModelGatewayServiceReads",
       "BetaModelGatewayTaskDefinitionRead",
@@ -914,6 +920,7 @@ describe("beta release access (#1242, #1578)", () => {
     const actions = statements.flatMap((statement) => [statement.Action].flat());
     expect(actions.filter((action) => action === "*" || action.endsWith(":*"))).toEqual([]);
     expect(statements.filter((statement) => statement.Resource === "*").flatMap((statement) => [statement.Action].flat()).sort()).toEqual([
+      "ec2:DescribeImages",
       "ecr:GetAuthorizationToken",
       "ecs:DescribeServices",
       "ecs:DescribeTaskDefinition",

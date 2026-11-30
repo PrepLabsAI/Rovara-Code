@@ -27,6 +27,8 @@ import {
   projectUseRefusal,
   type ProjectDefinition,
   PREPARE_BEST_EFFORT_FEATURE,
+  PREPARE_PHASES_FEATURE,
+  PREPARE_PROJECT_SECRETS_FEATURE,
   PREPARE_EGRESS_S3_FEATURE,
   browserRunnerMissingWords,
   projectAllowedS3Hosts,
@@ -49,11 +51,12 @@ import type { TaskFlowDeps } from "./deps.js";
 import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project-registries/prepare.js";
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
-import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
+import { readEffectiveAddresses } from "../addresses/store.js";
+import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
-import { withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
+import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -511,17 +514,34 @@ function unusableEnvironmentWords(spec: OperationRecord["dispatch"], environment
   return unusable.length === 0 ? undefined : ENVIRONMENT_WORDS.strictUnusable(unusable);
 }
 
+/**
+ * SECRETS (S3): a setup line that names project secrets goes only to a worker that lists PREPARE_PROJECT_SECRETS_FEATURE. An older worker would refuse the whole payload (the field is strict) or run the line without its
+ * secret; either way the line must not run. So the operation ends here with fixed words (fail closed), the house pattern for every other prepare field that is "sent only to a worker that lists" it.
+ */
+export function projectSecretsRefusal(forWorker: object, features: readonly string[]): string | undefined {
+  if (features.includes(PREPARE_PROJECT_SECRETS_FEATURE)) return undefined;
+  const setup = (forWorker as { setup?: unknown }).setup;
+  const names = Array.isArray(setup) && setup.some((command) => Array.isArray((command as { secretNames?: unknown } | null)?.secretNames) && ((command as { secretNames: unknown[] }).secretNames.length > 0));
+  return names ? PROJECT_SECRET_WORDS.workerTooOld : undefined;
+}
+
+/** The project as the worker is sent it, or the sentence that ends the operation (a refusal that is already one stays; a setup that names secrets for a worker that cannot take them becomes one). */
+const withProjectSecretsGate = (forWorker: object | string, features: readonly string[]): object | string => (typeof forWorker === "string" ? forWorker : projectSecretsRefusal(forWorker, features) ?? forWorker);
+
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
   // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
   const environment = await environmentFor(deps, rebuild.workspace, definition);
   const unusable = unusableEnvironmentWords(spec, environment);
   if (unusable !== undefined) return unusable;
-  const forWorker = toWorker(withEnvironmentCommands(definition, environment));
+  const forWorker = withProjectSecretsGate(toWorker(withEnvironmentCommands(definition, environment)), features);
   if (typeof forWorker === "string") return forWorker;
   // A Get ready session's clone-only preparation installs the company's private packages (its install lines then run offline from that cache); every other read-only preparation carries no registries.
   const installs = prepareInstallsCompanyPackages(spec);
-  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true && !installs, companyOnly: installs, features,
+  // NETWORK-B: the registry host check reads the project's whole list (its file's addresses plus the exact hosts a person allowed; a PATTERN a person typed never satisfies it). The S3 lift reads the project's FILE only: no address
+  // typed or allowed here can be an S3 name (addresses refuse them), so a bucket host reaches a machine only through the project's own reviewed file.
+  const addresses = await readEffectiveAddresses(deps.store, deps.companyId, rebuild.workspace.projectName, definition.network?.allowedDomains, { exactOnly: true });
+  const registries = await registriesForPrepare({ project: { ...definition, network: { ...definition.network, allowedDomains: addresses } }, companyId: deps.companyId, install: deps.projectRegistries, readOnly: (spec.payload["readOnly"] === true && !installs) || (spec.payload["phase"] === "clone" && features.includes(PREPARE_PHASES_FEATURE)), companyOnly: installs, features,
     // A task's own start (best-effort setup, sent only to a worker that takes it) and a Get ready session go on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
     bestEffort: installs || (spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE)),
     onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });
@@ -561,6 +581,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   }
   // W-PREP: the task's own preparation in best effort goes only to a worker that lists the feature.
   withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
+  // START: the clone phase goes only to a worker that lists the phases (an older one prepares in one pass).
+  withoutUnsupportedPhase(spec.kind, payload, features, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.
   if (spec.kind === "prepare" && payload["evalHealth"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // The lessons the step is given are chosen now, from the lessons as they are at this moment (a lesson retired since the step was queued is not sent). A worker that does not list the feature gets none.
@@ -631,7 +653,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     if (project === undefined) return "the project revision this task was started on is gone";
     const repository = project.definition.repositories.find((candidate) => candidate.name === payload["repository"]);
     if (repository === undefined) return "the repository to push is not part of the project";
-    const forWorker = toWorker(withEnvironmentCommands(project.definition, await environmentFor(deps, workspace, project.definition)));
+    const forWorker = withProjectSecretsGate(toWorker(withEnvironmentCommands(project.definition, await environmentFor(deps, workspace, project.definition))), features);
     if (typeof forWorker === "string") return forWorker;
     payload = {
       ...payload,

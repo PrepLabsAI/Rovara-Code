@@ -8,7 +8,7 @@
 // decided, needs the confirmation page, or refused. Only a decided answer is recorded and reported as approved; a surface never says "Approved" for anything else.
 // Mounting is one call (routeDecisionCards).
 import {
-  DECISION_CARDS_MAX, DECISION_RUN_LIMIT_KINDS, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
+  DECISION_ALSO_PARAM, DECISION_CARDS_MAX, DECISION_KINDS, DECISION_KINDS_LATER, DECISION_RUN_LIMIT_KINDS, DecisionApproveBodySchema, DecisionCardIdSchema, DecisionOpenedBodySchema, DecisionRejectBodySchema, DecisionRequestChangesBodySchema, agentXError, approveReasonProblem, planChoicesProblem, spendUnreadableWords, type DecisionPlanAnswer,
   type DecisionAnswered, type DecisionCard, type DecisionCardsView, type DecisionEvidenceOpenedAnswer, type DecisionNeedsConfirmation, type DecisionRefusalReason, type DecisionRejectReason, type DecisionTab, type DecisionTabId,
 } from "@agentx/contracts";
 import { StatusReply } from "./status-reply.js";
@@ -21,7 +21,8 @@ export interface DecisionCaller { orgId: string; developerId: string }
 
 /** Where the pending items come from. `list` answers only what THIS caller may decide now (the source checks their live authority); a card that is not in it does not exist for them. */
 export interface DecisionSources<C extends DecisionCaller = DecisionCaller> {
-  list(caller: C): Promise<readonly DecisionItem[]>;
+  /** `wantedLater`: the kinds of `DECISION_KINDS_LATER` the listing will keep; a source skips the work for a later kind not in it (undefined: every kind is wanted). */
+  list(caller: C, wantedLater?: ReadonlySet<string>): Promise<readonly DecisionItem[]>;
   locks(caller: C): Promise<DecisionLocks>;
 }
 
@@ -106,16 +107,18 @@ export const DECISION_REFUSALS: Record<DecisionRefusalReason, { code: "FORBIDDEN
   spend_unreadable: { code: "MERGE_NOT_READY", message: spendUnreadableWords() },
 };
 
-async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C): Promise<Projection> {
-  const [items, locks] = await Promise.all([deps.sources.list(caller), deps.sources.locks(caller)]);
-  return projectDecisionCards(items, { locks });
+/**
+ * `also`: the kinds of `DECISION_KINDS_LATER` the client says it reads (`?also=`). A listing leaves out every later kind the client did not name, so a client built before a kind existed never receives a card it cannot place
+ * (its reader fails the whole list on one). Left out (`undefined`) means every kind: the routes that act on one named card.
+ */
+async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, also?: ReadonlySet<string>): Promise<Projection> {
+  const [items, locks] = await Promise.all([deps.sources.list(caller, also), deps.sources.locks(caller)]);
+  const later: readonly string[] = DECISION_KINDS_LATER;
+  return projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
 }
 
-/** UX2 slice 2 item 2: the caller's pending cards as Home counts them (id, kind, task): the one "needs you" count and Home's de-duplication read them. Only what THIS caller may decide now. */
-export async function pendingDecisionRefs<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C): Promise<Array<{ cardId: string; kind: string; taskId?: string }>> {
-  const projection = await project(deps, caller);
-  return projection.cards.filter((card) => card.status === "pending").map((card) => ({ cardId: card.id, kind: card.kind, ...(card.taskId === undefined ? {} : { taskId: card.taskId }) }));
-}
+/** Every `also` parameter, each a comma list (`?also=a,b` and `?also=a&also=b` both name a and b). */
+const alsoOf = (request: DecisionRequest): ReadonlySet<string> => new Set(request.searchParams.getAll(DECISION_ALSO_PARAM).flatMap((value) => value.split(",")).map((kind) => kind.trim()).filter((kind) => kind !== ""));
 
 interface Pending { card: DecisionCard; subject: Subject; tabs: DecisionTab[] | undefined; digest: string; projection: Projection }
 
@@ -176,6 +179,12 @@ function outcomeReply(cardId: string, outcome: PerformOutcome, withMerging = fal
   throw agentXError(refusal.code, refusal.message);
 }
 
+/** The card id when it reads and names a kind this server knows. The id pattern reads any kind word (an older client still lists a newer kind), but a server acts only on the kinds it knows: any other is a card that does not exist. */
+function knownCardId(raw: string): string | undefined {
+  const parsed = DecisionCardIdSchema.safeParse(raw);
+  return parsed.success && (DECISION_KINDS as readonly string[]).includes(parsed.data.slice(0, parsed.data.indexOf(":"))) ? parsed.data : undefined;
+}
+
 /** Handles the card routes; undefined for any other path (the caller goes on to its own routes). */
 export async function routeDecisionCards<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, request: DecisionRequest): Promise<StatusReply | undefined> {
   const match = PATH.exec(request.pathname);
@@ -183,7 +192,7 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
   const [, rawId, action] = match;
   if (rawId === undefined || action === undefined) {
     if (request.method !== "GET") return undefined;
-    const projection = await project(deps, caller);
+    const projection = await project(deps, caller, alsoOf(request));
     const cards = projection.cards.slice(0, DECISION_CARDS_MAX);
     const view: DecisionCardsView = { cards, total: projection.cards.length, tabs: {}, details: {}, digests: {}, dropped: projection.dropped, unconfirmed: projection.unconfirmed.slice(0, DECISION_CARDS_MAX) };
     for (const card of cards) {
@@ -197,9 +206,8 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
     return new StatusReply(200, view);
   }
   if (request.method !== "POST") return undefined;
-  const parsedId = DecisionCardIdSchema.safeParse(rawId.replace("/", ":"));
-  if (!parsedId.success) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
-  const cardId = parsedId.data;
+  const cardId = knownCardId(rawId.replace("/", ":"));
+  if (cardId === undefined) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
   const nowIso = (): string => new Date(deps.now()).toISOString();
   const who = { orgId: caller.orgId, developerId: caller.developerId };
 

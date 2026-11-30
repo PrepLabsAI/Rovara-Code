@@ -111,3 +111,11 @@ export function setupApproverAllows(standing: SetupApproverStanding | undefined,
 export function setupHostApproverAllows(standing: SetupApproverStanding | undefined): boolean {
   return isRecord(standing) && can(standingFor(standing), "project.setup.website").allowed;
 }
+
+/**
+ * Whether this person may change a project's allowed addresses: Allow or refuse an address a setup run asked for, add one, remove one (NETWORK-B). A company owner or admin, or the project's own administrator on THIS
+ * project (the standing carries the grant of the project asked about). Its own row, so browser testing (`setupHostApproverAllows`, owner or admin only) is not widened. Anything it does not know is a no.
+ */
+export function addressesChangeAllows(standing: SetupApproverStanding | undefined): boolean {
+  return isRecord(standing) && can(standingFor(standing), "project.addresses.change").allowed;
+}

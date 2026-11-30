@@ -33,20 +33,25 @@ type SuffixKind = "paste_site" | "link_shortener" | "tunnel" | "webhook_sink" | 
 const SUFFIXES: ReadonlyArray<readonly [SuffixKind, readonly string[]]> = [
   ["paste_site", ["pastebin.com", "paste.ee", "hastebin.com", "dpaste.org", "dpaste.com", "0bin.net", "rentry.co", "ix.io", "termbin.com", "transfer.sh", "file.io", "anonfiles.com", "gofile.io", "catbox.moe", "temp.sh", "wetransfer.com", "ntfy.sh"]],
   ["link_shortener", ["bit.ly", "t.co", "tinyurl.com", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "shorturl.at", "t.ly", "tiny.cc", "s.id", "rb.gy", "v.gd"]],
-  ["tunnel", ["ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev", "ngrok.dev", "trycloudflare.com", "loca.lt", "localtunnel.me", "serveo.net", "pagekite.me", "tunnelmole.net", "lhr.life", "localhost.run", "playit.gg", "portmap.io", "devtunnels.ms", "bore.pub", "zrok.io", "ts.net", "pinggy.io", "ngrok.com", "duckdns.org", "ddns.net", "no-ip.org", "no-ip.biz", "no-ip.com", "hopto.org", "zapto.org", "sytes.net", "myftp.org"]],
+  // NETWORK-B round 3: `github.dev` (Codespaces port forwards), `gitpod.io` and `stackblitz.io` run anyone's code and forward its ports to a public name: the same class as a tunnel.
+  ["tunnel", ["github.dev", "gitpod.io", "stackblitz.io", "ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev", "ngrok.dev", "trycloudflare.com", "loca.lt", "localtunnel.me", "serveo.net", "pagekite.me", "tunnelmole.net", "lhr.life", "localhost.run", "playit.gg", "portmap.io", "devtunnels.ms", "bore.pub", "zrok.io", "ts.net", "pinggy.io", "ngrok.com", "duckdns.org", "ddns.net", "no-ip.org", "no-ip.biz", "no-ip.com", "hopto.org", "zapto.org", "sytes.net", "myftp.org"]],
   ["webhook_sink", ["webhook.site", "requestbin.com", "requestbin.net", "pipedream.net", "interact.sh", "oast.fun", "oast.live", "oast.me", "oast.online", "oast.pro", "oast.site", "oastify.com", "burpcollaborator.net", "canarytokens.com", "beeceptor.com", "hookbin.com", "mockbin.org", "requestcatcher.com", "dnslog.cn", "ceye.io", "requestrepo.com"]],
   ["raw_storage", [
     "blob.core.windows.net", "storage.googleapis.com", "r2.cloudflarestorage.com", "r2.dev", "digitaloceanspaces.com", "backblazeb2.com", "wasabisys.com", "s3.amazonaws.com", "amazonaws.com.cn", "firebasestorage.googleapis.com",
     "web.app", "firebaseapp.com", "workers.dev", "pages.dev", "netlify.app", "vercel.app", "herokuapp.com", "glitch.me", "repl.co", "replit.dev",
     "cloudfront.net", "github.io", "azurewebsites.net", "fly.dev", "onrender.com", "surge.sh", "ipfs.io", "gitlab.io", "bitbucket.io", "appspot.com", "azurestaticapps.net",
+    // NETWORK-B: endpoints anyone can create in their own account (a container app, a Cloud Run service, a Cloud Function, a classic load balancer): the same class as a Lambda function URL.
+    "azurecontainerapps.io", "run.app", "cloudfunctions.net", "elb.amazonaws.com",
+    // NETWORK-B round 3: a Firebase realtime database anyone can write to, and a virtual machine anyone makes in Azure.
+    "firebaseio.com", "cloudapp.azure.com",
   ]],
   // A name that resolves to whatever address its first labels spell: a way to name any machine.
   ["ip_in_name", ["nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me", "vcap.me", "rbndr.us", "1u.ms"]],
 ];
 /** `raw.` and `gist.` of GitHub's user-content host: anyone's file (the host itself is a regex so the outbound inventory keeps its one owner for the name). */
 const GITHUB_USER_FILES = /^(?:raw|gist)\.githubusercontent\.com$/u;
-/** `<id>.lambda-url.<region>.on.aws`: a function URL anyone can create. */
-const LAMBDA_URL = /(?:^|\.)lambda-url\.[a-z0-9-]+\.on\.aws$/u;
+/** `<id>.lambda-url.<region>.on.aws`: a function URL anyone can create; `<id>.execute-api.<region>.amazonaws.com`: an API Gateway endpoint anyone can create. */
+const LAMBDA_URL = /(?:^|\.)(?:lambda-url\.[a-z0-9-]+\.on\.aws|execute-api\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?)$/u;
 /** Last labels that name no public website: they mean something only inside one network (or are reserved). */
 const PRIVATE_LAST_LABELS: ReadonlySet<string> = new Set(["localhost", "local", "internal", "lan", "arpa", "onion", "test", "example", "invalid", "corp", "localdomain", "intranet", "home", "svc"]);
 /** The cloud metadata name (the host itself and anything under it). */
@@ -56,6 +61,9 @@ const IP_IN_NAME = /(?:^|[.-])\d{1,3}([.-])\d{1,3}\1\d{1,3}\1\d{1,3}(?:$|[.-])/u
 const IPV4_ALL_DIGITS = /^[0-9.]+$/u;
 /** Plain host characters only, checked on the text AS GIVEN (before it is lower-cased: `K` with a Kelvin sign lower-cases to `k`). */
 const ASCII_HOST = /^[A-Za-z0-9.-]+$/u;
+
+/** Every suffix of the fixed never-allowed lists, flat (a wildcard over, or under, one of them covers a name that is never allowed). */
+export const NEVER_ALLOWED_SUFFIXES: readonly string[] = SUFFIXES.flatMap(([, suffixes]) => suffixes);
 
 const coveredBySuffix = (host: string, suffix: string): boolean => host === suffix || host.endsWith(`.${suffix}`);
 

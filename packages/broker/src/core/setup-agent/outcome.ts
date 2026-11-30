@@ -1,7 +1,7 @@
 // W-PREP: what the task's own preparation said about the project's setup (`TaskRecord.setupOutcome`, kept from the prepare result by `handlePrepareEnded`), read where it is used: the pull request's "Test setup" section,
 // the one-line task notice, and the auto-fix signal `setupFailedInTask`. Pure: it reads the stored record only, so no read fails a description or a task view.
 import { environmentGapLines, type EnvironmentPinRow } from "../environment/derive.js";
-import { PREPARE_BEST_EFFORT_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupOutcomePullRequestLine, type AutoFixFacts, type SetupOutcome } from "@agentx/contracts";
+import { PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_UNFINISHED_NOTICE, readSetupOutcomeOrUnfinished, setupFailedIn, setupOutcomePullRequestLine, type AutoFixFacts, type SetupOutcome } from "@agentx/contracts";
 
 /** Anything that carries the task's stored outcome (a task record, a view of one). */
 type WithOutcome = { setupOutcome?: SetupOutcome | undefined; environmentPin?: readonly EnvironmentPinRow[] | undefined };
@@ -45,3 +45,17 @@ export function withoutUnsupportedSetupMode(kind: string, payload: Record<string
   delete payload["setupMode"];
   log({ event: "prepare_best_effort_dropped_unsupported_worker" });
 }
+
+/**
+ * START: the preparation's `phase` field goes only to a worker that lists `prepare.phases.v1`, and only while the payload keeps its `setupMode` (the schema allows the field with nothing else). The drop is logged. An older worker then
+ * prepares in one pass and reports no pending install, so the task never waits for an install phase it was not sent. Only a preparation carries the field.
+ */
+export function withoutUnsupportedPhase(kind: string, payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (kind !== "prepare" || payload["phase"] === undefined) return;
+  if (features.includes(PREPARE_PHASES_FEATURE) && payload["setupMode"] !== undefined) return;
+  delete payload["phase"];
+  log({ event: "prepare_phases_dropped_unsupported_worker" });
+}
+
+/** START: the worker's clone phase says its install is still to run (`installPending: true` in the result); any other shape, and every older worker, reads as nothing pending. */
+export const installPendingOfResult = (result: unknown): { installPending?: true } => ((result as { installPending?: unknown } | undefined)?.installPending === true ? { installPending: true } : {});

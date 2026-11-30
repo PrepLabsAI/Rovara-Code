@@ -96,6 +96,8 @@ export interface ScanInput {
   issued: readonly IssuedTokenRecord[];
   /** Only files whose inode changed at or after this time (ms) are read; 0 reads everything. */
   changedSinceMs: number;
+  /** The shortest secret looked for (default: REGISTRY_TOKEN_MIN_LENGTH). A project secret is looked for from 8 characters, the shortest the redactor can hide. */
+  minLength?: number;
   /** Lower limits for a test; the real ones are SCAN_LIMITS. */
   limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>;
   /** Where an unfinished scan says why (a fixed code). Default: the worker's log. */
@@ -105,7 +107,7 @@ export interface ScanInput {
 /** True when a token is anywhere the agent can read; throws RegistryTokenLeakError when the search cannot finish (an unfinished search is not a clean one). */
 export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   const root = resolve(input.rootPath);
-  const forms = [...new Set(input.secrets.filter((secret) => secret.length >= REGISTRY_TOKEN_MIN_LENGTH).flatMap((secret) => e2eSecretSpellings(secret)).filter((form) => form.length >= 6))].map((form) => Buffer.from(form));
+  const forms = [...new Set(input.secrets.filter((secret) => secret.length >= (input.minLength ?? REGISTRY_TOKEN_MIN_LENGTH)).flatMap((secret) => e2eSecretSpellings(secret)).filter((form) => form.length >= 6))].map((form) => Buffer.from(form));
   if (forms.length === 0 && input.issued.length === 0) return false;
   const overlap = Math.max(1, ...forms.map((form) => form.length), ...input.issued.map((record) => record.length)) - 1;
   const skipped = new Set([...PRIVATE_ROOT_FOLDERS.map((name) => join(root, name)), ...input.skip.map((path) => resolve(path))]);

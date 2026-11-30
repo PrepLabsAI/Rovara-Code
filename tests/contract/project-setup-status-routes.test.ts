@@ -1345,12 +1345,20 @@ describe("what did not change", () => {
     // ENVREC, SCAN and SESSION-1 (rule D): the Environment rows (read, one repository's scan, the session's four, save) are additive, full access only; removing exactly those rows gives back the pins below.
     const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full",
       // SESSION-1: the Get ready session's four rows (start, read, stop, the journal).
-      "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "GET /v1/dev/projects/{project}/environment/session/journal full",
-      "PUT /v1/dev/projects/{project}/environment/{repo} full"];
+      "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "POST /v1/dev/projects/{project}/environment/session/skip full", "GET /v1/dev/projects/{project}/environment/session/journal full",
+      "PUT /v1/dev/projects/{project}/environment/{repo} full",
+      // SAVE: a repository's revisions and restore, and the project's builds and Rebuild now.
+      "GET /v1/dev/projects/{project}/environment/{repo}/revisions full", "POST /v1/dev/projects/{project}/environment/{repo}/restore full", "GET /v1/dev/projects/{project}/environment/builds full", "POST /v1/dev/projects/{project}/environment/builds full"];
     expect(rows.filter((row) => environmentRows.includes(row))).toEqual(environmentRows);
-    const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && !environmentRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
+    // SECRETS (rule D): the project secrets' three rows (list, save, delete) are additive, full access only; removing exactly those rows gives back the pins below.
+    const secretsRows = ["GET /v1/dev/projects/{project}/secrets full", "PUT /v1/dev/projects/{project}/secrets/{name} full", "DELETE /v1/dev/projects/{project}/secrets/{name} full"];
+    expect(rows.filter((row) => secretsRows.includes(row))).toEqual(secretsRows);
+    // NETWORK-B (rule D): the three allowed-address rows (read, add, remove) are additive, full access only; removing exactly those rows gives back the pins below.
+    const addressRows = ["GET /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses full", "POST /v1/dev/projects/{project}/addresses/remove full"];
+    expect(rows.filter((row) => addressRows.includes(row))).toEqual(addressRows);
+    const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && !addressRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 32);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 43);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);

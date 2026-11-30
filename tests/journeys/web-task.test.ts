@@ -2,11 +2,11 @@
 // A1-0 spike: journey 1 (QUICK path) on the real core, with the real-core proof. See briefs/arch-cleanup/A1-JOURNEY-TESTS-PLAN.md.
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { SessionActivityPageSchema } from "../../packages/contracts/src/index.js";
+import { PREPARE_PHASES_FEATURE, SessionActivityPageSchema, WORKER_INVOCATION_FEATURES } from "../../packages/contracts/src/index.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { createJourneyWorld, MAYA, type JourneyWorld } from "./harness/hosted-core.js";
 import { bearerRequest, writeCliSession } from "./harness/surviving.js";
-import { buildUntilPullRequest, hostReady, planFullToImplement, planUntilCard, startTask } from "./harness/task.js";
+import { buildUntilPullRequest, hostReady, planFullToImplement, planUntilCard, saveInstallLine, startTask } from "./harness/task.js";
 import { decide, fixUntilPush, openPullRequest, reviewRound } from "./harness/feedback.js";
 
 let world: JourneyWorld | undefined;
@@ -275,4 +275,106 @@ describe("journey 1: the web task, start to close", () => {
     expect(world.taskRow(taskId)!.workflow).toMatchObject({ stage: "IMPLEMENT" });
     world.proof.assertAllCore();
   }, 120_000);
+  // START (S2): a worker that lists the two phases. The task starts with the clone only; reading and planning run at once; the install runs while the person reads the plan; coding waits for it.
+  const opsOf = (w: JourneyWorld, taskId: string) => w.harness.db.find((row) => row.entityType === "OPERATION" && row.workspaceId === w.taskRow(taskId)!.workspaceId);
+  const workspaceOf = (w: JourneyWorld, taskId: string) => w.harness.db.find((row) => row.entityType === "WORKSPACE" && row.id === w.taskRow(taskId)!.workspaceId)[0]!;
+  const coding = (w: JourneyWorld, taskId: string) => opsOf(w, taskId).filter((row) => row.kind === "task" && row.workflowMode === "IMPLEMENT");
+
+  it("journey 1 (two phases, QUICK): clone, Understand, plan and check first; the install runs while the plan waits for its owner; coding starts when it ends, on the real worker, to the draft pull request", async () => {
+    world = await createJourneyWorld();
+    await saveInstallLine(world);
+    const taskId = await startTask(world);
+    const clone = await world.prepare(taskId, { phased: true });
+    expect(clone.payload, "the task starts with the clone phase only").toMatchObject({ setupMode: "best_effort", phase: "clone" });
+    expect(clone.manifest, "the real worker's clone phase leaves its install pending").toMatchObject({ complete: true, installPending: true });
+    expect(workspaceOf(world, taskId), "Understand already holds the workspace; the install waits").toMatchObject({ installPending: true });
+    await planUntilCard(world, taskId, { prepared: true });
+    // The plan waits for its owner and the install is on the machine meanwhile: no install ran before the reading steps, and nothing else holds the workspace.
+    expect(world.taskRow(taskId)!.workflow).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING" });
+    const install = await world.startInstall(taskId);
+    expect(install.invocation.payload).toMatchObject({ setupMode: "best_effort", phase: "install" });
+    expect(workspaceOf(world, taskId)).toMatchObject({ status: "BUSY", activeOperationId: install.invocation.operationId, installPending: true });
+    expect(opsOf(world, taskId).filter((row) => row.kind === "prepare"), "one clone and one install").toHaveLength(2);
+    // The person reads the plan and approves it while the install runs; coding is due and does not start.
+    expect(((await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { status: string }).status, "not starting, not failed").not.toMatch(/STARTING|FAILED/u);
+    await world.approvePlan(taskId);
+    await world.runJobs(30);
+    expect(coding(world, taskId), "no coding step while the install runs").toEqual([]);
+    // The install ends well (the real worker's install phase finishes the same clone): coding starts at once and the task goes on as always.
+    const finished = await install.complete();
+    expect(finished.status, JSON.stringify(finished.body)).toBe(200);
+    expect(workspaceOf(world, taskId)).not.toHaveProperty("installPending");
+    const pullRequest = await buildUntilPullRequest(world, taskId);
+    expect(pullRequest.draft).toMatchObject({ draft: true, state: "open" });
+    world.proof.assertAllCore();
+  }, 180_000);
+
+  it("journey 1 (two phases, FULL): the install runs while the requirements wait; the design plan, due when they are approved, waits behind it; then the same road to a draft pull request", async () => {
+    world = await createJourneyWorld();
+    await saveInstallLine(world);
+    const taskId = await startTask(world, { path: "FULL" });
+    const { approvals } = await planFullToImplement(world, taskId, { phased: true });
+    expect(approvals).toEqual(["REQUIREMENTS", "DESIGN", "IMPLEMENTATION_PLAN"]);
+    expect(opsOf(world, taskId).filter((row) => row.kind === "prepare"), "one clone and one install, however many documents").toHaveLength(2);
+    expect(workspaceOf(world, taskId)).not.toHaveProperty("installPending");
+    const pullRequest = await buildUntilPullRequest(world, taskId);
+    expect(pullRequest.draft).toMatchObject({ draft: true, state: "open" });
+    world.proof.assertAllCore();
+  }, 240_000);
+
+  it("journey 1 (two phases, install fails): the task reads setup failed with the install's own words, nothing is coded, and the workspace is released as a failed preparation is", async () => {
+    world = await createJourneyWorld();
+    await saveInstallLine(world);
+    const taskId = await startTask(world);
+    await world.prepare(taskId, { phased: true });
+    await planUntilCard(world, taskId, { prepared: true });
+    const install = await world.startInstall(taskId);
+    const failed = await install.complete({ fail: "the install ran out of disk space" });
+    expect(failed.status, JSON.stringify(failed.body)).toBe(200);
+    const view = (await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { status: string; failure?: { category: string; stage?: string; message: string } };
+    expect({ status: view.status, category: view.failure?.category, stage: view.failure?.stage }, "the stop a failed preparation has always been").toEqual({ status: "FAILED", category: "setup_failed", stage: "setup" });
+    expect(view.failure?.message).toContain("the install ran out of disk space");
+    expect(workspaceOf(world, taskId)).toMatchObject({ status: "PREPARATION_FAILED", activeOperationId: null });
+    await world.runJobs(120);
+    expect(coding(world, taskId), "nothing is coded on a workspace that never installed").toEqual([]);
+    world.proof.assertAllCore();
+  }, 120_000);
+
+  it("journey 5 (stop during the install): the Stop releases the machine and keeps the task; the next step starts the install again and the task goes on to the pull request", async () => {
+    world = await createJourneyWorld();
+    await saveInstallLine(world);
+    const taskId = await startTask(world);
+    await world.prepare(taskId, { phased: true });
+    await planUntilCard(world, taskId, { prepared: true });
+    const install = await world.startInstall(taskId);
+    const stopped = await world.maya("POST", `/v1/dev/tasks/${taskId}/cancel`, { requestId: randomUUID() });
+    expect(stopped.status, JSON.stringify(stopped.body).slice(0, 300)).toBe(200);
+    expect(opsOf(world, taskId).find((row) => row.id === install.invocation.operationId), "the install ended cancelled").toMatchObject({ status: "CANCELLED" });
+    expect(workspaceOf(world, taskId), "idle again, its install still pending").toMatchObject({ status: "READY", activeOperationId: null, installPending: true });
+    expect(((await world.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { status: string }).status, "a Stop is not a failure").not.toBe("FAILED");
+    // The person approves the plan: coding is due, the install starts again first (the worker resumes the same clone), and coding follows it.
+    await world.approvePlan(taskId);
+    const again = await world.startInstall(taskId);
+    expect(again.invocation.operationId).not.toBe(install.invocation.operationId);
+    expect(coding(world, taskId)).toEqual([]);
+    expect((await again.complete()).status).toBe(200);
+    const pullRequest = await buildUntilPullRequest(world, taskId);
+    expect(pullRequest.draft).toMatchObject({ draft: true, state: "open" });
+    world.proof.assertAllCore();
+  }, 180_000);
+
+  it("journey 1 (an older worker): a worker that does not list the phases is sent a one-pass preparation, and the task never waits for an install", async () => {
+    world = await createJourneyWorld({ world: { machines: { features: WORKER_INVOCATION_FEATURES.filter((feature) => feature !== PREPARE_PHASES_FEATURE) } } });
+    await saveInstallLine(world);
+    const taskId = await startTask(world);
+    const preparation = await world.prepare(taskId);
+    expect(preparation.payload).toMatchObject({ setupMode: "best_effort" });
+    expect(preparation.payload, "the older worker is never sent the field").not.toHaveProperty("phase");
+    await planUntilCard(world, taskId, { prepared: true });
+    await world.approvePlan(taskId);
+    expect(opsOf(world, taskId).filter((row) => row.kind === "prepare"), "one preparation, no install").toHaveLength(1);
+    const pullRequest = await buildUntilPullRequest(world, taskId);
+    expect(pullRequest.draft).toMatchObject({ draft: true, state: "open" });
+    world.proof.assertAllCore();
+  }, 180_000);
 });
