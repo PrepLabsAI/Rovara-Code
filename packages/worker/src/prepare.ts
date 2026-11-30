@@ -620,7 +620,7 @@ function assertSetupLeftNoSecret(secrets: ProjectSecretsInjection, stateRemoved:
  * would reach the agent. Like a private package registry, project secrets refuse such a project, before anything runs, in words a person can read.
  */
 function assertNoSecretsWithDevcontainer(hasDevcontainer: boolean, setup: ReadonlyArray<Pick<ProjectCommand, "secretNames">>): void {
-  if (hasDevcontainer && setup.some((command) => (command.secretNames?.length ?? 0) > 0)) throw new Error(PROJECT_SECRET_WORDS.devcontainer);
+  if (hasDevcontainer && setup.some((step) => (step.secretNames?.length ?? 0) > 0)) throw new Error(PROJECT_SECRET_WORDS.devcontainer);
 }
 
 /** The leak a registry session or the project secrets' guard found, the registry's first. */
