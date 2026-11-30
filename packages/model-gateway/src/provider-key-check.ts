@@ -24,8 +24,8 @@ export type ProviderKeyCheck = (provider: KeyCheckProvider, key: string) => Prom
 
 /** How long the test may take before it answers unavailable. */
 export const KEY_CHECK_TIMEOUT_MS = 10_000;
-/** Google's words for an invalid API key (read only to classify, never echoed). */
-const GOOGLE_KEY_INVALID = /API_KEY_INVALID|API key not valid|API key expired/iu;
+/** Google's words for an invalid API key (read only to classify, never echoed; learning-route.ts reads the same words). */
+export const GOOGLE_KEY_INVALID = /API_KEY_INVALID|API key not valid|API key expired/iu;
 const GOOGLE_BODY_BYTES = 4096;
 
 interface Probe { url: string; headers(key: string): Record<string, string>; classify(status: number, body: () => Promise<string>): Promise<KeyCheckResult> }
@@ -57,7 +57,7 @@ export function providerKeyCheck(options: { fetch?: typeof fetch; timeoutMs?: nu
     if (probe === undefined) return "unavailable";
     try {
       const response = await send(probe.url, { method: "GET", headers: { ...probe.headers(key), accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-      // The body is read only for Google's invalid-key words (bounded); otherwise it is drained so the connection is released.
+      // The body is read only for Google's invalid-key words (a small error answer, read whole under the same deadline and cut to GOOGLE_BODY_BYTES for the match); otherwise it is drained so the connection is released.
       let read = false;
       const body = async () => { read = true; try { return (await response.text()).slice(0, GOOGLE_BODY_BYTES); } catch { return ""; } };
       const result = await probe.classify(response.status, body);
