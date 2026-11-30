@@ -1033,7 +1033,7 @@
     "packages/worker/src/service-usage-record.ts": 42,
     "packages/worker/src/session-events.ts": 4,
     "packages/worker/src/setup-agent-run.ts": 96,
-    "packages/worker/src/setup-agent.ts": 70,
+    "packages/worker/src/setup-agent.ts": 66,
     "packages/worker/src/setup-dns-watch.ts": 4,
     "packages/worker/src/setup-draft.ts": 3,
     "packages/worker/src/setup-prove.ts": 1,
