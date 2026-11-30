@@ -50,7 +50,7 @@ describe("the broker's core root gives each company's flow a company-bound artif
     expect(b.designReview).toBeDefined();
     expect(a.designReview).not.toBe(b.designReview);
     expect(a.secondReview).not.toBe(b.secondReview);
-    expect(await a.autonomy!({ companyId: A } as never)).toEqual({ autonomy: "suggest", unreadable: true });
+    expect(await a.autonomy!({ companyId: A } as never)).toEqual({ autonomy: "prepare" }); // MARK-READY: a company that never saved its guardrails is on the default "prepare"
     expect(await a.autonomy!({ companyId: B } as never)).toEqual({ autonomy: "suggest", noCompany: true });
   });
 
