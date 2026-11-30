@@ -316,6 +316,28 @@ describe("repeated lines and check order (end to end, review round 3)", () => {
     expect((await readEnvironment(w.store, ORG, PROJECT, API)).revision?.revision).toBe(1);
     expect((await rowOf(w, run.taskId)).review?.items).toHaveLength(1);
   });
+  it("E8: no saved version; the scan holds `npm ci` once and the AI reports it twice: not auto-saved, the extra copy is listed as the AI's", async () => {
+    const w = await world({ autoSave: true, scan: scanOf(COMMIT_API) });
+    const { started: run } = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
+    await w.record(run.taskId, report("api", COMMIT_API, { install: [{ text: "npm ci" }, { text: "npm ci" }] }));
+    expect((await readEnvironment(w.store, ORG, PROJECT, API)).state).toBe("not_set_up");
+    expect((await rowOf(w, run.taskId)).review?.items).toMatchObject([{ kind: "added", area: "install", text: "npm ci", words: "Added by Rovara's AI: `npm ci`" }]);
+  });
+  it("E8b: a check reported twice is listed too, so the person is told why nothing saved", async () => {
+    const w = await world({ autoSave: true, scan: scanOf(COMMIT_API) });
+    const { started: run } = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
+    const unit = { id: "unit", label: "Unit tests", text: "npm test", kind: "test" };
+    await w.record(run.taskId, report("api", COMMIT_API, { checks: [unit, unit] }));
+    expect((await readEnvironment(w.store, ORG, PROJECT, API)).state).toBe("not_set_up");
+    expect((await rowOf(w, run.taskId)).review?.items).toMatchObject([{ kind: "added", area: "check", text: "npm test" }]);
+  });
+  it("SF-F: an extra copy of a saved line is worded as the AI's addition, not as 'saved earlier'", async () => {
+    const w = await world({ autoSave: true, scan: scanOf(COMMIT_API) });
+    await w.save("api", 0, ["npm ci"], [["unit", "npm test"]]);
+    const { started: run } = await startEnvironmentSession(w.deps, PROJECT, { requestId: REQUEST });
+    await w.record(run.taskId, report("api", COMMIT_API, { startedFrom: "record", install: [{ text: "npm ci" }, { text: "npm ci" }], checks: [{ id: "unit", label: "unit", text: "npm test" }] }));
+    expect((await rowOf(w, run.taskId)).review?.items).toMatchObject([{ kind: "added", words: "Added by Rovara's AI: `npm ci`" }]);
+  });
   it("E7: the AI reorders the saved checks: not auto-saved, listed as a change of order", async () => {
     const scan = scanOf(COMMIT_API, { checks: [{ id: "unit", label: "unit", text: "npm test", source: { kind: "ci", file: "ci.yml" } }, { id: "lint", label: "lint", text: "npm run lint", source: { kind: "ci", file: "ci.yml" } }] });
     const w = await world({ autoSave: true, scan });
