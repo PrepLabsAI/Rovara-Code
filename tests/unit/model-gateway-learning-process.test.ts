@@ -106,11 +106,13 @@ describe("gateway process: learning route", () => {
     const keys: LearningKeySource = { connected: async () => true, keyFor: async () => "k-123456" };
     const sweep = { sweepOpenHolds: async () => ({ swept: 0, already: 0, failed: 0, more: false }) };
     const meterOf = (tables: typeof LEARNING, combined = { meter: TABLES.meter, markers: TABLES.markers }) => Object.assign(new DynamoMeter({ db, tables, now: () => now, combinedCompany: combined }), sweep);
+    // The product meter is its own cap (PRODUCT-AI S2): combined for the overrun marker, but no company row of the agent meter.
+    const productMeterOf = (tables: typeof LEARNING) => Object.assign(new DynamoMeter({ db, tables, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers }, combinedCompanyRow: false }), sweep);
     const start = (deps: Record<string, unknown>) => startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, ...deps });
     await expect(start({ learning: { keys, meter: meterOf(LEARNING, { meter: "someone-elses-meter", markers: TABLES.markers }) } })).rejects.toThrow("learning meter must combine");
     await expect(start({ learning: { keys, meter: meterOf({ ...LEARNING, ledger: TABLES.ledger }) } })).rejects.toThrow("learning meter must have tables of its own");
     const PRODUCT = { meter: "gwp-meter", ledger: "gwp-ledger", markers: "gwp-markers" };
-    await expect(start({ product: { routes: { route: () => undefined }, meter: meterOf(PRODUCT), caps: { capsFor: async () => ({}) } }, learning: { keys, meter: meterOf({ ...LEARNING, meter: PRODUCT.meter }) } })).rejects.toThrow("learning meter must have tables of its own");
+    await expect(start({ product: { routes: { route: () => undefined }, meter: productMeterOf(PRODUCT), caps: { capsFor: async () => ({}) } }, learning: { keys, meter: meterOf({ ...LEARNING, meter: PRODUCT.meter }) } })).rejects.toThrow("learning meter must have tables of its own");
     // Its own tables, combined with this agent meter: starts.
     running.push(await start({ learning: { keys, meter: meterOf(LEARNING) } }));
   });
@@ -138,7 +140,7 @@ describe("gateway process: learning route", () => {
     const sweep = { sweepOpenHolds: async () => ({ swept: 0, already: 0, failed: 0, more: false }) };
     const meterOf = (tables: typeof LEARNING) => Object.assign(new DynamoMeter({ db, tables, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers } }), sweep);
     const start = (deps: Record<string, unknown>) => startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, ...deps });
-    const product = (tables: typeof LEARNING) => ({ routes: { route: () => undefined }, meter: meterOf(tables), caps: { capsFor: async () => ({}) } });
+    const product = (tables: typeof LEARNING) => ({ routes: { route: () => undefined }, meter: Object.assign(new DynamoMeter({ db, tables, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers }, combinedCompanyRow: false }), sweep), caps: { capsFor: async () => ({}) } });
     await expect(start({ product: product({ meter: "gwp-meter", ledger: TABLES.ledger, markers: "gwp-markers" }) })).rejects.toThrow("product meter must have tables of its own");
     await expect(start({ product: product({ meter: "gwp-meter", ledger: LEARNING.ledger, markers: "gwp-markers" }), learning: { keys, meter: meterOf(LEARNING) } })).rejects.toThrow("learning meter must have tables of its own");
   });

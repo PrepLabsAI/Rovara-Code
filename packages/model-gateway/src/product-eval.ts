@@ -375,7 +375,7 @@ export class ProductEvalStages {
     try { caps = await raced(context.caps.capsFor({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid }, signal), signal); } catch { return UNAVAILABLE; }
     // The reads above are bounded by the request's deadline; the writes below are not raced (their outcome must be known).
     if (signal.aborted) return UNAVAILABLE;
-    if (!validCaps(caps) || caps.companyMonth === undefined || caps.combinedCompanyMonth === undefined) return UNAVAILABLE;
+    if (!validCaps(caps) || caps.companyMonth === undefined) return UNAVAILABLE;
     const id = randomUUID();
     const now = this.#now(); const deadline = now + this.#stageMs;
     // The company's open-stage limit: a slot is taken (one conditional write, shared by every task) before any money moves, and
@@ -685,7 +685,7 @@ export class ProductEvalStages {
     const clock = Math.floor(this.#now() / 1000);
     const open = Number.MAX_SAFE_INTEGER;
     try {
-      return await context.meter.reserve({ scope: this.#meterScope(stage), caps: { task: open, projectMonth: open, companyMonth: open, combinedCompanyMonth: open }, estimateMicros: 0,
+      return await context.meter.reserve({ scope: this.#meterScope(stage), caps: { task: open, projectMonth: open, companyMonth: open }, estimateMicros: 0,
         overrun: overrun ?? { deadlineSeconds: clock + Math.floor(CALL_HARD_CEILING_MS / 1000), tokenExpiresSeconds: clock + TASK_TOKEN_SECONDS } });
     } catch { return { ok: false, reason: "busy" }; }
   }

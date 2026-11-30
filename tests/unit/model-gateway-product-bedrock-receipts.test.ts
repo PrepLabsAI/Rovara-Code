@@ -24,7 +24,7 @@ async function world(durable: boolean, estimated = false) {
   const wire = new WireDynamo([...Object.values(a), ...Object.values(p)], { namespaceTables: true });
   const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "TEST", secretAccessKey: "not-real" }), transport: wire.transport });
   const agent = durable ? new DynamoMeter({ db, tables: a, now: () => now }) : new InMemoryMeter(() => now);
-  const product = durable ? new DynamoMeter({ db, tables: p, combinedCompany: { meter: a.meter, markers: a.markers }, now: () => now }) : new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent as InMemoryMeter });
+  const product = durable ? new DynamoMeter({ db, tables: p, combinedCompany: { meter: a.meter, markers: a.markers }, combinedCompanyRow: false, now: () => now }) : new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent as InMemoryMeter, combinedCompanyRow: false });
   const kit = storeKit({ bedrockCheck: async (_cid, connection) => ({ result: "ok", models: Object.fromEntries([...Object.values(connection.models), ...(connection.productModels ?? [])].map(id => [id, "ready"])) }) });
   await kit.store.connect({ iss: claims.iss, cid: claims.cid, owner: PRODUCT_COMPANY_OWNER, requestId: crypto.randomUUID(), expectedRevision: 0, actor: admin, sourceId: "src_bedrock", provider: "bedrock", key: JSON.stringify({ scheme: "assume_role", roleArn: "arn:aws:iam::111111111111:role/RovaraBedrockInvoke-fixture", region: "us-west-2", models: { [alias]: model }, productModels: [embedding], allowGlobal: false }) });
   await kit.store.link({ iss: claims.iss, cid: claims.cid, owner: claims.pid, requestId: crypto.randomUUID(), expectedRevision: 0, actor: maintainer, sourceId: "src_link", companySourceId: "src_bedrock" });
@@ -47,7 +47,9 @@ for (const durable of [false, true]) {
       expect(rows.find(row => row.item === "project")).toMatchObject({ spentMicros: 4, reservedMicros: 0 });
       expect(rows.find(row => row.item === "person")).toBeUndefined();
       expect((await w.product.read({ ...scope, tid: "task_product" })).find(row => row.item === "person")?.spentMicros).toBe(0);
-      expect((await w.agent.read(scope)).find(row => row.item === "company")).toMatchObject({ spentMicros: 4, reservedMicros: 0 });
+      // The product spend is on the product meter's own company row; the agent meter's company row is untouched (PRODUCT-AI S2).
+      expect((await w.product.read({ ...scope, tid: "task_product" })).find(row => row.item === "company")).toMatchObject({ spentMicros: 4, reservedMicros: 0 });
+      expect((await w.agent.read(scope)).every(row => row.spentMicros === 0 && row.reservedMicros === 0)).toBe(true);
       expect(receipt.requesterId).toEqual(requester === undefined ? { state: "unavailable", reason: "not_measured" } : { state: "available", value: requester });
       if (durable) expect(w.wire.items(w.p.ledger).find(row => row.sk === `CALL#${receipt.callId}`)?.receipt).toEqual(receipt);
       expect(receipt.payer).toEqual({ kind: "project", id: "web", name: "web" });

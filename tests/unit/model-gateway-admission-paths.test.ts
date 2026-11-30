@@ -21,7 +21,7 @@ function meters(durable: boolean) {
   const wire = new WireDynamo([...Object.values(a), ...Object.values(p)], { namespaceTables: true });
   const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "TEST", secretAccessKey: "not-real" }), transport: wire.transport });
   const agent = durable ? new DynamoMeter({ db, tables: a, now: () => now }) : new InMemoryMeter(() => now);
-  const product = durable ? new DynamoMeter({ db, tables: p, combinedCompany: { meter: a.meter, markers: a.markers }, now: () => now }) : new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent as InMemoryMeter });
+  const product = durable ? new DynamoMeter({ db, tables: p, combinedCompany: { meter: a.meter, markers: a.markers }, combinedCompanyRow: false, now: () => now }) : new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent as InMemoryMeter, combinedCompanyRow: false });
   const grants = durable ? new DynamoReviewerGrants(db, a.markers, () => now) : new InMemoryReviewerGrants();
   return { agent, product, grants };
 }

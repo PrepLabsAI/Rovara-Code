@@ -13,7 +13,7 @@ import { GATEWAY_ENV } from "../../packages/model-gateway/src/deploy.js";
 import { readGatewayConfig, startServe, type RunningGateway, type ServeConfig } from "../../packages/model-gateway/src/process.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import {
-  ChatStreamToSse, createChatCompletionsTransport, fromChatCompletion, MAX_UPSTREAM_STREAM_BYTES, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_UPSTREAM, toChatCompletions,
+  ChatStreamToSse, createChatTransport, fromChatCompletion, MAX_UPSTREAM_STREAM_BYTES, OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_UPSTREAM, toChatCompletions,
 } from "../../packages/model-gateway/src/agent-openai.js";
 import { CompanyAgentAiSource, type AgentAiSource, type CompanyChatAi } from "../../packages/model-gateway/src/agent-ai.js";
 import type { CompanyKeyProvider, LearningKeySource } from "../../packages/model-gateway/src/learning-route.js";
@@ -22,6 +22,9 @@ import { answerOfferedModels, ANTHROPIC_KEY_AGENT_MODELS, OFFERED_CHAT_OFF, OFFE
 import { NotSentError, type ProviderRequest, type ProviderResponse, type ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { AGENT_CHAT_FEATURE, AGENT_CHAT_NOT_OFFERED, AGENT_KEY_MISSING, AGENT_KEY_REFUSED, AGENT_SOURCE_SWITCHED_OFF, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { UsageCollector } from "../../packages/model-gateway/src/usage.js";
+import { guardOpenAi } from "../../packages/model-gateway/src/learning-openai.js";
+import { guardOpenAiResponses } from "../../packages/model-gateway/src/product-openai.js";
+import { openRouterRows } from "./model-gateway-openrouter-rows.js";
 import { call, claims, jwk, kid, mint, now, scope, setup } from "./model-gateway-fixture.js";
 
 type Json = Record<string, unknown>;
@@ -334,7 +337,7 @@ describe("the Chat Completions transport", () => {
     const https = fakeHttps(200, [...toolStream({ cost: 0.001 })]);
     const key = keyOf(cidA, provider);
     const body = Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [{ role: "user", content: "x" }] }));
-    const response = await createChatCompletionsTransport(provider, https.request)({ body, headers: { "content-type": "application/json", "x-extra": "dropped" }, key, signal: new AbortController().signal, path: OPENAI_AGENT_UPSTREAM[provider].path });
+    const response = await createChatTransport(provider, { translate: true }, https.request)({ body, headers: { "content-type": "application/json", "x-extra": "dropped" }, key, signal: new AbortController().signal, path: OPENAI_AGENT_UPSTREAM[provider].path });
     expect(https.seen[0]!.options).toMatchObject({ hostname: OPENAI_AGENT_UPSTREAM[provider].host, port: 443, path: OPENAI_AGENT_UPSTREAM[provider].path, method: "POST", agent: false, rejectUnauthorized: true });
     expect(https.seen[0]!.options.headers).toEqual({ "content-type": "application/json", authorization: `Bearer ${key}`, "content-length": String(body.byteLength) });
     const sse = await drain(response);
@@ -354,14 +357,14 @@ describe("the Chat Completions transport", () => {
   }
   it.each(["openai", "openrouter"] as const)("%s: an error after the TLS handshake is a sent call; before it, not sent", async (provider) => {
     const input = { body: Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [] })), headers: {}, key: "x".repeat(20), path: OPENAI_AGENT_UPSTREAM[provider].path };
-    const after = createChatCompletionsTransport(provider, handshake(true))({ ...input, signal: new AbortController().signal });
+    const after = createChatTransport(provider, { translate: true }, handshake(true))({ ...input, signal: new AbortController().signal });
     await expect(after).rejects.toThrow("provider unavailable");
     await expect(after).rejects.not.toBeInstanceOf(NotSentError);
-    await expect(createChatCompletionsTransport(provider, handshake(false))({ ...input, signal: new AbortController().signal })).rejects.toBeInstanceOf(NotSentError);
+    await expect(createChatTransport(provider, { translate: true }, handshake(false))({ ...input, signal: new AbortController().signal })).rejects.toBeInstanceOf(NotSentError);
   });
   it("on the route: after the handshake the hold is charged; before it, $0", async () => {
     for (const [connected, charged] of [[true, true], [false, false]] as const) {
-      const r = route({ transport: () => createChatCompletionsTransport("openai", handshake(connected)) });
+      const r = route({ transport: () => createChatTransport("openai", { translate: true }, handshake(connected)) });
       const sink = await call(r.deps, anthropicBody, token());
       expect(sink.status).toBe(502);
       expect((await committedOf(r.meter)) > 0).toBe(charged);
@@ -370,7 +373,7 @@ describe("the Chat Completions transport", () => {
 
   it("never sends to any other path, or a body it did not build", async () => {
     const https = fakeHttps(200, []);
-    const transport = createChatCompletionsTransport("openai", https.request);
+    const transport = createChatTransport("openai", { translate: true }, https.request);
     const ok = Buffer.from(JSON.stringify({ model: MODEL, messages: [] }));
     for (const input of [{ body: ok, path: "/v1/other" }, { body: ok }, { body: Buffer.from("not json"), path: OPENAI_AGENT_UPSTREAM.openai.path }]) {
       await expect(transport({ ...input, headers: {}, key: "x".repeat(20), signal: new AbortController().signal })).rejects.toBeInstanceOf(NotSentError);
@@ -378,9 +381,54 @@ describe("the Chat Completions transport", () => {
     expect(https.seen).toEqual([]);
   });
 
+  // PRODUCT-AI S2: the one transport also serves learning, answers and the product route, with the provider's own bytes.
+  it.each(["openai", "openrouter"] as const)("%s, translate off: the same fixed host and path and headers, the provider's bytes untouched", async (provider) => {
+    const raw = [Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`), Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.001 } })}\n\n`), Buffer.from("data: [DONE]\n\n")];
+    const https = fakeHttps(200, raw);
+    const key = keyOf(cidA, provider);
+    const body = Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [{ role: "user", content: "x" }] }));
+    const response = await createChatTransport(provider, { translate: false }, https.request)({ body, headers: { "content-type": "application/json", "x-extra": "dropped" }, key, signal: new AbortController().signal, path: OPENAI_AGENT_UPSTREAM[provider].path });
+    expect(https.seen[0]!.options).toMatchObject({ hostname: OPENAI_AGENT_UPSTREAM[provider].host, port: 443, path: OPENAI_AGENT_UPSTREAM[provider].path, method: "POST", agent: false, rejectUnauthorized: true });
+    expect(https.seen[0]!.options.headers).toEqual({ "content-type": "application/json", authorization: `Bearer ${key}`, "content-length": String(body.byteLength) });
+    expect(await drain(response)).toEqual(Buffer.concat(raw));
+    // OpenRouter's reported cost is read on the way; OpenAI's answer carries none.
+    expect(response.reportedCostMicros?.()).toBe(provider === "openrouter" ? 1000 : undefined);
+    expect(response.reportedCostComplete?.() ?? false).toBe(provider === "openrouter");
+  });
+  it("the Responses path is OpenAI's alone, in pass-through mode alone; every provider refuses a path that is not its own", async () => {
+    const https = fakeHttps(200, []);
+    const input = { body: Buffer.from(JSON.stringify({ model: MODEL, input: "x" })), headers: {}, key: "x".repeat(20), signal: new AbortController().signal };
+    await createChatTransport("openai", { translate: false }, https.request)({ ...input, path: "/v1/responses" });
+    expect(https.seen[0]!.options).toMatchObject({ hostname: "api.openai.com", path: "/v1/responses" });
+    for (const [provider, translate, path] of [["openai", true, "/v1/responses"], ["openrouter", false, "/v1/responses"], ["openrouter", false, "/v1/chat/completions"], ["openai", false, "/api/v1/chat/completions"], ["openai", false, "/v1/models"]] as const) {
+      await expect(createChatTransport(provider, { translate }, https.request)({ ...input, path })).rejects.toBeInstanceOf(NotSentError);
+    }
+    expect(https.seen).toHaveLength(1);
+  });
+
+  // The regression the merge needs: every guard's own upstream path is one its provider's transport sends to, and nothing else is.
+  it("every checked call's path (learning and answers, product Chat, Responses, OpenRouter) is accepted by the one transport of its provider", async () => {
+    const limits = { maxOutputTokens: () => 4096 };
+    const headers = { "content-type": "application/json" };
+    const rows = await openRouterRows([{ id: "vendor/model" }], { now: 1_800_000_000_000 });
+    const checked = [
+      ["openai", guardOpenAi(Buffer.from(JSON.stringify({ model: "gpt-5", messages: [{ role: "user", content: "x" }] })), headers, limits)],
+      ["openai", guardOpenAi(Buffer.from(JSON.stringify({ model: "gpt-5", messages: [{ role: "user", content: "x" }] })), headers, limits, { provider: "openai", product: {} })],
+      ["openai", guardOpenAiResponses(Buffer.from(JSON.stringify({ model: "gpt-5", input: "x" })), headers, limits)],
+      ["openrouter", guardOpenAi(Buffer.from(JSON.stringify({ model: "vendor/model", messages: [{ role: "user", content: "x" }] })), headers, limits, { provider: "openrouter", product: { openRouter: rows } })],
+    ] as const;
+    for (const [provider, guarded] of checked) {
+      if (!guarded.ok) throw new Error(`guard refused: ${guarded.message}`);
+      const https = fakeHttps(200, [Buffer.from("{}")]);
+      await createChatTransport(provider, { translate: false }, https.request)({ body: guarded.bytes, headers: guarded.headers, key: "x".repeat(20), signal: new AbortController().signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) });
+      expect(https.seen).toHaveLength(1);
+      expect(https.seen[0]!.options).toMatchObject({ hostname: OPENAI_AGENT_UPSTREAM[provider].host, path: guarded.path });
+    }
+  });
+
   it("a refusal passes through untranslated for the route to classify", async () => {
     const https = fakeHttps(401, [Buffer.from("{\"error\":{\"message\":\"bad key\"}}")]);
-    const response = await createChatCompletionsTransport("openai", https.request)({ body: Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [] })), headers: {}, key: "x".repeat(20), signal: new AbortController().signal, path: OPENAI_AGENT_UPSTREAM.openai.path });
+    const response = await createChatTransport("openai", { translate: true }, https.request)({ body: Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [] })), headers: {}, key: "x".repeat(20), signal: new AbortController().signal, path: OPENAI_AGENT_UPSTREAM.openai.path });
     expect(response.status).toBe(401);
   });
 });

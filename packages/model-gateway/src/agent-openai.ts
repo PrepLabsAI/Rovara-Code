@@ -17,6 +17,7 @@ import type { ClientRequest } from "node:http";
 import { record, whole } from "./model-gateway-token.js";
 import { MAX_RESPONSE_BYTES, NotSentError, type ProviderResponse, type ProviderTransport } from "./provider.js";
 import { parseReportedCost, reportedCostFloor } from "./reported-cost.js";
+import { passthroughAnswer } from "./chat-passthrough.js";
 
 export type OpenAiAgentProvider = "openai" | "openrouter";
 /** The Chat Completions dialects: the two fixed providers and a company's own OpenAI-compatible endpoint (A3, endpoint-source.ts). */
@@ -431,16 +432,29 @@ export function bodyFacts(body: Uint8Array): { model: string; streaming: boolean
 
 const MAX_WHOLE_ANSWER = 10 * 1024 * 1024;
 
+/** The Responses API path (OpenAI only; the product route, product-openai.ts). */
+export const OPENAI_RESPONSES_PATH = "/v1/responses";
+/** The paths a provider's transport will send to, by mode. A request names one of these or nothing is sent. */
+const CHAT_PATHS: Readonly<Record<OpenAiAgentProvider, readonly string[]>> = Object.freeze({
+  openai: Object.freeze([OPENAI_AGENT_UPSTREAM.openai.path, OPENAI_RESPONSES_PATH]),
+  openrouter: Object.freeze([OPENAI_AGENT_UPSTREAM.openrouter.path]),
+});
 /**
- * The Chat Completions transport for `provider`: fixed host and path, TLS, one attempt, no redirect following; the key as a bearer
- * token. A 2xx answer is translated (streamed: ChatStreamToSse; whole: fromChatCompletion); any other status passes through for the
- * route's providerFailure (its body is read only to classify, never echoed). The response's reportedCostMicros is OpenRouter's cost.
+ * THE one OpenAI-style transport (the former createOpenAiTransport of the learning route is this with `translate: false`): fixed host
+ * per provider, only the provider's own paths (a request cannot name another), TLS, one attempt, no redirect following; the key as a
+ * bearer token and nothing else of the caller's headers. Any non-2xx status passes through for the route's providerFailure (its body is
+ * read only to classify, never echoed).
+ *   translate true  (the agent route, Chat Completions only): a 2xx answer is translated to Anthropic's (translatedAnswer); the
+ *                   response's reportedCostMicros is OpenRouter's cost.
+ *   translate false (learning, answers, product): the provider's own bytes, untouched (passthroughAnswer); OpenRouter's reported cost is read on the way.
  */
-export function createChatCompletionsTransport(provider: OpenAiAgentProvider, request: typeof https.request = https.request): ProviderTransport {
+export function createChatTransport(provider: OpenAiAgentProvider, options: { translate: boolean }, request: typeof https.request = https.request): ProviderTransport {
   const upstream = OPENAI_AGENT_UPSTREAM[provider];
+  const paths = options.translate ? [upstream.path] : CHAT_PATHS[provider];
   return async (input) => {
     if (input.signal.aborted) throw new NotSentError();
-    if (input.path !== upstream.path) throw new NotSentError();
+    const path = input.path;
+    if (path === undefined || !paths.includes(path)) throw new NotSentError();
     let facts: { model: string; streaming: boolean };
     try { facts = bodyFacts(input.body); } catch { throw new NotSentError(); }
     return new Promise((resolve, reject) => {
@@ -448,12 +462,12 @@ export function createChatCompletionsTransport(provider: OpenAiAgentProvider, re
       const fail = () => reject(connected ? new Error("provider unavailable") : new NotSentError());
       let call: ClientRequest;
       try {
-        call = request({ hostname: upstream.host, port: 443, path: upstream.path, method: "POST", agent: false, rejectUnauthorized: true, headers: { "content-type": "application/json", authorization: `Bearer ${input.key}`, "content-length": String(input.body.byteLength) } }, (response) => {
+        call = request({ hostname: upstream.host, port: 443, path, method: "POST", agent: false, rejectUnauthorized: true, headers: { "content-type": "application/json", authorization: `Bearer ${input.key}`, "content-length": String(input.body.byteLength) } }, (response) => {
           const status = response.statusCode ?? 0;
           const cancel = () => response.destroy();
           const raw = response as AsyncIterable<Uint8Array>;
           if (status < 200 || status >= 300) { resolve({ status, body: raw, cancel }); return; }
-          resolve(translatedAnswer(provider, facts, status, raw, cancel));
+          resolve(options.translate ? translatedAnswer(provider, facts, status, raw, cancel) : passthroughAnswer(provider, facts, status, raw, cancel));
         });
       } catch { reject(new NotSentError()); return; }
       const abort = () => { call.destroy(); fail(); };

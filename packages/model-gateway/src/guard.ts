@@ -22,30 +22,19 @@ export interface GuardFailure { ok: false; status: number; code: string; message
 export interface ModelLimitsSource { maxOutputTokens(provider: string, model: string): unknown }
 export interface GuardedRequest { ok: true; hasTools: boolean; inputBounded: boolean; usesPromptCache: boolean; images?: InlineImageBound; model: string; maxTokens: number; streaming: boolean; bytes: Buffer; headers: Readonly<Record<string, string>> }
 const bad = (): GuardFailure => ({ ok: false, status: 400, code: "invalid_request", message: "request not allowed" });
+/** A product call's model with no price row: no worst case to hold, so it is refused before any hold (PRODUCT-AI S2). */
+export const PRODUCT_MODEL_UNPRICED = "This model has no known price, so it can't be used for product AI calls yet.";
 export const tooLarge = (): GuardFailure => ({ ok: false, status: 413, code: "request_too_large", message: "the request is too large" });
+/** The model the request names: one of the token's own models, or (product route: the app names its own) any well-formed model name, to be priced below. */
+const modelNamed = (model: unknown, models: readonly string[], product: boolean): model is string => typeof model === "string" && (product ? /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u.test(model) : models.includes(model));
+/** A model with no price row: the product route says why; the agent route keeps its one fixed refusal. */
+const noPriceRow = (product: boolean): GuardFailure => product ? { ok: false, status: 400, code: "invalid_request", message: PRODUCT_MODEL_UNPRICED } : bad();
 const tool = (v: unknown): boolean => { const t = record(v); return t !== undefined && (t.type === undefined || t.type === null || (typeof t.type === "string" && TOOL_TYPES.has(t.type))); };
 const tools = (v: unknown): boolean => v === undefined || v === null || (Array.isArray(v) && v.every(tool));
-/** Anthropic-only port of Code local/model-proxy/providers.ts. Fixed refusal words replace echoed field names. */
-export function guardRequest(bytes: Buffer, headers: Readonly<Record<string, string | undefined>>, models: readonly string[], modelLimits: ModelLimitsSource): GuardedRequest | GuardFailure {
-  if (bytes.length > MAX_BODY_BYTES) return tooLarge();
-  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/iu.test(headers["content-type"] ?? "")) return bad();
-  if (Object.keys(headers).some((h) => h.startsWith("x-litellm-") || ["openai-organization", "openai-project", "x-api-key-override"].includes(h))) return bad();
-  if (Object.keys(headers).length > 64 || Object.entries(headers).reduce((total, [name, value]) => total + name.length + (value?.length ?? 0), 0) > 16384) return bad();
-  const beta = headers["anthropic-beta"];
-  if (beta !== undefined && (beta.length > 1024 || beta.split(",").some((s) => !ALLOWED_BETAS.has(s.trim())))) return bad();
-  let b: Record<string, unknown> | undefined;
-  try { b = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown); } catch { return bad(); }
-  if (b === undefined || Object.keys(b).some((k) => !FIELDS.has(k))) return bad();
-  if (typeof b.model !== "string" || !models.includes(b.model) || !Array.isArray(b.messages)) return bad();
-  if (b.max_tokens !== undefined && (!whole(b.max_tokens) || b.max_tokens < 1)) return bad();
-  if (b.stream !== undefined && typeof b.stream !== "boolean") return bad();
-  if (b.temperature !== undefined && (typeof b.temperature !== "number" || !Number.isFinite(b.temperature) || b.temperature < 0 || b.temperature > 1)) return bad();
-  const metadata = record(b.metadata);
-  if (b.metadata !== undefined && (metadata === undefined || Object.keys(metadata).some((k) => k !== "user_id") || (metadata.user_id !== undefined && typeof metadata.user_id !== "string"))) return bad();
-  if (!tools(b.tools)) return bad();
-  const choice = b.tool_choice;
-  if (choice !== undefined && choice !== null && !(typeof choice === "string" ? CHOICES.has(choice) : typeof record(choice)?.type === "string" && CHOICES.has(record(choice)!.type as string))) return bad();
-  // Single iterative traversal, one total item limit (including nested argument data). Never skip an unparsed suffix.
+/** What one walk over a request's messages and system found: whether every block has a provable bound, the inline images' bounds and whether a cache breakpoint is used. Undefined: refused as a whole. */
+interface Walked { inputBounded: boolean; images: InlineImageBound; imageCount: number; usesPromptCache: boolean }
+/** Single iterative traversal, one total item limit (including nested argument data). Never skip an unparsed suffix. */
+function walkRequest(b: Record<string, unknown>): Walked | undefined {
   type WalkKind = "message" | "block" | "payload";
   const stack: Array<{ value: unknown; kind: WalkKind }> = [{ value: b.messages, kind: "message" }, { value: b.system, kind: "block" }];
   let count = 0;
@@ -55,7 +44,7 @@ export function guardRequest(bytes: Buffer, headers: Readonly<Record<string, str
   // Inline cache breakpoints change the rate, not the byte-derived token ceiling.
   let usesPromptCache = Array.isArray(b.tools) && b.tools.some((value: unknown) => record(value)?.cache_control !== undefined);
   while (stack.length > 0) {
-    if (++count > MAX_BODY_ITEMS) return bad();
+    if (++count > MAX_BODY_ITEMS) return undefined;
     const { value: v, kind } = stack.pop()!;
     if (Array.isArray(v)) { for (const x of v) stack.push({ value: x, kind }); }
     else {
@@ -74,9 +63,9 @@ export function guardRequest(bytes: Buffer, headers: Readonly<Record<string, str
       }
       if (kind !== "payload") {
         if (Object.hasOwn(r, "cache_control")) usesPromptCache = true;
-        if (Object.hasOwn(r, "tools") && !tools(r.tools)) return bad();
-        if (r.type === "tool_addition" && (record(r.tool)?.type !== "tool_definition" || !tool(record(r.tool)?.definition))) return bad();
-        if (r.type === "tool_definition" && !tool(r.definition)) return bad();
+        if (Object.hasOwn(r, "tools") && !tools(r.tools)) return undefined;
+        if (r.type === "tool_addition" && (record(r.tool)?.type !== "tool_definition" || !tool(record(r.tool)?.definition))) return undefined;
+        if (r.type === "tool_definition" && !tool(r.definition)) return undefined;
       }
       for (const [k, x] of Object.entries(r)) {
         if (k === "cache_control") continue; // Cache policy is not an input content block.
@@ -87,9 +76,41 @@ export function guardRequest(bytes: Buffer, headers: Readonly<Record<string, str
       }
     }
   }
+  return { inputBounded, images, imageCount, usesPromptCache };
+}
+/**
+ * Anthropic-only port of Code local/model-proxy/providers.ts. Fixed refusal words replace echoed field names.
+ * `options.product` (the product route, PRODUCT-AI S2): the app names its own model, so there is no token `mdl` list; the model must have an
+ * anthropic price row (its output limit is the hold's bound), else it is refused before any hold. Everything else (custom tools only, the
+ * beta list, the inline-image bound) is the same.
+ */
+export function guardRequest(bytes: Buffer, headers: Readonly<Record<string, string | undefined>>, models: readonly string[], modelLimits: ModelLimitsSource, options: { product?: true } = {}): GuardedRequest | GuardFailure {
+  if (bytes.length > MAX_BODY_BYTES) return tooLarge();
+  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/iu.test(headers["content-type"] ?? "")) return bad();
+  if (Object.keys(headers).some((h) => h.startsWith("x-litellm-") || ["openai-organization", "openai-project", "x-api-key-override"].includes(h))) return bad();
+  if (Object.keys(headers).length > 64 || Object.entries(headers).reduce((total, [name, value]) => total + name.length + (value?.length ?? 0), 0) > 16384) return bad();
+  const beta = headers["anthropic-beta"];
+  if (beta !== undefined && (beta.length > 1024 || beta.split(",").some((s) => !ALLOWED_BETAS.has(s.trim())))) return bad();
+  let b: Record<string, unknown> | undefined;
+  try { b = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown); } catch { return bad(); }
+  if (b === undefined || Object.keys(b).some((k) => !FIELDS.has(k))) return bad();
+  if (!modelNamed(b.model, models, options.product === true) || !Array.isArray(b.messages)) return bad();
+  if (b.max_tokens !== undefined && (!whole(b.max_tokens) || b.max_tokens < 1)) return bad();
+  if (b.stream !== undefined && typeof b.stream !== "boolean") return bad();
+  if (b.temperature !== undefined && (typeof b.temperature !== "number" || !Number.isFinite(b.temperature) || b.temperature < 0 || b.temperature > 1)) return bad();
+  const metadata = record(b.metadata);
+  if (b.metadata !== undefined && (metadata === undefined || Object.keys(metadata).some((k) => k !== "user_id") || (metadata.user_id !== undefined && typeof metadata.user_id !== "string"))) return bad();
+  if (!tools(b.tools)) return bad();
+  const choice = b.tool_choice;
+  if (choice !== undefined && choice !== null && !(typeof choice === "string" ? CHOICES.has(choice) : typeof record(choice)?.type === "string" && CHOICES.has(record(choice)!.type as string))) return bad();
+  const walked = walkRequest(b);
+  if (walked === undefined) return bad();
+  const { inputBounded, images, imageCount, usesPromptCache } = walked;
+  // The product route holds every call at a bound it can prove: a remote image, a document or any block it cannot bound is refused before any hold.
+  if (options.product === true && !inputBounded) return bad();
   let rowMax: unknown;
   try { rowMax = modelLimits.maxOutputTokens("anthropic", b.model); } catch { return bad(); }
-  if (!whole(rowMax) || rowMax < 1) return bad();
+  if (!whole(rowMax) || rowMax < 1) return noPriceRow(options.product === true);
   if (typeof b.max_tokens === "number" && b.max_tokens > rowMax) return bad();
   const maxTokens = b.max_tokens ?? rowMax;
   const streaming = b.stream === true;
