@@ -81,7 +81,7 @@ async function world() {
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const blobs = (await app.registry()).require("object-storage");
   /** A task of `companyId` started by `owner`, with a checked candidate (the fixture's digest), its recorded results and reviews, and (optionally) a kept pack. */
-  const taskOf = async (owner: DeployedCaller, companyId: string, pack?: EvidencePack, plan?: PlanDocument, ids: readonly [string, string] = ["readiness:0", "readiness:7"]) => {
+  const taskOf = async (owner: DeployedCaller, companyId: string, pack?: EvidencePack, plan?: PlanDocument, ids: readonly [string, string] = ["readiness:0", "readiness:7"], approved = true) => {
     const runtime = await app.runtimeFor(companyId);
     const { task } = await runtime.flow.start({ principal: owner.principal, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true });
     const record = (await readTask(runtime.flow.deps, task.taskId))!;
@@ -90,8 +90,9 @@ async function world() {
     const planObjectKey = `private/${record.ownerKey}/${record.workspaceId}/plan-v1.json`;
     if (planText !== undefined) await blobs.put(planObjectKey, Buffer.from(planText), { contentType: "application/json", metadata: {}, retention: "evidence-std" }, { overwrite: true });
     const artifacts = planText === undefined ? record.workflow!.artifacts : [{ id: "plan-v1", type: "plan", version: 1, sha256: createHash("sha256").update(planText, "utf8").digest("hex"), producer: "agentx-planner", objectKey: planObjectKey, createdAt: new Date().toISOString(), format: "structured" }];
+    const decisions = planText === undefined || !approved ? record.workflow!.decisions : [{ requestId: randomUUID(), workflowRevision: 1, decision: "APPROVE", actorId: record.ownerKey, actorRole: "TASK_OWNER", reason: "Approved", artifactDigest: (artifacts[0] as { sha256: string }).sha256, at: new Date().toISOString() }];
     const workflow = {
-      ...record.workflow!, artifacts, candidate: { digest: DIGEST, repositories: [] },
+      ...record.workflow!, artifacts, decisions, candidate: { digest: DIGEST, repositories: [] },
       checkPolicy: { required: [CHECK(ids[0], "pytest -q"), CHECK(ids[1], "npm run build")], optional: [], selectedOptionalIds: [], proposed: [] },
       verification: { candidateDigest: DIGEST, results: [{ checkId: ids[0], status: "PASS" }, { checkId: ids[1], status: "FAILED" }] },
       reviews: [{ role: "CRITIC", candidateDigest: DIGEST, status: "PASS", findings: [] }, { role: "SECURITY", candidateDigest: DIGEST, status: "FINDINGS", findings: [{ text: "x" }] }],
@@ -140,6 +141,9 @@ describe("GET /v1/dev/tasks/{id}/evidence on a core task", () => {
     const taskId = await w.taskOf(owner, FAKE_COMPANY, undefined, plan, ["required-1", "proposed-1"]);
     const items = body(await w.read(owner, taskId))["items"] as Array<{ id: string; criterionIds: string[] }>;
     expect(items.map((item) => [item.id, item.criterionIds])).toEqual([["check:0", []], ["check:1", ["1", "1.1"]], ["review:code", []], ["review:security", []]]);
+    // A plan nobody approved (a newer draft after a replan) ties nothing: its `proves` may name other checks than the ones that ran.
+    const draft = await w.taskOf(owner, FAKE_COMPANY, undefined, plan, ["required-1", "proposed-1"], false);
+    expect((body(await w.read(owner, draft))["items"] as Array<{ criterionIds: string[] }>).every((item) => item.criterionIds.length === 0)).toBe(true);
     // No plan to read: nothing is tied, and the answer is the same as before.
     expect(((body(await w.read(owner, await w.taskOf(owner, FAKE_COMPANY)))["items"]) as Array<{ criterionIds: string[] }>).every((item) => item.criterionIds.length === 0)).toBe(true);
   });

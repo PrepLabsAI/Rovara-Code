@@ -107,16 +107,18 @@ export function checkIdOfProofItem(itemCheckId: string, recordedCheckIds: readon
   return index === undefined ? undefined : recordedCheckIds?.[Number(index)];
 }
 
-/** Whether the proof's checks are the recorded results' checks: the worker writes an item for each of its checks, so for n recorded results the proof names `readiness:0` to `readiness:<n-1>`, no more and no fewer. */
-function proofMatchesRecorded(proof: TestProof, recordedCheckIds: readonly string[] | undefined): boolean {
+/** Whether the checks a worker wrote (a proof's items, a kept pack's checks) are the recorded results' checks: for n recorded results it names `readiness:0` to `readiness:<n-1>`, no more and no fewer. */
+export function readinessIdsMatch(ids: readonly string[], recordedCheckIds: readonly string[] | undefined): boolean {
   if (recordedCheckIds === undefined || recordedCheckIds.length === 0) return false;
   const indexes = new Set<number>();
-  for (const item of proof.items) {
-    const index = READINESS_ID.exec(item.checkId)?.[1];
+  for (const id of ids) {
+    const index = READINESS_ID.exec(id)?.[1];
     if (index !== undefined) indexes.add(Number(index));
   }
   return indexes.size === recordedCheckIds.length && [...indexes].every((index) => index < recordedCheckIds.length);
 }
+
+const proofMatchesRecorded = (proof: TestProof, recordedCheckIds: readonly string[] | undefined): boolean => readinessIdsMatch(proof.items.map((item) => item.checkId), recordedCheckIds);
 
 export const NOT_TESTED_REASONS = {
   claimNothingLinked: "no check or scenario names it",
@@ -131,11 +133,11 @@ export const NOT_TESTED_REASONS = {
 /** Why a plan check has no result: the owner removed it, or it could not run. */
 const notRunReason = (dropped: ReadonlySet<string>, checkId: string): string => (dropped.has(checkId) ? NOT_TESTED_REASONS.checkDropped : NOT_TESTED_REASONS.checkCouldNotRun);
 
-function flatClaims(claims: readonly PlanClaim[]): PlanClaim[] {
+export function flatClaims(claims: readonly PlanClaim[]): PlanClaim[] {
   return claims.flatMap((claim) => [claim, ...flatClaims(claim.children ?? [])]);
 }
 
-function leafIds(claim: PlanClaim): string[] {
+export function leafIds(claim: PlanClaim): string[] {
   const children = claim.children ?? [];
   return children.length === 0 ? [claim.id] : children.flatMap(leafIds);
 }
