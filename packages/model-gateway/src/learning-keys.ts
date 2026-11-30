@@ -8,7 +8,7 @@ import { parseEndpointConnect } from "./endpoint-source.js";
 import type { CompanyKeyProvider, LearningKeySource } from "./learning-route.js";
 import { LEARNING_KEY_PROVIDERS, type LearningKeyProvider, type ProductKeyStore } from "./product-keys.js";
 
-const connectable = (provider: CompanyKeyProvider): provider is LearningKeyProvider => LEARNING_KEY_PROVIDERS.some((p) => p === provider);
+const connectable = (provider: CompanyKeyProvider): provider is CompanyKeyProvider & LearningKeyProvider => LEARNING_KEY_PROVIDERS.some((p) => p === provider);
 
 export function storedLearningKeys(store: Pick<ProductKeyStore, "learningSource" | "companyBedrock" | "useKey" | "recordWarning">): LearningKeySource {
   return {
@@ -27,7 +27,7 @@ export function storedLearningKeys(store: Pick<ProductKeyStore, "learningSource"
       if (saved === undefined) return undefined;
       const text = await store.useKey(iss, cid, saved);
       if (text === undefined) return undefined;
-      const connection = parseEndpointConnect(text);
+      const connection = parseEndpointConnect(text, { project: false });
       if (connection === undefined) throw new Error("endpoint connection unreadable");
       return { sourceId: saved.sourceId, versionId: saved.versionId, models: connection.models };
     },

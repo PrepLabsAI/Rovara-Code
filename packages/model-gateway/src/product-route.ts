@@ -10,7 +10,7 @@ import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
 import type { ProductProvider, ProductSourceResolution } from "./product-keys.js";
 import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_SPENT_PATH, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
-import type { GatewayRoute, GatewaySink, ProductControl, ProductRouteResolver, RouteCall, RouteRefusal } from "./server.js";
+import { ENDPOINT_BUSY, ENDPOINT_REFUSED, type GatewayRoute, type GatewaySink, type ProductControl, type ProductRouteResolver, type RouteCall, type RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
 import { EVAL_VERTEX_PLACEHOLDER, guardVertex, parseVertexPath, type VertexPath, type VertexTarget } from "./product-vertex.js";
 import { parseStoredVertexCredential } from "./product-vertex-credential.js";
@@ -23,6 +23,10 @@ import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrock
 import { NotSentError } from "./provider.js";
 import { mountedWires, productWireOf, PRODUCT_WIRES, type ProductWire, type ProductWireTransports } from "./product-wires.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
+import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
+import { parseEndpointConnect, type EndpointConnection, type EndpointModel } from "./endpoint-source.js";
+import { OpenAiUsageCollector } from "./learning-openai.js";
+import { guardEndpointProduct, PRODUCT_ENDPOINT_PATH } from "./product-endpoint.js";
 
 /** What the route needs from the product key store (ProductKeyStore implements it). */
 export interface ProductKeySource {
@@ -76,6 +80,12 @@ export interface ProductRouteOptions {
    * Without it `/v1/product/bedrock/...` is 404.
    */
   bedrock?: { sessions: BedrockSessionSource; transport(region: string, credentials: CredentialSource): ProviderTransport };
+  /**
+   * AI-STORES V3-3: a project's own OpenAI-compatible address (product-endpoint.ts, endpointRoute below). `transport` is the endpoint transport for ONE
+   * checked target (endpoint-source.ts createEndpointTransport with the answer passed through): DNS checked on every call, pinned, no redirect.
+   * Without it `/v1/product/endpoint/...` is 404.
+   */
+  endpoint?: { transport(target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string): ProviderTransport };
 }
 /**
  * Every provider's own row of max output tokens from the price snapshot (the provider passes through: openai, openrouter, anthropic, gemini,
@@ -235,7 +245,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     const wire = productWireOf(path, query, wires);
     return wire === undefined ? undefined : { wire, provider: wire.provider };
   };
-  return {
+  return withEndpointRoute({
     caps: productCaps,
     // The maintenance pass releases expired stages from here when startServe is not given them separately.
     ...(options.evalStages === undefined ? {} : { evalStages: options.evalStages }),
@@ -401,5 +411,92 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         events: { sink: (real: GatewaySink) => { const out = new EvalEventSink(real); return Object.assign(out, { finish: (outcome: { completed: boolean; code?: string }) => out.close(outcome, callMeter?.settled()) }); } },
       };
     },
+  }, options, productCaps);
+}
+
+// ---- A project's own OpenAI-compatible address (AI-STORES V3-3) --------------------------------------------------------------
+/** Mounts the endpoint path in front of the route table: only when the install gave a transport, only POST path with no query and no eval scope (an endpoint call is never a stage call). */
+function withEndpointRoute<R extends ProductRouteResolver>(base: R, options: ProductRouteOptions, productCaps: CapsSource): R {
+  const mounted = options.endpoint;
+  if (mounted === undefined) return base;
+  const route: ProductRouteResolver["route"] = (path, query, headers) => {
+    if (path !== PRODUCT_ENDPOINT_PATH) return base.route(path, query, headers);
+    return query === "" && headers?.[EVAL_SCOPE_HEADER] === undefined ? endpointRoute(options, mounted, productCaps) : undefined;
+  };
+  return { ...base, route };
+}
+type EndpointState = { connection: EndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: EndpointModel; refused?: "address" | "busy" };
+/**
+ * The project's own address, before any hold: the sealed connection (resolve answers only the project's own source), opened and parsed as the store sealed
+ * it, and its address checked again by the same rules as at save (a refused address answers the fixed words, free). The name's DNS is checked per call by
+ * the transport. Nothing is held or sent when it is missing or unreadable.
+ */
+async function admitEndpoint(options: ProductRouteOptions, mounted: NonNullable<ProductRouteOptions["endpoint"]>, claims: TaskClaims, resolution: ProductSourceResolution): Promise<RouteRefusal | EndpointState> {
+  let text: string | undefined;
+  try { text = await options.keys.useKey(claims.iss, claims.cid, resolution); } catch { return unavailable; }
+  if (text === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
+  const connection = parseEndpointConnect(text);
+  if (connection === undefined) return unavailable;
+  const target = endpointTarget(connection.baseUrl);
+  if (target === undefined) return ENDPOINT_REFUSED;
+  const state = { connection, target } as EndpointState;
+  state.transport = mounted.transport(target, (reason) => { state.refused = reason; }, claims.cid);
+  return state;
+}
+/**
+ * One endpoint call's route (a fresh one per request, like the others): the same money core, meter, caps and words as the plain-token wires, on the
+ * project's OWN source only; the address and key stay in this call's memory. A model that stands for a catalog model is priced and logged as it
+ * (as the agent route's endpoint is); a typed price rides on the checked call.
+ */
+function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<ProductRouteOptions["endpoint"]>, productCaps: CapsSource): GatewayRoute {
+  let resolution: ProductSourceResolution | undefined;
+  let admitted: TaskClaims | undefined;
+  let state: EndpointState | undefined;
+  return {
+    get provider() { return state?.model?.catalog?.provider ?? "endpoint"; },
+    product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
+    // Every endpoint call is on the project's own saved key: checked after the call (spend-first).
+    get ownKey() { return resolution === undefined ? undefined : true as const; },
+    get chargeSource() { return resolution === undefined ? undefined : { source: { kind: "company_key" as const, id: resolution.sourceId, name: "Product endpoint", provider: "endpoint", connectionRevision: resolution.versionId }, billing: "external_provider" as const }; },
+    async admit(claims) {
+      admitted = claims;
+      try {
+        if (await options.overrun.isBlocked(claims.iss, claims.cid, claims.tid)) return { ok: false, status: 422, code: "budget_exceeded", message: PRODUCT_OVER_BY_ONE_CALL };
+        resolution = await options.keys.resolve(claims.iss, claims.cid, claims.pid, "endpoint");
+      } catch { return unavailable; }
+      if (resolution === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
+      // Company coding keys are never borrowed: only this project's own endpoint source (the store's `resolve` answers nothing else; this is the second lock).
+      if (notTheProjectsOwn(resolution, "endpoint", claims.pid)) { resolution = undefined; return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP }; }
+      const opened = await admitEndpoint(options, mounted, claims, resolution);
+      if ("ok" in opened) return opened;
+      state = opened;
+      return undefined;
+    },
+    guard(bytes, headers) {
+      if (state === undefined) return unavailableGuard;
+      const checked = guardEndpointProduct(bytes, headers, state.connection, state.target, options.modelLimits);
+      if (checked.ok) state.model = checked.registered;
+      return checked;
+    },
+    scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid }),
+    async caps(scope, _claims, signal): Promise<Caps | RouteRefusal> {
+      if (resolution === undefined || !separateCap(options.meter)) return unavailable;
+      return productCaps.capsFor(scope, signal);
+    },
+    // The key was opened with the address at admission (one sealed secret); an empty answer is "not sent" ($0).
+    async key() { return state?.connection.key ?? ""; },
+    transport: async (request) => { if (state === undefined) throw new NotSentError(); return state.transport(request); },
+    usage: () => new OpenAiUsageCollector("openai"),
+    failureBody: true,
+    // The address's own refusals (its DNS answered an address the guard refuses, or too many resolutions at once): nothing was sent, in fixed words that never repeat the address.
+    notSent: () => state?.refused === "address" ? ENDPOINT_REFUSED : state?.refused === "busy" ? ENDPOINT_BUSY : undefined,
+    providerFailure(status, body) {
+      if (status === 401 || status === 403) {
+        if (resolution !== undefined && admitted !== undefined) void options.keys.recordWarning(admitted.iss, admitted.cid, resolution, status).catch(() => undefined);
+        return { charged: false, refusal: { ok: false, status: 502, code: "product_key_refused", message: PRODUCT_KEY_REFUSED } };
+      }
+      return plainFailure("endpoint", status, body);
+    },
+    async overReservation(claims) { await options.overrun.block(claims.iss, claims.cid, claims.tid); },
   };
 }

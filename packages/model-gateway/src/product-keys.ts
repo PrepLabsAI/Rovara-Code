@@ -5,7 +5,7 @@
 // Ported rules (PARKED-F1-HANDOFF section 1, F1-d), re-shaped for one table:
 // - revisioned documents with fenced operations: request id + keyed fingerprint (F1-d L4), replay-safe;
 // - a 7-day recovery window on removal; AWSCURRENT/AWSPREVIOUS promotion on rotation;
-// - a project's source is ITS OWN (PRODUCT-AI S4): nothing is linked or borrowed from the company's documents, so a project's call opens
+// - a project's source is ITS OWN (PRODUCT-AI S4; AI-STORES V3-3: the same seven providers as Coding AI, `endpoint` by a company admin only): nothing is linked or borrowed from the company's documents, so a project's call opens
 //   only a key stored in that project's document. Nothing can be left half-written (F1-d M2 b): the seal happens before one
 //   all-or-nothing transaction, so a failure leaves no state and no pending marker.
 import { randomUUID } from "node:crypto";
@@ -24,21 +24,23 @@ export const PRODUCT_COMPANY_OWNER = "_company";
  */
 export const LEARNING_OWNER = "_learning";
 /**
- * The providers a company account in the learning document may be (learning-route.ts paths; Vertex learning is not connectable here).
- * "openrouter" and "endpoint" (DEC 254t) are used only by the agent route (`openrouter_key`, `custom_endpoint`); the learning route has no path for them.
+ * AI-STORES V3-3 (owner 2026-11-30): ONE provider list for both AI stores. Coding AI (the `_learning` document plus the `_company` Bedrock
+ * document, shown as one list) and Project AI (the project document) accept the same seven: Bedrock, Anthropic, OpenAI, OpenRouter, Gemini
+ * (AI Studio), Vertex, and an OpenAI-compatible address ("endpoint": LiteLLM and others). Which DOCUMENT holds which is the lists below.
+ * "openrouter" and "endpoint" (DEC 254t) are used by the agent route (`openrouter_key`, `custom_endpoint`); the learning route has no path for
+ * them. Gemini and Vertex serve lessons and a project's app calls; the agent route has no wire for them yet (V3-6).
  */
-export const LEARNING_KEY_PROVIDERS = ["anthropic", "openai", "gemini", "openrouter", "endpoint"] as const;
+export const AI_PROVIDERS = ["gemini", "vertex", "bedrock", "anthropic", "openai", "openrouter", "endpoint"] as const;
+export type ProductProvider = typeof AI_PROVIDERS[number];
+/** Every provider a stored document may name (the reader accepts all of them); which owner may WRITE which is the lists below. */
+export const PRODUCT_PROVIDERS = AI_PROVIDERS;
+/** The learning document (Coding AI): everything but Bedrock, which lives in the `_company` document (one Bedrock role claim per owner). */
+export const LEARNING_KEY_PROVIDERS = ["anthropic", "openai", "gemini", "vertex", "openrouter", "endpoint"] as const;
 export type LearningKeyProvider = typeof LEARNING_KEY_PROVIDERS[number];
-/** Every provider a stored document may name (the reader accepts all of them); which owner may WRITE which is the three lists below. */
-export const PRODUCT_PROVIDERS = ["gemini", "vertex", "anthropic", "openai", "bedrock", "openrouter", "endpoint"] as const;
-export type ProductProvider = typeof PRODUCT_PROVIDERS[number];
-/**
- * PRODUCT-AI S4: the providers a PROJECT document may hold (its app's own AI): the six wire providers. `endpoint` is company coding
- * only (owner 2026-11-29: not for app tests now).
- */
-export const PROJECT_PROVIDERS = ["gemini", "vertex", "bedrock", "openai", "openrouter", "anthropic"] as const;
-/** The `_company` document: what it accepted before S4 (Bedrock for the agents' own AI; Gemini and Vertex are unused since projects cannot link to them). */
-const COMPANY_PROVIDERS: readonly ProductProvider[] = ["gemini", "vertex", "bedrock"];
+/** A PROJECT document (Project AI): the same list. An `endpoint` is connected by a company admin only (`#check`, `rotate`). */
+export const PROJECT_PROVIDERS = AI_PROVIDERS;
+/** The `_company` document: Bedrock only (the agents' own AI). Old gemini or vertex rows in it still read; nothing new is written. */
+const COMPANY_PROVIDERS: readonly ProductProvider[] = ["bedrock"];
 const ALLOWED_PROVIDERS = (owner: string): readonly ProductProvider[] => owner === LEARNING_OWNER ? LEARNING_KEY_PROVIDERS : owner === PRODUCT_COMPANY_OWNER ? COMPANY_PROVIDERS : PROJECT_PROVIDERS;
 /**
  * DEC 238: the company document holds at most ONE Bedrock source (its agents' AI). A project connects its OWN role (for example a separate
@@ -387,7 +389,9 @@ export class ProductKeyStore {
   async connect(change: Change & { sourceId: string; provider: ProductProvider; key: string }): Promise<ProductKeysView> {
     this.#check(change);
     if (!PRODUCT_SOURCE_ID.test(change.sourceId) || !this.#providers.has(change.provider)) throw new ProductKeyError("invalid");
-    const secret = this.#secretOf(change.provider, change.key);
+    // AI-STORES V3-3: a custom address sends the app's prompts to any host, so only a company admin connects one (a maintainer connects the other six).
+    if (change.provider === "endpoint" && change.owner !== LEARNING_OWNER && change.actor.role !== "company_admin") throw new ProductKeyError("forbidden");
+    const secret = this.#secretOf(change.provider, change.key, change.owner);
     // No connection test configured: a Vertex connect is refused before anything else runs (no fingerprint, no KMS call).
     if (secret.vertex !== undefined && this.options.vertexCheck === undefined) throw new ProductKeyError("unavailable");
     if (secret.bedrock !== undefined && this.options.bedrockCheck === undefined) throw new ProductKeyError("unavailable");
@@ -421,7 +425,9 @@ export class ProductKeyStore {
       const source = doc.sources.find((s) => s.sourceId === change.sourceId);
       if (source === undefined) throw new ProductKeyError("not_found");
       if (source.currentVersion === undefined) throw new ProductKeyError("invalid");
-      const secret = this.#secretOf(source.provider, change.key);
+      // The address and key are replaced whole on a rotate: the same admin-only rule as connecting one.
+      if (source.provider === "endpoint" && change.owner !== LEARNING_OWNER && change.actor.role !== "company_admin") throw new ProductKeyError("forbidden");
+      const secret = this.#secretOf(source.provider, change.key, change.owner);
       // A changed role is claimed (refused when another company holds it) and the old one released at once: a replaced version
       // can't be restored, so the old role is free for its account's other uses.
       const claim = secret.bedrock === undefined ? [] : await this.#claimRole(change, secret.bedrock.roleArn, now);
@@ -539,12 +545,12 @@ export class ProductKeyStore {
 
   // ---- internals ----
   /** The text to seal: a Gemini key as given, a Vertex credential in its canonical form (only the fields the token flow needs). */
-  #secretOf(provider: ProductProvider, key: unknown): { text: string; vertex?: VertexCredential; bedrock?: BedrockConnection } {
+  #secretOf(provider: ProductProvider, key: unknown, owner: string): { text: string; vertex?: VertexCredential; bedrock?: BedrockConnection } {
     // Gemini (AI Studio), Anthropic and OpenAI (learning accounts) keys are one printable token.
     if (provider === "gemini" || provider === "anthropic" || provider === "openai" || provider === "openrouter") { if (!validTokenKey(key)) throw new ProductKeyError("invalid"); return { text: key }; }
     // DEC 254t (A3): a company's own endpoint, sealed whole (address, key and models): its address passes the SSRF guard's URL check here
     // and again, with DNS, on every call (endpoint-source.ts).
-    if (provider === "endpoint") { const c = parseEndpointConnect(key); if (c === undefined) throw new ProductKeyError("invalid"); return { text: serializeEndpointConnection(c) }; }
+    if (provider === "endpoint") { const c = parseEndpointConnect(key, { project: owner !== LEARNING_OWNER }); if (c === undefined) throw new ProductKeyError("invalid"); return { text: serializeEndpointConnection(c) }; }
     if (provider === "bedrock") {
       const bedrock = typeof key === "string" ? parseBedrockConnect(key) : undefined;
       if (bedrock === undefined) throw new ProductKeyError("invalid");

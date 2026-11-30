@@ -10,21 +10,23 @@ import { NotSentError } from "../../packages/model-gateway/src/provider.js";
 import { MAX_BODY_BYTES } from "../../packages/model-gateway/src/guard.js";
 import { PRODUCT_NOT_SET_UP } from "../../packages/model-gateway/src/product-route.js";
 import { call, mint, MemorySink } from "./model-gateway-fixture.js";
-import { change, cid, COMPANY, connected, geminiBody, geminiKey, iss, maintainer, pid, productCall, productGateway, productScope, storeKit, streamPath } from "./model-gateway-product-fixture.js";
+import { change, cid, connected, geminiBody, geminiKey, iss, maintainer, pid, productCall, productGateway, productScope, storeKit, streamPath } from "./model-gateway-product-fixture.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
 
 const code = async (p: Promise<unknown>) => { try { await p; return "ok"; } catch (e) { return e instanceof ProductKeyError ? e.code : `other:${String(e)}`; } };
 const DAY = 86_400_000;
+/** The Coding AI document stands in for "a company document" here: since AI-STORES V3-3 the `_company` document is Bedrock only. */
+const COMPANY = "_learning";
 
 /** A company Gemini source, and what an old release wrote for each project: a link record with no key of its own (`link` no longer exists, PRODUCT-AI S4). */
 async function companyWithOldLinks() {
   const kit = storeKit();
   const key = geminiKey();
   await kit.store.connect({ ...change(COMPANY, 0), sourceId: "src_shared", provider: "gemini", key });
-  await kit.store.connect({ ...change(COMPANY, 1), sourceId: "src_other", provider: "gemini", key: geminiKey() });
+  await kit.store.connect({ ...change(COMPANY, 1), sourceId: "src_other", provider: "openai", key: geminiKey() });
   const company = (await kit.store.view(iss, cid, COMPANY)).sources.find((c) => c.sourceId === "src_shared")!;
-  const companyDoc = [...kit.table.rows.keys()].find((k) => k.endsWith("#doc#_company"))!;
-  for (const project of ["web", "api"]) kit.table.rows.set(companyDoc.replace("#doc#_company", `#doc#${project}`), { version: 1, item: { sources: [{ sourceId: "src_link", provider: "gemini", connectedBy: maintainer.id, connectedAt: 1, updatedAt: 1, link: "src_shared", linkedAt: company.connectedAt }], removed: [] } });
+  const companyDoc = [...kit.table.rows.keys()].find((k) => k.endsWith("#doc#_learning"))!;
+  for (const project of ["web", "api"]) kit.table.rows.set(companyDoc.replace("#doc#_learning", `#doc#${project}`), { version: 1, item: { sources: [{ sourceId: "src_link", provider: "gemini", connectedBy: maintainer.id, connectedAt: 1, updatedAt: 1, link: "src_shared", linkedAt: company.connectedAt }], removed: [] } });
   return { kit, key };
 }
 
@@ -39,7 +41,7 @@ describe("F1-d M1 (after PRODUCT-AI S4): a company source serves no project; rem
     const before = await productCall(g0.deps);
     expect(before.status).toBe(404); expect(before.text()).toContain(PRODUCT_NOT_SET_UP); expect(g0.productCalls).toHaveLength(0);
     await kit.store.remove({ ...change(COMPANY, 2), sourceId: "src_shared" });
-    const row = [...kit.table.rows.entries()].find(([k]) => k.includes("#key#_company#src_shared#"))![1].item;
+    const row = [...kit.table.rows.entries()].find(([k]) => k.includes("#key#_learning#src_shared#"))![1].item;
     expect(row.stage).toBe("scheduled_deletion");
     expect(row.purgeAfter).toBe(Math.floor((1_800_000_000_000 + PRODUCT_RECOVERY_DAYS * DAY) / 1000));
     expect((await kit.store.view(iss, cid, COMPANY)).removed).toEqual([{ sourceId: "src_shared", provider: "gemini", recoverUntil: 1_800_000_000_000 + 7 * DAY }]);
@@ -105,9 +107,9 @@ describe("F1-d M2 (b): a failed write never blocks rotation of other sources", (
     await store.connect({ ...change(COMPANY, 0), sourceId: "src_a", provider: "gemini", key: geminiKey() });
     const rows = kit.table.rows.size;
     failSeal = true;
-    expect(await code(store.connect({ ...change(COMPANY, 1), sourceId: "src_b", provider: "gemini", key: geminiKey() }))).toBe("other:Error: kms down");
+    expect(await code(store.connect({ ...change(COMPANY, 1), sourceId: "src_b", provider: "openai", key: geminiKey() }))).toBe("other:Error: kms down");
     failSeal = false; failCommit = true;
-    expect(await code(store.connect({ ...change(COMPANY, 1), sourceId: "src_b", provider: "gemini", key: geminiKey() }))).toBe("stale");
+    expect(await code(store.connect({ ...change(COMPANY, 1), sourceId: "src_b", provider: "openai", key: geminiKey() }))).toBe("stale");
     expect(kit.table.rows.size).toBe(rows);
     failCommit = false;
     const view = await store.rotate({ ...change(COMPANY, 1), sourceId: "src_a", key: geminiKey() });

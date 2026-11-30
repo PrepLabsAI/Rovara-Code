@@ -101,16 +101,27 @@ function chatFieldsOk(b: Record<string, unknown>): boolean {
  * (default "openai": learning and answers, text only). `product` is the product route: inline data-URL images (bounded, never remote), and
  * for OpenRouter only the policy-checked request (listed priced models, usage accounting, a price cap, no fallbacks: openRouterRequest).
  */
-export interface OpenAiGuardOptions { provider?: OpenAiAgentProvider; product?: { openRouter?: OpenRouterRows } }
+/**
+ * `endpoint` (AI-STORES V3-3): a project's own OpenAI-compatible address (LiteLLM and others), the Chat Completions body forwarded to `path`. The model
+ * name is the one the admin registered (OPENAI_AGENT_MODEL shape, not OpenAI's own), the output ceiling is sent as `max_tokens` (what every gateway of
+ * this kind takes), and the limits source answers for the registered models (the catalog row's limit, or the default for a typed price).
+ */
+export interface OpenAiGuardOptions { provider?: OpenAiAgentProvider; product?: { openRouter?: OpenRouterRows }; endpoint?: { path: string } }
 /** openRouterRequest refused the body. Its policy takes string content only, so a part array or an image gets one fixed word; every other refusal keeps the generic one. */
 const unsentFailure = (body: Record<string, unknown>): GuardFailure => (Array.isArray(body.messages) && body.messages.some((m) => Array.isArray(record(m)?.content)) ? { ok: false, status: 400, code: "invalid_request", message: PRODUCT_OPENROUTER_TEXT_ONLY } : bad());
+/** What differs by provider (or a project's own address): the model name shape, whether the model needs a snapshot row, the output-ceiling field and the upstream path. */
+function wireOf(provider: OpenAiAgentProvider, endpoint: OpenAiGuardOptions["endpoint"]): { model: RegExp; rowRequired: boolean; ceilingField: "max_tokens" | "max_completion_tokens"; path: string } {
+  const ownOpenAi = provider === "openai" && endpoint === undefined;
+  return { model: ownOpenAi ? /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u : OPENAI_AGENT_MODEL, rowRequired: ownOpenAi, ceilingField: ownOpenAi ? "max_completion_tokens" : "max_tokens", path: endpoint?.path ?? OPENAI_AGENT_UPSTREAM[provider].path };
+}
 /** The checked Chat Completions call: `POST /v1/learning/openai/chat/completions` (learning, answers) or the product route's own path; the upstream path is fixed by the provider. */
 export function guardOpenAi(bytes: Buffer, headers: Readonly<Record<string, string | undefined>>, modelLimits: ModelLimitsSource, options: OpenAiGuardOptions = {}): RouteCall | GuardFailure {
   const provider = options.provider ?? "openai";
+  const wire = wireOf(provider, options.endpoint);
   if (bytes.length > MAX_BODY_BYTES) return tooLarge();
   const b = headersOk(headers) ? jsonBody(bytes) : undefined;
   if (b === undefined || Object.keys(b).some((k) => !FIELDS.has(k))) return bad();
-  if (typeof b.model !== "string" || !(provider === "openai" ? /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u : OPENAI_AGENT_MODEL).test(b.model)) return bad();
+  if (typeof b.model !== "string" || !wire.model.test(b.model)) return bad();
   const images = options.product === undefined ? undefined : new ImageTally();
   if (!Array.isArray(b.messages) || b.messages.length === 0 || !b.messages.every((m) => messageOk(m, images))) return bad();
   if (!chatFieldsOk(b)) return bad();
@@ -121,7 +132,7 @@ export function guardOpenAi(bytes: Buffer, headers: Readonly<Record<string, stri
   let rowMax: unknown;
   try { rowMax = modelLimits.maxOutputTokens(provider, b.model); } catch { rowMax = undefined; }
   // The product route serves priced models only (no price row, no worst case to hold); learning and answers keep their default for a model with no row.
-  if (options.product !== undefined && provider === "openai" && !(whole(rowMax) && rowMax >= 1)) return { ok: false, status: 400, code: "invalid_request", message: PRODUCT_MODEL_UNPRICED };
+  if (options.product !== undefined && wire.rowRequired && !(whole(rowMax) && rowMax >= 1)) return { ok: false, status: 400, code: "invalid_request", message: PRODUCT_MODEL_UNPRICED };
   let limit = whole(rowMax) && rowMax >= 1 ? rowMax : OPENAI_DEFAULT_MAX_OUTPUT_TOKENS;
   // OpenRouter on the product route: the model's row of the live list (listed and priced, else refused before any hold) also bounds the answer.
   const policy = provider === "openrouter" ? openRouterAdmittedPolicy(options.product?.openRouter, b.model) : undefined;
@@ -132,13 +143,13 @@ export function guardOpenAi(bytes: Buffer, headers: Readonly<Record<string, stri
   // Deeply nested tools or schemas can overflow the serializer: refuse as a whole, before any hold.
   let forwarded: Buffer;
   try {
-    const body = { ...rest, ...(provider === "openrouter" ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens }), ...(streaming ? { stream_options: { include_usage: true } } : {}) };
+    const body = { ...rest, [wire.ceilingField]: maxTokens, ...(streaming ? { stream_options: { include_usage: true } } : {}) };
     const sent = policy === undefined ? body : openRouterRequest(body, policy);
     if (sent === undefined) return unsentFailure(body);
     forwarded = Buffer.from(JSON.stringify(sent));
   } catch { return bad(); }
   const bound = images?.bound;
-  return { ok: true, hasTools: Array.isArray(b.tools), inputBounded: true, model: b.model, maxTokens, streaming, bytes: forwarded, headers: { "content-type": "application/json" }, path: OPENAI_AGENT_UPSTREAM[provider].path, ...(bound === undefined ? {} : { images: bound }) };
+  return { ok: true, hasTools: Array.isArray(b.tools), inputBounded: true, model: b.model, maxTokens, streaming, bytes: forwarded, headers: { "content-type": "application/json" }, path: wire.path, ...(bound === undefined ? {} : { images: bound }) };
 }
 
 const MAX_EVENT = 4 * 1024 * 1024;
