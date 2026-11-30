@@ -43,6 +43,30 @@ export const WORKFLOW_LEFTOVER_PROCESSES_MESSAGE = "couldn't stop the programs l
 /** The worker's one fixed reason when the checks' fresh dev container ran its setup and that changed the project's files: the checks are not run on code nobody wrote or reviewed. */
 export const WORKFLOW_SETUP_CHANGED_FILES_MESSAGE = "the dev container's setup changed the project's files";
 
+/**
+ * Why the worker could not take a snapshot of the code a task changed (read it, or commit it), one plain phrase per cause, keyed by the worker's fixed Git cause labels (worker/src/git-failure-cause.ts). The worker
+ * appends a phrase to its error message and the broker finds it there; no Git text, path or command is ever carried. A cause with no phrase here (`other`) is not named.
+ */
+export const CANDIDATE_CAPTURE_REASONS = {
+  "ignored-path": "a file Git ignores was in the way",
+  "beyond-symlink": "a link points outside the workspace",
+  "index-lock": "Git's index was locked",
+  "pathspec-no-match": "a file Git was asked to read was missing",
+  "bad-object": "part of the saved Git history was missing or damaged",
+  "no-space": "the disk was full",
+  "permission-denied": "Git was not allowed to read or write a file",
+  "ignore-check-failed": "Git could not check which files it ignores",
+} as const;
+export type CandidateCaptureCause = keyof typeof CANDIDATE_CAPTURE_REASONS;
+
+/** The phrase of `CANDIDATE_CAPTURE_REASONS` that a worker error text carries, if any. */
+export function candidateCaptureReasonIn(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : Object.values(CANDIDATE_CAPTURE_REASONS).find((phrase) => text.includes(phrase));
+}
+
+/** What a task page says when the worker could not take a snapshot of the changed code, for a phrase found by `candidateCaptureReasonIn`. */
+export const candidateCaptureBlockReason = (phrase: string): string => `AgentX couldn't capture the changed code because ${phrase}. Retry, or close the task.`;
+
 /** Shown to the owner when the code no longer descends from the commit the task started from. */
 export const WORKFLOW_HISTORY_REWRITTEN_MESSAGE = "The change history was rewritten past where this task started, so AgentX can't compare it. Ask for the change again in a new task.";
 

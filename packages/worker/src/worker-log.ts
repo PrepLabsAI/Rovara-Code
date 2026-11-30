@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentXErrorCodeSchema, redactText, type WorkerInvocation } from "@agentx/contracts";
+import { gitCauseOf, type GitCause } from "./git-failure-cause.js";
 
 /**
  * Structured worker logs. The EC2 worker container ships stdout and stderr through docker's awslogs driver
@@ -265,55 +266,12 @@ export function describeFailure(error: unknown): WorkerFailureDescription {
   };
 }
 
-export const GIT_CAUSES = ["ignored-path", "beyond-symlink", "index-lock", "pathspec-no-match", "bad-object", "no-space", "permission-denied", "ignore-check-failed", "other"] as const;
-export type GitCause = (typeof GIT_CAUSES)[number];
-/** What Git said, as a label: each pattern is Git's own wording for one known failure. The text itself is never copied (it names repository paths); a failure none of them covers is `other`. */
-const GIT_CAUSE_PATTERNS: ReadonlyArray<readonly [GitCause, RegExp]> = [
-  ["ignored-path", /paths are ignored by one of your \.gitignore files/u],
-  ["beyond-symlink", /is beyond a symbolic link/u],
-  ["index-lock", /index\.lock|Unable to create '[^']*\.lock'/u],
-  ["pathspec-no-match", /did not match any files?/u],
-  ["bad-object", /Not a valid object name|bad object|missing (?:blob|tree|commit)\b|unable to read (?:tree|sha1 file)/iu],
-  ["no-space", /No space left on device/u],
-  ["permission-denied", /Permission denied/u],
-];
-const IGNORE_CHECK_FAILED = /could not tell which hidden paths Git already ignores/u;
-
 /** The failure's class (a Git failure under a plain wrapper sentence is `git`, not `internal`) and the fields that name that Git failure. */
 function classifyFailure(error: unknown, message: string, code: string | undefined): { errorClass: WorkerErrorClass; gitFields: Pick<WorkerFailureDescription, "gitCause" | "gitExitCode"> } {
   const git = gitCauseOf(error);
   const errorClass = classify(error, message, code);
   if (git === undefined) return { errorClass, gitFields: {} };
   return { errorClass: errorClass === "internal" ? "git" : errorClass, gitFields: { gitCause: git.cause, ...(git.exitCode === undefined ? {} : { gitExitCode: git.exitCode }) } };
-}
-
-/** The `cause` chain under an error: a few levels, never a cycle. */
-function causeChain(error: unknown): Error[] {
-  const chain: Error[] = [];
-  for (let current: unknown = error instanceof Error ? error.cause : undefined; current instanceof Error && chain.length < 5 && !chain.includes(current); current = current.cause) chain.push(current);
-  return chain;
-}
-
-/** Node's exec error for a failed `git` command: its stderr and message text, and its exit status when it is a plausible one. */
-function gitFailureIn(chain: readonly Error[]): { text: string; exitCode?: number } | undefined {
-  const failed = chain.find((entry) => typeof (entry as { cmd?: unknown }).cmd === "string" && (entry as unknown as { cmd: string }).cmd.startsWith("git "));
-  if (failed === undefined) return undefined;
-  const { code, stderr } = failed as unknown as { code?: unknown; stderr?: unknown };
-  const exitCode = typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 255 ? code : undefined;
-  return { text: `${typeof stderr === "string" ? stderr : ""}\n${failed.message}`, ...(exitCode === undefined ? {} : { exitCode }) };
-}
-
-/**
- * The worker wraps a failed Git command as the `cause` of a plain sentence ("candidate repository x is not a readable Git worktree"), so the line would say only `internal`. This reads the cause chain for a failed Git
- * command and returns a label from a fixed list and Git's exit status, nothing of its text.
- */
-function gitCauseOf(error: unknown): { cause: GitCause; exitCode?: number } | undefined {
-  const chain = causeChain(error);
-  const failure = gitFailureIn(chain);
-  if (failure === undefined) return undefined;
-  const marked = chain.some((entry) => IGNORE_CHECK_FAILED.test(entry.message));
-  const cause = GIT_CAUSE_PATTERNS.find(([, pattern]) => pattern.test(failure.text))?.[0] ?? (marked ? "ignore-check-failed" : "other");
-  return { cause, ...(failure.exitCode === undefined ? {} : { exitCode: failure.exitCode }) };
 }
 
 function isHttpStatus(value: unknown): value is number {

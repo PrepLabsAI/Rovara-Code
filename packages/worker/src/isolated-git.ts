@@ -263,6 +263,11 @@ export function hideFromCandidate(workTree: string, path: string): void {
   hiddenFromCandidate.set(workTree, paths);
 }
 
+/** The paths hidden from every snapshot of `workTree` (its real path), as registered; none for a work tree that holds none. */
+export function hiddenPathsOf(workTree: string): ReadonlySet<string> {
+  return hiddenFromCandidate.get(workTree) ?? new Set<string>();
+}
+
 /** A hidden path with a link above it: Git refuses an exclude pathspec "beyond a symbolic link", and never follows the link into the snapshot, so such a path needs no exclude. */
 async function beyondLink(workTree: string, path: string): Promise<boolean> {
   const parents = path.split("/").slice(0, -1);
@@ -323,13 +328,31 @@ async function indexEntriesOf(git: IsolatedGit, index: IndexKind, paths: readonl
   return git.text(["ls-files", "-s", "-z", "--full-name", "--", ...paths.map((path) => `:(top,literal)${path}`)], { index, maxBuffer: 1024 * 1024 });
 }
 
-/** Puts `paths` back to `entries` (from `indexEntriesOf`, taken before the add): the entry the index held, or no entry when it held none. */
-async function restoreIndexEntries(git: IsolatedGit, index: IndexKind, paths: readonly string[], entries: string): Promise<void> {
+/**
+ * The paths of `paths` the index holds as intent-to-add (`git add -N`). `ls-files -s` shows such an entry as an ordinary empty file, so writing it back with `--index-info` would turn it into a real empty file in the tree; `diff-files`
+ * is the one command that tells them apart (an intent-to-add entry is the only index entry it reports as added).
+ */
+async function intentToAddAmong(git: IsolatedGit, index: IndexKind, paths: readonly string[]): Promise<Set<string>> {
+  if (paths.length === 0) return new Set();
+  const stdout = await git.text(["diff-files", "--name-only", "--diff-filter=A", "--no-renames", "-z", "--", ...paths.map((path) => `:(top,literal)${path}`)], { index, maxBuffer: 1024 * 1024 });
+  return new Set(stdout.split("\0").filter((path) => path !== ""));
+}
+
+/**
+ * Puts `paths` back to `entries` (from `indexEntriesOf`, taken before the add): the entry the index held, or no entry when it held none. An intent-to-add entry (`planned`) is put back as one, when its file is still there;
+ * when the file is gone it stays out of the index, which gives the same tree (`write-tree` leaves an intent-to-add entry out).
+ */
+async function restoreIndexEntries(git: IsolatedGit, index: IndexKind, paths: readonly string[], entries: string, planned: ReadonlySet<string>): Promise<void> {
   if (paths.length === 0) return;
-  const held = new Set(entries.split("\0").filter((entry) => entry !== "").map((entry) => entry.slice(entry.indexOf("\t") + 1)));
-  const absent = paths.filter((path) => !held.has(path));
+  const held = entries.split("\0").filter((entry) => entry !== "").map((entry) => ({ entry, path: entry.slice(entry.indexOf("\t") + 1) }));
+  const heldPaths = new Set(held.map(({ path }) => path));
+  const absent = [...paths.filter((path) => !heldPaths.has(path)), ...planned];
   if (absent.length > 0) await git.text(["update-index", "--force-remove", "-z", "--stdin"], { index, input: absent.map((path) => `${path}\0`).join("") });
-  if (entries !== "") await git.text(["update-index", "-z", "--index-info"], { index, input: entries });
+  const kept = held.filter(({ path }) => !planned.has(path)).map(({ entry }) => `${entry}\0`).join("");
+  if (kept !== "") await git.text(["update-index", "-z", "--index-info"], { index, input: kept });
+  const present: string[] = [];
+  for (const path of planned) if ((await lstat(join(git.layout.workTree, path)).catch(() => undefined)) !== undefined) present.push(path);
+  if (present.length > 0) await git.text(["add", "--intent-to-add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { index, input: present.map((path) => `:(top,literal)${path}\0`).join("") });
 }
 
 /**
@@ -364,13 +387,14 @@ export async function addWorkTree(git: IsolatedGit, index: IndexKind, gitlinks: 
   }
   const { pathspecs: hidden, restore } = await hiddenPlan(git, index);
   const before = await indexEntriesOf(git, index, restore);
+  const planned = await intentToAddAmong(git, index, restore);
   if (gitlinks.length === 0) await git.text(["add", "--all", "--", ".", CANDIDATE_EXCLUDE_PATHSPEC, CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, ...ROVARA_NEVER_COMMIT_EXCLUDE, ...hidden], { index, maxBuffer: 1024 * 1024 });
   else {
     const pathspecs = join(git.scratch, "pathspecs");
     await writeFile(pathspecs, [".", CANDIDATE_EXCLUDE_PATHSPEC, CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, ...ROVARA_NEVER_COMMIT_EXCLUDE, ...hidden, ...gitlinks.map((path) => `:(exclude,literal)${path}`)].map((entry) => `${entry}\0`).join(""), { mode: 0o600 });
     await git.text(["add", "--all", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], { index, maxBuffer: 1024 * 1024 });
   }
-  await restoreIndexEntries(git, index, restore, before);
+  await restoreIndexEntries(git, index, restore, before, planned);
 }
 
 /** Git's own rules for a ref name, applied strictly: anything unusual is refused rather than guessed at. */

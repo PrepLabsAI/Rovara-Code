@@ -1,12 +1,29 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { AgentXError, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateManifest } from "@agentx/contracts";
+import { AgentXError, CANDIDATE_CAPTURE_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, agentXError, createCandidateManifest, isSafeE2ESourcePath, type CandidateCaptureCause, type CandidateManifest } from "@agentx/contracts";
 import { commitLock, lockIn, openDirectory, readFileIn, releaseLock, type DirectoryLock, type HeldDirectory } from "../candidate-fs.js";
+import { gitCauseOf } from "../git-failure-cause.js";
 import { CANDIDATE_EXCLUDE_PATHSPEC, snapshotTree, withIsolatedGit, type IsolatedGit } from "../isolated-git.js";
 export { CANDIDATE_EXCLUDE_PATHSPEC };
 
 const INDEX_BYTES = 512 * 1024 * 1024;
+
+/**
+ * A candidate repository whose code could not be read or committed. The message is the sentence the worker always said, plus, when Git's failure is one of a few known ones, one plain phrase from the fixed
+ * table `CANDIDATE_CAPTURE_REASONS` ("a file Git ignores was in the way"); the broker finds the phrase and the task page shows it. Git's own text, a path or a command line is never copied: the failure stays in `cause`.
+ */
+export class CandidateSnapshotError extends Error {
+  /** The label of the known Git failure, when there is one; the worker log carries the same label (`gitCause`). */
+  readonly reason: CandidateCaptureCause | undefined;
+  constructor(sentence: string, cause: unknown) {
+    // `gitCauseOf` reads the cause chain UNDER the error it is given, so the failure is given as the cause of a stand-in.
+    const label = gitCauseOf(new Error("candidate snapshot", { cause }))?.cause;
+    const reason = label === undefined || label === "other" ? undefined : label;
+    super(reason === undefined ? sentence : `${sentence}: ${CANDIDATE_CAPTURE_REASONS[reason]}`, { cause });
+    this.reason = reason;
+  }
+}
 
 export interface CandidateRepositoryInput {
   repositoryId: string;
@@ -156,7 +173,7 @@ export async function readCandidateRepositories(
     } catch (error) {
       // A refusal (such as a nested repository) says what the project must change; anything else is unreadable.
       if (error instanceof AgentXError) throw error;
-      throw new Error(`candidate repository ${input.repositoryId} is not a readable Git worktree`, { cause: error });
+      throw new CandidateSnapshotError(`candidate repository ${input.repositoryId} is not a readable Git worktree`, error);
     }
   }
   return candidates;
@@ -187,7 +204,7 @@ export async function commitCandidateWorktree(
       committed.push(await withIsolatedGit(resolve(input.directory), "write", (git) => commitRepository(git, input)));
     } catch (error) {
       if (error instanceof AgentXError) throw error;
-      throw new Error(`candidate repository ${input.repositoryId} could not be safely committed`, { cause: error });
+      throw new CandidateSnapshotError(`candidate repository ${input.repositoryId} could not be safely committed`, error);
     }
   }
   return committed;

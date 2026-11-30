@@ -6,11 +6,11 @@
 // touched, and ignored files (built extensions, node_modules, virtual environments) stay as they are, so the before runs
 // use the same environment as the agent's. The agent's files are kept under ORIGINAL_CODE_REF until they are restored,
 // so a worker that stops mid-way loses nothing: recoverAgentFiles puts them back before the next task.
-import { rmdir, unlink } from "node:fs/promises";
+import { realpath, rmdir, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { RunnerKillUnconfirmedError } from "../collected-process.js";
 import { assertNoEmbeddedRepositories } from "../git.js";
-import { addWorkTree } from "../isolated-git.js";
+import { addWorkTree, hiddenPathsOf } from "../isolated-git.js";
 import { runIsolatedGit, withIsolatedRepository } from "../isolated-repository.js";
 
 const MAX_GIT_OUTPUT_BYTES = 268_435_456;
@@ -182,9 +182,12 @@ async function overlayTree(directory: string, originalTree: string, agentTree: s
 /**
  * Changes the working tree from `from` to `to`, touching only the paths that differ: files only in `from` are deleted
  * (with any directory left empty), and files in `to` that are new or changed are written from Git's object store.
- * `directory` is the repository's top level, which the paths in both trees are relative to.
+ * `directory` is the repository's top level, which the paths in both trees are relative to. Hidden paths are never touched.
  */
 async function writeTree(directory: string, from: string, to: string): Promise<void> {
+  // A hidden path (a check's report file) is not part of the working-tree view: both trees hold the entry the repository has for it, never the file on disk. Where the two trees differ at such a path
+  // (the agent committed it, or the original commit lacks it), the file on disk is the agent's and is left exactly as it is, not deleted and not written over.
+  const hidden = hiddenPathsOf(await realpath(directory).catch(() => directory));
   const raw = await git(directory, ["diff-tree", "-r", "-z", "--no-renames", "--raw", from, to], {}, false);
   const remove: string[] = [];
   const write: string[] = [];
@@ -193,7 +196,7 @@ async function writeTree(directory: string, from: string, to: string): Promise<v
     const header = fields[index]!;
     const path = fields[index + 1]!;
     const [fromMode, toMode, , , status] = header.replace(/^:/, "").split(" ");
-    if (fromMode === GITLINK_MODE || toMode === GITLINK_MODE || path === "") continue;
+    if (fromMode === GITLINK_MODE || toMode === GITLINK_MODE || path === "" || hidden.has(path)) continue;
     if (status === "D") remove.push(path);
     else write.push(path);
   }
