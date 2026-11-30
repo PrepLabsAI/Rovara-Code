@@ -129,6 +129,28 @@ describe("2. a conflict under suggest is asked about, in plain words, and a pers
     expect(await task()).toMatchObject({ state: "READY", branchSync: { reason: "conflict", approved: true } });
   });
 
+  it("\"Update the branch again\" is a person's ask for a sync (PR-SYNC-1): it records syncAskedAt so automatic holds do not delay it; a Fix conflict press does not", async () => {
+    const { w, task, sweep } = await conflicted(async () => ({ autonomy: "suggest" }));
+    await sweep();
+    const metaKey = { pk: `DEVTASK#${TASK_ID}`, sk: "META" };
+    const trackingKey = { pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}` };
+    const asked = await task();
+    const head = (await w.h.store.get(metaKey) as unknown as { workflow: { pullRequests: Array<{ headSha: string }> } }).workflow.pullRequests[0]!.headSha;
+    // Fix conflict (the ask) is not a sync ask.
+    await retryBlockedStep({ ...w.h.deps, now: () => new Date(w.clock.ms) }, TASK_ID, asked.revision);
+    expect((await w.h.store.get(trackingKey))?.["syncAskedAt"]).toBeUndefined();
+    // The give-up block: Rovara tried to bring the branch up to date and stopped.
+    const meta = (await w.h.store.get(metaKey))!;
+    const current = await task();
+    await w.h.store.put({ item: { ...meta, workflow: { ...current, state: "BLOCKED", blockReason: branchSyncGiveUpMessage("other"), syncFailures: { headSha: head, count: 2 } } } as never });
+    const before = await task();
+    const pressedAt = w.clock.ms;
+    await retryBlockedStep({ ...w.h.deps, now: () => new Date(pressedAt) }, TASK_ID, before.revision);
+    expect(await task()).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    expect((await w.h.store.get(trackingKey))?.["syncAskedAt"]).toBe(pressedAt);
+    expect((await w.h.store.get(trackingKey))?.["humanAt"]).toBe(pressedAt);
+  });
+
   it("a press that is out of date is refused, and a block that is nobody's to retry offers no button", async () => {
     const { w, task, sweep } = await conflicted(async () => ({ autonomy: "suggest" }));
     await sweep();

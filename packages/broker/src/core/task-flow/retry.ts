@@ -1,8 +1,9 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
+import { askForSync } from "../branch-sync/human-activity.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
@@ -59,8 +60,11 @@ async function retryAtMergeWait(deps: TaskFlowDeps, task: TaskRecord, workflow: 
     throw error;
   }
   if (!(await commitWorkflow(deps, task, again, []))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
+  const nowMs = deps.now?.().getTime() ?? Date.now();
+  // "Update the branch again" is a person's ask for a sync (PR-SYNC-1): the automatic holds (quiet or running base) must not delay it. Best effort, like the wake.
+  if (isBranchSyncGiveUpReason(workflow.blockReason)) await askForSync(deps.store, task.taskId, nowMs);
   // Best effort (review L1): the go-ahead is stored; a failed wake only leaves the round to the next sweep.
-  await wakeMergeTrackingForPerson(deps.store, task.taskId, deps.now?.().getTime() ?? Date.now()).catch(() => undefined);
+  await wakeMergeTrackingForPerson(deps.store, task.taskId, nowMs).catch(() => undefined);
   return true;
 }
 
