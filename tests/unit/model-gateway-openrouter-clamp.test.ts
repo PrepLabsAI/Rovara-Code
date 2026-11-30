@@ -176,8 +176,18 @@ it("Q-B: the only builder of an OpenRouter request body in the gateway is openRo
  const sources = readdirSync(dir).filter(f => f.endsWith(".ts")).map(f => [f, readFileSync(new URL(f, dir), "utf8")] as const);
  expect(sources.filter(([, text]) => text.includes("max_price")).map(([f]) => f)).toEqual(["openrouter-policy.ts"]);
  expect(sources.filter(([, text]) => text.includes("openRouterRequest(")).map(([f]) => f).sort()).toEqual(["agent-openai.ts", "openrouter-policy.ts"]);
- // The one other mention is the public model-list URL (GET, no key, no request body) the daily price job reads: it sends nothing a call could cost.
- expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts", "openrouter-catalog.ts"]);
+ // The other mentions are read-only GETs that send nothing a call could cost: the public model-list URL (no key, no request body) the daily
+ // price job reads (openrouter-catalog.ts), and the key test (provider-key-check.ts, PRODUCT-AI S1), which asks GET /api/v1/key (the key's own
+ // record) before a key is sealed. The key test builds no model request; the assertions below pin that it has no request body, no POST and no
+ // chat, completions or responses path, so it cannot become a second way to send an uncapped OpenRouter request.
+ expect(sources.filter(([, text]) => /openrouter\.ai/u.test(text)).map(([f]) => f)).toEqual(["agent-openai.ts", "openrouter-catalog.ts", "provider-key-check.ts"]);
+ const keyCheck = sources.find(([f]) => f === "provider-key-check.ts")![1];
+ // The only outbound call is the one `send(url, { ... })`: a GET whose init has no body.
+ const sends = keyCheck.split("\n").filter((line) => line.includes("await send("));
+ expect(sends).toHaveLength(1);
+ expect(sends[0]).toContain('method: "GET"');
+ expect(sends[0]).not.toMatch(/\bbody\b/u);
+ expect(keyCheck).not.toMatch(/"POST"|\/completions|\/responses|max_tokens|"messages"/u);
  // The server's OpenRouter branch always hands the installed row to the translator.
  expect(sources.find(([f]) => f === "server.ts")![1]).toContain('chat.provider, policy); } catch { translated = undefined; }');
 });
