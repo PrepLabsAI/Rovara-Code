@@ -176,6 +176,25 @@ function previousPlannerJson(json: string): string {
   return JSON.stringify({ ...document, checks: { checks, none_reason: typeof stored.noneReason === "string" ? stored.noneReason : null } });
 }
 
+/** The plan's shape lines: the member placeholders become their line, or drop out when the plan does not carry the member. */
+function planShapeOf(input: { checks: boolean; e2eShapeLine: string | undefined; codeShape: string }): string {
+  const members = new Map<string, string | undefined>([
+    ["  FILES_MEMBER", input.checks ? `  ${FILES_MEMBER}` : undefined],
+    ["  CHECKS_MEMBER", input.checks ? `  ${CHECKS_MEMBER}` : undefined],
+    ["  E2E_MEMBER", input.e2eShapeLine],
+    ["  CODE_EVIDENCE_SHAPE", input.codeShape],
+  ]);
+  return PLAN_SHAPE.map((line) => (members.has(line) ? members.get(line) : line)).filter((line) => line !== undefined).join("\n");
+}
+
+/** The sentence that says which document this is. */
+function kindLineOf(path: string | undefined, kind: string): string {
+  if (path === "QUICK") return "This is a quick task: write the whole claim tree at once (what someone can do or see, how it works, where in the code), and the `checks` member.";
+  if (kind === "requirements") return "You are writing the requirements: the level 1 claims (what someone can do or see), notChanging, risks and decisions. Do not describe how it works or where in the code.";
+  if (kind === "design") return "You are writing the design: keep the approved requirements' claims and add level 2 \"how it works\" claims under them.";
+  return "You are writing the coding plan: keep the tree and add level 3 \"where in the code\" claims, and the `checks` member.";
+}
+
 /**
  * Spec 061: what a planning run is asked to produce, in plain imperative sentences: one `agentx-plan` block holding a
  * ranked claim tree with evidence, the decisions the owner should make, and (coding plans only) the checks. The worker
@@ -215,17 +234,8 @@ export function planDocumentInstructions(input: {
   const applicationPlan = offersApplication && input.applicationPlans !== false;
   const retiredIds = (input.retired ?? []).slice(0, RETIRED_CLAIM_IDS_MAX);
   const codeShape = input.anchors === true ? CODE_EVIDENCE_ANCHORED : CODE_EVIDENCE_PLAIN;
-  const shape = PLAN_SHAPE.map((line) => (line === "  FILES_MEMBER" ? (checks ? `  ${FILES_MEMBER}` : undefined)
-    : line === "  CHECKS_MEMBER" ? (checks ? `  ${CHECKS_MEMBER}` : undefined)
-    : line === "  E2E_MEMBER" ? (featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined)
-      : line === "  CODE_EVIDENCE_SHAPE" ? codeShape : line)).filter((line) => line !== undefined).join("\n");
-  const kindLine = input.path === "QUICK"
-    ? "This is a quick task: write the whole claim tree at once (what someone can do or see, how it works, where in the code), and the `checks` member."
-    : input.kind === "requirements"
-      ? "You are writing the requirements: the level 1 claims (what someone can do or see), notChanging, risks and decisions. Do not describe how it works or where in the code."
-      : input.kind === "design"
-        ? "You are writing the design: keep the approved requirements' claims and add level 2 \"how it works\" claims under them."
-        : "You are writing the coding plan: keep the tree and add level 3 \"where in the code\" claims, and the `checks` member.";
+  const shape = planShapeOf({ checks, e2eShapeLine: featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined, codeShape });
+  const kindLine = kindLineOf(input.path, input.kind);
   return [
     `End your answer with exactly one fenced block whose info string is ${PLAN_DOCUMENT_INFO_STRING}. It holds one JSON object of this shape, and AgentX reads nothing else from your answer. Keep the whole document under 32,768 bytes, with at most 50 claims and 20 decisions.\n\n\`\`\`ts\n${shape}\n\`\`\``,
     kindLine,

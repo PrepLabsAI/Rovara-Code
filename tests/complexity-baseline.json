@@ -389,7 +389,7 @@
     "packages/broker/src/developer/notifications.ts": 72,
     "packages/broker/src/developer/page-comments.ts": 53,
     "packages/broker/src/developer/plan-check-summary.ts": 8,
-    "packages/broker/src/developer/plan-instructions.ts": 25,
+    "packages/broker/src/developer/plan-instructions.ts": 23,
     "packages/broker/src/developer/plan-one-screen.ts": 4,
     "packages/broker/src/developer/plan-quality.ts": 130,
     "packages/broker/src/developer/providers.ts": 2,

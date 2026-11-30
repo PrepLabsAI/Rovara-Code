@@ -179,6 +179,12 @@ function outcomeReply(cardId: string, outcome: PerformOutcome, withMerging = fal
   throw agentXError(refusal.code, refusal.message);
 }
 
+/** The card id when it reads and names a kind this server knows. The id pattern reads any kind word (an older client still lists a newer kind), but a server acts only on the kinds it knows: any other is a card that does not exist. */
+function knownCardId(raw: string): string | undefined {
+  const parsed = DecisionCardIdSchema.safeParse(raw);
+  return parsed.success && (DECISION_KINDS as readonly string[]).includes(parsed.data.slice(0, parsed.data.indexOf(":"))) ? parsed.data : undefined;
+}
+
 /** Handles the card routes; undefined for any other path (the caller goes on to its own routes). */
 export async function routeDecisionCards<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, request: DecisionRequest): Promise<StatusReply | undefined> {
   const match = PATH.exec(request.pathname);
@@ -200,10 +206,8 @@ export async function routeDecisionCards<C extends DecisionCaller>(deps: Decisio
     return new StatusReply(200, view);
   }
   if (request.method !== "POST") return undefined;
-  const parsedId = DecisionCardIdSchema.safeParse(rawId.replace("/", ":"));
-  // The id pattern reads any kind word (a client built earlier still lists a newer kind); this server acts only on the kinds it knows, so an unknown kind is a card that does not exist.
-  if (!parsedId.success || !(DECISION_KINDS as readonly string[]).includes(parsedId.data.slice(0, parsedId.data.indexOf(":")))) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
-  const cardId = parsedId.data;
+  const cardId = knownCardId(rawId.replace("/", ":"));
+  if (cardId === undefined) throw agentXError("NOT_FOUND", DECISION_GONE_MESSAGE);
   const nowIso = (): string => new Date(deps.now()).toISOString();
   const who = { orgId: caller.orgId, developerId: caller.developerId };
 
