@@ -1,7 +1,7 @@
 // Port lane L4b: the egress gateway of one local worker. Lane L4-NETG: the same program also runs on each EC2 worker host ("host" mode, below), started by packages/worker/ec2/sandbox-egress.sh.
 // This is the program that runs inside the helper container (`node -e`), kept as text so the broker needs no build step for it and
 // tests can run the very same text. It uses only Node built-ins. Edit it here; there is no other copy.
-import { EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_BLOCKED_MAX, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK } from "./egress-policy.js";
+import { EGRESS_DOH_UPSTREAMS, EGRESS_PORT_WORDS, EGRESS_REFUSAL_WORDS, EGRESS_REFUSED_PORTS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_BLOCKED_MAX, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, METADATA_NAME_BLOCK } from "./egress-policy.js";
 
 // NETWORK-B slice 2: the constants below are written into the program text from egress-policy.ts, so the program and the typed reference (`egressJudge`) can never disagree about the block list, the open ceiling or the resolvers.
 // A test runs both over one corpus. Nothing in the program text may use a backtick or a dollar-brace of its own.
@@ -52,8 +52,12 @@ const POLICY_MAX_BYTES = ${EGRESS_POLICY_FILE_MAX_BYTES};
 const POLICY_MAX_BLOCKED = ${EGRESS_POLICY_BLOCKED_MAX};
 const OPEN_MAX_MS = ${EGRESS_OPEN_MAX_MS};
 const DEFAULT_OPEN_BLOCKED = ${JSON.stringify(EGRESS_OPEN_BLOCK)};
+const DEFAULT_METADATA_NAMES = ${JSON.stringify(METADATA_NAME_BLOCK)};
 const METADATA_ADDRESSES = ${JSON.stringify(METADATA_ADDRESS_BLOCK)};
 const DEFAULT_DOH = ${JSON.stringify(EGRESS_DOH_UPSTREAMS)};
+const REFUSAL_WORDS = ${JSON.stringify(EGRESS_REFUSAL_WORDS)};
+const PORT_WORDS = ${JSON.stringify(EGRESS_PORT_WORDS)};
+const DEFAULT_REFUSED_PORTS = ${JSON.stringify(EGRESS_REFUSED_PORTS)};
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const stats = { dnsAllowed: 0, dnsRefused: 0, webAllowed: 0, webRefused: 0 };
 
@@ -67,7 +71,10 @@ const PROXY_PORT = QUIET && process.env.ROVARA_GW_PROXY_PORT !== undefined ? Num
 const TEST_ADDRESSES = QUIET ? process.env.ROVARA_GW_TEST_ADDRESSES : undefined;
 const DNS_PORT = QUIET && process.env.ROVARA_GW_DNS_PORT !== undefined ? Number(process.env.ROVARA_GW_DNS_PORT) : 53;
 // The open block list and the resolvers are the program's own (written in from egress-policy.ts); only a test, in library mode, may name others.
+const METADATA_NAMES = HOST_MODE ? DEFAULT_METADATA_NAMES : [];
 const OPEN_BLOCKED = HOST_MODE ? (QUIET && Array.isArray(config.openBlocked) ? config.openBlocked : DEFAULT_OPEN_BLOCKED).map(function (entry) { return String(entry).toLowerCase(); }) : [];
+// The other ports that answer with words (see EGRESS_REFUSED_PORTS). A library test names its own (an unprivileged port); with none named a library load binds none.
+const REFUSED_PORTS = HOST_MODE ? (QUIET ? (process.env.ROVARA_GW_REFUSED_PORTS === undefined ? [] : JSON.parse(process.env.ROVARA_GW_REFUSED_PORTS)) : DEFAULT_REFUSED_PORTS) : [];
 const DOH = HOST_MODE ? (QUIET && Array.isArray(config.doh) ? config.doh : DEFAULT_DOH) : [];
 let logged = 0;
 let logWindow = Date.now();
@@ -157,15 +164,20 @@ function currentPolicy() {
   }
 }
 const DENIED = { allowed: false };
+function denied(reason) { return { allowed: false, reason: reason }; }
 // What a SANDBOX may reach by name, before any lookup (the typed reference is egressJudge in egress-policy.ts). "route" says who looks the name up: the host's resolver (the base list) or this program's own upstream.
 function judge(host) {
-  if (!validName(host)) return DENIED;
+  if (!validName(host)) return denied("not_a_name");
   const policy = currentPolicy();
-  if (policy.phase === "open") return listCovers(OPEN_BLOCKED, host) || policy.blocked.has(host) ? DENIED : { allowed: true, route: "doh", kind: "open" };
-  if (listCovers(SANDBOX_DENIED, host)) return DENIED;
+  // In EVERY phase: cloud metadata, the AI providers (model calls go through Rovara's own AI route) and the company's own AI gateways.
+  if (listCovers(METADATA_NAMES, host)) return denied("metadata");
+  if (listCovers(OPEN_BLOCKED, host)) return denied("ai_provider");
+  if (policy.blocked.has(host)) return denied("company_gateway");
+  if (policy.phase === "open") return { allowed: true, route: "doh", kind: "open" };
+  if (listCovers(SANDBOX_DENIED, host)) return denied("registry");
   const exact = policy.exact.has(host);
   // The S3 names: denied to a sandbox unless the project lifted exactly this host. The hard (registry) deny above is never lifted, and a wildcard never lifts S3.
-  if (listCovers(SANDBOX_DENIED_S3, host) && !exact) return DENIED;
+  if (listCovers(SANDBOX_DENIED_S3, host) && !exact) return denied("s3");
   if (exact || policy.wild.some(function (entry) { return host.length > entry.length - 1 && host.slice(host.length - (entry.length - 1)) === entry.slice(1); })) return { allowed: true, route: "doh", kind: "project" };
   return { allowed: true, route: "host", kind: "base" };
 }
@@ -611,7 +623,7 @@ function startTlsForwarder(ip, cidr, role) {
       if (parsed.more) return held.length > 16389 ? refuse("bad_record") : undefined;
       if (parsed.error) return refuse(parsed.error);
       const verdict = decide(parsed.name, role);
-      if (!verdict.allowed) return refuse("not_allowed", parsed.name);
+      if (!verdict.allowed) return refuse(verdict.reason || "not_allowed", parsed.name);
       decided = true;
       clearTimeout(timer);
       client.pause();
@@ -647,14 +659,14 @@ function startPlainForwarder(ip, cidr, role) {
       stats.webRefused += 1;
       log("refused", { port: 80, reason: reason, host: host });
       response.writeHead(status, { "content-type": "text/plain", connection: "close" });
-      response.end("not allowed\n");
+      response.end((REFUSAL_WORDS[reason] || "Blocked by Rovara: this address is not allowed.") + "\n");
     };
     if (!peerIn(request.socket.remoteAddress, cidr)) return request.socket.destroy();
     const hosts = request.headersDistinct && request.headersDistinct.host;
     if (!hosts || hosts.length !== 1) return refuse(400, "bad_host");
     const host = hosts[0].toLowerCase().replace(/:80$/, "").replace(/\.$/, "");
     const verdict = decide(host, role);
-    if (!verdict.allowed) return refuse(403, "not_allowed", host);
+    if (!verdict.allowed) return refuse(403, verdict.reason || "not_allowed", host);
     if (typeof request.url !== "string" || request.url.charAt(0) !== "/") return refuse(400, "bad_target", host);
     if (request.headers.upgrade !== undefined) return refuse(400, "upgrade", host);
     resolvePublic(host, verdict.route).then(function (addresses) {
@@ -873,9 +885,24 @@ function startIngress(ip) {
   server.listen(config.ingress.port, ip);
 }
 
-// What one network's role gets: its name server and its TLS and plain forwarders, all judged for that role.
+// The other ports a client commonly dials (ssh, databases, mail): nothing is forwarded, and a connection is answered with one line of words and closed, so the client says why instead of hanging. Sandbox network only.
+function startRefusedPorts(ip, cidr) {
+  return REFUSED_PORTS.map(function (port) {
+    const server = net.createServer(function (socket) {
+      socket.on("error", function () {});
+      if (!peerIn(socket.remoteAddress, cidr)) return socket.destroy();
+      stats.webRefused += 1;
+      log("refused", { port: port, reason: "port" });
+      socket.end(PORT_WORDS + "\r\n");
+    });
+    server.on("error", function (error) { log("listen_error", { port: port, reason: error.code }); });
+    server.listen(port, ip);
+    return server;
+  });
+}
+// What one network's role gets: its name server and its TLS and plain forwarders, all judged for that role (a sandbox also gets the words for the other ports).
 function startNetwork(role, ip, cidr) {
-  return { role: role, dns: startNameServer(ip, cidr, role), tls: startTlsForwarder(ip, cidr, role), plain: startPlainForwarder(ip, cidr, role) };
+  return { role: role, dns: startNameServer(ip, cidr, role), tls: startTlsForwarder(ip, cidr, role), plain: startPlainForwarder(ip, cidr, role), refused: HOST_MODE ? startRefusedPorts(ip, cidr) : [] };
 }
 function main() {
   const addresses = localAddresses();

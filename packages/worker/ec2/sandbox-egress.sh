@@ -352,7 +352,7 @@ se_config() {
 # The folder for the project file: the worker's user owns it (the worker container writes it), nothing else can.
 se_allow_dir() { install -d -o 1000 -g 1000 -m 0700 "$SE_ALLOW_DIR"; }
 
-# The gateway container: no capability (it binds 53, 80 and 443 only because the namespace's unprivileged port start is 53), read-only, bounded, no forwarding, restarted by Docker if it dies. Created on the outer network, joined to the
+# The gateway container: no capability (it binds 53, 80, 443 and the common other ports that answer with words, 21 and up, only because the namespace's unprivileged port start is 21; round 2), read-only, bounded, no forwarding, restarted by Docker if it dies. Created on the outer network, joined to the
 # inner one at a fixed address, then started (so the program finds both its addresses).
 se_gateway() {
   local program config resolver dns=()
@@ -367,7 +367,7 @@ se_gateway() {
   docker create --name "$SE_GATEWAY" --label rovara.sandbox-egress=gateway --restart unless-stopped \
     --network "$SE_OUTER_NET" --ip "$SE_OUTER_IP" "${dns[@]}" --user 1000:1000 --volume "$SE_ALLOW_DIR:$SE_ALLOW_DIR:ro" \
     --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-    --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv4.ip_unprivileged_port_start=53 --pids-limit 512 --memory 512m \
+    --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv4.ip_unprivileged_port_start=21 --pids-limit 512 --memory 512m \
     --env "ROVARA_GW_CONFIG=$config" --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$program" >/dev/null || return 1
   docker network connect --ip "$SE_INNER_IP" "$SE_INNER_NET" "$SE_GATEWAY" || return 1
   docker start "$SE_GATEWAY" >/dev/null

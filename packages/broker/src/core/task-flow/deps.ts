@@ -422,7 +422,7 @@ export interface TaskFlowDeps {
    */
   modelAccess?: { route(): Promise<InvocationModelRoute | undefined> };
   /**
-   * NETWORK-B slice 2 (round 2, F4b): the hosts of the company's own model gateways. A Get ready sandbox may not reach them (a script must not spend through the company's gateway outside Rovara's controls). Absent: the company has none stored
+   * NETWORK-B slice 2 (round 2, F4b): the hosts of the company's own model gateways. No sandbox may reach them in any phase (model calls go through Rovara's own AI route; a script must not spend through the company's gateway outside Rovara's controls). Absent: the company has none stored
    * (no store of them exists yet; the seam is here so the policy carries them the day one does). A reader that throws makes the Get ready invocation restricted, never open without them.
    */
   companyModelGatewayHosts?: () => Promise<readonly string[]>;

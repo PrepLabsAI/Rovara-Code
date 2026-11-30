@@ -206,7 +206,7 @@ describe("a file the gateway cannot trust is closed, with no project hosts", () 
     expect(gateway.judge("anything.example.com")).toMatchObject({ allowed: true, route: "host", kind: "base" });
     expect(gateway.hostAllowed("tools.example.org", "sandbox")).toBe(true); // a base name still goes to the host's resolver, which says no
     expect(gateway.judge("tools.example.org").kind).toBe("base");
-    expect(gateway.judge("api.openai.com").allowed).toBe(true); // the base list is the host resolver's; the open block applies only in the open phase
+    expect(gateway.judge("api.openai.com")).toMatchObject({ allowed: false, reason: "ai_provider" }); // in EVERY phase (owner 2026-11-30)
   });
 
   it("a folder where the file should be, and a gateway with no policy file configured, are closed too", async () => {
@@ -522,5 +522,66 @@ describe("the company's own model gateway hosts (blocked list of the policy) and
     writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [], notAfter: Date.now() + 3 * 60 * 60 * 1000 }));
     expect(gateway.currentPolicy().phase).toBe("restricted");
     expect(EGRESS_OPEN_MAX_MS).toBe(90_000);
+  });
+});
+
+describe("AI providers are refused in every phase, with a reason (owner Q2), and the other ports answer with words (owner Q5)", () => {
+  it("restricted refuses metadata, AI providers and the company's gateway hosts, with the reason a person can read", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: ["tools.example.org"], blocked: ["llm.company-gateway.example.org"] });
+    const gateway = await load(baseConfig(file));
+    expect(gateway.judge("api.anthropic.com")).toMatchObject({ allowed: false, reason: "ai_provider" });
+    expect(gateway.judge("claude.ai")).toMatchObject({ allowed: false, reason: "ai_provider" });
+    expect(gateway.judge("metadata.google.internal")).toMatchObject({ allowed: false, reason: "metadata" });
+    expect(gateway.judge("llm.company-gateway.example.org")).toMatchObject({ allowed: false, reason: "company_gateway" });
+    expect(gateway.judge("ghcr.io")).toMatchObject({ allowed: false, reason: "registry" });
+    expect(gateway.judge("other.s3.us-west-2.amazonaws.com")).toMatchObject({ allowed: false, reason: "s3" });
+    expect(gateway.judge("tools.example.org").allowed).toBe(true);
+    for (const host of ["api.anthropic.com", "claude.ai", "metadata.google.internal", "llm.company-gateway.example.org", "ghcr.io", "other.s3.us-west-2.amazonaws.com", "tools.example.org", "registry.npmjs.org"]) {
+      const policy: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org"], blocked: ["llm.company-gateway.example.org"] };
+      expect({ allowed: gateway.judge(host).allowed, reason: gateway.judge(host).reason }, host).toEqual({ allowed: egressJudge(policy, host).allowed, reason: egressJudge(policy, host).reason });
+    }
+    // The worker (the host's own model calls) is not a sandbox.
+    expect(gateway.hostAllowed("api.anthropic.com", "worker")).toBe(true);
+  });
+
+  it("port 80 answers a refusal with the words of its reason", async () => {
+    hostResolver({});
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, RESTRICTED);
+    const { plain } = await startHost(baseConfig(file));
+    const ask80 = (host: string): Promise<string> => new Promise((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: plain }, () => socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
+      let text = "";
+      socket.on("data", (chunk) => { text += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("close", () => { resolve(text); });
+      setTimeout(() => socket.destroy(), 2000).unref();
+    });
+    expect(await ask80("api.openai.com")).toContain("Blocked by Rovara: AI provider addresses cannot be reached from this machine.");
+    expect(await ask80("ghcr.io")).toContain("Blocked by Rovara: image registries cannot be reached from this machine.");
+    expect(await ask80("169.254.169.254")).toContain("Blocked by Rovara: this is not a web address Rovara can reach.");
+  });
+
+  it("a connection to another common port is answered with the fixed words and closed, and only from the sandbox network", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
+    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const started = gateway.main() as Array<Started & { refused: Server[] }>;
+    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    expect(started[0]!.refused.length).toBe(1);
+    const text = await new Promise<string>((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: free });
+      let got = "";
+      socket.on("data", (chunk) => { got += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("close", () => { resolve(got); });
+      setTimeout(() => socket.destroy(), 2000).unref();
+    });
+    expect(text).toBe("Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.\r\n");
   });
 });

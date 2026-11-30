@@ -130,7 +130,7 @@ export function isPlainName(host: string): boolean {
 
 const covers = (list: readonly string[], host: string): boolean => list.some((entry) => sandboxDenyPatternCovers(entry, host));
 
-/** Whether the open phase refuses this name. */
+/** Whether the open phase (and so every phase) refuses this name by the fixed list. */
 export function isOpenBlockedName(host: string): boolean { return covers(EGRESS_OPEN_BLOCK, host.toLowerCase()); }
 
 const V4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u;
@@ -231,6 +231,21 @@ export function projectCovers(hosts: readonly string[], host: string): boolean {
   return hosts.some((entry) => (isPattern(entry) ? host.endsWith(entry.slice(1)) && host.length > entry.length - 1 : host === entry));
 }
 
+/** Why a name is refused to a sandbox: fixed words, never the repository's or the person's text. The gateway shows them where it can speak (an HTTP refusal body on port 80, the text a refused port answers with) and logs the code everywhere. */
+export const EGRESS_REFUSALS = ["not_a_name", "metadata", "ai_provider", "company_gateway", "registry", "s3"] as const;
+export type EgressRefusal = (typeof EGRESS_REFUSALS)[number];
+export const EGRESS_REFUSAL_WORDS: Record<EgressRefusal, string> = {
+  not_a_name: "Blocked by Rovara: this is not a web address Rovara can reach.",
+  metadata: "Blocked by Rovara: cloud metadata addresses cannot be reached from this machine.",
+  ai_provider: "Blocked by Rovara: AI provider addresses cannot be reached from this machine. Model calls go through Rovara's own AI route.",
+  company_gateway: "Blocked by Rovara: the company's own AI gateway cannot be reached from this machine. Model calls go through Rovara's own AI route.",
+  registry: "Blocked by Rovara: image registries cannot be reached from this machine.",
+  s3: "Blocked by Rovara: this storage address is not on the project's allowed addresses.",
+};
+/** Only web traffic (80 and 443) is forwarded in any phase. The gateway also LISTENS on these common other ports of its sandbox address and answers a connection with EGRESS_PORT_WORDS and a close, so a client that dials one says why instead of hanging. */
+export const EGRESS_REFUSED_PORTS: readonly number[] = [21, 22, 23, 25, 110, 143, 465, 587, 993, 995, 1433, 3306, 5432, 5672, 6379, 8080, 8443, 9092, 9200, 11211, 27017];
+export const EGRESS_PORT_WORDS = "Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.";
+
 export type EgressLookup = "host" | "doh";
 export interface EgressVerdict {
   readonly allowed: boolean;
@@ -238,18 +253,24 @@ export interface EgressVerdict {
   readonly route?: EgressLookup;
   /** What let it through, for the live-tunnel sweep: `open`, a `project` host, or the `base` list (the host resolver decides). */
   readonly kind?: "open" | "project" | "base";
+  /** Why it was refused (only when `allowed` is false). */
+  readonly reason?: EgressRefusal;
 }
-const DENIED: EgressVerdict = { allowed: false };
+const denied = (reason: EgressRefusal): EgressVerdict => ({ allowed: false, reason });
 
 /**
- * The typed reference of the gateway's name judgement for a SANDBOX, before any lookup. `restricted`: the registry deny always; an S3 name only when the project lists that exact host; a project host (exact, or under its `*.`) is looked
+ * The typed reference of the gateway's name judgement for a SANDBOX, before any lookup. Every phase: metadata, AI providers and the company's own gateways are refused. `restricted`: the registry deny always; an S3 name only when the project lists that exact host; a project host (exact, or under its `*.`) is looked
  * up by the gateway itself; any other name is left to the host's resolver (the base list), exactly as before. `open`: every plain name except the open block list, looked up by the gateway itself.
  */
 export function egressJudge(policy: EgressPolicy, host: string): EgressVerdict {
-  if (!isPlainName(host)) return DENIED;
-  if (policy.phase === "open") return isOpenBlockedName(host) || (policy.blocked ?? []).includes(host) ? DENIED : { allowed: true, route: "doh", kind: "open" };
-  if (covers(SANDBOX_REGISTRY_DENY, host)) return DENIED;
+  if (!isPlainName(host)) return denied("not_a_name");
+  // In EVERY phase (owner 2026-11-30): cloud metadata, the AI providers (model calls go through Rovara's own AI route, never straight out) and the company's own AI gateways.
+  if (covers(METADATA_NAME_BLOCK, host)) return denied("metadata");
+  if (isAiProviderHost(host)) return denied("ai_provider");
+  if ((policy.blocked ?? []).includes(host)) return denied("company_gateway");
+  if (policy.phase === "open") return { allowed: true, route: "doh", kind: "open" };
+  if (covers(SANDBOX_REGISTRY_DENY, host)) return denied("registry");
   const exact = policy.hosts.includes(host);
-  if (covers(SANDBOX_S3_DENY, host) && !exact) return DENIED;
+  if (covers(SANDBOX_S3_DENY, host) && !exact) return denied("s3");
   return exact || projectCovers(policy.hosts, host) ? { allowed: true, route: "doh", kind: "project" } : { allowed: true, route: "host", kind: "base" };
 }

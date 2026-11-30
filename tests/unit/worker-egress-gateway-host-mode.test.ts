@@ -164,7 +164,9 @@ describe("host mode: the deny list and the host resolver decide, nothing else", 
   it("refuses every push-capable registry name for a sandbox, and answers a plain name before the resolver is asked", async () => {
     const gateway = await load(HOST_CONFIG);
     for (const name of REGISTRIES) expect(gateway.hostAllowed(name, "sandbox"), name).toBe(false);
-    for (const name of ["registry.npmjs.org", "github.com", "pypi.org", "files.pythonhosted.org", "s3.us-west-2.amazonaws.com", "mcr.microsoft.com", "api.anthropic.com", "dl-cdn.alpinelinux.org"]) expect(gateway.hostAllowed(name, "sandbox"), name).toBe(true);
+    for (const name of ["registry.npmjs.org", "github.com", "pypi.org", "files.pythonhosted.org", "s3.us-west-2.amazonaws.com", "mcr.microsoft.com", "dl-cdn.alpinelinux.org"]) expect(gateway.hostAllowed(name, "sandbox"), name).toBe(true);
+    // The AI providers are refused to a sandbox in every phase (model calls go through Rovara's own AI route), the worker role keeps them.
+    for (const name of ["api.anthropic.com", "api.openai.com", "bedrock-runtime.us-east-1.amazonaws.com"]) { expect(gateway.hostAllowed(name, "sandbox"), name).toBe(false); expect(gateway.hostAllowed(name, "worker"), name).toBe(true); }
     // Not a name at all (an address, a single label, a bad label): never allowed, resolver or not.
     for (const bad of ["1.1.1.1", "127.0.0.1", "localhost", "a_b.example.com", "", "2130706433", "0x7f.1"]) expect(gateway.hostAllowed(bad, "sandbox"), bad).toBe(false);
   });
@@ -293,7 +295,7 @@ describe("host mode: S3 denied to sandboxes, lifted host by host", () => {
     "123456789012.s3-control.us-west-2.amazonaws.com", "123456789012.s3-control.dualstack.us-west-2.amazonaws.com", "123456789012.s3-control-fips.dualstack.us-west-2.amazonaws.com", "s3-control.us-west-2.amazonaws.com",
     "mybucket--usw2-az1--x-s3.s3express-usw2-az1.us-west-2.amazonaws.com", "s3express-control.us-west-2.amazonaws.com", "s3tables.us-west-2.amazonaws.com", "s3.dualstack.us-west-2.api.aws", "mybucket.s3.dualstack.us-west-2.api.aws", "s3vectors.us-west-2.api.aws",
   ];
-  const NOT_S3 = ["dynamodb.us-west-2.amazonaws.com", "sts.us-west-2.amazonaws.com", "bedrock-runtime.us-east-1.amazonaws.com", "sqs.us-west-2.amazonaws.com", "registry.npmjs.org", "github.com", "mys3.example.com", "s3.example.com", "amazonaws.com", "s3x.amazonaws.com", "files.pythonhosted.org", "ecs.us-west-2.amazonaws.com"];
+  const NOT_S3 = ["dynamodb.us-west-2.amazonaws.com", "sts.us-west-2.amazonaws.com", "sqs.us-west-2.amazonaws.com", "registry.npmjs.org", "github.com", "mys3.example.com", "s3.example.com", "amazonaws.com", "s3x.amazonaws.com", "files.pythonhosted.org", "ecs.us-west-2.amazonaws.com"];
   const config = (file?: string) => ({ ...HOST_CONFIG, sandboxDeniedS3: SANDBOX_S3_DENY, ...(file === undefined ? {} : { policyFile: file }) });
   const folder = async () => { const d = await mkdtemp(join(tmpdir(), "gw-allow-")); scratch.push(d); return d; };
 

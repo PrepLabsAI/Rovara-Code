@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, RESTRICTED_NO_HOSTS, aiProviderBlock, effectiveEgress, effectiveHosts, egressJudge, isBlockedAddress, isOpenBlockedName,
-  normalizeEgressPolicy, parsePolicyFile, policyFileOf, projectCovers, effectiveBlocked, type EgressPolicy,
+  normalizeEgressPolicy, parsePolicyFile, policyFileOf, projectCovers, effectiveBlocked, EGRESS_REFUSALS, EGRESS_REFUSAL_WORDS, EGRESS_REFUSED_PORTS, type EgressPolicy,
 } from "../../packages/contracts/src/egress-policy.js";
 import { builtinModelCatalog } from "../../packages/contracts/src/model-catalog-rows.js";
 
@@ -109,6 +109,19 @@ describe("the typed reference of the gateway's judgement (a sandbox's name, befo
     expect(egressJudge(OPEN, "ghcr.io")).toMatchObject({ allowed: true });
     expect(egressJudge(OPEN, "bucket.s3.us-east-2.amazonaws.com")).toMatchObject({ allowed: true });
     for (const host of ["api.openai.com", "metadata.google.internal", "bedrock-runtime.us-east-1.amazonaws.com", "127.0.0.1", "169.254.169.254", "localhost", "a_b.example.com"]) expect(egressJudge(OPEN, host).allowed, host).toBe(false);
+  });
+
+  it("every phase refuses metadata, AI providers and the company's own gateway hosts, with the reason", () => {
+    const withGateway: EgressPolicy = { phase: "restricted", hosts: [], blocked: ["llm.example.org"] };
+    expect(egressJudge(withGateway, "api.anthropic.com")).toEqual({ allowed: false, reason: "ai_provider" });
+    expect(egressJudge(withGateway, "metadata.google.internal")).toEqual({ allowed: false, reason: "metadata" });
+    expect(egressJudge(withGateway, "llm.example.org")).toEqual({ allowed: false, reason: "company_gateway" });
+    expect(egressJudge(OPEN, "ghcr.io").allowed).toBe(true);
+    expect(egressJudge(withGateway, "ghcr.io")).toEqual({ allowed: false, reason: "registry" });
+    expect(egressJudge(withGateway, "1.2.3.4")).toEqual({ allowed: false, reason: "not_a_name" });
+    for (const reason of EGRESS_REFUSALS) expect(EGRESS_REFUSAL_WORDS[reason]).toMatch(/^Blocked by Rovara: /u);
+    expect(EGRESS_REFUSED_PORTS).toEqual(expect.arrayContaining([22, 3306, 5432, 6379]));
+    expect(EGRESS_REFUSED_PORTS.every((port) => port >= 21 && port !== 80 && port !== 443)).toBe(true);
   });
 
   it("restricted: the base list is left to the host's resolver, the project's hosts go to the gateway's own, the registries and S3 stay denied", () => {

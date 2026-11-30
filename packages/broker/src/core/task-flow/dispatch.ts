@@ -556,9 +556,9 @@ async function egressPolicyForStep(deps: TaskFlowDeps, spec: OperationRecord["di
       log(deps, { event: "egress_policy.list_unreadable" });
     }
   }
-  // The company's own model gateway hosts, for the open phase only. A reader that fails closes the invocation (restricted, base list only): never open without them.
+  // The company's own model gateway hosts (blocked in every phase). A reader that fails closes the invocation (restricted, base list only, and the AI providers stay blocked by the fixed list): never open without them.
   let gateways: readonly string[] | undefined;
-  if (egressPhaseOf(spec) === "open" && deps.companyModelGatewayHosts !== undefined) {
+  if (deps.companyModelGatewayHosts !== undefined) {
     try { gateways = await deps.companyModelGatewayHosts(); } catch { log(deps, { event: "egress_policy.gateway_hosts_unreadable" }); return egressPolicyFor({ kind: spec.kind, payload: {} }, undefined); }
   }
   return egressPolicyFor(spec, hosts, gateways);

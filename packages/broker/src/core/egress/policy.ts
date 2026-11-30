@@ -24,14 +24,14 @@ export function egressPhaseOf(spec: DispatchSpec): EgressPhase {
 }
 
 /**
- * The policy this invocation is sent with, or undefined for a kind that carries none (`companyGatewayHosts`: the company's own model gateway hosts, for the open phase). `projectHosts` is the project's whole list, or undefined when it could not be read (then restricted with no project addresses, never the phase's usual list;
+ * The policy this invocation is sent with, or undefined for a kind that carries none (`companyGatewayHosts`: the company's own model gateway hosts, blocked in every phase). `projectHosts` is the project's whole list, or undefined when it could not be read (then restricted with no project addresses, never the phase's usual list;
  * an open phase stays open, because its policy needs no list).
  */
 export function egressPolicyFor(spec: DispatchSpec, projectHosts: readonly string[] | undefined, companyGatewayHosts?: readonly string[] | undefined): EgressPolicy | undefined {
   if (!EGRESS_POLICY_KINDS.has(spec.kind)) return undefined;
   const phase = egressPhaseOf(spec);
-  // The company's own model gateway hosts are blocked in the open phase (a script must not spend through them); restricted needs no extra block.
-  return effectiveEgress({ phase, projectHosts: projectHosts ?? [], ...(phase === "open" ? { blockedHosts: companyGatewayHosts ?? [] } : {}) });
+  // The company's own model gateway hosts are blocked in EVERY phase (model calls go through Rovara's own AI route), like the AI providers.
+  return effectiveEgress({ phase, projectHosts: projectHosts ?? [], blockedHosts: companyGatewayHosts ?? [] });
 }
 
 /**
