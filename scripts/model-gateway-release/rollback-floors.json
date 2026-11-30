@@ -6,6 +6,10 @@
       {
         "sha": "5e6c41b127a3be962f8e9790f98dc6420b0f3c1e",
         "reason": "older readers reject the stored Bedrock model state no_answer and read the whole company product-AI document as unavailable"
+      },
+      {
+        "sha": "99b63fae7c321ff9186d39a3177d783f2cbb36c7",
+        "reason": "older readers reject a waiting or merged workflow whose unchanged repositories have no pull request, or whose merged pull request holds earlier code"
       }
     ],
     "gatewayCode": [
