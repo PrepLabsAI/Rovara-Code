@@ -352,7 +352,7 @@ function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath:
   const notes = [...body.notes.map((note) => redactText(note))];
   let refused = false;
   const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
-    const source = sourceOf(basis, where, line.text);
+    const source = sourceOf(basis, where, line.text, (line as { id?: string }).id);
     const { why: _why, ...plain } = line as T & { why?: unknown };
     void _why;
     if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...plain, source } as unknown as T & { source: LineSource }];

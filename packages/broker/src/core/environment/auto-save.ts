@@ -41,11 +41,8 @@ const kindOf = (source: unknown): string => copySource(source)?.kind ?? "unknown
 type Line = { text: string; id?: string | undefined; source?: unknown };
 const same = (a: Line, b: Line): boolean => a.text === b.text && a.id === b.id;
 
-/** The saved lines keep their order (install order matters); lines the saved revision lacks are judged elsewhere. */
-const inOrder = (now: readonly Line[], before: readonly Line[]): boolean => {
-  const kept = now.filter((line) => before.some((old) => same(line, old)));
-  return before.every((old, index) => same(kept[index] ?? { text: "\0" }, old));
-};
+/** The same lines in the same order and number (a repeated line counts each time; install order and check order both matter). */
+const sameList = (now: readonly Line[], before: readonly Line[]): boolean => now.length === before.length && now.every((line, index) => same(line, before[index]!));
 
 /** The row's own conditions, before any saved revision is looked at. */
 function rowIsClean(row: AutoSaveRow): boolean {
@@ -62,11 +59,11 @@ function rowIsClean(row: AutoSaveRow): boolean {
 export function mayAutoSave(row: AutoSaveRow, parent: EnvironmentRevision | undefined): boolean {
   if (!rowIsClean(row) || row.noAutomatedTests !== undefined || (row.review?.items.length ?? 0) > 0 || (row.review?.more ?? 0) > 0) return false;
   if (row.install.length === 0 && row.checks.length === 0) return false;
-  const lists: Array<[readonly Line[], readonly Line[]]> = [[row.install, parent?.install ?? []], [row.checks, parent?.checks ?? []]];
-  // With a saved revision, every line must already be in it: a line it lacks (a person may have taken it out) is an edit, even when the repository's own files bring it back. Only a first save takes lines straight from the files.
-  const kept = lists.every(([now, before]) => before.every((old) => now.some((line) => same(line, old)))
-    && now.every((line) => parent === undefined ? OWN_FILES.has(kindOf(line.source)) : before.some((old) => same(line, old) && HELD_BEFORE.has(kindOf(old.source)))))
-    && inOrder(row.install, parent?.install ?? []);
+  // With a saved revision the lines must BE the saved lines, one for one and in the same order: a line it lacks (a person may have taken it out, a repeat included), a doubled line, or a reordering is an edit, even when the repository's own files
+  // say so. Only a first save takes lines straight from the files.
+  const kept = parent === undefined
+    ? [...row.install, ...row.checks].every((line) => OWN_FILES.has(kindOf(line.source)))
+    : sameList(row.install, parent.install) && sameList(row.checks, parent.checks) && [...row.install, ...row.checks].every((line, index) => HELD_BEFORE.has(kindOf(([...parent.install, ...parent.checks][index] as Line).source)));
   return kept && row.checks.every((check) => { const old = parent?.checks.find((saved) => saved.id === check.id && saved.text === check.text); return old === undefined || sameCheckFields(old, check); });
 }
 

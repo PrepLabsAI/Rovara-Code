@@ -14,7 +14,8 @@ import { copySource, sameCheckFields, type BaseRecord } from "./session-lines.js
 type Sourced = { text: string; id?: string; source?: unknown };
 const TEXT_MAX = 160;
 const WHY_MAX = 200;
-const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}...` : text);
+/** Redact FIRST, then clip: a value cut in two by the clip would no longer match the redactor. */
+const clip = (text: string): string => { const safe = redactText(text); return safe.length > TEXT_MAX ? `${safe.slice(0, TEXT_MAX)}...` : safe; };
 /** A reason is kept only when the redactor leaves it as it is (a worker's text that looks like a value is dropped, never shown). */
 export const oneReason = (why: unknown): string | undefined => (typeof why === "string" && why.trim() !== "" && why.length <= WHY_MAX && redactText(why) === why && !/[\r\n`]/u.test(why) ? why.trim() : undefined);
 
@@ -26,12 +27,20 @@ const fromWords = (from: NonNullable<EnvironmentReviewItem["from"]>): string => 
 const CHECK_FIELD_WORDS: Array<[string, string]> = [["id", "id"], ["label", "name"], ["kind", "kind"], ["reportPath", "report path"], ["coveragePath", "coverage path"], ["sarifPath", "SARIF path"], ["selectArgs", "test selection"]];
 const changedFields = (before: object, now: object): string => CHECK_FIELD_WORDS.filter(([field]) => JSON.stringify((before as Record<string, unknown>)[field] ?? null) !== JSON.stringify((now as Record<string, unknown>)[field] ?? null)).map(([, word]) => word).join(", ");
 
-/** The install lines both lists hold, when they stand in another order now (install order matters). */
-function reorderedInstall(before: ReadonlyArray<{ text: string }>, now: ReadonlyArray<{ text: string }>): { before: string; now: string } | undefined {
-  const kept = (list: ReadonlyArray<{ text: string }>, other: ReadonlyArray<{ text: string }>): string[] => list.filter((line) => other.some((o) => o.text === line.text)).map((line) => line.text);
+/** A line's identity: a check by id and command, an install line by its text. */
+const keyOf = (line: Sourced): string => (line.id === undefined ? line.text : `${line.id}\u0000${line.text}`);
+/** The lines of `list` beyond the number `other` holds of the same line (a repeated line counts each time). */
+function surplus(list: ReadonlyArray<Sourced>, other: ReadonlyArray<Sourced>): Sourced[] {
+  const left = new Map<string, number>();
+  for (const line of other) left.set(keyOf(line), (left.get(keyOf(line)) ?? 0) + 1);
+  return list.filter((line) => { const n = left.get(keyOf(line)) ?? 0; left.set(keyOf(line), n - 1); return n <= 0; });
+}
+/** The lines both lists hold, when they stand in another order now (install and check order both matter). */
+function reordered(before: ReadonlyArray<Sourced>, now: ReadonlyArray<Sourced>): { before: string; now: string } | undefined {
+  const kept = (list: ReadonlyArray<Sourced>, other: ReadonlyArray<Sourced>): Sourced[] => { const extra = new Set(surplus(list, other)); return list.filter((line) => !extra.has(line)); };
   const was = kept(before, now);
   const is = kept(now, before);
-  return was.length === is.length && was.some((text, index) => text !== is[index]) ? { before: was.join(" ; "), now: is.join(" ; ") } : undefined;
+  return was.length === is.length && was.some((line, index) => keyOf(line) !== keyOf(is[index]!)) ? { before: clip(was.map((line) => line.text).join(" ; ")), now: clip(is.map((line) => line.text).join(" ; ")) } : undefined;
 }
 
 export interface ReviewBasis {
@@ -51,7 +60,7 @@ const reasonOf = (reason: string | undefined): { why?: string } => (reason === u
 /** Lines the saved version (else the scan) held that the run left out, and checks that changed; returns what it paired up. */
 function takenOut(ctx: Context, addedChecks: ReadonlyArray<Sourced>): Set<Sourced> {
   const { basis, item, reference, why } = ctx;
-  const gone = (where: "install" | "checks", kept: ReadonlyArray<Sourced>) => reference(where).filter((line) => !kept.some((now) => now.text === line.text));
+  const gone = (where: "install" | "checks", kept: ReadonlyArray<Sourced>) => surplus(reference(where), kept);
   const removedChecks = gone("checks", basis.checks);
   // A removed and an added check with the same id are ONE change of command.
   const pairs = removedChecks.flatMap((old) => { const now = addedChecks.find((candidate) => candidate.id === old.id && old.id !== undefined); return now === undefined ? [] : [{ old, now }]; });
@@ -63,7 +72,7 @@ function takenOut(ctx: Context, addedChecks: ReadonlyArray<Sourced>): Set<Source
   for (const { old, now } of pairs) { const from = fromOf(old); const reason = why(now.text); item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changed(clip(now.text), clip(old.text), fromWords(from), reason), { before: clip(old.text), from, ...reasonOf(reason) }); }
   // The same command with other fields than the saved revision's (else the scan's) check.
   for (const now of basis.checks) {
-    const old = reference("checks").find((line) => line.text === now.text);
+    const old = reference("checks").find((line) => keyOf(line) === keyOf(now));
     if (old === undefined || sameCheckFields(old, now)) continue;
     const from = fromOf(old); const reason = why(now.text);
     item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changedFields(clip(now.text), changedFields(old, now) || "settings", fromWords(from), reason), { from, ...reasonOf(reason) });
@@ -73,7 +82,7 @@ function takenOut(ctx: Context, addedChecks: ReadonlyArray<Sourced>): Set<Source
 }
 
 /** A line the AI wrote, or (against a saved version) ANY line that version does not hold: a person may have taken it out on purpose, so the repository's own files bringing it back is still an edit to review. */
-const newLines = (basis: ReviewBasis, where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>): Sourced[] => where.filter((line) => (basis.base.state === "ok" || copySource(line.source)?.kind === "agent") && !ref.some((old) => old.text === line.text));
+const newLines = (basis: ReviewBasis, where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>): Sourced[] => surplus(where, ref).filter((line) => basis.base.state === "ok" || copySource(line.source)?.kind === "agent");
 
 function added(ctx: Context, area: "install" | "check", line: Sourced): void {
   const reason = ctx.why(line.text);
@@ -88,14 +97,16 @@ export function reviewOf(basis: ReviewBasis): EnvironmentReview | undefined {
   const reference = (where: "install" | "checks"): ReadonlyArray<Sourced> => (base.state === "ok" ? base.lines[where] : (scan?.[where] as ReadonlyArray<Sourced> | undefined) ?? []);
   const items: EnvironmentReviewItem[] = [];
   // Everything shown goes through the redactor (a stored line cannot hold a value today; this is the second guard).
-  const item: Push = (kind, area, text, words, extra = {}) => { items.push({ kind, area, text: redactText(clip(text)), ...(extra.before === undefined ? extra : { ...extra, before: redactText(extra.before) }), words: redactText(words) }); };
+  const item: Push = (kind, area, text, words, extra = {}) => { items.push({ kind, area, text: clip(text), ...(extra.before === undefined ? extra : { ...extra, before: clip(extra.before) }), words: redactText(words) }); };
   const ctx: Context = { basis, item, reference, why: (text) => basis.why.get(text) };
   const addedChecks = newLines(basis, basis.checks, reference("checks"));
   const paired = takenOut(ctx, addedChecks);
   for (const line of newLines(basis, basis.install, reference("install"))) added(ctx, "install", line);
   for (const line of addedChecks) if (!paired.has(line)) added(ctx, "check", line);
-  const order = reorderedInstall(reference("install"), basis.install);
+  const order = reordered(reference("install"), basis.install);
   if (order !== undefined) item("changed", "install", order.now, ENVIRONMENT_REVIEW_WORDS.reordered, { before: order.before });
+  const checkOrder = reordered(reference("checks"), basis.checks);
+  if (checkOrder !== undefined) item("changed", "check", checkOrder.now, ENVIRONMENT_REVIEW_WORDS.reorderedChecks, { before: checkOrder.before });
   if (items.length === 0) return undefined;
   return { items: items.slice(0, ENVIRONMENT_REVIEW_MAX), more: Math.max(0, items.length - ENVIRONMENT_REVIEW_MAX) };
 }

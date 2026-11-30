@@ -98,5 +98,23 @@ describe("what a saved version lacks, a changed order, and the redactor", () => 
     expect(review?.items).toHaveLength(1);
     expect(JSON.stringify(review)).not.toContain("ghp_");
   });
+  it("SF-C: a check that shares its command with a kept check, saved without it, is listed as ADDED, not as a change", async () => {
+    const scan = scanOf(COMMIT_API, { checks: [{ id: "unit", label: "unit", text: "npm test", source: { kind: "ci", file: "ci.yml" } }, { id: "unit-ci", label: "unit-ci", text: "npm test", source: { kind: "ci", file: "ci.yml" } }] });
+    const { review } = await run({ saved: true, scan }, { checks: [{ id: "unit", label: "unit", text: "npm test" }, { id: "unit-ci", label: "unit-ci", text: "npm test" }] });
+    expect(review?.items).toMatchObject([{ kind: "added", area: "check", words: "Not in your saved version, added (from ci.yml): check `npm test`" }]);
+  });
+  it("SF-D: a value is redacted BEFORE the clip, so a clip cannot leave a fragment of it", () => {
+    const token = `ghp_${"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"}`;
+    const base = { state: "ok" as const, lines: { install: [{ text: `${"x".repeat(145)}${token}`, source: { kind: "person" } }], checks: [] } };
+    const review = reviewOf({ scan: undefined, base, install: [], checks: [], noAutomatedTests: false, why: new Map() });
+    expect(JSON.stringify(review)).not.toContain("ghp_");
+  });
+  it("SF-E: a reorder's before and text are clipped like the rest", () => {
+    const lines = Array.from({ length: 40 }, (_, index) => ({ text: `${"y".repeat(150)}${index}`, source: { kind: "person" } }));
+    const base = { state: "ok" as const, lines: { install: lines, checks: [] } };
+    const review = reviewOf({ scan: undefined, base, install: [...lines].reverse(), checks: [], noAutomatedTests: false, why: new Map() });
+    expect(review?.items).toHaveLength(1);
+    expect(review?.items[0]?.before?.length).toBeLessThanOrEqual(165);
+    expect(review?.items[0]?.text.length).toBeLessThanOrEqual(165);
+  });
 });
-
