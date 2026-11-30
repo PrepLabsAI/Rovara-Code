@@ -12,6 +12,7 @@ import { WorkerInvocationSchema, type ProjectDefinition } from "@agentx/contract
 import { prepareWorkspace } from "../../packages/worker/src/prepare.js";
 import { takeCoreInvocation } from "../support/core-browser-journey.js";
 import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
+import { setupStateOf, startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { call } from "../support/slack-broker.js";
 import { createJourneyWorld, type JourneyWorld, type Reply } from "./harness/hosted-core.js";
 
@@ -28,14 +29,17 @@ const PASSING: ProjectDefinition = {
 const STRANGER = "org_corehost00000000000b";
 
 async function startCheck(w: JourneyWorld) {
+  // SETUP-AGENT-REMOVAL: the route that started a check is gone (a check starts from the nightly system run or a saved-image rebuild), so the journey starts it the way those do: the core's own start.
+  // An admin's own request to the core (the check's start used to be one; the journey proof wants a person-facing request answered by the core).
   const admin = w.addWebPerson({ name: "Ada Admin", subject: "ada", role: "admin", grant: "administrator" });
-  const started = await admin.ask("POST", "/v1/app/projects/payments/setup-check", { requestId: randomUUID() });
-  expect(started.status, JSON.stringify(started.body)).toBeLessThan(300);
+  const sessions = await admin.ask("GET", "/v1/app/sessions");
+  expect(sessions.status, JSON.stringify(sessions.body)).toBeLessThan(300);
+  await startProjectSetupCheck(w.harness.runtime.flow.deps, { project: "payments", requestId: randomUUID(), startedBy: "ada" });
   const record = w.harness.db.find((row) => row.entityType === "SETUP_CHECK")[0] as { workspaceId: string; companyId: string };
   const delivered = await takeCoreInvocation(w.harness, record.workspaceId, "prepare");
   const invocation = WorkerInvocationSchema.parse(delivered.invocation);
   if (invocation.kind !== "prepare") throw new Error("the core did not deliver a preparation");
-  return { admin, workspaceId: record.workspaceId, companyId: record.companyId, invocation, machineId: delivered.machineId, grant: String((invocation.payload as Record<string, unknown>)["repositoryGrant"]) };
+  return { workspaceId: record.workspaceId, companyId: record.companyId, invocation, machineId: delivered.machineId, grant: String((invocation.payload as Record<string, unknown>)["repositoryGrant"]) };
 }
 
 describe("a setup check's worker callbacks (a workspace with no task)", () => {
@@ -118,9 +122,7 @@ describe("a setup check's worker callbacks (a workspace with no task)", () => {
       operationId: invocation.operationId, status: "SUCCEEDED", result: { manifestPath: ".agentx/preparation-manifest.json", projectName: manifest.projectName, projectRevision: manifest.projectRevision },
     });
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
-    const read = await check.admin.ask("GET", "/v1/app/projects/payments/setup-check");
-    expect(read.status, JSON.stringify(read.body)).toBe(200);
-    expect(read.body).toMatchObject({ status: "ready" });
+    expect(await setupStateOf(w.harness.runtime.flow.deps, "payments", PASSING)).toMatchObject({ status: "ready" });
     w.proof.assertAllCore();
   }, 180_000);
 });

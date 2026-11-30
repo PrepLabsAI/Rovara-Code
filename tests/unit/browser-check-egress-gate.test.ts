@@ -89,7 +89,6 @@ describe("census: who can start or plan a browser or API check, and who reads th
       "broker/src/aws/core-application-e2e.ts",                    // the core's planning context: the READY runtimes a plan may name
       "broker/src/aws/e2e-runtime-readiness.ts",                   // the gated reader itself
       "broker/src/core/e2e/application-readiness.ts",              // the core's selection before approval and dispatch: the rows a round is admitted on
-      "broker/src/core/setup-agent/browser-testing-sandbox.ts",    // the Browser testing page and its check route: sandboxAvailable and the profiles a proposal may name
     ]);
   });
 
@@ -120,7 +119,6 @@ describe("census: who can start or plan a browser or API check, and who reads th
     expect(filesMatching(/\bwebApiRuntimeRowProvesSandbox\b/u)).toEqual([
       "broker/src/aws/e2e-feature-verifier-catalog.ts",            // the registrar's own doc comment: it writes the egress probes on both rows so each row can prove it
       "broker/src/aws/e2e-runtime-readiness.ts",
-      "broker/src/core/setup-agent/browser-testing-sandbox.ts",
       "contracts/src/e2e-web-api-qualification.ts",
     ]);
   });
