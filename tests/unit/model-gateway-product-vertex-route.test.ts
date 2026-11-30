@@ -35,6 +35,7 @@ async function vertexGateway(options: { pool?: "exact" | "open" | "wrong"; key?:
   const vertexCalls: ProviderRequest[] = [];
   const transport = options.transport ?? (async () => ({ status: 200, body: geminiAnswer() }));
   const g = await productGateway({ kit, connect: options.gemini === true, vertex: { tokens }, vertexTransport: async (r) => { vertexCalls.push(r); return transport(r); }, ...(options.media === undefined ? {} : { media: options.media }), ...(options.evalStages === undefined ? {} : { evalStages: options.evalStages }), ...(options.prices === undefined ? {} : { overrides: { prices: options.prices } }),
+    ...(options.companyMonth === undefined ? {} : { ceilingMicros: options.companyMonth }),
     companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: options.companyMonth ?? 1_000_000_000 }) });
   return { ...g, google, tokens, vertexCalls };
 }

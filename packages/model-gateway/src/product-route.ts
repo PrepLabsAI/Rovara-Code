@@ -8,7 +8,7 @@ import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
-import { PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider, type ProductSourceResolution } from "./product-keys.js";
+import type { ProductProvider, ProductSourceResolution } from "./product-keys.js";
 import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_SPENT_PATH, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
 import type { GatewayRoute, GatewaySink, ProductControl, ProductRouteResolver, RouteCall, RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
@@ -86,9 +86,10 @@ export function productModelLimitsFrom(rows: { maxOutputTokens(provider: string,
   return { maxOutputTokens: (provider, model) => rows.maxOutputTokens(provider, model) };
 }
 /**
- * Product caps for a scope: the project's product caps (clamped by the product ceiling), with the product meter's OWN company month bounded
- * by the smaller of the company backend's monthly cap and the product ceiling (an unset ceiling is the fixed $50 default, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS). Used by the route and by the product meter's corrections.
- * Anything unreadable or a company with no monthly cap answers caps that validCaps refuses (503, nothing held or sent).
+ * Product caps for a scope: the project's product caps (its own or the $50 per-project default, clamped by the product ceiling). The product meter's OWN
+ * company month row carries a cap ONLY when an admin set the product ceiling (then the smaller of the company backend's monthly cap and the ceiling);
+ * with none set the row counts spend and has no cap (AI-STORES V3-2: no company default for app AI). Used by the route and by the product meter's corrections.
+ * Anything unreadable or a company with no monthly cap answers caps that validCaps refuses (503, nothing held or sent): the company's settings row still gates every call.
  * PRODUCT-AI S2 (owner 2026-11-29, supersedes DEC 228c for product spend): the company's coding month does NOT include app-test AI, so these caps carry
  * no `combinedCompanyMonth`: the product meter takes no row of the agent meter (Meter.combinedCompanyRow false).
  */
@@ -98,7 +99,7 @@ export function createProductCaps(keys: ProductKeySource, companyCaps: CapsSourc
       const company = await companyCaps.capsFor(scope, signal);
       if (!validCaps(company) || company.companyMonth === undefined) return UNAVAILABLE_CAPS;
       const product = await keys.capsFor(scope.iss, scope.cid, scope.pid);
-      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, companyMonth: Math.min(company.companyMonth, product.companyMonthMicros ?? PRODUCT_DEFAULT_COMPANY_MONTH_MICROS) };
+      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, ...(product.companyMonthMicros === undefined ? {} : { companyMonth: Math.min(company.companyMonth, product.companyMonthMicros) }) };
     },
   };
 }

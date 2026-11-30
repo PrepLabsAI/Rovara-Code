@@ -388,7 +388,7 @@ export class ProductEvalStages {
     try { caps = await raced(context.caps.capsFor({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid }, signal), signal); } catch { return UNAVAILABLE; }
     // The reads above are bounded by the request's deadline; the writes below are not raced (their outcome must be known).
     if (signal.aborted) return UNAVAILABLE;
-    if (!validCaps(caps) || caps.companyMonth === undefined) return UNAVAILABLE;
+    if (!validCaps(caps)) return UNAVAILABLE;
     const id = randomUUID();
     const now = this.#now(); const deadline = now + this.#stageMs;
     // The company's open-stage limit: a slot is taken (one conditional write, shared by every task) before any money moves, and

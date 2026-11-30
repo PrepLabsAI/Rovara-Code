@@ -40,9 +40,10 @@ export async function connected(kit = storeKit(), key = geminiKey()) {
   return { ...kit, key };
 }
 /** A gateway with the agent route (R3a fixture) plus the product route on a store that holds `key` for project `web`. */
-export async function productGateway(options: { evalStages?: ProductEvalStages; productMeter?: Meter; transport?: ProviderTransport; overrides?: Partial<GatewayDependencies>; key?: string; connect?: boolean; kit?: ReturnType<typeof storeKit>; companyCaps?: CapsSource; modelLimits?: ModelLimitsSource; media?: MediaPriceSource; vertex?: ProductRouteOptions["vertex"]; vertexTransport?: ProviderTransport; bedrock?: ProductRouteOptions["bedrock"]; keys?: ProductRouteOptions["keys"]; chatTransports?: { openai?: ProviderTransport; openrouter?: ProviderTransport; anthropic?: ProviderTransport }; openRouter?: ProductRouteOptions["openRouter"] } = {}) {
+export async function productGateway(options: { evalStages?: ProductEvalStages; productMeter?: Meter; transport?: ProviderTransport; overrides?: Partial<GatewayDependencies>; key?: string; connect?: boolean; kit?: ReturnType<typeof storeKit>; companyCaps?: CapsSource; modelLimits?: ModelLimitsSource; media?: MediaPriceSource; vertex?: ProductRouteOptions["vertex"]; vertexTransport?: ProviderTransport; bedrock?: ProductRouteOptions["bedrock"]; keys?: ProductRouteOptions["keys"]; /** The company's product ceiling (an admin's typed-in company limit for app AI); absent = none set (AI-STORES V3-2: then the company row has no cap). */ ceilingMicros?: number; chatTransports?: { openai?: ProviderTransport; openrouter?: ProviderTransport; anthropic?: ProviderTransport }; openRouter?: ProductRouteOptions["openRouter"] } = {}) {
   const kit = options.kit ?? storeKit();
   const key = options.key ?? geminiKey();
+  if (options.ceilingMicros !== undefined) await kit.store.setCeiling({ ...change(PRODUCT_COMPANY_OWNER, 0), ceiling: { companyMonthMicros: options.ceilingMicros } });
   if (options.connect !== false) await kit.store.connect({ ...change(pid, 0, maintainer), sourceId: "src_gem", provider: "gemini", key });
   // PRODUCT-AI S2: the product meter shares the agent meter's overrun marker and source stops but takes none of its company row (app-test AI is its own cap).
   const agentMeter = (options.overrides?.meter as InMemoryMeter | undefined) ?? new InMemoryMeter(() => now);

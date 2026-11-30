@@ -13,7 +13,7 @@ import { handleGateway, type GatewayDependencies } from "../../packages/model-ga
 import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
 import { guardOpenAiResponses, PRODUCT_RESPONSES_REFUSED } from "../../packages/model-gateway/src/product-openai.js";
 import { guardOpenAi, OPENAI_IMAGE_HOLD_TOKENS } from "../../packages/model-gateway/src/learning-openai.js";
-import { LEARNING_OWNER, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider } from "../../packages/model-gateway/src/product-keys.js";
+import { LEARNING_OWNER, type ProductProvider } from "../../packages/model-gateway/src/product-keys.js";
 import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { passthroughAnswer } from "../../packages/model-gateway/src/chat-passthrough.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
@@ -74,7 +74,7 @@ function world(answer: (request: ProviderRequest) => { status: number; body: Asy
   const calls: ProviderRequest[] = [];
   return { calls, transport: async (request) => { calls.push(request); return answer(request); } };
 }
-async function gateway(wired: Wired, w: World, options: { modelLimits?: { maxOutputTokens: (provider: string, model: string) => unknown }; openRouter?: Awaited<ReturnType<typeof openRouterRows>>; warnings?: Array<{ provider: ProductProvider; status: number }>; companyCaps?: CapsSource } = {}) {
+async function gateway(wired: Wired, w: World, options: { modelLimits?: { maxOutputTokens: (provider: string, model: string) => unknown }; openRouter?: Awaited<ReturnType<typeof openRouterRows>>; warnings?: Array<{ provider: ProductProvider; status: number }>; companyCaps?: CapsSource; ceilingMicros?: number } = {}) {
   const kit = storeKit();
   const keys = keySource(kit.store, wired, options.warnings);
   const g = await productGateway({
@@ -82,6 +82,7 @@ async function gateway(wired: Wired, w: World, options: { modelLimits?: { maxOut
     chatTransports: { openai: w.transport, openrouter: w.transport, anthropic: w.transport },
     ...(options.openRouter === undefined ? {} : { openRouter: options.openRouter, overrides: { openRouter: options.openRouter, chargeReceipts: { source: (_c: unknown, _m: unknown, resolved: unknown) => resolved as never } } }),
     ...(options.companyCaps === undefined ? {} : { companyCaps: options.companyCaps }),
+    ...(options.ceilingMicros === undefined ? {} : { ceilingMicros: options.ceilingMicros }),
   });
   return { ...g, keys };
 }
@@ -404,7 +405,7 @@ describe("the product meter is its own cap", () => {
   });
   it("is stopped by its own company row (the smaller of the company month and the product ceiling), not by the coding row", async () => {
     const w = world(() => ({ status: 200, body: chatAnswer({ prompt_tokens: 100, completion_tokens: 50 }) }));
-    const g = await gateway({ openai: {} }, w, { companyCaps: { capsFor: async () => ({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 150 }) } });
+    const g = await gateway({ openai: {} }, w, { ceilingMicros: 150, companyCaps: { capsFor: async () => ({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 150 }) } });
     // Checked after it runs (the project's own key): the first call is admitted, spends 200, and passes the 150 by one call; the next is refused.
     expect((await productCall(g.deps, OPENAI_CHAT, chat)).status).toBe(200);
     const stopped = await productCall(g.deps, OPENAI_CHAT, chat);
@@ -426,16 +427,15 @@ describe("the product meter is its own cap", () => {
   });
 });
 
-describe("the product company month default (owner 2026-11-30)", () => {
+describe("the product company month has no default (AI-STORES V3-2, owner 2026-11-30)", () => {
   const keysOf = (companyMonthMicros?: number) => ({ capsFor: async () => ({ caps: { taskMicros: 2_000_000, projectMonthMicros: 50_000_000 }, ...(companyMonthMicros === undefined ? {} : { companyMonthMicros }) }) }) as unknown as Parameters<typeof createProductCaps>[0];
   const companyOf = (companyMonth: number) => ({ capsFor: async () => ({ task: 1, projectMonth: 1, companyMonth }) });
   const companyMonthOf = async (keys: ReturnType<typeof keysOf>, month: number) => (await createProductCaps(keys, companyOf(month)).capsFor(productScope)).companyMonth;
-  it("an unset ceiling is a fixed $50, never the coding month; a set ceiling wins; a smaller coding month still wins", async () => {
-    expect(PRODUCT_DEFAULT_COMPANY_MONTH_MICROS).toBe(50_000_000);
-    expect(await companyMonthOf(keysOf(), 1_000_000_000)).toBe(50_000_000);
+  it("an unset ceiling leaves the company row without a cap, whatever the coding month; a set ceiling wins; a smaller coding month still bounds a set ceiling", async () => {
+    expect(await companyMonthOf(keysOf(), 1_000_000_000)).toBeUndefined();
+    expect(await companyMonthOf(keysOf(), 30_000_000)).toBeUndefined();
     expect(await companyMonthOf(keysOf(200_000_000), 1_000_000_000)).toBe(200_000_000);
     expect(await companyMonthOf(keysOf(200_000_000), 80_000_000)).toBe(80_000_000);
-    expect(await companyMonthOf(keysOf(), 30_000_000)).toBe(30_000_000);
     // A company with no monthly cap at all is still no product call.
     expect(await createProductCaps(keysOf(), { capsFor: async () => ({ task: 1, projectMonth: 1 }) }).capsFor(productScope)).toEqual({});
   });

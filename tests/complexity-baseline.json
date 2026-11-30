@@ -803,7 +803,7 @@
     "packages/model-gateway/src/price-sources.ts": 168,
     "packages/model-gateway/src/process.ts": 215,
     "packages/model-gateway/src/product-bedrock.ts": 53,
-    "packages/model-gateway/src/product-eval.ts": 75,
+    "packages/model-gateway/src/product-eval.ts": 74,
     "packages/model-gateway/src/product-gemini.ts": 108,
     "packages/model-gateway/src/product-keys.ts": 15,
     "packages/model-gateway/src/product-route.ts": 20,
