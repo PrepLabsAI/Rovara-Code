@@ -87,6 +87,7 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "project.members":                     "YY. Y... .... ... .",
   "project.machine_size":                "YY. Y... .... ... .",
   "project.environment.save":            "YY. Y... .... ... .",
+  "project.secrets.write":               "YY. Y... .... ... .",
   "project.known_failing":               "YY. Y... .... ... .",
   "project.setup.skip":                  "YY. Y... .... ... .",
   "task.feature.move":                   "YY. Y... .... ... .",

@@ -116,6 +116,7 @@ import { isPackageRegistriesPath, routeHostedPackageRegistries, type HostedPacka
 import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./hosted-merge-routes.js";
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
+import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
 import { roleMay } from "../developer/role-may.js";
 
@@ -298,6 +299,8 @@ export interface CoreDevWiring {
   intake?: HostedIntakeAppWiring;
   /** PRIVATE-PACKAGES P1b: the company's package tokens (`/v1/app/company/package-registries`, package-registries-routes.ts). Absent: that path says "not on the core yet". */
   packageRegistries?: HostedPackageRegistriesWiring;
+  /** SECRETS: a project's secrets (`/v1/dev/projects/<p>/secrets...`, project-secrets-routes.ts). Absent: those paths say "not on the core yet". */
+  projectSecrets?: HostedProjectSecretsWiring;
   /** COMPANY-MOVE part A: the model gateway's records of the company (`/v1/app/org/limits`, `rules`, `ai-source`, `learning-switch`, company-records-routes.ts). Absent: the rules still work, the others say they are not reachable. */
   companyRecordsGateway?: CompanyRecordsGateway;
 }
@@ -346,7 +349,7 @@ const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boo
   isHostedMergePath, isSetupRunPath, isSetupCheckPath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentSessionPath, isEvalCheckPath, isBrowserTestingPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
-  isTicketUpdatesPath, isIntakePath, isPrFeedbackPath,
+  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath,
 ];
 
 /** Only the methods the core's handlers serve: anything else under these paths stays the old broker's (a playbook PUT is its editor's). */
@@ -972,6 +975,13 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     const wiring = requireWired(ctx.target.wiring.intake);
     const intake = requireWired(wiring.intake());
     return await routeHostedIntake({ request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring, intake });
+  }
+  if (isProjectSecretsPath(ctx.path, ctx.request.method)) {
+    // SECRETS: the company's own runtime and store; the standing is read live for this request; the request's audit sink names the caller. No route answers a stored value.
+    return await routeHostedProjectSecrets({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.projectSecrets),
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
   }
   if (isTicketUpdatesPath(ctx.path, ctx.request.method)) {
     // Audit gap 11b: the company's own runtime and store, the caller's live standing on the project (read inside), the request's audit sink naming the caller.

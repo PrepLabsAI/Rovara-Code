@@ -34,14 +34,14 @@ export function environmentRepositoriesOf(value: unknown): EnvironmentRepository
   return (value as unknown[]).filter((entry) => !isPureMetaRepository(entry)).flatMap((entry) => { const parsed = RepositoryShape.safeParse(entry); return parsed.success ? [{ ...parsed.data, path: parsed.data.path ?? `repo/${parsed.data.name}` }] : []; });
 }
 
-/** What a revision holds, as the thing a task pins and a save compares: the text that runs, never where it came from or who saved it. */
+/** What a revision holds, as the thing a task pins and a save compares: the text that runs and the secret names a line is given (SECRETS), never where it came from or who saved it. A line with no secrets hashes as before. */
 export type EnvironmentBody = Pick<EnvironmentRevision, "repo" | "repoUrl" | "install" | "checks"> & { githubRepositoryId?: number | undefined };
 
 export function environmentDigest(body: EnvironmentBody): string {
   const checks = body.checks.map((check) => ({ id: check.id, label: check.label, text: check.text, ...(check.kind === undefined ? {} : { kind: check.kind }),
     ...(check.reportPath === undefined ? {} : { reportPath: check.reportPath }), ...(check.coveragePath === undefined ? {} : { coveragePath: check.coveragePath }),
     ...(check.sarifPath === undefined ? {} : { sarifPath: check.sarifPath }), ...(check.selectArgs === undefined ? {} : { selectArgs: check.selectArgs }) }));
-  return createHash("sha256").update(canonicalJson({ repo: body.repo, repoUrl: body.repoUrl, ...(body.githubRepositoryId === undefined ? {} : { githubRepositoryId: body.githubRepositoryId }), install: body.install.map((line) => line.text), checks })).digest("hex");
+  return createHash("sha256").update(canonicalJson({ repo: body.repo, repoUrl: body.repoUrl, ...(body.githubRepositoryId === undefined ? {} : { githubRepositoryId: body.githubRepositoryId }), install: body.install.map((line) => (line.secrets === undefined || line.secrets.length === 0 ? line.text : { text: line.text, secrets: line.secrets })), checks })).digest("hex");
 }
 
 const addressOf = (url: string): string => url.trim().toLowerCase().replace(/\.git$/u, "").replace(/\/+$/u, "");

@@ -37,6 +37,7 @@ import { assertWorkspaceReset } from "./workspace-quarantine.js";
 import { RunnerKillUnconfirmedError, runCollected, type CollectedProcess } from "./collected-process.js";
 import { describeCommandFailure } from "./command-failure.js";
 import { FRESH_RUN_FLOOR_SECONDS, SetupBudget, outcomeFailureOf, passingKeys, passingReadiness, setupOutcomeOf, type BestEffortOptions } from "./prepare-best-effort.js";
+import { createProjectSecretsInjection, type ProjectSecretsInjection } from "./project-secrets.js";
 import { closeShellSession, groupLimitSeconds, newShellSession, type ShellSession } from "./shell-session.js";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { evaluateReadiness, type CommandResult } from "./readiness.js";
@@ -171,6 +172,8 @@ export interface PrepareWorkspaceOptions {
   materializer?: RepositoryMaterializer;
   credentialProvider?: RepositoryCredentialProvider;
   commandRunner?: PreparationCommandRunner;
+  /** SECRETS: the project secrets that person-written setup lines name (project-secrets.ts). Absent: a command that names one does not run. */
+  projectSecrets?: ProjectSecretsInjection;
   /** Test services (Prove, a candidate check): the plan's dependencies start for this preparation, its readiness test checks run sealed, and the usage record goes to `onUsageRecord`. Absent: today's preparation. */
   testServices?: PrepareTestServices;
   devcontainerCli?: DevcontainerCli;
@@ -378,6 +381,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   // A crashed preparation may have left a registry config (and a token) behind: removed before anything else runs.
   await removeLeftoverRegistryConfigs(canonicalRoot);
   let registrySession: RegistrySession | undefined;
+  const secrets = options.projectSecrets ?? createProjectSecretsInjection({ names: [], provider: undefined });
   let services: PrepareServices | undefined;
   const hostArchitecture = options.hostArchitecture ?? process.arch;
   let manifest = await loadOrCreateManifest(
@@ -428,7 +432,9 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
         onDiagnostic: options.onDiagnostic ?? logPreparationDiagnostic,
       });
     }
-    const run: PreparationCommandRunner = registrySession === undefined ? commandRunner : registrySession.wrap(commandRunner);
+    const registryRun: PreparationCommandRunner = registrySession === undefined ? commandRunner : registrySession.wrap(commandRunner);
+    // SECRETS: a command that names project secrets gets them in its own environment for its one run, and its output is redacted; with no way to get them it does not run.
+    const run: PreparationCommandRunner = secrets.wrap(registryRun);
 
     for (const repository of project.repositories) {
       if (manifest.repositories.some((entry) => entry.name === repository.name)) continue;
@@ -572,7 +578,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     const message = error instanceof Error ? error.message : "workspace preparation failed";
     // The manifest is on the workspace disk: a clone, Git or devcontainer error can carry a secret (#170).
     // A leaked registry token taints the workspace: it is not resumed, and the next attempt clones again.
-    await writeManifest(canonicalRoot, { ...manifest, complete: false, ...(error instanceof RegistryTokenLeakError ? { tainted: true } : {}), failure: registrySession === undefined ? redactText(message) : registrySession.scrub(redactText(message)) });
+    await writeManifest(canonicalRoot, { ...manifest, complete: false, ...(error instanceof RegistryTokenLeakError ? { tainted: true } : {}), failure: secrets.scrub(registrySession === undefined ? redactText(message) : registrySession.scrub(redactText(message))) });
     // After the saved environment was used, a failure to check out or to set up is reported to the caller, who wipes and starts over without it (`prepareWorkspace`). A leaked token is never retried.
     if (savedEnv?.used() === true && !(error instanceof RegistryTokenLeakError)) throw new SeededPreparationFailure(manifest.repositories.length < project.repositories.length ? "checkout" : "setup", error);
     throw error;

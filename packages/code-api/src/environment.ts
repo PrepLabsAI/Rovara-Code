@@ -7,6 +7,7 @@
 // Readers are tolerant (unknown members pass through, an unknown source reads as `unknown`, an unknown check kind is dropped, no length cap is enforced on read); the save request is strict about what it accepts.
 // This package imports nothing of Code's: the fixed words below are the ones Code and a client both say.
 import { z } from "zod";
+import { ProjectSecretNamesSchema } from "./project-secrets.js";
 
 /** The most lines and checks one repository's record holds, and the longest line (a save above them is refused; a stored record is read whatever its size). */
 export const ENVIRONMENT_LIMITS = { install: 64, checks: 32, lineChars: 1024, labelChars: 80 } as const;
@@ -59,7 +60,8 @@ export const EnvironmentSourceSchema = z.union([
 ]).catch({ kind: "unknown" });
 export type EnvironmentSource = z.infer<typeof EnvironmentSourceSchema>;
 
-export const EnvironmentLineSchema = z.object({ text: z.string().min(1), source: EnvironmentSourceSchema }).passthrough();
+/** `secrets` (SECRETS): the names of the project secrets this line may be given as environment variables. Only a line whose `source` is `person` carries any; a reader that does not know the member passes it through. */
+export const EnvironmentLineSchema = z.object({ text: z.string().min(1), source: EnvironmentSourceSchema, secrets: z.array(z.string()).optional().catch(undefined) }).passthrough();
 export type EnvironmentLine = z.infer<typeof EnvironmentLineSchema>;
 
 export const EnvironmentCheckSchema = z.object({
@@ -117,7 +119,7 @@ export type EnvironmentSaved = z.infer<typeof EnvironmentSavedSchema>;
 // ---- what a caller sends (strict about what it accepts; a `source` a caller sends is ignored: Code sets it)
 
 const OneLine = (max: number) => z.string().min(1).max(max).regex(NoHidden, "one plain line");
-const SaveLine = z.object({ text: OneLine(ENVIRONMENT_LIMITS.lineChars) });
+const SaveLine = z.object({ text: OneLine(ENVIRONMENT_LIMITS.lineChars), secrets: ProjectSecretNamesSchema.optional() });
 const SaveCheck = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u),
   label: OneLine(ENVIRONMENT_LIMITS.labelChars),

@@ -10,7 +10,7 @@ import {
   agentXError, canonicalJson, projectMetaKey, shellLineOf, when,
   type AgentXError, type AuditSink, type DocumentStore, type OrgId, type TransactItem,
 } from "@agentx/contracts";
-import { ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentRevision, type EnvironmentSaveRequest, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
+import { ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS, EnvironmentSaveRequestSchema, type EnvironmentCheck, type EnvironmentLine, type EnvironmentRevision, type EnvironmentSaveRequest, type EnvironmentSaved, type EnvironmentSource } from "@preplabsai/rovara-code-api";
 import { lineProblem, type LineProblem } from "@agentx/environment";
 import { projectIncarnationSettlement, requireProjectIncarnation } from "../project-incarnation.js";
 import {
@@ -94,7 +94,9 @@ function linesOf(request: EnvironmentSaveRequest, parent: EnvironmentRevision | 
   const install = request.install.map((line, index): EnvironmentLine => {
     const source = inheritedSource(unused, (candidate) => candidate.text === line.text);
     refuseLine(line.text, repository, source, `install.${index}.text`);
-    return { text: line.text, source };
+    // SECRETS: a secret goes only to a line a person wrote (text typed or kept as typed): Code's word on the source, never the caller's.
+    if (line.secrets !== undefined && source.kind !== "person") throw invalid(`install.${index}.secrets: ${PROJECT_SECRET_WORDS.lineNotYours}`);
+    return { text: line.text, source, ...(line.secrets === undefined ? {} : { secrets: [...line.secrets] }) };
   });
   const unusedChecks = [...(parent?.checks ?? [])];
   const ids = new Set<string>();

@@ -159,6 +159,7 @@ import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import { hostedSavedEnvDeps } from "./hosted-saved-env.js";
 import { savedEnvRoleSessionsFromEnvironment, type SavedEnvRoleSessions } from "./saved-env-role-sessions.js";
 import { companySecretsFromEnvironment } from "./company-secrets-sessions.js";
+import { projectSecretReader } from "../core/project-secrets/store.js";
 import { companyRegistryStore, companyRegistryStoreOf } from "../core/project-registries/company-registry-store.js";
 import { savedEnvImageModules } from "./ecr-image-registry.js";
 import { baseFlakyTests } from "../core/test-env/base-flaky.js";
@@ -985,6 +986,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // REGISTRY-WIRE: the company's package token for a run's prepare: the exchange route (this broker) gives the worker the token once; the settings rows come from this company's own store. Where the install has no
       // company-secrets role nothing is wired, and a company's prepare carries no registries (as before). The dispatcher builds the prepare payload itself from the same rows (dispatcher-core.ts).
       ...(companySecrets === undefined ? {} : { projectRegistries: { company: companyRegistryStoreOf(companyId, companyRegistryStore({ env: companySecrets.env, store: registry.require("storage"), secrets: companySecrets.secrets, now: () => now().getTime() })) } }),
+      // SECRETS: the one reader of a project secret's value (the worker exchange at `project-secrets` is its only caller), over the same company-tagged session. Without the role, nothing is served.
+      ...(companySecrets === undefined ? {} : { projectSecrets: { read: projectSecretReader({ env: companySecrets.env, store: registry.require("storage"), secrets: companySecrets.secrets, now: () => now().getTime() }) } }),
       // L6a: a finished task teaches this company's estimate from the same company-scoped usage ledger as hosted spend.
       onTaskClosed: async (task, closedAt) => {
         const store = registry.require("storage");
@@ -1299,6 +1302,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // PRIVATE-PACKAGES P1b: the company's package tokens (write only: the status line is read, no route answers a value). Through the company-tagged session of the CompanySecrets role; an install
           // without that role has no wiring and the path says "not on the core yet". The exchange's company store is wired in the task flow's options (REGISTRY-WIRE), not here.
           ...(companySecrets === undefined ? {} : { packageRegistries: { env: companySecrets.env, secrets: companySecrets.secrets } }),
+          // SECRETS: a project's secrets, write only (status is read; no route answers a value), through the same company-tagged session.
+          ...(companySecrets === undefined ? {} : { projectSecrets: { env: companySecrets.env, secrets: companySecrets.secrets, standing: setupRunStanding } }),
           // COMPANY-MOVE part A: the model gateway's records of the company (limits, AI choice, lessons switch); without the gateway origin or the task-key signer those routes say they are not reachable.
           ...(companyRecordsGateway === undefined ? {} : { companyRecordsGateway }),
           // Lead 4 W2: the project wiki's reads. Any live role on the project reads (the setup run's standing); the project must be in the company's catalog.

@@ -6,6 +6,7 @@ export * from "./company-records.js";
 export * from "./environment.js";
 export * from "./errors.js";
 export * from "./events/index.js";
+export * from "./project-secrets.js";
 export * from "./routes.js";
 export * from "./scopes.js";
 export * from "./task-changes.js";

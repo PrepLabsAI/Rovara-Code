@@ -4,8 +4,8 @@
 //
 // Two ways in, one rule: `environmentAtStart` reads each repository's CURRENT record (a task start) and `environmentOfPins` reads exactly the revisions a task pinned (every later step of that task). Both answer the pins
 // as they were USED, so a pin is `set_up` only when its lines read.
-import { parseCommandLine, type DocumentStore, type NoAutomatedTests, type OrgId, type ProjectCommand } from "@agentx/contracts";
-import { ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, type EnvironmentCheck, type EnvironmentRevision, type EnvironmentState } from "@preplabsai/rovara-code-api";
+import { isProjectSecretName, parseCommandLine, type DocumentStore, type NoAutomatedTests, type OrgId, type ProjectCommand } from "@agentx/contracts";
+import { ENVIRONMENT_PROJECT_LIMITS, ENVIRONMENT_WORDS, PROJECT_SECRETS_PER_LINE_MAX, type EnvironmentCheck, type EnvironmentLine, type EnvironmentRevision, type EnvironmentState } from "@preplabsai/rovara-code-api";
 import { ENVIRONMENT_STEP_SECONDS, readEnvironment, readPinnedRevision, type EnvironmentRead, type EnvironmentRepository } from "./store.js";
 
 /** What a task or a workspace keeps of one repository's Environment: the revision it used, or why none. Plain data (it is stored on the workspace and the task). */
@@ -29,10 +29,23 @@ export interface EnvironmentUse {
 
 const EMPTY: EnvironmentUse = { pins: [], setup: [], checks: [], readiness: [] };
 
+/**
+ * SECRETS: the names a setup line may be given, only for a line a person wrote (`source` is `person`: Code's word, set at save) and only valid names, each once, at most eight. A line that is anyone else's, or names
+ * nothing, gets none. Names only: the value is never here (the worker asks the broker for it, exchange.ts, which checks the pinned record again).
+ */
+export function secretNamesOfLine(line: Pick<EnvironmentLine, "source" | "secrets">): string[] {
+  if (line.source.kind !== "person" || !Array.isArray(line.secrets)) return [];
+  return [...new Set(line.secrets.filter((name): name is string => typeof name === "string" && isProjectSecretName(name)))].slice(0, PROJECT_SECRETS_PER_LINE_MAX);
+}
+function withSecretNames(command: ProjectCommand, line: Pick<EnvironmentLine, "source" | "secrets">): ProjectCommand {
+  const names = secretNamesOfLine(line);
+  return names.length === 0 ? command : { ...command, secretNames: names };
+}
+
 /** One repository's lines as commands, or undefined when a line does not read (a record saved under an older rule set must never throw into a task). */
 function commandsOf(repository: EnvironmentRepository, revision: EnvironmentRevision): { setup: ProjectCommand[]; checks: EnvironmentUseCheck[] } | undefined {
   try {
-    const setup = revision.install.map((line) => parseCommandLine(line.text, repository.path, ENVIRONMENT_STEP_SECONDS));
+    const setup = revision.install.map((line) => withSecretNames(parseCommandLine(line.text, repository.path, ENVIRONMENT_STEP_SECONDS), line));
     const checks = revision.checks.map((check): EnvironmentUseCheck => ({
       id: check.id, label: check.label, command: parseCommandLine(check.text, repository.path, ENVIRONMENT_STEP_SECONDS), ...(check.kind === undefined ? {} : { kind: check.kind }),
       ...(check.reportPath === undefined ? {} : { reportPath: check.reportPath }), ...(check.coveragePath === undefined ? {} : { coveragePath: check.coveragePath }),
