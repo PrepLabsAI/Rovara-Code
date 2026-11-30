@@ -418,7 +418,8 @@ describe("verification-only retries", () => {
     expect(run.failure).toBeUndefined();
     expect(reportRuns).toBeGreaterThan(0);
     expect(run.result).toMatchObject({ workflowMode: "CHECKS", checks: { status: "verified", source: "project" } });
-    expect(await readFile(join(rootPath, "app/reports/junit.xml"), "utf8")).toContain("run-");
+    // The stage has read its report: none is left in the work tree for review, publication or a restarted worker.
+    expect(execFileSync("git", ["-C", join(rootPath, "app"), "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })).toBe("");
     expect(run.result?.workflowCheckCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
   });
 
@@ -428,8 +429,9 @@ describe("verification-only retries", () => {
     const run = await runTask({ steps: CHANGED_ONE_FILE, workflowMode: "IMPLEMENT", readiness: [pytestCheck], runners: junitRunners(rootPath), rootPath });
 
     expect(run.failure).toBeUndefined();
-    expect(await readFile(join(repository, "reports/junit.xml"), "utf8")).toContain("run-");
     expect(run.result?.checks).toMatchObject({ status: "verified", source: "project" });
+    // The stage has read its report: none is left in the work tree (the commit holds notes.md), so a later stage in a restarted worker sees the verified code and a clean tree.
+    expect(execFileSync("git", ["-C", repository, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })).toBe("");
     expect(run.result?.workflowCheckCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
     const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     expect(run.result?.workflowCandidateRepositories?.[0]).toMatchObject({ commitSha: head });

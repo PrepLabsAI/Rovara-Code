@@ -1,17 +1,18 @@
 // A check's own report file (pytest --junitxml, vitest --outputFile, a SARIF -o) is Rovara's output: it is kept out of every candidate snapshot, so a check run never counts as a code change and the report never reaches the
 // pull request. A real code change still counts; a declared path outside the repository, or naming Git or Rovara state, is refused and never hidden.
 import { execFile as execFileCallback } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectCommand } from "@agentx/contracts";
-import { afterEach, describe, expect, it } from "vitest";
-import { declaredReportPaths, hideCheckReports } from "../../packages/worker/src/verification/check-report-paths.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { declaredReportPaths, discardCheckReports, hideCheckReports } from "../../packages/worker/src/verification/check-report-paths.js";
 import { commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 
 const execFile = promisify(execFileCallback);
 const roots: string[] = [];
+const readFileText = (path: string): Promise<string> => readFile(path, "utf8");
 const git = async (directory: string, ...args: string[]): Promise<string> => (await execFile("git", ["-C", directory, ...args], { encoding: "utf8" })).stdout.trim();
 afterEach(async () => { await Promise.all(roots.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 
@@ -99,17 +100,83 @@ describe("hideCheckReports", () => {
     expect(await git(directory, "ls-tree", "-r", "--name-only", await treeOf(repositories))).toBe("reports/notes.md\nsrc/app.py");
   });
 
-  it("keeps the entry a repository already tracks for the report path", async () => {
+  it("refuses a path the repository already tracks: the agent's edit to real code still ships", async () => {
+    const { root, directory, repositories } = await workspace();
+    const tracked: ProjectCommand = { cwd: "api", executable: "pytest", args: ["--junitxml=src/app.py"], timeoutSeconds: 60 };
+    const hiding = await hideCheckReports([tracked], root, repositories);
+    expect(hiding).toEqual({ hidden: [], refused: ["src/app.py"] });
+    const before = await treeOf(repositories);
+    await writeFile(join(directory, "src/app.py"), "x = 2  # the agent's edit\n");
+    expect(await treeOf(repositories)).not.toBe(before);
+    await commitCandidateWorktree(repositories);
+    expect(await git(directory, "show", "HEAD:src/app.py")).toContain("the agent's edit");
+  });
+
+  it("refuses a path the task's base holds, even when HEAD no longer does", async () => {
     const { root, directory, repositories } = await workspace();
     await mkdir(join(directory, "reports"));
     await writeFile(join(directory, "reports/junit.xml"), "<committed/>\n");
     await git(directory, "add", "-A");
-    await git(directory, "commit", "--quiet", "-m", "tracked report");
-    await hideCheckReports([pytest()], root, repositories);
+    await git(directory, "commit", "--quiet", "-m", "base holds a report");
+    const base = await git(directory, "rev-parse", "HEAD");
+    await git(directory, "rm", "--quiet", "reports/junit.xml");
+    await git(directory, "commit", "--quiet", "-m", "removed");
+    expect((await hideCheckReports([pytest()], root, [{ ...repositories[0]!, baseCommitSha: base }])).refused).toEqual(["reports/junit.xml"]);
+    expect((await hideCheckReports([pytest()], root, repositories)).hidden).toEqual(["api/reports/junit.xml"]);
+  });
+
+  it("refuses a folder, whether it holds tracked code or is only a folder now", async () => {
+    const { root, directory, repositories } = await workspace();
+    expect((await hideCheckReports([{ cwd: "api", executable: "pytest", args: ["--junitxml=src"], timeoutSeconds: 60 }], root, repositories)).hidden).toEqual([]);
+    await mkdir(join(directory, "reports/junit.xml"), { recursive: true });
+    expect((await hideCheckReports([pytest()], root, repositories)).refused).toEqual(["reports/junit.xml"]);
     const before = await treeOf(repositories);
+    await writeFile(join(directory, "src/new.py"), "n = 1\n");
+    expect(await treeOf(repositories)).not.toBe(before);
+  });
+
+  it("refuses a path under a link, and later snapshots still read", async () => {
+    const { root, directory, repositories } = await workspace();
+    await symlink("src", join(directory, "lnk"));
+    await git(directory, "add", "-A");
+    await git(directory, "commit", "--quiet", "-m", "link");
+    const hiding = await hideCheckReports([{ cwd: "api", executable: "pytest", args: ["--junitxml=lnk/other.xml"], timeoutSeconds: 60 }, { cwd: "api", executable: "pytest", args: ["--junitxml=lnk"], timeoutSeconds: 60 }], root, repositories);
+    expect(hiding.hidden).toEqual([]);
+    expect(hiding.refused).toEqual(["lnk/other.xml", "lnk"]);
+    await expect(readCandidateRepositories(repositories)).resolves.toHaveLength(1);
+  });
+
+  it("deletes only the untracked report files once a stage has read them, leaving a clean work tree", async () => {
+    const { root, directory, repositories } = await workspace();
+    await hideCheckReports([pytest()], root, repositories);
     await runCheck(directory);
-    expect(await treeOf(repositories)).toBe(before);
-    expect(await git(directory, "show", `${before}:reports/junit.xml`)).toBe("<committed/>");
+    await writeFile(join(directory, "reports/notes.md"), "kept\n");
+    expect(await discardCheckReports([pytest()], root, repositories)).toEqual(["api/reports/junit.xml"]);
+    expect(await lstat(join(directory, "reports/junit.xml")).catch(() => undefined)).toBeUndefined();
+    expect(await readFileText(join(directory, "reports/notes.md"))).toBe("kept\n");
+    // A report the agent committed meanwhile is the repository's now: never deleted.
+    await runCheck(directory);
+    await git(directory, "add", "-f", "reports/junit.xml");
+    await git(directory, "commit", "--quiet", "-m", "agent committed the report");
+    expect(await discardCheckReports([pytest()], root, repositories)).toEqual([]);
+    expect(await lstat(join(directory, "reports/junit.xml"))).toBeDefined();
+  });
+
+  it("a fresh worker (empty hiding registry) reads the candidate the first one verified, and publication's tree and status agree", async () => {
+    const { root, directory, repositories } = await workspace();
+    await hideCheckReports([pytest()], root, repositories);
+    await writeFile(join(directory, "src/app.py"), "x = 2\n");
+    await commitCandidateWorktree(repositories);
+    await runCheck(directory);
+    const verified = await treeOf(repositories);
+    await discardCheckReports([pytest()], root, repositories);
+    // A restarted worker: modules loaded again, nothing registered.
+    vi.resetModules();
+    const fresh = await import("../../packages/worker/src/verification/candidate.js");
+    const publish = await import("../../packages/worker/src/publish.js");
+    expect((await fresh.readCandidateRepositories(repositories))[0]!.treeSha).toBe(verified);
+    expect(await publish.temporaryIndexTree({ directory })).toBe(verified);
+    expect(await git(directory, "status", "--porcelain=v1", "--untracked-files=all")).toBe("");
   });
 
   it("finds the right repository of several, and uses the command's own folder", async () => {

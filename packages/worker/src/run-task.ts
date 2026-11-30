@@ -59,7 +59,7 @@ import { createKnowledgePropose } from "./knowledge-propose-tool.js";
 import { rovaraSkillFiles } from "./knowledge/skills.js";
 import { WIKI_READ_REPORT_FIELD, prepareWikiForStep } from "./wiki-agent.js";
 import { placeEvalFiles } from "./eval-files.js";
-import { hideCheckReports } from "./verification/check-report-paths.js";
+import { discardCheckReports, hideCheckReports } from "./verification/check-report-paths.js";
 import { runAgentStep, type AgentStepResult, type RunAgentStepInput } from "./agent-run/run-agent-step.js";
 import {
   createWorkspacePiSession,
@@ -1905,6 +1905,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     throw error;
   } finally {
     unregister?.();
+    // The stage has read its reports: none is left for review, publication or a restarted worker to trip on (the hiding is in this process only).
+    await discardCheckReports(readiness, canonicalRoot, repositories).catch(() => undefined);
   }
 }
 
@@ -2267,6 +2269,8 @@ async function finishImplement(stage: FinishImplementContext): Promise<TaskInvoc
   const { changed: dirty } = await publishWorkspaceDiff(dependencies.rootPath, artifactSink);
   await publishEvidence();
   await publishChecks();
+  // The checks and the evidence have read their reports: none is left in the work tree for review, publication or a restarted worker (the hiding is in this process only).
+  await discardCheckReports(invocation.payload.readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined);
   // With a before state, "changed" means this turn changed the tree (a revert counts); without
   // one, or when the after state cannot be read, a non-empty diff counts as a change.
   let changed = dirty;
