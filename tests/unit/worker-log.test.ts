@@ -166,7 +166,7 @@ describe("worker invocation log lines", () => {
     }
   });
 
-  const ALLOWED_FAILURE_KEYS = ["component", "durationMs", "errorClass", "errorCode", "event", "exceptionName", "httpStatus", "invocationId", "kind", "outcome"];
+  const ALLOWED_FAILURE_KEYS = ["component", "durationMs", "errorClass", "errorCode", "event", "exceptionName", "gitCause", "gitExitCode", "httpStatus", "invocationId", "kind", "outcome"];
 
   it("describes a failure by code, class, status and exception name only, with no message field", async () => {
     const error = agentXError("RUNTIME_UNAVAILABLE", "the model call failed: ThrottlingException: HTTP status 429");
@@ -253,6 +253,36 @@ describe("worker invocation log lines", () => {
       expect(WORKER_ERROR_CLASSES).toContain(failed.errorClass);
     });
   }
+
+  // The candidate code wraps Git's own failure as `cause` ("not a readable Git worktree"). The line names the cause by a fixed label and the exit status, never by its text (the command line holds paths, the stderr a repository path).
+  const gitFailure = (stderr: string, code: number): Error => Object.assign(new Error(`Command failed: git --git-dir=/srv/scratch/acme-secret/worker.git add --all -- .\n${stderr}`),
+    { code, cmd: "git --git-dir=/srv/scratch/acme-secret/worker.git add --all -- .", stdout: "", stderr });
+
+  const CAUSES: { label: string; stderr: string; code: number; gitCause: string }[] = [
+    { label: "an exclude pathspec naming an ignored folder", stderr: "The following paths are ignored by one of your .gitignore files:\nacme-reports\nhint: Use -f if you really want to add them.\n", code: 1, gitCause: "ignored-path" },
+    { label: "a pathspec beyond a link", stderr: "fatal: pathspec ':(top,exclude,literal)acme-reports/junit.xml' is beyond a symbolic link\n", code: 128, gitCause: "beyond-symlink" },
+    { label: "a stale index lock", stderr: "fatal: Unable to create '/srv/work/acme-secret/.git/index.lock': File exists.\n", code: 128, gitCause: "index-lock" },
+    { label: "a full disk", stderr: "error: unable to write file acme-secret/a.bin\nfatal: No space left on device\n", code: 128, gitCause: "no-space" },
+    { label: "text no label covers", stderr: "fatal: something about acme-secret nobody foresaw\n", code: 128, gitCause: "other" },
+  ];
+  for (const cause of CAUSES) {
+    it(`labels a candidate failure caused by ${cause.label}, without quoting it`, async () => {
+      const { lines } = await run(async () => { throw new Error("candidate repository acme-api is not a readable Git worktree", { cause: gitFailure(cause.stderr, cause.code) }); });
+      const failed = lines[1]!.json;
+      expect(failed).toMatchObject({ event: "invocation.failed", errorClass: "git", gitCause: cause.gitCause, gitExitCode: cause.code });
+      expect(Object.keys(failed).every((key) => ALLOWED_FAILURE_KEYS.includes(key))).toBe(true);
+      for (const entry of lines) for (const fragment of ["acme", "/srv", "scratch", "junit", "Command failed"]) expect(entry.line).not.toContain(fragment);
+    });
+  }
+
+  it("labels an ignore check that failed (the cause is two levels down) and ignores a cause that is not Git", async () => {
+    const check = new Error("AgentX could not tell which hidden paths Git already ignores in the repository", { cause: gitFailure("fatal: bad config line 3 in file /srv/x/config\n", 128) });
+    const { lines } = await run(async () => { throw new Error("candidate repository api could not be safely committed", { cause: check }); });
+    expect(lines[1]!.json).toMatchObject({ errorClass: "git", gitCause: "ignore-check-failed", gitExitCode: 128 });
+    const plain = await run(async () => { throw new Error("candidate repository api could not be safely committed", { cause: new Error("EACCES") }); });
+    expect(plain.lines[1]!.json).toMatchObject({ errorClass: "internal" });
+    expect(plain.lines[1]!.json).not.toHaveProperty("gitCause");
+  });
 
   it("does not trust an attacker-shaped error name, error code or status", async () => {
     const { lines } = await run(async () => {
