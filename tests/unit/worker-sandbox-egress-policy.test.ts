@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { EGRESS_OPEN_HEARTBEAT_MS, EGRESS_OPEN_MAX_MS, parsePolicyFile, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
 import {
-  EGRESS_POLICY_DIRECTORY, EGRESS_POLICY_FILE, EGRESS_POLICY_WRITE_FAILED, EGRESS_SWITCH_SETTLE_MS, EgressPolicyKeeper, combineEgressPolicies, egressPolicyOf, withEgressPolicy,
+  EGRESS_POLICY_DIRECTORY, EGRESS_POLICY_FILE, EGRESS_POLICY_WRITE_FAILED, EGRESS_SWITCH_SETTLE_MS, EGRESS_GATEWAY_CONTAINER, EgressPolicyKeeper, combineEgressPolicies, egressPolicyOf, listSandboxNetworkMembers, withEgressPolicy, type SandboxMember,
 } from "../../packages/worker/src/sandbox-egress-policy.js";
 
 const dirs: string[] = [];
@@ -22,7 +22,7 @@ const NOW = 1_800_000_000_000;
 async function setup(options: { settle?: (ms: number) => Promise<void>; environment?: NodeJS.ProcessEnv } = {}) {
   const directory = await folder();
   const settled: number[] = [];
-  const keeper = new EgressPolicyKeeper({ environment: options.environment ?? GATEWAY, directory, now: () => NOW, settle: options.settle ?? (async (ms) => { settled.push(ms); }) });
+  const keeper = new EgressPolicyKeeper({ environment: options.environment ?? GATEWAY, directory, now: () => NOW, settle: options.settle ?? (async (ms) => { settled.push(ms); }), sandboxMembers: async () => [] });
   const file = join(directory, "egress-policy.json");
   const policy = async () => parsePolicyFile(await readFile(file, "utf8"), NOW);
   return { keeper, directory, file, policy, settled };
@@ -60,7 +60,7 @@ describe("the policy is in place before the invocation runs", () => {
   it("a task that follows a Get ready run finds the machine closed (the file says restricted with its own hosts) before its first command, and the pause for the gateway's sweep was taken", async () => {
     const h = await setup();
     const order: string[] = [];
-    const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory: h.directory, now: () => NOW, settle: async (ms) => { order.push(`settle:${String(ms)}:${JSON.stringify(await h.policy())}`); } });
+    const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory: h.directory, now: () => NOW, settle: async (ms) => { order.push(`settle:${String(ms)}:${JSON.stringify(await h.policy())}`); }, sandboxMembers: async () => [] });
     await withEgressPolicy(keeper, invocation("prepare", 1, OPEN), async () => { order.push(`prepare sees ${(await h.policy()).phase}`); });
     await withEgressPolicy(keeper, invocation("task", 2, OPEN), async () => { order.push(`ready task sees ${(await h.policy()).phase}`); });
     await withEgressPolicy(keeper, invocation("task", 3, RESTRICTED), async () => { order.push(`coding task sees ${JSON.stringify(await h.policy())}`); });
@@ -126,7 +126,7 @@ describe("fail closed", () => {
     await symlink(join(directory, "real"), join(directory, "link"));
     await writeFile(join(directory, "plain"), "x");
     for (const target of [join(directory, "absent"), join(directory, "link"), join(directory, "plain")]) {
-      const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory: target, now: () => NOW, settle: async () => undefined });
+      const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory: target, now: () => NOW, settle: async () => undefined, sandboxMembers: async () => [] });
       await expect(keeper.begin(invocation("prepare", 1, OPEN))).rejects.toThrow(EGRESS_POLICY_WRITE_FAILED);
     }
     await expect(stat(join(directory, "real", "egress-policy.json"))).rejects.toThrow();
@@ -145,7 +145,7 @@ describe("fail closed", () => {
 
   it("the invocation that failed to start is not left registered: a later one starts from nothing", async () => {
     const h = await setup();
-    const failing = new EgressPolicyKeeper({ environment: GATEWAY, directory: join(h.directory, "absent"), now: () => NOW, settle: async () => undefined });
+    const failing = new EgressPolicyKeeper({ environment: GATEWAY, directory: join(h.directory, "absent"), now: () => NOW, settle: async () => undefined, sandboxMembers: async () => [] });
     await expect(failing.begin(invocation("task", 1, OPEN))).rejects.toThrow();
     await failing.reset();
     const good = await h.keeper.begin(invocation("task", 2, RESTRICTED));
@@ -196,7 +196,7 @@ describe("the open lease (round 2, F2)", () => {
   const setupLeased = async () => {
     const directory = await folder();
     const lease = leased();
-    const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory, now: () => lease.clock.now, settle: async () => undefined, timer: lease.timer });
+    const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory, now: () => lease.clock.now, settle: async () => undefined, timer: lease.timer, sandboxMembers: async () => [] });
     const file = join(directory, "egress-policy.json");
     const text = async () => JSON.parse(await readFile(file, "utf8")) as { phase: string; notAfter?: number };
     return { keeper, lease, file, text, directory };
@@ -251,5 +251,87 @@ describe("the open lease (round 2, F2)", () => {
     expect(boot).toContain('args=(run --rm --name "$WORKER_CONTAINER" --network host');
     expect(boot.match(/--name "\$WORKER_CONTAINER"/gu)?.length).toBe(1);
     expect(boot.match(/readonly WORKER_UNIT=/gu)?.length).toBe(1);
+  });
+});
+
+describe("the open phase refuses to open while a container that is not the Get ready run's is on the sandbox network (owner guard, PER-SANDBOX-POOLING-DESIGN)", () => {
+  const WORKSPACE = "11111111-1111-4111-8111-111111111111";
+  /** A keeper whose sandbox network, clock and heartbeat the test moves. */
+  async function guarded(members: { current: SandboxMember[] | Error }) {
+    const directory = await folder();
+    const clock = { now: NOW };
+    const fired: Array<() => void> = [];
+    const settled: number[] = [];
+    let asked = 0;
+    const keeper = new EgressPolicyKeeper({
+      environment: GATEWAY, directory, now: () => clock.now, settle: async (ms) => { settled.push(ms); },
+      timer: { start(run) { fired.push(run); return () => { fired.splice(fired.indexOf(run), 1); }; } },
+      sandboxMembers: async () => { asked += 1; if (members.current instanceof Error) throw members.current; return members.current; },
+    });
+    const file = join(directory, "egress-policy.json");
+    const policy = async () => parsePolicyFile(await readFile(file, "utf8"), clock.now);
+    const renew = async (): Promise<void> => { clock.now += 30_000; fired[0]!(); await new Promise((resolve) => { setTimeout(resolve, 30); }); };
+    return { keeper, policy, renew, clock, fired, settled, asked: () => asked };
+  }
+  const member = (name: string, task: string, createdMs: number | undefined): SandboxMember => ({ id: `id-${name}`, name, task, createdMs });
+  const ready = (n: number) => ({ ...invocation("prepare", n, { phase: "open", hosts: ["tools.example.org"] }), workspaceId: WORKSPACE });
+
+  it("a dev container an earlier invocation left (no label of a running invocation, created before the run began) keeps the machine restricted, with the project's hosts", async () => {
+    const members = { current: [member("devcontainer-old", "", NOW - 3_600_000)] as SandboxMember[] | Error };
+    const h = await guarded(members);
+    const end = await h.keeper.begin(ready(1));
+    expect(await h.policy()).toEqual({ phase: "restricted", hosts: ["tools.example.org"] });
+    await end();
+  });
+
+  it("the gateway, a sandbox labelled with the run's own operation or workspace id, and a container the run created after it began do not count", async () => {
+    const members = { current: [member(EGRESS_GATEWAY_CONTAINER, "", NOW - 9_999_999), member("agentx-task-x", id(1), NOW - 5000), member("agentx-task-prepare", WORKSPACE, NOW - 5000), member("devcontainer-new", "", NOW + 1000)] as SandboxMember[] | Error };
+    const h = await guarded(members);
+    const end = await h.keeper.begin(ready(1));
+    expect((await h.policy()).phase).toBe("open");
+    await end();
+  });
+
+  it("is checked at every renewal: a foreign container that appears closes the machine, and when it is gone the next renewal opens it again", async () => {
+    const members = { current: [] as SandboxMember[] | Error };
+    const h = await guarded(members);
+    await h.keeper.begin(ready(1));
+    expect((await h.policy()).phase).toBe("open");
+    members.current = [member("leftover", "", NOW - 60_000)];
+    await h.renew();
+    expect((await h.policy()).phase).toBe("restricted");
+    expect(h.settled).toEqual([EGRESS_SWITCH_SETTLE_MS]);
+    expect(h.fired.length).toBe(1); // still renewing
+    members.current = [];
+    await h.renew();
+    expect((await h.policy()).phase).toBe("open");
+  });
+
+  it("fails closed: when Docker cannot say who is on the network the machine is not opened", async () => {
+    const members = { current: new Error("docker is down") as SandboxMember[] | Error };
+    const h = await guarded(members);
+    await h.keeper.begin(ready(1));
+    expect((await h.policy()).phase).toBe("restricted");
+  });
+
+  it("a restricted invocation never asks (nothing to open), and a machine with a Get ready run and a task is restricted without a question about the network being needed", async () => {
+    const members = { current: [] as SandboxMember[] | Error };
+    const h = await guarded(members);
+    const end = await h.keeper.begin(invocation("task", 2, RESTRICTED));
+    expect(h.asked()).toBe(0);
+    await end();
+  });
+
+  it("the production list is Docker's: running containers on the network with their task label and creation time; a Docker failure throws", async () => {
+    const calls: string[][] = [];
+    const docker = { async run(args: readonly string[]) {
+      calls.push([...args]);
+      if (args[0] === "ps") return { exitCode: 0, stdout: "aaa\trovara-egw\t\nbbb\tdevcontainer-x\t\nccc\tagentx-task-y\tabc\n", stderr: "" };
+      return { exitCode: 0, stdout: "aaa\t2026-11-30T10:00:00.000000000Z\nbbb\t2026-11-30T11:00:00.000000000Z\nccc\tnot a time\n", stderr: "" };
+    } } as never;
+    const listed = await listSandboxNetworkMembers(docker, "rovara-snet");
+    expect(calls[0]).toEqual(expect.arrayContaining(["--filter", "network=rovara-snet"]));
+    expect(listed.map((entry) => [entry.name, entry.task, entry.createdMs])).toEqual([["rovara-egw", "", Date.parse("2026-11-30T10:00:00Z")], ["devcontainer-x", "", Date.parse("2026-11-30T11:00:00Z")], ["agentx-task-y", "abc", undefined]]);
+    await expect(listSandboxNetworkMembers({ async run() { return { exitCode: 1, stdout: "", stderr: "no" }; } } as never, "rovara-snet")).rejects.toThrow();
   });
 });

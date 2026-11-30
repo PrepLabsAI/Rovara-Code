@@ -12,7 +12,8 @@
 //   - A host that is not on a gateway-mode EC2 worker (a laptop, `bridge`) has no gate: nothing here does anything.
 import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { EGRESS_OPEN_HEARTBEAT_MS, agentXError, normalizeEgressPolicy, policyFileOf, RESTRICTED_NO_HOSTS, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
-import { gatewayEgressFromEnvironment } from "./task-sandbox.js";
+import { createDockerCli, type DockerCli } from "./docker-cli.js";
+import { gatewayEgressFromEnvironment, sandboxNetworkFromEnvironment } from "./task-sandbox.js";
 
 /** Fixed: the gateway reads exactly this folder; nothing in the environment or the project can name another. */
 export const EGRESS_POLICY_DIRECTORY = "/var/lib/rovara-egress";
@@ -39,7 +40,27 @@ export function combineEgressPolicies(policies: readonly EgressPolicy[]): Egress
   return { phase: policies.every((policy) => policy.phase === "open") ? "open" : "restricted", hosts, ...(blocked.length === 0 ? {} : { blocked }) };
 }
 
+/** What the keeper needs to know about a container attached to the sandbox network. `createdMs` is when it was created (undefined: unknown, which counts as before). */
+export interface SandboxMember { readonly id: string; readonly name: string; readonly task: string; readonly createdMs: number | undefined }
+/** The gateway's own name: it is on the sandbox network by design. */
+export const EGRESS_GATEWAY_CONTAINER = "rovara-egw";
+const DOCKER_TIMEOUT_MS = 20_000;
+
+/** The running containers attached to the sandbox network, with the `agentx.task` label and their creation time. Throws when Docker cannot say (the caller then does not open). */
+export async function listSandboxNetworkMembers(docker: DockerCli, network: string): Promise<SandboxMember[]> {
+  const listed = await docker.run(["ps", "--no-trunc", "--filter", `network=${network}`, "--format", '{{.ID}}\t{{.Names}}\t{{.Label "agentx.task"}}'], { timeoutMs: DOCKER_TIMEOUT_MS });
+  if (listed.exitCode !== 0) throw new Error("docker ps failed");
+  const rows = listed.stdout.split("\n").map((line) => line.trimEnd()).filter((line) => line !== "").map((line) => line.split("\t"));
+  if (rows.length === 0) return [];
+  const inspected = await docker.run(["inspect", "--format", "{{.Id}}\t{{.Created}}", ...rows.map(([id]) => id!)], { timeoutMs: DOCKER_TIMEOUT_MS });
+  if (inspected.exitCode !== 0) throw new Error("docker inspect failed");
+  const created = new Map(inspected.stdout.split("\n").filter((line) => line.trim() !== "").map((line) => { const [id, at] = line.trim().split("\t"); return [id!, Date.parse(at ?? "")] as const; }));
+  return rows.map(([id, name, task]) => ({ id: id!, name: name ?? "", task: task ?? "", createdMs: Number.isFinite(created.get(id!)) ? created.get(id!) : undefined }));
+}
+
 export interface EgressPolicyKeeperOptions {
+  /** Test seam: who is on the sandbox network. Production asks Docker (`listSandboxNetworkMembers`). */
+  sandboxMembers?: () => Promise<readonly SandboxMember[]>;
   environment?: NodeJS.ProcessEnv;
   /** Test seam; production uses the fixed folder. */
   directory?: string;
@@ -62,6 +83,10 @@ export class EgressPolicyKeeper {
   private readonly onDiagnostic: (event: string) => void;
   private readonly timer: { start(run: () => void, milliseconds: number): () => void };
   private stopHeartbeat: (() => void) | undefined;
+  private readonly owners = new Map<string, readonly string[]>();
+  /** When the machine first wanted to be open (an open invocation began): what the guard measures "created before" against; cleared when no open invocation runs. */
+  private intentSince: number | undefined;
+  private readonly sandboxMembers: () => Promise<readonly SandboxMember[]>;
 
   constructor(options: EgressPolicyKeeperOptions = {}) {
     this.environment = options.environment ?? process.env;
@@ -69,6 +94,7 @@ export class EgressPolicyKeeper {
     this.now = options.now ?? Date.now;
     this.settle = options.settle ?? ((milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }));
     this.onDiagnostic = options.onDiagnostic ?? (() => undefined);
+    this.sandboxMembers = options.sandboxMembers ?? (() => listSandboxNetworkMembers(createDockerCli(), sandboxNetworkFromEnvironment(this.environment) ?? "rovara-snet"));
     this.timer = options.timer ?? { start: (run, milliseconds) => { const handle = setInterval(run, milliseconds); handle.unref(); return () => { clearInterval(handle); }; } };
   }
 
@@ -91,7 +117,10 @@ export class EgressPolicyKeeper {
   /** Puts the combined policy of everything now running in place; serialised, so two writes never interleave. */
   private apply(): Promise<void> {
     const run = async (): Promise<void> => {
-      const policy = combineEgressPolicies([...this.active.values()]);
+      const wanted = combineEgressPolicies([...this.active.values()]);
+      if (wanted.phase === "open") this.intentSince ??= this.now(); else this.intentSince = undefined;
+      // The machine opens only when nothing foreign is on the sandbox network (rechecked at every renewal); otherwise it stays restricted with the same project hosts.
+      const policy = wanted.phase === "open" && await this.foreignOnSandboxNetwork() ? { ...wanted, phase: "restricted" as const } : wanted;
       const closing = this.lastPhase === "open" && policy.phase !== "open";
       try {
         await this.write(policy);
@@ -103,12 +132,28 @@ export class EgressPolicyKeeper {
         throw error;
       }
       this.lastPhase = policy.phase;
-      this.keepLease(policy.phase === "open");
+      // The lease keeps being renewed while an open invocation runs, even when a foreign container holds the machine restricted: the renewal is where it opens again once the container is gone.
+      this.keepLease(wanted.phase === "open");
       if (closing) await this.settle(EGRESS_SWITCH_SETTLE_MS);
     };
     const result = this.queue.then(run, run);
     this.queue = result.then(() => undefined, () => undefined);
     return result;
+  }
+
+  /**
+   * M1 guard (owner 2026-11-30, PER-SANDBOX-POOLING-DESIGN "now"): the policy is per machine, so the open phase may apply only when every container on the sandbox network belongs to the Get ready run itself. A container that is not the
+   * gateway, carries no label of an invocation that is running, and was created before the machine opened (a dev container an earlier invocation left, a process that outlived its step) keeps the machine restricted. If Docker cannot say,
+   * the answer is "foreign": fail closed. Containers the open invocation makes itself are created after it began, so they pass.
+   */
+  private async foreignOnSandboxNetwork(): Promise<boolean> {
+    let members: readonly SandboxMember[];
+    try { members = await this.sandboxMembers(); } catch { this.onDiagnostic("egress.policy.sandbox_network_unreadable"); return true; }
+    const since = this.intentSince ?? this.now();
+    const ids = [...this.owners.values()].flat();
+    const foreign = members.filter((member) => member.name !== EGRESS_GATEWAY_CONTAINER && !(member.task !== "" && ids.some((id) => member.task.includes(id))) && !(member.createdMs !== undefined && member.createdMs >= since));
+    if (foreign.length > 0) this.onDiagnostic("egress.policy.open_refused_foreign_container");
+    return foreign.length > 0;
   }
 
   /**
@@ -127,18 +172,21 @@ export class EgressPolicyKeeper {
    * Sets this invocation's policy before anything of it runs. Resolves with the function that takes it back. Throws (the invocation must not run) when the file cannot be written; the file is then removed, which reads as closed.
    * A kind that runs no code, and a worker without a gate, get a no-op.
    */
-  async begin(invocation: Pick<WorkerInvocation, "kind" | "operationId" | "payload">): Promise<() => Promise<void>> {
+  async begin(invocation: Pick<WorkerInvocation, "kind" | "operationId" | "payload"> & { workspaceId?: string }): Promise<() => Promise<void>> {
     if (!this.enabled || !POLICY_KINDS.has(invocation.kind)) return async () => undefined;
     const id = invocation.operationId;
     this.active.set(id, egressPolicyOf(invocation));
+    this.owners.set(id, invocation.workspaceId === undefined ? [id] : [id, invocation.workspaceId]);
     try {
       await this.apply();
     } catch {
       this.active.delete(id);
+      this.owners.delete(id);
       this.onDiagnostic("egress.policy.write_failed");
       throw agentXError("RUNTIME_UNAVAILABLE", EGRESS_POLICY_WRITE_FAILED);
     }
     return async () => {
+      this.owners.delete(id);
       if (!this.active.delete(id)) return;
       await this.apply().catch(() => { this.onDiagnostic("egress.policy.release_failed"); });
     };
@@ -148,6 +196,7 @@ export class EgressPolicyKeeper {
   async reset(): Promise<"reset" | "skipped" | "failed"> {
     if (!this.enabled) return "skipped";
     this.active.clear();
+    this.owners.clear();
     try {
       await this.apply();
       return "reset";
@@ -159,7 +208,7 @@ export class EgressPolicyKeeper {
 }
 
 /** Runs `run` under the invocation's policy: set before, taken back after (also when it throws). */
-export async function withEgressPolicy<T>(keeper: EgressPolicyKeeper, invocation: Pick<WorkerInvocation, "kind" | "operationId" | "payload">, run: () => Promise<T>): Promise<T> {
+export async function withEgressPolicy<T>(keeper: EgressPolicyKeeper, invocation: Pick<WorkerInvocation, "kind" | "operationId" | "payload"> & { workspaceId?: string }, run: () => Promise<T>): Promise<T> {
   const end = await keeper.begin(invocation);
   try {
     return await run();
