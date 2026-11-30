@@ -27,8 +27,9 @@ describe("the gate resolves open-phase names through the install's own AWS resol
     expect(text("packages/worker/ec2/sandbox-egress.sh")).toContain(`readonly SE_OPEN_RESOLVERS="${EGRESS_RESOLVER_ADDRESSES.join(" ")}"`);
   });
 
-  it("the worker security group already allows TCP 443 to anywhere; the DNS egress to the two resolver addresses is added by the CDK only where the context key is set", () => {
+  it("the worker security group already allows TCP 443 to anywhere; the DNS egress to the two resolver addresses is added by the CDK only where the foundation property is set", () => {
     expect(text("infra/lib/ec2-workers.ts")).toMatch(/443/u);
-    expect(text("infra/lib/ec2-workers.ts")).toContain("openPhaseResolverEnabled(this.node.tryGetContext(OPEN_PHASE_RESOLVER_CONTEXT_KEY))");
+    expect(text("infra/lib/ec2-workers.ts")).toContain("if (props.openPhaseResolver === true) {");
+    expect(text("infra/lib/production-foundation.ts")).toContain("if (props.openPhaseResolver === true) {");
   });
 });
