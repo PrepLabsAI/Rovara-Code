@@ -5,6 +5,7 @@ import type { RepositoryGrantService } from "../../repository-access.js";
 import type { BrokerRequest, BrokerResponse } from "../../handler.js";
 import type { ProjectSource, TaskFlowDeps } from "../task-flow/deps.js";
 import { locateWorkspace } from "../task-flow/workspace-location.js";
+import { readEffectiveAddresses } from "../addresses/store.js";
 import { REGISTRY_REQUESTS_MAX_PER_OPERATION, exchangeRegistryCredentialCore, type RegistryExchangeContext } from "./exchange.js";
 import { prepareInstallsCompanyPackages, type ProjectRegistriesInstall } from "./prepare.js";
 
@@ -45,7 +46,8 @@ export function registryExchangeContext(input: {
     },
     async readProject(project, revision) {
       const found = await input.projects.revision(project, revision);
-      return found === undefined ? undefined : { registries: found.definition.registries ?? [], allowedDomains: found.definition.network?.allowedDomains ?? [] };
+      // NETWORK-B: the project's whole list, so a registry host a company owner or admin allowed is one the credential exchange accepts.
+      return found === undefined ? undefined : { registries: found.definition.registries ?? [], allowedDomains: await readEffectiveAddresses(store, companyId, project, found.definition.network?.allowedDomains) };
     },
     async countRequest(workspaceId, operationId) {
       const location = await locateWorkspace({ store, companyId }, workspaceId);

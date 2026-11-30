@@ -31,6 +31,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.11": "00a4dec7c7256479861c4f85bbb7212189f836c247a41c2973a740ee2489cca3",
   // 1.12 (SESSION-2, then WRONG-CHECK readers in the same batch: the task reads and the proof index carry the self-check revisions and per-check criteria, all optional and tolerant; one bump for the whole batch, its line recomputed before release): `environment.session.start` takes `continueOf` and `note` and answers `carried`; the run's read adds `continue`, `cost.earlierAiCents` and, per repository, `baseRevision`, `change` and `carriedFrom`; `startedFrom` gains `draft`. All additive and read tolerantly; an older Code refuses the new request members (the request is strict), so a client never starts a full run it calls Continue.
   "1.12": "9699735c9979c149b70fa7733744b6c7c1af22795a4466158092c7a912ae90f5",
+  // 1.13 (NETWORK-B): the rows `addresses.read`, `addresses.add` and `addresses.remove` (a project's allowed addresses: GET the list, POST an exact host with the revision read, POST .../remove), all under /v1/dev/projects/{project}/addresses. No new refusal code. Code first: an older client never calls the rows.
+  "1.13": "b6a909662bec0c6d3842e8881ec494c78903bee0debc1b6751653a440ad4d784",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

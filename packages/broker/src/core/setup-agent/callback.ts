@@ -22,7 +22,8 @@ import { agentXError, change, when, type DocumentStore, type OrgId, type TestEnv
 import { taskKey } from "../task-flow/keys.js";
 import { SETUP_AGENT_WORKFLOW_MODE } from "./agent.js";
 import { finishSetupCommand, readSetupCommand, takeSetupCommand } from "./command.js";
-import { listHostAsks, approvedHostsOf, requestHostAsk } from "./host-ask.js";
+import { listHostAsks, requestHostAsk } from "./host-ask.js";
+import { readAddresses } from "../addresses/store.js";
 import { SETUP_JOURNAL_BATCH_MAX, appendSetupJournal } from "./journal.js";
 import { recordEvalDiscovery, type EvalDiscoveryLogEvent } from "./eval-discovery.js";
 import { recordEvalDependencyList, type EvalDependencyListLogEvent } from "./eval-dependency-list.js";
@@ -129,7 +130,7 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
     case "journal":
       return appendSetupJournal(table, run, body.entries);
     case "host": {
-      const projectDomains = [...(deps.installDomains?.() ?? []), ...(await approvedHostsOf(table, run.orgId, run.project))];
+      const projectDomains = [...(deps.installDomains?.() ?? []), ...((await readAddresses(table.store, run.orgId, run.project)).addresses.map((entry) => entry.host))];
       const prodDeny = await deps.prodDeny?.(run.project).catch(() => undefined);
       // Who typed the command that hit the website, from the broker's own stored command of THIS run (a place that is not this run's, or a command not yet handed over, names nobody).
       const via = body.viaCommandSeq === undefined ? undefined : await readSetupCommand(table, run, body.viaCommandSeq);

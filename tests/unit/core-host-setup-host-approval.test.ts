@@ -4,7 +4,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { orgScoped, type JsonValue } from "@agentx/contracts";
-import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, approvedHostsOf, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
+import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
+import { PROJECT_ADDRESSES_LIMIT, PROJECT_ADDRESSES_WORDS } from "@preplabsai/rovara-code-api";
+import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
+import { addressesKey, readAddresses } from "../../packages/broker/src/core/addresses/store.js";
 import { hostAskKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { SETUP_HOST_NEEDS_ADMIN, setupHostCardOf } from "../../packages/broker/src/core-host/setup-approval.js";
 import { SETUP_NO_HOST_WAITING } from "../../packages/broker/src/core-host/setup-run-routes.js";
@@ -40,6 +43,8 @@ async function plantAsk(world: FakeWorld, companyId: string, project: string, ho
 }
 const bodyFor = (ask: SetupHostAsk, outcome: "approve" | "reject" = "approve") => ({ requestId: hostDecisionRequestId(ask), host: ask.host, outcome, seen: { revision: 1, artifactDigest: hostAskDigest(ask) } });
 const askOf = async (world: FakeWorld, companyId: string, project: string, host = HOST) => world.store.get(hostAskKey(companyId, project, host));
+/** The hosts on the project's allowed addresses (what Allow writes), from the store. */
+const allowedHostsOf = async (world: FakeWorld, project = "payments") => (await readAddresses(world.store, FAKE_COMPANY, project)).addresses.map((entry) => entry.host);
 const table = (world: FakeWorld) => ({ store: world.store, now: () => world.clock.now });
 
 describe("L4-SF (d): who may allow or refuse a website for a hosted setup run", () => {
@@ -51,7 +56,7 @@ describe("L4-SF (d): who may allow or refuse a website for a hosted setup run", 
     expect(answer.status, answer.raw).toBe(200);
     expect(answer.body).toEqual({ project: "payments", host: HOST, decision: "approved", replayed: false });
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "approved", decidedBy: "p-admin" });
-    expect(await approvedHostsOf(table(world), FAKE_COMPANY, "payments")).toEqual([HOST]);
+    expect(await allowedHostsOf(world)).toEqual([HOST]);
     expect(await listHostAsks(table(world), FAKE_COMPANY, "payments")).toEqual([]);
     expect(audit.find((event) => event.action === "decision.approved")).toMatchObject({ companyId: FAKE_COMPANY, actor: { id: "p-admin" }, subject: { type: SETUP_HOST_SUBJECT, id: hostAskSubjectId(FAKE_COMPANY, "payments", HOST) }, details: { kind: SETUP_HOST_KIND, risk: "high" } });
   });
@@ -66,7 +71,7 @@ describe("L4-SF (d): who may allow or refuse a website for a hosted setup run", 
       expect(refused.body).toEqual({ error: { code: "FORBIDDEN", message: SETUP_HOST_NEEDS_ADMIN } });
     }
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
-    expect(await approvedHostsOf(table(world), FAKE_COMPANY, "payments")).toEqual([]);
+    expect(await allowedHostsOf(world)).toEqual([]);
     // Behind the route: the maintainer's own valid proof, given to the gate directly, is refused by the subject's rule (the live standing, read inside the decision).
     const approval = wirings.get(FAKE_COMPANY)!.approval!;
     const subjectId = hostAskSubjectId(FAKE_COMPANY, "payments", HOST);
@@ -75,6 +80,56 @@ describe("L4-SF (d): who may allow or refuse a website for a hosted setup run", 
     const result = await approval.gate.decide({ companyId: FAKE_COMPANY, kind: SETUP_HOST_KIND, subjectId, requestId: hostDecisionRequestId(ask), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(ask) }, credentials: [credential], card });
     expect(result).toEqual({ status: "refused", reason: "not_the_approver", detail: SETUP_HOST_NEEDS_ADMIN });
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+  });
+});
+
+describe("NETWORK-B: Allow works", () => {
+  it("Allow puts the host on the project's allowed addresses in the same decision, with an audit record naming the approver; another project and another company have none", async () => {
+    const { world, person, call, audit } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    await seedAsk(world, OTHER, "payments");
+    const admin = person("p-admin", FAKE_COMPANY, "admin");
+    expect((await call(post(DECIDE, bodyFor(ask)), admin)).status).toBe(200);
+    const read = await readAddresses(world.store, FAKE_COMPANY, "payments");
+    expect(read).toMatchObject({ revision: 1, unreadable: false, addresses: [{ host: HOST, via: "ask", by: "p-admin" }] });
+    expect(audit.filter((event) => event.action === "address.allowed")).toMatchObject([{ companyId: FAKE_COMPANY, actor: { id: "p-admin" }, subject: { type: "project", id: "payments" }, details: { host: HOST, via: "ask" } }]);
+    expect(await allowedHostsOf(world, "other")).toEqual([]);
+    expect((await readAddresses(world.store, OTHER, "payments")).addresses).toEqual([]);
+  });
+
+  it("a refusal (Reject) puts nothing on the list and writes no address audit", async () => {
+    const { world, person, call, audit } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    expect((await call(post(DECIDE, bodyFor(ask, "reject")), person("p-admin", FAKE_COMPANY, "admin"))).status).toBe(200);
+    expect(await allowedHostsOf(world)).toEqual([]);
+    expect(audit.some((event) => event.action === "address.allowed")).toBe(false);
+  });
+
+  it("a full list refuses the Allow in fixed words and the ask stays open; a damaged record is not overwritten", async () => {
+    const { world, person, call } = await setupWorld();
+    const admin = person("p-admin", FAKE_COMPANY, "admin");
+    const entries = Array.from({ length: PROJECT_ADDRESSES_LIMIT }, (_unused, i) => ({ host: `h${String(i)}.exampledeps.dev`, via: "person", by: "p-1", at: new Date(world.clock.now).toISOString() }));
+    await world.store.put({ item: { ...addressesKey(FAKE_COMPANY, "payments"), entityType: "PROJECT_ADDRESSES", revision: 3, addresses: entries } });
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    const refused = await call(post(DECIDE, bodyFor(ask)), admin);
+    expect(refused.status, refused.raw).toBe(400);
+    expect(refused.body).toMatchObject({ error: { code: "CONFIG_INVALID", message: PROJECT_ADDRESSES_WORDS.full } });
+    expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+    await world.store.put({ item: { ...addressesKey(FAKE_COMPANY, "payments"), entityType: "PROJECT_ADDRESSES", revision: "x" } });
+    expect((await call(post(DECIDE, bodyFor(ask)), admin)).status).toBeGreaterThanOrEqual(400);
+    expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+  });
+
+  it("after Allow the same host is 'already allowed' for a later ask; once the address is removed the host can be asked about again", async () => {
+    const { world, person, call } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    expect((await call(post(DECIDE, bodyFor(ask)), person("p-admin", FAKE_COMPANY, "admin"))).status).toBe(200);
+    const taskId = await seedRun(world, FAKE_COMPANY, "payments");
+    const asked = (projectDomains: string[]) => requestHostAsk(table(world), { orgId: FAKE_COMPANY, project: "payments", host: HOST, taskId, projectDomains });
+    expect((await asked(await allowedHostsOf(world))).outcome).toBe("already_allowed");
+    const removed = await addressesRoute({ action: "remove", store: world.store, audit: { stage: () => [], record: async () => undefined }, now: () => world.clock.now, orgId: FAKE_COMPANY, project: "payments", fileDomains: [], personId: "p-admin", mayChange: async () => true, body: { host: HOST, expectedRevision: 1 } });
+    expect(removed).toMatchObject({ changed: true, revision: 2 });
+    expect((await asked(await allowedHostsOf(world))).outcome).toBe("created");
   });
 });
 
@@ -154,7 +209,7 @@ describe("L4-SF (d): the host's own checks are unchanged", () => {
     const refused = await call(post(DECIDE, bodyFor(planted)), admin);
     expect(refused.status, refused.raw).toBe(400);
     expect(refused.body).toMatchObject({ error: { code: "CONFIG_INVALID" } });
-    expect(await approvedHostsOf(table(world), FAKE_COMPANY, "payments")).toEqual([]);
+    expect(await allowedHostsOf(world)).toEqual([]);
     expect(await askOf(world, FAKE_COMPANY, "payments", host)).toMatchObject({ state: "open" });
     // An admin may still refuse it.
     expect((await call(post(DECIDE, bodyFor(planted, "reject")), admin)).status).toBe(200);

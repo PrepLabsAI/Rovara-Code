@@ -5,6 +5,7 @@ export * from "./environment-session.js";
 export * from "./company-records.js";
 export * from "./environment.js";
 export * from "./errors.js";
+export * from "./project-addresses.js";
 export * from "./events/index.js";
 export * from "./routes.js";
 export * from "./scopes.js";

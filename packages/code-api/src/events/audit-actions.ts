@@ -3,6 +3,8 @@
 // A change that adds an action adds it here in the same change. A reader never needs this list: it keeps an action it does not know as a string.
 // `tests/contract/code-api-events-write-sites.test.ts` fails when an entry is named by no write site (a stale entry) and when a cast defeats the type.
 export const CODE_AUDIT_ACTIONS = [
+  "address.allowed",
+  "address.removed",
   "admin_change.confirmed",
   "admin_change.declined",
   "admin_change.expired",

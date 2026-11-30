@@ -112,7 +112,7 @@ export function createHostedSetupApproval(options: HostedSetupApprovalOptions): 
   // L4-SF (d): a website ask is high risk always, so a company owner or admin decides it (either answer), on their live standing read inside the decision. The ask's own checks (no private, paste or
   // tunnel names; the refusal list read again on approval) are the host-ask subject's, unchanged.
   const hostSubject = createSetupHostSubject({
-    store: options.store,
+    store: options.store, audit: options.audit,
     approval: { mayDecide: async (approver, input) => approver.companyId === companyId && setupHostApproverAllows(await standing(approver.personId, input.project)), refusal: SETUP_HOST_NEEDS_ADMIN },
   });
   // L4-EVC: the project's eval spend item, decided by a company owner or admin or the project's maintainer, read live inside the decision (eval-spend.ts `roleFor`).

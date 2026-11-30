@@ -68,6 +68,7 @@ import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type Machine
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
 import { environmentRoute } from "./environment-routes.js";
+import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
@@ -2776,6 +2777,29 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
   }
 }
 
+/** NETWORK-B: `GET .../addresses` (any member who may use the project), `POST .../addresses` and `POST .../addresses/remove` (a live company owner or admin only). */
+async function routeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, action: "read" | "add" | "remove"): Promise<unknown> {
+  try {
+    const companyId = await resolveCompany(deps.companies, caller.developerId);
+    const project = decodeClientProjectName(rawProject);
+    const projects = await listProjects(deps, caller, companyId);
+    if (!projects.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
+    const orgId = requireNamedCompany(companyId);
+    const row = await namedCompanyLatestRevisionRow(deps.documentClient, deps.tableName, orgId, project) as { definition?: { network?: { allowedDomains?: unknown } } } | undefined;
+    const raw = row?.definition?.network?.allowedDomains;
+    const fileDomains = Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : [];
+    const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+    return await addressesRoute({
+      action, store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, fileDomains, personId: caller.developerId,
+      mayChange: async () => { const membership = await deps.companies?.membershipOf?.(caller.developerId); return membership !== undefined && membership.companyId === companyId && (membership.role === "owner" || membership.role === "admin"); },
+      ...(action === "read" ? {} : { body: jsonBody(request) }),
+    });
+  } catch (error) {
+    if (error instanceof AgentXError) throw error;
+    throw agentXError("RUNTIME_UNAVAILABLE", "The project's allowed addresses are unavailable. Try again in a moment.");
+  }
+}
+
 /** No SDK or parser causes leave the hosted route. */
 async function routeMachineSize(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string): Promise<unknown> {
   try { return await checkedMachineSize(deps, caller, request, rawProject); }
@@ -3007,6 +3031,8 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (environmentCore !== undefined) return environmentCore;
   const environment = routeEnvironmentPath(deps, caller, request, url);
   if (environment !== undefined) return environment;
+  const addresses = /^\/v1\/dev\/projects\/([^/]+)\/addresses(\/remove)?$/u.exec(url.pathname);
+  if (addresses !== null && (request.method === "GET" ? addresses[2] === undefined : request.method === "POST")) return routeAddresses(deps, caller, request, addresses[1]!, request.method === "GET" ? "read" : addresses[2] === undefined ? "add" : "remove");
   const settings = /^\/v1\/dev\/projects\/([^/]+)\/settings$/.exec(url.pathname);
   if (settings !== null) return projectSettingsRoute(deps, caller, request, settings[1]!);
   if (url.pathname === "/v1/dev/company/settings-compliance") return projectSettingsComplianceRoute(deps, caller, url);
