@@ -38,8 +38,8 @@ function absolutePaths(values: readonly string[]): string[] {
 }
 
 /**
- * The default policy: /usr/bin and /usr/local/bin, and uv's managed Pythons under the worker user's home (the sandbox runs as the same user in the base image,
- * so its home is the worker's) and under `UV_PYTHON_INSTALL_DIR` when that is set. Configurable: AGENTX_VENV_INTERPRETER_DIRS and AGENTX_VENV_MANAGED_PYTHON_ROOTS,
+ * The default policy: /usr/bin and /usr/local/bin, and uv's managed Pythons under the worker process's own data home and `UV_PYTHON_INSTALL_DIR` when that is set. A sandbox's uv Pythons are in its workspace
+ * (`.agentx-cache/uv-python`, home-cache.ts), so a venv link to them is an ordinary contained link and needs no entry here. Configurable: AGENTX_VENV_INTERPRETER_DIRS and AGENTX_VENV_MANAGED_PYTHON_ROOTS,
  * each a colon-separated list of absolute folders, replace the default of their own part.
  */
 export function defaultVenvLinkPolicy(env: Readonly<Record<string, string | undefined>> = process.env, home: string = safeHome()): VenvLinkPolicy {

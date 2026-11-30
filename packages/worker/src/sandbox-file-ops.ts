@@ -32,7 +32,8 @@ const MAX_GREP_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_GREP_LINE_CHARS = 1_000;
 const MAX_CONTEXT_LINES = 50;
 const MAX_RESULT_LIMIT = 10_000;
-const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([".git", "node_modules"]);
+/** `.agentx-cache` is the sandbox's home caches (home-cache.ts, spelled out here because this file runs alone in the container): gigabytes of downloads the agent has no reason to search. A shell `ls` still shows it. */
+const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([".git", "node_modules", ".agentx-cache"]);
 const WATCHDOG_MS = 58_000;
 /** How long a grep or a glob may match before the helper gives up on the pattern (the match runs in a thread it can end). */
 export const DEFAULT_MATCH_DEADLINE_MS = 20_000;
