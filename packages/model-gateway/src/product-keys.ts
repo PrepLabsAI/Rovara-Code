@@ -14,7 +14,7 @@ import { COMPANY, PERSON, PROJECT, record, whole } from "./model-gateway-token.j
 import type { ProductKeyFingerprinter, ProductKeySealer } from "./product-seal.js";
 import { parseVertexConnect, serializeVertexCredential, validVertexSummary, vertexSummary, type VertexCredential, type VertexSummary } from "./product-vertex-credential.js";
 import { bedrockConnectionIds, bedrockRoleClaim, bedrockSummary, knownBedrockChecks, parseBedrockConnect, serializeBedrockConnection, validBedrockSummary, type BedrockConnection, type BedrockModelCheck, type BedrockSummary } from "./bedrock-byo.js";
-import type { OpenAiKeyCheck } from "./openai-key-check.js";
+import { isKeyChecked, type ProviderKeyCheck } from "./provider-key-check.js";
 
 export const PRODUCT_COMPANY_OWNER = "_company";
 /**
@@ -75,7 +75,7 @@ const MESSAGES: Record<ProductKeyErrorCode, string> = {
   forbidden: "You can't change these product AI settings.",
   unavailable: "Product AI settings are unavailable right now. Try again.",
   too_open: "This Google setup would trust any Rovara company. Add the attribute condition from the setup steps, then test again.",
-  refused: "Google refused these credentials. Check the setup steps, then test again.",
+  refused: "The provider refused this key. Check it, then try again.",
   aws_too_open: "This AWS role would trust another Rovara company. Create it again from the setup steps, then test again.",
   aws_refused: "AWS refused Rovara for this role. Check the role ARN and the setup steps, then test again.",
   role_in_use: "This AWS role is already connected to another Rovara company. Create a role for this company from the setup steps.",
@@ -254,8 +254,8 @@ function parseDoc(value: unknown): OwnerDoc {
   for (const s of [...doc.sources, ...doc.removed.map((r) => r.source)]) if (s.bedrock !== undefined) s.bedrock = knownBedrockChecks(s.bedrock);
   return doc;
 }
-/** Gemini (AI Studio) keys are one printable token. Vertex credentials are JSON (product-vertex-credential.ts). */
-const validGeminiKey = (key: unknown): key is string => typeof key === "string" && /^[\x21-\x7e]{8,512}$/u.test(key);
+/** Gemini (AI Studio), Anthropic, OpenAI and OpenRouter keys are each one printable token. Vertex credentials are JSON (product-vertex-credential.ts). */
+const validTokenKey = (key: unknown): key is string => typeof key === "string" && /^[\x21-\x7e]{8,512}$/u.test(key);
 
 /**
  * The Vertex connection test (VertexTokens.probe, bound to the deployment), run for the change's company before a Vertex
@@ -270,10 +270,11 @@ export type VertexCheck = (cid: string, credential: VertexCredential) => Promise
  */
 export type BedrockCheck = (cid: string, connection: BedrockConnection) => Promise<{ result: "ok" | "too_open" | "refused" | "unavailable"; models?: Record<string, BedrockModelCheck> }>;
 /**
- * Rovara-cloud#308: the OpenAI key test (openai-key-check.ts), run before an OpenAI key is sealed on connect and on rotate. "ok" saves;
- * "refused" or "unavailable" saves nothing. Absent: an OpenAI key is saved untested, as before.
+ * The provider key test (provider-key-check.ts; Rovara-cloud#308, widened by PRODUCT-AI S1), run before an OpenAI, OpenRouter, Anthropic
+ * or Gemini key is sealed on connect and on rotate, for every owner (a company's coding keys and a project's product keys). "ok" saves;
+ * "refused" or "unavailable" saves nothing. Absent: a key is saved untested, as before.
  */
-export interface ProductKeyStoreOptions { table: ProductKeyTable; sealer: ProductKeySealer; fingerprint: ProductKeyFingerprinter; now?: () => number; providers?: readonly ProductProvider[]; vertexCheck?: VertexCheck; bedrockCheck?: BedrockCheck; openaiCheck?: OpenAiKeyCheck }
+export interface ProductKeyStoreOptions { table: ProductKeyTable; sealer: ProductKeySealer; fingerprint: ProductKeyFingerprinter; now?: () => number; providers?: readonly ProductProvider[]; vertexCheck?: VertexCheck; bedrockCheck?: BedrockCheck; keyCheck?: ProviderKeyCheck }
 interface Change { iss: string; cid: string; owner: string; requestId: string; expectedRevision: number; actor: ProductActor }
 
 export class ProductKeyStore {
@@ -401,7 +402,7 @@ export class ProductKeyStore {
       const claim = secret.bedrock === undefined ? [] : await this.#claimRole(change, secret.bedrock.roleArn, now);
       // The connection test runs only for a change that would apply (a replay or a stale revision never reaches Google or AWS).
       if (secret.vertex !== undefined) await this.#vertexCheck(change.cid, secret.vertex);
-      if (change.provider === "openai") await this.#openaiCheck(secret.text);
+      await this.#keyCheck(change.provider, secret.text);
       const checks = secret.bedrock === undefined ? undefined : await this.#bedrockCheck(change.cid, secret.bedrock);
       const sealed = await this.options.sealer.seal(secret.text, { iss: change.iss, cid: change.cid, owner: change.owner, sourceId: change.sourceId, versionId });
       doc.sources.push({ sourceId: change.sourceId, provider: change.provider, connectedBy: change.actor.id, connectedAt: now, updatedAt: now, currentVersion: versionId, ...(secret.vertex === undefined ? {} : { vertex: vertexSummary(secret.vertex) }), ...(secret.bedrock === undefined || checks === undefined ? {} : { bedrock: bedrockSummary(secret.bedrock, checks, now) }) });
@@ -440,7 +441,7 @@ export class ProductKeyStore {
       const claim = secret.bedrock === undefined ? [] : await this.#claimRole(change, secret.bedrock.roleArn, now);
       const release = secret.bedrock === undefined || source.bedrock === undefined || bedrockRoleClaim(source.bedrock.roleArn) === bedrockRoleClaim(secret.bedrock.roleArn) ? [] : await this.#releaseRole(change, source.bedrock.roleArn, now);
       if (secret.vertex !== undefined) await this.#vertexCheck(change.cid, secret.vertex);
-      if (source.provider === "openai") await this.#openaiCheck(secret.text);
+      await this.#keyCheck(source.provider, secret.text);
       const checks = secret.bedrock === undefined ? undefined : await this.#bedrockCheck(change.cid, secret.bedrock);
       const old = source.currentVersion;
       const sealed = await this.options.sealer.seal(secret.text, { iss: change.iss, cid: change.cid, owner: change.owner, sourceId: change.sourceId, versionId });
@@ -554,7 +555,7 @@ export class ProductKeyStore {
   /** The text to seal: a Gemini key as given, a Vertex credential in its canonical form (only the fields the token flow needs). */
   #secretOf(provider: ProductProvider, key: unknown): { text: string; vertex?: VertexCredential; bedrock?: BedrockConnection } {
     // Gemini (AI Studio), Anthropic and OpenAI (learning accounts) keys are one printable token.
-    if (provider === "gemini" || provider === "anthropic" || provider === "openai" || provider === "openrouter") { if (!validGeminiKey(key)) throw new ProductKeyError("invalid"); return { text: key }; }
+    if (provider === "gemini" || provider === "anthropic" || provider === "openai" || provider === "openrouter") { if (!validTokenKey(key)) throw new ProductKeyError("invalid"); return { text: key }; }
     // DEC 254t (A3): a company's own endpoint, sealed whole (address, key and models): its address passes the SSRF guard's URL check here
     // and again, with DNS, on every call (endpoint-source.ts).
     if (provider === "endpoint") { const c = parseEndpointConnect(key); if (c === undefined) throw new ProductKeyError("invalid"); return { text: serializeEndpointConnection(c) }; }
@@ -567,11 +568,11 @@ export class ProductKeyStore {
     if (vertex === undefined) throw new ProductKeyError("invalid");
     return { text: serializeVertexCredential(vertex), vertex };
   }
-  /** An OpenAI key is tested only when a test is configured (it was saved untested before Rovara-cloud#308). */
-  async #openaiCheck(key: string): Promise<void> {
-    if (this.options.openaiCheck === undefined) return;
-    let result: Awaited<ReturnType<OpenAiKeyCheck>>;
-    try { result = await this.options.openaiCheck(key); } catch { throw new ProductKeyError("unavailable"); }
+  /** A token key (OpenAI, OpenRouter, Anthropic, Gemini) is tested only when a test is configured (they were saved untested before Rovara-cloud#308). */
+  async #keyCheck(provider: ProductProvider, key: string): Promise<void> {
+    if (this.options.keyCheck === undefined || !isKeyChecked(provider)) return;
+    let result: Awaited<ReturnType<ProviderKeyCheck>>;
+    try { result = await this.options.keyCheck(provider, key); } catch { throw new ProductKeyError("unavailable"); }
     if (result === "ok") return;
     throw new ProductKeyError(result === "refused" ? "refused" : "unavailable");
   }
