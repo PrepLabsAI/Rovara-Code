@@ -59,7 +59,8 @@ async function retryAtMergeWait(deps: TaskFlowDeps, task: TaskRecord, workflow: 
     throw error;
   }
   if (!(await commitWorkflow(deps, task, again, []))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
-  await wakeMergeTrackingForPerson(deps.store, task.taskId, deps.now?.().getTime() ?? Date.now());
+  // Best effort (review L1): the go-ahead is stored; a failed wake only leaves the round to the next sweep.
+  await wakeMergeTrackingForPerson(deps.store, task.taskId, deps.now?.().getTime() ?? Date.now()).catch(() => undefined);
   return true;
 }
 

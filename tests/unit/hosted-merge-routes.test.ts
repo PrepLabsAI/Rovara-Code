@@ -194,7 +194,9 @@ describe("hosted Merge button: every merge-core gate holds (H1)", () => {
       const h = await hosted();
       await h.world.seedTracking({ ci: "none", ...tracking } as never);
       // The risk the person sees was judged for this code (a candidate the risk was not judged for reads as medium).
-      await h.world.setWorkflow({ risk: { level: "low", reasons: ["A small change with no sensitive paths."], candidateDigest: candidate.digest }, ...workflow });
+      // The pull requests as Rovara recorded them: the head it pushed, published from the checked candidate.
+      const recorded = h.world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, url: pr.model.crUrl(String(pr.number)), headSha: pr.head, headTreeSha: "d".repeat(40), candidateDigest: candidate.digest, required: true, state: "OPEN" }));
+      await h.world.setWorkflow({ risk: { level: "low", reasons: ["A small change with no sensitive paths."], candidateDigest: candidate.digest }, pullRequests: recorded, ...workflow });
       return h;
     };
 
@@ -222,6 +224,18 @@ describe("hosted Merge button: every merge-core gate holds (H1)", () => {
       await refusedBy(blocked, M.changing);
       const draft = await noCi(passed(), { draft: true });
       await refusedBy(draft, M.draftNoCi);
+    });
+
+    it("refuses a head a person pushed after Rovara's checks, in the view and at the press, and names why", async () => {
+      const h = await noCi(passed());
+      const pr = h.world.prs[0]!;
+      const foreign = pr.model.commit(pr.model.getChangeRequest(String(pr.number)).sourceBranch, { "other.txt": "a person pushed" });
+      // Tracking has seen the new head (a person's push), and an approver approved it.
+      await h.world.seedTracking({ ci: "none", headSha: foreign, approval: { hostUserId: "1001", login: "priya", commitId: foreign } } as never);
+      expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.noCiNewHead });
+      const answer = await h.call("POST", { requestId: randomUUID(), expectedHeads: [{ repositoryId: pr.repositoryId, number: pr.number, headSha: foreign }], risk: "medium" });
+      expect(answer.status).toBe(409);
+      expect(h.merges).toEqual([]);
     });
 
     it("refuses once the head moved after the page was read", async () => {

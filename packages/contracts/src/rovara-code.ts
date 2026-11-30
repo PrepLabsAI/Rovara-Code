@@ -610,6 +610,8 @@ export const MERGE_NOT_READY_MESSAGES = {
   draftNoCi: `${NO_CI_OWN_CHECKS_WORDS} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
   /** MARK-READY: a ready pull request with no CI, where Merge needs a CI pass (the hosted Merge button): say what is true instead of "Checks haven't passed". */
   noCi: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews haven't all passed on the latest code, so Rovara can't merge it.`,
+  /** A person pushed after Rovara's checks and reviews ran: they did not run on this code. */
+  noCiNewHead: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews did not run on the latest code (someone pushed after they ran). Send it back to Rovara to check it again, or merge it on GitHub.`,
   /** TE-B2: the checks could not be read for a whole wait. Rovara always reads CI before merging (there is no setting to skip it), so the two ways out are a Checks grant on the GitHub app, or merging on GitHub. Cloud adds the link. */
   ciNotReadable: "Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.",
   /** TE-B5: a required check has not reported. */

@@ -578,6 +578,19 @@ const inertLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}@]/gu, " 
 /** What the "ready for review" line says of the CI when there is none to name (or it could not be read). */
 const readyCiWords = (ci: MergeTrackingItem["ci"]): string => (ci === "none" ? ` ${NO_CI_OWN_CHECKS_WORDS}` : ci === "unreadable" ? ` ${CI_STATE_WORDS.unreadable}.` : "");
 
+/**
+ * The autonomy the deciders run under for this task (the frozen recipe's with its digest, else the host's, else `prepare`). Round 3 (review F2): a setting that cannot be read fails closed for THIS decision only: the deciders
+ * run as at `suggest` (no paid work; a conflict or a CI fix is asked about), it is logged, and the rest of the pass (the item, the approvals, the CI state, a merge on GitHub, the feedback card) goes on.
+ */
+async function autonomyBoundTo(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">, task: TrackedTask): Promise<{ autonomy: Autonomy; recipeDigest?: string | undefined }> {
+  try {
+    return deps.autonomyBinding !== undefined ? await deps.autonomyBinding(task) : { autonomy: await (deps.autonomy?.(task) ?? "prepare") };
+  } catch (error) {
+    deps.log?.("merge_tracking.autonomy_unreadable", { taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return { autonomy: "suggest" };
+  }
+}
+
 /** MARK-READY: whether the project's autonomy lets Rovara take a no-CI draft out of draft itself (`applies`: this is that case, else nothing is asked): never at "suggest", and never when the autonomy cannot be read (`prepare` when the host gives no reader). */
 async function autonomyAllowsReady(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">, task: TrackedTask, applies: boolean): Promise<boolean> {
   if (!applies) return true;
@@ -950,7 +963,7 @@ async function trackOne(
     const readLog = runner === undefined ? undefined : (jobId: string) => runner.logTail(
       { kind: "change-request", ref }, status.checks.find((check) => check.runId === jobId) ?? { name: "job", state: "completed", conclusion: "failure", required: false, url: "", runId: jobId }, scope, budget,
     );
-    const bound = deps.autonomyBinding !== undefined ? await deps.autonomyBinding(task) : { autonomy: await (deps.autonomy?.(task) ?? "prepare") };
+    const bound = await autonomyBoundTo(deps, task);
     const recipeDigest = bound.recipeDigest;
     // MR4: while this pull request's CI is failing, which repositories it depends on have not merged (only read then: the facts are not consulted for a pull request whose checks are not failing).
     const deciding = unchanged && current !== undefined ? current : nextItem;

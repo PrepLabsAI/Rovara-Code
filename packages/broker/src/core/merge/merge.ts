@@ -104,6 +104,8 @@ export interface ReadinessWorkflow {
   candidate?: { digest: string } | undefined;
   verification?: { candidateDigest: string; results: ReadonlyArray<{ status: string }>; reviewOnly?: boolean | undefined } | undefined;
   reviews?: ReadonlyArray<WorkflowReviewReport> | undefined;
+  /** The pull requests as Rovara recorded them: the head it pushed and the candidate that head was published from. */
+  pullRequests?: ReadonlyArray<{ repositoryId: string; number: number; headSha?: string | undefined; candidateDigest?: string | undefined }> | undefined;
   acceptedFindings?: readonly AcceptedFindingRef[] | undefined;
 }
 
@@ -117,6 +119,17 @@ export function ownChecksPassed(workflow: ReadinessWorkflow): boolean {
   if (digest === undefined || verification === undefined || verification.candidateDigest !== digest) return false;
   if (verification.results.length === 0 ? verification.reviewOnly !== true : !verification.results.every((result) => result.status === "PASS")) return false;
   return (workflow.reviews ?? []).filter((review) => review.candidateDigest === digest).every((review) => reviewCleared(review, workflow.acceptedFindings));
+}
+
+/**
+ * Round 3 (review F1): Rovara's own checks count for a no-CI pull request only on the head Rovara itself recorded for it, published from the candidate that was checked. A commit a person pushed since is code
+ * Rovara's checks and reviews never ran on, whatever the workflow's evidence says.
+ */
+export type OwnChecks = "passed" | "not_passed" | "other_head";
+export function ownChecksOf(workflow: ReadinessWorkflow, pr: Pick<MergePullRequestFacts, "repositoryId" | "number" | "headSha">): OwnChecks {
+  if (!ownChecksPassed(workflow)) return "not_passed";
+  const recorded = (workflow.pullRequests ?? []).find((entry) => entry.repositoryId === pr.repositoryId && entry.number === pr.number);
+  return recorded?.headSha === pr.headSha && recorded.candidateDigest === workflow.candidate?.digest ? "passed" : "other_head";
 }
 
 export interface ReadinessInput {
@@ -164,12 +177,12 @@ function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pic
 }
 
 /** What the pull request's CI state refuses, in the merge's words: unreadable checks, a required check that never reported, a draft (no CI at all says so), checks that have not passed (no CI at all says so). */
-function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, ownPassed: boolean): string | undefined {
+function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own: OwnChecks): string | undefined {
   if (pr.ci === "unreadable") return M.ciNotReadable;
   if (pr.ci === "required_missing") return M.requiredMissing;
   if (pr.draft) return pr.ci === "none" ? M.draftNoCi : M.draft;
   // The hosted Merge needs a CI pass; where the repository has no CI at all, Rovara's own checks and reviews having passed on this code is the pass there is (MARK-READY round 2, owner 2026-11-30).
-  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && ownPassed))) return pr.ci === "none" ? M.noCi : M.checks;
+  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && own === "passed"))) return pr.ci === "none" ? (own === "other_head" ? M.noCiNewHead : M.noCi) : M.checks;
   return undefined;
 }
 
@@ -211,7 +224,7 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
     const key = pullRequestKey(pr);
     const approval = input.approvals.get(key) ?? { approved: false as const, reason: "none" as const };
     const owner = codeOwnerRefusal(input.codeOwners?.get(key));
-    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksPassed(input.workflow));
+    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksOf(input.workflow, pr));
     const reason = pr.state !== "open" ? M.notOpen
       : input.recordedBases.get(key) !== pr.baseBranch ? M.baseChanged(pr.baseBranch)
       : checks !== undefined ? checks
