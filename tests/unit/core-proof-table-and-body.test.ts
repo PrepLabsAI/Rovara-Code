@@ -149,13 +149,14 @@ describe("buildProofTable", () => {
     expect(rowOf(buildProofTable({ ...input, docsOnly: true }), "2").result).toBe("passed");
   });
 
-  it("a check the owner dropped after it failed is listed as removed by the owner, not as one that could not run; a claim it proved is partly tested", () => {
+  it("a check the owner dropped is listed as removed by the owner, not as one that could not run; a claim it proved is partly tested", () => {
     const reader = { id: "grep", label: "Grep for the flag", command: { cwd: "repo/payments", executable: "grep", args: ["-q", "retry", "src/charge.ts"], timeoutSeconds: 30 } };
     const input = { plan: plan({ checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["1.1"], unit: ["1.1"] } } }), checkResults: passing("unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
     const reasonOf = (table: ReturnType<typeof buildProofTable>) => table.notTested.find((item) => item.kind === "check" && item.id === "grep")?.reason;
     expect(reasonOf(buildProofTable(input))).toMatch(/could not run/);
     const dropped = buildProofTable({ ...input, droppedCheckIds: ["grep"] });
-    expect(reasonOf(dropped)).toMatch(/removed by the task owner/);
+    // Nothing records why the owner dropped it (the same selection is accepted after another check failed, or when every check passed), so the line says only what is known.
+    expect(reasonOf(dropped)).toBe("it was removed by the task owner");
     expect(rowOf(dropped, "1.1").result).toBe("partly_tested");
   });
 

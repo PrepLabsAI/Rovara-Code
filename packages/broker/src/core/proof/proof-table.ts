@@ -127,7 +127,7 @@ export const NOT_TESTED_REASONS = {
   claimDidNotRun: "its checks or scenarios did not run",
   scenarioNotExercised: "it was not exercised",
   checkCouldNotRun: "it could not run",
-  checkDropped: "it was removed by the task owner after it failed",
+  checkDropped: "it was removed by the task owner",
 } as const;
 
 /** Why a plan check has no result: the owner removed it, or it could not run. */
