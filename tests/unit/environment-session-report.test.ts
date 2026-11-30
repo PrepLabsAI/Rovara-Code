@@ -6,6 +6,9 @@
 import { describe, expect, it } from "vitest";
 import { RUN_MESSAGE_WORDS } from "@agentx/contracts";
 import { SESSION_HEADLINES, SESSION_ASK_WORDS, SESSION_FIX_WORDS } from "@preplabsai/rovara-code-api";
+// The repository that needs a token adds the clause that says tasks can start (PACKAGE-KEY-WIRING).
+const WAITING_1_OF_2 = `${SESSION_HEADLINES.some(1, 2)} ${SESSION_HEADLINES.needsToken(1)}`;
+const WAITING_0_OF_2 = `${SESSION_HEADLINES.some(0, 2)} ${SESSION_HEADLINES.needsToken(1)}`;
 import { readEnvironmentSession, startEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
 import { recordEnvironmentRunEnd } from "../../packages/broker/src/core/environment/session-end.js";
 import { recordLocations } from "../../packages/broker/src/core/environment/session-locations.js";
@@ -40,7 +43,7 @@ describe("what the run's read says", () => {
     const { run } = await endedRun(w);
     const view = await readEnvironmentSession(w.deps, PROJECT, run.taskId);
     expect(view.status).toBe("running");
-    expect(view.summary).toMatchObject({ ready: 1, needsYou: 1, total: 2, headline: SESSION_HEADLINES.some(1, 2) });
+    expect(view.summary).toMatchObject({ ready: 1, needsYou: 1, total: 2, headline: WAITING_1_OF_2 });
     expect(view.report).toBeUndefined();
   });
 
@@ -49,7 +52,7 @@ describe("what the run's read says", () => {
     const { run } = await endedRun(w);
     await w.end(run.taskId, "stopped");
     const view = await readEnvironmentSession(w.deps, PROJECT, run.taskId);
-    expect(view.report?.headline).toBe(SESSION_HEADLINES.some(1, 2));
+    expect(view.report?.headline).toBe(WAITING_1_OF_2);
     expect(view.report?.validation.map((entry) => [entry.repo, entry.install, entry.cleanCopy])).toEqual([["api", "passed", "checked"], ["web", "not_checked", "not_checked"]]);
     expect(view.report?.actionRequired).toEqual([{ repo: "api", fix: "save", words: SESSION_FIX_WORDS.save }, { repo: "web", fix: "ask", words: SESSION_ASK_WORDS.token }]);
   });
@@ -70,9 +73,9 @@ describe("the one line at the end of the run", () => {
     const w = await world();
     const { run, sessionId } = await endedRun(w);
     expect(await end(w, run.taskId)).toBe(true);
-    expect(await lines(w, sessionId)).toEqual([SESSION_HEADLINES.some(1, 2)]);
+    expect(await lines(w, sessionId)).toEqual([WAITING_1_OF_2]);
     await end(w, run.taskId);
-    expect(await lines(w, sessionId)).toEqual([SESSION_HEADLINES.some(1, 2)]);
+    expect(await lines(w, sessionId)).toEqual([WAITING_1_OF_2]);
   });
 
   it("says the same thing for a run that was stopped, and never carries a worker's, a repository's or a model's words", async () => {
@@ -84,7 +87,7 @@ describe("the one line at the end of the run", () => {
     expect(await end(w, run.taskId, "CANCELLED")).toBe(true);
     const said = await lines(w, sessionId);
     expect(said).toHaveLength(1);
-    expect([SESSION_HEADLINES.some(1, 2), SESSION_HEADLINES.all(2), SESSION_HEADLINES.some(0, 2)]).toContain(said[0]);
+    expect([WAITING_1_OF_2, SESSION_HEADLINES.all(2), SESSION_HEADLINES.some(0, 2), WAITING_0_OF_2]).toContain(said[0]);
     expect(RUN_MESSAGE_WORDS.unusedLine).not.toBe(said[0]);
   });
 });

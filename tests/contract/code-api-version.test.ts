@@ -31,6 +31,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.11": "00a4dec7c7256479861c4f85bbb7212189f836c247a41c2973a740ee2489cca3",
   // 1.12 (SESSION-2, then WRONG-CHECK readers in the same batch: the task reads and the proof index carry the self-check revisions and per-check criteria, all optional and tolerant; one bump for the whole batch, its line recomputed before release): `environment.session.start` takes `continueOf` and `note` and answers `carried`; the run's read adds `continue`, `cost.earlierAiCents` and, per repository, `baseRevision`, `change` and `carriedFrom`; `startedFrom` gains `draft`. All additive and read tolerantly; an older Code refuses the new request members (the request is strict), so a client never starts a full run it calls Continue.
   "1.12": "9699735c9979c149b70fa7733744b6c7c1af22795a4466158092c7a912ae90f5",
+  // 1.13 (PACKAGE-KEY-WIRING round 2): `environment.session.start` takes `only` (with `continueOf` and `repos`: Try again runs ONLY the named repositories); the new row `environment.session.skip` (POST {repo, skipped}: the person's "Skip for now" for a repository that waits for a package token, kept); the run's read adds, per repository, `pending` (what it waits for, with `skipped` and Code's words) and declares the ask's `scopes` and `detail` (`missing`, `refused`, `unused`) and the summary's `needsToken`; the Environment read adds `pending` per repository. All additive and read tolerantly; an older Code refuses `only` (the request is strict), so a client never starts a full run it calls Try again.
+  "1.13": "44914562a98262fdb6cedb1916c9a43a6908e9042a1262416387247674f3c7fd",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

@@ -18,7 +18,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root,
 
 describe("detectRepositoryPackageKeys", () => {
   it("a GitHub Packages scope and no company token: untested, found from the working copy, with the committed token reported without its value", async () => {
-    const repositoryRoot = await repository({ ".npmrc": `@acme:registry=https://${GH}\n//${GH}/:_authToken=${FAKE_TOKEN}\n`, "package.json": "{}" });
+    const repositoryRoot = await repository({ ".npmrc": `@acme:registry=https://${GH}\n//${GH}/:_authToken=${FAKE_TOKEN}\n`, "package.json": "{}", "package-lock.json": JSON.stringify({ packages: { "node_modules/@acme/ui": { resolved: `https://${GH}/download/@acme/ui/1.0.0/aa` } } }) });
     const result = await detectRepositoryPackageKeys({ repositoryRoot, repo: "web", hasCompanyToken: () => false });
     expect(result.untested).toMatchObject({ detail: "missing", registryHost: GH, scopes: ["@acme"] });
     expect(result.committedTokens).toEqual([{ file: ".npmrc", line: 2, host: GH }]);

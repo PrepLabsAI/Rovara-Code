@@ -2887,16 +2887,16 @@ async function forwardToCore(deps: DeveloperRouteDependencies, caller: Developer
 const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");
 
 /**
- * SCAN and SESSION-1: `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
+ * SCAN and SESSION-1: `GET .../environment/scan`, `POST|GET .../environment/session`, `POST .../environment/session/stop`, `POST .../environment/session/skip` and `GET .../environment/session/journal` are the core host's alone (core-host/environment-scan-routes.ts,
  * environment-session-routes.ts). A repository literally named "scan" or "session" is still `PUT .../environment/{repo}` (a different method, handled by routeEnvironmentPath).
  */
 function routeEnvironmentCorePath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
-  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|session(?:\/stop|\/journal)?)$/u.exec(url.pathname);
+  const match = /^\/v1\/dev\/projects\/[^/]+\/environment\/(scan|session(?:\/stop|\/skip|\/journal)?)$/u.exec(url.pathname);
   if (match === null) return undefined;
   const tail = match[1]!;
   const get = request.method === "GET";
   const post = request.method === "POST";
-  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" ? post : get || post)) return undefined;
+  if (!(tail === "scan" || tail === "session/journal" ? get : tail === "session/stop" || tail === "session/skip" ? post : get || post)) return undefined;
   return forwardToCore(deps, caller, request, tail === "scan" ? "The environment scan is not available on this install." : "The Get ready session is not available on this install.");
 }
 

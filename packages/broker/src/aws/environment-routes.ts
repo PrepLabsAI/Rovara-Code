@@ -4,6 +4,7 @@ import { agentXError, type AuditSink, type DocumentStore, type OrgId } from "@ag
 import { ENVIRONMENT_WORDS, type EnvironmentRevision, type EnvironmentState, type EnvironmentView } from "@preplabsai/rovara-code-api";
 import { readEnvironment, type EnvironmentRepository } from "../core/environment/store.js";
 import { saveEnvironment } from "../core/environment/save.js";
+import { pendingByRepo } from "../core/environment/session-skip.js";
 
 const WORDS: Partial<Record<EnvironmentState, string>> = { not_set_up: ENVIRONMENT_WORDS.notSetUp, unreadable: ENVIRONMENT_WORDS.unreadable, address_changed: ENVIRONMENT_WORDS.addressChanged };
 
@@ -33,10 +34,13 @@ export interface EnvironmentRouteInput {
 
 export async function environmentRoute(input: EnvironmentRouteInput): Promise<unknown> {
   if (input.method === "GET") {
+    // What each repository waits for, from the project's last Get ready run (a package token): one pointer read and one rows read, and only when a row says so.
+    const pending = await pendingByRepo(input.store, input.orgId, input.project);
     const repos = await Promise.all(input.repositories.map(async (repository) => {
       const read = await readEnvironment(input.store, input.orgId, input.project, repository);
       const words = WORDS[read.state];
-      return { repo: repository.name, state: read.state, ...(words === undefined ? {} : { words }), ...(read.revision === undefined ? {} : { current: shown(read.revision) }) };
+      const waiting = pending.get(repository.name);
+      return { repo: repository.name, state: read.state, ...(words === undefined ? {} : { words }), ...(read.revision === undefined ? {} : { current: shown(read.revision) }), ...(waiting === undefined ? {} : { pending: waiting }) };
     }));
     return { repos } satisfies EnvironmentView;
   }

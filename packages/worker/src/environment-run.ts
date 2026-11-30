@@ -23,7 +23,7 @@ import { assertCommitsMatch, setupRepositoriesOf, type SetupCommits, type SetupM
 import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
-import { inspectRepository } from "./private-install-plan.js";
+import { packageKeysBeforeInstall } from "./package-key-files.js";
 import type { PromptLocationItem } from "./environment-run-locations.js";
 import type { SetupJournalEntry } from "@agentx/contracts";
 import type { PiSessionHandle } from "./pi-session.js";
@@ -116,14 +116,14 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
 }
 
 /**
- * Before the FIRST command of the run: the free scan of every repository, whether it names GitHub Packages, a trusted copy of each one's `.git`, and a trusted copy of the preparation's package cache. After a command
+ * Before the FIRST command of the run: the free scan of every repository, which private registries it names and whether it needs a package token (no install is tried for one that does), a trusted copy of each one's `.git`, and a trusted copy of the preparation's package cache. After a command
  * ran, any repository's files and `.git` and the cache may have been changed by customer code (the sandbox mounts the whole workspace), so nothing is read from them again: the scans are these, and the clean copy is
  * made from the trusted copies.
  */
 async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgentRepository[]): Promise<void> {
   ctx.cacheSnapshot.path = await ctx.input.ports.trustedCopy.cache?.(ctx.input.rootPath).catch(() => undefined);
   for (const repository of planned) {
-    ctx.namesPackagesHost.set(repository.name, (await inspectRepository(repository.directory).catch(() => undefined))?.namesHost === true);
+    ctx.packageKeys.set(repository.name, await packageKeysBeforeInstall({ repositoryRoot: repository.directory, repo: repository.name, recorded: ctx.input.privateInstall?.find((entry) => entry.repo === repository.name) }));
     ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }
@@ -137,8 +137,11 @@ async function reportLocations(ctx: RunContext, planned: readonly SetupAgentRepo
 }
 
 /** Every repository in order, one row each, sent as it finishes (so a stopped run keeps the finished ones). */
-async function runPlanned(ctx: RunContext, planned: readonly SetupAgentRepository[]): Promise<Set<string>> {
+async function runPlanned(ctx: RunContext, plannedInOrder: readonly SetupAgentRepository[]): Promise<Set<string>> {
   const reported = new Set<string>();
+  // A repository that waits for a package token costs no command, so its row goes first: a long check in another repository can never leave it "not started".
+  const waits = (repository: SetupAgentRepository): boolean => ctx.packageKeys.get(repository.name)?.untested !== undefined;
+  const planned = [...plannedInOrder.filter(waits), ...plannedInOrder.filter((repository) => !waits(repository))];
   for (let index = 0; index < planned.length; index += REPO_PARALLEL) {
     const repository = planned[index]!;
     if (ctx.over()) break;
@@ -158,10 +161,12 @@ async function runPlanned(ctx: RunContext, planned: readonly SetupAgentRepositor
 /** What a repository says when the broker refused its row (a row is never dropped quietly: the person sees the repository did not finish, and presses Continue). Fixed words, no repository text. */
 export const ROW_REFUSED_NOTE = "Rovara could not record this repository's result. Press Continue to run it again.";
 
-/** One row to the broker. The broker reads a row strictly and refuses a whole row for one bad member: then a fixed fallback row is sent in its place, so the repository reads "needs you" and not "not started". */
+/** One row to the broker. A broker one release older reads an ask strictly and refuses the package-token members (`scopes`, `detail`): the row is then sent again without them. A row the broker still refuses is replaced by a fixed fallback row, so the repository reads "needs you" and not "not started". */
 async function sendRow(ctx: RunContext, repository: SetupAgentRepository, row: SessionRow): Promise<unknown> {
   const send = (body: Record<string, unknown>) => ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...body });
-  return send({ ...row }).catch(() => send({ startedFrom: row.startedFrom, outcome: "needs_you", reason: "needs_choice", install: [], checks: [], verified: false, asks: [], aiCents: row.aiCents, notes: [ROW_REFUSED_NOTE] }));
+  const fallback = () => send({ startedFrom: row.startedFrom, outcome: "needs_you", reason: "needs_choice", install: [], checks: [], verified: false, asks: [], aiCents: row.aiCents, notes: [ROW_REFUSED_NOTE] });
+  const withoutMembers = { ...row, asks: row.asks.map(({ scopes, detail, ...rest }) => { void scopes; void detail; return rest; }) };
+  return send({ ...row }).catch(() => (row.asks.some((ask) => ask.detail !== undefined || ask.scopes !== undefined) ? send(withoutMembers).catch(fallback) : fallback()));
 }
 
 /** A repository the run could not reach (its time or AI budget used) is told to the person, one row each. */
