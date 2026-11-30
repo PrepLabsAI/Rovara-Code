@@ -171,6 +171,9 @@ export function joinItems(row: WaitRow): TransactItem[] {
 /** The row is still there AND still in the line it was read in: a pump pass that moved it to another line (changing the install's `blocked`) since makes a leave or a grant that read the old line fail, and it is tried again. */
 export const whileInLine = (row: Pick<WaitRow, "reason">): Condition => when.and(when.present(), when.eq("reason", row.reason));
 
+/** What a grant's delete of the row needs: in its line, and not claimed by an expiry (the pump sets `expiring` before it ends a run, so a grant and an expiry of one row cannot both apply). */
+export const grantable = (row: Pick<WaitRow, "reason">): Condition => when.and(whileInLine(row), when.notExists("expiring"));
+
 /** The steps that take a run out of line without a grant (it was closed, or its time ran out): the row must still be there. */
 export function leaveItems(row: WaitRow): TransactItem[] {
   return [

@@ -9,7 +9,7 @@ import type { DispatchMessage } from "../task-flow/accept.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchQueueName, iso, log } from "../task-flow/support.js";
 import {
-  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, companySlotsKey, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems, whileInLine,
+  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, companySlotsKey, grantable, installBound, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems, whileInLine,
   waitPartition, waitRowKey, waitRowOf, type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import { pickNext, type CompanyRoom, type Waiter } from "./pick-next.js";
@@ -90,8 +90,10 @@ export async function reconcileSlots(deps: TaskFlowDeps, report: QueueReport): P
 /** The install's count of runs held by its room is set from the install-wide index (the rows themselves), so a leave that raced a move cannot leave it above zero for good and turn every company's fast path off. */
 async function reconcileBlocked(deps: TaskFlowDeps, report: QueueReport): Promise<void> {
   const install = await deps.store.get(INSTALL_SLOTS_KEY);
+  // This company's rows are read from its own partition (a consistent read), the others' from the index, which can lag by about a minute: a join or move of another company that the index has not shown yet is counted by that company's own pass, and this count is corrected by the next pass.
+  const own = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => entry !== undefined && installBound(entry.reason)).length;
   const rows = await queryIndexAll(deps.store, { index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: INSTALL_WAIT_PARTITION });
-  const blocked = rows.filter((item) => waitRowOf(item) !== undefined).length;
+  const blocked = own + rows.map((item) => waitRowOf(item)).filter((entry) => entry !== undefined && entry.companyId !== deps.companyId).length;
   if (numberOf(install?.["blocked"]) === blocked) return;
   const applied = await deps.store.update({ key: INSTALL_SLOTS_KEY, ops: [change.set("blocked", blocked), change.set("entityType", "MACHINE_SLOT_COUNT")], condition: install === undefined ? when.absent() : holds("blocked", numberOf(install["blocked"])) }).then((result) => result.applied, () => false);
   if (applied) { report.corrected += 1; log(deps, { event: "machine_queue.blocked_corrected", blocked }); }
@@ -131,12 +133,24 @@ async function dropIfUnwanted(deps: TaskFlowDeps, row: WaitRow, now: number, rep
   const expired = !stale && now - row.enqueuedAt >= MAX_WAIT_MS[row.class];
   if (!stale && !expired) return false;
   if (expired && operation !== undefined) {
+    // Claim the row first (still in its line, and `expiring` set): a grant's delete refuses a claimed row, so an overlapping pass can never grant a run this pass is ending, and this pass never ends a run another pass just granted.
+    if (!(await claimForExpiry(deps, row, now))) return true;
     await recordOperationResult(deps, { workspaceId: row.workspaceId, operationId: row.operationId, fence: operation.fence, status: "FAILED", error: NO_MACHINE_IN_TIME });
     report.expired += 1;
     log(deps, { event: "machine_queue.expired", operationId: row.operationId });
   } else report.dropped += 1;
   await deps.store.transact(leaveItems(row));
   return true;
+}
+
+/** Marks the row as being expired, only while it is still in the line it was read in. False when it is gone or moved (another pass granted, moved or closed it): the caller then leaves the run alone. */
+async function claimForExpiry(deps: TaskFlowDeps, row: WaitRow, now: number): Promise<boolean> {
+  try {
+    return (await deps.store.update({ key: waitRowKey(row.companyId, row.operationId), ops: [change.set("expiring", now)], condition: whileInLine(row) })).applied;
+  } catch (error) {
+    if (error instanceof DocumentStoreError && error.code === "conflict") return false;
+    throw error;
+  }
 }
 
 /** Runs one step of a pass on its own: a fault in it is logged and counted, and never stops the rest of the company's pass (the next pass tries again). */
@@ -226,7 +240,7 @@ async function grantSlot(deps: TaskFlowDeps, row: WaitRow, companyCap: number, i
   const outboxId = `${row.operationId}:slot:${now}`;
   const steps: TransactItem[] = [
     ...takeItems({ companyId: row.companyId, marker, companyCap, install }, { fast: false, fromWait: row, unlimited }),
-    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: whileInLine(row) },
+    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: grantable(row) },
     deps.outbox.stage({ id: outboxId, companyId: deps.companyId, queue: dispatchQueueName(deps), body: { ...message }, attributes: { kind: row.kind } }),
   ];
   const result = await deps.store.transact(steps).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });

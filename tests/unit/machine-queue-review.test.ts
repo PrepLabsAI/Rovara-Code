@@ -1,9 +1,10 @@
 // Task queue, Opus review fixes (TASK-QUEUE-Q1-REVIEW.md, probes P1 to P4, flipped to the fixed behaviour) and the operator's drain.
 import { describe, expect, it } from "vitest";
-import { change, type DocumentKey, type TransactItem } from "@agentx/contracts";
-import { INSTALL_SLOTS_KEY, companySlotsKey, joinItems, leaveItems, moveItems, slotMarkerKey, slotPartition, takeItems, waitRowKey, type WaitRow } from "../../packages/broker/src/core/machine-queue/ledger.js";
+import { WORKFLOW_DISPATCH_DUE_INDEX, change, type DocumentKey, type TransactItem } from "@agentx/contracts";
+import { INSTALL_SLOTS_KEY, companySlotsKey, grantable, joinItems, leaveItems, markerOf, moveItems, slotMarkerKey, slotPartition, takeItems, waitRowKey, waitRowOf, type WaitRow } from "../../packages/broker/src/core/machine-queue/ledger.js";
 import { hostedMachineCapacity } from "../../packages/broker/src/core-host/machine-capacity.js";
 import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { NO_MACHINE_IN_TIME } from "../../packages/broker/src/core/machine-queue/ledger.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
@@ -178,5 +179,117 @@ describe("M5: the operator's drain", () => {
     expect(await capacity.limits()).toEqual({ company: 20, installVcpu: 4 });
     store.set("row", { drain: "yes" });
     await expect(capacity.limits()).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+});
+
+describe("SF-A: an expiry never ends a run another pass just granted", () => {
+  /** Waits for the second run's operation reads; `onRead` runs just before the read number `at` and may grant the row from "another pass". */
+  async function raced(at: number) {
+    const { h } = world({ company: 1 });
+    await h.registerProject();
+    await start(h, "one");
+    const second = await start(h, "two");
+    await h.flow.dispatchOnce({ maxMessages: 2 });
+    const waiting = waitRowOf(await h.store.get(waitRowKey(h.deps.companyId, second.prepareId)))!;
+    h.clock.advance(6 * 3_600 + 1);
+    const opKey = (await workspaceKeys(h.deps, second.workspaceId)).operationKey(second.prepareId);
+    let reads = 0;
+    let grant: boolean | undefined;
+    const undo = around(h, "get", async (arg) => {
+      const key = arg as DocumentKey;
+      if (key.pk !== opKey.pk || key.sk !== opKey.sk) return;
+      reads += 1;
+      if (reads !== at || grant !== undefined) return;
+      // An overlapping pass (its clock just under the 6 hour edge) grants the row.
+      const marker = { workspaceId: waiting.workspaceId, operationId: waiting.operationId, companyId: waiting.companyId, personId: waiting.personId, vcpu: 2, state: "granted" as const, grantedAt: h.clock.now, seenAt: h.clock.now, waitedSince: waiting.enqueuedAt };
+      const result = await h.store.transact([...takeItems({ companyId: waiting.companyId, marker, companyCap: 1, install: undefined }, { fast: false, fromWait: waiting, unlimited: true }), { kind: "delete", key: waitRowKey(waiting.companyId, waiting.operationId), condition: grantable(waiting) }] as TransactItem[]).catch(() => ({ applied: false }));
+      grant = result.applied;
+    });
+    const report = await h.flow.machineQueueOnce();
+    undo();
+    return { h, second, report, grant };
+  }
+  const marker = async (h: Harness, workspaceId: string) => markerOf(await h.store.get(slotMarkerKey(h.deps.companyId, workspaceId)));
+
+  it("a grant that lands before the expiry claims the row leaves the granted run alone", async () => {
+    const { h, second, report, grant } = await raced(1);
+    expect(grant).toBe(true);
+    expect((await readOperation(h.deps, second.workspaceId, second.prepareId))!.status).toBe("ACCEPTED");
+    expect(report).toMatchObject({ expired: 0, failed: 0 });
+    expect((await marker(h, second.workspaceId))?.state).toBe("granted");
+    expect(await h.store.get(waitRowKey(h.deps.companyId, second.prepareId))).toBeUndefined();
+  });
+
+  it("a grant that tries after the expiry claimed the row is refused, and the run is ended with no slot", async () => {
+    const { h, second, report, grant } = await raced(2);
+    expect(grant).toBe(false);
+    expect(report).toMatchObject({ expired: 1, failed: 0 });
+    expect((await readOperation(h.deps, second.workspaceId, second.prepareId))).toMatchObject({ status: "FAILED", error: NO_MACHINE_IN_TIME });
+    expect(await marker(h, second.workspaceId)).toBeUndefined();
+    expect(await h.store.get(waitRowKey(h.deps.companyId, second.prepareId))).toBeUndefined();
+    expect(await num(h, companySlotsKey(h.deps.companyId), "count")).toBe(1);
+    expect(await num(h, companySlotsKey(h.deps.companyId), "waiting")).toBe(0);
+  });
+
+  it("a claimed row whose end failed is not granted, and the next pass ends it", async () => {
+    const { h } = world({ company: 1 });
+    await h.registerProject();
+    const first = await start(h, "one");
+    const second = await start(h, "two");
+    await h.flow.dispatchOnce({ maxMessages: 2 });
+    h.clock.advance(6 * 3_600 + 1);
+    let failed = false;
+    const undo = around(h, "transact", async (arg) => {
+      if (!failed && (arg as TransactItem[]).some((item) => item.kind === "update" && item.key.sk === `OPERATION#${second.prepareId}`)) { failed = true; throw new Error("store unavailable"); }
+    });
+    expect(await h.flow.machineQueueOnce()).toMatchObject({ failed: 1, expired: 0 });
+    undo();
+    // Room appears, but the claimed row is not granted: the next pass ends it instead.
+    await h.flow.close(h.owner, first.taskId);
+    expect(await h.flow.machineQueueOnce()).toMatchObject({ expired: 1, granted: 0, failed: 0 });
+    expect((await readOperation(h.deps, second.workspaceId, second.prepareId))!.status).toBe("FAILED");
+    expect(await marker(h, second.workspaceId)).toBeUndefined();
+  });
+});
+
+describe("SF-B: the install's blocked count and the index's lag", () => {
+  /** Makes the install-wide index answer as if it had not caught up: no rows. */
+  function laggingIndex(h: Harness): () => void {
+    const store = h.store as unknown as { queryIndex: (...args: unknown[]) => Promise<unknown> };
+    const real = store.queryIndex.bind(store);
+    store.queryIndex = async (...args: unknown[]) => {
+      const request = args[0] as { index?: string };
+      return request.index === WORKFLOW_DISPATCH_DUE_INDEX.name ? { items: [] } : real(...args);
+    };
+    return () => { store.queryIndex = real; };
+  }
+
+  it("this company's own waiting rows are counted from its partition, so an index that lags does not undercount them", async () => {
+    const { h } = world({ company: 5, installVcpu: 2 });
+    await h.registerProject();
+    await start(h, "one");
+    await start(h, "two");
+    await h.flow.dispatchOnce({ maxMessages: 2 });
+    expect(await num(h, INSTALL_SLOTS_KEY, "blocked")).toBe(1);
+    const undo = laggingIndex(h);
+    const report = await h.flow.machineQueueOnce();
+    undo();
+    expect(report).toMatchObject({ corrected: 0 });
+    expect(await num(h, INSTALL_SLOTS_KEY, "blocked")).toBe(1);
+  });
+
+  it("another company's row the index has not shown yet is counted by the next pass (the count is corrected within a minute)", async () => {
+    const { h } = world({ company: 5, installVcpu: 2 });
+    await h.registerProject();
+    const other = { ...row("other-company"), reason: "INSTALL" as const };
+    await h.store.transact(joinItems(other));
+    expect(await num(h, INSTALL_SLOTS_KEY, "blocked")).toBe(1);
+    const undo = laggingIndex(h);
+    await h.flow.machineQueueOnce();
+    undo();
+    // The lag made the count one low for this pass only.
+    expect(await num(h, INSTALL_SLOTS_KEY, "blocked")).toBe(0);
+    expect(await h.flow.machineQueueOnce()).toMatchObject({ corrected: 1 });
+    expect(await num(h, INSTALL_SLOTS_KEY, "blocked")).toBe(1);
   });
 });
