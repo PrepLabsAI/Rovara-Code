@@ -11,7 +11,7 @@ import { constants } from "node:fs";
 import { lstat, open, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ProjectCommand } from "@agentx/contracts";
-import { hideFromCandidate, withIsolatedGit } from "../isolated-git.js";
+import { hiddenPathsOf, hideFromCandidate, unhideFromCandidate, withIsolatedGit } from "../isolated-git.js";
 import { coverageSpecsOf } from "./cobertura-lcov-coverage.js";
 import { sarifPathOf } from "./sarif.js";
 import { reportSpecOf } from "./test-proof.js";
@@ -170,10 +170,16 @@ export async function discardCheckReports(commands: ReadonlyArray<ProjectCommand
   return deleted;
 }
 
-/** The bytes HEAD holds at `path` of the repository at `directory`, or undefined when HEAD holds no file there (or Git cannot be read: nothing is restored on a guess). */
-async function committedBytes(directory: string, path: string): Promise<Buffer | undefined> {
+/** What HEAD holds at `path` of the repository at `directory`: a file's bytes, nothing (`absent`), or `undefined` when it cannot be told (Git unreadable, or a folder there): nothing is changed on a guess. */
+async function committedState(directory: string, path: string): Promise<Buffer | "absent" | undefined> {
   try {
-    return await withIsolatedGit(directory, "read", async (git) => await git.bytes(["cat-file", "blob", `${await git.headCommit()}:${path}`], { index: "none", maxBuffer: RESTORE_MAX_BYTES }));
+    return await withIsolatedGit(directory, "read", async (git) => {
+      const head = await git.headCommit();
+      const listed = (await git.text(["ls-tree", "-z", "--full-tree", head, "--", path], { index: "none" })).split("\0").filter((entry) => entry !== "");
+      if (listed.length === 0) return "absent";
+      if (listed.length !== 1 || !/^100(?:644|755) blob /u.test(listed[0]!)) return undefined;
+      return await git.bytes(["cat-file", "blob", `${head}:${path}`], { index: "none", maxBuffer: RESTORE_MAX_BYTES });
+    });
   } catch {
     return undefined;
   }
@@ -181,26 +187,48 @@ async function committedBytes(directory: string, path: string): Promise<Buffer |
 const RESTORE_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
- * A check's report file that the task's base TRACKS (so it is real code of the repository and is not hidden) is rewritten by every check run. After a check ran, each such declared path whose file differs from the version HEAD
- * holds is written back to that version, and nothing else is touched: the run no longer changes the candidate, so the stage does not stop with "the code changed after its checks ran". Only a regular file at a plain path is
- * written (never through a link), only the declared report paths, and only where HEAD holds the file (an agent that deleted it keeps its deletion). A file that is not a declared report, or a base that is unknown, is never restored.
- * Returns the paths put back, as `repositoryId/path`.
+ * A check's report file that the task's base TRACKS (so it is real code of the repository and is not hidden) is rewritten by every check run. `restoreTrackedReports` puts each such declared path back to what HEAD holds, and
+ * nothing else is touched: a file that differs is written back to HEAD's version; a file HEAD lacks (the agent deleted the tracked report) is removed again, since the check wrote it. Only a regular file at a plain path is
+ * changed (never through a link), only declared report paths, and nothing when the base is unknown or Git cannot be read. Returns the paths put back, as `repositoryId/path`.
  */
 export async function restoreTrackedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>): Promise<string[]> {
   const { tracked } = await acceptedReports(commands, root, repositories, true);
   const restored: string[] = [];
-  for (const report of tracked) {
-    const committed = await committedBytes(report.directory, report.relative);
-    const info = await lstat(report.absolute).catch(() => undefined);
-    if (committed === undefined || (info !== undefined && !info.isFile())) continue;
-    if (info !== undefined && (await readFile(report.absolute).catch(() => undefined))?.equals(committed) === true) continue;
-    try {
-      const handle = await open(report.absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
-      try { await handle.writeFile(committed); } finally { await handle.close(); }
-      restored.push(report.label);
-    } catch { /* a file that cannot be written is left; the stage then sees the change as before */ }
-  }
+  for (const report of tracked) if (await restoreOne(report)) restored.push(report.label);
   return restored;
+}
+
+async function restoreOne(report: AcceptedReport): Promise<boolean> {
+  const committed = await committedState(report.directory, report.relative);
+  const info = await lstat(report.absolute).catch(() => undefined);
+  if (committed === undefined || (info !== undefined && !info.isFile())) return false;
+  if (committed === "absent") return info !== undefined && await rm(report.absolute, { force: true }).then(() => true, () => false);
+  if (info !== undefined && (await readFile(report.absolute).catch(() => undefined))?.equals(committed) === true) return false;
+  try {
+    const handle = await open(report.absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
+    try { await handle.writeFile(committed); } finally { await handle.close(); }
+    return true;
+  } catch { return false; /* a file that cannot be written is left; the stage then sees the change as before */ }
+}
+
+/**
+ * Holds the tracked report files the checks rewrite out of the candidate for the rest of a stage, without touching them: each such declared path is hidden from the snapshot (its entry stays as HEAD has it), so the code reads as
+ * unchanged while the evidence, the test proof and the browser evidence still read THIS round's report from disk. The returned release un-hides them and puts the files back (`restoreTrackedReports`); call it when the stage
+ * is done reading, and always (a `finally`). Returns the paths put back.
+ */
+export async function holdTrackedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>): Promise<() => Promise<string[]>> {
+  const { tracked } = await acceptedReports(commands, root, repositories, true);
+  const held: Array<{ workTree: string; path: string }> = [];
+  for (const report of tracked) {
+    const workTree = await realpath(report.directory).catch(() => undefined);
+    if (workTree === undefined || hiddenPathsOf(workTree).has(report.relative)) continue;
+    hideFromCandidate(workTree, report.relative);
+    held.push({ workTree, path: report.relative });
+  }
+  return async () => {
+    for (const { workTree, path } of held) unhideFromCandidate(workTree, path);
+    return restoreTrackedReports(commands, root, repositories);
+  };
 }
 
 /** The activity line for a tracked report put back (the path is the project's own). */

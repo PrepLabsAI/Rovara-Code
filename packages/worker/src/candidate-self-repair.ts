@@ -63,7 +63,15 @@ export function setSelfRepairLogForTests(log: Log): () => void {
   return () => { logSink = previous; };
 }
 
+let lockWaitHook: (() => Promise<void>) | undefined;
+/** For a test: called when the wait for a held lock has started, so a test can let the lock go at that moment. Returns the undo. */
+export function setLockWaitStartedHookForTests(hook: () => Promise<void>): () => void {
+  lockWaitHook = hook;
+  return () => { lockWaitHook = undefined; };
+}
+
 async function waitForIndexLock(directory: string): Promise<void> {
+  await lockWaitHook?.();
   const lock = join(resolve(directory), ".git", "index.lock");
   const deadline = Date.now() + lockWait.totalMs;
   do {

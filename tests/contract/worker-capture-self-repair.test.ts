@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { AgentXError, CANDIDATE_CAPTURE_REASONS, agentXError } from "@agentx/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { DETERMINISTIC_CAUSES, captureCauseOf, freeWorkspaceSpace, setLockWaitForTests, setSelfRepairLogForTests, type CandidateRepair } from "../../packages/worker/src/candidate-self-repair.js";
+import { DETERMINISTIC_CAUSES, captureCauseOf, freeWorkspaceSpace, setLockWaitForTests, setLockWaitStartedHookForTests, setSelfRepairLogForTests, type CandidateRepair } from "../../packages/worker/src/candidate-self-repair.js";
 import { permissionRepairSteps, repairPermissions, type FileOpsTarget } from "../../packages/worker/src/file-ops-exec.js";
 import { repairFolderPermissions } from "../../packages/worker/src/sandbox-file-tools.js";
 import { CandidateSnapshotError, commitCandidateWorktree, readCandidateRepositories, snapshotWithRepair, type CandidateRepositoryInput } from "../../packages/worker/src/verification/candidate.js";
@@ -52,8 +52,11 @@ describe("M3: a held index lock", () => {
     const head = await git(directory, "rev-parse", "HEAD");
     await writeFile(join(directory, "src/app.py"), "x = 2\n");
     await writeFile(join(directory, ".git", "index.lock"), "");
-    const release = setTimeout(() => { void rm(join(directory, ".git", "index.lock")); }, 150);
-    const [committed] = await commitCandidateWorktree(inputs).finally(() => clearTimeout(release));
+    // The lock goes when the worker has started to wait for it (no timer: a loaded machine cannot let it go early).
+    let waiting = false;
+    undo.push(setLockWaitStartedHookForTests(async () => { waiting = true; await rm(join(directory, ".git", "index.lock")); }));
+    const [committed] = await commitCandidateWorktree(inputs);
+    expect(waiting).toBe(true);
     expect(committed!.commitSha).not.toBe(head);
     expect(await git(directory, "rev-parse", "HEAD")).toBe(committed!.commitSha);
     expect(lines).toEqual([{ event: "snapshot.self_repair", cause: "index-lock", action: "wait", outcome: "fixed" }]);

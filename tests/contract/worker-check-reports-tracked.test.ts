@@ -8,7 +8,8 @@ import { promisify } from "node:util";
 import type { ProjectCommand } from "@agentx/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
-import { hideCheckReports, restoreTrackedReports, trackedReportRestoredLine } from "../../packages/worker/src/verification/check-report-paths.js";
+import { readCheckTests } from "../../packages/worker/src/verification/check-tests.js";
+import { hideCheckReports, holdTrackedReports, restoreTrackedReports, trackedReportRestoredLine } from "../../packages/worker/src/verification/check-report-paths.js";
 
 const execFile = promisify(execFileCallback);
 const roots: string[] = [];
@@ -83,18 +84,13 @@ describe("a tracked check report that a check rewrites", () => {
     expect(await readFile(join(repo.directory, "reports/junit.xml"), "utf8")).toBe("<agent edit/>\n");
   });
 
-  it("leaves alone a file the agent deleted in HEAD, a path under a link, and a run whose base is unknown", async () => {
+  it("leaves alone a link at the path and a run whose base is unknown", async () => {
     const root = await workspace();
     const repo = await repository(root, "api", FILES);
     // Unknown base: nothing says the file is the repository's code.
     await writeFile(join(repo.directory, "reports/junit.xml"), "<rewritten/>\n");
     expect(await restoreTrackedReports([check("api")], root, [{ ...repo, baseCommitSha: undefined }])).toEqual([]);
     expect(await readFile(join(repo.directory, "reports/junit.xml"), "utf8")).toBe("<rewritten/>\n");
-    // The agent deleted it and committed the deletion: that is its change.
-    await git(repo.directory, "rm", "--quiet", "-f", "reports/junit.xml");
-    await git(repo.directory, "commit", "--quiet", "-m", "delete the report");
-    await writeFile(join(repo.directory, "reports/junit.xml"), "<rewritten/>\n");
-    expect(await restoreTrackedReports([check("api")], root, [repo])).toEqual([]);
     // A link in place of the file: it is not written through.
     const outside = join(root, "outside.xml");
     await writeFile(outside, "outside\n");
@@ -111,5 +107,53 @@ describe("a tracked check report that a check rewrites", () => {
     await writeFile(join(second.directory, "reports/junit.xml"), "<rewritten/>\n");
     expect(await restoreTrackedReports([check("sample-api"), check("sample-agent")], root, [first, second])).toEqual(["sample-agent/reports/junit.xml"]);
     expect(await git(second.directory, "status", "--porcelain")).toBe("");
+  });
+
+  it("S1: a tracked report the agent deleted and committed stays deleted: the file a check wrote is removed again", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "api", FILES);
+    await git(repo.directory, "rm", "--quiet", "-f", "reports/junit.xml");
+    await git(repo.directory, "commit", "--quiet", "-m", "delete the report");
+    const before = await readCandidateRepositories([repo]);
+    await writeFile(join(repo.directory, "reports/junit.xml"), "<written by the check/>\n");
+    // The candidate still reads as unchanged while the check's file is held, and the file itself is there for the stage to read.
+    const release = await holdTrackedReports([check("api")], root, [repo]);
+    expect((await readCandidateRepositories([repo])).map((entry) => entry.treeSha)).toEqual(before.map((entry) => entry.treeSha));
+    expect(await readFile(join(repo.directory, "reports/junit.xml"), "utf8")).toBe("<written by the check/>\n");
+    expect(await release()).toEqual(["api/reports/junit.xml"]);
+    expect(await git(repo.directory, "status", "--porcelain")).toBe("");
+    await commitCandidateWorktree([repo]);
+    expect((await git(repo.directory, "diff", "--name-only", repo.baseCommitSha, "HEAD")).split("\n")).toEqual(["reports/junit.xml"]);
+  });
+});
+
+describe("M1: the evidence reads THIS round's report, not the repository's old one", () => {
+  const junit = (name: string, failing: boolean): string => `<testsuite name="s" tests="1"><testcase classname="tests.test_app" name="${name}">${failing ? "<failure message=\"x\"/>" : ""}</testcase></testsuite>\n`;
+  const names = (tests: Awaited<ReturnType<typeof readCheckTests>>): string => JSON.stringify(tests?.report);
+
+  it("keeps the round's bytes on disk until the stage has read them, then puts the committed version back", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "api", { ...FILES, "reports/junit.xml": junit("test_old", true) });
+    const before = await readCandidateRepositories([repo]);
+    const roundStart = Date.now() - 1_000;
+    await writeFile(join(repo.directory, "reports/junit.xml"), junit("test_new", false));
+    const release = await holdTrackedReports([check("api")], root, [repo]);
+    // The candidate did not change, and the report on disk (what the evidence, the proof and the browser evidence read) is this round's.
+    expect((await readCandidateRepositories([repo])).map((entry) => entry.treeSha)).toEqual(before.map((entry) => entry.treeSha));
+    const read = await readCheckTests(root, check("api"), { notBeforeMs: roundStart });
+    expect(names(read)).toContain("test_new");
+    expect(names(read)).not.toContain("test_old");
+    expect(await release()).toEqual(["api/reports/junit.xml"]);
+    expect(await git(repo.directory, "status", "--porcelain")).toBe("");
+    expect(names(await readCheckTests(root, check("api")))).toContain("test_old");
+  });
+
+  it("an earlier restore (the old order) would have handed the evidence the repository's old results", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "api", { ...FILES, "reports/junit.xml": junit("test_old", true) });
+    const roundStart = Date.now() - 1_000;
+    await writeFile(join(repo.directory, "reports/junit.xml"), junit("test_new", false));
+    await restoreTrackedReports([check("api")], root, [repo]);
+    expect(names(await readCheckTests(root, check("api"), { notBeforeMs: roundStart }))).toContain("test_old");
   });
 });

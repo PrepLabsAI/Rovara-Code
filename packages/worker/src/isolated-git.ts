@@ -255,6 +255,12 @@ const hiddenFromCandidate = new Map<string, Set<string>>();
 export const HIDDEN_WORK_TREES_MAX = 64;
 /** For a test: how many work trees hold hidden paths now. */
 export const hiddenWorkTreeCount = (): number => hiddenFromCandidate.size;
+/** Takes `path` off the hidden list of `workTree` again (a path hidden for a while: check-report-paths.ts `holdTrackedReports`). */
+export function unhideFromCandidate(workTree: string, path: string): void {
+  hiddenFromCandidate.get(workTree)?.delete(path);
+  checkReportsOf.get(workTree)?.delete(path);
+}
+
 /** The hidden paths that are a check's own report file (registered by check-report-paths.ts): the subset whose committed copy a snapshot also drops (`dropCommittedReports`). */
 const checkReportsOf = new Map<string, Set<string>>();
 export function hideFromCandidate(workTree: string, path: string, options: { checkReport?: boolean } = {}): void {

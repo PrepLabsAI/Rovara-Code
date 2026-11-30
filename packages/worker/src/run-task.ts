@@ -60,7 +60,7 @@ import { createKnowledgePropose } from "./knowledge-propose-tool.js";
 import { rovaraSkillFiles } from "./knowledge/skills.js";
 import { WIKI_READ_REPORT_FIELD, prepareWikiForStep } from "./wiki-agent.js";
 import { placeEvalFiles } from "./eval-files.js";
-import { discardCheckReports, hideCheckReports, restoreTrackedReports, trackedReportRestoredLine } from "./verification/check-report-paths.js";
+import { discardCheckReports, hideCheckReports, holdTrackedReports, restoreTrackedReports, trackedReportRestoredLine } from "./verification/check-report-paths.js";
 import { runAgentStep, type AgentStepResult, type RunAgentStepInput } from "./agent-run/run-agent-step.js";
 import {
   createWorkspacePiSession,
@@ -1729,6 +1729,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
   const testEnv = invocation.payload.testEnvironment === undefined ? undefined : await applyTestEnvironmentPlan({ readiness, plan: invocation.payload.testEnvironment, repositories, candidateBefore, now: new Date() });
   const plan = planChecks(testEnv?.readiness ?? readiness, recorder, checkHistory);
   const stop = new AbortController();
+  let releaseTrackedReports: (() => Promise<string[]>) | undefined;
   const unregister = dependencies.cancellationController?.register(invocation.operationId, { abort: async () => stop.abort() });
   // TE-C1: when the plan carries baseline candidates (an asked-for field), the nearest one that is an ancestor of the task's base commit is found NOW, before any check runs, in the isolated git environment (it reads
   // objects only: what the agent or a check leaves in `.git` cannot change it). One repository only (the nightly is single-repository); otherwise, or with no answer, the engine keeps today's behaviour.
@@ -1796,8 +1797,9 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     } catch {
       await events.append("progress", { message: "AgentX could not safely update the workspace check history." });
     }
-    // A report file the repository tracks, rewritten by a check, is put back to its committed version first: the round did not change the code.
-    await restoreDeclaredCheckReports(readiness, canonicalRoot, repositories, (message) => { void events.append("progress", { message }).catch(() => undefined); });
+    // A report file the repository tracks, rewritten by a check, is held out of the candidate (the round did not change the code) while the evidence, the proof and the browser evidence read THIS round's report from disk; the stage
+    // puts it back to its committed version when it is done (the `finally` below).
+    releaseTrackedReports = await holdTrackedReports(readiness, canonicalRoot, repositories).catch(() => undefined);
     let candidateAfter = await readCandidateRepositories(repositories);
     await dependencies.artifactSink({ name: "checks.json", mediaType: "application/json", content: checksArtifactContent(checks) });
     // TE-C6: what the broker may excuse as flaky (only checks whose every failing test passed on the rerun). Informational for the worker: a failed save leaves the failure standing.
@@ -1925,7 +1927,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     throw error;
   } finally {
     unregister?.();
-    // The stage has read its reports: none is left for review, publication or a restarted worker to trip on (the hiding is in this process only).
+    // The stage has read its reports: a tracked report goes back to its committed version, and none other is left for review, publication or a restarted worker to trip on (the hiding is in this process only).
+    await releaseHeldReports(releaseTrackedReports, (message) => events.append("progress", { message }));
     await discardCheckReports(readiness, canonicalRoot, repositories).catch(() => undefined);
   }
 }
@@ -2588,6 +2591,12 @@ async function hideDeclaredCheckReports(readiness: ReadonlyArray<ProjectCommand>
   const reasons = new Set<string>();
   const { refused } = await hideCheckReports(readiness, root, repositories, (_declared, why) => { reasons.add(why); });
   if (refused.length > 0) note(`Rovara did not hide ${refused.length === 1 ? "a check report path" : `${String(refused.length)} check report paths`} (${refused.slice(0, 3).join(", ")}): ${[...reasons].join("; ")}.`);
+}
+
+/** The stage is done reading: the tracked reports it held go back to their committed version, with a line saying so. Never fails the stage. */
+async function releaseHeldReports(release: (() => Promise<string[]>) | undefined, note: (message: string) => Promise<unknown>): Promise<void> {
+  const restored = await release?.().catch(() => []) ?? [];
+  if (restored.length > 0) await note(trackedReportRestoredLine(restored)).catch(() => undefined);
 }
 
 /** After a check ran: puts a declared report file the repository tracks back to its committed version and says so (verification/check-report-paths.ts). Never fails the stage. */
