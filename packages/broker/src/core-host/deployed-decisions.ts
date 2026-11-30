@@ -346,7 +346,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   };
 
   const sources: DecisionSources<DeployedDecisionCaller> = {
-    async list(caller) {
+    async list(caller, wantedLater) {
       const personId = personOfCaller(companyId, caller);
       const memberRole = personId === undefined ? undefined : await liveMemberRole(people, companyId, personId);
       if (personId === undefined || memberRole === undefined) return [];
@@ -400,7 +400,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // The websites a setup run asked for: only the people who may decide one (a company owner or admin) are shown the card.
       items.push(...await setupHostItems({ store: deps.store, now: nowMs }, companyId, roleMay(viewer.role, "project.setup.website"), log));
       // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects.
-      items.push(...await setupAskItems({
+      if (wantedLater === undefined || wantedLater.has("setup_ask")) items.push(...await setupAskItems({
         store: deps.store, projects: deps.projects, log,
         mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save")
           || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(people, personId, project).catch(() => undefined) }),

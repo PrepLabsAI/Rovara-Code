@@ -21,7 +21,8 @@ export interface DecisionCaller { orgId: string; developerId: string }
 
 /** Where the pending items come from. `list` answers only what THIS caller may decide now (the source checks their live authority); a card that is not in it does not exist for them. */
 export interface DecisionSources<C extends DecisionCaller = DecisionCaller> {
-  list(caller: C): Promise<readonly DecisionItem[]>;
+  /** `wantedLater`: the kinds of `DECISION_KINDS_LATER` the listing will keep; a source skips the work for a later kind not in it (undefined: every kind is wanted). */
+  list(caller: C, wantedLater?: ReadonlySet<string>): Promise<readonly DecisionItem[]>;
   locks(caller: C): Promise<DecisionLocks>;
 }
 
@@ -111,12 +112,13 @@ export const DECISION_REFUSALS: Record<DecisionRefusalReason, { code: "FORBIDDEN
  * (its reader fails the whole list on one). Left out (`undefined`) means every kind: the routes that act on one named card.
  */
 async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, also?: ReadonlySet<string>): Promise<Projection> {
-  const [items, locks] = await Promise.all([deps.sources.list(caller), deps.sources.locks(caller)]);
+  const [items, locks] = await Promise.all([deps.sources.list(caller, also), deps.sources.locks(caller)]);
   const later: readonly string[] = DECISION_KINDS_LATER;
   return projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
 }
 
-const alsoOf = (request: DecisionRequest): ReadonlySet<string> => new Set((request.searchParams.get(DECISION_ALSO_PARAM) ?? "").split(",").map((kind) => kind.trim()).filter((kind) => kind !== ""));
+/** Every `also` parameter, each a comma list (`?also=a,b` and `?also=a&also=b` both name a and b). */
+const alsoOf = (request: DecisionRequest): ReadonlySet<string> => new Set(request.searchParams.getAll(DECISION_ALSO_PARAM).flatMap((value) => value.split(",")).map((kind) => kind.trim()).filter((kind) => kind !== ""));
 
 interface Pending { card: DecisionCard; subject: Subject; tabs: DecisionTab[] | undefined; digest: string; projection: Projection }
 

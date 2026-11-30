@@ -79,7 +79,7 @@ function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat:
       const sources = wiring.decisions?.sources;
       if (sources === undefined) return undefined;
       const decisionCaller = decisionCallerOf(caller, companyId);
-      const [items, locks] = await Promise.all([sources.list(decisionCaller), sources.locks(decisionCaller)]);
+      const [items, locks] = await Promise.all([sources.list(decisionCaller, new Set()), sources.locks(decisionCaller)]);
       const item = items.find((candidate) => candidate.taskId === task.taskId && WORKFLOW_DOCUMENT_CARD_KINDS.includes(candidate.kind));
       if (item === undefined) return undefined;
       const card = projectDecisionCards([item], { locks }).cards[0];

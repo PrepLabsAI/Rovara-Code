@@ -57,6 +57,19 @@ describe("GET /v1/app/decisions: kinds added later (?also=)", () => {
     expect(await kindsOf(t, "also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
     expect(await kindsOf(t, "also=other_kind,%20setup_ask")).toEqual(["approve_plan", "setup_ask"]);
   });
+  it("reads every `also` parameter, each a comma list", async () => {
+    const t = setup([low(), askItem()]);
+    expect(await kindsOf(t, "also=approve_plan&also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+    expect(await kindsOf(t, "also=x&also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+    expect(await kindsOf(t, "also=x,setup_ask&also=y")).toEqual(["approve_plan", "setup_ask"]);
+  });
+  it("tells the source which later kinds the listing keeps, so it can skip the work for the rest", async () => {
+    const t = setup([low(), askItem()]);
+    await kindsOf(t);
+    await kindsOf(t, "also=setup_ask&also=x");
+    const wanted = vi.mocked(t.sources.list).mock.calls.map((call) => [...(call[1] ?? [])]);
+    expect(wanted).toEqual([[], ["setup_ask", "x"]]);
+  });
   it("leaves the total and the other cards alone, and the card it lists has the same digest on every read", async () => {
     const t = setup([low(), askItem()]);
     const without = DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions"))?.body);

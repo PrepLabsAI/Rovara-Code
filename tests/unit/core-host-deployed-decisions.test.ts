@@ -972,6 +972,21 @@ describe("the deployed decision cards: what Get ready still needs (setup asks)",
     expect((await view(t.deps, "dev-b")).cards.filter((card) => card.kind === "setup_ask")).toEqual([]);
   });
 
+  it("does the setup-ask lookup only for a listing that wants the kind", async () => {
+    const t = await askWorld();
+    await t.seedRun(ORG, "payments", [{ kind: "secret", name: "STRIPE_TEST_KEY" }]);
+    const query = vi.spyOn(t.world.store, "query");
+    const catalogReads = () => query.mock.calls.filter(([input]) => (input as { sk?: { prefix?: string } }).sk?.prefix === "PROJECT#").length;
+    const caller = cardCaller("dev-b", ORG);
+    expect((await t.deps.sources.list(caller, new Set())).filter((item) => item.kind === "setup_ask")).toEqual([]);
+    expect((await t.deps.sources.list(caller, new Set(["other"]))).filter((item) => item.kind === "setup_ask")).toEqual([]);
+    expect(catalogReads()).toBe(0);
+    expect((await t.deps.sources.list(caller, new Set(["setup_ask"]))).filter((item) => item.kind === "setup_ask")).toHaveLength(1);
+    expect(catalogReads()).toBe(1);
+    expect((await t.deps.sources.list(caller)).filter((item) => item.kind === "setup_ask")).toHaveLength(1);
+    expect(catalogReads()).toBe(2);
+  });
+
   it("goes when the run moves on: a newer run's rows replace the older run's asks, and a run with no ask leaves no card", async () => {
     const t = await askWorld();
     await t.seedRun(ORG, "payments", [{ kind: "choice" }]);
