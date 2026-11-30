@@ -221,6 +221,25 @@ describe("operator clear and promote", () => {
     await expect(runOperatorPromote({ iss: scope.iss, cid: scope.cid, reason: "x" }, { ...ports, identity: async () => "arn:aws:sts::111111111111:assumed-role/Gateway/task" })).rejects.toThrow();
     if (durable) expect(w.wire.items(w.a.ledger).filter(r => String(r.sk).startsWith("SOURCESTOPPROMOTE#")).map(r => r.pid).sort()).toEqual([API, WEB]);
   });
+  it("after promote, the OLD gateway's clear transaction succeeds on the copied row (it needs the class-less row), and promote never overwrites or slots the class-less row", async () => {
+    const w = world(true), receipt = await w.overage("agent", WEB);
+    const ports = { meter: w.agent, interactive: true, identity: async () => actor, preview: () => undefined, confirm: async () => true };
+    expect(await runOperatorPromote({ iss: scope.iss, cid: scope.cid, reason: "Rolling back" }, ports)).toBe(1);
+    expect(w.wire.items(w.a.meter).find(r => r.sk === "SOURCESTOP#bedrock_byo")).toMatchObject({ source: "bedrock_byo", stopped: false });
+    expect(w.wire.items(w.a.meter).find(r => r.sk === "SOURCESTOP#bedrock_byo")?.inFlight).toBeUndefined();
+    // The base version's clear, as it was written (1f6529406): the class row, then the class-less row that must already exist, then the audit row.
+    const oldClear = (stopId: string) => w.db.transact([
+      { kind: "Update", table: w.a.meter, key: { pk, sk: "SOURCESTOP#bedrock_byo#agent" }, condition: e => `${e.name("stopped")} = ${e.value(true)} AND ${e.name("stopId")} = ${e.value(stopId)} AND attribute_not_exists(${e.name("inFlight")})`, update: e => `SET ${e.name("stopped")} = ${e.value(false)}` },
+      { kind: "Update", table: w.a.meter, key: { pk, sk: "SOURCESTOP#bedrock_byo" }, condition: e => `attribute_exists(${e.name("pk")}) AND attribute_not_exists(${e.name("inFlight")})`, update: e => `SET ${e.name("source")} = ${e.value("bedrock_byo")}` },
+    ], randomUUID());
+    await expect(oldClear(`${receipt.callId}:1`)).resolves.toBeUndefined();
+    expect(await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo", "agent")).toMatchObject({ stopped: false });
+    // An existing class-less stop is not overwritten by a later promote.
+    await w.overage("product", API);
+    await w.db.put(w.a.meter, { pk, sk: "SOURCESTOP#bedrock_byo", source: "bedrock_byo", stopped: true, stopId: "legacy:1", stoppedAt: now });
+    expect(await runOperatorPromote({ iss: scope.iss, cid: scope.cid, reason: "Rolling back" }, ports)).toBeGreaterThan(0);
+    expect(await w.agent.sourceStop(scope.iss, scope.cid, "bedrock_byo")).toMatchObject({ stopped: true, stopId: "legacy:1" });
+  });
   it("promote does not copy a cleared project stop and never overwrites an old row that is already stopped", async () => {
     const w = world(true), receipt = await w.overage("agent", WEB);
     await w.agent.clearSourceStop({ iss: scope.iss, cid: scope.cid, source: "bedrock_byo", routeClass: "agent", pid: WEB, expectedStopId: `${receipt.callId}:1`, actor, reason: "Invoice reviewed" });

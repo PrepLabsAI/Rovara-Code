@@ -248,6 +248,8 @@ export class DynamoMeter implements Meter {
     try {
       await this.#db.transact([
         { kind: "Update", table: this.#sourceTable, key: { pk, sk: sourceStopKey(input.source, input.routeClass) }, condition: e => `attribute_not_exists(${e.name("pk")}) OR ${e.name("stopped")} = ${e.value(false)}`, update: e => `SET ${Object.entries(copy).map(([key, value]) => `${e.name(key)} = ${e.value(value)}`).join(", ")}` },
+        // The class-less row the OLD clear tool requires to exist (never overwritten, never given a slot): without it a rolled-back gateway could not clear the copy.
+        { kind: "Update", table: this.#sourceTable, key: { pk, sk: sourceStopKey(input.source) }, update: e => `SET ${e.name("source")} = ${e.value(input.source)}, ${e.name("stopped")} = if_not_exists(${e.name("stopped")}, ${e.value(false)})` },
         { kind: "Update", table: this.#sourceTable, key: { pk, sk: sourceStopKey(input.source, input.routeClass, input.pid) }, condition: e => `${e.name("stopped")} = ${e.value(true)} AND ${e.name("stopId")} = ${e.value(input.expectedStopId)}`, update: e => `SET ${e.name("source")} = ${e.value(input.source)}` },
         { kind: "Put", table: this.#t.ledger, item: { pk, sk: `SOURCESTOPPROMOTE#${input.source}#${input.routeClass}#${input.pid}#${input.expectedStopId}`, source: input.source, routeClass: input.routeClass, pid: input.pid, stopId: input.expectedStopId, actor: input.actor, at, reason: input.reason }, condition: e => `attribute_not_exists(${e.name("pk")})` },
       ], randomUUID()); return true;
