@@ -4,7 +4,7 @@
 //   M2  after every command the workspace and the repositories' history are searched for the value (a hit stops the preparation and taints the workspace); no process the line started stays alive with the value in its
 //       environment (the sweep); the shell's state file is removed and proved gone; the container's exec carries variables in an env file, never an argument.
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -13,7 +13,8 @@ import { StoredProjectDefinitionSchema, parseCommandLine, type ProjectCommand, t
 import { RunnerKillUnconfirmedError } from "../../packages/worker/src/collected-process.js";
 import { runContainerCommand, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
 import { taskContainerExec, type DockerCli } from "../../packages/worker/src/docker-cli.js";
-import { withExecEnvFile } from "../../packages/worker/src/exec-env-file.js";
+import { readExecEnvFile, withExecEnvFile } from "../../packages/worker/src/exec-env-file.js";
+import { assertSetupSandboxExecArgs } from "../../packages/worker/src/setup-agent.js";
 import { prepareWorkspace, type PreparationCommandRunner, type PreparationManifest, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import { createProjectSecretsInjection } from "../../packages/worker/src/project-secrets.js";
 import { RegistryTokenLeakError } from "../../packages/worker/src/registry-guard.js";
@@ -136,14 +137,13 @@ describe("M2: a value left in the workspace stops the preparation", () => {
   });
 
   it("an unreadable folder is an unfinished search, which is a leak (an unread file could hold the value)", async () => {
-    const wrapped = injectionFor().wrap(async (_cmd, _i, rootPath) => { await mkdir(join(rootPath, "closed")); await writeFile(join(rootPath, "closed/f"), "x"); const { chmod } = await import("node:fs/promises"); await chmod(join(rootPath, "closed"), 0o000); return done; });
+    const wrapped = injectionFor().wrap(async (_cmd, _i, rootPath) => { await mkdir(join(rootPath, "closed")); await writeFile(join(rootPath, "closed/f"), "x"); await chmod(join(rootPath, "closed"), 0o000); return done; });
     try {
       if (process.getuid?.() === 0) return; // root reads everything
       const error = await wrapped(named(), 0, root).catch((caught: Error) => caught);
       expect(error).toBeInstanceOf(ProjectSecretLeakError);
       expect((error as Error).message).toBe(SECRET_LEAK_WORDS.unfinished);
     } finally {
-      const { chmod } = await import("node:fs/promises");
       await chmod(join(root, "closed"), 0o700).catch(() => undefined);
     }
   });
@@ -356,5 +356,26 @@ describe("S1: the variables of a docker exec go in an env file, never an argumen
     expect(mixed.slice(0, 1)).toEqual(["--env-file"]);
     expect(mixed.slice(2)).toEqual(["--env", "MULTI=x\ny"]);
     expect(await withExecEnvFile({ MULTI: "x\ny" }, async (argv) => argv)).toEqual(["--env", "MULTI=x\ny"]);
+  });
+
+  // The setup sandbox's docker guard refused `--env-file` altogether (it could read any file of the worker) and judged a command's variables by name. It now reads ONLY a file this module wrote and judges what is in it by name.
+  // MUTANT G1: the guard accepts any `--env-file` path, or no longer reads the file's variables (a credential-shaped variable gets through).
+  it("the setup sandbox's guard reads only a file this module wrote and still refuses a credential-shaped variable by name, never repeating the value", async () => {
+    const guarded = (argv: string[]): void => assertSetupSandboxExecArgs(["exec", ...argv, "agentx-task-t-1", "true"]);
+    await withExecEnvFile({ NODE_ENV: "test" }, async (argv) => { expect(() => guarded(argv)).not.toThrow(); });
+    await withExecEnvFile({ NODE_ENV: "test", PUBLISH_TOKEN: VALUE }, async (argv) => {
+      expect(() => guarded(argv)).toThrow(/credential-shaped variable to the setup sandbox \(PUBLISH_TOKEN\)/u);
+      try { guarded(argv); } catch (error) { expect((error as Error).message).not.toContain(VALUE); }
+    });
+    // Any other file, a relative path, a path with `..` and a look-alike folder that is not ours are refused.
+    for (const path of ["/etc/passwd", "relative/exec.env", "/tmp/../etc/agentx-exec-env-11111111-1111-1111-1111-111111111111/exec.env", "/tmp/exec.env"]) expect(() => guarded(["--env-file", path]), path).toThrow();
+    // A file of the right name that anyone else can read is not ours either.
+    const folder = join(root, "agentx-exec-env-11111111-1111-4111-8111-111111111111");
+    await mkdir(folder);
+    await writeFile(join(folder, "exec.env"), "NODE_ENV=test\n", { mode: 0o644 });
+    await chmod(join(folder, "exec.env"), 0o644);
+    expect(readExecEnvFile(join(folder, "exec.env"))).toBeUndefined();
+    await chmod(join(folder, "exec.env"), 0o600);
+    expect(readExecEnvFile(join(folder, "exec.env"))).toEqual({ NODE_ENV: "test" });
   });
 });

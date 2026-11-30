@@ -5,9 +5,10 @@
 // A variable that an env file cannot hold (a name that is not a plain variable name, a value with a line break or a NUL) stays a `--env` argument; none of those is a project secret (a secret's value is one plain line).
 // The devcontainer CLI has no such file option (`--remote-env` only), so a command run in a project's own devcontainer still passes its variables that way: said in SECRETS-DONE.md.
 import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 /** The run directory's parent the host mounts as a tmpfs (test-services-run.ts TEST_SERVICES_RUN_DIR_ENVIRONMENT); the same variable, read here so this file imports nothing heavy. */
 const RUN_DIRECTORY_ENVIRONMENT = "AGENTX_TEST_SERVICES_RUN_DIR";
@@ -35,5 +36,31 @@ export async function withExecEnvFile<T>(env: Readonly<Record<string, string>> |
     return await use(["--env-file", path, ...inline]);
   } finally {
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+const ENV_FILE_PATH = /\/agentx-exec-env-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/exec\.env$/u;
+const ENV_FILE_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The variables of an env file THIS module wrote (`withExecEnvFile`), for a guard that must still judge a command's variables by name (setup-agent.ts `assertSetupSandboxExecArgs`: a credential-shaped variable is refused
+ * to the setup sandbox). Undefined for any other file: a path that is not exactly one of ours (absolute, no `..`, under a folder named like ours), a file that is not a plain file, that anyone but the owner can
+ * touch, that is large, or that does not read. The guard then refuses the exec, so `--env-file` can never be a way to read some other file of the worker.
+ */
+export function readExecEnvFile(path: string): Record<string, string> | undefined {
+  if (!isAbsolute(path) || path.split("/").includes("..") || !ENV_FILE_PATH.test(path)) return undefined;
+  try {
+    const info = lstatSync(path);
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > ENV_FILE_MAX_BYTES) return undefined;
+    const variables: Record<string, string> = {};
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (line === "") continue;
+      const at = line.indexOf("=");
+      if (at <= 0 || !PLAIN_NAME.test(line.slice(0, at))) return undefined;
+      variables[line.slice(0, at)] = line.slice(at + 1);
+    }
+    return variables;
+  } catch {
+    return undefined;
   }
 }

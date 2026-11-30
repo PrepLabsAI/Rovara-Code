@@ -94,7 +94,7 @@ export async function routeHostedProjectSecrets(input: HostedProjectSecretsInput
       store: flow.store, companyId, project, env: wiring.env, secrets: wiring.secrets, now: input.now, personId, mayWrite: standingMay(standing, "project.secrets.write"), via: "form",
       record: async (action: CodeAuditAction, requestId: string, details: JsonObject) => {
         const event: AuditEvent = {
-          eventId: `${action}:${companyId}:${project}:${String(details["name"] ?? "")}:${requestId}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId }, action,
+          eventId: `${action}:${companyId}:${project}:${typeof details["name"] === "string" ? details["name"] : ""}:${requestId}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId }, action,
           subject: { type: "project", id: project }, details,
         };
         await input.audit.record(event);

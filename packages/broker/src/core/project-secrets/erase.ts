@@ -21,7 +21,7 @@ export async function deleteProjectSecrets(
       const name = typeof item["name"] === "string" ? item["name"] : item.sk.slice(PROJECT_SECRET_SK_PREFIX.length);
       const storeName = isProjectSecretName(name) ? projectSecretStoreName(deps.env, deps.companyId, project, name) : undefined;
       if (storeName !== undefined) { await deps.secrets.scheduleDelete(deps.companyId, storeName); scheduled += 1; }
-      await deps.store.delete({ key: { pk: item.pk, sk: item.sk } });
+      await deps.store.delete({ key: item });
       rows += 1;
     }
     cursor = page.cursor;

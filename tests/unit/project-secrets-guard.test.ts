@@ -7,9 +7,9 @@ const sources = (): string[] => execFileSync("git", ["ls-files", "--cached", "--
 const filesWith = (needle: RegExp): string[] => sources().filter((file) => needle.test(readFileSync(file, "utf8"))).sort();
 
 describe("who touches a project secret's value", () => {
-  it("builds the secret's store name in the contract, the store's reader and the control only", () => {
+  it("builds the secret's store name in the contract, the store's reader, the control and the project's erase only", () => {
     expect(filesWith(/projectSecretStoreName/u)).toEqual([
-      "packages/broker/src/core/project-secrets/control.ts", "packages/broker/src/core/project-secrets/store.ts", "packages/contracts/src/project-secrets.ts",
+      "packages/broker/src/core/project-secrets/control.ts", "packages/broker/src/core/project-secrets/erase.ts", "packages/broker/src/core/project-secrets/store.ts", "packages/contracts/src/project-secrets.ts",
     ]);
   });
 

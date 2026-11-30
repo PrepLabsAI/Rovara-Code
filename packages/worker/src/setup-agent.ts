@@ -28,6 +28,7 @@ import type { SetupScan } from "./setup-scan.js";
 import type { TrackedPaths } from "./setup-citations.js";
 import { GATEWAY_RESOLVER_DIRECTORY, MASK_OPTIONS, SANDBOX_INIT, TASK_SANDBOX_NETWORK, TASK_SANDBOX_USER, TaskSandbox, gatewayEgressFor, sandboxNetworkFromEnvironment, type TaskSandboxOptions } from "./task-sandbox.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
+import { readExecEnvFile } from "./exec-env-file.js";
 
 /** The agent's tools: read-only file tools and the shell. No write tool, no edit tool. Passed to the session as `agentTools`. */
 export const SETUP_AGENT_TOOLS = ["read", "bash", "grep", "find", "ls"] as const;
@@ -159,8 +160,8 @@ const REFUSED_EXEC = "AgentX refused to run a command in the setup sandbox: its 
 const ENV_PAIR = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/u;
 
 /**
- * `docker exec` arguments of the setup sandbox: only `--env NAME=value` (or `-e`, as the file tools' environment reset writes it), `-i`, and `--user` equal to the sandbox user, then the sandbox's
- * container (named `agentx-task-...`) and the command. A bare `--env NAME` (which would copy the worker's own variable), `--env=NAME=value`, `--env-file`, `--privileged`, `--user 0` and every other
+ * `docker exec` arguments of the setup sandbox: only `--env NAME=value` (or `-e`, as the file tools' environment reset writes it), `--env-file <one of the worker's own env files>` (exec-env-file.ts), `-i`, and `--user` equal to the sandbox user, then the sandbox's
+ * container (named `agentx-task-...`) and the command. A bare `--env NAME` (which would copy the worker's own variable), `--env=NAME=value`, any other `--env-file`, `--privileged`, `--user 0` and every other
  * flag are refused. A credential-shaped variable is refused by name and the value is never repeated.
  */
 export function assertSetupSandboxExecArgs(args: readonly string[]): void {
@@ -179,6 +180,14 @@ export function assertSetupSandboxExecArgs(args: readonly string[]): void {
       const pair = ENV_PAIR.exec(value);
       if (pair === null) return refuse();
       environment[pair[1]!] = pair[2]!;
+      index += 1;
+      continue;
+    }
+    // The command's variables as the worker's own 0600 env file (exec-env-file.ts): only a file that module wrote is read, and its variables are judged by name like any other (SECRETS round 2, S1).
+    if (token === "--env-file") {
+      const fromFile = readExecEnvFile(value);
+      if (fromFile === undefined) return refuse();
+      Object.assign(environment, fromFile);
       index += 1;
       continue;
     }
