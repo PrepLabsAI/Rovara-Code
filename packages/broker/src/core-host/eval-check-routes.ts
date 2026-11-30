@@ -79,7 +79,7 @@ const auditChoice = (check: { name: string; source?: string | undefined } | unde
 const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStanding, { access: "manage" }> =>
   standingMay(standing, "project.manage");
 
-async function recordAudit(input: HostedEvalCheckInput, event: { action: string; eventId: string; project: string; details: Record<string, unknown> }): Promise<void> {
+async function recordAudit(input: HostedEvalCheckInput, event: { action: AuditEvent["action"]; eventId: string; project: string; details: NonNullable<AuditEvent["details"]> }): Promise<void> {
   const record: AuditEvent = {
     eventId: event.eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId },
     action: event.action, subject: { type: "project", id: event.project }, details: event.details,
