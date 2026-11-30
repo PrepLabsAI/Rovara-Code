@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectCommand } from "@agentx/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { hiddenPathsToExclude, withIsolatedGit, type IsolatedGit } from "../../packages/worker/src/isolated-git.js";
+import { hiddenPathPlan, hiddenPathsToExclude, withIsolatedGit, type IsolatedGit } from "../../packages/worker/src/isolated-git.js";
 import { commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import { describeFailure } from "../../packages/worker/src/worker-log.js";
 import { hideCheckReports } from "../../packages/worker/src/verification/check-report-paths.js";
@@ -90,12 +90,61 @@ describe("a report path the repository's .gitignore already ignores", () => {
     expect(await committedFiles(directory)).toBe(".gitignore\nsrc/app.py");
   });
 
-  it("does not un-hide a tracked path that is also ignored (the index holds it, so Git accepts the exclude)", async () => {
+  it("plans a tracked path under an ignored folder as a restore, not an exclude (Git refuses that exclude)", async () => {
     const { directory } = await workspace({ "src/app.py": "x = 1\n", "lessons/a.md": "one\n" });
     await writeFile(join(directory, ".gitignore"), "lessons/\n");
     await withIsolatedGit(directory, "read", async (isolated) => {
       await isolated.text(["read-tree", await isolated.headCommit()]);
-      expect(await hiddenPathsToExclude(isolated, "temporary", ["lessons/a.md", "lessons/new.md", "src/app.py"])).toEqual(["lessons/a.md", "src/app.py"]);
+      const plan = await hiddenPathPlan(isolated, "temporary", ["lessons/a.md", "lessons/new.md", "src/app.py"]);
+      expect(plan).toEqual({ exclude: ["src/app.py"], restore: ["lessons/a.md"] });
+    });
+  });
+
+  it("P2: a report the agent force-committed under an ignored folder still snapshots and commits, and the snapshot never stages an edit to it", async () => {
+    const { root, directory, repositories } = await workspace({ "src/app.py": "x = 1\n", ".gitignore": "reports/\n" });
+    expect((await hideCheckReports([pytest], root, repositories)).hidden).toEqual(["api/reports/junit.xml"]);
+    await runCheck(directory);
+    await git(directory, "add", "-f", "reports/junit.xml");
+    await git(directory, "commit", "--quiet", "-m", "agent commits the report");
+    const head = await git(directory, "rev-parse", "HEAD^{tree}");
+    const committedReport = await git(directory, "rev-parse", "HEAD:reports/junit.xml");
+    // Unmodified, then a fresh report from the next check run, then a deleted one: the report entry stays as HEAD has it each time.
+    expect((await readCandidateRepositories(repositories))[0]!.treeSha).toBe(head);
+    await runCheck(directory);
+    expect((await readCandidateRepositories(repositories))[0]!.treeSha).toBe(head);
+    await rm(join(directory, "reports/junit.xml"));
+    expect((await readCandidateRepositories(repositories))[0]!.treeSha).toBe(head);
+    await runCheck(directory);
+    await writeFile(join(directory, "src/app.py"), "x = 2\n");
+    const changed = (await readCandidateRepositories(repositories))[0]!.treeSha;
+    expect(await git(directory, "rev-parse", `${changed}:reports/junit.xml`)).toBe(committedReport);
+    expect(await git(directory, "diff-tree", "-r", "--name-only", head, changed)).toBe("src/app.py");
+    await commitCandidateWorktree(repositories);
+    expect(await git(directory, "diff-tree", "-r", "--name-only", "HEAD~1", "HEAD")).toBe("src/app.py");
+    expect(await git(directory, "rev-parse", "HEAD:reports/junit.xml")).toBe(committedReport);
+  });
+});
+
+describe("a report path that starts with a colon (review S2)", () => {
+  const colon: ProjectCommand = { cwd: "api", executable: "uv", args: ["run", "pytest", "-q", "--junitxml=:colon.xml"], timeoutSeconds: 60 };
+  it.each([
+    ["ignored by the .gitignore", ".gitignore", ":colon.xml\n"],
+    ["not ignored", "NOTES.md", "notes\n"],
+  ])("is read as a literal path when %s", async (_name, file, text) => {
+    const { root, directory, repositories } = await workspace({ "src/app.py": "x = 1\n", [file]: text });
+    const baseline = await git(directory, "rev-parse", "HEAD^{tree}");
+    expect((await hideCheckReports([colon], root, repositories)).hidden).toEqual(["api/:colon.xml"]);
+    await writeFile(join(directory, ":colon.xml"), "<x/>\n");
+    expect((await readCandidateRepositories(repositories))[0]!.treeSha).toBe(baseline);
+    await writeFile(join(directory, "src/app.py"), "x = 2\n");
+    await commitCandidateWorktree(repositories);
+    expect(await committedFiles(directory)).toBe(`${file}\nsrc/app.py`.split("\n").sort().join("\n"));
+  });
+  it("maps the answer back to the path as declared", async () => {
+    const { directory } = await workspace({ "src/app.py": "x = 1\n", ".gitignore": ":ign.xml\n" });
+    await withIsolatedGit(directory, "read", async (isolated) => {
+      await isolated.text(["read-tree", await isolated.headCommit()]);
+      expect(await hiddenPathPlan(isolated, "temporary", [":ign.xml", ":keep.xml"])).toEqual({ exclude: [":keep.xml"], restore: [] });
     });
   });
 });
