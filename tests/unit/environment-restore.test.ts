@@ -5,7 +5,7 @@ import { projectMetaKey, type AuditEvent, type AuditSink } from "@agentx/contrac
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { listRevisions, restoreEnvironment } from "../../packages/broker/src/core/environment/restore.js";
-import { readEnvironment, type EnvironmentRepository } from "../../packages/broker/src/core/environment/store.js";
+import { environmentRevisionKey, readEnvironment, type EnvironmentRepository } from "../../packages/broker/src/core/environment/store.js";
 import { TEST_COMPANY } from "../support/test-owner.js";
 
 const ORG = TEST_COMPANY;
@@ -55,6 +55,20 @@ describe("putting an earlier revision back", () => {
     expect(w.staged.at(-1)?.details).toMatchObject({ repo: "api", revision: 3, restoredFrom: 1 });
     expect((await w.save(3, ["npm ci", "make"])).revision).toBe(4);
     expect((await listRevisions(w.store, ORG, PROJECT, "api")).revisions.map((entry) => entry.revision)).toEqual([4, 3, 2, 1]);
+  });
+  it("does not carry `proved` or a baseline from the old revision: a restored revision has to be proved again and its checks measured again", async () => {
+    const w = await world();
+    await w.save(0, ["npm ci"], [{ id: "unit", label: "Unit", text: "npm test", kind: "test", timeoutSeconds: 900 }]);
+    const stored = await w.store.get(environmentRevisionKey(ORG, PROJECT, "api", 1));
+    await w.store.put({ item: { ...stored!, proved: true, checks: [{ ...(stored!["checks"] as object[])[0], baseline: { status: "passing", at: "2026-10-01T00:00:00.000Z" } }] } });
+    await w.save(1, ["pnpm i"]);
+    await w.restore(1, 2);
+    const read = (await readEnvironment(w.store, ORG, PROJECT, API)).revision!;
+    expect(read.restoredFrom).toBe(1);
+    expect(read.proved).toBeUndefined();
+    expect(read.checks[0]?.baseline).toBeUndefined();
+    // What a person set stays: the check's own time limit.
+    expect(read.checks[0]?.timeoutSeconds).toBe(900);
   });
   it("refuses the revision in use, a missing one, a stale view and a revision made for another address", async () => {
     const w = await world();

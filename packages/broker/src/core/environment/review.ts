@@ -1,0 +1,86 @@
+// What a person must look at before a draft is saved (SAVE, owner 2026-11-30): the edits the AI made against what the repository's files (the scan), or the saved revision the run started from, said. Built once, on the
+// row, where the scan, the saved record and the worker's report are all in hand; read back on the session view and on the Environment read of a repository whose draft nobody has saved.
+//   removed  a line or check the saved revision (else the scan) held, that the run left out
+//   changed  a check whose command changed under the same id, or one that kept its command but changed what it reports or selects
+//   added    a line or check only the AI vouches for (its source is `agent`)
+//   claim    "no automated tests", said by the AI
+// A person's own earlier choice is not an AI edit: a scan line the saved revision left out is not "removed" when the run leaves it out too. Fixed words only (code-api ENVIRONMENT_REVIEW_WORDS); the AI's reason is a
+// one-line text the redactor leaves as it is. Bounded: ENVIRONMENT_REVIEW_MAX items, the rest counted.
+import { redactText, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { ENVIRONMENT_REVIEW_MAX, ENVIRONMENT_REVIEW_WORDS, EnvironmentReviewSchema, SESSION_SOURCE_WORDS, type EnvironmentReview, type EnvironmentReviewItem, type ScanRepo } from "@preplabsai/rovara-code-api";
+import { environmentRepoRowKey, setupAgentKey } from "../setup-agent/keys.js";
+import { copySource, sameCheckFields, type BaseRecord } from "./session-lines.js";
+
+type Sourced = { text: string; id?: string; source?: unknown };
+const TEXT_MAX = 160;
+const WHY_MAX = 200;
+const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}...` : text);
+/** A reason is kept only when the redactor leaves it as it is (a worker's text that looks like a value is dropped, never shown). */
+export const oneReason = (why: unknown): string | undefined => (typeof why === "string" && why.trim() !== "" && why.length <= WHY_MAX && redactText(why) === why && !/[\r\n`]/u.test(why) ? why.trim() : undefined);
+
+const fromOf = (line: { source?: unknown }): NonNullable<EnvironmentReviewItem["from"]> => {
+  const source = copySource(line.source);
+  return source === undefined ? { kind: "unknown" } : { kind: source.kind, ...("file" in source && typeof source.file === "string" ? { file: source.file } : {}) };
+};
+const fromWords = (from: NonNullable<EnvironmentReviewItem["from"]>): string => (from.file !== undefined ? `from ${from.file}` : (SESSION_SOURCE_WORDS as Record<string, string>)[from.kind] ?? SESSION_SOURCE_WORDS.unknown);
+const CHECK_FIELD_WORDS: Array<[string, string]> = [["id", "id"], ["label", "name"], ["kind", "kind"], ["reportPath", "report path"], ["coveragePath", "coverage path"], ["sarifPath", "SARIF path"], ["selectArgs", "test selection"]];
+const changedFields = (before: object, now: object): string => CHECK_FIELD_WORDS.filter(([field]) => JSON.stringify((before as Record<string, unknown>)[field] ?? null) !== JSON.stringify((now as Record<string, unknown>)[field] ?? null)).map(([, word]) => word).join(", ");
+
+export interface ReviewBasis {
+  scan: ScanRepo | undefined;
+  base: BaseRecord;
+  install: ReadonlyArray<Sourced>;
+  checks: ReadonlyArray<Sourced & { label?: string }>;
+  noAutomatedTests: boolean;
+  /** The AI's one-line reason per line or check text, when it gave one. */
+  why: ReadonlyMap<string, string>;
+}
+
+/** The edits of one repository's row, or undefined when the AI changed nothing. */
+export function reviewOf(basis: ReviewBasis): EnvironmentReview | undefined {
+  const { scan, base, install, checks } = basis;
+  const reference = (where: "install" | "checks"): ReadonlyArray<Sourced> => (base.state === "ok" ? base.lines[where] : (scan?.[where] as ReadonlyArray<Sourced> | undefined) ?? []);
+  const why = (text: string): string | undefined => basis.why.get(text);
+  const items: EnvironmentReviewItem[] = [];
+  const item = (kind: EnvironmentReviewItem["kind"], area: EnvironmentReviewItem["area"], text: string, words: string, extra: Partial<EnvironmentReviewItem> = {}): void => {
+    items.push({ kind, area, text: clip(text), ...extra, words: redactText(words) });
+  };
+  const gone = (where: "install" | "checks", kept: ReadonlyArray<Sourced>) => reference(where).filter((line) => !kept.some((now) => now.text === line.text));
+  const agentLines = (where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>) => where.filter((line) => copySource(line.source)?.kind === "agent" && !ref.some((old) => old.text === line.text));
+  const removedChecks = gone("checks", checks);
+  const addedChecks = agentLines(checks, reference("checks"));
+  // A removed and an added check with the same id are ONE change of command.
+  const pairs = removedChecks.flatMap((old) => { const now = addedChecks.find((candidate) => candidate.id === old.id && old.id !== undefined); return now === undefined ? [] : [{ old, now }]; });
+  const paired = new Set(pairs.flatMap((pair) => [pair.old, pair.now]));
+  const reasonNoTests = basis.noAutomatedTests ? ENVIRONMENT_REVIEW_WORDS.noTests : undefined;
+  for (const old of removedChecks) if (!paired.has(old)) { const from = fromOf(old); const reason = why(old.text) ?? reasonNoTests; item("removed", "check", old.text, ENVIRONMENT_REVIEW_WORDS.removed("check", clip(old.text), fromWords(from), reason), { from, ...(reason === undefined ? {} : { why: reason }) }); }
+  for (const old of gone("install", install)) { const from = fromOf(old); const reason = why(old.text); item("removed", "install", old.text, ENVIRONMENT_REVIEW_WORDS.removed("install", clip(old.text), fromWords(from), reason), { from, ...(reason === undefined ? {} : { why: reason }) }); }
+  for (const { old, now } of pairs) { const from = fromOf(old); const reason = why(now.text); item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changed(clip(now.text), clip(old.text), fromWords(from), reason), { before: clip(old.text), from, ...(reason === undefined ? {} : { why: reason }) }); }
+  // The same command with other fields than the saved revision's (else the scan's) check.
+  for (const now of checks) {
+    const kind = copySource(now.source)?.kind;
+    const old = reference("checks").find((line) => line.text === now.text) ?? (kind === "scan" || kind === "ci" ? (scan?.checks as ReadonlyArray<Sourced> | undefined)?.find((line) => line.text === now.text) : undefined);
+    if (old === undefined || sameCheckFields(old, now)) continue;
+    const from = fromOf(old); const reason = why(now.text);
+    item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changedFields(clip(now.text), changedFields(old, now) || "settings", fromWords(from), reason), { from, ...(reason === undefined ? {} : { why: reason }) });
+  }
+  for (const line of agentLines(install, reference("install"))) { const reason = why(line.text); item("added", "install", line.text, ENVIRONMENT_REVIEW_WORDS.added("install", clip(line.text), reason), reason === undefined ? {} : { why: reason }); }
+  for (const line of addedChecks) if (!paired.has(line)) { const reason = why(line.text); item("added", "check", line.text, ENVIRONMENT_REVIEW_WORDS.added("check", clip(line.text), reason), reason === undefined ? {} : { why: reason }); }
+  if (basis.noAutomatedTests && removedChecks.length === 0) item("added", "claim", "", ENVIRONMENT_REVIEW_WORDS.claim);
+  if (items.length === 0) return undefined;
+  return { items: items.slice(0, ENVIRONMENT_REVIEW_MAX), more: Math.max(0, items.length - ENVIRONMENT_REVIEW_MAX) };
+}
+
+/** The review waiting on a repository: the latest Get ready run's row for it, when that row is not saved yet and was made against the revision that is current now. Nothing for any other case. Reads two items. */
+export async function pendingReview(store: Pick<DocumentStore, "get">, orgId: OrgId, project: string, repo: string, currentRevision: number): Promise<EnvironmentReview | undefined> {
+  const pointer = await store.get(setupAgentKey(orgId, project));
+  const taskId = pointer?.["entityType"] === "SETUP_AGENT" && pointer["orgId"] === orgId && typeof pointer["taskId"] === "string" ? pointer["taskId"] : undefined;
+  if (taskId === undefined) return undefined;
+  const item = await store.get(environmentRepoRowKey({ orgId, project, taskId }, repo));
+  const row = item?.["row"] as { review?: unknown; baseRevision?: unknown; carriedFrom?: unknown } | undefined;
+  if (item === undefined || item["entityType"] !== "ENV_SESSION_REPO" || item["orgId"] !== orgId || item["project"] !== project || item["savedAs"] !== undefined || row === undefined || row.carriedFrom !== undefined) return undefined;
+  const made = typeof row.baseRevision === "number" ? row.baseRevision : 0;
+  if (made !== currentRevision) return undefined;
+  const parsed = EnvironmentReviewSchema.safeParse(row.review);
+  return parsed.success && parsed.data.items.length > 0 ? parsed.data : undefined;
+}

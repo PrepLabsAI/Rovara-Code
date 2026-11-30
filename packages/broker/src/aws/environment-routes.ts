@@ -4,6 +4,7 @@ import { agentXError, type AuditSink, type DocumentStore, type OrgId } from "@ag
 import { ENVIRONMENT_WORDS, environmentReadiness, environmentSummaryOf, type EnvironmentRevision, type EnvironmentState, type EnvironmentView } from "@preplabsai/rovara-code-api";
 import { readEnvironment, readEnvironmentPointer, type EnvironmentRepository } from "../core/environment/store.js";
 import { saveEnvironment } from "../core/environment/save.js";
+import { pendingReview } from "../core/environment/review.js";
 import { listRevisions, restoreEnvironment } from "../core/environment/restore.js";
 
 const WORDS: Partial<Record<EnvironmentState, string>> = { not_set_up: ENVIRONMENT_WORDS.notSetUp, unreadable: ENVIRONMENT_WORDS.unreadable, address_changed: ENVIRONMENT_WORDS.addressChanged };
@@ -43,7 +44,9 @@ export async function environmentRoute(input: EnvironmentRouteInput): Promise<un
       const pointer = read.state === "unreadable" || read.state === "address_changed" ? await readEnvironmentPointer(input.store, input.orgId, input.project, repository.name).catch(() => undefined) : undefined;
       const number = pointer === undefined || pointer.kind === "none" ? undefined : pointer.revision;
       const readiness = environmentReadiness({ state: read.state, proved: read.revision?.proved, pending: (read.revision?.pending?.length ?? 0) > 0 });
-      return { repo: repository.name, state: read.state, ...(words === undefined ? {} : { words }), ...(read.revision === undefined ? {} : { current: shown(read.revision) }), ...(number === undefined ? {} : { revision: number }), readiness };
+      // What the latest Get ready run's AI changed here that nobody saved yet: so a person knows what to review (a failing read of it leaves the repository's own view as it was).
+      const review = await pendingReview(input.store, input.orgId, input.project, repository.name, read.revision?.revision ?? number ?? 0).catch(() => undefined);
+      return { repo: repository.name, state: read.state, ...(words === undefined ? {} : { words }), ...(read.revision === undefined ? {} : { current: shown(read.revision) }), ...(number === undefined ? {} : { revision: number }), readiness, ...(review === undefined ? {} : { review }) };
     }));
     return { repos, summary: environmentSummaryOf(repos) } satisfies EnvironmentView;
   }

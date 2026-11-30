@@ -65,6 +65,45 @@ export type EnvironmentLine = z.infer<typeof EnvironmentLineSchema>;
 
 /** Each saved check's own time limit: what a check gets when none is stored, and the most a project administrator may give it (seconds). A reader that finds no `timeoutSeconds` uses the default. */
 export const ENVIRONMENT_CHECK_TIMEOUT = { defaultSeconds: 600, maxSeconds: 1800 } as const;
+/** The seconds a check may run: the one reader of a stored `timeoutSeconds` (CHECKS, PACKAGE-KEY-WIRING) must use this, never the stored value as it is. None or an unusable value gives the default; one above the ceiling gives the ceiling. */
+export function checkTimeoutSeconds(check: { timeoutSeconds?: number | undefined }): number {
+  const stored = check.timeoutSeconds;
+  if (typeof stored !== "number" || !Number.isFinite(stored) || stored < 1) return ENVIRONMENT_CHECK_TIMEOUT.defaultSeconds;
+  return Math.min(Math.floor(stored), ENVIRONMENT_CHECK_TIMEOUT.maxSeconds);
+}
+/**
+ * What a person must look at before a draft is saved (SAVE, owner 2026-11-30): each edit the AI made against what the repository's files, the scan or the saved revision said. Bounded (`ENVIRONMENT_REVIEW_MAX` items, the rest
+ * counted in `more`); `words` is the whole sentence in fixed words, built from the line or check text (already refused if it held a secret) and the AI's one-line reason, never from free text.
+ */
+export const ENVIRONMENT_REVIEW_MAX = 10;
+export const ENVIRONMENT_REVIEW_KINDS = ["added", "changed", "removed"] as const;
+export const ENVIRONMENT_REVIEW_AREAS = ["install", "check", "claim"] as const;
+export const EnvironmentReviewItemSchema = z.object({
+  kind: z.enum(ENVIRONMENT_REVIEW_KINDS).catch("changed"), area: z.enum(ENVIRONMENT_REVIEW_AREAS).catch("check"),
+  /** The line or check as it reads now (for `removed`, as it read before). */
+  text: z.string(),
+  /** `changed` only: what it read before (a check whose command changed). */
+  before: z.string().optional(),
+  /** Where the line stood before the edit (absent for `added`): the kind of source and the file it was found in. */
+  from: z.object({ kind: z.string(), file: z.string().optional() }).passthrough().optional(),
+  /** The AI's one-line reason, when it gave one. */
+  why: z.string().optional(),
+  words: z.string(),
+}).passthrough();
+export type EnvironmentReviewItem = z.infer<typeof EnvironmentReviewItemSchema>;
+export const EnvironmentReviewSchema = z.object({ items: z.array(EnvironmentReviewItemSchema), /** How many more edits there are than the items listed. */ more: z.number().int().min(0).catch(0) }).passthrough();
+export type EnvironmentReview = z.infer<typeof EnvironmentReviewSchema>;
+/** The fixed words of a review item. */
+export const ENVIRONMENT_REVIEW_WORDS = {
+  added: (area: string, text: string, why?: string): string => `Added by Rovara's AI: ${area === "check" ? "check " : ""}\`${text}\`${why === undefined ? "" : ` (${why})`}`,
+  removed: (area: string, text: string, from: string, why?: string): string => `Removed: ${area === "check" ? "check " : ""}\`${text}\` (${from})${why === undefined ? "" : ` (${why})`}`,
+  changed: (text: string, before: string, from: string, why?: string): string => `Changed: check \`${before}\` (${from}) -> \`${text}\`${why === undefined ? "" : ` (${why})`}`,
+  changedFields: (text: string, fields: string, from: string, why?: string): string => `Changed: check \`${text}\` (${from}): its ${fields} changed${why === undefined ? "" : ` (${why})`}`,
+  noTests: "AI said: no automated tests",
+  claim: "Rovara's AI says this repository has no automated tests",
+  more: (count: number): string => `and ${count} more`,
+} as const;
+
 /** What a check did before any task touched the repository: `failing` means it was already broken, so a task is judged only on checks it newly breaks. Set by Code (the checks lane), never by a caller. */
 export const EnvironmentBaselineSchema = z.object({ status: z.enum(["passing", "failing"]), at: z.string() }).passthrough();
 export type EnvironmentBaseline = z.infer<typeof EnvironmentBaselineSchema>;
@@ -154,6 +193,8 @@ export const EnvironmentRepoViewSchema = z.object({
   revision: z.number().int().min(1).optional().catch(undefined),
   /** SAVE (G2): how the repository stands, in fixed words. */
   readiness: EnvironmentReadinessSchema.optional().catch(undefined),
+  /** SAVE: what the latest Get ready run's AI changed in this repository that nobody has saved yet (absent when there is nothing waiting). Shown so a person knows what to review. */
+  review: EnvironmentReviewSchema.optional().catch(undefined),
 }).passthrough();
 export const EnvironmentViewSchema = z.object({ repos: z.array(EnvironmentRepoViewSchema), /** SAVE (G2): the project's line. */ summary: EnvironmentSummarySchema.optional().catch(undefined) }).passthrough();
 export type EnvironmentView = z.infer<typeof EnvironmentViewSchema>;

@@ -34,9 +34,10 @@ export async function restoreEnvironment(deps: SaveEnvironmentDeps, input: Envir
     expected: expectedRevision, via: "person", savedBy: { kind: "person", id: input.by }, actor: { type: "person", id: input.by }, restoredFrom: revision, details: { restoredFrom: revision },
     lines: () => ({
       install: earlier.install.map((line, index) => { refuseLine(line.text, repository, line.source, `install.${index}.text`); return line; }),
-      checks: earlier.checks.map((check, index) => { refuseSelection(check, refuseLine(check.text, repository, check.source, `checks.${index}.text`), index); return check; }),
+      // A restored revision is not proved (no run checked these lines now) and its checks start unmeasured: Get ready proves it again.
+      checks: earlier.checks.map((check, index) => { refuseSelection(check, refuseLine(check.text, repository, check.source, `checks.${index}.text`), index); const { baseline: _baseline, ...rest } = check; void _baseline; return rest; }),
       noAutomatedTests: earlier.noAutomatedTests === undefined ? undefined : { at: earlier.noAutomatedTests.at, looked: [...earlier.noAutomatedTests.looked] },
-      proved: earlier.proved === true, pending: earlier.pending as never,
+      pending: earlier.pending as never,
     }),
   });
 }

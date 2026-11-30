@@ -25,6 +25,8 @@ export function buildsOf(state: SavedEnvState | undefined, nowMs: number, canReb
 
 /** Rebuild now, for a person the route has already found to be a project administrator (or a company owner or admin). The same press sent again answers `queued`. Not on: `disabled`. */
 export async function rebuildNow(deps: SavedEnvDeps, ids: { orgId: string; projectId: string }, actor: string, requestId: string): Promise<{ ok: true; status: EnvironmentBuildStarted["status"]; builds: EnvironmentBuilds } | { ok: false; reason: "disabled" | "stale_write" }> {
+  // Nothing to build from: say so BEFORE anything is written (a remembered press would show as a queued build that can never start).
+  if (deps.session.config.enabled && await deps.approved(ids.orgId, ids.projectId) === undefined) return { ok: true, status: "nothing_to_do", builds: buildsOf(await deps.store.get(ids.orgId, ids.projectId), deps.now(), true, true) };
   const checked = await requestReset(deps, ids, actor, requestId);
   if (!checked.ok) return { ok: false, reason: checked.reason === "disabled" ? "disabled" : "stale_write" };
   const status = checked.queued || checked.why === "duplicate" ? "queued" : checked.why === "in_flight" || checked.why === "cooldown" ? checked.why : "nothing_to_do";
