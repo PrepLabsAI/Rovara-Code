@@ -21,7 +21,7 @@ describe("the gate resolves open-phase names through the install's own AWS resol
     const program = text("packages/contracts/src/egress-gateway-source.ts");
     expect(program).toContain("const DEFAULT_RESOLVERS = ${JSON.stringify(EGRESS_RESOLVER_ADDRESSES.map((address) => ({ address: address, port: 53 })))};");
     // The test-only override exists in library mode and nowhere else.
-    expect(program).toContain("QUIET && Array.isArray(config.resolvers) ? config.resolvers : DEFAULT_RESOLVERS");
+    expect(program).toContain("QUIET ? (Array.isArray(config.resolvers) ? config.resolvers : []) : DEFAULT_RESOLVERS");
     expect(program).toContain("QUIET && Array.isArray(config.openBlocked) ? config.openBlocked : DEFAULT_OPEN_BLOCKED");
     expect(program).not.toMatch(/require\("https"\)|rejectUnauthorized|cloudflare|quad9|1\.1\.1\.1|9\.9\.9\.9/u);
     expect(text("packages/worker/ec2/sandbox-egress.sh")).toContain(`readonly SE_OPEN_RESOLVERS="${EGRESS_RESOLVER_ADDRESSES.join(" ")}"`);

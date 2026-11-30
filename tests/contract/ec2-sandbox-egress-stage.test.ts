@@ -213,6 +213,9 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     const opened = installed.filter((rule) => rule.endsWith("-j RETURN"));
     expect(opened.sort()).toEqual([
       "DOCKER-USER -i rvx+ -d 10.42.0.2 -p tcp --dport 53 -j RETURN", "DOCKER-USER -i rvx+ -d 10.42.0.2 -p udp --dport 53 -j RETURN",
+      // The open-phase resolver (round 3): the gateway's outer bridge may send DNS to the endpoint's two addresses and to no other private address.
+      "DOCKER-USER -i rvx+ -d 10.43.0.10 -p tcp --dport 53 -j RETURN", "DOCKER-USER -i rvx+ -d 10.43.0.10 -p udp --dport 53 -j RETURN",
+      "DOCKER-USER -i rvx+ -d 10.43.0.74 -p tcp --dport 53 -j RETURN", "DOCKER-USER -i rvx+ -d 10.43.0.74 -p udp --dport 53 -j RETURN",
       "DOCKER-USER -i rvx+ -d 169.254.169.253 -p tcp --dport 53 -j RETURN", "DOCKER-USER -i rvx+ -d 169.254.169.253 -p udp --dport 53 -j RETURN",
     ]);
     // The resolver exceptions sit above the range drops; only the pinned gateway IP gets narrow service ports on rvs+.

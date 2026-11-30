@@ -81,7 +81,8 @@ const METADATA_NAMES = HOST_MODE ? DEFAULT_METADATA_NAMES : [];
 const OPEN_BLOCKED = HOST_MODE ? (QUIET && Array.isArray(config.openBlocked) ? config.openBlocked : DEFAULT_OPEN_BLOCKED).map(function (entry) { return String(entry).toLowerCase(); }) : [];
 // The other ports that answer with words (see EGRESS_REFUSED_PORTS). A library test names its own (an unprivileged port); with none named a library load binds none.
 const REFUSED_PORTS = HOST_MODE ? (QUIET ? (process.env.ROVARA_GW_REFUSED_PORTS === undefined ? [] : JSON.parse(process.env.ROVARA_GW_REFUSED_PORTS)) : DEFAULT_REFUSED_PORTS) : [];
-const RESOLVERS = HOST_MODE ? (QUIET && Array.isArray(config.resolvers) ? config.resolvers : DEFAULT_RESOLVERS) : [];
+// A library load never asks the real endpoint: with no resolver named by the test it asks none (and falls back to the host's resolver, as a gateway whose endpoint cannot be reached does).
+const RESOLVERS = HOST_MODE ? (QUIET ? (Array.isArray(config.resolvers) ? config.resolvers : []) : DEFAULT_RESOLVERS) : [];
 const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600 };
 const LOG_WINDOW_MS = 60000;
 const logState = {};
