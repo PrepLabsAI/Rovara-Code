@@ -28,16 +28,16 @@
   },
   {
     "v": 2,
-    "id": "evt_setup_limits_changed_0003",
+    "id": "evt_ci_eval_check_set_0003",
     "company": "co_alpha1",
     "time": "2026-11-29T11:00:00.500Z",
-    "action": "setup.limits_changed",
+    "action": "ci_eval_check.set",
     "outcome": { "result": "success" },
     "actor": { "type": "person", "id": "person_a2" },
     "approvedBy": [{ "type": "person", "id": "person_a1", "display": "A. Example" }],
     "targets": [{ "type": "project", "id": "web-app" }],
     "scope": { "project": "web-app" },
-    "changes": [{ "key": "setup.limits.minutes", "before": 30, "after": 45 }],
+    "changes": [{ "key": "eval_check.name", "before": "evals", "after": "eval-suite" }],
     "client": { "kind": "cli" }
   },
   {

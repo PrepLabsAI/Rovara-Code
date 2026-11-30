@@ -238,10 +238,10 @@ describe("no generic commit API", () => {
     expect(sources.filter((file) => /evalWrapperPullRequest/u.test(file.text)).map((file) => file.rel).sort()).toEqual([
       "packages/broker/src/core/setup-agent/eval-wrapper-host.ts", "packages/broker/src/core/setup-agent/eval-wrapper.ts", "packages/broker/src/plugins/code-host/github/index.ts", "packages/broker/src/plugins/code-host/github/provider.ts", "packages/broker/src/plugins/fake/code-host.ts", "packages/contracts/src/plugins/code-host.ts",
     ]);
-    // Only the wrapper module opens it, and only the card's route calls that module (a person's POST).
+    // Only the wrapper module opens it, and nothing calls that module now: the card's route was deleted with the setup agent (SETUP-AGENT-REMOVAL), and the eval remainder slice decides the wrapper's future.
     expect(sources.filter((file) => /evalWrapperPullRequest[!?]?\.open\(/u.test(file.text)).map((file) => file.rel)).toEqual(["packages/broker/src/core/setup-agent/eval-wrapper.ts"]);
     expect(sources.filter((file) => /openEvalWrapperPullRequest\(/u.test(file.text) && !/plugins\/code-host\/github|plugins\/fake|aws\/core-code-host/u.test(file.rel)).map((file) => file.rel).sort())
-      .toEqual(["packages/broker/src/core-host/setup-run-routes.ts", "packages/broker/src/core/setup-agent/eval-wrapper.ts"]);
+      .toEqual(["packages/broker/src/core/setup-agent/eval-wrapper.ts"]);
   });
 });
 

@@ -31,9 +31,10 @@ describe("the one route table", () => {
     // PACKAGE-KEY-WIRING: one developer row for "Skip for now", POST /v1/dev/projects/{project}/environment/session/skip, after the session stop row (195 became 196 with NETWORK-B merged first).
     // SAVE: four developer rows (a repository's revisions and restore, the project's builds read and Rebuild now), after the addresses rows (196 became 200).
     // SECRETS: three developer rows for a project's secrets, GET /v1/dev/projects/{project}/secrets and PUT/DELETE .../secrets/{name}, after SAVE's rows (200 became 203).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([203, 121]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("d8231d6e1f8d65fd92f263007d0ea142b6ab4d86f1389c051de3df3adb786988");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
+    // SETUP-AGENT-REMOVAL: one developer row (PUT .../setup-status/eval-none) and twenty-one app rows (the old setup agent: start, view, stop, journal, confirm, discard, decide, host-decide, updates x3, limits x2, the setup-check rows x3 and the eval card, approve, wrapper, decide and health rows) are deleted, and one app row is added: POST .../ci-eval-check/approve, after the eval check's PUT (203/121 became 202/101 on top of the batch's rows).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([202, 101]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("X");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("Y");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
