@@ -14,6 +14,7 @@ const PLAN_SHAPE = [
   "  why: { text: string; author: string }[]; // 1 to 10 entries: why this is wanted, credited to the person who said it (text up to 500 characters, author up to 80)",
   "  claims: PlanClaim[]; // ranked, most important first, at every level",
   "  notChanging: string[]; // 1 to 10 entries of up to 200 characters; [\"None\"] when nothing stays as it is on purpose",
+  "  FILES_MEMBER",
   "  risks: string[]; // 1 to 10 entries of up to 200 characters; [\"None\"] when there are none",
   "  decisions: PlanDecision[]; // up to 20; [] when the owner has nothing to decide",
   "  CHECKS_MEMBER",
@@ -118,6 +119,7 @@ export function withoutPlanQualityText(prompt: string): string {
 /** Whether a planning prompt asks for the plan-quality members. */
 export const asksForPlanQuality = (prompt: string): boolean => prompt.includes(PLAN_QUALITY_OPEN);
 
+const FILES_MEMBER = "filesChanged?: string[]; // the files this plan changes, by workspace path, one entry each, up to 50: only files that are edited, added or deleted, never a file you only read or one that stays as it is";
 const CHECKS_MEMBER = "checks?: { checks: { label: string; cwd: string; executable: string; args: string[]; timeoutSeconds?: number; proves: string[] }[]; none_reason: string | null }; // the checks to run, described below; proves lists the claim IDs each check proves";
 
 
@@ -213,7 +215,8 @@ export function planDocumentInstructions(input: {
   const applicationPlan = offersApplication && input.applicationPlans !== false;
   const retiredIds = (input.retired ?? []).slice(0, RETIRED_CLAIM_IDS_MAX);
   const codeShape = input.anchors === true ? CODE_EVIDENCE_ANCHORED : CODE_EVIDENCE_PLAIN;
-  const shape = PLAN_SHAPE.map((line) => (line === "  CHECKS_MEMBER" ? (checks ? `  ${CHECKS_MEMBER}` : undefined)
+  const shape = PLAN_SHAPE.map((line) => (line === "  FILES_MEMBER" ? (checks ? `  ${FILES_MEMBER}` : undefined)
+    : line === "  CHECKS_MEMBER" ? (checks ? `  ${CHECKS_MEMBER}` : undefined)
     : line === "  E2E_MEMBER" ? (featureE2E ? (applicationPlan ? E2E_V2_SHAPE_LINE : E2E_V1_SHAPE_LINE) : undefined)
       : line === "  CODE_EVIDENCE_SHAPE" ? codeShape : line)).filter((line) => line !== undefined).join("\n");
   const kindLine = input.path === "QUICK"
@@ -235,6 +238,7 @@ export function planDocumentInstructions(input: {
     ...(input.noChangeOption === true ? ["If the request needs no code change at all, keep the plan short and add a `noChangeNeeded` member: { answer: string; sources: { repository: string; path: string; line?: number }[] }, with the answer in plain text (at most 4,000 characters) and up to 10 sources. Leave it out whenever any code has to change."] : []),
     "IDs: keep a claim's ID from the previous version of this document when the claim still exists. Give new claims new IDs. Never reuse the ID of a claim that was removed.",
     ...(retiredIds.length === 0 ? [] : [`These claim IDs were removed earlier and must not be used again: ${retiredIds.join(", ")}.`]),
+    ...(checks ? ["`filesChanged` goes in the coding plan only: list each file the change edits, adds or deletes, and no file you only cite as evidence or that `notChanging` says stays."] : []),
     ...(checks ? ["`checks` goes in the coding plan only. Each check lists in `proves` the IDs of the claims it proves. Checks may prove Not changing items: use `nc1`, `nc2` and so on, counting the `notChanging` entries from 1."] : []),
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),
