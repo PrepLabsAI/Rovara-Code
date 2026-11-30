@@ -3,8 +3,9 @@
 // paths are therefore hidden from every candidate snapshot (`hideFromCandidate`, isolated-git.ts: the one existing mechanism, also used by eval-files.ts) before the agent starts and before a checks-only run reads the code.
 //   - Only literal paths the approved checks themselves declare, and only a TRUE report file inside one of the task's repositories. Refused, never hidden: a path outside every repository (an absolute path elsewhere, a `..` that leaves it), Git or Rovara
 //     state, a path the task's base already holds (hiding it would drop the agent's edit to real code from what ships, while the checks ran on it), an existing path that is not a regular file (a folder, a link), and a path
-//     under a link (every later snapshot would fail). A path only HEAD holds, not the base, is the report the task itself committed (an agent's `git add -A`): a fresh worker, whose registry is empty, hides it too, so its entry stays as HEAD has
-//     it and the check run no longer changes the candidate (only when the base is known: without it nothing tells a committed report from committed code, and it is refused as before).
+//     under a link (every later snapshot would fail). A path only HEAD holds, not the base, is the report the task itself committed (an agent's `git add -A`): a fresh worker, whose registry is empty, hides it too, and every snapshot then
+//     takes it OUT of the tree (isolated-git.ts `dropCommittedReports`), so the check run no longer changes the candidate and the report is not in the reviewed commit or the pull request (only when the base is known: without it nothing
+//     tells a committed report from committed code, and it is refused as before). A report the base tracks is never dropped.
 //   - The hiding lives in worker memory only, and review, publication and a restarted worker read the work tree without it. So once a stage has read its reports, `discardCheckReports` deletes the untracked ones (as the multi-repository check root already does).
 import { lstat, realpath, rm } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -129,7 +130,7 @@ export async function hideCheckReports(commands: ReadonlyArray<ProjectCommand> |
   for (const report of accepted) {
     const workTree = await realpath(report.directory).catch(() => undefined);
     if (workTree === undefined) { result.refused.push(report.relative); continue; }
-    hideFromCandidate(workTree, report.relative);
+    hideFromCandidate(workTree, report.relative, { checkReport: true });
     result.hidden.push(report.label);
   }
   return result;

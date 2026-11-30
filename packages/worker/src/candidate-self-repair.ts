@@ -117,6 +117,34 @@ async function plainFolder(path: string): Promise<boolean> {
   return info?.isDirectory() === true && await realpath(path).catch(() => undefined) === path;
 }
 
+/** Removes the droppable cache folders under `root`'s home cache; whether any was removed. A folder that is a link, or sits under one, is left alone. */
+async function dropCacheFolders(root: string): Promise<boolean> {
+  const cache = join(root, SANDBOX_CACHE_DIRECTORY);
+  if (!(await plainFolder(cache))) return false;
+  let removed = false;
+  for (const folder of DROPPABLE_CACHE_FOLDERS) {
+    const path = join(cache, folder);
+    if (await plainFolder(path)) removed = await removeTree(path).then(() => true, () => false) || removed;
+  }
+  return removed;
+}
+
+/** Removes the stale scratch folders of earlier snapshots in the worker's scratch base; whether any was removed. */
+async function dropStaleScratch(base: () => Promise<string>, now: number): Promise<boolean> {
+  let removed = false;
+  try {
+    const directory = await base();
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(SNAPSHOT_SCRATCH_PREFIX)) continue;
+      const path = join(directory, entry.name);
+      const info = await lstat(path).catch(() => undefined);
+      if (info === undefined || !info.isDirectory() || now - info.mtimeMs < STALE_SCRATCH_MS) continue;
+      removed = await rm(path, { recursive: true, force: true }).then(() => true, () => false) || removed;
+    }
+  } catch { /* no scratch folder to look in */ }
+  return removed;
+}
+
 /**
  * Removes Rovara's own droppable cache folders under the workspace `root` and the stale scratch of earlier snapshots, and says how many bytes were free before and after. A folder that is a link, or sits under one, is left alone.
  * Never throws.
@@ -125,26 +153,8 @@ export async function freeWorkspaceSpace(rootPath: string, options: { freeBytes?
   const freeBytes = options.freeBytes ?? defaultFreeBytes;
   const root = await realpath(resolve(rootPath)).catch(() => resolve(rootPath));
   const before = await freeBytes(root).catch(() => undefined);
-  let removed = false;
-  const cache = join(root, SANDBOX_CACHE_DIRECTORY);
-  if (await plainFolder(cache)) {
-    for (const folder of DROPPABLE_CACHE_FOLDERS) {
-      const path = join(cache, folder);
-      if (!(await plainFolder(path))) continue;
-      removed = await removeTree(path).then(() => true, () => false) || removed;
-    }
-  }
-  try {
-    const base = await (options.scratchBase ?? workerScratchBase)();
-    const now = options.now?.() ?? Date.now();
-    for (const entry of await readdir(base, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith(SNAPSHOT_SCRATCH_PREFIX)) continue;
-      const path = join(base, entry.name);
-      const info = await lstat(path).catch(() => undefined);
-      if (info === undefined || !info.isDirectory() || now - info.mtimeMs < STALE_SCRATCH_MS) continue;
-      removed = await rm(path, { recursive: true, force: true }).then(() => true, () => false) || removed;
-    }
-  } catch { /* no scratch folder to look in */ }
+  const caches = await dropCacheFolders(root);
+  const scratch = await dropStaleScratch(options.scratchBase ?? workerScratchBase, options.now?.() ?? Date.now());
   const after = await freeBytes(root).catch(() => undefined);
-  return { removed, ...(before === undefined ? {} : { freeBytesBefore: before }), ...(after === undefined ? {} : { freeBytesAfter: after }) };
+  return { removed: caches || scratch, ...(before === undefined ? {} : { freeBytesBefore: before }), ...(after === undefined ? {} : { freeBytesAfter: after }) };
 }

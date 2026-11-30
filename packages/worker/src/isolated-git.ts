@@ -255,12 +255,19 @@ const hiddenFromCandidate = new Map<string, Set<string>>();
 export const HIDDEN_WORK_TREES_MAX = 64;
 /** For a test: how many work trees hold hidden paths now. */
 export const hiddenWorkTreeCount = (): number => hiddenFromCandidate.size;
-export function hideFromCandidate(workTree: string, path: string): void {
+/** The hidden paths that are a check's own report file (registered by check-report-paths.ts): the subset whose committed copy a snapshot also drops (`dropCommittedReports`). */
+const checkReportsOf = new Map<string, Set<string>>();
+export function hideFromCandidate(workTree: string, path: string, options: { checkReport?: boolean } = {}): void {
   // A work tree is one task's checkout (its path is per workspace), so the entries are few; the oldest are dropped past a bound so a long-lived worker never grows the map.
-  if (!hiddenFromCandidate.has(workTree) && hiddenFromCandidate.size >= HIDDEN_WORK_TREES_MAX) hiddenFromCandidate.delete(hiddenFromCandidate.keys().next().value!);
+  if (!hiddenFromCandidate.has(workTree) && hiddenFromCandidate.size >= HIDDEN_WORK_TREES_MAX) {
+    const oldest = hiddenFromCandidate.keys().next().value!;
+    hiddenFromCandidate.delete(oldest);
+    checkReportsOf.delete(oldest);
+  }
   const paths = hiddenFromCandidate.get(workTree) ?? new Set<string>();
   paths.add(path);
   hiddenFromCandidate.set(workTree, paths);
+  if (options.checkReport === true) checkReportsOf.set(workTree, (checkReportsOf.get(workTree) ?? new Set<string>()).add(path));
 }
 
 /** The paths hidden from every snapshot of `workTree` (its real path), as registered; none for a work tree that holds none. */
@@ -370,8 +377,25 @@ export async function snapshotTree(git: IsolatedGit, commit: string, base?: stri
   await addWorkTree(git, "temporary", gitlinks);
   // TE-B9 (M1): with the task's base known, a listed path the task COMMITTED (it is in `commit`, so the index started with it; the excludes above only keep new changes out) is taken out of the tree too, so it never
   // reaches the reviewed commit. A listed path the base itself holds is left as it is. Without a base nothing says which listed path is the task's.
-  if (base !== undefined) await unstageRovaraWorkingFiles((args) => git.text(args, { index: "temporary", maxBuffer: 1024 * 1024 }), base);
+  if (base !== undefined) {
+    await unstageRovaraWorkingFiles((args) => git.text(args, { index: "temporary", maxBuffer: 1024 * 1024 }), base);
+    await dropCommittedReports(git, commit, base);
+  }
   return (await git.text(["write-tree"])).trim();
+}
+
+/**
+ * A check's own report file that the task itself COMMITTED (an agent's `git add -A` took `reports/junit.xml` into HEAD) is taken out of the tree, so it is not in the reviewed commit or the pull request: it is a registered
+ * report path (check-report-paths.ts), `commit` holds it and the task's `base` does not. A report the base already tracks is real code of the repository and is never touched, and with no base nothing says which is which
+ * (the caller passes none). The file stays in the work tree; the index is the temporary one.
+ */
+async function dropCommittedReports(git: IsolatedGit, commit: string, base: string): Promise<void> {
+  const reports = [...(checkReportsOf.get(git.layout.workTree) ?? [])];
+  if (reports.length === 0) return;
+  const holds = (revision: string, path: string): Promise<boolean> => git.text(["rev-parse", "--verify", "--quiet", `${revision}:${path}`], { index: "none" }).then(() => true, () => false);
+  const drop: string[] = [];
+  for (const path of reports) if (await holds(commit, path) && !(await holds(base, path))) drop.push(path);
+  if (drop.length > 0) await git.text(["update-index", "--force-remove", "-z", "--stdin"], { index: "temporary", input: drop.map((path) => `${path}\0`).join("") });
 }
 
 /**
