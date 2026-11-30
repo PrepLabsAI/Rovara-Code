@@ -3,7 +3,7 @@
 #   bake   <region> <settings prefix> <verifier image>   on the build instance: Docker and the three images into /opt/rovara/docker-seed
 #   verify <region> <settings prefix> <verifier image>   on a second instance booted from the new image, before the image is published
 #   seed   <docker data root>                             at every boot (boot.sh, ensure_docker): a workspace volume with no Docker store yet starts as a copy of the seed
-# A failed copy empties the data root, so the pulls that follow fetch everything as before. Nothing here is secret: the images are Rovara's own and the verifier's public image.
+# A failed copy leaves the data root as it was (absent), so the pulls that follow fetch everything as before. Nothing here is secret: the images are Rovara's own and the verifier's public image.
 set -euo pipefail
 
 readonly SEED=${ROVARA_SEED_DIR:-/opt/rovara/docker-seed}
@@ -90,11 +90,21 @@ verify() {
   log "verified"
 }
 
+# Runs a command for at most two minutes where `timeout` exists (a root volume restored from a snapshot loads lazily, so a copy has no other upper bound).
+bounded() { if command -v timeout >/dev/null 2>&1; then timeout 120 "$@"; else "$@"; fi; }
+
+# The copy goes into a temporary directory beside the data root and is renamed into place only when it is whole. The root itself is touched only when it does not exist (a volume that already
+# has anything in it, even without an image/ directory, is never copied into, replaced or removed); a failure removes the temporary directory and nothing else.
 seed() {
-  local root=$1 t=$SECONDS
-  [[ -f $SEED/.complete && ! -e $root/image ]] || return 0
-  mkdir -p "$root" && cp -a "$SEED/." "$root/" && log "seeded Docker from the machine image in $((SECONDS - t))s" \
-    || { rm -rf "${root:?}"; log "could not seed Docker from the machine image; pulling instead"; }
+  local root=$1 t=$SECONDS tmp=""
+  [[ -f $SEED/.complete && ! -e $root ]] || return 0
+  if mkdir -p "$(dirname "$root")" && tmp=$(mktemp -d "$root.seed.XXXXXX") && chmod 0755 "$tmp" \
+    && bounded cp -a "$SEED/." "$tmp/" && [[ ! -e $root ]] && mv "$tmp" "$root"; then
+    log "seeded Docker from the machine image in $((SECONDS - t))s"
+  else
+    [[ -z $tmp ]] || rm -rf "${tmp:?}"
+    log "could not seed Docker from the machine image; pulling instead"
+  fi
 }
 
 main() {

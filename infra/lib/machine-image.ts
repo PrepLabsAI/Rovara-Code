@@ -12,14 +12,14 @@ import {
   aws_imagebuilder as imagebuilder,
 } from "aws-cdk-lib";
 import type { Construct } from "constructs";
-import { MACHINE_IMAGE_STACK, WORKER_SETTING_PARAMETERS, verifierImageOf } from "@agentx/contracts";
+import { MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG, MACHINE_IMAGE_RETAIN_COUNT, MACHINE_IMAGE_STACK, WORKER_SETTING_PARAMETERS, verifierImageOf } from "@agentx/contracts";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 import { AGENTX_PRODUCTION_WORKER_REPOSITORY } from "./release-pipeline.js";
 
 /**
  * MACHINE-IMAGE: the pre-built machine image of every release. EC2 Image Builder boots the stock Amazon Linux 2023 x86 image, installs Docker, pulls the worker, executor and verifier
  * images into a Docker data root (`/opt/rovara/docker-seed`, see infra/machine-image.sh), proves the result on a second machine booted from it, and publishes an AMI.
- * The release step (scripts/release/machine-image.ts) starts the pipeline and pins the AMI through the setting the session provisioner already reads (`worker-qualified-ami-x86`);
+ * The release step (scripts/release-machine-image.ts) starts the pipeline and pins the AMI through the setting the session provisioner already reads (`worker-qualified-ami-x86`);
  * boot.sh copies the seed into each new workspace volume. The stock image stays the fallback: without a pin, or without the seed, a worker boots exactly as it did.
  *
  * One component, static: the image refs are read from the runtime stack's settings when the build runs, so a release changes no CloudFormation here. Only the bake script's text changes the
@@ -39,36 +39,41 @@ export const MACHINE_IMAGE_PARENT = (region: string, partition: string): string 
 const bakeScript = (): string => readFileSync(resolve(process.cwd(), "infra/machine-image.sh"), "utf8");
 const bootScript = (): string => readFileSync(resolve(process.cwd(), "packages/worker/ec2/boot.sh"), "utf8");
 
-/** One Image Builder phase: the script is written to a file and run with the same arguments in the build and the test phase. */
-function phase(name: "build" | "test", command: "bake" | "verify", script: string, args: string): string {
-  const body = script.split("\n").map((line) => (line === "" ? "" : `              ${line}`)).join("\n");
-  return [
-    `  - name: ${name}`,
-    "    steps:",
-    `      - name: ${command}`,
-    "        action: ExecuteBash",
-    "        inputs:",
-    "          commands:",
-    "            - |",
-    "              cat >/usr/local/libexec/rovara-machine-image <<'ROVARA_MACHINE_IMAGE'",
-    body.trimEnd(),
-    "              ROVARA_MACHINE_IMAGE",
-    "              chmod 0700 /usr/local/libexec/rovara-machine-image",
-    `              /usr/local/libexec/rovara-machine-image ${command} ${args}`,
-  ].join("\n");
-}
+const SCRIPT_PATH = "/usr/local/libexec/rovara-machine-image";
 
-/** The component document: schema 1.0, a build phase (bake) and a test phase (verify, on a second machine booted from the new image). */
+/**
+ * The component document: schema 1.0, a build phase that writes the script and bakes, and a test phase that runs `verify` from the script the build phase left in the image. The test phase
+ * runs on a second machine booted from the new AMI, so the file is there (it is also what boot.sh calls at every boot); the script text is therefore in the document once, which keeps it
+ * well under Image Builder's 16000-character limit for an inline component.
+ */
 export function machineImageComponentDocument(args: { region: string; settingsPrefix: string; verifierImage: string }): string {
   const script = bakeScript();
   const argument = `${args.region} ${args.settingsPrefix} ${args.verifierImage}`;
+  const body = script.split("\n").map((line) => (line === "" ? "" : `              ${line}`)).join("\n");
   return [
     "name: RovaraWorkerMachineImage",
     "description: Docker and the worker, executor and verifier images, ready for a new workspace volume",
     "schemaVersion: 1.0",
     "phases:",
-    phase("build", "bake", script, argument),
-    phase("test", "verify", script, argument),
+    "  - name: build",
+    "    steps:",
+    "      - name: bake",
+    "        action: ExecuteBash",
+    "        inputs:",
+    "          commands:",
+    "            - |",
+    `              cat >${SCRIPT_PATH} <<'ROVARA_MACHINE_IMAGE'`,
+    body.trimEnd(),
+    "              ROVARA_MACHINE_IMAGE",
+    `              chmod 0700 ${SCRIPT_PATH}`,
+    `              ${SCRIPT_PATH} bake ${argument}`,
+    "  - name: test",
+    "    steps:",
+    "      - name: verify",
+    "        action: ExecuteBash",
+    "        inputs:",
+    "          commands:",
+    `            - ${SCRIPT_PATH} verify ${argument}`,
     "",
   ].join("\n");
 }
@@ -90,7 +95,7 @@ export class MachineImageStack extends Stack {
     const vpcId = new CfnParameter(this, "VpcId", { type: "AWS::EC2::VPC::Id", description: "The foundation's VPC (its VpcId output): the build runs where workers run, behind the same DNS firewall" });
     const subnetId = new CfnParameter(this, "PrivateSubnetId", { type: "AWS::EC2::Subnet::Id", description: "One of the foundation's private subnets (PrivateSubnetIds output)" });
     const settingsPrefix = naming.ec2.workerSettingsPrefix;
-    const tags = { Application: "AgentX", Environment: naming.environmentTagValue, "rovara:purpose": "machine-image" };
+    const tags = { Application: "AgentX", Environment: naming.environmentTagValue, [MACHINE_IMAGE_PURPOSE_TAG.key]: MACHINE_IMAGE_PURPOSE_TAG.value };
 
     const role = new iam.Role(this, "BuildRole", {
       assumedBy: new iam.ServicePrincipal("ec2.amazonaws.com", { conditions: { StringEquals: { "aws:SourceAccount": this.account } } }),
@@ -138,7 +143,7 @@ export class MachineImageStack extends Stack {
       version,
       parentImage: MACHINE_IMAGE_PARENT(this.region, this.partition),
       components: [{ componentArn: component.attrArn }],
-      blockDeviceMappings: [{ deviceName: "/dev/xvda", ebs: { volumeSize: MACHINE_IMAGE_ROOT_GIB, volumeType: "gp3", deleteOnTermination: true, encrypted: false } }],
+      blockDeviceMappings: [{ deviceName: "/dev/xvda", ebs: { volumeSize: MACHINE_IMAGE_ROOT_GIB, volumeType: "gp3", deleteOnTermination: true } }],
       tags,
     });
     const infrastructure = new imagebuilder.CfnInfrastructureConfiguration(this, "Infrastructure", {
@@ -163,6 +168,29 @@ export class MachineImageStack extends Stack {
       infrastructureConfigurationArn: infrastructure.attrArn,
       distributionConfigurationArn: distribution.attrArn,
       imageTestsConfiguration: { imageTestsEnabled: true, timeoutMinutes: MACHINE_IMAGE_BUILD_TIMEOUT_MINUTES },
+      status: "ENABLED",
+      imageTags: tags,
+      tags,
+    });
+
+    // Retention: Image Builder keeps the newest MACHINE_IMAGE_RETAIN_COUNT images of the pipeline and deletes older ones with their AMIs and snapshots, except an AMI the release has
+    // tagged as the pin now (so a rollback pin on an old AMI is never deleted from under the launches). Its own role, so the release role never needs a delete right.
+    const lifecycleRole = new iam.Role(this, "LifecycleRole", {
+      assumedBy: new iam.ServicePrincipal("imagebuilder.amazonaws.com", { conditions: { StringEquals: { "aws:SourceAccount": this.account } } }),
+      description: `Image Builder deletes old ${naming.environmentTagValue} worker machine images`,
+      managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/EC2ImageBuilderLifecycleExecutionPolicy")],
+    });
+    new imagebuilder.CfnLifecyclePolicy(this, "Retention", {
+      name: `${prefix}-worker-machine-image-retention`,
+      description: `Keep the newest ${MACHINE_IMAGE_RETAIN_COUNT} worker machine images and the pinned one`,
+      executionRole: lifecycleRole.roleArn,
+      resourceType: "AMI_IMAGE",
+      resourceSelection: { tagMap: tags },
+      policyDetails: [{
+        action: { type: "DELETE", includeResources: { amis: true, snapshots: true } },
+        filter: { type: "COUNT", value: MACHINE_IMAGE_RETAIN_COUNT },
+        exclusionRules: { amis: { tagMap: { [MACHINE_IMAGE_PINNED_TAG]: "true" } } },
+      }],
       status: "ENABLED",
       tags,
     });

@@ -753,7 +753,7 @@ describe("production release pipeline", () => {
       const history = policyOf(roleMatch).find((statement) => statement.Sid === "RecordCodeHistory");
       expect(history?.Action).toEqual(["ssm:GetParameter", "ssm:PutParameter"]);
       expect(JSON.stringify(history?.Resource)).toContain(`parameter/agentx/release/code-history/${stage}`);
-      expect(policyOf(roleMatch).flatMap(actionsOf).filter((action) => action.startsWith("ssm:")).sort()).toEqual(["ssm:GetParameter", "ssm:PutParameter", "ssm:PutParameter", ...(stage === "production" ? ["ssm:PutParameter"] : [])]); // production also writes the machine image pin (MACHINE-IMAGE); beta does it as its release role in the beta account
+      expect(policyOf(roleMatch).flatMap(actionsOf).filter((action) => action.startsWith("ssm:")).sort()).toEqual(stage === "production" ? ["ssm:GetParameter", "ssm:GetParameter", "ssm:PutParameter", "ssm:PutParameter", "ssm:PutParameter"] : ["ssm:GetParameter", "ssm:PutParameter", "ssm:PutParameter"]); // production also reads and writes the machine image pin and the pending-bake setting (MACHINE-IMAGE); beta does it as its release role in the beta account
     }
   });
 

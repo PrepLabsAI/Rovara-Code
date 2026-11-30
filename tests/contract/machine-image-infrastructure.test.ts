@@ -4,12 +4,11 @@ import { App, Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { parse } from "yaml";
 import { beforeAll, describe, expect, it } from "vitest";
-import { MACHINE_IMAGE_SEED_DIR, verifierImageOf } from "../../packages/contracts/src/machine-image.js";
+import { MACHINE_IMAGE_PENDING_SETTING, MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_RETAIN_COUNT, MACHINE_IMAGE_SEED_DIR, verifierImageOf } from "../../packages/contracts/src/machine-image.js";
 import { QUALIFIED_AMI_SETTING_NAME } from "../../packages/contracts/src/qualification-launch.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { MACHINE_IMAGE_PARENT, MachineImageStack, contentVersion, machineImageComponentDocument } from "../../infra/lib/machine-image.js";
 import { MACHINE_IMAGE_PIPELINE_NAME } from "../../infra/lib/release-pipeline.js";
-import { MACHINE_IMAGE_PIN_SETTING } from "../../scripts/release-machine-image.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
 skipLambdaBundling();
@@ -51,16 +50,45 @@ describe("the machine image pipeline", () => {
     expect(Object.keys(template.toJSON().Outputs as object)).toEqual(expect.arrayContaining(["MachineImagePipelineArn", "MachineImageRecipeVersion"]));
   });
 
-  it("bakes in the build phase and verifies in the test phase, each with the same script and the one verifier image boot.sh pulls", () => {
-    const document = parse(machineImageComponentDocument({ region: "us-east-1", settingsPrefix: "/agentx/production/", verifierImage: verifierImageOf(bootScript) })) as { phases: Array<{ name: string; steps: Array<{ action: string; inputs: { commands: string[] } }> }> };
+  it("bakes in the build phase and verifies in the test phase, with the script written once and the one verifier image boot.sh pulls", () => {
+    const text = machineImageComponentDocument({ region: "us-east-1", settingsPrefix: "/agentx/production/", verifierImage: verifierImageOf(bootScript) });
+    const document = parse(text) as { phases: Array<{ name: string; steps: Array<{ action: string; inputs: { commands: string[] } }> }> };
     expect(document.phases.map((p) => p.name)).toEqual(["build", "test"]);
-    for (const [index, command] of ["bake", "verify"].entries()) {
-      const text = document.phases[index]!.steps[0]!.inputs.commands[0]!;
-      expect(text).toContain(bakeScript.trimEnd());
-      expect(text).toContain(`/usr/local/libexec/rovara-machine-image ${command} us-east-1 /agentx/production/ ${verifierImageOf(bootScript)}`);
-    }
+    const argument = `us-east-1 /agentx/production/ ${verifierImageOf(bootScript)}`;
+    expect(document.phases[0]!.steps[0]!.inputs.commands[0]).toContain(bakeScript.trimEnd());
+    expect(document.phases[0]!.steps[0]!.inputs.commands[0]).toContain(`/usr/local/libexec/rovara-machine-image bake ${argument}`);
+    // The second machine boots from the new image, which holds the script the build phase installed (boot.sh calls the same file): the test phase only runs it.
+    expect(document.phases[1]!.steps[0]!.inputs.commands).toEqual([`/usr/local/libexec/rovara-machine-image verify ${argument}`]);
+    expect(text.split("ROVARA_MACHINE_IMAGE'").length).toBe(2);
     const [component] = ofType("AWS::ImageBuilder::Component");
     expect(parse(prop<string>(component!, "Data"))).toEqual(document);
+  });
+
+  it("keeps the component document well under Image Builder's 16000-character limit for an inline component", () => {
+    const [component] = ofType("AWS::ImageBuilder::Component");
+    expect(prop<string>(component!, "Data").length).toBeLessThan(12_000);
+  });
+
+  it("leaves the root volume's encryption to the account default (not switched off)", () => {
+    const [recipe] = ofType("AWS::ImageBuilder::ImageRecipe");
+    expect(JSON.stringify(prop(recipe!, "BlockDeviceMappings"))).not.toContain("Encrypted");
+  });
+
+  it("keeps the newest three images and the pinned one, with its own role (the release roles get no delete right)", () => {
+    expect(MACHINE_IMAGE_RETAIN_COUNT).toBe(3);
+    const [policy] = ofType("AWS::ImageBuilder::LifecyclePolicy");
+    expect(policy).toBeDefined();
+    expect(prop(policy!, "ResourceType")).toBe("AMI_IMAGE");
+    expect(prop<{ TagMap: Record<string, string> }>(policy!, "ResourceSelection").TagMap).toMatchObject({ "rovara:purpose": "machine-image" });
+    expect(prop(policy!, "PolicyDetails")).toEqual([{
+      Action: { Type: "DELETE", IncludeResources: { Amis: true, Snapshots: true } },
+      Filter: { Type: "COUNT", Value: 3 },
+      ExclusionRules: { Amis: { TagMap: { [MACHINE_IMAGE_PINNED_TAG]: "true" } } },
+    }]);
+    const [pipeline] = ofType("AWS::ImageBuilder::ImagePipeline");
+    expect(prop(pipeline!, "ImageTags")).toEqual(expect.objectContaining({ "rovara:purpose": "machine-image" }));
+    const roles = ofType("AWS::IAM::Role").map((r) => JSON.stringify(r.Properties));
+    expect(roles.some((r) => r.includes("imagebuilder.amazonaws.com") && r.includes("service-role/EC2ImageBuilderLifecycleExecutionPolicy"))).toBe(true);
   });
 
   it("keeps the seed where boot.sh looks for it", () => {
@@ -106,8 +134,14 @@ describe("the release roles' rights for the machine image", () => {
     const statements = policies.flatMap((p) => prop<{ Statement: Statement[] }>(p, "PolicyDocument").Statement);
     const byId = (sid: string) => statements.find((s) => s.Sid === sid)!;
     expect(JSON.stringify(byId("StartMachineImageBake").Resource)).toContain(`image-pipeline/${MACHINE_IMAGE_PIPELINE_NAME}`);
+    expect(byId("PinMachineImage").Action).toEqual(["ssm:GetParameter", "ssm:PutParameter"]);
     expect(JSON.stringify(byId("PinMachineImage").Resource)).toContain(`parameter/agentx/production/${QUALIFIED_AMI_SETTING_NAME}`);
-    expect(byId("TagMachineImages").Condition).toEqual({ StringEquals: { "aws:ResourceTag/rovara:purpose": "machine-image" } });
+    expect(JSON.stringify(byId("PinMachineImage").Resource)).toContain(`parameter/agentx/production/${MACHINE_IMAGE_PENDING_SETTING}`);
+    expect(byId("TagMachineImages").Action).toEqual(["ec2:CreateTags", "ec2:DeleteTags"]);
+    expect(byId("TagMachineImages").Condition).toEqual({
+      StringEquals: { "aws:ResourceTag/rovara:purpose": "machine-image" },
+      "ForAllValues:StringEquals": { "aws:TagKeys": ["rovara:image-key", "rovara:pinned"] },
+    });
     expect(JSON.stringify(byId("ReadReleaseStacks").Resource)).toContain("AgentXMachineImage");
   }, 240_000);
 });

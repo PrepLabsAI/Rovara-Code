@@ -21,6 +21,7 @@ import {
   RELEASE_IMAGE_REPOSITORY_ACTIONS,
 } from "./model-gateway-boundary.js";
 import { RESOURCE_PREFIX } from "./model-gateway-contracts.js";
+import { MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PENDING_SETTING, MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG } from "@agentx/contracts";
 import { legacyNaming } from "./naming.js";
 import { portGuardNamesParameter, portGuardNamesReadStatements, portGuardStepCommands, portGuardStepVariables } from "./port-guard-step.js";
 import { AGENTX_SLACK_ORCHESTRATOR_REPOSITORY } from "./slack-orchestrator.js";
@@ -507,10 +508,18 @@ export function machineImageReleaseStatements(scoped: (service: string, resource
     new iam.PolicyStatement({ sid: "ReadMachineImageBuilds", actions: ["imagebuilder:GetImage"], resources: [scoped("imagebuilder", `image/${MACHINE_IMAGE_PIPELINE_NAME}/*`)] }),
     new iam.PolicyStatement({ sid: "DescribeMachineImages", actions: ["ec2:DescribeImages"], resources: ["*"] }),
     new iam.PolicyStatement({
-      sid: "TagMachineImages", actions: ["ec2:CreateTags"], resources: [`arn:${partition}:ec2:${region}::image/*`],
-      conditions: { StringEquals: { "aws:ResourceTag/rovara:purpose": "machine-image" } },
+      sid: "TagMachineImages", actions: ["ec2:CreateTags", "ec2:DeleteTags"], resources: [`arn:${partition}:ec2:${region}::image/*`],
+      // Only AMIs this pipeline made, and only the two tags the release owns.
+      conditions: {
+        StringEquals: { [`aws:ResourceTag/${MACHINE_IMAGE_PURPOSE_TAG.key}`]: MACHINE_IMAGE_PURPOSE_TAG.value },
+        "ForAllValues:StringEquals": { "aws:TagKeys": [MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PINNED_TAG] },
+      },
     }),
-    new iam.PolicyStatement({ sid: "PinMachineImage", actions: ["ssm:PutParameter"], resources: [scoped("ssm", `parameter${legacyNaming().ec2.workerSettingsPrefix}worker-qualified-ami-x86`)] }),
+    // The pin, and the record of the bake that is still running (read before it is rewritten; nothing else is readable or writable here).
+    new iam.PolicyStatement({
+      sid: "PinMachineImage", actions: ["ssm:GetParameter", "ssm:PutParameter"],
+      resources: [MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PENDING_SETTING].map((name) => scoped("ssm", `parameter${legacyNaming().ec2.workerSettingsPrefix}${name}`)),
+    }),
   ];
 }
 
