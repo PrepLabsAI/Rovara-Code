@@ -150,9 +150,18 @@ async function runPlanned(ctx: RunContext, planned: readonly SetupAgentRepositor
     if (ctx.state.cancelled) break;
     await talk(ctx);
     // A row that cannot be sent is lost; the run reads that repository as not finished.
-    await ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...row }).then(() => reported.add(repository.name), () => undefined);
+    await sendRow(ctx, repository, row).then(() => reported.add(repository.name), () => undefined);
   }
   return reported;
+}
+
+/** What a repository says when the broker refused its row (a row is never dropped quietly: the person sees the repository did not finish, and presses Continue). Fixed words, no repository text. */
+export const ROW_REFUSED_NOTE = "Rovara could not record this repository's result. Press Continue to run it again.";
+
+/** One row to the broker. The broker reads a row strictly and refuses a whole row for one bad member: then a fixed fallback row is sent in its place, so the repository reads "needs you" and not "not started". */
+async function sendRow(ctx: RunContext, repository: SetupAgentRepository, row: SessionRow): Promise<unknown> {
+  const send = (body: Record<string, unknown>) => ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...body });
+  return send({ ...row }).catch(() => send({ startedFrom: row.startedFrom, outcome: "needs_you", reason: "needs_choice", install: [], checks: [], verified: false, asks: [], aiCents: row.aiCents, notes: [ROW_REFUSED_NOTE] }));
 }
 
 /** A repository the run could not reach (its time or AI budget used) is told to the person, one row each. */

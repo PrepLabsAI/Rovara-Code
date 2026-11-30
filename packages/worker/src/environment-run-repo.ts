@@ -27,7 +27,8 @@ const NOT_FOUND_EXITS: ReadonlySet<number | null> = new Set([126, 127]);
 /** AI commands one repository may use (the run's own command limit is the governor's). */
 const AI_COMMANDS_PER_REPO = 25;
 /** What a repository that installs from GitHub Packages says when the company has stored no package token (Admin, Connections, Private packages). Plain words; used as the row's note and the ask's reason. */
-export const PACKAGE_TOKEN_WORDS = "Needs a package token: add one at Admin, Connections, Private packages, then run Get ready again.";
+// No "token:" shape: the redactor reads "token: <word>" as a credential and the broker refuses any ask words it would change (the whole row was refused at 2ae02c002).
+export const PACKAGE_TOKEN_WORDS = "Needs a package token. Add one at Admin, Connections, Private packages, then run Get ready again.";
 /** A package token is stored, but the registry did not accept it for this repository's packages (its scopes do not cover them). */
 export const PACKAGE_TOKEN_REFUSED_WORDS = "The company's package token was not accepted for this repository's packages. Check its scopes at Admin, Connections, Private packages, then run Get ready again.";
 const CODE_CHANGED_NOTE = "A command changed a file of the repository; Rovara put it back. The setup needs a change in the code.";
