@@ -1,7 +1,7 @@
 // Port lane L4b: the egress gateway of one local worker. Lane L4-NETG: the same program also runs on each EC2 worker host ("host" mode, below), started by packages/worker/ec2/sandbox-egress.sh.
 // This is the program that runs inside the helper container (`node -e`), kept as text so the broker needs no build step for it and
 // tests can run the very same text. It uses only Node built-ins. Edit it here; there is no other copy.
-import { EGRESS_DOH_UPSTREAMS, EGRESS_PORT_WORDS, EGRESS_REFUSAL_WORDS, EGRESS_REFUSED_PORTS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_BLOCKED_MAX, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, METADATA_NAME_BLOCK, RESTRICTED_BLOCKS_AI_PROVIDERS } from "./egress-policy.js";
+import { EGRESS_RESOLVER_ADDRESSES, EGRESS_PORT_WORDS, EGRESS_REFUSAL_WORDS, EGRESS_REFUSED_PORTS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_BLOCKED_MAX, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, METADATA_NAME_BLOCK, RESTRICTED_BLOCKS_AI_PROVIDERS } from "./egress-policy.js";
 
 // NETWORK-B slice 2: the constants below are written into the program text from egress-policy.ts, so the program and the typed reference (`egressJudge`) can never disagree about the block list, the open ceiling or the resolvers.
 // A test runs both over one corpus. Nothing in the program text may use a backtick or a dollar-brace of its own.
@@ -22,7 +22,7 @@ export const EGRESS_GATEWAY_SOURCE = String.raw`"use strict";
 //
 // PER-INVOCATION POLICY (host mode, NETWORK-B slice 2, config.policyFile): the worker writes ONE small file before any agent command of an invocation runs and takes it back when it ends; this program reads it on EVERY decision (no cache window) and
 // reads anything it cannot trust (missing, a link, too big, not JSON, wrong shape, an open policy past its notAfter) as "restricted, no project hosts". For a SANDBOX: phase "open" (Get ready) allows every plain public name except the open block list
-// (cloud metadata, AI providers) and is looked up by this program's own upstream (DNS over HTTPS); phase "restricted" is the rules above PLUS the project's own hosts (exact, or "*.base" for subdomains only), also looked up by the upstream, because the
+// (cloud metadata, AI providers) and is looked up by this program's own resolver path (the open-phase resolver: a Route 53 Resolver inbound endpoint outside the VPC DNS firewall); phase "restricted" is the rules above PLUS the project's own hosts (exact, or "*.base" for subdomains only), also looked up by the upstream, because the
 // VPC resolver would refuse them. A tunnel opened under "open" or for a project host is cut within half a second of the policy no longer allowing it. The worker role and the daemon proxy are not touched by the policy.
 //
 // DAEMON PROXY (config.proxy, host mode only, lane L4-NETG3): the Docker daemon's OWN fetches while it builds an image ('ADD <url>', the base image of a 'FROM', a dev container feature) run on the host, outside the walled build containers. On
@@ -54,7 +54,7 @@ const OPEN_MAX_MS = ${EGRESS_OPEN_MAX_MS};
 const DEFAULT_OPEN_BLOCKED = ${JSON.stringify(EGRESS_OPEN_BLOCK)};
 const DEFAULT_METADATA_NAMES = ${JSON.stringify(METADATA_NAME_BLOCK)};
 const METADATA_ADDRESSES = ${JSON.stringify(METADATA_ADDRESS_BLOCK)};
-const DEFAULT_DOH = ${JSON.stringify(EGRESS_DOH_UPSTREAMS)};
+const DEFAULT_RESOLVERS = ${JSON.stringify(EGRESS_RESOLVER_ADDRESSES.map((address) => ({ address: address, port: 53 })))};
 const REFUSAL_WORDS = ${JSON.stringify(EGRESS_REFUSAL_WORDS)};
 const PORT_WORDS = ${JSON.stringify(EGRESS_PORT_WORDS)};
 const DEFAULT_RESTRICTED_BLOCKS_AI = ${JSON.stringify(RESTRICTED_BLOCKS_AI_PROVIDERS)};
@@ -81,7 +81,7 @@ const METADATA_NAMES = HOST_MODE ? DEFAULT_METADATA_NAMES : [];
 const OPEN_BLOCKED = HOST_MODE ? (QUIET && Array.isArray(config.openBlocked) ? config.openBlocked : DEFAULT_OPEN_BLOCKED).map(function (entry) { return String(entry).toLowerCase(); }) : [];
 // The other ports that answer with words (see EGRESS_REFUSED_PORTS). A library test names its own (an unprivileged port); with none named a library load binds none.
 const REFUSED_PORTS = HOST_MODE ? (QUIET ? (process.env.ROVARA_GW_REFUSED_PORTS === undefined ? [] : JSON.parse(process.env.ROVARA_GW_REFUSED_PORTS)) : DEFAULT_REFUSED_PORTS) : [];
-const DOH = HOST_MODE ? (QUIET && Array.isArray(config.doh) ? config.doh : DEFAULT_DOH) : [];
+const RESOLVERS = HOST_MODE ? (QUIET && Array.isArray(config.resolvers) ? config.resolvers : DEFAULT_RESOLVERS) : [];
 const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600 };
 const LOG_WINDOW_MS = 60000;
 const logState = {};
@@ -223,12 +223,12 @@ function judge(host) {
     if (listCovers(OPEN_BLOCKED, host)) return denied("ai_provider");
     if (policy.blocked.has(host)) return denied("company_gateway");
   }
-  if (policy.phase === "open") return { allowed: true, route: "doh", kind: "open" };
+  if (policy.phase === "open") return { allowed: true, route: "gate", kind: "open" };
   if (listCovers(SANDBOX_DENIED, host)) return denied("registry");
   const exact = policy.exact.has(host);
   // The S3 names: denied to a sandbox unless the project lifted exactly this host. The hard (registry) deny above is never lifted, and a wildcard never lifts S3.
   if (listCovers(SANDBOX_DENIED_S3, host) && !exact) return denied("s3");
-  if (exact || policy.wild.some(function (entry) { return host.length > entry.length - 1 && host.slice(host.length - (entry.length - 1)) === entry.slice(1); })) return { allowed: true, route: "doh", kind: "project" };
+  if (exact || policy.wild.some(function (entry) { return host.length > entry.length - 1 && host.slice(host.length - (entry.length - 1)) === entry.slice(1); })) return { allowed: true, route: "gate", kind: "project" };
   return { allowed: true, route: "host", kind: "base" };
 }
 function hostAllowed(host, role) {
@@ -416,7 +416,7 @@ function blockedAddress(ip) {
   if (mapped !== null) return blockedAddress(mapped[1]);
   return !publicAddress(text);
 }
-// ---- DNS over HTTPS (host mode): this program's own upstream for names the VPC resolver refuses (a project's hosts, the open phase). Two fixed public resolvers on port 443, certificate checked against the fixed name.
+// ---- the open-phase resolver (host mode): this program's own path for names the VPC DNS firewall refuses (a project's hosts, the open phase): plain DNS to the two inbound-endpoint addresses of the separate resolver VPC (egress-policy.ts), which is not behind the firewall.
 function dnsQuery(name) {
   const id = require("crypto").randomBytes(2);
   const head = Buffer.alloc(12);
@@ -483,24 +483,39 @@ function parseDnsAnswer(message, id, host) {
   const final = current;
   return { addresses: records.filter(function (record) { return record.type === 1 && record.owner === final; }).map(function (record) { return record.address; }), names: names };
 }
-function dohAsk(upstream, message) {
-  const https = require("https");
+// One question to one resolver: plain DNS over UDP (three seconds, then the next resolver), and over TCP when the answer is truncated. The reply must come from that resolver's own address and port.
+function dnsAsk(server, message) {
   return new Promise(function (resolve, reject) {
-    const request = https.request({ host: upstream.address, port: 443, servername: upstream.name, method: "POST", path: upstream.path, agent: false, timeout: 5000,
-      headers: { host: upstream.name, "content-type": "application/dns-message", accept: "application/dns-message", "content-length": message.length } }, function (response) {
-      if (response.statusCode !== 200) { response.resume(); return reject(new Error("upstream")); }
-      const chunks = [];
-      let size = 0;
-      response.on("data", function (chunk) {
-        size += chunk.length;
-        if (size > 8192) { response.destroy(); reject(new Error("upstream")); } else chunks.push(chunk);
-      });
-      response.on("end", function () { resolve(Buffer.concat(chunks)); });
-      response.on("error", function () { reject(new Error("upstream")); });
+    const socket = dgram.createSocket("udp4");
+    const timer = setTimeout(function () { socket.close(); reject(new Error("upstream")); }, 3000);
+    socket.on("error", function () { clearTimeout(timer); try { socket.close(); } catch (error) { /* already closed */ } reject(new Error("upstream")); });
+    socket.on("message", function (reply, remote) {
+      if (remote.address !== server.address || remote.port !== server.port) return;
+      clearTimeout(timer);
+      socket.close();
+      if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
+      else resolve(reply);
     });
-    request.on("timeout", function () { request.destroy(new Error("upstream")); });
-    request.on("error", function () { reject(new Error("upstream")); });
-    request.end(message);
+    socket.send(message, server.port, server.address, function (error) { if (error) { clearTimeout(timer); socket.close(); reject(new Error("upstream")); } });
+  });
+}
+function dnsAskTcp(server, message) {
+  return new Promise(function (resolve, reject) {
+    const socket = net.connect({ host: server.address, port: server.port, family: 4 });
+    let held = Buffer.alloc(0);
+    const fail = function () { socket.destroy(); reject(new Error("upstream")); };
+    socket.setTimeout(5000, fail);
+    socket.on("error", fail);
+    socket.on("connect", function () {
+      const framed = Buffer.alloc(2);
+      framed.writeUInt16BE(message.length, 0);
+      socket.write(Buffer.concat([framed, message]));
+    });
+    socket.on("data", function (chunk) {
+      held = Buffer.concat([held, chunk]);
+      if (held.length > 65537) return fail();
+      if (held.length >= 2 && held.length >= 2 + held.readUInt16BE(0)) { socket.destroy(); resolve(Buffer.from(held.subarray(2, 2 + held.readUInt16BE(0)))); }
+    });
   });
 }
 // A name on a chain of aliases that is refused under the policy in force NOW: cloud metadata always; the AI providers and the company's own gateways in the open phase, and in the restricted phase once that is on (an alias for such a name is that name).
@@ -513,12 +528,12 @@ function chainBlocked(names) {
   }
   return false;
 }
-async function resolveDoh(host) {
+async function resolveGate(host) {
   let failure = new Error("upstream");
-  for (let i = 0; i < DOH.length; i++) {
+  for (let i = 0; i < RESOLVERS.length; i++) {
     const query = dnsQuery(host);
     let answer;
-    try { answer = parseDnsAnswer(await dohAsk(DOH[i], query.message), query.id, host); } catch (error) {
+    try { answer = parseDnsAnswer(await dnsAsk(RESOLVERS[i], query.message), query.id, host); } catch (error) {
       // The name does not exist: no other resolver will say otherwise. Anything else (no route, a bad certificate, a timeout) tries the next one.
       if (error && error.message === "nxdomain") throw error;
       failure = error;
@@ -530,10 +545,10 @@ async function resolveDoh(host) {
   }
   throw failure;
 }
-// Where the name is looked up: "doh" (this program's own upstream, then the host's resolver when the upstream cannot be reached) or "host" (the host's resolver, the VPC DNS firewall's base list). Either way an answer that is not entirely public addresses, or
+// Where the name is looked up: "gate" (the open-phase resolver, then the host's resolver when that cannot be reached) or "host" (the host's resolver, the VPC DNS firewall's base list). Either way an answer that is not entirely public addresses, or
 // names a metadata address, refuses the name.
 async function resolvePublic(host, route) {
-  const key = (route === "doh" ? "d:" : "h:") + host;
+  const key = (route === "gate" ? "d:" : "h:") + host;
   if (HOST_MODE) {
     const kept = recent.get(key);
     if (kept !== undefined && Date.now() - kept.at < 5000) {
@@ -544,8 +559,8 @@ async function resolvePublic(host, route) {
   }
   let addresses;
   let names = [host];
-  if (route === "doh" && DOH.length > 0) {
-    try { const found = await resolveDoh(host); addresses = found.addresses; names = found.names; } catch (error) {
+  if (route === "gate" && RESOLVERS.length > 0) {
+    try { const found = await resolveGate(host); addresses = found.addresses; names = found.names; } catch (error) {
       if (error && (error.message === "blocked_name" || error.message === "nxdomain")) throw error;
     }
   }

@@ -39,6 +39,9 @@ readonly SE_NODE=/usr/local/bin/node
 readonly SE_ALLOW_DIR=/var/lib/rovara-egress
 readonly SE_ALLOW_FILE=/var/lib/rovara-egress/egress-policy.json
 readonly SE_PROGRAM_BYTES_MIN=20000
+# The open-phase resolver (round 3, owner 2026-11-30): the two addresses of the Route 53 Resolver inbound endpoint in the separate resolver VPC (infra/lib/open-phase-resolver.ts; contracts egress-policy.ts EGRESS_RESOLVER_ADDRESSES, pinned by a test).
+# The gateway asks them for names the VPC DNS firewall refuses; the wall below lets the gateway's outer bridge send DNS to exactly these two addresses and to no other private address.
+readonly SE_OPEN_RESOLVERS="10.43.0.10 10.43.0.74"
 
 readonly SE_FIREWALL=/usr/local/libexec/rovara-container-firewall
 readonly SE_DAEMON_JSON=/etc/docker/daemon.json
@@ -237,7 +240,7 @@ se_walls() {
   for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8; do
     se_rule iptables DOCKER-USER -i rvx+ -d "$range" -j DROP || return 1
   done
-  for resolver in $(awk '$1=="nameserver"&&$2~/^[0-9.]+$/{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null); do
+  for resolver in $(awk '$1=="nameserver"&&$2~/^[0-9.]+$/{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null) $SE_OPEN_RESOLVERS; do
     for proto in udp tcp; do se_rule iptables DOCKER-USER -i rvx+ -d "$resolver" -p "$proto" --dport 53 -j RETURN || return 1; done
   done
   se_rule iptables INPUT -i rvx+ -j DROP || return 1
@@ -429,7 +432,7 @@ se_proxy_probe() {
 se_install_restore_unit() {
   { printf 'readonly SE_GATEWAY=%s SE_INNER_NET=%s SE_OUTER_NET=%s SE_INNER_IP=%s\n' "$SE_GATEWAY" "$SE_INNER_NET" "$SE_OUTER_NET" "$SE_INNER_IP"
     declare -f se_rule se_task_bridge se_walls se_gateway_running se_daemon_dns_is se_dropin_is se_allow_dir se_network_is se_port_isolation se_container_port_index se_restore_ports
-    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN"
+    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s SE_OPEN_RESOLVERS="%s"\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN" "$SE_OPEN_RESOLVERS"
     printf 'SE_DROPIN_WANT=%q\n' "$SE_DROPIN_WANT"
     printf 'se_daemon_dns_is || exit 1\n'
     printf 'se_dropin_is || exit 1\n'

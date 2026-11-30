@@ -16,6 +16,7 @@ import { NAT_EGRESS_ADDRESSES_OUTPUT } from "@agentx/contracts";
 import { declarePublicApiUrl, publicApiHostEntry } from "./public-api-url.js";
 import { AgentDnsFirewall, DNS_FIREWALL_CONTEXT_KEY, DNS_FIREWALL_MODE_OUTPUT, EGRESS_ALLOW_DOMAINS_CONTEXT_KEY, EGRESS_ALLOW_DOMAINS_OUTPUT, dnsFirewallMode, installAgentAllowDomains, parseExtraAllowDomains } from "./agent-dns-firewall.js";
 import { EgressAlarms, alertsTopicFromName } from "./egress-alarms.js";
+import { OPEN_PHASE_RESOLVER_CONTEXT_KEY, OpenPhaseResolver, openPhaseResolverEnabled } from "./open-phase-resolver.js";
 import { Ec2WorkerFoundation } from "./ec2-workers.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 
@@ -243,6 +244,19 @@ export class ProductionFoundationStack extends Stack {
       if (naming.env === undefined) {
         new CfnOutput(this, DNS_FIREWALL_MODE_OUTPUT, { value: firewallMode });
         if (extraAllowDomains.length > 0) new CfnOutput(this, EGRESS_ALLOW_DOMAINS_OUTPUT, { value: extraAllowDomains.join(",") });
+      }
+      // NETWORK-B slice 2 (round 3): the open-phase resolver, a separate VPC with a Resolver inbound endpoint that is NOT behind the firewall, peered with this VPC, for the egress gateway's lookups during Get ready and for a project's own
+      // hosts. Only where asked (`-c agentxOpenPhaseResolver=enabled`); absent, the template is unchanged. The install's own resolver and firewall are not touched.
+      if (openPhaseResolverEnabled(this.node.tryGetContext(OPEN_PHASE_RESOLVER_CONTEXT_KEY))) {
+        new OpenPhaseResolver(this, "OpenPhaseResolver", {
+          env: firewallEnv,
+          tags: (name) => resourceTags(name, naming),
+          workerVpcId: vpc.ref,
+          workerVpcCidr: AGENTX_PRODUCTION_VPC_CIDR,
+          workerRouteTableIds: privateRouteTables.map((routeTable) => routeTable.ref),
+          workerSubnetCidrs: privateCidrs,
+          availabilityZoneIds: configuration.availabilityZoneIds,
+        });
       }
       // The project list's id, for whatever keeps the approved project domains on it (the template never owns its contents).
       new CfnOutput(this, "ProjectAllowListId", { value: dnsFirewall.projectAllowListId });

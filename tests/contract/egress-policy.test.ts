@@ -2,7 +2,7 @@
 // and the typed reference of the gateway's name judgement.
 import { describe, expect, it } from "vitest";
 import {
-  EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, RESTRICTED_NO_HOSTS, aiProviderBlock, effectiveEgress, effectiveHosts, egressJudge, isBlockedAddress, isOpenBlockedName,
+  EGRESS_RESOLVER_ADDRESSES, EGRESS_RESOLVER_SUBNETS, EGRESS_RESOLVER_VPC_CIDR, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, RESTRICTED_NO_HOSTS, aiProviderBlock, effectiveEgress, effectiveHosts, egressJudge, isBlockedAddress, isOpenBlockedName,
   normalizeEgressPolicy, parsePolicyFile, policyFileOf, projectCovers, effectiveBlocked, EGRESS_REFUSALS, EGRESS_REFUSAL_WORDS, EGRESS_REFUSED_PORTS, RESTRICTED_BLOCKS_AI_PROVIDERS, type EgressPolicy,
 } from "../../packages/contracts/src/egress-policy.js";
 import { builtinModelCatalog } from "../../packages/contracts/src/model-catalog-rows.js";
@@ -50,9 +50,12 @@ describe("the open block list", () => {
     expect(egressJudge({ phase: "open", hosts: [], blocked: ["llm.example.org"] }, "other.example.org").allowed).toBe(true);
   });
 
-  it("the resolvers are two fixed public addresses with the name their certificate carries, on the standard path", () => {
-    expect(EGRESS_DOH_UPSTREAMS).toEqual([{ address: "1.1.1.1", name: "cloudflare-dns.com", path: "/dns-query" }, { address: "9.9.9.9", name: "dns.quad9.net", path: "/dns-query" }]);
-    for (const upstream of EGRESS_DOH_UPSTREAMS) expect(isBlockedAddress(upstream.address)).toBe(false);
+  it("the open-phase resolver is two fixed private addresses, one per zone, inside a /24 that is not the install's own range", () => {
+    expect(EGRESS_RESOLVER_VPC_CIDR).toBe("10.43.0.0/24");
+    expect(EGRESS_RESOLVER_SUBNETS).toEqual([{ cidr: "10.43.0.0/26", address: "10.43.0.10" }, { cidr: "10.43.0.64/26", address: "10.43.0.74" }]);
+    expect(EGRESS_RESOLVER_ADDRESSES).toEqual(["10.43.0.10", "10.43.0.74"]);
+    // The gateway never dials them (they are not public): they are DNS servers only.
+    for (const address of EGRESS_RESOLVER_ADDRESSES) expect(isBlockedAddress(address)).toBe(true);
     expect(METADATA_ADDRESS_BLOCK).toContain("169.254.169.254");
   });
 });
@@ -105,7 +108,7 @@ describe("the typed reference of the gateway's judgement (a sandbox's name, befo
   const restricted: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org", "*.corp-cdn.example.net", "assets.s3.us-east-2.amazonaws.com"] };
 
   it("open: every plain public name except the block list; looked up by the gateway itself", () => {
-    expect(egressJudge(OPEN, "anything.example.com")).toEqual({ allowed: true, route: "doh", kind: "open" });
+    expect(egressJudge(OPEN, "anything.example.com")).toEqual({ allowed: true, route: "gate", kind: "open" });
     expect(egressJudge(OPEN, "ghcr.io")).toMatchObject({ allowed: true });
     expect(egressJudge(OPEN, "bucket.s3.us-east-2.amazonaws.com")).toMatchObject({ allowed: true });
     for (const host of ["api.openai.com", "metadata.google.internal", "bedrock-runtime.us-east-1.amazonaws.com", "127.0.0.1", "169.254.169.254", "localhost", "a_b.example.com"]) expect(egressJudge(OPEN, host).allowed, host).toBe(false);
@@ -139,8 +142,8 @@ describe("the typed reference of the gateway's judgement (a sandbox's name, befo
 
   it("restricted: the base list is left to the host's resolver, the project's hosts go to the gateway's own, the registries and S3 stay denied", () => {
     expect(egressJudge(restricted, "registry.npmjs.org")).toEqual({ allowed: true, route: "host", kind: "base" });
-    expect(egressJudge(restricted, "tools.example.org")).toEqual({ allowed: true, route: "doh", kind: "project" });
-    expect(egressJudge(restricted, "a.corp-cdn.example.net")).toEqual({ allowed: true, route: "doh", kind: "project" });
+    expect(egressJudge(restricted, "tools.example.org")).toEqual({ allowed: true, route: "gate", kind: "project" });
+    expect(egressJudge(restricted, "a.corp-cdn.example.net")).toEqual({ allowed: true, route: "gate", kind: "project" });
     expect(egressJudge(restricted, "a.b.corp-cdn.example.net")).toMatchObject({ kind: "project" });
     // A wildcard is subdomains only, never the bare domain (which is then just a name for the host's resolver).
     expect(egressJudge(restricted, "corp-cdn.example.net")).toEqual({ allowed: true, route: "host", kind: "base" });

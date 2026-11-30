@@ -3,13 +3,11 @@
 import { createRequire } from "node:module";
 import dns from "node:dns";
 import http from "node:http";
-import https from "node:https";
 import net, { connect as netConnect, createServer as createNetServer, type Server } from "node:net";
 import { createSocket, type Socket as DgramSocket } from "node:dgram";
 import type { AddressInfo } from "node:net";
 import { connect as tlsConnect } from "node:tls";
-import { Duplex, Readable } from "node:stream";
-import { EventEmitter } from "node:events";
+import { Duplex } from "node:stream";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +15,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { EGRESS_GATEWAY_SOURCE } from "../../packages/contracts/src/egress-gateway-source.js";
 import { SANDBOX_REGISTRY_DENY, SANDBOX_S3_DENY } from "../../packages/contracts/src/sandbox-deny-domains.js";
-import { EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_MAX_MS, egressJudge, policyFileOf, type EgressPolicy } from "../../packages/contracts/src/egress-policy.js";
+import { EGRESS_OPEN_MAX_MS, egressJudge, policyFileOf, type EgressPolicy } from "../../packages/contracts/src/egress-policy.js";
 
 const scratch: string[] = [];
 const cleanup: Array<() => Promise<void> | void> = [];
@@ -40,7 +38,8 @@ interface Gateway {
   main(): Started[];
 }
 const NOW = Date.now();
-const baseConfig = (file: string, extra: Record<string, unknown> = {}) => ({ mode: "host", sandboxDenied: SANDBOX_REGISTRY_DENY, sandboxDeniedS3: SANDBOX_S3_DENY, policyFile: file, nets: { sandbox: "127.0.0.0/8", external: "10.9.9.0/24" }, ...extra });
+let activeResolvers: Array<{ address: string; port: number }> = [];
+const baseConfig = (file: string, extra: Record<string, unknown> = {}) => ({ mode: "host", resolvers: activeResolvers, sandboxDenied: SANDBOX_REGISTRY_DENY, sandboxDeniedS3: SANDBOX_S3_DENY, policyFile: file, nets: { sandbox: "127.0.0.0/8", external: "10.9.9.0/24" }, ...extra });
 
 async function load(config: Record<string, unknown>, environment: Record<string, string> = {}): Promise<Gateway> {
   const directory = await mkdtemp(join(tmpdir(), "gw-policy-"));
@@ -102,26 +101,25 @@ function dnsReply(request: Buffer, host: string, answer: Doh, table: Record<stri
   if (answer.wrongId === true) reply[0] = reply[0]! ^ 0xff;
   return reply;
 }
-function dohResolvers(table: Record<string, Doh>): Array<{ host: string; servername: string; path: string; name: string }> {
-  const calls: Array<{ host: string; servername: string; path: string; name: string }> = [];
-  const original = https.request;
-  (https as { request: unknown }).request = (options: { host: string; servername: string; path: string }, callback: (response: Readable & { statusCode: number }) => void) => {
-    const request = new EventEmitter() as EventEmitter & { end(message: Buffer): void; destroy(error?: Error): void };
-    request.destroy = (error?: Error) => { if (error) request.emit("error", error); };
-    request.end = (message: Buffer) => {
-      const asked = questionOf(message).name;
-      calls.push({ host: options.host, servername: options.servername, path: options.path, name: asked });
-      const answer = table[asked] ?? { nx: true };
-      setTimeout(() => {
-        if (answer.fail === true) { request.emit("error", new Error("no route")); return; }
-        const response = Readable.from([dnsReply(message, asked, answer, table)]) as Readable & { statusCode: number };
-        response.statusCode = answer.status ?? 200;
-        callback(response);
-      }, answer.delay ?? 0);
-    };
-    return request;
-  };
-  cleanup.push(() => { (https as { request: unknown }).request = original; });
+/**
+ * The open-phase resolver, replaced by a real DNS server on the loopback (the gateway asks it by UDP, as it asks the Route 53 inbound endpoint): `table` maps a name to what it answers. A name that is not in it is NXDOMAIN, `fail` is SERVFAIL, `delay` holds
+ * the answer. Every question is recorded. The gateway's configuration names it through `activeResolvers` (baseConfig).
+ */
+async function openResolver(table: Record<string, Doh>): Promise<Array<{ host: string; name: string }>> {
+  const calls: Array<{ host: string; name: string }> = [];
+  const server = createSocket("udp4");
+  await new Promise<void>((resolve) => { server.bind(0, "127.0.0.1", () => { resolve(); }); });
+  server.on("message", (message, remote) => {
+    const asked = questionOf(message).name;
+    calls.push({ host: remote.address === "127.0.0.1" ? "127.0.0.1" : remote.address, name: asked });
+    const answer = table[asked] ?? { nx: true };
+    setTimeout(() => {
+      const reply = answer.fail === true || answer.status !== undefined && answer.status !== 200 ? (() => { const refused = Buffer.from(message.subarray(0, questionOf(message).end)); refused.writeUInt16BE(0x8182, 2); return refused; })() : dnsReply(message, asked, answer, table);
+      server.send(reply, remote.port, remote.address);
+    }, answer.delay ?? 0);
+  });
+  activeResolvers = [{ address: "127.0.0.1", port: (server.address() as AddressInfo).port }];
+  cleanup.push(() => { activeResolvers = []; server.close(); });
   return calls;
 }
 
@@ -267,7 +265,7 @@ describe("a file the gateway cannot trust is closed, with no project hosts", () 
 describe("the name server follows the policy on the very next question", () => {
   it("open: an unlisted name is answered through the gateway's own resolver while the host resolver would refuse it; metadata, AI providers and bad answers are NXDOMAIN", async () => {
     const asked = hostResolver({});
-    const calls = dohResolvers({
+    const calls = await openResolver({
       "download.example.com": { a: ["93.184.216.34"] },
       "to-metadata.example.com": { a: ["169.254.169.254"] },
       "to-private.example.com": { a: ["10.1.2.3"] },
@@ -289,14 +287,14 @@ describe("the name server follows the policy on the very next question", () => {
     // The blocked names were never looked up anywhere: the policy refuses them first.
     expect(calls.map((call) => call.name)).not.toContain("metadata.google.internal");
     expect(calls.map((call) => call.name)).not.toContain("bedrock-runtime.us-east-1.amazonaws.com");
-    // Only the two fixed resolvers, by address, with the TLS name the certificate must carry.
-    expect(new Set(calls.map((call) => `${call.host}|${call.servername}|${call.path}`))).toEqual(new Set([`${EGRESS_DOH_UPSTREAMS[0]!.address}|${EGRESS_DOH_UPSTREAMS[0]!.name}|/dns-query`]));
+    // Only the configured open-phase resolver was asked, and only for the names that passed the policy.
+    expect(new Set(calls.map((call) => call.host))).toEqual(new Set(["127.0.0.1"]));
     expect(asked.filter((name) => name === "metadata.google.internal")).toEqual([]);
   });
 
   it("restricted: a project host and a wildcard subdomain go through the gateway's resolver, an unlisted name does not, and the base names are the host resolver's alone", async () => {
     const asked = hostResolver({ "registry.npmjs.org": ["104.16.1.1"] });
-    const calls = dohResolvers({ "tools.example.org": { a: ["198.51.101.7"] }, "a.corp-cdn.example.net": { a: ["198.51.101.8"] }, "unlisted.example.com": { a: ["93.184.216.34"] }, "corp-cdn.example.net": { a: ["198.51.101.9"] } });
+    const calls = await openResolver({ "tools.example.org": { a: ["198.51.101.7"] }, "a.corp-cdn.example.net": { a: ["198.51.101.8"] }, "unlisted.example.com": { a: ["93.184.216.34"] }, "corp-cdn.example.net": { a: ["198.51.101.9"] } });
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, RESTRICTED);
@@ -318,7 +316,7 @@ describe("the name server follows the policy on the very next question", () => {
 
   it("the switch is immediate: the next question after the file changes is judged under the new policy, both ways", async () => {
     hostResolver({});
-    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] }, "tools.example.org": { a: ["198.51.101.7"] } });
+    await openResolver({ "download.example.com": { a: ["93.184.216.34"] }, "tools.example.org": { a: ["198.51.101.7"] } });
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, OPEN);
@@ -335,7 +333,7 @@ describe("the name server follows the policy on the very next question", () => {
 
   it("a resolver that cannot be reached falls back to the host's resolver, which can only be stricter; a lying reply is refused", async () => {
     const asked = hostResolver({ "base.example.com": ["93.184.216.40"] });
-    dohResolvers({ "base.example.com": { fail: true }, "wrong.example.com": { wrongId: true, a: ["93.184.216.41"] }, "bad.example.com": { status: 503 } });
+    await openResolver({ "base.example.com": { fail: true }, "wrong.example.com": { wrongId: true, a: ["93.184.216.41"] }, "bad.example.com": { status: 503 } });
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, OPEN);
@@ -351,7 +349,7 @@ describe("the name server follows the policy on the very next question", () => {
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, OPEN);
-    const { udp } = await startHost(baseConfig(file, { doh: [] }));
+    const { udp } = await startHost(baseConfig(file, { resolvers: [] }));
     expect(await rcodeOf(udp, "tricky.example.com")).toBe(3);
     expect(await rcodeOf(udp, "ok.example.com")).toBe(0);
   });
@@ -414,7 +412,7 @@ describe("a tunnel opened under the open phase does not outlive it", () => {
 
   it("an open tunnel is cut within a second of the policy closing, a project host's tunnel survives it until it is no longer listed, a base name's is never judged", async () => {
     hostResolver({ "registry.npmjs.org": ["104.16.1.1"] });
-    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] }, "tools.example.org": { a: ["198.51.101.7"] } });
+    await openResolver({ "download.example.com": { a: ["93.184.216.34"] }, "tools.example.org": { a: ["198.51.101.7"] } });
     const dialed = fakeUpstream();
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
@@ -438,7 +436,7 @@ describe("a tunnel opened under the open phase does not outlive it", () => {
 
   it("a new connection after the switch is refused at the hello, with nothing dialled", async () => {
     hostResolver({});
-    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] } });
+    await openResolver({ "download.example.com": { a: ["93.184.216.34"] } });
     const dialed = fakeUpstream();
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
@@ -477,7 +475,7 @@ describe("a connection that is being set up while the policy changes is judged a
 
   it("TLS: the name is resolved slowly under `open`, the policy closes meanwhile: the hello is never sent upstream and the client is cut", async () => {
     hostResolver({});
-    dohResolvers({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
+    await openResolver({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
     const seen = fakeUpstream();
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
@@ -498,7 +496,7 @@ describe("a connection that is being set up while the policy changes is judged a
 
   it("port 80: a request judged under `open` whose lookup finishes after the policy closed is refused, and nothing is sent to the name", async () => {
     hostResolver({});
-    dohResolvers({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
+    await openResolver({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
     const requested: unknown[] = [];
     const original = http.request;
     (http as { request: unknown }).request = (...args: unknown[]) => { requested.push(args[0]); return original(...(args as Parameters<typeof original>)); };
@@ -615,7 +613,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
 describe("a kept lookup is judged again under the policy in force now (round 3, S2)", () => {
   it("a project host that is an alias for an AI provider is allowed while that is not blocked (restricted, setting off), and is refused at once when the open phase starts, though its answer is still kept", async () => {
     hostResolver({});
-    const calls = dohResolvers({ "tools.example.org": { cname: "api.openai.com" }, "api.openai.com": { a: ["104.18.1.1"] } });
+    const calls = await openResolver({ "tools.example.org": { cname: "api.openai.com" }, "api.openai.com": { a: ["104.18.1.1"] } });
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, RESTRICTED);
@@ -633,16 +631,16 @@ describe("a kept lookup is judged again under the policy in force now (round 3, 
 
   it("an alias for the company's own gateway host is refused in the open phase, fresh or kept", async () => {
     hostResolver({});
-    dohResolvers({ "innocent.example.com": { cname: "llm.company-gateway.example.org" }, "llm.company-gateway.example.org": { a: ["198.51.101.9"] } });
+    await openResolver({ "innocent.example.com": { cname: "llm.company-gateway.example.org" }, "llm.company-gateway.example.org": { a: ["198.51.101.9"] } });
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, { phase: "restricted", hosts: [], blocked: ["llm.company-gateway.example.org"] });
     const gateway = await load(baseConfig(file));
-    expect(await gateway.resolvePublic("innocent.example.com", "doh")).toEqual(["198.51.101.9"]);
+    expect(await gateway.resolvePublic("innocent.example.com", "gate")).toEqual(["198.51.101.9"]);
     writePolicy(file, { phase: "open", hosts: [], blocked: ["llm.company-gateway.example.org"] });
-    await expect(gateway.resolvePublic("innocent.example.com", "doh")).rejects.toThrow("blocked_name");
+    await expect(gateway.resolvePublic("innocent.example.com", "gate")).rejects.toThrow("blocked_name");
     const fresh = await load(baseConfig(file));
-    await expect(fresh.resolvePublic("innocent.example.com", "doh")).rejects.toThrow("blocked_name");
+    await expect(fresh.resolvePublic("innocent.example.com", "gate")).rejects.toThrow("blocked_name");
   });
 });
 
@@ -673,7 +671,7 @@ describe("the open phase's destinations are logged, and a flood of one kind of l
 
   it("every allowed destination is one line (host, port, phase and why it was let through), once per ten minutes for the same one; a base name in a normal step is not logged; nothing else is on the line", async () => {
     hostResolver({ "registry.npmjs.org": ["104.16.1.1"] });
-    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] }, "plain.example.com": { a: ["93.184.216.35"] }, "tools.example.org": { a: ["198.51.101.7"] } });
+    await openResolver({ "download.example.com": { a: ["93.184.216.34"] }, "plain.example.com": { a: ["93.184.216.35"] }, "tools.example.org": { a: ["198.51.101.7"] } });
     fakeUpstream();
     const directory = await folder();
     const file = join(directory, "egress-policy.json");

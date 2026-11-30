@@ -111,13 +111,17 @@ export function isAiProviderHost(host: string): boolean {
 export const EGRESS_OPEN_BLOCK: readonly string[] = [...METADATA_NAME_BLOCK, ...AI_PROVIDER_BLOCK];
 
 /**
- * The public resolvers the gateway asks over DNS-over-HTTPS (TCP 443, which the worker security group already allows) for names the VPC DNS firewall would refuse: the project's own addresses and everything in `open`. The VPC firewall is one
- * resolver for every project, so nothing is added to it. Fixed here (address and the TLS name its certificate must carry); nothing in a project, a payload or a sandbox can change them.
+ * The open-phase resolver (owner 2026-11-30: no third-party DNS; the same AWS infrastructure in beta and prod). Names the VPC DNS firewall would refuse (a project's own hosts, everything in the open phase) are asked, by the gateway container only,
+ * of a Route 53 Resolver INBOUND endpoint in a small separate VPC (`infra/lib/open-phase-resolver.ts`) that is peered with the install's VPC and has NO DNS firewall association: it answers any public name and logs every query. The install's own
+ * resolver and its firewall are untouched (one resolver for every project, Lambda and Fargate task: nothing widens), and a sandbox cannot reach the endpoint (it only reaches the gateway). The addresses are fixed here so no setting has to travel
+ * to the machines: the CDK creates the endpoint with exactly these, the gateway's configuration and the host's firewall rule (sandbox-egress.sh) use exactly these, and a test pins the three together.
  */
-export const EGRESS_DOH_UPSTREAMS: ReadonlyArray<{ readonly address: string; readonly name: string; readonly path: string }> = [
-  { address: "1.1.1.1", name: "cloudflare-dns.com", path: "/dns-query" },
-  { address: "9.9.9.9", name: "dns.quad9.net", path: "/dns-query" },
+export const EGRESS_RESOLVER_VPC_CIDR = "10.43.0.0/24";
+export const EGRESS_RESOLVER_SUBNETS: ReadonlyArray<{ readonly cidr: string; readonly address: string }> = [
+  { cidr: "10.43.0.0/26", address: "10.43.0.10" },
+  { cidr: "10.43.0.64/26", address: "10.43.0.74" },
 ];
+export const EGRESS_RESOLVER_ADDRESSES: readonly string[] = EGRESS_RESOLVER_SUBNETS.map((subnet) => subnet.address);
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 /** A plain public-style name: two or more labels, a last label with a letter (so 127.1 and 2130706433 are never names). */
@@ -252,10 +256,10 @@ export const EGRESS_PORT_WORDS = "Blocked by Rovara: this machine can only reach
  */
 export const RESTRICTED_BLOCKS_AI_PROVIDERS = false;
 
-export type EgressLookup = "host" | "doh";
+export type EgressLookup = "host" | "gate";
 export interface EgressVerdict {
   readonly allowed: boolean;
-  /** Where the name is looked up: the host's resolver (the VPC firewall's base list) or the gateway's own upstream. */
+  /** Where the name is looked up: the host's resolver (the VPC firewall's base list) or the gateway's own resolver path (the open-phase resolver). */
   readonly route?: EgressLookup;
   /** What let it through, for the live-tunnel sweep: `open`, a `project` host, or the `base` list (the host resolver decides). */
   readonly kind?: "open" | "project" | "base";
@@ -274,11 +278,11 @@ export function egressJudge(policy: EgressPolicy, host: string, options: { restr
   if (covers(METADATA_NAME_BLOCK, host)) return denied("metadata");
   const aiRefusal = policy.phase === "open" || (options.restrictedBlocksAi ?? RESTRICTED_BLOCKS_AI_PROVIDERS) ? aiRefusalOf(policy, host) : undefined;
   if (aiRefusal !== undefined) return denied(aiRefusal);
-  if (policy.phase === "open") return { allowed: true, route: "doh", kind: "open" };
+  if (policy.phase === "open") return { allowed: true, route: "gate", kind: "open" };
   if (covers(SANDBOX_REGISTRY_DENY, host)) return denied("registry");
   const exact = policy.hosts.includes(host);
   if (covers(SANDBOX_S3_DENY, host) && !exact) return denied("s3");
-  return exact || projectCovers(policy.hosts, host) ? { allowed: true, route: "doh", kind: "project" } : { allowed: true, route: "host", kind: "base" };
+  return exact || projectCovers(policy.hosts, host) ? { allowed: true, route: "gate", kind: "project" } : { allowed: true, route: "host", kind: "base" };
 }
 
 function aiRefusalOf(policy: EgressPolicy, host: string): EgressRefusal | undefined {
