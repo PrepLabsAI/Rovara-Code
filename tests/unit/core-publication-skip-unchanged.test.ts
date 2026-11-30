@@ -121,4 +121,18 @@ describe("a repository the task left as it was gets no pull request", () => {
     expect((await workspaceOperations(w.h.deps, task.workspaceId)).filter((operation) => operation.kind === "maintain")).toHaveLength(1);
     expect(task.workflow!.pullRequests!.map((pullRequest) => pullRequest.repositoryId)).toEqual(["repo0", "repo1"]);
   });
+
+  it("records the new repository's pull request after the first repository's was merged, and waits for its merge", async () => {
+    const w = await world(2, 1);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    await w.fixRound(["repo0", "repo1"]);
+    // A person merged repo0's pull request (which holds the earlier code) before repo1's is opened.
+    const before = await w.current();
+    await w.h.store.put({ item: toDocument({ ...before, workflow: { ...before.workflow!, pullRequests: before.workflow!.pullRequests!.map((pullRequest) => ({ ...pullRequest, state: "MERGED" as const })) } }) });
+    expect((await w.publishNext()).repository).toBe("repo1");
+    const task = await w.current();
+    expect(task.workflow!.blockReason).toBeUndefined();
+    expect(task.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    expect(task.workflow!.pullRequests!.map((pullRequest) => [pullRequest.repositoryId, pullRequest.state])).toEqual([["repo0", "MERGED"], ["repo1", "UNKNOWN"]]);
+  });
 });
