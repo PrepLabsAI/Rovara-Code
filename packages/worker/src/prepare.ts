@@ -539,15 +539,12 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     } finally {
       stateRemoved = await closeShellSession(setupSession);
     }
-    // SECRETS (M2): the shell's saved state holds every value a line exported; a group that held a project secret and could not remove it stops here (fail closed), as does a leak the secret guard found.
-    if (!stateRemoved && secrets.values().length > 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.state);
-    const setupLeak = secrets.leak();
-    if (setupLeak !== undefined) throw setupLeak;
+    assertSetupLeftNoSecret(secrets, stateRemoved);
     // The test commands are the second group: their own shell session, started clean (a test line that needs the virtual environment activates it itself, or on an earlier test line). After a failed setup in best
     // effort they are not run: they depend on the install.
     const readiness = setupFailure === undefined ? await runReadiness({ project, canonicalRoot, run, services }) : undefined;
     // The readiness runner turns an error into a result; a leak found by a check's scan is thrown here instead.
-    const leak = registrySession?.leak() ?? secrets.leak();
+    const leak = firstLeak(registrySession, secrets);
     if (leak !== undefined) throw leak;
     // VL-1: a readiness command runs code of the repository's as well, after the last check of the setup steps. A link it left to somewhere outside the workspace is refused here,
     // before anything is recorded as the result (a failed readiness included), and before the check history under `.agentx` is written.
@@ -603,6 +600,19 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     }
   }
 }
+
+/**
+ * SECRETS (M2): the shell's saved state holds every value a line exported; a setup group that held a project secret and could not remove its state file stops the preparation (fail closed), as does a leak the secret
+ * guard found.
+ */
+function assertSetupLeftNoSecret(secrets: ProjectSecretsInjection, stateRemoved: boolean): void {
+  if (!stateRemoved && secrets.values().length > 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.state);
+  const leak = secrets.leak();
+  if (leak !== undefined) throw leak;
+}
+
+/** The leak a registry session or the project secrets' guard found, the registry's first. */
+const firstLeak = (registrySession: RegistrySession | undefined, secrets: ProjectSecretsInjection): RegistryTokenLeakError | undefined => registrySession?.leak() ?? secrets.leak();
 
 /**
  * Meta repo lane A3: clones the meta repository (once; a resumed preparation finds it recorded) and materializes its knowledge paths. The repository entry is the request's, whose

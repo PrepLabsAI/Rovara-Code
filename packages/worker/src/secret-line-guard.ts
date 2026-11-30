@@ -74,3 +74,6 @@ export async function sweepSecretProcesses(exec: ContainerExec, id: string, proc
   }
   if (result.exitCode !== 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process);
 }
+
+/** The sweep, for a command that carried the marker (`id` is its value); a command with no marker has nothing to sweep. */
+export const sweepMarkedProcesses = async (exec: ContainerExec, id: string | undefined): Promise<void> => { if (id !== undefined) await sweepSecretProcesses(exec, id); };

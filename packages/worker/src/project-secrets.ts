@@ -111,10 +111,27 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
       if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.history);
       if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: changedSince, minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
     } catch (error) {
-      leaked ??= error instanceof ProjectSecretLeakError ? error : new ProjectSecretLeakError(error instanceof RegistryTokenLeakError ? SECRET_LEAK_WORDS.unfinished : SECRET_LEAK_WORDS.unfinished);
+      leaked ??= error instanceof ProjectSecretLeakError ? error : new ProjectSecretLeakError(SECRET_LEAK_WORDS.unfinished);
       throw leaked;
     }
     changedSince = started - 2_000;
+  };
+  /** The values the command names, or the refusal that stops it before anything runs. */
+  const valuesFor = async (wanted: readonly string[]): Promise<{ given: Record<string, string> } | { stop: CommandResult }> => {
+    if (wanted.length === 0) return { given: {} };
+    let answer: ProjectSecretsAnswer;
+    try { answer = await fetchOnce(); } catch { return { stop: refused(PROJECT_SECRETS_UNAVAILABLE_WORDS) }; }
+    const missing = wanted.filter((name) => answer.values[name] === undefined);
+    if (missing.length > 0) return { stop: refused(PROJECT_SECRET_WORDS.lineMissing(missing)) };
+    return { given: Object.fromEntries(wanted.map((name) => [name, answer.values[name]!])) };
+  };
+  /** What a command that ran with a value held leaves: a stop that could not be confirmed and a leak pass as themselves; otherwise the workspace is searched, then the result or the error is redacted. */
+  const settle = async (outcome: { result: CommandResult } | { error: unknown }, rootPath: string): Promise<CommandResult> => {
+    if ("error" in outcome && outcome.error instanceof RunnerKillUnconfirmedError) throw outcome.error;
+    if ("error" in outcome && outcome.error instanceof ProjectSecretLeakError) { leaked ??= outcome.error; throw outcome.error; }
+    await scan(rootPath);
+    if ("error" in outcome) throw redacted(outcome.error);
+    return { ...outcome.result, stdout: redactor.text(outcome.result.stdout), stderr: redactor.text(outcome.result.stderr) };
   };
   return {
     wrap(run) {
@@ -123,14 +140,8 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
         const wanted = command.secretNames ?? [];
         // Before the first fetch a command that names nothing is run as it is.
         if (wanted.length === 0 && seen.size === 0) return run(command, index, rootPath, session);
-        let given: Record<string, string> = {};
-        if (wanted.length > 0) {
-          let answer: ProjectSecretsAnswer;
-          try { answer = await fetchOnce(); } catch { return refused(PROJECT_SECRETS_UNAVAILABLE_WORDS); }
-          const missing = wanted.filter((name) => answer.values[name] === undefined);
-          if (missing.length > 0) return refused(PROJECT_SECRET_WORDS.lineMissing(missing));
-          given = Object.fromEntries(wanted.map((name) => [name, answer.values[name]!]));
-        }
+        const values = await valuesFor(wanted);
+        if ("stop" in values) return values.stop;
         // The repositories' history before the first command that runs with a value held, and the time files are looked at from.
         if (gitBaseline === undefined) {
           gitBaseline = await gitStates(resolve(rootPath));
@@ -139,13 +150,8 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
         const { secretNames: _names, ...plain } = command;
         void _names;
         let outcome: { result: CommandResult } | { error: unknown };
-        try { outcome = { result: await run({ ...plain, env: { ...(plain.env ?? {}), ...given, [SECRET_LINE_MARKER]: marker } }, index, rootPath, session) }; } catch (error) { outcome = { error }; }
-        // A stop that could not be confirmed: the command may still be running, so nothing is read or touched after it.
-        if ("error" in outcome && outcome.error instanceof RunnerKillUnconfirmedError) throw outcome.error;
-        if ("error" in outcome && outcome.error instanceof ProjectSecretLeakError) { leaked ??= outcome.error; throw outcome.error; }
-        await scan(rootPath);
-        if ("error" in outcome) throw redacted(outcome.error);
-        return { ...outcome.result, stdout: redactor.text(outcome.result.stdout), stderr: redactor.text(outcome.result.stderr) };
+        try { outcome = { result: await run({ ...plain, env: { ...(plain.env ?? {}), ...values.given, [SECRET_LINE_MARKER]: marker } }, index, rootPath, session) }; } catch (error) { outcome = { error }; }
+        return settle(outcome, rootPath);
       };
     },
     scrub: (text) => redactor.text(text),
