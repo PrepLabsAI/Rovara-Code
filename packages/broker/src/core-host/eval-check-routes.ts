@@ -87,14 +87,39 @@ async function recordAudit(input: HostedEvalCheckInput, event: { action: AuditEv
   await input.audit.record(record);
 }
 
+/** The project name in the path, or the one "project not found" for a name that does not decode or is not a project name. */
+function projectOf(raw: string): string {
+  let project: string;
+  try { project = decodeURIComponent(raw); } catch { throw notFound(); }
+  if (!EVAL_CHECK_PROJECT.test(project)) throw notFound();
+  return project;
+}
+
+/** Q1: confirm and approve an eval in one act. The audit record first; the confirm reads the person's live role again and the broker works the dollars out itself. */
+async function approveEval(input: HostedEvalCheckInput, project: string, standing: SetupRunStanding): Promise<BrokerResponse> {
+  const { flow, companyId, wiring } = input;
+  const approval = wiring.eval;
+  if (approval === undefined) throw agentXError("NOT_FOUND", EVAL_APPROVE_UNAVAILABLE);
+  if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);
+  const raw = bodyOf(input.request);
+  const personId = input.principal.personId;
+  const requestId = typeof (raw as { requestId?: unknown })?.requestId === "string" ? (raw as { requestId: string }).requestId : "";
+  await recordAudit(input, { action: "eval.approve_requested", eventId: `eval.approve:${companyId}:${project}:${personId}:${requestId || String(input.now())}`, project, details: { project, basis: standing.basis, requestId } });
+  const answer = await approveEvalThroughCheck({
+    store: flow.store, companyId, now: input.now, members: approval.approval.evalMembers, monthlyCap: approval.monthlyCap, readFile: approval.readFile,
+    latest: async (name) => await flow.projects.latest(name),
+    approve: (offer, principal) => approveEvalSpend(approval.approval, companyId, project, offer, principal),
+    ...(input.log === undefined ? {} : { log: (entry) => input.log?.({ ...entry }) }),
+  }, project, raw, input.principal as Principal);
+  return json(200, { project, state: answer.evalSpend?.state, ...(answer.evalSpend?.card === undefined ? {} : { perPr: answer.evalSpend.card.perPr, monthly: answer.evalSpend.card.monthly, carried: answer.evalSpend.card.carried === true }) });
+}
+
 /** One request on the hosted eval-check path (`isEvalCheckPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise<BrokerResponse> {
   try {
     const match = EVAL_CHECK_PATH.exec(input.path);
     if (match === null) throw routeNotServed();
-    let project: string;
-    try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
-    if (!EVAL_CHECK_PROJECT.test(project)) throw notFound();
+    const project = projectOf(match[1]!);
     const { flow, companyId, wiring } = input;
     const personId = input.principal.personId;
     let standing: SetupRunStanding;
@@ -111,22 +136,7 @@ export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise
       readerFor: async (repository) => { try { return await wiring.readerFor(companyId, repository); } catch { return undefined; } },
       ...(input.log === undefined ? {} : { log: (event, fields) => input.log?.({ event, ...fields }) }),
     };
-    if (match[2] !== undefined) {
-      // Q1: confirm and approve an eval in one act. The audit record first; the confirm reads the person's live role again and the broker works the dollars out itself.
-      const approval = wiring.eval;
-      if (approval === undefined) throw agentXError("NOT_FOUND", EVAL_APPROVE_UNAVAILABLE);
-      if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);
-      const raw = bodyOf(input.request);
-      const requestId = typeof (raw as { requestId?: unknown })?.requestId === "string" ? (raw as { requestId: string }).requestId : "";
-      await recordAudit(input, { action: "eval.approve_requested", eventId: `eval.approve:${companyId}:${project}:${personId}:${requestId || String(input.now())}`, project, details: { project, basis: standing.basis, requestId } });
-      const answer = await approveEvalThroughCheck({
-        store: flow.store, companyId, now: input.now, members: approval.approval.evalMembers, monthlyCap: approval.monthlyCap, readFile: approval.readFile,
-        latest: async (name) => await flow.projects.latest(name),
-        approve: (offer, principal) => approveEvalSpend(approval.approval, companyId, project, offer, principal),
-        ...(input.log === undefined ? {} : { log: (entry) => input.log?.({ ...entry }) }),
-      }, project, raw, input.principal as Principal);
-      return json(200, { project, state: answer.evalSpend?.state, ...(answer.evalSpend?.card === undefined ? {} : { perPr: answer.evalSpend.card.perPr, monthly: answer.evalSpend.card.monthly, carried: answer.evalSpend.card.carried === true }) });
-    }
+    if (match[2] !== undefined) return await approveEval(input, project, standing);
     if (input.request.method === "GET") return json(200, await evalCheckView(deps, { project, canManage: isManage(standing), repositories }));
     if (input.request.method !== "PUT") throw routeNotServed();
     if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);
