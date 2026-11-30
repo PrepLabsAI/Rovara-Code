@@ -119,12 +119,12 @@ describe("roles: who may connect, rotate, remove a project's provider", () => {
 
 describe("`link` is gone; an old link document reads as not set up", () => {
   /** What an old Code release wrote: a project source that is a link to the company's Bedrock source (no key of its own). */
-  async function withOldLink(provider: "bedrock" | "gemini" = "bedrock") {
+  async function withOldLink(provider: "bedrock" | "gemini" = "bedrock", linkId = "src_bdrlink") {
     const k = kit();
     await connect(k, PRODUCT_COMPANY_OWNER, 0, provider, secretFor(provider, "2"), admin);
     const company = [...k.table.rows.entries()].find(([key]) => key.endsWith("#doc#_company"))![1].item as { sources: Array<{ connectedAt: number; sourceId: string }> };
     const docKey = `${[...k.table.rows.keys()].find((key) => key.endsWith("#doc#_company"))!.replace("#doc#_company", "")}#doc#${WEB}`;
-    k.table.rows.set(docKey, { version: 1, item: { sources: [{ sourceId: "src_bdrlink", provider, connectedBy: maintainer.id, connectedAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, link: company.sources[0]!.sourceId, linkedAt: company.sources[0]!.connectedAt }], removed: [] } });
+    k.table.rows.set(docKey, { version: 1, item: { sources: [{ sourceId: linkId, provider, connectedBy: maintainer.id, connectedAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, link: company.sources[0]!.sourceId, linkedAt: company.sources[0]!.connectedAt }], removed: [] } });
     return k;
   }
   it("the store has no link or choices method", () => {
@@ -145,6 +145,24 @@ describe("`link` is gone; an old link document reads as not set up", () => {
     const view = await connect(k, WEB, 1, "bedrock", secretFor("bedrock", "3"));
     expect(view.sources).toMatchObject([{ sourceId: "src_bedrock", provider: "bedrock", hasKey: true, available: true }]);
     expect((await k.store.resolve(iss, cid, WEB, "bedrock"))).toMatchObject({ owner: WEB, sourceId: "src_bedrock" });
+  });
+  it("an old link written with the SAME source id as the project's own connect (old Cloud used src_bedrock for both) is replaced by it", async () => {
+    const k = await withOldLink("bedrock", "src_bedrock");
+    const view = await connect(k, WEB, 1, "bedrock", secretFor("bedrock", "3"));
+    expect(view.sources).toMatchObject([{ sourceId: "src_bedrock", provider: "bedrock", hasKey: true, available: true }]);
+    expect(view.sources).toHaveLength(1);
+    expect(await k.store.resolve(iss, cid, WEB, "bedrock")).toMatchObject({ owner: WEB, sourceId: "src_bedrock" });
+    // A legacy link of ANOTHER provider with that id is not dropped by this one (the id stays taken).
+    const g = await withOldLink("gemini", "src_bedrock");
+    expect(await code(connect(g, WEB, 1, "bedrock", secretFor("bedrock", "3")))).toBe("invalid");
+  });
+  it("a project cannot reuse the company's own Bedrock role (it is the agents' role): role_in_use, with words that say so", async () => {
+    const k = await withOldLink("bedrock");
+    const e = await connect(k, WEB, 1, "bedrock", secretFor("bedrock", "2")).then(() => undefined, (x: unknown) => x);
+    expect(e).toBeInstanceOf(ProductKeyError);
+    expect((e as ProductKeyError).code).toBe("role_in_use");
+    expect((e as ProductKeyError).message).toMatch(/another project|agents/);
+    expect((e as ProductKeyError).message).toMatch(/separate role for this project/);
   });
   it("an old link can be removed (it holds no key, so nothing is scheduled for deletion)", async () => {
     const k = await withOldLink("bedrock");

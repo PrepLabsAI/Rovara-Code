@@ -208,7 +208,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     return { row, target: { projectId: credential.projectId, location: credential.location }, token: minted.token };
   }
   /**
-   * Bedrock admission, before any hold: the project's own connection, or the company's one it links to (resolve), opened and parsed
+   * Bedrock admission, before any hold: the project's own connection (resolve answers only the project's own source), opened and parsed
    * as the store sealed it. Nothing is held or sent when it is missing or unreadable; the model and the operation are checked by the
    * guard against what the company picked.
    */

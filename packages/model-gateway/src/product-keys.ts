@@ -89,7 +89,7 @@ const MESSAGES: Record<ProductKeyErrorCode, string> = {
   refused: "The provider refused this key. Check it, then try again.",
   aws_too_open: "This AWS role would trust another Rovara company. Create it again from the setup steps, then test again.",
   aws_refused: "AWS refused Rovara for this role. Check the role ARN and the setup steps, then test again.",
-  role_in_use: "This AWS role is already connected to another Rovara company. Create a role for this company from the setup steps.",
+  role_in_use: "This AWS role is already connected somewhere else in Rovara (another company, your company's agents, or another project). Create a separate role for this project from the setup steps.",
 };
 /** Fixed words per code. Never echoes input, a key or a cause. */
 export class ProductKeyError extends Error { constructor(readonly code: ProductKeyErrorCode) { super(MESSAGES[code]); this.name = "ProductKeyError"; } }
@@ -627,9 +627,10 @@ export class ProductKeyStore {
     doc.removed = doc.removed.filter((r) => r.recoverUntil > now);
     // F1-d M2 (a): a source id inside its recovery window is refused BEFORE anything is written, so the document never freezes.
     if (doc.removed.some((r) => r.source.sourceId === sourceId)) throw new ProductKeyError("in_recovery");
-    if (doc.sources.some((s) => s.sourceId === sourceId) || doc.sources.length >= PRODUCT_MAX_SOURCES) throw new ProductKeyError("invalid");
-    // An old link record (no key of its own, read as not set up) never blocks the provider's own source: it is replaced by it.
+    // An old link record (no key of its own, read as not set up) never blocks the provider's own source, not even one with the same source id
+    // (the old Cloud wrote both as `src_bedrock`): it is replaced by it, BEFORE the id and count checks. Only a legacy link of THIS provider is dropped.
     doc.sources = doc.sources.filter((s) => !(s.link !== undefined && s.provider === provider));
+    if (doc.sources.some((s) => s.sourceId === sourceId) || doc.sources.length >= PRODUCT_MAX_SOURCES) throw new ProductKeyError("invalid");
     // One source per provider per project, so the product route never has to guess.
     if (owner !== PRODUCT_COMPANY_OWNER && doc.sources.some((s) => s.provider === provider)) throw new ProductKeyError("invalid");
   }
