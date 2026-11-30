@@ -60,6 +60,9 @@ export interface ProjectSecretsInjection {
   values(): readonly string[];
 }
 
+/** The injection a preparation was given, or one that serves nothing (a command that names secrets then does not run). */
+export const projectSecretsOrNone = (given: ProjectSecretsInjection | undefined): ProjectSecretsInjection => given ?? createProjectSecretsInjection({ names: [], provider: undefined });
+
 /**
  * `names`: every name any setup command asks for (fetched together, once, at the first command that needs one). `provider` absent: the install serves none, and a command that names secrets does not run.
  */

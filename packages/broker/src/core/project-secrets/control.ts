@@ -15,7 +15,7 @@ import {
 } from "@agentx/contracts";
 import {
   PROJECT_SECRETS_MAX, PROJECT_SECRET_AUDIT, isStandInValue, PROJECT_SECRET_WORDS, ProjectSecretDeleteRequestSchema, ProjectSecretPutRequestSchema,
-  type CodeAuditAction, type ProjectSecretStatus, type ProjectSecretsView,
+  type CodeAuditAction, type ProjectSecretPutRequest, type ProjectSecretStatus, type ProjectSecretsView,
 } from "@preplabsai/rovara-code-api";
 import { BEING_REMOVED_MESSAGE } from "../../connections/org-secrets.js";
 import type { RegistrySecretStore } from "../project-registries/company-registry-control.js";
@@ -95,15 +95,19 @@ export async function projectSecretsView(deps: Pick<ProjectSecretControlDeps, "s
   return { secrets, canEdit: deps.mayWrite };
 }
 
+/** The PUT body, strictly; a stand-in Rovara made up is never stored as a secret (it could be mistaken for a real value later). Fixed words, never the value. */
+function putBodyOf(raw: unknown): ProjectSecretPutRequest {
+  const parsed = ProjectSecretPutRequestSchema.safeParse(raw);
+  if (!parsed.success) throw agentXError("CONFIG_INVALID", parsed.error.issues.some((issue) => issue.path[0] === "value") ? W.valueInvalid : W.bodyInvalid);
+  if (isStandInValue(parsed.data.value)) throw agentXError("CONFIG_INVALID", W.standIn);
+  return parsed.data;
+}
+
 /** Sets or replaces one secret. Answers the name's status line. */
 export async function putProjectSecret(deps: ProjectSecretControlDeps, rawName: string, readBody: () => unknown): Promise<ProjectSecretStatus> {
   requireWrite(deps);
   const name = checkedName(rawName);
-  const parsed = ProjectSecretPutRequestSchema.safeParse(readBody());
-  if (!parsed.success) throw agentXError("CONFIG_INVALID", parsed.error.issues.some((issue) => issue.path[0] === "value") ? W.valueInvalid : W.bodyInvalid);
-  const body = parsed.data;
-  // A stand-in Rovara made up is never stored as a secret: it could be mistaken for a real value later.
-  if (isStandInValue(body.value)) throw agentXError("CONFIG_INVALID", W.standIn);
+  const body = putBodyOf(readBody());
   const { raw, row } = await readRow(deps, name);
   if (row !== undefined && row.requestId === body.requestId) return projectSecretStatus(name, row, deps.now());
   if (body.expectedRevision !== (row?.revision ?? 0)) throw agentXError("CHANGE_STALE", W.stale);

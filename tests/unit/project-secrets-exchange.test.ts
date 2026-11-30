@@ -95,7 +95,7 @@ describe("the project secrets route", () => {
   it("releases nothing for a line that is not the person's, however the record came to hold the declaration", async () => {
     const w = await world();
     const key = environmentRevisionKey(COMPANY, PROJECT, "api", w.saved.revision);
-    await w.store.update({ key, ops: [change.set("install", [{ text: "npm ci", source: { kind: "person" } }, { text: "node scripts/seed.js", source: { kind: "agent" }, secrets: ["STRIPE_KEY"] }] as unknown as JsonValue)] });
+    await w.store.update({ key, ops: [change.set("install", [{ text: "npm ci", source: { kind: "person" } }, { text: "node scripts/seed.js", source: { kind: "agent" }, secrets: ["STRIPE_KEY"] }])] });
     expect((await w.ask({ names: ["STRIPE_KEY"] })).statusCode).toBe(403);
     expect(w.reads).toEqual([]);
   });

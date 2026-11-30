@@ -2,7 +2,7 @@
 // the source decides (never the caller's); the digest of a record that names none is what it always was; and a task's setup commands carry the names (never a value) only for person-written lines.
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { canonicalJson, change, projectMetaKey, type JsonValue } from "@agentx/contracts";
+import { canonicalJson, change, projectMetaKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { environmentAtStart, secretNamesOfLine } from "../../packages/broker/src/core/environment/derive.js";
@@ -37,7 +37,7 @@ describe("saving a line that names secrets", () => {
     const first = await w.save({ expectedRevision: 0, install: [{ text: "npm ci" }, { text: "make seed" }], checks: [] });
     // The earlier revision's second line was written by something else (the Get ready session, say).
     const key = environmentRevisionKey(ORG, PROJECT, "api", first.revision);
-    await w.store.update({ key, ops: [change.set("install", [{ text: "npm ci", source: { kind: "person" } }, { text: "make seed", source: { kind: "agent" } }] as unknown as JsonValue)] });
+    await w.store.update({ key, ops: [change.set("install", [{ text: "npm ci", source: { kind: "person" } }, { text: "make seed", source: { kind: "agent" } }])] });
     const message = await refusal(w.save({ expectedRevision: 1, install: [{ text: "npm ci" }, { text: "make seed", secrets: ["STRIPE_KEY"] }], checks: [] }));
     expect(message).toBe(`CONFIG_INVALID: install.1.secrets: ${PROJECT_SECRET_WORDS.lineNotYours}`);
     expect(message).not.toContain("make seed");
@@ -51,7 +51,7 @@ describe("saving a line that names secrets", () => {
     const w = await world();
     await w.save({ expectedRevision: 0, install: [{ text: "make seed" }], checks: [] });
     const key = environmentRevisionKey(ORG, PROJECT, "api", 1);
-    await w.store.update({ key, ops: [change.set("install", [{ text: "make seed", source: { kind: "ci", file: "ci.yml" } }] as unknown as JsonValue)] });
+    await w.store.update({ key, ops: [change.set("install", [{ text: "make seed", source: { kind: "ci", file: "ci.yml" } }])] });
     const message = await refusal(w.save({ expectedRevision: 1, install: [{ text: "make seed", secrets: ["STRIPE_KEY"], source: { kind: "person" } }], checks: [] }));
     expect(message).toMatch(/^CONFIG_INVALID: /u);
   });
@@ -93,7 +93,7 @@ describe("what a task's setup commands carry", () => {
     expect(use.setup.map((command) => command.secretNames)).toEqual([undefined, ["STRIPE_KEY"], undefined]);
     expect(use.readiness).toEqual([]);
     // A record that holds a declaration on a line that is not the person's (written some other way) carries none.
-    await w.store.update({ key, ops: [change.set("install", [{ text: "npm ci", source: { kind: "person" } }, { text: "node seed.js", source: { kind: "agent" }, secrets: ["STRIPE_KEY"] }] as unknown as JsonValue)] });
+    await w.store.update({ key, ops: [change.set("install", [{ text: "npm ci", source: { kind: "person" } }, { text: "node seed.js", source: { kind: "agent" }, secrets: ["STRIPE_KEY"] }])] });
     expect((await environmentAtStart(w.store, ORG, PROJECT, [API])).setup.map((command) => command.secretNames)).toEqual([undefined, undefined]);
     expect(JSON.stringify(use)).not.toMatch(/sk_test/u);
   });

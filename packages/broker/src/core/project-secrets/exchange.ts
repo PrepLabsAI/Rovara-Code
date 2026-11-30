@@ -55,6 +55,30 @@ function requireRunningWholePrepare(operation: ProjectSecretsOperation, operatio
   }
 }
 
+/** The values that are set and the names that are not. A store fault is one fixed sentence. */
+async function readNames(context: ProjectSecretsExchangeContext, project: string, names: readonly string[]): Promise<{ values: Record<string, string>; missing: string[] }> {
+  const values: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const name of names) {
+    let value: string | undefined;
+    try { value = await context.read?.(context.companyId, project, name); } catch { throw unavailable(); }
+    if (value === undefined) missing.push(name); else values[name] = value;
+  }
+  return { values, missing };
+}
+
+/** Recorded before anything leaves; the record names the secrets, never a value. A release that cannot be recorded is refused. */
+async function recordRelease(context: ProjectSecretsExchangeContext, operation: ProjectSecretsOperation, input: { workspaceId: string; operationId: string }, released: { values: Record<string, string>; missing: string[] }): Promise<void> {
+  try {
+    await context.audit.record({
+      eventId: (context.newId ?? randomUUID)(), companyId: context.companyId, at: (context.now ?? (() => new Date()))().toISOString(),
+      actor: operation.requesterId === undefined ? { type: "system", id: "prepare" } : { type: "person", id: operation.requesterId },
+      action: PROJECT_SECRET_AUDIT.used, subject: { type: "project", id: operation.projectName },
+      details: { project: operation.projectName, names: Object.keys(released.values), ...(released.missing.length === 0 ? {} : { missing: released.missing }), workspaceId: input.workspaceId, operationId: input.operationId },
+    });
+  } catch { throw unavailable(); }
+}
+
 export async function exchangeProjectSecretsCore(context: ProjectSecretsExchangeContext, input: { grant: string | undefined; workspaceId: string; operationId: string; body: unknown }): Promise<{ values: Record<string, string>; missing: string[] }> {
   if (context.read === undefined) throw agentXError("FORBIDDEN", PROJECT_SECRETS_NOT_AVAILABLE);
   if (!input.grant) throw agentXError("FORBIDDEN", "repository grant is required");
@@ -70,22 +94,8 @@ export async function exchangeProjectSecretsCore(context: ProjectSecretsExchange
   const names = [...new Set(request.data.names)];
   if (names.some((name) => !declared.has(name))) return notCovered();
   if (!(await context.countRequest(input.workspaceId, input.operationId))) throw agentXError("FORBIDDEN", "project secrets were already given for this preparation");
-  const values: Record<string, string> = {};
-  const missing: string[] = [];
-  for (const name of names) {
-    let value: string | undefined;
-    try { value = await context.read(context.companyId, operation.projectName, name); } catch { throw unavailable(); }
-    if (value === undefined) missing.push(name); else values[name] = value;
-  }
-  // Recorded before anything leaves; the record names the secrets, never a value.
-  try {
-    await context.audit.record({
-      eventId: (context.newId ?? randomUUID)(), companyId: context.companyId, at: (context.now ?? (() => new Date()))().toISOString(),
-      actor: operation.requesterId === undefined ? { type: "system", id: "prepare" } : { type: "person", id: operation.requesterId },
-      action: PROJECT_SECRET_AUDIT.used, subject: { type: "project", id: operation.projectName },
-      details: { project: operation.projectName, names: Object.keys(values), ...(missing.length === 0 ? {} : { missing }), workspaceId: input.workspaceId, operationId: input.operationId },
-    });
-  } catch { throw unavailable(); }
+  const { values, missing } = await readNames(context, operation.projectName, names);
+  await recordRelease(context, operation, input, { values, missing });
   context.log?.({ component: "callbacks", event: "project_secrets.released", project: operation.projectName, count: Object.keys(values).length, missing: missing.length, workspaceId: input.workspaceId, operationId: input.operationId });
   return { values, missing };
 }
@@ -143,7 +153,7 @@ export function projectSecretsExchangeContext(input: {
 
 /** The route's whole answer: the exchange over this company's flow, the operation's grant as the proof, and no cache on the answer (it holds values). */
 export async function projectSecretsRoute(flow: Pick<TaskFlowDeps, "companyId" | "store" | "audit" | "now" | "log"> & { projectSecrets?: { read: NonNullable<ProjectSecretsExchangeContext["read"]> } | undefined }, grants: Pick<RepositoryGrantService, "inspect">, request: BrokerRequest, workspaceId: string, operationId: string, body: unknown): Promise<BrokerResponse> {
-  const context = projectSecretsExchangeContext({ companyId: flow.companyId as OrgId, store: flow.store, read: flow.projectSecrets?.read, inspectGrant: (grant) => grants.inspect(grant), audit: flow.audit, now: flow.now, log: flow.log });
+  const context = projectSecretsExchangeContext({ companyId: flow.companyId, store: flow.store, read: flow.projectSecrets?.read, inspectGrant: (grant) => grants.inspect(grant), audit: flow.audit, now: flow.now, log: flow.log });
   const answer = await exchangeProjectSecretsCore(context, { grant: request.headers["x-agentx-repository-grant"], workspaceId, operationId, body });
   return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(answer) };
 }

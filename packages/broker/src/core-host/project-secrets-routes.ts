@@ -57,24 +57,39 @@ function bodyOf(request: BrokerRequest): unknown {
   try { return JSON.parse(request.body) as unknown; } catch { throw agentXError("CONFIG_INVALID", PROJECT_SECRET_WORDS.bodyInvalid); }
 }
 
+const notFound = (): AgentXError => agentXError("NOT_FOUND", NOT_FOUND);
+const unavailable = (): AgentXError => agentXError("RUNTIME_UNAVAILABLE", PROJECT_SECRET_WORDS.unavailable);
+
+/** The project and the optional secret name from the path; a malformed one is the same 404 as a missing project. */
+function targetOf(path: string): { project: string; name: string | undefined } {
+  const match = SECRETS_PATH.exec(path);
+  if (match === null) throw routeNotServed();
+  let project: string;
+  let name: string | undefined;
+  try { project = decodeURIComponent(match[1]!); name = match[2] === undefined ? undefined : decodeURIComponent(match[2]); } catch { throw notFound(); }
+  if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw notFound();
+  return { project, name };
+}
+
+/** The person's live standing on the project, and the project itself in this company: anyone with no role, and any missing project, read the same. */
+async function admit(input: HostedProjectSecretsInput, project: string): Promise<SetupRunStanding> {
+  let standing: SetupRunStanding;
+  try { standing = await input.wiring.standing(input.principal.personId, input.companyId, project); } catch { throw unavailable(); }
+  // Anything but a manage or view standing is no standing: read as none (never as manage).
+  if (standing?.access !== "manage" && standing?.access !== "view") throw notFound();
+  let latest;
+  try { latest = await input.flow.projects.latest(project); } catch { throw unavailable(); }
+  if (latest === undefined) throw notFound();
+  return standing;
+}
+
 /** One request on the project secrets path (`isProjectSecretsPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedProjectSecrets(input: HostedProjectSecretsInput): Promise<BrokerResponse> {
   try {
-    const match = SECRETS_PATH.exec(input.path);
-    if (match === null) throw routeNotServed();
-    let project: string;
-    let name: string | undefined;
-    try { project = decodeURIComponent(match[1]!); name = match[2] === undefined ? undefined : decodeURIComponent(match[2]); } catch { throw agentXError("NOT_FOUND", NOT_FOUND); }
-    if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw agentXError("NOT_FOUND", NOT_FOUND);
+    const { project, name } = targetOf(input.path);
     const { companyId, flow, wiring } = input;
     const personId = input.principal.personId;
-    let standing: SetupRunStanding;
-    try { standing = await wiring.standing(personId, companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", PROJECT_SECRET_WORDS.unavailable); }
-    // Anything but a manage or view standing is no standing: read as none (never as manage).
-    if (standing?.access !== "manage" && standing?.access !== "view") throw agentXError("NOT_FOUND", NOT_FOUND);
-    let latest;
-    try { latest = await flow.projects.latest(project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", PROJECT_SECRET_WORDS.unavailable); }
-    if (latest === undefined) throw agentXError("NOT_FOUND", NOT_FOUND);
+    const standing = await admit(input, project);
     const deps: ProjectSecretControlDeps = {
       store: flow.store, companyId, project, env: wiring.env, secrets: wiring.secrets, now: input.now, personId, mayWrite: standingMay(standing, "project.secrets.write"), via: "form",
       record: async (action: CodeAuditAction, requestId: string, details: JsonObject) => {
@@ -92,7 +107,7 @@ export async function routeHostedProjectSecrets(input: HostedProjectSecretsInput
       default: throw routeNotServed();
     }
   } catch (error) {
-    if (error instanceof AgentXError) return errorAnswer(error.code === "PROJECT_NOT_FOUND" ? agentXError("NOT_FOUND", NOT_FOUND) : error);
-    return errorAnswer(agentXError("RUNTIME_UNAVAILABLE", PROJECT_SECRET_WORDS.unavailable));
+    if (error instanceof AgentXError) return errorAnswer(error.code === "PROJECT_NOT_FOUND" ? notFound() : error);
+    return errorAnswer(unavailable());
   }
 }

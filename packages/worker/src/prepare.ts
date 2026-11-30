@@ -37,7 +37,7 @@ import { assertWorkspaceReset } from "./workspace-quarantine.js";
 import { RunnerKillUnconfirmedError, runCollected, type CollectedProcess } from "./collected-process.js";
 import { describeCommandFailure } from "./command-failure.js";
 import { FRESH_RUN_FLOOR_SECONDS, SetupBudget, outcomeFailureOf, passingKeys, passingReadiness, setupOutcomeOf, type BestEffortOptions } from "./prepare-best-effort.js";
-import { createProjectSecretsInjection, type ProjectSecretsInjection } from "./project-secrets.js";
+import { projectSecretsOrNone, type ProjectSecretsInjection } from "./project-secrets.js";
 import { closeShellSession, groupLimitSeconds, newShellSession, type ShellSession } from "./shell-session.js";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { evaluateReadiness, type CommandResult } from "./readiness.js";
@@ -381,7 +381,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   // A crashed preparation may have left a registry config (and a token) behind: removed before anything else runs.
   await removeLeftoverRegistryConfigs(canonicalRoot);
   let registrySession: RegistrySession | undefined;
-  const secrets = options.projectSecrets ?? createProjectSecretsInjection({ names: [], provider: undefined });
+  const secrets = projectSecretsOrNone(options.projectSecrets);
   let services: PrepareServices | undefined;
   const hostArchitecture = options.hostArchitecture ?? process.arch;
   let manifest = await loadOrCreateManifest(

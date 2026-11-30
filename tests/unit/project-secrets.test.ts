@@ -79,7 +79,7 @@ async function world(options: Options = {}) {
     const company = input.company ?? COMPANY_A;
     const answer = await routeHostedProjectSecrets({
       request: { method, path, headers: {}, body: input.raw ?? (input.body === undefined ? "" : JSON.stringify(input.body)) }, path,
-      principal: { companyId: company, personId: PERSON, displayName: "x", roles: [], provider: "test" } as never, companyId: company, flow: flow as never,
+      principal: { companyId: company, personId: PERSON, displayName: "x", roles: [], provider: "test" }, companyId: company, flow: flow as never,
       wiring: { env: ENV, secrets: secrets.store, standing: async () => { if (standing instanceof Error) throw standing; return standing; } }, audit, now: () => clock,
     });
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Body, text: answer.body, headers: answer.headers };
@@ -396,7 +396,7 @@ describe("what no route can do", () => {
     const w = await world();
     await w.put("STRIPE_KEY", CANARY);
     expect((await w.call("GET", w.base())).status).toBe(404);
-    const status = (await w.list()).body["secrets"][0];
+    const status = ((await w.list()).body["secrets"] as Array<Record<string, unknown>>)[0]!;
     expect(Object.keys(status).sort()).toEqual(["name", "revision", "setAt", "setBy", "state"]);
   });
 });

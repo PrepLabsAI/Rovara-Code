@@ -112,8 +112,8 @@ describe("a command that cannot have what it asked for does not run", () => {
 describe("asking the broker", () => {
   const invocation = { workspaceId: "w1", operationId: "o1", payload: { repositoryGrant: "grant-1" } } as never;
   it("posts the names to the preparation's own route with its grant, and nothing else", async () => {
-    const send = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ values: { STRIPE_KEY: STRIPE }, missing: [] }), { status: 200 }));
-    const got = await createProjectSecretsProvider({ controlPlaneUrl: "https://core.example/", invocation, fetchImplementation: send as never })(["STRIPE_KEY"]);
+    const send = vi.fn((...args: [string, RequestInit]) => Promise.resolve(new Response(JSON.stringify({ values: { STRIPE_KEY: STRIPE }, missing: [] }), { status: args.length > 0 ? 200 : 500 })));
+    const got = await createProjectSecretsProvider({ controlPlaneUrl: "https://core.example/", invocation, fetchImplementation: send as unknown as typeof fetch })(["STRIPE_KEY"]);
     expect(got).toStrictEqual({ values: { STRIPE_KEY: STRIPE }, missing: [] });
     expect(send.mock.calls[0]?.[0]).toBe("https://core.example/v1/internal/workspaces/w1/operations/o1/project-secrets");
     const init = send.mock.calls[0]?.[1] as RequestInit;
