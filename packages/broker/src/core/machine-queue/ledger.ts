@@ -197,10 +197,13 @@ export function claimItems(row: WaitRow, now: number): TransactItem[] {
   ];
 }
 
-/** The steps that take a run out of line without a grant (it was closed, or its time ran out): the row must still be there. A claimed row already left the counters when it was claimed, so only its row goes. */
+/**
+ * The steps that take a run out of line without a grant (it was closed, or its time ran out): the row must still be there. A claimed row already left the counters when it was claimed, so only its row goes.
+ * A leave that read the row unclaimed also needs it to still be unclaimed: a claim that landed since already took the counters down, so this leave fails and is read again (and then deletes only the row).
+ */
 export function leaveItems(row: WaitRow): TransactItem[] {
   return [
-    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: whileInLine(row) },
+    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: row.expiring === undefined ? when.and(whileInLine(row), when.notExists("expiring")) : whileInLine(row) },
     ...(row.expiring === undefined ? leaveCounters(row) : []),
   ];
 }
