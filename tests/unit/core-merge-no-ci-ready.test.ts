@@ -95,7 +95,9 @@ describe("what the card and the Check say", () => {
     expect(M.draftNoCi).not.toMatch(/code host/iu);
     const hosted = mergeReadiness(input(facts({ ci: "none" }), { requirePassingCi: true }));
     expect(hosted).toEqual({ ready: false, message: M.noCi });
-    expect(M.noCi).toContain(NO_CI_OWN_CHECKS_WORDS);
+    // Round 2: with no CI and nothing recorded of Rovara's own checks, the refusal says exactly that (a pass of Rovara's own checks is what lets a person press Merge there).
+    expect(M.noCi.startsWith(CI_STATE_WORDS.none)).toBe(true);
+    expect(M.noCi).toContain("own checks and reviews");
     expect(M.noCi).not.toBe(M.checks);
     expect(NO_CI_OWN_CHECKS_WORDS.startsWith(CI_STATE_WORDS.none)).toBe(true);
     for (const words of [M.draftNoCi, M.noCi]) expect(words).not.toMatch(/Checks.*access|org owner/iu);

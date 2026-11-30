@@ -17,12 +17,13 @@ describe("hosted reviewer authority", () => {
     }
     expect(await reviewerAuthority({ companyId: A, offered: async () => { throw new Error("private-canary"); } })).toBeUndefined();
   });
-  it("reads only the task company's autonomy and asks on unknown, malformed or failed reads", async () => {
+  it("reads only the task company's autonomy and asks on unknown, malformed or failed reads, and takes the default where nothing was ever saved", async () => {
     const h = createHarness();
     await h.store.put({ item: { ...agentGuardrailsKey(A), revision: 1, guardrails: JSON.parse(JSON.stringify({ ...DEFAULT_AGENT_GUARDRAILS, maxAutonomy: "prepare" })) as JsonValue } });
     await h.store.put({ item: { ...agentGuardrailsKey(B), revision: 1, guardrails: JSON.parse(JSON.stringify({ ...DEFAULT_AGENT_GUARDRAILS, maxAutonomy: "suggest" })) as JsonValue } });
+    // Never saved (revision 0): the stored default document, `prepare` (MARK-READY round 2, owner 2026-11-30), not an unreadable setting.
     const absent = hostedAutonomy({ store: createHarness().store, companyId: A });
-    expect(await absent({ companyId: A } as never)).toEqual({ autonomy: "suggest", unreadable: true });
+    expect(await absent({ companyId: A } as never)).toEqual({ autonomy: "prepare" });
     const autonomy = hostedAutonomy({ store: h.store, companyId: A });
     expect(await autonomy({ companyId: A } as never)).toEqual({ autonomy: "prepare" });
     expect(await autonomy({ companyId: B } as never)).toEqual({ autonomy: "suggest", noCompany: true });

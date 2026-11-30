@@ -340,6 +340,11 @@ export function isCiFixBlockReason(reason: string | undefined): boolean {
     || CI_EVIDENCE_BLOCK_PREFIXES.some((prefix) => reason.startsWith(prefix)));
 }
 
+/** The CI-fix blocks a person's Retry lets Rovara go on from (it waited to be told, the rounds are used up, or a round changed nothing); the marked-check blocks of `CI_EVIDENCE_BLOCK_PREFIXES` need a person's own look. */
+export function isCiFixRetryReason(reason: string | undefined): boolean {
+  return reason !== undefined && (reason.startsWith(CI_FIX_ASK_PREFIX) || reason.startsWith(CI_FIX_STOP_PREFIX) || reason.startsWith(CI_FIX_UNRELATED_PREFIX));
+}
+
 // ---- keeping the branch up to date (Plan 6 Task 17)
 
 /** What the owner reads when the base branch changed CI workflow files and GitHub refused Rovara's push of the merge (the App has no `workflows` permission). */
@@ -349,13 +354,17 @@ export const BRANCH_CONFLICT_STOP_PREFIX = "The branch still conflicts with ";
 export function branchConflictStopMessage(base: string): string {
   return `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"} after ${String(CONFLICT_ROUNDS_MAX)} tries. Resolve it on GitHub or close the task.`;
 }
-/** What the owner reads when the branch conflicts and Rovara is set to suggest: it waits to be told to go on (Retry), or the owner updates the branch on GitHub. */
-export const BRANCH_CONFLICT_ASK_PREFIX = "The branch conflicts with ";
+/**
+ * What the owner reads when the branch conflicts and Rovara is set to suggest: the question and the button that answers it ("Fix conflict": Retry, pressed by a person, lets Rovara resolve it). The words before
+ * round 2 of MARK-READY (`BRANCH_CONFLICT_ASK_LEGACY_PREFIX`) are still read as this ask, so a task blocked with them keeps its button.
+ */
+export const BRANCH_CONFLICT_ASK_PREFIX = "This pull request conflicts with ";
+export const BRANCH_CONFLICT_ASK_LEGACY_PREFIX = "The branch conflicts with ";
 export function branchConflictAskMessage(base: string): string {
-  return `${BRANCH_CONFLICT_ASK_PREFIX}${ciCheckName(base) || "the base branch"}. Rovara is set to suggest, so it won't change the branch on its own. Retry to let it resolve the conflict, or update the branch on GitHub.`;
+  return `${BRANCH_CONFLICT_ASK_PREFIX}${ciCheckName(base) || "the base branch"}. Fix it?`;
 }
 export function isBranchConflictAskReason(reason: string | undefined): boolean {
-  return reason !== undefined && reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX);
+  return reason !== undefined && (reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX) || reason.startsWith(BRANCH_CONFLICT_ASK_LEGACY_PREFIX));
 }
 /** How many times a merge of the base may fail on the same head before Rovara stops and tells the owner (instead of trying again every day). */
 export const SYNC_FAILURES_MAX = 2;
@@ -600,7 +609,7 @@ export const MERGE_NOT_READY_MESSAGES = {
   /** MARK-READY: a draft that has no CI to wait for. Rovara takes it out of draft itself once its own checks and reviews pass (not at autonomy "suggest", not while a hold applies); until then, or for good, a person may mark it ready on GitHub. */
   draftNoCi: `${NO_CI_OWN_CHECKS_WORDS} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
   /** MARK-READY: a ready pull request with no CI, where Merge needs a CI pass (the hosted Merge button): say what is true instead of "Checks haven't passed". */
-  noCi: `${NO_CI_OWN_CHECKS_WORDS} Rovara only merges after a CI pass: merge it on GitHub if you are happy with it.`,
+  noCi: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews haven't all passed on the latest code, so Rovara can't merge it.`,
   /** TE-B2: the checks could not be read for a whole wait. Rovara always reads CI before merging (there is no setting to skip it), so the two ways out are a Checks grant on the GitHub app, or merging on GitHub. Cloud adds the link. */
   ciNotReadable: "Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.",
   /** TE-B5: a required check has not reported. */

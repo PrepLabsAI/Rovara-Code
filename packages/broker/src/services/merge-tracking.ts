@@ -21,8 +21,8 @@ import { collectTrackedFeedback } from "../core/pr-feedback/service.js";
 //
 // Nothing here names a provider; the code host is whatever the repository's record names, and a host that cannot read a merge (`mergeObservation`) is simply never seen merged.
 import {
-  OrgIdSchema, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, queryAll, when,
-  type Condition, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
+  OrgIdSchema, agentXError, companyScoped, blockWorkflow, INDEX_EXPIRY_ATTRIBUTE, TRACKING_GATE_SECONDS, TRACKING_HEARTBEAT_MINUTES, change, hostRateLimitRetryAt, observeWorkflowPullRequest, queryAll, when,
+  type Autonomy, type Condition, type OrgId, type ReadBudget, type RegistryView, type TransactItem, type UpdateOp, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { SWEEP_INTERVAL_MS, type MergeRecoveryResult } from "../core/merge/budget.js";
 import type { RepositoryResolver } from "../core/merge/host-port.js";
@@ -277,6 +277,21 @@ export interface MergeTrackingService {
   tierChecks(): Promise<number>;
 }
 
+/**
+ * MARK-READY round 2: the autonomy the merge-tracking deciders read, from the flow's own reader (an install that gives the flow none leaves them at `prepare`). A setting that could not be read fails the pass (it is tried
+ * again): a failed read must neither start paid work nor ask a person a question their setting never raised.
+ */
+function trackingAutonomy(flow: TaskFlowDeps): (task: MergeTask) => Promise<Autonomy> {
+  return async (task) => {
+    if (flow.autonomy === undefined) return "prepare";
+    const record = await readTask(flow, task.taskId);
+    if (record === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "the task's autonomy could not be read");
+    const found = await flow.autonomy(record);
+    if (found.unreadable === true || found.noCompany === true) throw agentXError("RUNTIME_UNAVAILABLE", "the company's autonomy could not be read");
+    return found.autonomy;
+  };
+}
+
 export function createMergeTrackingService(options: MergeTrackingServiceOptions): MergeTrackingService {
   const { flow, registry, companyId, milestones, now, people, settings } = options;
   if (!OrgIdSchema.safeParse(companyId).success) throw new Error("the merge tracking company is invalid");
@@ -313,6 +328,8 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     },
     sendFeedbackReplies: sendPrFeedbackReplies,
     ...(options.ciMode === undefined ? {} : { ciMode: options.ciMode }),
+    // MARK-READY round 2: the deciders (CI fix, conflict, sync, feedback, ready for review) follow the company's guardrails exactly as the flow's own autonomy reader does.
+    autonomy: trackingAutonomy(flow),
     ...(options.ciEvidence === undefined ? {} : { ciEvidence: options.ciEvidence }),
     ...(options.reportParser === undefined ? {} : { reportParser: options.reportParser }),
     settings, milestones, timeline, people, links: storeLinkedChangeRequests(store),

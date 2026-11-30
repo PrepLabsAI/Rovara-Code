@@ -1,7 +1,8 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, agentXError, when, type TransactItem } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { dispatchRowItem } from "./dispatch-rows.js";
@@ -34,6 +35,34 @@ async function requireRoomForOwnerRetry(deps: TaskFlowDeps, task: TaskRecord, au
   await requireRoomUnderCap({ roundCap: async (current) => { const limitUsd = await taskCapUsd(current); return limitUsd === undefined ? undefined : { limitUsd, spentUsd: await taskSpendUsd(current.taskId) }; } }, task);
 }
 
+/**
+ * A block at the merge wait that a person's press lets Rovara go on from; false when the block is not one of them.
+ * - The push of an approved fix to the open pull request stopped (its head moved, the push was refused): the fix is still the reviewed one, so it is due again, and the push checks the head again first.
+ * - MARK-READY round 2: Rovara asked before changing the branch (it conflicts, or a CI fix waited for a person) or gave up bringing it up to date: the workflow waits for the merge again with the go-ahead for the heads
+ *   the open pull requests hold now, and the tracking pass is woken so the round starts at once (it decides again, whatever the autonomy, for those heads).
+ */
+async function retryAtMergeWait(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, now: string, by: string | undefined): Promise<boolean> {
+  if (workflow.stage !== "WAIT_FOR_MERGE") return false;
+  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) {
+    const { blockReason: _reason, pullRequestUpdateFailure: _failure, ...open } = workflow;
+    void _reason; void _failure;
+    const due = WorkflowSnapshotSchema.parse({ ...open, revision: workflow.revision + 1, stage: "PULL_REQUEST", state: "READY", updatedAt: now });
+    if (!(await commitWorkflow(deps, task, due, [dispatchRowItem(deps, task.taskId, due.revision, "PUBLISH", now, now, undefined, undefined, undefined, by)]))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
+    await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: due.revision, kind: "PUBLISH" });
+    return true;
+  }
+  if (!workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
+  let again: WorkflowSnapshot;
+  try { again = isCiFixRetryReason(workflow.blockReason) ? retryWorkflowCiFix(workflow, now) : retryWorkflowBranchSync(workflow, now); }
+  catch (error) {
+    if (error instanceof WorkflowTransitionError) throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
+    throw error;
+  }
+  if (!(await commitWorkflow(deps, task, again, []))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
+  await wakeMergeTrackingForPerson(deps.store, task.taskId, deps.now?.().getTime() ?? Date.now());
+  return true;
+}
+
 export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
@@ -60,15 +89,7 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
     if (result === "STALE" || result === "WAITING") throw agentXError("CONFIG_INVALID", result === "WAITING" ? "The workspace is not ready yet. Try again in a moment." : NOTHING_TO_RETRY_STEP);
     return;
   }
-  // The push of an approved fix to the open pull request stopped (its head moved, the push was refused): the fix is still the reviewed one, so it is due again, and the push checks the head again first.
-  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) {
-    const { blockReason: _reason, pullRequestUpdateFailure: _failure, ...open } = workflow;
-    void _reason; void _failure;
-    const due = WorkflowSnapshotSchema.parse({ ...open, revision: workflow.revision + 1, stage: "PULL_REQUEST", state: "READY", updatedAt: now });
-    if (!(await commitWorkflow(deps, task, due, [dispatchRowItem(deps, taskId, due.revision, "PUBLISH", now, now, undefined, undefined, undefined, by)]))) throw agentXError("CONFIG_INVALID", "The task changed while you were retrying. Read it again.");
-    await runDispatchRow(deps, { taskId, workflowRevision: due.revision, kind: "PUBLISH" });
-    return;
-  }
+  if (await retryAtMergeWait(deps, task, workflow, now, by)) return;
   if (workflow.stage !== "UNDERSTAND" && workflow.stage !== "PLAN" && workflow.stage !== "PLAN_CRITIQUE" && workflow.stage !== "IMPLEMENT") throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
   const { blockReason: _blockReason, ...rest } = workflow;
   void _blockReason;

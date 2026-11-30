@@ -4,7 +4,7 @@
 //   - the task as the core reads it (`mergeTaskOf`; another company's task reads as absent), the project's pinned repository on the registry's code host (the company's own resolver; another company's asks
 //     resolve nothing), the base branch from Rovara's own pull request record (never GitHub's word), the linked pull requests, the people's code-host accounts (identity), the project's merge rules, the
 //     company's milestones and session lines, and the validated CI mode reader of the runtime;
-//   - `requirePassingCi`: the checks must have passed ("no CI" never shows the button: owner, DEC 254zzz104);
+//   - `requirePassingCi`: the checks must have passed; "no CI" shows the button only where Rovara's own checks and reviews passed on this code (owner, DEC 254zzz104, changed 2026-11-30: MARK-READY round 2);
 //   - a branch the host needs up to date makes the tracking row due now (the sync slot), as tracking's own wake.
 //   - the second review's merge wait (the task's second opinion and the owner's acknowledgements), and the merge order from the task's own repository edges (the company-bound evidence store);
 //   - while the install has a company rules service (the policy hook), nothing is built: that service is asked only at an approver's verdict, which a website press does not make, so a press there would

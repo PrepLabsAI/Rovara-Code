@@ -14,6 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { providerOf } from "../../plugins/routing.js";
 import {
   withoutOwnRovaraCheck,
+  reviewCleared,
   GROWTH_WORDS,
   MERGE_CLAIM_SECONDS,
   MERGE_NOT_READY_MESSAGES as M,
@@ -46,6 +47,8 @@ import {
   type OrgId,
   type Principal,
   type TransactItem,
+  type AcceptedFindingRef,
+  type WorkflowReviewReport,
   type WorkflowSnapshot,
 } from "@agentx/contracts";
 import {
@@ -97,6 +100,23 @@ export interface ReadinessWorkflow {
   feedbackReview?: { status?: string | undefined } | undefined;
   /** Whether the task's changes need browser or API checks: its branch is not brought up to date by Rovara, which could not check the merged code again. */
   e2e?: { required?: boolean | undefined } | undefined;
+  /** What Rovara's own checks and reviews recorded for the code (read where the repository has no CI: with none of CI's, Rovara's own are the only evidence a Merge rests on). */
+  candidate?: { digest: string } | undefined;
+  verification?: { candidateDigest: string; results: ReadonlyArray<{ status: string }>; reviewOnly?: boolean | undefined } | undefined;
+  reviews?: ReadonlyArray<WorkflowReviewReport> | undefined;
+  acceptedFindings?: readonly AcceptedFindingRef[] | undefined;
+}
+
+/**
+ * Whether Rovara's own checks and reviews passed on the code the workflow holds (MARK-READY round 2: where the repository has no CI, they are what a person's Merge rests on): the checks were run on exactly this
+ * candidate and every one passed (none were selected: review only), and every review of this candidate is finished and cleared. Evidence that is absent is "not run".
+ */
+export function ownChecksPassed(workflow: ReadinessWorkflow): boolean {
+  const digest = workflow.candidate?.digest;
+  const verification = workflow.verification;
+  if (digest === undefined || verification === undefined || verification.candidateDigest !== digest) return false;
+  if (verification.results.length === 0 ? verification.reviewOnly !== true : !verification.results.every((result) => result.status === "PASS")) return false;
+  return (workflow.reviews ?? []).filter((review) => review.candidateDigest === digest).every((review) => reviewCleared(review, workflow.acceptedFindings));
 }
 
 export interface ReadinessInput {
@@ -144,11 +164,12 @@ function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pic
 }
 
 /** What the pull request's CI state refuses, in the merge's words: unreadable checks, a required check that never reported, a draft (no CI at all says so), checks that have not passed (no CI at all says so). */
-function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean): string | undefined {
+function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, ownPassed: boolean): string | undefined {
   if (pr.ci === "unreadable") return M.ciNotReadable;
   if (pr.ci === "required_missing") return M.requiredMissing;
   if (pr.draft) return pr.ci === "none" ? M.draftNoCi : M.draft;
-  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing")) return pr.ci === "none" ? M.noCi : M.checks;
+  // The hosted Merge needs a CI pass; where the repository has no CI at all, Rovara's own checks and reviews having passed on this code is the pass there is (MARK-READY round 2, owner 2026-11-30).
+  if (!ciAllowsMerge(pr.ci) || (requirePassingCi && pr.ci !== "passing" && !(pr.ci === "none" && ownPassed))) return pr.ci === "none" ? M.noCi : M.checks;
   return undefined;
 }
 
@@ -190,7 +211,7 @@ export function mergeReadiness(input: ReadinessInput): Readiness {
     const key = pullRequestKey(pr);
     const approval = input.approvals.get(key) ?? { approved: false as const, reason: "none" as const };
     const owner = codeOwnerRefusal(input.codeOwners?.get(key));
-    const checks = checksRefusal(pr, input.requirePassingCi === true);
+    const checks = checksRefusal(pr, input.requirePassingCi === true, ownChecksPassed(input.workflow));
     const reason = pr.state !== "open" ? M.notOpen
       : input.recordedBases.get(key) !== pr.baseBranch ? M.baseChanged(pr.baseBranch)
       : checks !== undefined ? checks
