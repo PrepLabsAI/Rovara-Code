@@ -17,6 +17,7 @@ import { agentShellTool, piTaskToolCapabilities } from "../../packages/worker/sr
 import { agentStepTools } from "../../packages/worker/src/agent-step.js";
 import { taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
+import { readExecEnvFile } from "../../packages/worker/src/exec-env-file.js";
 
 const run = promisify(execFile);
 const roots: string[] = [];
@@ -28,11 +29,16 @@ const fakeAwsKey = () => ["AK", "IA"].join("") + "IOSFODNN7EXAMPLE";
 const fakeGithubToken = () => ["gh", "p_"].join("") + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
 const IMAGE = "worker@sha256:" + "a".repeat(64);
 
+/** The exec's `--env-file <path>` (exec-env-file.ts), read while it exists and shown as the `--env NAME=value` pairs the container gets: what this file's tests ask is which variables reached docker. */
+function withEnvFileShownAsPairs(args: readonly string[]): string[] {
+  return args.flatMap((arg, index) => (args[index - 1] === "--env-file" ? Object.entries(readExecEnvFile(arg) ?? {}).flatMap(([name, value]) => ["--env", `${name}=${value}`]) : arg === "--env-file" ? [] : [arg]));
+}
+
 function fakeDocker() {
   const calls: string[][] = [];
   const docker: DockerCli = {
     run: (args) => {
-      calls.push([...args]);
+      calls.push(withEnvFileShownAsPairs(args));
       if (args[0] === "network" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: "bridge {} false", stderr: "" });
       return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
     },

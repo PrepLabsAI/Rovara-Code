@@ -84,7 +84,7 @@ import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
-import { sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
+import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
 import { deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/setup-agent/eval-plan-source.js";
@@ -159,6 +159,7 @@ import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import { hostedSavedEnvDeps } from "./hosted-saved-env.js";
 import { savedEnvRoleSessionsFromEnvironment, type SavedEnvRoleSessions } from "./saved-env-role-sessions.js";
 import { companySecretsFromEnvironment } from "./company-secrets-sessions.js";
+import { projectSecretReader } from "../core/project-secrets/store.js";
 import { companyRegistryStore, companyRegistryStoreOf } from "../core/project-registries/company-registry-store.js";
 import { savedEnvImageModules } from "./ecr-image-registry.js";
 import { baseFlakyTests } from "../core/test-env/base-flaky.js";
@@ -985,6 +986,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // REGISTRY-WIRE: the company's package token for a run's prepare: the exchange route (this broker) gives the worker the token once; the settings rows come from this company's own store. Where the install has no
       // company-secrets role nothing is wired, and a company's prepare carries no registries (as before). The dispatcher builds the prepare payload itself from the same rows (dispatcher-core.ts).
       ...(companySecrets === undefined ? {} : { projectRegistries: { company: companyRegistryStoreOf(companyId, companyRegistryStore({ env: companySecrets.env, store: registry.require("storage"), secrets: companySecrets.secrets, now: () => now().getTime() })) } }),
+      // SECRETS: the one reader of a project secret's value (the worker exchange at `project-secrets` is its only caller), over the same company-tagged session. Without the role, nothing is served.
+      ...(companySecrets === undefined ? {} : { projectSecrets: { read: projectSecretReader({ env: companySecrets.env, store: registry.require("storage"), secrets: companySecrets.secrets, now: () => now().getTime() }) } }),
       // L6a: a finished task teaches this company's estimate from the same company-scoped usage ledger as hosted spend.
       onTaskClosed: async (task, closedAt) => {
         const store = registry.require("storage");
@@ -1231,7 +1234,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
           }),
           // L4-MF1: the project's saved environment image panel, read only. Hosted has no image registry wired, so it stays off (404) until the install switch is on.
-          savedEnv: { enabled: savedEnvEnabled(env) },
+          savedEnv: { enabled: savedEnvEnabled(env), deps: () => hostedSavedEnvDeps({ registry, flow: runtime.flow.deps, companyId: runtime.companyId, env, now: () => now().getTime(), image: workerImageSource({ env, read: inputs.gatewayParameters }) }) },
           // Guided onboarding L2-3: the hosted setup run. Its model use is the gateway's (configured: the run is metered); citations are re-read from the company's own code host.
           setupRun: {
             standing: setupRunStanding,
@@ -1299,6 +1302,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // PRIVATE-PACKAGES P1b: the company's package tokens (write only: the status line is read, no route answers a value). Through the company-tagged session of the CompanySecrets role; an install
           // without that role has no wiring and the path says "not on the core yet". The exchange's company store is wired in the task flow's options (REGISTRY-WIRE), not here.
           ...(companySecrets === undefined ? {} : { packageRegistries: { env: companySecrets.env, secrets: companySecrets.secrets } }),
+          // SECRETS: a project's secrets, write only (status is read; no route answers a value), through the same company-tagged session.
+          ...(companySecrets === undefined ? {} : { projectSecrets: { env: companySecrets.env, secrets: companySecrets.secrets, standing: setupRunStanding } }),
           // COMPANY-MOVE part A: the model gateway's records of the company (limits, AI choice, lessons switch); without the gateway origin or the task-key signer those routes say they are not reachable.
           ...(companyRecordsGateway === undefined ? {} : { companyRecordsGateway }),
           // Lead 4 W2: the project wiki's reads. Any live role on the project reads (the setup run's standing); the project must be in the company's catalog.
@@ -1533,7 +1538,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         // L2b: a worker's model-access request gets a task token for the gateway (its own operation, company, task and model only).
         const wiring = modelGateway();
         const gateway = wiring?.callbackGateway(createTaskTokenDescriber(runtime.flow.deps, createHostedReviewers({ flow: runtime.flow.deps, registry, companyId, offered: engineOffered, taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task) }).grants));
-        const saved = hostedSavedEnvDeps({ registry, flow: runtime.flow.deps, companyId, env, now: () => now().getTime() });
+        const saved = hostedSavedEnvDeps({ registry, flow: runtime.flow.deps, companyId, env, now: () => now().getTime(), image: workerImageSource({ env, read: inputs.gatewayParameters }) });
         const grants = new RepositoryGrantService(inputs.repositoryGrantKey, inputs.repositoryCredential);
         return createCallbackService({
           ...(saved === undefined || !saved.session.config.enabled ? {} : { savedEnv: { deps: saved, inspectGrant: (grant: string) => grants.inspect(grant), registryAuthSchema: HostedSavedEnvRegistryAuthSchema } }),
@@ -1570,7 +1575,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // Guided onboarding L2-3: a hosted setup run's callback (its journal, website asks, polls and eval report). No person types a command into a hosted run (the command route is
           // the laptop page's only), so nothing is ever handed over.
           // L4-E7: and the stand-in writer's sample data goes to this install's object storage (the broker's own bucket access; keys are `private/<company>/standins/<project>/<digest>`).
-          setupAgent: { mayStillRun: async () => false, standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }) },
+          setupAgent: { mayStillRun: async () => false, standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }),
+            // SAVE: a repository the run proved clean is saved as its next revision at once; anything else waits for a person's Save.
+            autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.
           wikiBuild: wikiBuildCallbackWiring({
             store: registry.require("storage"), companyId, now: () => now().getTime(),

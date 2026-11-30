@@ -241,7 +241,10 @@ describe("starting and stopping a sandbox", () => {
     expect(fake.verbs("run")).toHaveLength(1);
     const exec = fake.verbs("exec");
     expect(exec).toHaveLength(2);
-    expect(exec[0]).toEqual(["exec", "--env", "PI_X=1", sandbox.name, "bash", "-c", "true"]);
+    // The command's variables are in the worker's own env file for the one exec (exec-env-file.ts), never on the command line.
+    expect(exec[0]).toEqual(["exec", "--env-file", expect.stringMatching(/\/agentx-exec-env-[0-9a-f-]{36}\/exec\.env$/u), sandbox.name, "bash", "-c", "true"]);
+    expect(JSON.stringify(exec[0])).not.toContain("PI_X");
+    expect(exec[1]).toEqual(["exec", sandbox.name, "bash", "-c", "true"]);
     expect(sandbox.name).toMatch(/^agentx-task-0b9f6a1e-6c1e-4c53-9d0a-5d3a1d6f2c11-[0-9a-f]{8}$/u);
   });
 

@@ -56,8 +56,9 @@ describe("the sandbox target is the task sandbox, unchanged", () => {
     const expected = normalized(direct.fake.calls, direct.sandbox.name);
     expect(expected.length).toBeGreaterThan(0);
     expect(normalized(viaSeam.fake.calls, viaSeam.sandbox.name)).toEqual(expected);
-    // The command's environment and its timeout reached docker.
-    expect(expected.some((call) => call.args.some((arg) => arg.includes("PYTHONHASHSEED=0")))).toBe(true);
+    // The command's environment reached docker as an env file (never an argument), and its timeout too.
+    expect(expected.some((call) => call.args.includes("--env-file"))).toBe(true);
+    expect(expected.some((call) => call.args.some((arg) => arg.includes("PYTHONHASHSEED")))).toBe(false);
     expect(expected.some((call) => call.timeoutMs !== undefined)).toBe(true);
     expect(expected.some((call) => call.hasSignal)).toBe(true);
   });

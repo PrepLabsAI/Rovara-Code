@@ -9,6 +9,8 @@ import { signInClientRegistration, signInClientUpdate } from "../../packages/cli
 import { DEV_ROUTES, devRouteOf, type DevRoute } from "../../packages/broker/src/aws/dev-route-scopes.js";
 import { CLIENT_MEMBERS_NOT_ALLOWED, type DeveloperApiConfiguration, type DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
 import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
+import { isEnvironmentBuildsPath } from "../../packages/broker/src/core-host/environment-builds-routes.js";
+import { isProjectSecretsPath } from "../../packages/broker/src/core-host/project-secrets-routes.js";
 import { isEnvironmentScanPath } from "../../packages/broker/src/core-host/environment-scan-routes.js";
 import { isEnvironmentSessionPath } from "../../packages/broker/src/core-host/environment-session-routes.js";
 import { taskScreenRoute } from "../../packages/broker/src/core-host/task-screen-routes.js";
@@ -27,7 +29,8 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
  */
 const CORE_ONLY_ID = "11111111-1111-4111-8111-111111111111";
 const coreOnlyRow = (path: string): boolean => taskScreenRoute(path.replaceAll("{taskId}", CORE_ONLY_ID).replaceAll("{}", CORE_ONLY_ID), "GET") !== undefined || isEnvironmentScanPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), "GET")
-  || (["GET", "POST"] as const).some((method) => isEnvironmentSessionPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method));
+  || (["GET", "POST"] as const).some((method) => isEnvironmentSessionPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method) || isEnvironmentBuildsPath(path.replaceAll("{project}", "x1").replaceAll("{}", "x1"), method))
+  || (["GET", "PUT", "DELETE"] as const).some((method) => isProjectSecretsPath(path.replaceAll("{project}", "x1").replaceAll("{name}", "STRIPE_KEY").replaceAll("{}", "x1"), method));
 const sample = (path: string) => path.replaceAll("{emailHash}", "a".repeat(64)).replaceAll("{inviteId}", "a".repeat(64)).replace(/\{[A-Za-z]+\}/g, "x1");
 
 // ---- The table ----
@@ -119,8 +122,8 @@ describe("every /v1/dev route the broker registers", () => {
     expect(found.size).toBeGreaterThan(30);
     expect([...found].filter((path) => !tablePaths.has(path)), "router paths with no table row").toEqual([]);
     expect([...tablePaths].filter((path) => !found.has(path) && !coreOnlyRow(path)), "table rows no router names").toEqual([]);
-    // The core-only rows are exactly the task page's new reads, the environment scan and the Get ready session's four rows (core-host/environment-scan-routes.ts, environment-session-routes.ts).
-    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/scan", "/v1/dev/projects/{}/environment/session", "/v1/dev/projects/{}/environment/session/journal", "/v1/dev/projects/{}/environment/session/skip", "/v1/dev/projects/{}/environment/session/stop", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
+    // The core-only rows are exactly the task page's new reads, the environment scan, the Get ready session's four rows, SAVE's builds and SECRETS' list, save and delete (core-host/environment-scan-routes.ts, environment-session-routes.ts, environment-builds-routes.ts, project-secrets-routes.ts).
+    expect([...tablePaths].filter(coreOnlyRow).sort()).toEqual(["/v1/dev/projects/{}/environment/builds", "/v1/dev/projects/{}/environment/scan", "/v1/dev/projects/{}/environment/session", "/v1/dev/projects/{}/environment/session/journal", "/v1/dev/projects/{}/environment/session/skip", "/v1/dev/projects/{}/environment/session/stop", "/v1/dev/projects/{}/secrets", "/v1/dev/projects/{}/secrets/{}", "/v1/dev/tasks/{}/changes", "/v1/dev/tasks/{}/checks", "/v1/dev/tasks/{}/spec", "/v1/dev/tasks/{}/timeline"]);
   });
 
   // The task router, called directly: a method and path it serves touches its dependencies (here a trap); one it does
@@ -288,7 +291,7 @@ describe("the developer API with a scoped client's token (a named environment)",
     const token = await cli();
     // The task page's four reads are forwarded for a task the core owns (a task that does not exist here is the old router's, on purpose: tests/contract/aws-engine-boundary.test.ts); every other core-only row has no task to find.
     const rows = gated.filter((row) => coreOnlyRow(row.path) && !row.path.startsWith("/v1/dev/tasks/"));
-    expect(rows.map((row) => `${row.method} ${row.path}`)).toHaveLength(6);
+    expect(rows.map((row) => `${row.method} ${row.path}`)).toHaveLength(11);
     previewCore.mockClear();
     for (const route of rows) {
       const response = await call(route.method, sample(route.path), token);

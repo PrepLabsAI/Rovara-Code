@@ -51,7 +51,8 @@ import { DESIGN_REVIEW_RESULT_MAX_BYTES } from "../core/design-review/outcome.js
 import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/setup-agent/callback.js";
 import { handleWikiBuildCallback, type WikiBuildCallbackDeps } from "../core/wiki-build/callback.js";
 import type { RepositoryCredential, RepositoryGrantService } from "../repository-access.js";
-import { registryCredentialRoute } from "../core/project-registries/operations.js"; import { exchangeGitCredential } from "./repository-exchange.js";
+import { registryCredentialRoute } from "../core/project-registries/operations.js";
+import { projectSecretsRoute } from "../core/project-secrets/exchange.js"; import { exchangeGitCredential } from "./repository-exchange.js";
 
 import { handleModelAccess, MODEL_ACCESS_PATH, type ModelGateway } from "../core/model-gateway/route.js";
 
@@ -379,6 +380,7 @@ type GrantRoute = (deps: CallbackDeps, request: BrokerRequest, workspaceId: stri
 const GRANT_ROUTES: ReadonlyMap<string, GrantRoute> = new Map<string, GrantRoute>([
   ["repository-credentials", async (deps, request, workspaceId, operationId) => json(200, { credential: await exchangeCredential(deps, request, workspaceId, operationId) })],
   ["registry-credentials", (deps, request, workspaceId, operationId) => registryCredentialRoute(deps.flow, deps.grants, request, workspaceId, operationId, bodyOf(request))],
+  ["project-secrets", (deps, request, workspaceId, operationId) => projectSecretsRoute(deps.flow, deps.grants, request, workspaceId, operationId, bodyOf(request))],
 ]);
 
 export function createCallbackHandler(deps: CallbackDeps): (request: BrokerRequest) => Promise<BrokerResponse> {
@@ -400,7 +402,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       const match = ROUTE.exec((request.path.split("?")[0]) ?? "");
       if (request.method !== "POST" || match === null) throw routeNotServed();
       const [, workspaceId, operationId, action] = match as unknown as [string, string, string, string];
-      // The two routes the worker's own grant is the proof for (no capability): a repository credential, and a project's package registry credential (core/project-registries).
+      // The three routes the worker's own grant is the proof for (no capability): a repository credential, a project's package registry credential (core/project-registries), and the project secrets its person-written setup lines name (core/project-secrets).
       const grantRoute = GRANT_ROUTES.get(action);
       if (grantRoute !== undefined) return await grantRoute(deps, request, workspaceId, operationId);
       const token = request.headers[CAPABILITY_HEADER];

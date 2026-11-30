@@ -28,6 +28,7 @@ import {
   type ProjectDefinition,
   PREPARE_BEST_EFFORT_FEATURE,
   PREPARE_PHASES_FEATURE,
+  PREPARE_PROJECT_SECRETS_FEATURE,
   PREPARE_EGRESS_S3_FEATURE,
   browserRunnerMissingWords,
   projectAllowedS3Hosts,
@@ -51,7 +52,7 @@ import { prepareInstallsCompanyPackages, registriesForPrepare } from "../project
 import { environmentAtStart, environmentOfPins, unusableRepositories, withEnvironmentCommands, type EnvironmentPinRow, type EnvironmentUse } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { readEffectiveAddresses } from "../addresses/store.js";
-import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
+import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
@@ -513,13 +514,27 @@ function unusableEnvironmentWords(spec: OperationRecord["dispatch"], environment
   return unusable.length === 0 ? undefined : ENVIRONMENT_WORDS.strictUnusable(unusable);
 }
 
+/**
+ * SECRETS (S3): a setup line that names project secrets goes only to a worker that lists PREPARE_PROJECT_SECRETS_FEATURE. An older worker would refuse the whole payload (the field is strict) or run the line without its
+ * secret; either way the line must not run. So the operation ends here with fixed words (fail closed), the house pattern for every other prepare field that is "sent only to a worker that lists" it.
+ */
+export function projectSecretsRefusal(forWorker: object, features: readonly string[]): string | undefined {
+  if (features.includes(PREPARE_PROJECT_SECRETS_FEATURE)) return undefined;
+  const setup = (forWorker as { setup?: unknown }).setup;
+  const names = Array.isArray(setup) && setup.some((command) => Array.isArray((command as { secretNames?: unknown } | null)?.secretNames) && ((command as { secretNames: unknown[] }).secretNames.length > 0));
+  return names ? PROJECT_SECRET_WORDS.workerTooOld : undefined;
+}
+
+/** The project as the worker is sent it, or the sentence that ends the operation (a refusal that is already one stays; a setup that names secrets for a worker that cannot take them becomes one). */
+const withProjectSecretsGate = (forWorker: object | string, features: readonly string[]): object | string => (typeof forWorker === "string" ? forWorker : projectSecretsRefusal(forWorker, features) ?? forWorker);
+
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
 async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
   // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
   const environment = await environmentFor(deps, rebuild.workspace, definition);
   const unusable = unusableEnvironmentWords(spec, environment);
   if (unusable !== undefined) return unusable;
-  const forWorker = toWorker(withEnvironmentCommands(definition, environment));
+  const forWorker = withProjectSecretsGate(toWorker(withEnvironmentCommands(definition, environment)), features);
   if (typeof forWorker === "string") return forWorker;
   // A Get ready session's clone-only preparation installs the company's private packages (its install lines then run offline from that cache); every other read-only preparation carries no registries.
   const installs = prepareInstallsCompanyPackages(spec);
@@ -638,7 +653,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     if (project === undefined) return "the project revision this task was started on is gone";
     const repository = project.definition.repositories.find((candidate) => candidate.name === payload["repository"]);
     if (repository === undefined) return "the repository to push is not part of the project";
-    const forWorker = toWorker(withEnvironmentCommands(project.definition, await environmentFor(deps, workspace, project.definition)));
+    const forWorker = withProjectSecretsGate(toWorker(withEnvironmentCommands(project.definition, await environmentFor(deps, workspace, project.definition))), features);
     if (typeof forWorker === "string") return forWorker;
     payload = {
       ...payload,

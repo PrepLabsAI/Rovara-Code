@@ -3,7 +3,7 @@
 // through `GET .../environment/session/journal`; both are tolerant readers (unknown members pass through). The words and the one derivation of "how a repository stands" are here, so Code and a client say the same thing.
 // This package imports nothing of Code's.
 import { z } from "zod";
-import { EnvironmentCheckSchema, EnvironmentLineSchema, EnvironmentNoTestsSchema } from "./environment.js";
+import { EnvironmentCheckSchema, EnvironmentLineSchema, EnvironmentNoTestsSchema, EnvironmentReviewSchema } from "./environment.js";
 import { PendingSchema, SESSION_PACKAGE_KEY_DETAILS, packageKeyWords, packageRegistryName } from "./package-key-words.js";
 
 /** How a repository's part of the run ended. */
@@ -94,6 +94,10 @@ export const SessionRepoSchema = z.object({
   change: z.enum(SESSION_CHANGES).optional().catch(undefined),
   /** The earlier run this row was kept from (Continue): the repository was not run again. */
   carriedFrom: z.string().max(100).optional().catch(undefined),
+  /** SAVE: this draft was saved as `revision` (by `via`: Rovara itself when the repository was clean, or a person), so it is no longer waiting for a Save. */
+  saved: z.object({ revision: z.number().int().min(1), via: z.enum(["auto_save", "session"]).catch("session"), at: z.string() }).passthrough().optional().catch(undefined),
+  /** SAVE: what the AI changed against the repository's files, the scan or the saved revision, for a person to review before saving. Absent when it changed nothing. */
+  review: EnvironmentReviewSchema.optional().catch(undefined),
   asks: z.array(Ask).default([]),
   /** What the repository waits for (a package token), with the person's skip. Derived from the row; absent when nothing is pending. */
   pending: z.array(PendingSchema).default([]),

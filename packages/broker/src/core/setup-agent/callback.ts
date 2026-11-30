@@ -27,7 +27,7 @@ import { readAddresses, readProjectProdDeny } from "../addresses/store.js";
 import { SETUP_JOURNAL_BATCH_MAX, appendSetupJournal } from "./journal.js";
 import { recordEvalDiscovery, type EvalDiscoveryLogEvent } from "./eval-discovery.js";
 import { recordEvalDependencyList, type EvalDependencyListLogEvent } from "./eval-dependency-list.js";
-import { recordRepoResult, startLinesFor } from "../environment/session.js";
+import { recordRepoResult, startLinesFor, type RepoResultDeps } from "../environment/session.js";
 import { recordLocations } from "../environment/session-locations.js";
 import { recordRunImage } from "../environment/session-carry.js";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
@@ -51,6 +51,8 @@ export interface SetupAgentCallbackDeps {
   standInObjects?: FixtureObjectPort | undefined;
   /** SESSION-1: the scan of one repository of a project through SCAN's memo, for assigning the sources of a repository's row. Absent or failing: every line reads as the agent's. */
   scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
+  /** SAVE: saves a repository's row as its next revision when the row is clean (core/environment/auto-save.ts), right after the row is stored. Absent: nothing is saved by Rovara. */
+  autoSave?: RepoResultDeps["autoSave"];
   /** Fixed-word log lines (the eval discovery's); never the body. */
   log?: ((entry: { event: EvalDiscoveryLogEvent | EvalDependencyListLogEvent; reason?: string }) => void) | undefined;
 }
@@ -157,7 +159,7 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
     case "eval_dry_run":
       return await recordEvalDependencyList({ ...table, ...(deps.log === undefined ? {} : { log: deps.log }) }, run, body.list);
     case "repo_result":
-      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
+      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan, autoSave: deps.autoSave }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "image":
       return await recordRunImage({ store: deps.store }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "locations":

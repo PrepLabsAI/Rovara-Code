@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { runCollected, type CollectedProcess, type CollectedProcessOptions } from "./collected-process.js";
 import type { ContainerExec } from "./devcontainer.js";
+import { withExecEnvFile } from "./exec-env-file.js";
 
 /** What `execBytes` takes: bytes on stdin, and a hard cap on the bytes it keeps from stdout. */
 export interface DockerExecBytesOptions {
@@ -81,16 +82,16 @@ function dockerExecBytes(args: readonly string[], options: DockerExecBytesOption
   });
 }
 
-/** `docker exec` in the task container, for the agent's shell. */
+/** `docker exec` in the task container, for the agent's shell. The command's variables go in a 0600 env file for the one exec (exec-env-file.ts), never on the command line. */
 export function taskContainerExec(docker: DockerCli, name: string): ContainerExec {
-  return (command, options) => docker.run([
+  return (command, options) => withExecEnvFile(options.env, (envArgs) => docker.run([
     "exec",
-    ...Object.entries(options.env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+    ...envArgs,
     name, ...command,
   ], {
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout }),
     ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
-  });
+  }));
 }
