@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { neverCommitRefusal, type WorkerInvocation } from "@agentx/contracts";
+import { neverCommitRefusal, workingBranchName, type WorkerInvocation } from "@agentx/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowGitFileTransportForTests } from "../../packages/worker/src/git.js";
 import { maintainPullRequest } from "../../packages/worker/src/maintain-pull-request.js";
@@ -166,7 +166,10 @@ describe("pull request maintenance", () => {
     })).rejects.toThrow(/FAILED/);
     expect(sink).not.toHaveBeenCalled();
     expect(await git(fixture.bare, ["rev-parse", `refs/heads/${fixture.headBranch}`])).toBe(`${fixture.pullRequestHead}\n`);
-    await expect(git(fixture.bare, ["rev-parse", `refs/heads/agentx/${invocation.operationId}`]))
+    // The gates built a branch of their own (W-BRANCH: `rovara/validate-<6 hex>`), never the pull request's head branch.
+    const validationBranch = workingBranchName({ title: "validate", operationId: invocation.operationId });
+    expect(validationBranch).not.toBe(fixture.headBranch);
+    await expect(git(fixture.bare, ["rev-parse", `refs/heads/${validationBranch}`]))
       .resolves.toMatch(/^[a-f0-9]{40}\n$/);
   });
 
