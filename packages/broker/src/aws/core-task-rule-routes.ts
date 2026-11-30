@@ -117,6 +117,10 @@ const MOMENT_WORDS: Record<string, string> = { started: "Task started", plan_rea
 const DECISION_WORDS: Record<WorkflowSnapshot["decisions"][number]["decision"], string> = { APPROVE: "Approved", REQUEST_CHANGES: "Changes requested", REJECT: "Rejected", SKIP: "Skipped" };
 const SOURCE_WORDS: Record<string, string> = { GATE: "", SEND_BACK: " (sent back to coding)", FINDINGS: " (review findings answered)", AUTO_FIX: " (Rovara sent it back to fix)", AUTO_RETRY: " (Rovara retried a step)" };
 
+/** The reason a decision gets when the person gave none (`workflow-subject.ts`): the line already says it, so it is not said twice ("Approved: Approved."). */
+const DEFAULT_REASONS: ReadonlySet<string> = new Set(["approved.", "rejected.", "changes requested."]);
+const sayReason = (reason: string): boolean => !DEFAULT_REASONS.has(reason.trim().toLowerCase());
+
 /** One log entry as a timeline event. An approval is left out: the workflow's own decisions say it (once). */
 function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
   switch (entry.kind) {
@@ -133,7 +137,7 @@ function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
 async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
   const decisions = (task.workflow?.decisions ?? []).map((decision): DeveloperTaskEvent => ({
-    at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" ? "" : `: ${decision.reason}`}`),
+    at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" || !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
   }));
   const events = [...logged.flatMap((entry) => logEvent(entry) ?? []), ...decisions].filter((event) => typeof event.at === "string" && Number.isFinite(Date.parse(event.at)));
   // Oldest first; the newest `limit` of them.

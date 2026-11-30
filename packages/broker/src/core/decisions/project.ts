@@ -61,7 +61,10 @@ export interface ProofCounts { proven: number; passed: number; failed: number; n
 
 export type DecisionItem =
   | (ItemBase & {
-    kind: "approve_plan"; path: "quick" | "full"; files: readonly string[]; claims: number; untestedClaims: number; cost?: Cost | undefined; tooBig?: boolean | undefined;
+    kind: "approve_plan"; path: "quick" | "full"; files: readonly string[];
+    /** The files the plan changes, as the card lists and counts them (`planChangeFilesOf`). `files` is the wider reading the tier uses. Absent: `files` is listed. */
+    changeFiles?: readonly string[] | undefined;
+    claims: number; untestedClaims: number; cost?: Cost | undefined; tooBig?: boolean | undefined;
     /** Slice 2: the run limit approving sets (`proposedUsd`) and the one the task has now (`currentUsd`, absent: none). The card shows it and, when it raises the limit, asks for a tick. */
     runLimit?: { currentUsd?: number | undefined; proposedUsd: number } | undefined;
     /** Lead 4 PCF: the task's feature as one line, and whether this person may change it (`core/report/plan-feature.ts`). It is not in the digest; one that does not read is left off, never a reason to drop the card. */
@@ -184,6 +187,9 @@ function costText(cost: Cost | undefined): string | undefined {
   return cost.minutes === undefined ? money : `${money}, ${String(cost.minutes.low)} to ${String(cost.minutes.high)} minutes`;
 }
 
+/** The files a plan or design card lists and counts: the ones the plan changes when it says which, else every one it names. */
+const listedFiles = (item: Extract<DecisionItem, { kind: "approve_plan" | "approve_design" }>): readonly string[] => (item.kind === "approve_plan" ? item.changeFiles ?? item.files : item.files);
+
 /** What each kind says in the card: the fixed question, what happens next, and the evidence chips. Only counts and fixed words, plus plain text of the item's own title or question. */
 function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?: number; minutes?: number; evidence: EvidenceChip[]; why: string } {
   switch (item.kind) {
@@ -197,7 +203,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
         // A plan whose files or checks could not be read shows neither chip: never "0 files" or "every claim has a check" for something unknown.
         evidence: [
           ...(item.unread === true ? [] : [
-            chip("other", "Files", plural(item.files.length, "file", "files"), item.files.length > 25 ? "warning" : "good"),
+            chip("other", "Files", plural(listedFiles(item).length, "file", "files"), listedFiles(item).length > 25 ? "warning" : "good"),
             chip("test_proof", "Planned proof", item.untestedClaims === 0 ? "every claim has a check" : `${plural(item.untestedClaims, "claim", "claims")} with none`, item.untestedClaims === 0 ? "good" : "warning"),
           ]),
           ...(item.tooBig === true ? [chip("other", "Size", "too big for one screen", "warning")] : []),
@@ -462,7 +468,7 @@ export function detailsOfItem(item: DecisionItem, card: DecisionCard, tab?: Deci
   if (item.kind === "fix_setup" && completeFixSetupTests(item)) {
     groups.push({ title: "Tests and checks this mark will cover", lines: item.eligibleTests.map((test) => `${test.checkId} :: ${test.name}`) });
   }
-  if (item.kind === "approve_plan" || item.kind === "approve_design") groups.push({ title: "Files that change", lines: listed(item.files) });
+  if (item.kind === "approve_plan" || item.kind === "approve_design") groups.push({ title: "Files that change", lines: listed(listedFiles(item)) });
   if (item.kind === "merge") groups.push({ title: "Why the pull request has this risk", lines: listed(item.prReasons) });
   // The design review's findings the approver must weigh (DR9): blockers that are still open (approving needs a reason) and the places the planner and a reviewer disagree.
   if (item.kind === "approve_design" && item.review !== undefined) {
