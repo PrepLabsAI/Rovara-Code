@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { SANDBOX_EGRESS_PROBE_IDS } from "../../packages/contracts/src/index.js";
 import { e2eRegisteredRuntimeKey, readProjectAdmittedE2ERuntimes, readProjectReadyE2ERuntimes, readReadyE2ERuntimeProfiles } from "../../packages/broker/src/aws/e2e-runtime-readiness.js";
 import { readyProfilesFor, sandboxAvailableFor } from "../../packages/broker/src/core/setup-agent/browser-testing-sandbox.js";
-import { BROWSER_TESTING_WORDS } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
+import { BROWSER_TESTING_WORDS } from "../../packages/broker/src/core/browser-testing/state.js";
 import { FAKE_COMPANY } from "../support/core-host-fakes.js";
 import { BT, browserGet, browserPost, browserWorld } from "../support/browser-testing-world.js";
 import { NOW, PROFILE, binding, inferredSnapshot, registeredProbeIds, shaCanonical, webApiRow } from "../support/e2e-application-plan-fixtures.js";

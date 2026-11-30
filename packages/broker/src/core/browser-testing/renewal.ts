@@ -15,8 +15,8 @@ import {
 } from "@agentx/contracts";
 import { e2eAccountDefinitionKey, e2eAccountLatestKey } from "../../e2e/application-account-registry.js";
 import { readAccountRegistryEntries } from "../e2e/account-registry.js";
-import { BROWSER_TESTING_WORDS, browserSignInKey, browserStateKey } from "./browser-testing-state.js";
-import { readApproved } from "./browser-testing-proposal.js";
+import { BROWSER_TESTING_WORDS, browserSignInKey, browserStateKey } from "./state.js";
+import { readApproved } from "./proposal.js";
 
 const DAY_MS = 86_400_000;
 const LATEST_PREFIX = "E2E_ACCOUNT_LATEST#";

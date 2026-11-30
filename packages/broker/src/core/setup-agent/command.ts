@@ -11,7 +11,7 @@
 // Nothing here executes anything. The command's text sits in the store for the length of the run's retention and nowhere else (no log line, no event).
 import { createHash } from "node:crypto";
 import { INDEX_EXPIRY_ATTRIBUTE, agentXError, change, redactText, when, type DocumentKey, type DocumentStore } from "@agentx/contracts";
-import { expiryOf, setupPartition, type RunScope } from "./keys.js";
+import { expiryOf, setupPartition, type RunScope } from "../environment/keys.js";
 
 type Table = { store: Pick<DocumentStore, "get" | "put" | "update" | "transact">; now: () => number };
 

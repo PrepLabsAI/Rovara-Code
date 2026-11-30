@@ -5,7 +5,7 @@
 // approval (`fixReady`) offers "Approve new setup", anything else "Fix setup". The action only POINTS at the page's existing flows (the setup run, the approval); nothing is started or approved here.
 import { setupDriftWords } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import { readSetupApply, type SetupApplyDeps } from "./apply.js";
+import { readSetupApply, type SetupApplyDeps } from "../environment/setup-apply.js";
 import { readSetupRepairCard } from "./recheck.js";
 import { SETUP_REPAIR_WORDS, inertSetupStep, setupRepairCardOf } from "./recheck-rows.js";
 

@@ -22,7 +22,7 @@ import {
   AGENTX_NAME_PATTERN, SYSTEM_RUN_AUDIT, SYSTEM_RUN_JOB, SystemRunReasonSchema, systemOwnerIdOf, type FreeSystemRunKind, type SystemRunKind, type SystemRunReason, type SystemRunRefusal,
 } from "@agentx/contracts";
 import { claimAutomaticRun, eventIdOf, releaseAutomaticRun } from "../automatic-runs/cap.js";
-import { startProjectSetupCheck, setupStateOf } from "../setup-agent/check.js";
+import { startProjectSetupCheck, setupStateOf } from "../workspace/task-less-check.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { SavedEnvRebuildRun, SavedEnvRunNot } from "../test-env/saved-env-run.js";
 import { systemRunsGateSaysOn } from "./consent.js";

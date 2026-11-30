@@ -10,7 +10,7 @@
 // A repository whose saved revision names a project secret is never auto-saved (it would drop the names), and `writeRevision` refuses `secrets` on an `auto_save` revision (secret-lines.ts).
 import { agentXError, type DocumentKey } from "@agentx/contracts";
 import type { EnvironmentCheck, EnvironmentLine, EnvironmentRevision, EnvironmentSaved, EnvironmentSource } from "@preplabsai/rovara-code-api";
-import { environmentRepoRowKey } from "../setup-agent/keys.js";
+import { environmentRepoRowKey } from "../environment/keys.js";
 import { refuseLine, refuseSelection, writeRevision, type EnvironmentWrite, type NoTests, type RevisionLines, type SaveEnvironmentDeps } from "./save.js";
 import { copySource, sameCheckFields } from "./session-lines.js";
 import type { DraftCheck } from "./save-draft.js";

@@ -19,17 +19,17 @@ import {
 } from "@agentx/contracts";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "../decisions/approval-gate.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import { readState, verifiedView, type SetupAgentDeps } from "./agent.js";
-import { testPlacesLooked } from "./end-summary.js";
+import { readState, verifiedView, type SetupAgentDeps } from "./run-state.js";
+import { testPlacesLooked } from "../setup-agent/end-summary.js";
 import { readSetupJournal } from "./journal.js";
-import { buildSetupCheck, relayCheck, setupStateOfCheck, type SetupCheckMark } from "./check.js";
+import { buildSetupCheck, relayCheck, setupStateOfCheck, type SetupCheckMark } from "../workspace/task-less-check.js";
 import { setupPartition } from "./keys.js";
-import { BROWSER_TESTING_WORDS, type BrowserCandidateFacts } from "./browser-testing-state.js";
-import type { BrowserApprovalSteps } from "./browser-testing-approval.js";
+import { BROWSER_TESTING_WORDS, type BrowserCandidateFacts } from "../browser-testing/state.js";
+import type { BrowserApprovalSteps } from "../setup-agent/browser-testing-approval.js";
 import { commitsOf, readCurrentSetupFiles, snapshotItem, takeSetupSnapshot } from "./snapshot.js";
 import { refusedCommand } from "../test-env/refused-command.js";
-import { verdictsWithUseAnyway } from "./use-anyway.js";
-import { classifySetupChange, type SetupChangeRisk, type SetupRisk } from "./setup-risk.js";
+import { verdictsWithUseAnyway } from "../setup-agent/use-anyway.js";
+import { classifySetupChange, type SetupChangeRisk, type SetupRisk } from "../setup-agent/setup-risk.js";
 
 export const SETUP_APPLY_KIND = "setup-proposal";
 /** The most item ids one confirm may name: every setup and tests item a proposal may hold, and every prompt location. */

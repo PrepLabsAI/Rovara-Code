@@ -4,10 +4,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, WORKER_INVOCATION_FEATURES, projectMetaKey, queryAll, systemOwnerIdOf, type DocumentStore, type OrgId, type ProjectDefinition } from "@agentx/contracts";
-import { startProjectSetupCheck } from "../../packages/broker/src/core/setup-agent/check.js";
+import { startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { RECHECK_RETRY_DELAY_MS, adoptNightlyBreak, advanceCurrentRecheck, readSetupRepairCard, type RecheckRow } from "../../packages/broker/src/core/setup-agent/recheck.js";
-import { setupAgentKey, setupPartition } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { takeSetupSnapshot, snapshotItem } from "../../packages/broker/src/core/setup-agent/snapshot.js";
+import { setupAgentKey, setupPartition } from "../../packages/broker/src/core/environment/keys.js";
+import { takeSetupSnapshot, snapshotItem } from "../../packages/broker/src/core/environment/snapshot.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { inboxPartition, queueSetupBroken } from "../../packages/broker/src/core/notify/index.js";
 import { runUpkeepNightPass, type UpkeepPassDeps } from "../../packages/broker/src/core/system-runs/night-pass.js";

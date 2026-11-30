@@ -13,7 +13,7 @@ import { routeNotServed, errorBody, START_SUGGEST_WORDS, AgentXError, agentXErro
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { createStartSuggest, type StartRouter } from "../core/answers/start-suggest.js";
 import { createStartSuggestRate } from "../core/answers/start-suggest-rate.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 
 export interface HostedStartSuggestWiring {
   /** The person's standing on the project in THIS company, read live. Throws when it cannot be read. */

@@ -16,7 +16,7 @@ import { createDocumentBaseScoreCache, evalBaseCacheKey, evalCodeHash, type Adap
 import { baselineParts, type EvalPlanRead, type EvalPlanRun, type EvalPlanScope, type EvalPlanSources } from "../proof/eval-plan-delivery.js";
 import type { EvalEnvironmentSource } from "./eval-environment-source.js";
 import type { SessionMembers } from "../sessions/access.js";
-import { readEvalHealthRow } from "./eval-health-request.js";
+import { readEvalHealthRow } from "../setup-agent/eval-health-request.js";
 import { readApprovedEvalPlan } from "./eval-spend.js";
 import { createBoundEvalSpendCapabilities } from "./eval-reservation.js";
 

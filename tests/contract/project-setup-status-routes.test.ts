@@ -15,10 +15,10 @@ import {
   EVAL_ALREADY_CONFIRMED, EVAL_NONE_BODY, EVAL_NONE_NEEDS_SETUP, NOT_AN_EVAL_ADMIN, NOT_A_SETUP_ADMIN, SETUP_SKIPS_BODY, SETUP_SKIPS_STALE, SETUP_STATUS_UNREADABLE, readProjectSetupStatus, readSkips, setupEvalNoneKey, setupSkipsKey,
 } from "../../packages/broker/src/aws/project-setup-status.js";
 import { projectSettingsKey } from "../../packages/broker/src/aws/project-settings.js";
-import { setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
-import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/setup-agent/agent.js";
-import { evalDiscoveryDigest, evalDiscoveryKey } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
-import { journalKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
+import { SETUP_AGENT_FAILURES } from "../../packages/broker/src/core/environment/run-state.js";
+import { evalDiscoveryDigest, evalDiscoveryKey } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
+import { journalKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { OPERATION_SK_PREFIX, workspaceKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import { NO_COMPANY_REFUSED } from "../../packages/broker/src/aws/company-layout.js";

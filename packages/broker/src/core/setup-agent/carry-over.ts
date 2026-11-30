@@ -13,10 +13,10 @@ import {
 } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
-import type { SetupAgentPointer, SetupAgentView } from "./agent.js";
-import { listHostAsks } from "./host-ask.js";
-import { readSetupJournal } from "./journal.js";
-import { SETUP_KEEP_SECONDS } from "./keys.js";
+import type { SetupAgentPointer, SetupAgentView } from "../environment/run-state.js";
+import { listHostAsks } from "../environment/host-ask.js";
+import { readSetupJournal } from "../environment/journal.js";
+import { SETUP_KEEP_SECONDS } from "../environment/keys.js";
 
 const bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 const plain = (text: string, max: number): string => redactText(text).replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max);

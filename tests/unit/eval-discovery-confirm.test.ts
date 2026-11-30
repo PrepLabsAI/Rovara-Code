@@ -15,11 +15,11 @@ import {
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
-import { EVAL_SPEND_KIND, createEvalSpendSubject, evalPlanKey, evalSpendKey } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
-import { EVAL_NO_CAP_MESSAGE, confirmEvalDiscovery, evalDiscoveryKey, readEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
-import { createEvalPlanSources } from "../../packages/broker/src/core/setup-agent/eval-plan-source.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { EVAL_SPEND_KIND, createEvalSpendSubject, evalPlanKey, evalSpendKey } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
+import { EVAL_NO_CAP_MESSAGE, confirmEvalDiscovery, evalDiscoveryKey, readEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
+import { handleSetupAgentCallback } from "../../packages/broker/src/core/environment/callback.js";
+import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { deployedSessionMembers } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import { createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
 import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";

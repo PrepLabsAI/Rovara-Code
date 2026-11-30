@@ -9,13 +9,13 @@ vi.mock("../../packages/worker/src/environment-run.js", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   runEnvironmentSession: vi.fn(async (input: Captured) => { captured.input = input; return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: "done" } }; }),
 }));
-vi.mock("../../packages/worker/src/setup-agent-price.js", async (original) => ({
+vi.mock("../../packages/worker/src/model-price.js", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   modelSpendIsMetered: () => true,
   invocationModelPrice: (...args: unknown[]) => price(...(args as [])),
 }));
 
-const { runEnvironmentInvocation } = await import("../../packages/worker/src/setup-agent-invocation.js");
+const { runEnvironmentInvocation } = await import("../../packages/worker/src/environment-invocation.js");
 const COMMIT = "a".repeat(40);
 
 async function run(ai: "off" | undefined) {

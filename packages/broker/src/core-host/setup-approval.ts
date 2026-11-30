@@ -14,10 +14,10 @@
 import type { SessionMembers } from "../core/sessions/access.js";
 import { type AuditSink, type Approvers, type IdentityProvider, type ObjectStorage, type OrgId, type OrgRole, type DocumentStore } from "@agentx/contracts";
 import { createDecisionGate, type Credential, type DecisionGate } from "../core/decisions/approval-gate.js";
-import { createSetupProposalSubject } from "../core/setup-agent/apply.js";
+import { createSetupProposalSubject } from "../core/environment/setup-apply.js";
 import { createBrowserApprovalSteps } from "../core/setup-agent/browser-testing-approval.js";
-import { createEvalSpendSubject } from "../core/setup-agent/eval-spend.js";
-import { createSetupHostSubject } from "../core/setup-agent/host-ask.js";
+import { createEvalSpendSubject } from "../core/eval-plan/eval-spend.js";
+import { createSetupHostSubject } from "../core/environment/host-ask.js";
 import { setupApproverWord, setupApproverAllows, addressesChangeAllows, type SetupApproverStanding, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { deployedSessionMembers } from "./deployed-decisions.js";

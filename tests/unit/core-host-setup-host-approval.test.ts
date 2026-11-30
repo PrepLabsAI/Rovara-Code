@@ -4,12 +4,12 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { TestEnvironmentBodySchema, orgScoped, testEnvDigest, type JsonValue } from "@agentx/contracts";
-import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
+import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
 import { PROJECT_ADDRESSES_LIMIT, PROJECT_ADDRESSES_WORDS } from "@preplabsai/rovara-code-api";
 import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
 import { addressesKey, readAddresses } from "../../packages/broker/src/core/addresses/store.js";
-import { hostAskKey } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { hostAskKey } from "../../packages/broker/src/core/environment/keys.js";
+import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/environment/host-refusal.js";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
 import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
 import { SETUP_HOST_NEEDS_ADMIN, setupHostCardOf } from "../../packages/broker/src/core-host/setup-approval.js";

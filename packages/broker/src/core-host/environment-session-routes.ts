@@ -12,8 +12,8 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { startTask } from "../core/task-flow/start.js";
 import { cancelTask } from "../core/task-flow/cancel.js";
-import { readSetupJournal } from "../core/setup-agent/journal.js";
-import { listHostAsks } from "../core/setup-agent/host-ask.js";
+import { readSetupJournal } from "../core/environment/journal.js";
+import { listHostAsks } from "../core/environment/host-ask.js";
 import { EnvironmentSessionSkipRequestSchema, EnvironmentSessionStopRequestSchema } from "@preplabsai/rovara-code-api";
 import { startIdempotencyKey } from "../core/task-flow/keys.js";
 import { developerIdOf } from "../core/sessions/create.js";
@@ -23,7 +23,7 @@ import { setTokenSkip } from "../core/environment/session-skip.js";
 import { readEnvironmentSession, startEnvironmentSession, stopEnvironmentSession, SESSION_LIMITS, type EnvironmentSessionDeps } from "../core/environment/session.js";
 import type { SessionRepositories } from "../aws/environment-session-wiring.js";
 import { sessionHeads } from "../aws/environment-session-wiring.js";
-import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, auditEvent, standingOf, type HostedSetupRunInput, type HostedSetupRunWiring, type SetupRunBasis } from "./setup-run-routes.js";
+import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_UNREADABLE, auditEvent, standingOf, type HostedSetupRunInput, type HostedSetupRunWiring, type SetupRunBasis } from "./standing.js";
 
 export interface HostedSessionWiring {
   repositories: SessionRepositories;

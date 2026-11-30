@@ -10,7 +10,7 @@ import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implement
 import type { PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
 import { runTaskInvocation } from "../../packages/worker/src/run-task.js";
 import { readSetupProposalAnswer, setupProposalInstructions } from "../../packages/worker/src/setup-draft.js";
-import { importProjectFile, scanRepositories } from "../../packages/worker/src/setup-scan.js";
+import { importProjectFile, scanRepositories } from "../../packages/worker/src/environment-scan.js";
 
 const COMMITS = { meta: "c".repeat(40), web: "a".repeat(40), api: "b".repeat(40) } as const;
 const roots: string[] = [];

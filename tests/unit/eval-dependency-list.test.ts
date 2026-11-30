@@ -7,10 +7,10 @@ import {
   EVAL_TEST_SERVICES_OFF_WORDS, EvalDependencyListSchema, evalBlockedReachClause, evalDependencyListToBlockedReach, evalDependencyListWords, type EvalDependencyList,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
-import { EVAL_DEPENDENCY_LIST_ENTITY, evalDependencyListKey, readEvalDependencyList } from "../../packages/broker/src/core/setup-agent/eval-dependency-list.js";
+import { handleSetupAgentCallback } from "../../packages/broker/src/core/environment/callback.js";
+import { EVAL_DEPENDENCY_LIST_ENTITY, evalDependencyListKey, readEvalDependencyList } from "../../packages/broker/src/core/eval-plan/eval-dependency-list.js";
 import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { workspaceKey, } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { taskKey } from "../../packages/broker/src/developer/task-records.js";

@@ -1,7 +1,7 @@
 // L4-SF (c): the words a registration is refused with when its identity plan is refused (aws/project-registration-identity.ts).
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { OrgIdSchema } from "@agentx/contracts";
-import { setupApplyKey } from "../core/setup-agent/apply.js";
+import { setupApplyKey } from "../core/environment/setup-apply.js";
 
 /** What a registration is told when the core's copy of the project is refused. */
 export const CORE_COPY_REFUSED = "core project copy refused";

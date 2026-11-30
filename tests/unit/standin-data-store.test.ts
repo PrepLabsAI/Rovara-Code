@@ -9,8 +9,8 @@ import {
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { FixtureObjectError, fixtureObjectPortOf } from "../../packages/broker/src/core/test-env/fixture-store-aws.js";
 import { createStandInDataStore, standInObjectKey, type StandInDataStore } from "../../packages/broker/src/core/test-env/standin-data-store.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { handleSetupAgentCallback } from "../../packages/broker/src/core/environment/callback.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { taskKey } from "../../packages/broker/src/developer/task-records.js";

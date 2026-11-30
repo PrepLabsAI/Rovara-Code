@@ -216,7 +216,7 @@ export async function closeSetupCheck(deps: TaskFlowDeps, workspaceId: string): 
     if (record["purpose"] === "saved_env_rebuild" && typeof record["jobId"] === "string") await releaseSlots(deps.store, deps.companyId, record["jobId"]);
     // A record with a `purpose` is not the project's own check (a saved image's rebuild, say): it never resumes the project's setup-paused tasks, whatever the project's mark says.
     if (workspace.status === "READY" && record["candidate"] !== true && record["purpose"] === undefined && typeof record["project"] === "string" && typeof record["revision"] === "number") {
-      const { resumeSetupPausedTasks } = await import("./auto-resume.js");
+      const { resumeSetupPausedTasks } = await import("../setup-agent/auto-resume.js");
       await resumeSetupPausedTasks(deps, record["project"], { kind: "check_passed", revision: record["revision"], workspaceId }).catch((error: unknown) => log(deps, { event: "setup_check.resume_failed", error: error instanceof Error ? error.name : "unknown" }));
     }
     return true;

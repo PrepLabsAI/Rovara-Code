@@ -3,8 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { SETUP_HOST_NEEDS_ADMIN, SETUP_NEEDS_ADMIN } from "../../packages/broker/src/core-host/setup-approval.js";
 import { SETUP_NO_HOST_WAITING } from "../../packages/broker/src/core-host/setup-run-routes.js";
-import { SETUP_HOST_REFUSAL_WORDS as FROM_ASK } from "../../packages/broker/src/core/setup-agent/host-ask.js";
-import { SETUP_HOST_REFUSAL_WORDS as FROM_REFUSAL } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { SETUP_HOST_REFUSAL_WORDS as FROM_ASK } from "../../packages/broker/src/core/environment/host-ask.js";
+import { SETUP_HOST_REFUSAL_WORDS as FROM_REFUSAL } from "../../packages/broker/src/core/environment/host-refusal.js";
 import { REGISTRY_PROBLEM_MESSAGES } from "../../packages/contracts/src/project-registries.js";
 import { TESTING_REASON_TEXT } from "../../packages/contracts/src/verification-result.js";
 

@@ -31,14 +31,14 @@ import {
   WORKSPACE_PROJECT_INDEX,
 } from "@agentx/contracts";
 import { readModelSelectionPolicy, PolicyUnreadable } from "../core/model-selection/policy-store.js";
-import { SETUP_AGENT_FAILURES, readState } from "../core/setup-agent/agent.js";
-import { earlierApprovalOf, readSetupApply, setupApplyKey } from "../core/setup-agent/apply.js";
-import { setupStateOf } from "../core/setup-agent/check.js";
+import { SETUP_AGENT_FAILURES, readState } from "../core/environment/run-state.js";
+import { earlierApprovalOf, readSetupApply, setupApplyKey } from "../core/environment/setup-apply.js";
+import { setupStateOf } from "../core/workspace/task-less-check.js";
 import { noAutomatedTestsOfRecords } from "../core/environment/derive.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
-import { evalDiscoveryKey, readEvalDiscovery } from "../core/setup-agent/eval-discovery.js";
-import { journalKey, setupAgentKey, setupPartition } from "../core/setup-agent/keys.js";
+import { evalDiscoveryKey, readEvalDiscovery } from "../core/eval-plan/eval-discovery.js";
+import { journalKey, setupAgentKey, setupPartition } from "../core/environment/keys.js";
 import { taskKey, taskPointerKey } from "../core/task-flow/keys.js";
 import { recordInCompany } from "./company-check.js";
 import { readRepositoryMoves, repositoryFullName } from "./github-credentials.js";

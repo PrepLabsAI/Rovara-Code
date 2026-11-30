@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { projectPk, type DocumentKey, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { setupPartition } from "./keys.js";
+import { setupPartition } from "../environment/keys.js";
 
 export const browserDraftKey = (orgId: OrgId, project: string): DocumentKey => ({ pk: setupPartition(orgId, project), sk: "BROWSER_DRAFT" });
 /** Pause and the renewal fault. `paused` is read by the planning seam and the page and by nothing else (a test lists the readers). */

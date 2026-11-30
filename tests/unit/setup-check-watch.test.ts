@@ -2,8 +2,8 @@
 // The preparation watch (SETUP_WATCH, prepare-watch.ts) now covers a check as it covers a task's preparation, and an administrator can Stop a check (check-stop.ts). Each guard has a test that fails if it is removed.
 import { describe, expect, it } from "vitest";
 import { change, projectMetaKey } from "@agentx/contracts";
-import { closeSetupCheck, setupStateOf, startProjectSetupCheck, SETUP_CHECK_STUCK_MS } from "../../packages/broker/src/core/setup-agent/check.js";
-import { SETUP_CHECK_STOPPED_MESSAGE, stopProjectSetupChecks, stopSetupCheck } from "../../packages/broker/src/core/setup-agent/check-stop.js";
+import { closeSetupCheck, setupStateOf, startProjectSetupCheck, SETUP_CHECK_STUCK_MS } from "../../packages/broker/src/core/workspace/task-less-check.js";
+import { SETUP_CHECK_STOPPED_MESSAGE, stopProjectSetupChecks, stopSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check-stop.js";
 import { CHECK_STALLED_MESSAGE, PREPARATION_TIMEOUT_MS, expireStalledCheck, prepareWatchKey } from "../../packages/broker/src/core/task-flow/prepare-watch.js";
 import { ADMIN_GRANT_MISSING, WORKSPACE_NOT_FOUND, stopWorkspaceAsAdministrator } from "../../packages/broker/src/core/task-flow/stop-request.js";
 import { operationKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";

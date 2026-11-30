@@ -6,12 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 import { orgProjectCatalogKey, projectRevisionKey, type AuditEvent, type AuditSink, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import {
-  SETUP_LIMITS_NOT_ALLOWED, SETUP_RUN_PROJECT_NOT_FOUND, type HostedSetupRunWiring, type SetupRunStanding,
-} from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { SETUP_RUN_PROJECT_NOT_FOUND, type HostedSetupRunWiring, type SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
+import { SETUP_LIMITS_NOT_ALLOWED } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { ON_THE_WEBSITE_MESSAGE, setupLimitsKey, setupLocksKey } from "@agentx/contracts";
 import { SETUP_LIMITS_AUDIT_UNAVAILABLE, SETUP_LIMITS_STALE, SETUP_LIMITS_UNREADABLE } from "../../packages/broker/src/core/setup-agent/limits.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";

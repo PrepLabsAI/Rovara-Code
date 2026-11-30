@@ -24,9 +24,9 @@ import {
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import type { CitationFileReader } from "../citations/citation-check.js";
-import { verifyProposalDetailed } from "./proposal-verify.js";
+import { verifyProposalDetailed } from "../setup-agent/proposal-verify.js";
 import { setupAgentKey } from "./keys.js";
-import { setupCarryOverFor } from "./carry-over.js";
+import { setupCarryOverFor } from "../setup-agent/carry-over.js";
 
 /** The operation mode of a setup run's own step. */
 export const SETUP_AGENT_WORKFLOW_MODE = "SETUP_AGENT" as const;

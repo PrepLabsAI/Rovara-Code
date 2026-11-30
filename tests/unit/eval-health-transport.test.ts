@@ -11,7 +11,7 @@ import { CallbackCapabilities } from "../../packages/broker/src/callbacks.js";
 import { createCallbackHandler } from "../../packages/broker/src/services/callbacks.js";
 import { gatewayForCallbacks, gatewayModelAccessFromEnvironment, taskKeySigner, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_AGENT_MODEL_VARIABLE } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
-import { createEvalPlanSources } from "../../packages/broker/src/core/setup-agent/eval-plan-source.js";
+import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
 import { launchEvalHealthRun } from "../../packages/broker/src/core/setup-agent/eval-health-launch.js";
 import { readEvalHealthRow, requestEvalHealthCheck } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
 import { recordEvalHealthResult, startEvalHealthRun, type EvalHealthRunDeps } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";

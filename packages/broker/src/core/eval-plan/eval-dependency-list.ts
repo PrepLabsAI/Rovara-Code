@@ -13,7 +13,7 @@ import {
   EvalDependencyListSchema, agentXError, evalDependencyListToBlockedReach, evalDependencyListWords,
   type DocumentStore, type EvalBlockedReach, type EvalDependencyList, type OrgId, type StoredDocument,
 } from "@agentx/contracts";
-import { setupPartition, type RunScope } from "./keys.js";
+import { setupPartition, type RunScope } from "../environment/keys.js";
 
 export const EVAL_DEPENDENCY_LIST_ENTITY = "EVAL_DEPENDENCY_LIST";
 /** The project's one list row, in the company-scoped setup partition. */

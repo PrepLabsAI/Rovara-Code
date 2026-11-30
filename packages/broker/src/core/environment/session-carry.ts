@@ -10,7 +10,7 @@
 import { z } from "zod";
 import { change, when, type DocumentStore, type TransactItem } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
-import { environmentRepoRowKey, expiryOf, type RunScope } from "../setup-agent/keys.js";
+import { environmentRepoRowKey, expiryOf, type RunScope } from "./keys.js";
 import { rowItemsOf } from "./session-lines.js";
 
 /** Rows kept in one start, and their total size: well inside a store transaction's limits next to the start's own items. */

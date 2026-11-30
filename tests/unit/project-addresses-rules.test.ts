@@ -8,7 +8,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
 import { effectiveProjectAddresses, readAddresses, readEffectiveAddresses } from "../../packages/broker/src/core/addresses/store.js";
 import { EXTRA_MODEL_API_HOSTS, checkAddress } from "../../packages/broker/src/core/addresses/host-rules.js";
-import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/environment/host-refusal.js";
 import { PUBLIC_SUFFIX_LIST_COMMIT, getPublicSuffixRules, isProjectAllowableS3Host, projectAllowedS3Hosts } from "@agentx/contracts";
 import { readFileSync } from "node:fs";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";

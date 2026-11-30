@@ -6,10 +6,10 @@ import {
   IMPLICIT_COMPANY_ID, SETUP_CARRY_OVER_FEATURE, SETUP_CARRY_OVER_MAX_BYTES, SETUP_CARRY_OVER_PROPOSAL_MAX_BYTES, SETUP_JOURNAL_MAX_ENTRIES, SetupAgentWireSchema, SetupCarryOverSchema, WORKER_INVOCATION_FEATURES,
   type SetupJournalEntry, type SetupProposal,
 } from "@agentx/contracts";
-import { setupAgentWireOf, type SetupAgentPointer, type SetupAgentView } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { setupAgentWireOf, type SetupAgentPointer, type SetupAgentView } from "../../packages/broker/src/core/environment/run-state.js";
 import { buildCarryOver, carriedProposalOf, journalLineOf, setupCarryOverFor } from "../../packages/broker/src/core/setup-agent/carry-over.js";
-import { appendSetupJournal } from "../../packages/broker/src/core/setup-agent/journal.js";
-import { hostAskKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { appendSetupJournal } from "../../packages/broker/src/core/environment/journal.js";
+import { hostAskKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { SETUP_CARRY_OVER_CLOSE, SETUP_CARRY_OVER_OPEN, carryOverLines, setupAgentInstructions } from "../../packages/worker/src/setup-agent-prompt.js";

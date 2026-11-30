@@ -5,7 +5,7 @@ import { IMPLICIT_COMPANY_ID, SYSTEM_OWNER_PROVIDER, systemOwnerIdOf, type OrgId
 import { NO_PROJECT_GRANT, NOT_A_MEMBER_HERE, hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { SYSTEM_OWNER_NOT_ALLOWED, SYSTEM_RUN_KINDS_LIVE, SYSTEM_TASK_PURPOSES, liveSystemKindOf, systemPrincipalOf } from "../../packages/broker/src/core/system-runs/access.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 
 const A: OrgId = IMPLICIT_COMPANY_ID;

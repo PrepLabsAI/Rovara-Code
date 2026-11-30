@@ -6,8 +6,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { splitRunPriceBaseBand, type RunPrice } from "../../packages/contracts/src/index.js";
-import { invocationModelPrice, turnCostUsd, type ModelPrice } from "../../packages/worker/src/setup-agent-price.js";
-import { SetupSpendMeter } from "../../packages/worker/src/setup-agent-spend.js";
+import { invocationModelPrice, turnCostUsd, type ModelPrice } from "../../packages/worker/src/model-price.js";
+import { SetupSpendMeter } from "../../packages/worker/src/run-spend.js";
 import { operationModelProxy } from "../../packages/worker/src/design-review-sessions.js";
 
 const route = { alias: "company-alias", catalog: "us.anthropic.claude-haiku-4-5-20251001-v1:0", api: "anthropic-messages" } as const;
@@ -100,7 +100,7 @@ describe("the staging Haiku 4.5 run (tokens in 349 / out 6,121 / cache read 266,
   });
   it("no model-name rule anywhere in the money path (code with comments removed names no model or vendor)", () => {
     const root = new URL("../../packages/worker/src/", import.meta.url);
-    for (const file of ["setup-agent-price.ts", "setup-agent-spend.ts", "wiki-build-run.ts", "cx-c/model-access-response.ts", "cx-c/run-price-ceiling.ts"]) {
+    for (const file of ["model-price.ts", "run-spend.ts", "wiki-build-run.ts", "cx-c/model-access-response.ts", "cx-c/run-price-ceiling.ts"]) {
       const code = readFileSync(new URL(file, root), "utf8").replace(/\/\*[\s\S]*?\*\//gu, "").replace(/^\s*\/\/.*$/gmu, "").replace(/\s\/\/ .*$/gmu, "");
       expect(code, file).not.toMatch(/haiku|sonnet|opus|fable|claude|anthropic|glm|gemini|gpt/iu);
     }

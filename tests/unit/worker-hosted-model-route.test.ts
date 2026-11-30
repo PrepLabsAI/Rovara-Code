@@ -12,9 +12,9 @@ import { createHostedMetering } from "../../packages/broker/src/core-host/hosted
 import { readGatewayModelAccess } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { listPricesPerMillion } from "../../packages/model-runtime/src/catalog.js";
 import { routeUsageIdentity } from "../../packages/model-runtime/src/index.js";
-import { modelSpendIsMetered, setupModelPrice } from "../../packages/worker/src/setup-agent-price.js";
+import { modelSpendIsMetered, setupModelPrice } from "../../packages/worker/src/model-price.js";
 import { resolveTaskSessionModel } from "../../packages/worker/src/task-model.js";
-import { runSetupAgentInvocation } from "../../packages/worker/src/setup-agent-invocation.js";
+import { runSetupAgentInvocation } from "../../packages/worker/src/environment-invocation.js";
 import { runWikiBuildInvocation } from "../../packages/worker/src/wiki-build-invocation.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 

@@ -10,7 +10,7 @@ import { createWikiStore } from "../core/wiki/store.js";
 import { resnapshotWikiBuild, type WikiBuildDeps } from "../core/wiki-build/run.js";
 import { createWikiBuildStarter } from "../core/wiki-build/starter.js";
 import { ensureCoreInUse } from "../core-host/core-task-mark.js";
-import type { SetupRunStanding } from "../core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../core-host/standing.js";
 import { hostOf, wikiMapServiceOf, type HostedWikiMapWiring } from "../core-host/wiki-map-routes.js";
 import { standingMay } from "../core-host/setup-run-standing.js";
 

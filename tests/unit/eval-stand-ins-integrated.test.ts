@@ -11,8 +11,8 @@ import {
   type EvalDependencyList, type EvalStandInSetContent, type StandInWriterSet, type TrustedEvalStandInSummary,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { recordEvalDependencyList } from "../../packages/broker/src/core/setup-agent/eval-dependency-list.js";
-import { createEvalStandInDescriptorSource, readEvalStandInDescriptor } from "../../packages/broker/src/core/setup-agent/eval-stand-in-descriptor.js";
+import { recordEvalDependencyList } from "../../packages/broker/src/core/eval-plan/eval-dependency-list.js";
+import { createEvalStandInDescriptorSource, readEvalStandInDescriptor } from "../../packages/broker/src/core/eval-plan/eval-stand-in-descriptor.js";
 import { createEvalStandInServers, type EvalStandInServers } from "../../packages/worker/src/eval-standin-server.js";
 import { prepareEvalStandIns } from "../../packages/worker/src/eval-stand-in-plan.js";
 import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";

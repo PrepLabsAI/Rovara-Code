@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { change, projectMetaKey, type JsonValue } from "@agentx/contracts";
 import { setupBrokenTaskWords, driftTaskKey, recheckRowKey } from "../../packages/broker/src/core/setup-agent/recheck.js";
-import { closeSetupCheck, startProjectSetupCheck } from "../../packages/broker/src/core/setup-agent/check.js";
+import { closeSetupCheck, startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";

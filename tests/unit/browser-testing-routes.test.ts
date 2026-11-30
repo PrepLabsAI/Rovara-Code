@@ -7,9 +7,9 @@ import { IMPLICIT_COMPANY_ID, WEB_API_RUNTIME_PROFILE_ID, canonicalJson, createW
 import type { BrowserTestingView } from "../../packages/broker/src/core/setup-agent/browser-testing.js";
 import { createApplicationPlanningContext } from "../../packages/broker/src/core/e2e/application-planning.js";
 import { readAccountRegistryEntries } from "../../packages/broker/src/core/e2e/account-registry.js";
-import { SETUP_APPLY_KIND, setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { SETUP_APPLY_KIND, setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { browserApprovalKey } from "../../packages/broker/src/core/setup-agent/browser-testing-approval.js";
-import { BROWSER_TESTING_WORDS, browserDraftKey } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
+import { BROWSER_TESTING_WORDS, browserDraftKey } from "../../packages/broker/src/core/browser-testing/state.js";
 import { setupDecisionRequestId, setupCardOf } from "../../packages/broker/src/core-host/setup-approval.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { FAKE_COMPANY } from "../support/core-host-fakes.js";

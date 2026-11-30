@@ -8,7 +8,7 @@
 // one-line text the redactor leaves as it is. Bounded: ENVIRONMENT_REVIEW_MAX items, the rest counted.
 import { redactText, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { ENVIRONMENT_REVIEW_MAX, ENVIRONMENT_REVIEW_WORDS, EnvironmentReviewSchema, SESSION_SOURCE_WORDS, type EnvironmentReview, type EnvironmentReviewItem, type ScanRepo } from "@preplabsai/rovara-code-api";
-import { environmentRepoRowKey, setupAgentKey } from "../setup-agent/keys.js";
+import { environmentRepoRowKey, setupAgentKey } from "../environment/keys.js";
 import { copySource, sameCheckFields, type BaseRecord } from "./session-lines.js";
 
 type Sourced = { text: string; id?: string; source?: unknown };

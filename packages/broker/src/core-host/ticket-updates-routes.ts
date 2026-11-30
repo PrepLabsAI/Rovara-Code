@@ -17,7 +17,7 @@ import { routeNotServed, errorBody, AgentXError, TicketUpdatesPutBodySchema, Wik
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { readTicketUpdates, readWriteAccess, saveTicketUpdates } from "../core/ticket-updates/settings.js";
-import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedTicketUpdatesWiring {

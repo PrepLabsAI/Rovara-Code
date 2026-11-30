@@ -11,9 +11,9 @@ import { accountDefinitionRow, accountLatestRow, e2eAccountDefinitionKey, e2eAcc
 import { readAccountRegistryEntries } from "../../packages/broker/src/core/e2e/account-registry.js";
 import {
   RENEWAL_FAILED_REASON, accountsNeedRenewal, planAccountRenewals, recordSignIns, renewAfterPassedRound, renewWithSnapshot, signInOutcomes, type BrowserRenewalDeps,
-} from "../../packages/broker/src/core/setup-agent/browser-testing-renewal.js";
-import { BROWSER_SIGNIN_SK_PREFIX, browserStateKey } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
-import { readApproved } from "../../packages/broker/src/core/setup-agent/browser-testing-proposal.js";
+} from "../../packages/broker/src/core/browser-testing/renewal.js";
+import { BROWSER_SIGNIN_SK_PREFIX, browserStateKey } from "../../packages/broker/src/core/browser-testing/state.js";
+import { readApproved } from "../../packages/broker/src/core/browser-testing/proposal.js";
 import { E2E_OWNER_SENTENCES } from "../../packages/broker/src/e2e/owner-sentences.js";
 import { FAKE_COMPANY } from "../support/core-host-fakes.js";
 import { browserGet, browserPost, browserWorld, storeWith } from "../support/browser-testing-world.js";

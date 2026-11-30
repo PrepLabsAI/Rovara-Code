@@ -10,15 +10,14 @@ import { confirmAuditDetails } from "../../packages/broker/src/core-host/setup-r
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { driftTaskKey, recheckRowKey, repairNoticeKey, setupBrokenTaskWords, type RecheckRow } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import {
-  SETUP_NOTHING_WAITING, type HostedSetupRunWiring, type SetupRunStanding,
-} from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { type HostedSetupRunWiring, type SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
+import { SETUP_NOTHING_WAITING } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { SETUP_NEEDS_ADMIN, SETUP_NEEDS_MAINTAINER, createHostedSetupApproval, setupDecisionRequestId } from "../../packages/broker/src/core-host/setup-approval.js";
 import {
   createHostedApprovers, issueSetupApprovalProof, approvalProofKeyOf,
@@ -26,7 +25,7 @@ import {
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { createHarness, newRequestId } from "../support/task-flow-harness.js";
-import { setupPartition } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
 
 const OTHER = "org_corehost00000000000b";
 const KEY = approvalProofKeyOf("callback-signing-key-for-tests-0123456789abcdef");

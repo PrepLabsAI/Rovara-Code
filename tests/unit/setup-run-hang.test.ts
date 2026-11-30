@@ -8,7 +8,7 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { SETUP_AGENT_LIMITS_DEFAULT, StandInWriterInputSchema, standInWriterCeilingCents, type SetupAgentLimits } from "../../packages/contracts/src/index.js";
 import { runStandInWriter, standInCeilingPrice } from "../../packages/worker/src/standin-writer.js";
 import { runSetupAgent, type SetupRunInput, type SetupRunPorts } from "../../packages/worker/src/setup-agent-run.js";
-import { SETUP_HANG_WORDS, createSetupWatchdog } from "../../packages/worker/src/setup-agent-watchdog.js";
+import { SETUP_HANG_WORDS, createSetupWatchdog } from "../../packages/worker/src/run-watchdog.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 import type { RunNetwork } from "../../packages/worker/src/setup-network.js";
 

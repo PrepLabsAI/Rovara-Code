@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, change, projectMetaKey, projectRevisionKey, type ProjectDefinition } from "@agentx/contracts";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
-import { noTestsOfCandidate, type StoreCandidateInput } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { noTestsOfCandidate, type StoreCandidateInput } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { hasTestCheck, projectHasNoAutomatedTests } from "../../packages/broker/src/core/test-env/nightly.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { orgProjectCatalogKey } from "@agentx/contracts";

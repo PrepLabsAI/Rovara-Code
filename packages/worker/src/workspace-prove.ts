@@ -16,7 +16,7 @@ import { realpath } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import type { EnvironmentDraft } from "./env-detect/propose.js";
 import { proveEnvironment, type ProvePorts } from "./prove.js";
-import { stepKeyOf } from "./setup-agent-journal.js";
+import { stepKeyOf } from "./run-governor.js";
 
 const MAX_SETUP_COMMANDS = 20;
 const MAX_CHECKS = 32;

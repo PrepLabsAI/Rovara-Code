@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { SETUP_RUN_SEEN_EVERY_MS, handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
+import { SETUP_RUN_SEEN_EVERY_MS, handleSetupAgentCallback } from "../../packages/broker/src/core/environment/callback.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
 import { taskKey } from "../../packages/broker/src/developer/task-records.js";

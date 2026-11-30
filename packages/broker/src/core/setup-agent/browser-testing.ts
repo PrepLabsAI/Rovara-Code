@@ -17,16 +17,16 @@ import {
 } from "@agentx/contracts";
 import { z } from "zod";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import { discardSetupApply, readSetupApply, setupApplyKey, storeSetupCandidate, waitingSetupApply, type SetupApplyRow } from "./apply.js";
+import { discardSetupApply, readSetupApply, setupApplyKey, storeSetupCandidate, waitingSetupApply, type SetupApplyRow } from "../environment/setup-apply.js";
 import { browserApprovalKey } from "./browser-testing-approval.js";
 import {
   BROWSER_PROOF_DEFAULT, BROWSER_RUN_TIMEOUT_DEFAULT_MS, BROWSER_RUN_TIMEOUT_MAX_MS, BROWSER_RUN_TIMEOUT_MIN_MS, BROWSER_SIGNIN_SK_PREFIX, BROWSER_TESTING_WORDS, BrowserDraftRowSchema, BrowserProofSchema, BrowserSignInRowSchema,
   BrowserStateRowSchema, browserDraftKey, browserStateKey,
   type BrowserCandidateFacts, type BrowserDraftRow, type BrowserFound, type BrowserProof,
-} from "./browser-testing-state.js";
+} from "../browser-testing/state.js";
 import {
   browserPolicy, proposalObject, readApproved, readRepository, readSource, sourceObject, storeProposalObject, storeSourceObject, type BrowserRepository,
-} from "./browser-testing-proposal.js";
+} from "../browser-testing/proposal.js";
 
 export interface BrowserTestingDeps {
   flow: TaskFlowDeps;

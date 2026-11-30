@@ -22,14 +22,14 @@ import {
   type DocumentStore, type EvalPlanBody, type OrgId, type Principal, type SetupEvalDiscoveryReport, type StoredDocument,
 } from "@agentx/contracts";
 import type { SetupEvalDiscoveryView } from "../page-views.js";
-import { listEvalWrapperFiles, needsOf, recordEvalWrapperTest, wrapperFileFor } from "./eval-wrapper.js";
+import { listEvalWrapperFiles, needsOf, recordEvalWrapperTest, wrapperFileFor } from "../setup-agent/eval-wrapper.js";
 import type { SessionMembers } from "../sessions/access.js";
 import { developerIdOf } from "../sessions/create.js";
 import { taskKey } from "../task-flow/keys.js";
-import type { SetupDefinition } from "./agent.js";
-import { evalDollarsOf } from "./eval-cost.js";
+import type { SetupDefinition } from "../environment/run-state.js";
+import { evalDollarsOf } from "../setup-agent/eval-cost.js";
 import { proposeEvalSpendApproval, readEvalSpendItem, roleFor } from "./eval-spend.js";
-import { setupAgentKey, setupPartition, type RunScope } from "./keys.js";
+import { setupAgentKey, setupPartition, type RunScope } from "../environment/keys.js";
 
 export const EVAL_DISCOVERY_ENTITY = "EVAL_DISCOVERY";
 /** The run's report row: one per run, in the project's company-scoped setup partition. */

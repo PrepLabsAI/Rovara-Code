@@ -14,7 +14,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { unregisteredHost, type FileMapHost, type FileMapRepository } from "../core/wiki/file-map.js";
 import { createWikiMapService, repositoryKeyOf, type WikiMapService } from "../core/wiki/map-service.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export const WIKI_MAP_UNREADABLE = "The project could not be read just now. Try again.";

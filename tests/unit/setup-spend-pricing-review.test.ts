@@ -8,7 +8,7 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "../../packages/contracts/src/index.js";
 import { listPricesPerMillion } from "../../packages/model-runtime/src/catalog.js";
 import { routeUsageIdentity } from "../../packages/model-runtime/src/index.js";
-import { setupModelPrice, type ModelPrice } from "../../packages/worker/src/setup-agent-price.js";
+import { setupModelPrice, type ModelPrice } from "../../packages/worker/src/model-price.js";
 import { runSetupAgent, type SetupRunInput, type SetupRunPorts } from "../../packages/worker/src/setup-agent-run.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 import type { RunNetwork } from "../../packages/worker/src/setup-network.js";

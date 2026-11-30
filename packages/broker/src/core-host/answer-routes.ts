@@ -16,7 +16,7 @@ import { createAnswerService, type AnswerService, type AnswerServiceDeps } from 
 import { createAnswerCodeSource, type AnswerRepositoryHandle } from "../core/answers/code-source.js";
 import type { AnswerModel } from "../core/answers/ports.js";
 import { createWikiStore } from "../core/wiki/store.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 
 export interface HostedAnswersWiring {
   /** The person's standing on the project in THIS company, read live. Throws when it cannot be read. */

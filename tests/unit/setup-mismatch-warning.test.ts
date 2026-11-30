@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { setupItemsOf, type SetupProposal, type SetupVerification } from "@agentx/contracts";
 import { verifyProposalDetailed } from "../../packages/broker/src/core/setup-agent/proposal-verify.js";
-import { chooseCandidateItems, SetupConfirmBodySchema } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { chooseCandidateItems, SetupConfirmBodySchema } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { verdictsWithUseAnyway } from "../../packages/broker/src/core/setup-agent/use-anyway.js";
 import { classifySetupChange } from "../../packages/broker/src/core/setup-agent/setup-risk.js";
 import type { CitationFileReader } from "../../packages/broker/src/core/citations/citation-check.js";

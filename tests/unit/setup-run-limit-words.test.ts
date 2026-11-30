@@ -1,7 +1,7 @@
 // W-STOP (b): a setup run that a spending limit stopped ends naming THAT limit (from the typed stop, or the summary's limit), not "the setup run's own limit"; the text of an error is no longer read as a stop.
 import { describe, expect, it } from "vitest";
 import { BUDGET_EXHAUSTED_FAILURE_MESSAGE, budgetExhaustedWords } from "@agentx/contracts";
-import { SETUP_AGENT_FAILURES, resultOf, type SetupAgentEndOutcome } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { SETUP_AGENT_FAILURES, resultOf, type SetupAgentEndOutcome } from "../../packages/broker/src/core/environment/run-state.js";
 
 const task = { startingRevision: 1 };
 const operation = { kind: "task" };

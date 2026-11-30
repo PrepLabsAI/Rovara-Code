@@ -7,15 +7,16 @@ import { orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type AuditEve
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import { SETUP_RUN_NOT_ALLOWED, EVAL_APPROVAL_UNAVAILABLE, type HostedSetupRunWiring, type SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { SETUP_RUN_NOT_ALLOWED, type HostedSetupRunWiring, type SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
+import { EVAL_APPROVAL_UNAVAILABLE } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { createHostedSetupApproval } from "../../packages/broker/src/core-host/setup-approval.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { evalSpendKey, readEvalSpendRecord } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
+import { evalSpendKey, readEvalSpendRecord } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
 import { deployedSessionMembers } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import { evalHealthState, readEvalHealthRequest } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
-import { readEvalDiscovery } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
-import { recordEvalDependencyList } from "../../packages/broker/src/core/setup-agent/eval-dependency-list.js";
+import { readEvalDiscovery } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
+import { recordEvalDependencyList } from "../../packages/broker/src/core/eval-plan/eval-dependency-list.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { CAP, company, filesOf, gitReader, project as PROJECT, reportOf } from "../support/eval-card-world.js";
 
@@ -175,7 +176,7 @@ describe("POST eval-decide: a waiting item", () => {
   it("approves or rejects the waiting item by the offer the card showed, with no step-up and the live rule; a stale digest is refused", async () => {
     const h = await waiting();
     // Seed a waiting item through the broker's own confirm (no approve).
-    const { confirmEvalDiscovery } = await import("../../packages/broker/src/core/setup-agent/eval-discovery.js");
+    const { confirmEvalDiscovery } = await import("../../packages/broker/src/core/eval-plan/eval-discovery.js");
     const card = (await h.call(get(`${RUN}/eval`), h.admin)).body as { report: { taskId: string; reportDigest: string } };
     const approval = h.wirings.get(FAKE_COMPANY)!.approval!;
     await confirmEvalDiscovery({ store: h.world.store, companyId: FAKE_COMPANY, now: () => h.world.clock.now, members: approval.evalMembers, monthlyCap: async () => CAP, readFile: (...a) => h.reader.read!(...a),

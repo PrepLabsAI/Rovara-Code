@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { projectCommandEnvProblems } from "../../packages/contracts/src/project-node.js";
 import { assertE2EEnvironmentCannotRedirect } from "../../packages/model-runtime/src/e2e-environment-guard.js";
 import { AWS_FAKE_ACCESS_KEY_ID, AWS_FAKE_SECRET_ACCESS_KEY, SERVICE_ENV_EXEMPT_VALUES, ServiceEnvError, awsEndpointVariableName, buildServiceEnvironment, createRunDirectoryFiles, createServiceRedactor, helperSecretValues, withServiceEnvFile, type ServiceEnvInput } from "../../packages/worker/src/service-env.js";
-import { credentialShapedVariables } from "../../packages/worker/src/setup-agent.js";
+import { credentialShapedVariables } from "../../packages/worker/src/sandbox-shell.js";
 import type { HelperFiles } from "../../packages/worker/src/service-helpers.js";
 
 const PASSWORD = ["pw", "Zk3Lm9Qx7TbW"].join("");

@@ -24,8 +24,8 @@ import { decisionCardPath, projectDecisionCards } from "../../packages/broker/sr
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { hostAskDigest, hostAskSubjectId, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
-import { environmentRepoRowKey, hostAskKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { hostAskDigest, hostAskSubjectId, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
+import { environmentRepoRowKey, hostAskKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import type { TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";

@@ -5,7 +5,7 @@ import type { OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 
 const apply = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("../../packages/broker/src/core/setup-agent/apply.js", () => ({ readSetupApply: apply.read }));
+vi.mock("../../packages/broker/src/core/environment/setup-apply.js", () => ({ readSetupApply: apply.read }));
 
 const { readSetupBrokenNotice, setupRepairViewOf } = await import("../../packages/broker/src/core/setup-agent/repair-view.js");
 const { recheckRowKey, repairNoticeKey } = await import("../../packages/broker/src/core/setup-agent/recheck-rows.js");

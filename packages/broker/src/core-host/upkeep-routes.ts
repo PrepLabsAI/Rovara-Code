@@ -19,7 +19,7 @@ import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { UPKEEP_WORDS, upkeepSwitchControl, upkeepView, type UpkeepSettingsDeps } from "../core/upkeep/settings.js";
 import type { UpkeepScope } from "../core/upkeep/keys.js";
 import { readSystemRunSpend } from "../core/system-runs/spend.js";
-import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedUpkeepWiring {

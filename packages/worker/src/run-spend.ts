@@ -1,8 +1,8 @@
 // What a setup run has spent and what it reports (money). Split from setup-agent-run.ts so the run reads as the run and the money rules sit in one place:
 //   - `SetupSpendMeter`: the run's OWN count of its spend, from each assistant turn's tokens, every token class at its own rate (`turnCostUsd`), and the next-turn reserve the governor keeps in hand.
 //   - `createSetupUsageReporter`: books the run's model sessions (the setup session, and the stand-in writer's) through the worker's usual `usage` event, so the broker's usage booking puts the cost on the task.
-import { SETUP_AGENT_MAX_OUTPUT_TOKENS, estimateNextTurnCents } from "./setup-agent-journal.js";
-import { SETUP_NEXT_TURN_MARGIN_TOKENS, dearestInputPerMTok, priceForInputTokens, tokensOfUsage, turnCostUsd, type ModelPrice } from "./setup-agent-price.js";
+import { SETUP_AGENT_MAX_OUTPUT_TOKENS, estimateNextTurnCents } from "./run-governor.js";
+import { SETUP_NEXT_TURN_MARGIN_TOKENS, dearestInputPerMTok, priceForInputTokens, tokensOfUsage, turnCostUsd, type ModelPrice } from "./model-price.js";
 import { createMissingUsageDetector, createTaskUsageTelemetry, createUsageCheckpointer, spentNothing, usageForControlPlane, type PiCacheRetention, type TaskUsageOutcome, type UsageCheckpointer, type UsageStats } from "./usage.js";
 import { redactCredentials } from "./events.js";
 import type { PiSessionHandle } from "./pi-session.js";

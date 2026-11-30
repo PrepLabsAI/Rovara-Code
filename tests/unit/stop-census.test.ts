@@ -27,7 +27,7 @@ function census(pattern: RegExp): Record<string, number> {
 describe("only a Close, a setup check, the saved-environment sweep and a dispatch orphan delete a machine's volume", () => {
   it("machines.terminate( has exactly these callers (the port's destructive call: instance AND volume)", () => {
     expect(census(/\bmachines\.terminate\(/gu)).toEqual({
-      "core/setup-agent/check.ts": 1,
+      "core/workspace/task-less-check.ts": 1,
       "core/task-flow/close.ts": 1,
       "core/task-flow/dispatch.ts": 2,
       "core/test-env/saved-env-sweep.ts": 1,

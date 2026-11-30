@@ -4,10 +4,10 @@ import { change, projectMetaKey, queryAll, when } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { readTask } from "../task-flow/reads.js";
 import { retryBlockedStep } from "../task-flow/retry.js";
-import { setupStateOf } from "./check.js";
+import { setupStateOf } from "../workspace/task-less-check.js";
 import { log } from "../task-flow/support.js";
 import { driftTaskKey, isRow, recheckRowKey, setupBrokenTaskWords, type DriftTaskRow, type RecheckRow } from "./recheck-rows.js";
-import { setupPartition } from "./keys.js";
+import { setupPartition } from "../environment/keys.js";
 
 export type SetupResumeTrigger =
   | { kind: "approved"; revision: number }

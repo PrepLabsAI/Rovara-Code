@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { WEB_API_RUNTIME_PROFILE_ID, createWorkflowSnapshot, projectPk, projectRevisionKey, type E2ESourceSnapshot, type JsonValue } from "@agentx/contracts";
 import type { BrowserTestingView } from "../../packages/broker/src/core/setup-agent/browser-testing.js";
 import { createApplicationPlanningContext } from "../../packages/broker/src/core/e2e/application-planning.js";
-import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { setupDecisionRequestId } from "../../packages/broker/src/core-host/setup-approval.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { FAKE_COMPANY } from "../support/core-host-fakes.js";

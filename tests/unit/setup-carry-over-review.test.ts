@@ -2,10 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, SETUP_CARRY_OVER_MAX_BYTES, SETUP_CARRY_OVER_PROPOSAL_MAX_BYTES, type SetupJournalEntry, type SetupProposal } from "@agentx/contracts";
-import type { SetupAgentPointer, SetupAgentView } from "../../packages/broker/src/core/setup-agent/agent.js";
+import type { SetupAgentPointer, SetupAgentView } from "../../packages/broker/src/core/environment/run-state.js";
 import { buildCarryOver, journalLineOf, setupCarryOverFor } from "../../packages/broker/src/core/setup-agent/carry-over.js";
-import { appendSetupJournal } from "../../packages/broker/src/core/setup-agent/journal.js";
-import { hostAskKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { appendSetupJournal } from "../../packages/broker/src/core/environment/journal.js";
+import { hostAskKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 

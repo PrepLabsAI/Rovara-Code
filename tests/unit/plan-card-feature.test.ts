@@ -13,7 +13,7 @@ import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/c
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { createFeatureStore } from "../../packages/broker/src/core/report/feature-store.js";
 import { planFeatureChoices, planFeatureLine, readPlanFeature } from "../../packages/broker/src/core/report/plan-feature.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 
 const HONEST_CI = { honest: true as const, ciMode: () => "their_ci_fix" as const };

@@ -7,12 +7,12 @@ import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import type { HostedSetupRunWiring, SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { HostedSetupRunWiring, SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { createHostedSetupApproval, type HostedSetupApproval } from "../../packages/broker/src/core-host/setup-approval.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
-import { browserDraftKey } from "../../packages/broker/src/core/setup-agent/browser-testing-state.js";
+import { setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
+import { browserDraftKey } from "../../packages/broker/src/core/browser-testing/state.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "./core-host-fakes.js";
 import { binding } from "./e2e-application-plan-fixtures.js";
 

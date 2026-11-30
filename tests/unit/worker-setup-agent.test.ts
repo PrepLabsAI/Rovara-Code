@@ -11,7 +11,7 @@ import { REMOTE_CODE_REASON, SETUP_AGENT_LIMITS_DEFAULT } from "../../packages/c
 import {
   SETUP_AGENT_TOOLS, SETUP_COMMAND_DEFAULT_TIMEOUT_SECONDS, SETUP_COMMAND_MAX_TIMEOUT_SECONDS, SETUP_COMMAND_MIN_TIMEOUT_SECONDS, SETUP_COMMAND_REFUSED_TEXT, assertSetupSandboxExecArgs, assertSetupSandboxRunArgs, checkTrackedFiles, commandTail, createSetupSandbox, defaultSetupGit,
   SETUP_OUTPUT_CUT_TEXT, credentialShapedVariables, finishSetupAgent, guardedSetupDocker, setupAgentSessionParts, setupAgentShell, type SetupAgentHooks, type SetupCommandRecord, type SetupGit, type TrackedFilesVerdict,
-} from "../../packages/worker/src/setup-agent.js";
+} from "../../packages/worker/src/sandbox-shell.js";
 import { SETUP_AGENT_NEEDS_CODE_CHANGE_MARKER, asksForCodeChange, setupAgentInstructions } from "../../packages/worker/src/setup-agent-prompt.js";
 import { agentShellTool, piTaskToolCapabilities } from "../../packages/worker/src/pi-session.js";
 import { agentStepTools } from "../../packages/worker/src/agent-step.js";

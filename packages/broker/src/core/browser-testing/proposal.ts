@@ -16,7 +16,7 @@ import {
 import {
   BROWSER_USER_KINDS_MAX, BrowserFoundSchema,
   type BrowserFound, type BrowserFoundApplication, type BrowserProof, type BrowserUserKind,
-} from "./browser-testing-state.js";
+} from "./state.js";
 
 export const BROWSER_PROPOSAL_SCHEMA = "project-setup-source-proposal/v1";
 export const BROWSER_SOURCE_SCHEMA = "browser-testing-source/v1";

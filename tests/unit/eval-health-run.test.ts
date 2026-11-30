@@ -8,7 +8,7 @@ import { deliverEvalHealthPlan, recordEvalHealthResult, startEvalHealthRun, type
 import { evalHealthKeyOf } from "../../packages/broker/src/core/setup-agent/eval-health-run.js";
 import { evalHealthRequestKey, readEvalHealthRow, readEvalHealthView, requestEvalHealthCheck } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
 import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { createEvalPlanSources } from "../../packages/broker/src/core/setup-agent/eval-plan-source.js";
+import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
 import { A, CAP, NOW, ROLES, filesOf, company, person, project, reportOf, type Role } from "../support/eval-card-world.js";
 
 import { handleEvalPlanDelivery } from "../../packages/broker/src/core/proof/eval-plan-delivery.js";

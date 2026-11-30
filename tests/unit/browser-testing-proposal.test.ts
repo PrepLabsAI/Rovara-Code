@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { E2EApplicationProjectContractSchema, E2EPolicySchema, canonicalJson, readE2EApplicationProjectContract, type E2ESourceSnapshot } from "@agentx/contracts";
 import {
   browserPolicy, decodeSnapshot, foundFacts, proposalObject, readApproved, readRepository, readSource, signInSnippetFor, sourceObject, storeProposalObject, storeSourceObject,
-} from "../../packages/broker/src/core/setup-agent/browser-testing-proposal.js";
+} from "../../packages/broker/src/core/browser-testing/proposal.js";
 import { contractSnapshot, inferredSnapshot, sha, snapshotOf, PROFILE } from "../support/e2e-application-plan-fixtures.js";
 import { memoryObjects } from "../support/browser-testing-world.js";
 

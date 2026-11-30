@@ -11,8 +11,8 @@ import { fromDocument, type OperationRecord, type WorkspaceRecord } from "../tas
 import { isTerminalStatus, recordOperationResult } from "../task-flow/results.js";
 import { iso, log } from "../task-flow/support.js";
 import { locateWorkspace, workspaceKeys } from "../task-flow/workspace-location.js";
-import { setupCheckRecordKey, closeSetupCheck, type SetupCheckMark } from "./check.js";
-import { setupApplyKey } from "./apply.js";
+import { setupCheckRecordKey, closeSetupCheck, type SetupCheckMark } from "./task-less-check.js";
+import { setupApplyKey } from "../environment/setup-apply.js";
 
 /** The words a stopped check's preparation records (and the project page reads as the failing step). */
 export const SETUP_CHECK_STOPPED_MESSAGE = "the setup check was stopped before it finished";

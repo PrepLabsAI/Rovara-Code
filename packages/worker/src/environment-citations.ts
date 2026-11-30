@@ -6,7 +6,7 @@
 // The broker then re-reads what is left from GitHub at the same commit (verifyProposalDetailed) before anything shows the proposal.
 import { agentXError } from "@agentx/contracts";
 import { runIsolatedGit } from "./isolated-repository.js";
-import type { SetupScan } from "./setup-scan.js";
+import type { SetupScan } from "./environment-scan.js";
 
 export type TrackedPaths = ReadonlyMap<string, ReadonlySet<string>>;
 const MAX_PATHS = 200_000;

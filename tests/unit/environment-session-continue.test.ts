@@ -9,7 +9,7 @@ import { environmentRunFeatures } from "@agentx/contracts";
 import { EnvironmentSessionStartRequestSchema, continueFor, todosOf } from "@preplabsai/rovara-code-api";
 import { readEnvironmentSession, startEnvironmentSession, startLinesFor, cleanNote } from "../../packages/broker/src/core/environment/session.js";
 import { CARRY_MAX_BYTES, planCarry, recordRunImage } from "../../packages/broker/src/core/environment/session-carry.js";
-import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { environmentRepoRowKey } from "../../packages/broker/src/core/environment/keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { COMMIT_API, COMMIT_WEB, PROJECT, REQUEST, REQUEST_2, REQUEST_3, SENDER, WORKER_IMAGE, report, world, type World } from "../support/environment-session-world.js";
 

@@ -6,7 +6,7 @@ import {
 } from "@agentx/contracts";
 import { createStoreProjectSource } from "../../core/task-flow/project-source.js";
 import { planLocalProjectIncarnation, projectMetaSnapshot, projectIncarnationRegistration } from "../../core/project-incarnation.js";
-import { waitingSetupApply } from "../../core/setup-agent/apply.js";
+import { waitingSetupApply } from "../../core/environment/setup-apply.js";
 
 /** The revision row: the definition. (The no-automated-tests fact lives in the repository's Environment record now; no revision row carries it.) */
 function revisionRow(companyId: OrgId, definition: ProjectDefinition) {

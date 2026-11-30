@@ -7,9 +7,9 @@ import { EvalDiscoveryConfirmBodySchema, EvalSpendApprovalRecordSchema, evalComm
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { dollarRangeOf, dollarsOf, evalDollarsOf } from "../../packages/broker/src/core/setup-agent/eval-cost.js";
 import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { readEvalDiscovery } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
+import { readEvalDiscovery } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
 import { evalHealthState, finishEvalHealthRequest, readEvalHealthRequest, requestEvalHealthCheck } from "../../packages/broker/src/core/setup-agent/eval-health-request.js";
-import { evalSpendKey, proposeEvalSpendApproval, readApprovedEvalPlan } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
+import { evalSpendKey, proposeEvalSpendApproval, readApprovedEvalPlan } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
 import { A, B, CAP, COST_PER_CASE, MODEL, NOW, ROLES, VERSION, command, company, filesOf, person, project, reportOf, reportPath, type Role } from "../support/eval-card-world.js";
 
 describe("the dollars on the card", () => {

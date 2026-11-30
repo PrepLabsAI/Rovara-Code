@@ -10,7 +10,7 @@
 import { randomBytes } from "node:crypto";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { SetupJournalEntry } from "@agentx/contracts";
-import { setupAgentShell, type SetupAgentShell, type SetupCommandRecord, type TrackedFilesVerdict } from "./setup-agent.js";
+import { setupAgentShell, type SetupAgentShell, type SetupCommandRecord, type TrackedFilesVerdict } from "./sandbox-shell.js";
 
 export interface PersonCommandRunnerInput {
   /** The sandbox's shell operations. SH14 passes one shared by the agent's shell and this runner (serialized), so a person's command and the agent's never run at once. */

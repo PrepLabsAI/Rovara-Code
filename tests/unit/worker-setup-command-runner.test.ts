@@ -3,9 +3,9 @@
 import { describe, expect, it } from "vitest";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema } from "../../packages/contracts/src/index.js";
-import { SetupAgentGovernor } from "../../packages/worker/src/setup-agent-journal.js";
+import { SetupAgentGovernor } from "../../packages/worker/src/run-governor.js";
 import { frameCommandResult, createPersonCommandRunner } from "../../packages/worker/src/setup-command-runner.js";
-import { type TrackedFilesVerdict } from "../../packages/worker/src/setup-agent.js";
+import { type TrackedFilesVerdict } from "../../packages/worker/src/sandbox-shell.js";
 
 function harness(options: { exit?: number; output?: string; verdicts?: TrackedFilesVerdict[]; alive?: () => boolean; throws?: boolean } = {}) {
   const ran: Array<{ command: string; cwd: string; timeout: number | undefined }> = [];

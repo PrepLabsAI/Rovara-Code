@@ -11,7 +11,7 @@ import { effectiveSystemRunsGate } from "../core/system-runs/consent.js";
 import { createSystemStarter, type SystemStartResult } from "../core/system-runs/starter.js";
 import { runUpkeepNightPass } from "../core/system-runs/night-pass.js";
 import { systemRunRequestId } from "../core/system-runs/starter.js";
-import { commitsOf, readCurrentSetupFiles } from "../core/setup-agent/snapshot.js";
+import { commitsOf, readCurrentSetupFiles } from "../core/environment/snapshot.js";
 import { adoptNightlyBreak, advanceCurrentRecheck } from "../core/setup-agent/recheck.js";
 import { upkeepIsOn } from "../core/upkeep/settings.js";
 import { runUpkeepNight, type UpkeepNightDeps } from "../core/upkeep/night.js";

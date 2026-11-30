@@ -14,7 +14,7 @@ import { buildOperation } from "../task-flow/accept.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceKey } from "../task-flow/keys.js";
 import { legacyWorkspaceKey } from "../task-flow/legacy-keys.js";
-import { setupCheckRecordItem } from "./check.js";
+import { setupCheckRecordItem } from "../workspace/task-less-check.js";
 import { prepareWatchItem } from "../task-flow/prepare-watch.js";
 
 /** The longest the watch lets an eval health run live: its own window and ten minutes for the result post. */

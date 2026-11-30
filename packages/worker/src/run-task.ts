@@ -39,7 +39,7 @@ import type { FileOpsTarget } from "./file-ops-exec.js";
 import { repairFolderPermissions, sweepFileOps } from "./sandbox-file-tools.js";
 import { freeWorkspaceSpace, type CandidateRepair } from "./candidate-self-repair.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
-import { runSetupAgentInvocation } from "./setup-agent-invocation.js";
+import { runSetupAgentInvocation } from "./environment-invocation.js";
 import { runWikiBuildInvocation } from "./wiki-build-invocation.js";
 import { runNightlyInvocation } from "./nightly-invocation.js";
 import { EventBatcher, redactCredentials, type EventAppendOptions, type EventBatchSink, type WorkerEvent } from "./events.js";

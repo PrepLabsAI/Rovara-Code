@@ -9,7 +9,7 @@ import { proveEnvironment } from "./prove.js";
 import type { PreparationManifest } from "./prepare.js";
 import type { BuildSandbox } from "./saved-env/build.js";
 import { liveTaskSandboxes, workspaceBuildSandbox } from "./saved-env/rebuild.js";
-import { sharesWorkspace } from "./setup-agent-prove.js";
+import { sharesWorkspace } from "./workspace-prove.js";
 import type { DockerCli } from "./docker-cli.js";
 import { TaskSandbox } from "./task-sandbox.js";
 

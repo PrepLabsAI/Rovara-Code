@@ -5,7 +5,7 @@ import { START_SUGGEST_WORDS, StartSuggestResponseSchema, pickOfKind, type OrgId
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createStartSuggest, type StartRouter } from "../../packages/broker/src/core/answers/start-suggest.js";
 import { routeHostedStartSuggest, type HostedStartSuggestWiring } from "../../packages/broker/src/core-host/start-suggest-routes.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
 const B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;

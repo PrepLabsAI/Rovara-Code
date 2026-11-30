@@ -3,12 +3,12 @@
 import { describe, expect, it } from "vitest";
 import { IMPLICIT_COMPANY_ID, SETUP_RUN_END_WORDS, type SetupJournalEntry, type SetupProposal } from "@agentx/contracts";
 import { TEST_PLACES, setupRunEndedLine, testPlacesLooked } from "../../packages/broker/src/core/setup-agent/end-summary.js";
-import { appendSetupJournal } from "../../packages/broker/src/core/setup-agent/journal.js";
-import { SETUP_RUN_SILENT_MS } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { appendSetupJournal } from "../../packages/broker/src/core/environment/journal.js";
+import { SETUP_RUN_SILENT_MS } from "../../packages/broker/src/core/environment/run-state.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { change } from "@agentx/contracts";
-import { endSetupAgentTask } from "../../packages/broker/src/core/setup-agent/end.js";
+import { endSetupAgentTask } from "../../packages/broker/src/core/environment/end.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 

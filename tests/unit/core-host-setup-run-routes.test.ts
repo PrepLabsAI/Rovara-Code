@@ -6,14 +6,13 @@ import { describe, expect, it, vi } from "vitest";
 import { agentXError, orgProjectCatalogKey, projectRevisionKey, type AuditEvent, type AuditSink, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { appendSetupJournal } from "../../packages/broker/src/core/setup-agent/journal.js";
-import { SETUP_AGENT_BUSY } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
+import { appendSetupJournal } from "../../packages/broker/src/core/environment/journal.js";
+import { SETUP_AGENT_BUSY } from "../../packages/broker/src/core/environment/run-state.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_FOR_SCRIPT_TOKENS, NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import {
-  SETUP_APPROVAL_UNAVAILABLE, SETUP_RUN_AUDIT_UNAVAILABLE, SETUP_RUN_NOT_ALLOWED, SETUP_RUN_PROJECT_NOT_FOUND, SETUP_RUN_UNAVAILABLE, SETUP_RUN_UNREADABLE, type HostedSetupRunWiring, type SetupRunStanding,
-} from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_PROJECT_NOT_FOUND, SETUP_RUN_UNREADABLE, type HostedSetupRunWiring, type SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
+import { SETUP_APPROVAL_UNAVAILABLE, SETUP_RUN_AUDIT_UNAVAILABLE, SETUP_RUN_UNAVAILABLE } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 

@@ -6,8 +6,8 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { parse } from "yaml";
 import { buildOpenApiFake, isEvalStandInPlanHost, standInOperationsOf, type StandInColumnKind, type StandInOperationSeam, type StandInTableSeam } from "@agentx/contracts";
-import type { SetupAgentRepository } from "./setup-agent.js";
-import type { TrackedPaths } from "./setup-citations.js";
+import type { SetupAgentRepository } from "./sandbox-shell.js";
+import type { TrackedPaths } from "./environment-citations.js";
 
 export const STANDIN_READ_LIMITS = { files: 64, fileBytes: 524_288, totalBytes: 4 * 1_048_576, tables: 64 } as const;
 const OPENAPI_NAME = /(?:^|[/._-])(?:openapi|swagger)[^/]*\.(?:ya?ml|json)$/iu;

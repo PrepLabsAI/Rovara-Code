@@ -26,7 +26,7 @@ import { firstGraphInvocation, restartedGraphInvocation, resumeGraphInvocation, 
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { shortenMarkdown } from "../../developer/plan-document-reader.js";
 import { approvedCodingPlan, reviewPlanOf } from "./plan-input.js";
-import { fakesFor } from "../setup-agent/plan-setup.js";
+import { fakesFor } from "../plan/plan-setup.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
   sendBackPrompt, sendBackProblemsPromptSection,

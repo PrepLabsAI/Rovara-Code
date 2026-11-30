@@ -24,7 +24,7 @@ import type { LoadDeps } from "../lessons/load.js";
 import { teamLessonRowOf, teamLessonsForArea } from "../lessons/team-lessons.js";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { WIKI_FORMER_MEMBER, createWikiStore } from "../core/wiki/store.js";
-import type { SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunStanding } from "./standing.js";
 import { companyProjects } from "./lessons.js";
 import { wikiAgentSwitchIsOn } from "../core/wiki/agent-context.js";
 

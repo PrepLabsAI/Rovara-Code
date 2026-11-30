@@ -12,12 +12,12 @@ import { ENVIRONMENT_RUN_LIMITS, runEnvironmentSession, scanClone } from "./envi
 import { findPromptLocations } from "./environment-run-locations.js";
 import { cloneAtCommit, makeTrustedRoot, restoreTracked, trustGit, trustPackageCache, removeFolder } from "./environment-run-git.js";
 import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
-import { createSetupSandbox } from "./setup-agent.js";
-import { assertSetupIsolation } from "./setup-isolation.js";
+import { createSetupSandbox } from "./sandbox-shell.js";
+import { assertSetupIsolation } from "./environment-isolation.js";
 import { setupWorkspaceKey, startRunNetwork } from "./setup-network.js";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, gatewayEgressFor, sandboxNetworkFromEnvironment, type TaskShellSelection } from "./task-sandbox.js";
 import type { RunNetwork } from "./setup-network.js";
-import { modelSpendIsMetered, invocationModelPrice } from "./setup-agent-price.js";
+import { modelSpendIsMetered, invocationModelPrice } from "./model-price.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import { EVAL_WORKER_IMAGE_VARIABLE } from "./verification/eval-wiring.js";
 import { runSetupEvalDryRun } from "./verification/eval-dry-run.js";

@@ -16,7 +16,7 @@ import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/c
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import type { HostedWikiBuildWiring, WikiBuildStarterInput } from "../../packages/broker/src/core-host/wiki-build-routes.js";
 import type { HostedWikiMapWiring } from "../../packages/broker/src/core-host/wiki-map-routes.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";

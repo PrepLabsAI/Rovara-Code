@@ -2,7 +2,7 @@
 // Tasks keep using the approved revision meanwhile: a rejection deletes the candidate revision and the catalog still names the approved one. Company by company; nothing is carried from a row that was never approved.
 import { describe, expect, it } from "vitest";
 import { change, orgProjectCatalogKey, when, type ProjectDefinition } from "@agentx/contracts";
-import { earlierApprovalOf, readSetupApply, setupApplyKey, storeSetupCandidate, type SetupApplyDeps, type SetupApplyRow } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { earlierApprovalOf, readSetupApply, setupApplyKey, storeSetupCandidate, type SetupApplyDeps, type SetupApplyRow } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
 const base: ProjectDefinition = {

@@ -8,9 +8,9 @@ import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { readTask } from "../task-flow/reads.js";
 import { iso, log } from "../task-flow/support.js";
 import { taskKey } from "../task-flow/keys.js";
-import { recordSetupAgentEnd, type SetupRepositories } from "./agent.js";
-import { recordEnvironmentRunEnd } from "../environment/session-end.js";
-import { setupRunEndedLine } from "./end-summary.js";
+import { recordSetupAgentEnd, type SetupRepositories } from "./run-state.js";
+import { recordEnvironmentRunEnd } from "./session-end.js";
+import { setupRunEndedLine } from "../setup-agent/end-summary.js";
 import { readSetupJournal } from "./journal.js";
 
 /** The project's repositories as the proposal is read against them, from the revision the run started on. */

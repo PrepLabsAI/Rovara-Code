@@ -20,15 +20,15 @@ import {
   type SetupRunSummary,
 } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
-import { scanRepositories, type SetupScan } from "./setup-scan.js";
-import { trackedPathsOf, type TrackedPaths } from "./setup-citations.js";
-import type { ModelPrice } from "./setup-agent-price.js";
-import { SetupSpendMeter, createSetupUsageReporter } from "./setup-agent-spend.js";
+import { scanRepositories, type SetupScan } from "./environment-scan.js";
+import { trackedPathsOf, type TrackedPaths } from "./environment-citations.js";
+import type { ModelPrice } from "./model-price.js";
+import { SetupSpendMeter, createSetupUsageReporter } from "./run-spend.js";
 import type { PiCacheRetention } from "./usage.js";
 import { assistantOutcome, failedTurn } from "./session-events.js";
 import { ModelBudgetExhaustedError } from "@agentx/model-runtime";
-import { checkTrackedFiles, finishSetupAgent, setupAgentShell, setupAgentSessionParts, type SetupAgentRepository, type SetupCommandRecord, type TrackedFilesVerdict } from "./setup-agent.js";
-import { SetupAgentGovernor, centsFromDollars, finishStoppedRun, governorSessionListener } from "./setup-agent-journal.js";
+import { checkTrackedFiles, finishSetupAgent, setupAgentShell, setupAgentSessionParts, type SetupAgentRepository, type SetupCommandRecord, type TrackedFilesVerdict } from "./sandbox-shell.js";
+import { SetupAgentGovernor, centsFromDollars, finishStoppedRun, governorSessionListener } from "./run-governor.js";
 import { asksForCodeChange, setupAgentInstructions } from "./setup-agent-prompt.js";
 import { askAgainAboutCommands } from "./setup-draft.js";
 import { createPersonCommandRunner } from "./setup-command-runner.js";
@@ -40,7 +40,7 @@ import { EVAL_DRAFT_REFUSAL_WORDS, produceEvalDiscoveryReport } from "./verifica
 import { dryRunEvalWrappers } from "./verification/eval-wrapper-dryrun.js";
 import type { EvalDiscovery } from "./verification/eval-discovery.js";
 import { runStandInWriter } from "./standin-writer.js";
-import { SETUP_HANG_WORDS, createSetupWatchdog, SETUP_ABORT_CONFIRM_MS } from "./setup-agent-watchdog.js";
+import { SETUP_HANG_WORDS, createSetupWatchdog, SETUP_ABORT_CONFIRM_MS } from "./run-watchdog.js";
 
 /** What the preparation manifest says about a repository (the broker's own record of the default branch's head). */
 export interface SetupManifestRepository { name: string; path: string; resolvedCommit: string; checkedOut?: unknown }

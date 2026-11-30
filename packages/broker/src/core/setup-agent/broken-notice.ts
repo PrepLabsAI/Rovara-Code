@@ -6,7 +6,7 @@
 //   - who is told is the host's recipient read (the project's admins and the company's owners and admins, live), re-checked at delivery; nobody to tell, or a failed read, gives the marker back so a later read tries again.
 import { AGENTX_NAME_PATTERN, type DocumentKey, type OrgId } from "@agentx/contracts";
 import { upkeepExpiryOf } from "../upkeep/keys.js";
-import { setupPartition } from "./keys.js";
+import { setupPartition } from "../environment/keys.js";
 
 const KEY = /^[0-9a-f]{16,64}$/u;
 

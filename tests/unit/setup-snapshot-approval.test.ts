@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   WORKER_INVOCATION_FEATURES, SetupSnapshotSchema, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, type JsonValue, type OrgId, type Principal, type ProjectDefinition, type TransactItem,
 } from "@agentx/contracts";
-import { SETUP_APPLY_KIND, createSetupProposalSubject, setupApplyDigest, setupApplyKey, type SetupApplyRow } from "../../packages/broker/src/core/setup-agent/apply.js";
-import { buildSetupCheck, relayCheck } from "../../packages/broker/src/core/setup-agent/check.js";
-import { setupSnapshotKey } from "../../packages/broker/src/core/setup-agent/snapshot.js";
+import { SETUP_APPLY_KIND, createSetupProposalSubject, setupApplyDigest, setupApplyKey, type SetupApplyRow } from "../../packages/broker/src/core/environment/setup-apply.js";
+import { buildSetupCheck, relayCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
+import { setupSnapshotKey } from "../../packages/broker/src/core/environment/snapshot.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";

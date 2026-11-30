@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { SETUP_AGENT_LIMITS_DEFAULT, SETUP_HOST_WAIT_MAX_HOURS, effectiveSetupAgentLimits, type SetupAgentLimits } from "../../packages/contracts/src/index.js";
-import { SETUP_AGENT_FAILURES, resultOf, setupRunGone } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { SETUP_AGENT_FAILURES, resultOf, setupRunGone } from "../../packages/broker/src/core/environment/run-state.js";
 import { SETUP_HOST_WAIT_ENDED_WORDS, runSetupAgent, type SetupRunInput, type SetupRunPorts } from "../../packages/worker/src/setup-agent-run.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 import type { RunNetwork } from "../../packages/worker/src/setup-network.js";

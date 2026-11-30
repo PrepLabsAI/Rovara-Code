@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { setupResultOf, SETUP_AGENT_LIMITS_DEFAULT, SETUP_AGENT_LIMITS_MAX, SETUP_JOURNAL_MAX_ENTRIES, SETUP_RUN_LIMIT_STOPS, SetupJournalEntrySchema, SetupRunSummarySchema, type SetupAgentLimits, type SetupRunEndWord } from "../../packages/contracts/src/index.js";
-import { SETUP_AGENT_MAX_OUTPUT_TOKENS, SetupAgentGovernor, estimateNextTurnCents, finishStoppedRun, governorSessionListener, isProbeCommand, shellOneLine, stepKeyOf, type SetupGovernorInput } from "../../packages/worker/src/setup-agent-journal.js";
-import { setupAgentShell, type SetupCommandRecord } from "../../packages/worker/src/setup-agent.js";
+import { SETUP_AGENT_MAX_OUTPUT_TOKENS, SetupAgentGovernor, estimateNextTurnCents, finishStoppedRun, governorSessionListener, isProbeCommand, shellOneLine, stepKeyOf, type SetupGovernorInput } from "../../packages/worker/src/run-governor.js";
+import { setupAgentShell, type SetupCommandRecord } from "../../packages/worker/src/sandbox-shell.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });

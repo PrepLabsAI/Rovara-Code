@@ -15,7 +15,7 @@
 import { randomUUID } from "node:crypto";
 import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, PREPARE_SAVED_ENV_BUILD_FEATURE, SAVED_ENV_BUILD_WATCH_MS, orgPk, systemOwnerIdOf, when, type DocumentKey, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
-import { setupCheckRecordItem, setupStateOf } from "../setup-agent/check.js";
+import { setupCheckRecordItem, setupStateOf } from "../workspace/task-less-check.js";
 import { buildOperation } from "../task-flow/accept.js";
 import { OPERATION_SK_PREFIX, workspaceKey } from "../task-flow/keys.js";
 import { UPKEEP_KEEP_SECONDS } from "../upkeep/keys.js";

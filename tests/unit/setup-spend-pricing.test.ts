@@ -15,9 +15,9 @@ import { createHostedLedger, createHostedMetering } from "../../packages/broker/
 import { createUsageBooking } from "../../packages/broker/src/core-host/usage-booking.js";
 import { readTaskMoney } from "../../packages/broker/src/core/cost/task-money.js";
 import { taskPointerKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { dearestInputPerMTok, priceRatesOf, turnCostUsd, type ModelPrice } from "../../packages/worker/src/setup-agent-price.js";
+import { dearestInputPerMTok, priceRatesOf, turnCostUsd, type ModelPrice } from "../../packages/worker/src/model-price.js";
 import { runSetupAgent, type SetupRunInput, type SetupRunPorts } from "../../packages/worker/src/setup-agent-run.js";
-import { writerUsagePayload } from "../../packages/worker/src/setup-agent-spend.js";
+import { writerUsagePayload } from "../../packages/worker/src/run-spend.js";
 import { runStandInWriter, standInCeilingPrice } from "../../packages/worker/src/standin-writer.js";
 import { runWikiBuild, type WikiRunInput, type WikiRunPorts } from "../../packages/worker/src/wiki-build-run.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";

@@ -46,39 +46,37 @@ import { startTask } from "../core/task-flow/start.js";
 import { cancelTask } from "../core/task-flow/cancel.js";
 import { EvalDiscoveryConfirmBodySchema, EvalWrapperActionBodySchema } from "@agentx/contracts";
 import { readEvalCard } from "../core/setup-agent/eval-card.js";
-import { confirmEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../core/setup-agent/eval-discovery.js";
+import { confirmEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../core/eval-plan/eval-discovery.js";
 import { EvalHealthRequestBodySchema, requestEvalHealthCheck } from "../core/setup-agent/eval-health-request.js";
-import { EVAL_SPEND_KIND, readEvalSpendRecord, roleFor as evalRoleFor } from "../core/setup-agent/eval-spend.js";
+import { EVAL_SPEND_KIND, readEvalSpendRecord, roleFor as evalRoleFor } from "../core/eval-plan/eval-spend.js";
 import { detectEvalWrappers, dismissEvalWrapper, openEvalWrapperPullRequest, refreshEvalWrappers, reopenEvalWrapper, type EvalWrapperDeps } from "../core/setup-agent/eval-wrapper.js";
 import { readEvalWrapperCards } from "../core/setup-agent/eval-wrapper-card.js";
-import { readEvalDiscovery } from "../core/setup-agent/eval-discovery.js";
+import { readEvalDiscovery } from "../core/eval-plan/eval-discovery.js";
 import { developerIdOf } from "../core/sessions/create.js";
-import { SetupAgentStartBodySchema, SetupAgentStopBodySchema, getSetupAgent, readState, startSetupAgent, stopSetupAgent, type SetupAgentDeps } from "../core/setup-agent/agent.js";
-import type { SetupApplyDeps } from "../core/setup-agent/apply.js";
-import { SETUP_APPLY_KIND, SetupConfirmBodySchema, confirmSetupAgent, discardSetupApply, readSetupApply, setupCandidateRisk, waitingSetupApply } from "../core/setup-agent/apply.js";
+import { SetupAgentStartBodySchema, SetupAgentStopBodySchema, getSetupAgent, readState, startSetupAgent, stopSetupAgent, type SetupAgentDeps } from "../core/environment/run-state.js";
+import type { SetupApplyDeps } from "../core/environment/setup-apply.js";
+import { SETUP_APPLY_KIND, SetupConfirmBodySchema, confirmSetupAgent, discardSetupApply, readSetupApply, setupCandidateRisk, waitingSetupApply } from "../core/environment/setup-apply.js";
 import { setupApproverWord, setupApproverAllows, addressesChangeAllows, setupHostApproverAllows, type SetupRisk } from "../core/setup-agent/setup-risk.js";
 import { dismissSetupUpdate, markSetupUpdateApplied, prepareSetupUpdate, readSetupUpdates } from "../core/setup-agent/plan-update.js";
 import type { GateResult } from "../core/decisions/approval-gate.js";
 import { SETUP_HOST_NEEDS_ADMIN, evalSpendCardOf, setupApproverRefusal, setupCardOf, setupDecisionRequestId, setupHostCardOf, type HostedSetupApproval } from "./setup-approval.js";
 import { z } from "zod";
-import { readSetupJournal } from "../core/setup-agent/journal.js";
-import { HOST_ASK_REVISION, SETUP_HOST_KIND, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk } from "../core/setup-agent/host-ask.js";
-import { setupAgentKey } from "../core/setup-agent/keys.js";
+import { readSetupJournal } from "../core/environment/journal.js";
+import { HOST_ASK_REVISION, SETUP_HOST_KIND, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk } from "../core/environment/host-ask.js";
+import { setupAgentKey } from "../core/environment/keys.js";
 import { ensureCoreInUse } from "./core-task-mark.js";
-import { setupStateOf, startProjectSetupCheck } from "../core/setup-agent/check.js";
-import { stopProjectSetupChecks } from "../core/setup-agent/check-stop.js";
+import { setupStateOf, startProjectSetupCheck } from "../core/workspace/task-less-check.js";
+import { stopProjectSetupChecks } from "../core/workspace/task-less-check-stop.js";
 import { resumeSetupPausedTasks } from "../core/setup-agent/auto-resume.js";
 import { log as logTaskFlow } from "../core/task-flow/support.js";
 import { setupRepairViewOf } from "../core/setup-agent/repair-view.js";
 import { SETUP_NEEDS_REPAIR_WARNING, readSetupRepairCard } from "../core/setup-agent/recheck.js";
 import { putSetupLimits, readSetupLimits, setupLimitSettingReader } from "../core/setup-agent/limits.js";
 import { standingMay } from "./setup-run-standing.js";
+import { SETUP_RUN_NOT_ALLOWED, SETUP_RUN_PROJECT_NOT_FOUND, SETUP_RUN_UNREADABLE, auditEvent, standingOf, type HostedSetupRunInput, type HostedSetupRunWiring, type SetupRunBasis, type SetupRunStanding } from "./standing.js";
 
-export const SETUP_RUN_PROJECT_NOT_FOUND = "project not found";
-export const SETUP_RUN_NOT_ALLOWED = "Only company owners and admins, or this project's admins, can run the project's setup.";
 export const SETUP_LIMITS_NOT_ALLOWED = "Only company owners and admins, or this project's admins, can change the project's setup limits.";
 export const SETUP_RUN_UNAVAILABLE = "Setting a project up with Rovara isn't available for this company yet.";
-export const SETUP_RUN_UNREADABLE = "The project's setup could not be read just now. Try again.";
 export const SETUP_RUN_AUDIT_UNAVAILABLE = "The record of this change could not be written, so nothing was done. Try again.";
 export const SETUP_APPROVAL_UNAVAILABLE = "Approving a project's setup isn't available on this install yet.";
 export const SETUP_NOTHING_WAITING = "There is no setup waiting for a decision. Open the project's setup again.";
@@ -90,62 +88,6 @@ export const EVAL_DECIDE_STALE = "That eval approval changed since you looked. R
 export const EVAL_APPROVAL_UNAVAILABLE = "Approving an eval's spend isn't available on this install yet.";
 export const SETUP_NO_HOST_WAITING = "That address is not waiting for a decision any more. Open the project's setup again.";
 export const SETUP_PROOF_UNAVAILABLE = "Your approval could not be proved just now, so nothing was decided. Try again.";
-
-/** Why a person may manage a project's setup run, as the audit record names it. */
-export type SetupRunBasis = "company-owner" | "company-admin" | "project-admin";
-/**
- * A person's standing on one project of their company, read live: `manage` (with its basis), `view`, or `none`. A `manage` standing made by the wiring carries the live facts it was made from, the person's company
- * role and project grant (`companyRole`, `grant`): the consumers ask the capability table from those (`standingMay`), and the basis word is the audit word only. A standing without them (a hand-built one) is read through its basis.
- */
-export type SetupRunStanding = { access: "manage"; basis: SetupRunBasis; companyRole?: OrgRole; grant?: "developer" | "administrator" | undefined } | { access: "view" | "none" };
-
-/** What the deployment wires for the hosted setup run (aws/core-engine-root.ts). */
-export interface HostedSetupRunWiring {
-  /**
-   * The person's standing on the project in THIS company, read live (membership and the project grant; PR 16's `lifecycleAccess`). A person who is not a live member of the company
-   * is `none`. Throws when it cannot be read (the route then refuses in fixed words; a start refuses).
-   */
-  standing(personId: string, companyId: OrgId, project: string): Promise<SetupRunStanding>;
-  /** Whether the install's model gateway is configured (it meters and prices a run). False: a start is refused. */
-  modelAccessConfigured(): boolean;
-  /** The code host's file read at a commit, for re-reading a proposal's citations. Absent: every item is `unchecked`. */
-  readFile?: SetupAgentDeps["readFile"];
-  /** L4-D: the hosted approval of a setup candidate (setup-approval.ts). Absent: confirm, discard and decide are not served. */
-  approval?: HostedSetupApproval | undefined;
-  /**
-   * L4-EVC: the eval card (DEC 254zzz20). The company's monthly eval cap (the bound `eval-reservation` adapter's source; absent: no eval can be confirmed here) and the code host's file read for the
-   * broker's own hashing of the confirmed files. Served only together with `approval` (whose gate decides the eval spend item and whose members read the live roles).
-   */
-  eval?: { monthlyCap?: EvalDiscoveryConfirmDeps["monthlyCap"];
-    /** L4-T3: whether the project's own AI provider is connected (the bound adapter's answer). Absent: the card says neither, as before. */
-    providerConnected?: (scope: { company: string; project: string }) => Promise<boolean | undefined>; readFile?: EvalDiscoveryConfirmDeps["readFile"];
-    /** L4-EVW4: the project's repositories as code host targets (`createEvalWrapperTargets`), for the wrapper file's detection on the default branch and the pull request a person asks for. Absent: nothing is read from or written to a host. */
-    wrapperTargets?: EvalWrapperDeps["targets"];
-    /** D5: true only where a health runner reads the person's yes (`readEvalHealthRequest`). Absent: the card shows no health button and `eval-health` is not served. The hosted engine wires it (core-engine-root.ts). */
-    healthRuns?: boolean;
-    /** L4-E12: whether this install's test services are off right now (the hosted broker's `!testServicesEnabled(env)`), for the free dry run's words. Absent: read as on. */
-    testServicesOff?: () => boolean;
-    /** L4-EVH: starts the health run for the project's waiting yes (the broker claims it and hands it to a worker). Best effort; never throws, and the person's answer does not wait on the worker. Absent: nothing starts here (the card shows no button). */
-    healthRun?: (project: string) => Promise<unknown> } | undefined;
-  /** A person's display name, for "stopped by". Absent or unknown: "Unknown". */
-  displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
-}
-
-export interface HostedSetupRunInput {
-  request: BrokerRequest;
-  /** The request's path without its query. */
-  path: string;
-  principal: TaskStartCaller["principal"];
-  client?: string | undefined;
-  /** Set only by the broker's sign-in for the Rovara website's own client (DEC 254zzz91): a change that raises a setup limit needs it. */
-  webApp?: boolean | undefined;
-  companyId: OrgId;
-  flow: TaskFlowDeps;
-  wiring: HostedSetupRunWiring;
-  /** The audit sink for this request (the dev routes' `auditFor`, else the runtime's). */
-  audit: AuditSink;
-  now: () => number;
-}
 
 const DecideBodySchema = z.object({
   /** The id the page was offered (`setup-<digest>-<revision>`, setup-approval.ts `setupDecisionRequestId`): its own namespace, apart from task decisions' ids. */
@@ -218,14 +160,6 @@ function parsed<T>(schema: z.ZodType<T>, raw: unknown): T {
   throw agentXError("CONFIG_INVALID", `${issue?.path.join(".") || "body"}: ${issue?.message ?? "invalid"}`);
 }
 
-export async function standingOf(input: HostedSetupRunInput, project: string): Promise<SetupRunStanding> {
-  let standing: SetupRunStanding;
-  try { standing = await input.wiring.standing(input.principal.personId, input.companyId, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", SETUP_RUN_UNREADABLE); }
-  // Anything but the three answers is no answer: read as none (never as manage).
-  if (standingMay(standing, "project.manage")) return standing;
-  if (standing?.access === "view") return { access: "view" };
-  return { access: "none" };
-}
 
 /** Whether this person is a live company owner or admin right now (the rule browser testing's changes need on every route). A read that fails is no. */
 async function isCompanyAdminNow(input: HostedSetupRunInput, project: string): Promise<boolean> {
@@ -244,13 +178,6 @@ export function confirmAuditDetails(body: { useAnyway?: readonly string[] | unde
   return { useAnyway: JSON.stringify(shown), useAnywayCount: String(anyway.length) };
 }
 
-/** The audit record of one act, naming the person and why they were allowed. */
-export function auditEvent(input: HostedSetupRunInput, action: CodeAuditAction, eventId: string, project: string, basis: SetupRunBasis, details: Record<string, string | boolean>): AuditEvent {
-  return {
-    eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId }, action,
-    subject: { type: "project", id: project }, details: { project, basis, ...details },
-  };
-}
 
 async function recorded(input: HostedSetupRunInput, event: AuditEvent): Promise<void> {
   try { await input.audit.record(event); } catch { throw agentXError("AUDIT_UNAVAILABLE", SETUP_RUN_AUDIT_UNAVAILABLE); }

@@ -16,8 +16,8 @@ import {
 import { E2EAccountRegistryError } from "../../e2e/application-account-registry.js";
 import { SubjectRefusal } from "../decisions/approval-gate.js";
 import { planSetupAccountWrites } from "../e2e/account-registry.js";
-import { BROWSER_USER_KINDS_MAX, BROWSER_TESTING_WORDS, BrowserCandidateFactsSchema, browserDraftKey } from "./browser-testing-state.js";
-import { readApproved, type BrowserRepository } from "./browser-testing-proposal.js";
+import { BROWSER_USER_KINDS_MAX, BROWSER_TESTING_WORDS, BrowserCandidateFactsSchema, browserDraftKey } from "../browser-testing/state.js";
+import { readApproved, type BrowserRepository } from "../browser-testing/proposal.js";
 import { roleMay } from "../../developer/role-may.js";
 
 export const browserApprovalKey = (orgId: OrgId, project: string) => ({ pk: projectPk(orgId, project), sk: "E2E_BROWSER_APPROVAL" });

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { SETUP_AGENT_LIMITS_DEFAULT, SETUP_HOST_WAIT_MAX_HOURS, SetupEvalDiscoveryReportSchema, SetupRunSummarySchema, UPKEEP_PAUSE_MESSAGES } from "../../packages/contracts/src/index.js";
 import { assertCommitsMatch, hostAnswerNote, runSetupAgent, serialize, setupRepositoriesOf, type SetupRunInput, type SetupRunPorts } from "../../packages/worker/src/setup-agent-run.js";
-import { createSetupSandbox, type TrackedFilesVerdict } from "../../packages/worker/src/setup-agent.js";
+import { createSetupSandbox, type TrackedFilesVerdict } from "../../packages/worker/src/sandbox-shell.js";
 import { helperRunArgs, networkCreateArgs, setupNetworkAddresses, setupNetworkName, setupNetworkSlot, startRunNetwork } from "../../packages/worker/src/setup-network.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 import type { RunNetwork } from "../../packages/worker/src/setup-network.js";
@@ -178,7 +178,7 @@ describe("hosts_waiting: the run parks while a website waits for an administrato
   });
 
   it("a run whose total wait is already used up ends hosts_waiting instead of parking again", async () => {
-    const { SetupAgentGovernor } = await import("../../packages/worker/src/setup-agent-journal.js");
+    const { SetupAgentGovernor } = await import("../../packages/worker/src/run-governor.js");
     const clock = { now: 0 };
     const governor = new SetupAgentGovernor({ limits: SETUP_AGENT_LIMITS_DEFAULT, now: () => clock.now, spendCents: () => 0, nextTurnCents: () => 0, setTimer: () => ({ cancel: () => undefined }) });
     governor.parkOnHosts();
@@ -269,7 +269,7 @@ describe("the sandbox of the run holds no secret and sits on the run's own netwo
     const { docker } = fakeDocker();
     const rootPath = await mkdtemp(join(tmpdir(), "setup-sbx-"));
     roots.push(rootPath);
-    const guarded = (await import("../../packages/worker/src/setup-agent.js")).guardedSetupDocker(docker, { rootPath, network: { name: "agentx-setup-0123456789ab", ip: "172.29.9.3", helperIp: "172.29.9.2" } });
+    const guarded = (await import("../../packages/worker/src/sandbox-shell.js")).guardedSetupDocker(docker, { rootPath, network: { name: "agentx-setup-0123456789ab", ip: "172.29.9.3", helperIp: "172.29.9.2" } });
     const { taskSandboxRunArgs } = await import("../../packages/worker/src/task-sandbox.js");
     const good = taskSandboxRunArgs({ name: "agentx-task-x", taskId: "x", image: "i", rootPath, maskedPaths: [], dns: ["172.29.9.2"], network: { name: "agentx-setup-0123456789ab", ip: "172.29.9.3" }, hostCpus: 2, hostMemoryBytes: 8 * 2 ** 30 });
     await expect(guarded.run(good)).resolves.toBeTruthy();
@@ -434,7 +434,7 @@ describe("L12: setup runs turned off for the company end a run that is going", (
 describe("F5: the invocation of a stopped run ends cancelled and carries its report", () => {
   it("is a cancelled end with the run's result when the cancel controller stopped the operation, and nothing for a run nobody cancelled", async () => {
     const { WorkerCancellationController, WorkerOperationCancelledError } = await import("../../packages/worker/src/cancel.js");
-    const { cancelledWithReport } = await import("../../packages/worker/src/setup-agent-invocation.js");
+    const { cancelledWithReport } = await import("../../packages/worker/src/environment-invocation.js");
     const controller = new WorkerCancellationController();
     const result = { workflowMode: "SETUP_AGENT" as const, setupRunSummary: { stop: "infrastructure", commandsRun: 1, spendCents: 0, elapsedMs: 5, hostAsks: 0, partial: true } as never };
     expect(cancelledWithReport(controller, OPERATION, result)).toBeUndefined();

@@ -12,9 +12,9 @@
 //   - ONE TURN: the session has no tool, so it makes one model call; a second assistant message ends it.
 import { STANDIN_LIMITS, STANDIN_SKIP_WORDS, StandInWriterInputSchema, parseStandInWriterOutput, standInWriterCeilingCents, type StandInSkipReason, type StandInWriterInput, type StandInWriterSet } from "@agentx/contracts";
 import { budgetExhaustedFromMarker } from "@agentx/model-runtime";
-import { dearestInputPerMTok, tokensOfUsage, turnCostUsd, type ModelPrice } from "./setup-agent-price.js";
+import { dearestInputPerMTok, tokensOfUsage, turnCostUsd, type ModelPrice } from "./model-price.js";
 import type { UsageStats } from "./usage.js";
-import { centsFromDollars } from "./setup-agent-journal.js";
+import { centsFromDollars } from "./run-governor.js";
 import { assistantOutcome, failedTurn } from "./session-events.js";
 import type { PiSessionHandle, WorkspaceModelConfiguration, createWorkspacePiSession } from "./pi-session.js";
 

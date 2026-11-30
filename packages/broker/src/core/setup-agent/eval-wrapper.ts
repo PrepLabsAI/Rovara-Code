@@ -22,7 +22,7 @@ import {
   type DocumentStore, type EvalPlanBody, type EvalWrapperLanguage, type OrgId, type SetupEvalDiscoveryReport, type StoredDocument,
 } from "@agentx/contracts";
 import { assertGuarded, guardTarget, headOf, readOwnPr, verifyRepository, type EvalWrapperTarget } from "./eval-wrapper-host.js";
-import { setupPartition } from "./keys.js";
+import { setupPartition } from "../environment/keys.js";
 
 const hex32 = z.string().regex(/^[a-f0-9]{32}$/u);
 export const EVAL_WRAPPER_SK_PREFIX = "EVAL_WRAPPER#";

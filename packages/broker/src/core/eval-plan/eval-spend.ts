@@ -8,8 +8,8 @@ import {
 import { SubjectRefusal, type DecisionSubject } from "../decisions/approval-gate.js";
 import { localOwnerMembers, type SessionMembers, type SessionPerson } from "../sessions/access.js";
 import { developerIdOf } from "../sessions/create.js";
-import { setupPartition } from "./keys.js";
-import { dollarRangeOf, dollarsOf, dollarsUpOf, evalApprovalSentence, evalAsksAgainWords, evalHealthButtonLabel } from "./eval-cost.js";
+import { setupPartition } from "../environment/keys.js";
+import { dollarRangeOf, dollarsOf, dollarsUpOf, evalApprovalSentence, evalAsksAgainWords, evalHealthButtonLabel } from "../setup-agent/eval-cost.js";
 
 export const EVAL_SPEND_KIND = "setup-eval-spend";
 /** Cap and membership come from the trusted host, never the proposal or a stored approver role. */

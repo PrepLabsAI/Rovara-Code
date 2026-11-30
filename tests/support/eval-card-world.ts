@@ -9,11 +9,11 @@ import { evalCommandFingerprintOf, type Approvers, type DocumentStore, type OrgR
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
-import { handleSetupAgentCallback } from "../../packages/broker/src/core/setup-agent/callback.js";
+import { handleSetupAgentCallback } from "../../packages/broker/src/core/environment/callback.js";
 import { readEvalCard } from "../../packages/broker/src/core/setup-agent/eval-card.js";
-import { confirmEvalDiscovery, readEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/setup-agent/eval-discovery.js";
-import { EVAL_SPEND_KIND, createEvalSpendSubject, readEvalSpendItem, readEvalSpendRecord } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { confirmEvalDiscovery, readEvalDiscovery, type EvalDiscoveryConfirmDeps } from "../../packages/broker/src/core/eval-plan/eval-discovery.js";
+import { EVAL_SPEND_KIND, createEvalSpendSubject, readEvalSpendItem, readEvalSpendRecord } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";
 import { deployedSessionMembers } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";

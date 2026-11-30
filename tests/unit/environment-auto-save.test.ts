@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { mayAutoSave, type AutoSaveRow } from "../../packages/broker/src/core/environment/auto-save.js";
 import { readEnvironmentSession, recordRepoResult, startEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
 import { ENVIRONMENT_CHECK_TIMEOUT, checkTimeoutSeconds, environmentReadiness } from "@preplabsai/rovara-code-api";
-import { environmentRepoRowKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { environmentRepoRowKey } from "../../packages/broker/src/core/environment/keys.js";
 import { environmentRevisionKey } from "../../packages/broker/src/core/environment/store.js";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { readEnvironment } from "../../packages/broker/src/core/environment/store.js";

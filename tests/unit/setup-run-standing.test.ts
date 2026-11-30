@@ -2,7 +2,7 @@
 // project's own administrator, although that person manages the project's setup run.
 import { describe, expect, it } from "vitest";
 import { standingMay } from "../../packages/broker/src/core-host/setup-run-standing.js";
-import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
+import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 
 const manage = (basis: "company-owner" | "company-admin" | "project-admin"): SetupRunStanding => ({ access: "manage", basis });
 

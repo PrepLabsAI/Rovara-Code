@@ -37,7 +37,7 @@ import { acceptedCloseForRun } from "../core/task-flow/close-recovery-state.js";
 import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.js";
 import { iso } from "../core/task-flow/support.js";
 import { parseKnowledgeCommit } from "../core/meta-repo/prepare-meta.js";
-import { installPendingOfResult, setupOfResult } from "../core/setup-agent/outcome.js";
+import { installPendingOfResult, setupOfResult } from "../core/prepare/outcome.js";
 import { stopOfBody } from "../core/task-flow/typed-stop.js";
 import { PLAN_RETENTION } from "../core/plan/store.js";
 import { processPlanAnswer } from "../core/plan/process.js";
@@ -48,7 +48,7 @@ import { CONTEXT_TOOLS_CALL_PATH, CONTEXT_TOOLS_PATH, GATEWAY_MCP_PATH, handleCo
 import type { ContextSourcesRuntime } from "../context-sources/runtime.js";
 import { readDesignTemplate } from "../core/design-review/template.js";
 import { DESIGN_REVIEW_RESULT_MAX_BYTES } from "../core/design-review/outcome.js";
-import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/setup-agent/callback.js";
+import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/environment/callback.js";
 import { handleWikiBuildCallback, type WikiBuildCallbackDeps } from "../core/wiki-build/callback.js";
 import type { RepositoryCredential, RepositoryGrantService } from "../repository-access.js";
 import { registryCredentialRoute } from "../core/project-registries/operations.js";

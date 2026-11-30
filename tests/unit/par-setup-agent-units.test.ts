@@ -5,18 +5,18 @@ import { workspacePartition } from "../../packages/broker/src/core/task-flow/key
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { SETUP_JOURNAL_TAIL_BYTES, SetupProposalSchema, sanitizeSetupProposal, setupItemsOf, type ProjectCommand, type SetupProposal } from "@agentx/contracts";
-import { SETUP_COMMAND_SHOWN_MAX, readSetupApply, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { SETUP_COMMAND_SHOWN_MAX, readSetupApply, setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { projectRevisionKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { SETUP_COMMAND_WORDS, SETUP_PERSON_COMMANDS_MAX, checkPersonCommand, finishSetupCommand, queueSetupCommand, takeSetupCommand } from "../../packages/broker/src/core/setup-agent/command.js";
-import { SETUP_HOST_OPEN_MAX, listHostAsks, refusedCountsOf, requestHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
-import { refuseSetupHost } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
-import { readJournalEntry } from "../../packages/broker/src/core/setup-agent/journal.js";
-import { chooseCandidateItems, commandsFromProposal } from "../../packages/broker/src/core/setup-agent/apply.js";
-import { FAILED_REASON_MAX, failedStepOf, setupStateOfCheck } from "../../packages/broker/src/core/setup-agent/check.js";
+import { SETUP_HOST_OPEN_MAX, listHostAsks, refusedCountsOf, requestHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
+import { refuseSetupHost } from "../../packages/broker/src/core/environment/host-refusal.js";
+import { readJournalEntry } from "../../packages/broker/src/core/environment/journal.js";
+import { chooseCandidateItems, commandsFromProposal } from "../../packages/broker/src/core/environment/setup-apply.js";
+import { FAILED_REASON_MAX, failedStepOf, setupStateOfCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
-import { setupAgentWireOf } from "../../packages/broker/src/core/setup-agent/agent.js";
+import { setupAgentWireOf } from "../../packages/broker/src/core/environment/run-state.js";
 
 const orgId = TEST_COMPANY;
 const scope = (taskId = randomUUID()) => ({ orgId, project: "payments", taskId });

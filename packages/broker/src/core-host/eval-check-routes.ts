@@ -18,7 +18,7 @@ import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import type { CiDefinitionReader } from "@agentx/environment";
 import { EVAL_CHECK_WORDS, evalCheckView, setEvalCheck, type EvalCheckCardDeps, type EvalCheckRepository } from "../core/ci-evidence/eval-check-card.js";
 import { EVAL_CHECK_PROJECT } from "../core/ci-evidence/eval-check-setting.js";
-import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedEvalCheckWiring {

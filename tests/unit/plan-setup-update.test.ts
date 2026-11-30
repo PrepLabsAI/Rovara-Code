@@ -7,14 +7,12 @@ import {
 } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { setupApplyDigest, setupApplyKey } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { SETUP_UPDATE_WORDS, candidateFromPlanItems, setupUpdateKey, setupUpdateOfferItems } from "../../packages/broker/src/core/setup-agent/plan-update.js";
 import { planDocument } from "../support/plan-documents.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
-import {
-  type HostedSetupRunWiring, type SetupRunStanding,
-} from "../../packages/broker/src/core-host/setup-run-routes.js";
+import { type HostedSetupRunWiring, type SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
 import { createHostedSetupApproval, setupDecisionRequestId } from "../../packages/broker/src/core-host/setup-approval.js";
 import {
   createHostedApprovers, approvalProofKeyOf,

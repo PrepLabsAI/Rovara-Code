@@ -10,8 +10,8 @@ import { endUnflushed } from "./money-stop.js";
 import { iso, log } from "./support.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { taskKey } from "./keys.js";
-import { setupRunGone } from "../setup-agent/agent.js";
-import { setupAgentKey } from "../setup-agent/keys.js";
+import { setupRunGone } from "../environment/run-state.js";
+import { setupAgentKey } from "../environment/keys.js";
 
 /** The words the owner reads when a setup run's worker went silent on a machine that is still up (the page says "stopped before it finished" from the same rule). */
 export const SETUP_RUN_SILENT_MESSAGE = "the setup run's worker stopped reporting";

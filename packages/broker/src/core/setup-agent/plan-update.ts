@@ -20,8 +20,8 @@ import {
 } from "@agentx/contracts";
 import { approvedCodingPlan } from "../build-step/plan-input.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import { waitingSetupApply, waitingSetupWords, storeSetupCandidate, type SetupApplyDeps } from "./apply.js";
-import { setupPartition } from "./keys.js";
+import { waitingSetupApply, waitingSetupWords, storeSetupCandidate, type SetupApplyDeps } from "../environment/setup-apply.js";
+import { setupPartition } from "../environment/keys.js";
 import { refusedCommand } from "../test-env/refused-command.js";
 
 export const SETUP_UPDATE_STATES = ["offered", "applied", "dismissed"] as const;

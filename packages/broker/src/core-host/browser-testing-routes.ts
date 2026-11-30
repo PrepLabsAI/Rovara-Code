@@ -18,16 +18,16 @@ import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, t
 import { z } from "zod";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { GateResult } from "../core/decisions/approval-gate.js";
-import { BROWSER_TESTING_WORDS } from "../core/setup-agent/browser-testing-state.js";
+import { BROWSER_TESTING_WORDS } from "../core/browser-testing/state.js";
 import {
   CheckBodySchema, ChoicesBodySchema, RefreshBodySchema, SimpleBodySchema, browserTestingView, checkDraft, discardCandidate, parseBody, refreshDraft, saveChoices, setPaused, waitingBrowserCandidate,
   type BrowserTestingDeps, type BrowserTestingView,
 } from "../core/setup-agent/browser-testing.js";
-import { SETUP_APPLY_KIND, waitingSetupApply } from "../core/setup-agent/apply.js";
+import { SETUP_APPLY_KIND, waitingSetupApply } from "../core/environment/setup-apply.js";
 import { setupHostApproverAllows } from "../core/setup-agent/setup-risk.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { setupCardOf, setupDecisionRequestId, type HostedSetupApproval } from "./setup-approval.js";
-import type { SetupRunBasis, SetupRunStanding } from "./setup-run-routes.js";
+import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
 import { standingMay } from "./setup-run-standing.js";
 
 export interface HostedBrowserTestingWiring {

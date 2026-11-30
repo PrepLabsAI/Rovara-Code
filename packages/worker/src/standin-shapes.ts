@@ -2,8 +2,8 @@
 // (lane E6, the HTTP stand-ins) found. Both readers are named seams here (`StandInShapeReader`): they read the checked-out repositories at the commit the broker resolved, and answer names, kinds and shapes only. Nothing in
 // their answer can be a row: `StandInTableSeam` has no value field, so a reader that copied a real row would not type-check, and `buildStandInRequest` drops anything else.
 import { buildStandInRequest, type StandInOperationSeam, type StandInTableSeam, type StandInWriterInput } from "@agentx/contracts";
-import type { TrackedPaths } from "./setup-citations.js";
-import type { SetupAgentRepository } from "./setup-agent.js";
+import type { TrackedPaths } from "./environment-citations.js";
+import type { SetupAgentRepository } from "./sandbox-shell.js";
 import { readOperationSeams, readTableSeams } from "./standin-readers.js";
 
 export interface StandInShapes { tables: readonly StandInTableSeam[]; operations: readonly StandInOperationSeam[] }

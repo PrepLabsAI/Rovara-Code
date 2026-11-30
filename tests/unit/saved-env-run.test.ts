@@ -7,7 +7,7 @@ import {
   workspaceProjectIndexValue, type Admission, type AuditEvent, type OrgId,
 } from "@agentx/contracts";
 import { readAutomaticRunsUse, setAutomaticRunsCap } from "../../packages/broker/src/core/automatic-runs/cap.js";
-import { closeSetupCheck, setupCheckRecordKey, startProjectSetupCheck } from "../../packages/broker/src/core/setup-agent/check.js";
+import { closeSetupCheck, setupCheckRecordKey, startProjectSetupCheck } from "../../packages/broker/src/core/workspace/task-less-check.js";
 import { createSystemStarter, type SystemStartInput, type SystemStartResult } from "../../packages/broker/src/core/system-runs/starter.js";
 import { effectiveSystemRunsGate, systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
 import { readSystemRunUsage } from "../../packages/broker/src/core/system-runs/usage.js";

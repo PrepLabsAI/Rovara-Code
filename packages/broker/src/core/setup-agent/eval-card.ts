@@ -6,11 +6,11 @@ import { developerIdOf } from "../sessions/create.js";
 import type { SessionMembers } from "../sessions/access.js";
 import { dollarRangeOf, dollarsUpOf, evalApprovalSentence, evalAsksAgainWords } from "./eval-cost.js";
 import { evalCommandFingerprintOf, evalProductRowLabel } from "@agentx/contracts";
-import { evalEstimateOf, evalProposalDollars, readEvalDiscovery } from "./eval-discovery.js";
+import { evalEstimateOf, evalProposalDollars, readEvalDiscovery } from "../eval-plan/eval-discovery.js";
 import { evalHealthNotRunWords } from "@agentx/contracts";
-import { evalReachesView, type EvalReachesView } from "./eval-dependency-list.js";
+import { evalReachesView, type EvalReachesView } from "../eval-plan/eval-dependency-list.js";
 import { readEvalHealthView, type EvalHealthResultSummary } from "./eval-health-request.js";
-import { readEvalSpendItem, readEvalSpendRecord, roleFor } from "./eval-spend.js";
+import { readEvalSpendItem, readEvalSpendRecord, roleFor } from "../eval-plan/eval-spend.js";
 import { listEvalWrapperFiles, needsOf, wrapperFileFor } from "./eval-wrapper.js";
 import { readEvalWrapperCards } from "./eval-wrapper-card.js";
 

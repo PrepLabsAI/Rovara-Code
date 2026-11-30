@@ -7,13 +7,13 @@ import {
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createFakeImageRegistry, type FakeImageRegistry } from "../../packages/broker/src/ports/fake-image-registry.js";
-import { createEvalEnvironmentSource, evalSavedEnvDepsOf, installStepsOf, repositoryPathsOf, type EvalEnvironmentSourceEvent } from "../../packages/broker/src/core/setup-agent/eval-environment-source.js";
-import { createEvalPlanSources } from "../../packages/broker/src/core/setup-agent/eval-plan-source.js";
+import { createEvalEnvironmentSource, evalSavedEnvDepsOf, installStepsOf, repositoryPathsOf, type EvalEnvironmentSourceEvent } from "../../packages/broker/src/core/eval-plan/eval-environment-source.js";
+import { createEvalPlanSources } from "../../packages/broker/src/core/eval-plan/eval-plan-source.js";
 import { documentSavedEnvStore, SAVED_ENV_INDEXES } from "../../packages/broker/src/core/test-env/saved-env-store.js";
 import type { SavedEnvImageRecord, SavedEnvState } from "../../packages/broker/src/core/test-env/saved-env.js";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
 import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
-import { EVAL_SPEND_KIND, createEvalSpendSubject, proposeEvalSpendApproval } from "../../packages/broker/src/core/setup-agent/eval-spend.js";
+import { EVAL_SPEND_KIND, createEvalSpendSubject, proposeEvalSpendApproval } from "../../packages/broker/src/core/eval-plan/eval-spend.js";
 import { createDecisionGate } from "../../packages/broker/src/core/decisions/approval-gate.js";
 import { createNoopAuditSink } from "../../packages/broker/src/ports/policy-defaults.js";
 import type { SessionMembers } from "../../packages/broker/src/core/sessions/access.js";

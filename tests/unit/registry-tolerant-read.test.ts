@@ -9,7 +9,7 @@ import {
 import { COMPANY_A } from "../../packages/testing/src/isolation/two-company.js";
 import { namedCompanyLatestRevisionRow } from "../../packages/broker/src/aws/company-layout.js";
 import { createApplicationSelectionReader } from "../../packages/broker/src/core/e2e/application-readiness.js";
-import { readSetupApply, setupApplyKey, storeSetupCandidate, type SetupApplyDeps } from "../../packages/broker/src/core/setup-agent/apply.js";
+import { readSetupApply, setupApplyKey, storeSetupCandidate, type SetupApplyDeps } from "../../packages/broker/src/core/environment/setup-apply.js";
 import { operationKey, workspaceKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import type { WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { startManualPublication } from "../../packages/broker/src/core/task-flow/manual-publication.js";

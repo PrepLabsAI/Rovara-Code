@@ -13,10 +13,10 @@ import {
   SETUP_AGENT_LIMITS_DEFAULT, SETUP_BLOCKED_HOSTS_MAX, SETUP_JOURNAL_MAX_ENTRIES, SETUP_JOURNAL_TAIL_BYTES, SETUP_HOST_WAIT_MAX_HOURS, SetupAgentLimitsSchema, SetupHostSchema, SetupJournalEntrySchema, SetupRunSummarySchema,
   oneLineText, setupResultOf, type SetupAgentLimits, type SetupJournalEntry, type SetupProposal, type SetupRunEndWord, type SetupRunSummary,
 } from "@agentx/contracts";
-import type { SetupAgentHooks, SetupCommandDecision, SetupCommandRecord, TrackedFilesVerdict } from "./setup-agent.js";
+import type { SetupAgentHooks, SetupCommandDecision, SetupCommandRecord, TrackedFilesVerdict } from "./sandbox-shell.js";
 import { readSetupProposalAnswer, type SetupDraftRepository } from "./setup-draft.js";
-import type { SetupScan } from "./setup-scan.js";
-import type { TrackedPaths } from "./setup-citations.js";
+import type { SetupScan } from "./environment-scan.js";
+import type { TrackedPaths } from "./environment-citations.js";
 
 const MINUTE_MS = 60_000;
 const COMMAND_CHARS = 2_000;

@@ -3,7 +3,7 @@
 // setup page, where the decision is made. Nothing here decides anything.
 import type { DocumentStore, OrgId } from "@agentx/contracts";
 import type { DecisionItem } from "../core/decisions/project.js";
-import { HOST_ASK_REVISION, hostAskDigest, hostAskSubjectId, isInternationalName, listOpenHostAsksOfCompany, type SetupHostAsk } from "../core/setup-agent/host-ask.js";
+import { HOST_ASK_REVISION, hostAskDigest, hostAskSubjectId, isInternationalName, listOpenHostAsksOfCompany, type SetupHostAsk } from "../core/environment/host-ask.js";
 
 /** The card item of one open ask. Rovara staff do not also approve a website on the deployed core (`staffStep` false). */
 export function setupHostItemOf(companyId: OrgId, ask: SetupHostAsk): DecisionItem {
