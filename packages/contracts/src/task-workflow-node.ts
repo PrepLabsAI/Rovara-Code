@@ -998,8 +998,8 @@ export function registerWorkflowPullRequest(currentInput: unknown, pullRequestIn
     throw new WorkflowTransitionError("pull request does not match the ready workflow candidate");
   }
   const existing = current.pullRequests ?? [];
-  if (existing.some((entry) => entry.repositoryId === parsed.data.repositoryId || entry.number === parsed.data.number)) {
-    throw new WorkflowTransitionError("workflow already has a pull request for this repository or number");
+  if (existing.some((entry) => entry.repositoryId === parsed.data.repositoryId)) {
+    throw new WorkflowTransitionError("workflow already has a pull request for this repository");
   }
   const pullRequests = [...existing, { ...parsed.data, state: "UNKNOWN" as const }];
   // Only the repositories the task changed get a pull request: one it left as it was has nothing to open.

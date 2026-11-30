@@ -414,6 +414,20 @@ describe("native task workflow contracts", () => {
       expect(open(first, 1)).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
     });
 
+    it("keys a pull request by repository and number: two repositories may both have PR #12", () => {
+      const { workflow, candidate } = readyWorkflow(2, 2);
+      const register = (current: ReturnType<typeof registerWorkflowPullRequest>, index: number) => registerWorkflowPullRequest(current, {
+        repositoryId: `repo-${String(index)}`, number: 12, url: `https://github.com/acme/repo-${String(index)}/pull/12`, headSha: "d".repeat(40), candidateDigest: candidate.digest, required: true,
+      }, "2026-10-05T12:04:00.000Z");
+      const done = register(register(workflow, 0), 1);
+      expect(done).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+      expect(done.pullRequests!.map((pullRequest) => [pullRequest.repositoryId, pullRequest.number])).toEqual([["repo-0", 12], ["repo-1", 12]]);
+      // The same repository twice is still refused.
+      expect(() => register(register(workflow, 0), 0)).toThrow(WorkflowTransitionError);
+      const merged = [0, 1].reduce((current, index) => observeWorkflowPullRequest(current, { repositoryId: `repo-${String(index)}`, number: 12, candidateDigest: candidate.digest, state: "MERGED", source: "GITHUB_API", observedAt: "2026-10-05T12:06:00.000Z" }, "2026-10-05T12:06:00.000Z"), done);
+      expect(merged).toMatchObject({ stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
+    });
+
     it("handles a candidate that changed nothing as before: every repository wants its pull request", () => {
       const { workflow, open, candidate } = readyWorkflow(2, 0);
       expect(repositoriesNeedingPullRequest(candidate.repositories)).toHaveLength(2);

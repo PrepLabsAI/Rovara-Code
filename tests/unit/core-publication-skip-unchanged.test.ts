@@ -21,8 +21,6 @@ async function world(count: number, changed: number) {
   const repos = names.map((name, index) => {
     const model = w.world.prs[index]!.model;
     const base = model.headOf("main");
-    // Each repository's new pull request gets its own number (the fake host numbers them from the count it holds), as repositories of one project rarely agree on it.
-    for (let extra = 0; extra < index; extra += 1) model.changeRequests.push({ ...model.changeRequests[0]!, id: String(model.changeRequests.length + 1), state: "closed" });
     const commit = index < changed ? model.commit("candidate", { "src/a.ts": `export const a = ${String(index + 2)};\n` }) : base;
     return { name, model, base, commit, tree: model.revision(commit).tree };
   });
@@ -89,6 +87,8 @@ describe("a repository the task left as it was gets no pull request", () => {
     const task = await w.current();
     expect(task.workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
     expect(task.workflow!.pullRequests!.map((pullRequest) => pullRequest.repositoryId)).toEqual(["repo0", "repo1"]);
+    // Both repositories' new pull requests are #2 (a number is only unique inside a repository): both register.
+    expect(task.workflow!.pullRequests!.map((pullRequest) => pullRequest.number)).toEqual([2, 2]);
   });
 
   it("with no repository changed, still publishes the first repository as before", async () => {
