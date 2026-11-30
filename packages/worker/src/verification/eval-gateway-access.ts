@@ -34,6 +34,8 @@ import type { EvalModelAccess, EvalModelHold } from "./eval-model-access.js";
 
 export const EVAL_GATEWAY_HOLD_PATH = "/v1/product/eval/hold";
 export const EVAL_GATEWAY_RELEASE_PATH = "/v1/product/eval/release";
+/** PRODUCT-AI S3 round 2: what this task has settled on the product meter (read before each unscoped call, so the stage stops at its approved dollars). */
+export const EVAL_GATEWAY_SPENT_PATH = "/v1/product/eval/spent";
 export const EVAL_GATEWAY_GEMINI_PREFIX = "/v1/product/gemini";
 export const EVAL_GATEWAY_VERTEX_PREFIX = "/v1/product/vertex";
 export const EVAL_GATEWAY_SCOPE_HEADER = "x-rovara-eval-scope";
@@ -79,6 +81,24 @@ const refusals: readonly string[] = MODEL_EGRESS_REFUSALS;
 const whole = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const positive = (n: unknown, fallback: number): number => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : fallback);
 const rec = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : undefined);
+
+/** A settle that is not ok, or that passed its reservation, stops the stage: the round is Not run, and no call queued behind it goes out. */
+const stopsStage = (settle: ModelEgressSettle): boolean => settle.class !== "ok" || settle.overrun === true;
+/**
+ * PRODUCT-AI S3 round 2 (F2): the dollar line of an unscoped lane. `read` answers what the task has settled on the gateway's product meter (a whole number of micros) or anything else for "could not read". Each call asks first: the stage may go on only while
+ * what was spent since the FIRST read, plus the dearest single call seen so far, stays under the approved dollars. An unreadable answer is a stop, never a guess.
+ */
+function approvedDollarsGuard(read: () => Promise<unknown>, approved: number): () => Promise<boolean> {
+  let first: number | undefined; let last: number | undefined; let dearest = 0;
+  return async () => {
+    const now = await read();
+    if (!whole(now)) return false;
+    first ??= now;
+    if (last !== undefined) dearest = Math.max(dearest, now - last);
+    last = now;
+    return now - first + dearest < approved;
+  };
+}
 
 /** The gateway's base: https, or http only to this machine (tests, a local gateway); no credentials, query or fragment. */
 function gatewayBase(raw: string): string {
@@ -216,9 +236,19 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
 
     // RF-5: Bedrock calls (and, PRODUCT-AI S3, the plain-token rows') go one at a time (the gateway admits one call in flight per company and source; a second at once would read `busy`, which is a cap refusal and would make the round Not run).
     let laneTurn: Promise<void> = Promise.resolve();
-    /** One unscoped product call (Bedrock, OpenAI, OpenRouter, Anthropic), outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), the same unknown-cost rule (no settle: unknown), and the settle's cost (0) is added to the known spend. */
+    // PRODUCT-AI S3 round 2 (F2): these calls carry no stage scope and settle cost 0 here, so the approved dollars are enforced by reading what the task has really settled on the gateway's product meter before each call: the stage
+    // stops before a call that could take it past the approved amount (what was spent since the first read, plus the dearest single call seen so far). A read that fails or is malformed is a stop (nothing was sent), never a guess.
+    const fitsApprovedDollars = approvedDollarsGuard(async () => {
+      const apiKey = await token();
+      if (apiKey === undefined) return undefined;
+      try { return (await control(EVAL_GATEWAY_SPENT_PATH, {}, apiKey))?.["costMicros"]; } catch { return undefined; }
+    }, heldCost);
+    /** The stage's second lines (#704): released, stopped, a lost cost, or the known spend at the held cost. Asked again right before anything is sent. */
+    const closed = (): boolean => released || stopped || unknown || known >= heldCost;
+    const canSend = async (): Promise<boolean> => !closed() && await fitsApprovedDollars() && !closed();
+    /** One unscoped product call (Bedrock, OpenAI, OpenRouter, Anthropic), outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), checked again AFTER waiting for the previous call and after the dollar read (a queued call never goes out behind a lost cost or a release), the same unknown-cost rule (no settle: unknown), and a non-ok or overrun settle stops the stage. */
     async function* laneCall(lane: { readonly egress: ModelEgress; readonly wire: ModelEgressFamily }, input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
-      if (released || stopped || unknown || forwarded >= heldCalls || known >= heldCost) { yield* ownRefusal("cap", lane.wire); return; }
+      if (closed() || forwarded >= heldCalls) { yield* ownRefusal("cap", lane.wire); return; }
       forwarded++; open++;
       let delivered = false;
       const before = laneTurn;
@@ -227,8 +257,10 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
       try {
         await before;
         if (signal?.aborted === true) throw lost();
+        // Nothing is sent when the stage closed while this call waited or the next call could pass the approved dollars: the call is not counted and its cost is not unknown.
+        if (!(await canSend())) { stopped = true; forwarded--; delivered = true; yield* ownRefusal("cap", lane.wire); return; }
         for await (const event of lane.egress.forward(handle, input, signal === undefined ? undefined : { signal })) {
-          if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw lost(); delivered = true; }
+          if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw lost(); delivered = true; stopped = stopped || stopsStage(event); }
           yield event;
         }
       } finally {

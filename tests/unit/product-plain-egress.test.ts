@@ -140,6 +140,9 @@ describe("the gateway's refusals become the fixed Rovara answers in the row's ow
   it("the over-by-one-call overrun and a retry-after are carried; a number-less or unknown type is a fixed unreachable answer", async () => {
     const over = await run("openai", gateway(errorAnswer(422, "budget_exceeded", "budget exceeded by one call")));
     expect(text(over)).toContain(MODEL_EGRESS_OVERRUN_SENTENCE); expect(settle(over).refusal).toBe("cap");
+    // the settle carries the overrun, so a stage stops at once (round 2); an ordinary cap refusal does not
+    expect(settle(over).overrun).toBe(true);
+    expect(settle(await run("openai", gateway(errorAnswer(422, "budget_exceeded", "Product AI budget has been exceeded! x")))).overrun).toBeUndefined();
     const retry = await run("anthropic", gateway(errorAnswer(429, "busy", "x", { "retry-after": "7" })));
     expect(head(retry).headers).toContainEqual(["retry-after", "7"]);
     const odd = await run("openrouter", gateway(errorAnswer(500, "something_new")));

@@ -147,7 +147,9 @@ function* refused(family: ModelEgressFamily, word: ModelEgressRefusal, options: 
   const headers: Array<[string, string]> = [...answer.headers, ...(options.retryAfter === undefined ? [] : [["retry-after", options.retryAfter] as [string, string]])];
   yield { kind: "head", status: answer.status, headers };
   yield { kind: "chunk", bytes: answer.body };
-  yield settled(answer.status, word === "cap" ? "cap" : word === "key_refused" || word === "rate_limit" || word === "quota" || word === "overloaded" ? word : "refused", word);
+  const end = settled(answer.status, word === "cap" ? "cap" : word === "key_refused" || word === "rate_limit" || word === "quota" || word === "overloaded" ? word : "refused", word);
+  // The call before this one settled above its reservation: the stage's one call over, which stops it (as the Gemini lane's overrun settle does).
+  yield options.overrun === true ? { ...end, overrun: true } : end;
 }
 function* unreachable(family: ModelEgressFamily, status = 502): Generator<ModelEgressEvent> {
   yield { kind: "head", status, headers: [["content-type", "application/json"]] };

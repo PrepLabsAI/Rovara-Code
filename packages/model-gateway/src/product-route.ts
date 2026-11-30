@@ -9,7 +9,7 @@ import type { ProviderTransport } from "./provider.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
 import { PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider, type ProductSourceResolution } from "./product-keys.js";
-import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
+import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_SPENT_PATH, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
 import type { GatewayRoute, GatewaySink, ProductControl, ProductRouteResolver, RouteCall, RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
 import { EVAL_VERTEX_PLACEHOLDER, guardVertex, parseVertexPath, type VertexPath, type VertexTarget } from "./product-vertex.js";
@@ -239,7 +239,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     // The maintenance pass releases expired stages from here when startServe is not given them separately.
     ...(options.evalStages === undefined ? {} : { evalStages: options.evalStages }),
     route(path, query, headers): GatewayRoute | ProductControl | undefined {
-      if (path === EVAL_HOLD_PATH || path === EVAL_RELEASE_PATH) return query === "" ? options.evalStages?.control(path) : undefined;
+      if (path === EVAL_HOLD_PATH || path === EVAL_RELEASE_PATH || path === EVAL_SPENT_PATH) return query === "" ? options.evalStages?.control(path) : undefined;
       const named = classify(path, query);
       if (named === undefined) return undefined;
       const { parsed, vertexPath, bedrockPath, wire, provider } = named;

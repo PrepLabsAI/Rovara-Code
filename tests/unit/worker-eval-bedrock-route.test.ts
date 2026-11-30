@@ -49,6 +49,7 @@ function gateway(bedrock: Answer = () => json({ output: {} })) {
     sent.push(s);
     if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1 }); }
     if (s.path === "/v1/product/eval/release") return json({ released: 0 });
+    if (s.path === "/v1/product/eval/spent") return json({ costMicros: 0 });
     if (s.path.startsWith("/v1/product/bedrock/")) { open++; peak = Math.max(peak, open); try { return await bedrock(s, calls++); } finally { open--; } }
     const lines = [{ kind: "head", status: 200, headers: [["content-type", "application/json"]] }, { kind: "chunk", b64: Buffer.from("{}").toString("base64") }, { kind: "settle", status: 200, class: "ok", costMicros: 10, estimated: false }];
     return new Response(lines.map(l => JSON.stringify(l)).join("\n") + "\n", { status: 200, headers: { "content-type": "application/x-ndjson" } });
@@ -141,8 +142,9 @@ describe("the Bedrock lane of the stage's hold egress", () => {
       bedrockFrame({ query: "x=1" }),
       bedrockFrame({ method: "GET" }),
     ];
+    // Each refusal is a non-ok settle, which stops the stage (round 2): one hold per case.
     for (const frame of cases) {
-      const out = await events(hold, frame);
+      const out = await events(await holdOf(g), frame);
       expect(settleOf(out), JSON.stringify(frame.path)).toMatchObject({ class: "refused", costMicros: 0 });
     }
     expect(g.bedrockSent()).toEqual([]);

@@ -35,7 +35,7 @@ type Answer = (sent: Sent, index: number) => Response | Promise<Response>;
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const OK = (): Response => json({ id: "x", choices: [] });
 /** A gateway: the stage hold and release, the Gemini route (one NDJSON answer) and the plain-token routes. Records every request. */
-function gateway(plain: Answer = OK) {
+function gateway(plain: Answer = OK, options: { /** What the task has settled on the product meter, read before each unscoped call. */ spent?: (calls: number) => Response | number } = {}) {
   const sent: Sent[] = []; let calls = 0; let open = 0; let peak = 0;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -46,6 +46,7 @@ function gateway(plain: Answer = OK) {
     sent.push(s);
     if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1 }); }
     if (s.path === "/v1/product/eval/release") return json({ released: 0 });
+    if (s.path === "/v1/product/eval/spent") { const answer = (options.spent ?? (() => 0))(calls); return typeof answer === "number" ? json({ costMicros: answer }) : answer; }
     if (/^\/v1\/product\/(?:openai|openrouter|anthropic)\//u.test(s.path)) { open++; peak = Math.max(peak, open); try { return await plain(s, calls++); } finally { open--; } }
     const lines = [{ kind: "head", status: 200, headers: [["content-type", "application/json"]] }, { kind: "chunk", b64: Buffer.from("{}").toString("base64") }, { kind: "settle", status: 200, class: "ok", costMicros: 10, estimated: false }];
     return new Response(lines.map(l => JSON.stringify(l)).join("\n") + "\n", { status: 200, headers: { "content-type": "application/x-ndjson" } });
@@ -113,7 +114,8 @@ describe.each(PRODUCT_PLAIN_ROWS)("the %s lane of the stage's hold egress", (row
     const g = gateway(); const hold = await holdOf(g);
     const other = PRODUCT_PLAIN_ROWS.find(r => r !== row)!;
     const cases: ModelEgressFrame[] = [frameOf(row, { path: "/v1/embeddings" }), frameOf(row, { query: "x=1" }), frameOf(row, { method: "GET" }), frameOf(other, { row, path: PATH[row] === PATH[other] ? "/v1/files" : PATH[other] })];
-    for (const frame of cases) expect(settleOf(await events(hold, frame)), `${frame.method} ${frame.path}?${frame.query}`).toMatchObject({ class: "refused", costMicros: 0 });
+    // Each refusal is a non-ok settle, which stops the stage (round 2): one hold per case.
+    for (const frame of cases) expect(settleOf(await events(await holdOf(g), frame)), `${frame.method} ${frame.path}?${frame.query}`).toMatchObject({ class: "refused", costMicros: 0 });
     expect(g.plainSent()).toEqual([]);
     expect(settleOf(await events(hold, frameOf(row), Object.freeze({}) as ModelEgressScope)).refusal).toBe("not_found");
   });
@@ -255,4 +257,124 @@ describe("end to end: the sandbox's SDK, the helper, the bridge, the stage and t
     // the stage threw at the first non-ok call, so the sandbox saw the helper's own failure, not a provider answer it could mistake for a failed question
     expect(answers[0]!.status).toBeGreaterThanOrEqual(500);
   });
+});
+
+describe.each(PRODUCT_PLAIN_ROWS)("round 2 (%s): a queued call is re-checked after the wait and the stage stops where it should", (row) => {
+  const slow = (ms = 25): Answer => async () => { await new Promise(resolve => setTimeout(resolve, ms)); return OK(); };
+  const all = (hold: EvalModelHold, n: number) => Promise.all(Array.from({ length: n }, () => events(hold, frameOf(row))));
+
+  it("F1: a call whose cost is lost (the caller stops reading before its settle) leaves the calls queued behind it unsent", async () => {
+    const g = gateway(slow()); const hold = await holdOf(g, 5, 1_000);
+    const first = (async () => { for await (const event of hold.egress.forward(hold.scope, frameOf(row))) { if (event.kind === "head") break; } })();
+    const queued = [events(hold, frameOf(row)), events(hold, frameOf(row))];
+    await first;
+    const out = await Promise.all(queued);
+    expect(g.plainSent()).toHaveLength(1);
+    for (const each of out) expect(settleOf(each)).toMatchObject({ class: "cap", refusal: "cap", costMicros: 0 });
+    await hold.release({ calls: 1, costMicros: 0, unknown: false });
+    // the refused calls were never sent, so they are not counted: one call, cost unknown
+    expect(g.releases()[0]).toMatchObject({ calls: 1, unknown: true });
+  });
+  it("F1: a release while calls are queued sends none of them", async () => {
+    const g = gateway(slow(40)); const hold = await holdOf(g, 5, 1_000);
+    const running = all(hold, 3);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await hold.release({ calls: 1, costMicros: 0, unknown: false });
+    const out = await running;
+    expect(g.plainSent()).toHaveLength(1);
+    expect(out.slice(1).map(o => settleOf(o).class)).toEqual(["cap", "cap"]);
+    expect(g.releases()).toHaveLength(1);
+  });
+  it.each([
+    ["provider_limited", 429], ["provider_quota", 429], ["product_key_refused", 502], ["budget_exceeded", 422], ["busy", 429], ["budget_held", 429], ["provider_overloaded", 503], ["provider_error", 502], ["something_new", 500],
+  ] as const)("F3: the gateway's %s answer (%i) stops the stage: nothing queued or later is sent", async (type, status) => {
+    const g = gateway(async () => { await new Promise(resolve => setTimeout(resolve, 15)); return json({ error: { type, message: "x" } }, status); });
+    const hold = await holdOf(g, 5, 1_000);
+    const out = await all(hold, 3);
+    expect(g.plainSent()).toHaveLength(1);
+    expect(settleOf(out[0]!).class).not.toBe("ok");
+    for (const each of out.slice(1)) expect(settleOf(each)).toMatchObject({ class: "cap", costMicros: 0 });
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
+    expect(g.plainSent()).toHaveLength(1);
+  });
+  it("F3: a call over its reservation (the gateway's overrun answer) stops the stage and is passed on as an overrun settle", async () => {
+    const g = gateway(() => json({ error: { type: "budget_exceeded", message: "budget exceeded by one call" } }, 422));
+    const hold = await holdOf(g, 5, 1_000);
+    expect(settleOf(await events(hold, frameOf(row)))).toMatchObject({ class: "cap", overrun: true });
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
+    expect(g.plainSent()).toHaveLength(1);
+  });
+  it("F3: an ok call does not stop the stage", async () => {
+    const g = gateway(); const hold = await holdOf(g, 5, 1_000);
+    for (let i = 0; i < 3; i++) expect(settleOf(await events(hold, frameOf(row))).class).toBe("ok");
+    expect(g.plainSent()).toHaveLength(3);
+  });
+
+  it("F2: the stage stops before a call that could take it past the approved dollars (what was spent since the first read plus the dearest call so far)", async () => {
+    // Each call costs 40 on the product meter; the stage was approved for 100.
+    const g = gateway(OK, { spent: (calls) => 500 + calls * 40 });
+    const hold = await holdOf(g, 10, 100);
+    const classes: string[] = [];
+    for (let i = 0; i < 5; i++) classes.push(settleOf(await events(hold, frameOf(row))).class);
+    // read 0 (first), send; read 40: 40 + 40 < 100, send; read 80: 80 + 40 >= 100, stop.
+    expect(classes).toEqual(["ok", "ok", "cap", "cap", "cap"]);
+    expect(g.plainSent()).toHaveLength(2);
+    expect(g.sent.filter(s => s.path === "/v1/product/eval/spent").every(s => s.headers["x-api-key"] === TASK_TOKEN && s.headers[EVAL_GATEWAY_SCOPE_HEADER] === undefined)).toBe(true);
+  });
+  it("F2: spend before the stage opened is not the stage's (the first read is the baseline)", async () => {
+    const g = gateway(OK, { spent: () => 9_000_000 });
+    const hold = await holdOf(g, 10, 100);
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("ok");
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("ok");
+  });
+  it.each([
+    ["a 503", () => json({ error: { type: "unavailable" } }, 503)],
+    ["a 404 (a gateway that does not know the path)", () => json({ error: { type: "not_found" } }, 404)],
+    ["an answer that is not JSON", () => new Response("x", { status: 200, headers: { "content-type": "text/plain" } })],
+    ["no number", () => json({ costMicros: "7" })],
+    ["a negative number", () => json({ costMicros: -1 })],
+    ["a fraction", () => json({ costMicros: 1.5 })],
+    ["a transport fault", () => { throw new Error("socket-secret"); }],
+  ] as Array<[string, () => Response]>)("F2: a spend read that gives %s is a stop with nothing sent (never a guess)", async (_name, answer) => {
+    const g = gateway(OK, { spent: answer });
+    const hold = await holdOf(g, 5, 1_000);
+    expect(settleOf(await events(hold, frameOf(row)))).toMatchObject({ class: "cap", costMicros: 0 });
+    expect(settleOf(await events(hold, frameOf(row))).class).toBe("cap");
+    expect(g.plainSent()).toEqual([]);
+    await hold.release({ calls: 0, costMicros: 0, unknown: false });
+    expect(g.releases()[0]).toMatchObject({ calls: 0, unknown: false });
+  });
+});
+
+describe("round 2: every non-ok class fails the round at the exec, never a silent pass", () => {
+  const roots: string[] = []; const worlds: World[] = [];
+  afterEach(async () => {
+    await Promise.all(worlds.splice(0).map(w => w.close()));
+    await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+  });
+  it.each([["provider_limited", 429, "rate_limit"], ["provider_quota", 429, "quota"], ["product_key_refused", 502, "key_refused"], ["budget_exceeded", 422, "cap"], ["provider_overloaded", 503, "overloaded"]] as const)(
+    "a %s answer on the first call (%s) fails the run with the stage's reason and the second call is never sent", async (type, status, reason) => {
+      const root = await mkdtemp(join(tmpdir(), "s3r2-")); roots.push(root);
+      const g = gateway(() => json({ error: { type, message: "x" } }, status));
+      const stage = (await openMeteredStage({ grant, meter: createEvalMeter(accessOf(g)), calls: 5, costMicros: 500 }))!;
+      const sandbox: FreshEvalSandbox = {
+        available: () => true,
+        async run(input) {
+          const world = await startWorld({ mode: "real", backend: bridgeModelBackend(input.model.socketPath) }); worlds.push(world);
+          const body = JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }] });
+          for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => {
+            const url = new URL(world.base);
+            const req = http.request({ host: url.hostname, port: url.port, method: "POST", path: `/p/openai/x/${input.model.token}/v1/chat/completions`, headers: { "content-type": "application/json", connection: "close" }, agent: false }, res => { res.resume(); res.on("end", () => resolve()); });
+            req.on("error", () => resolve()); req.end(body);
+          });
+          return { report: { root: "/r", cwd: ".", argument: "report.json", notBeforeMs: 1 } };
+        },
+      };
+      const exec = createBridgedEvalExec({ sandbox, runDir: root, modelAllowed: evalFramePin("openai", MODEL) });
+      const outcome = await exec.run({ side: "new", ids: ["q1"], runs: 1, egress: modelEgressFromEvalCall(frame => stage.call(frame)), scope: Object.freeze({}) as unknown as ModelEgressScope, signal: new AbortController().signal }).then(r => ({ r }), (error: unknown) => ({ error }));
+      await stage.close();
+      expect("error" in outcome).toBe(true);
+      expect(stage.failure()).toBe(reason);
+      expect(g.plainSent()).toHaveLength(1);
+    });
 });

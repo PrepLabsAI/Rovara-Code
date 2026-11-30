@@ -41,6 +41,8 @@ const SWEEP_PER_PASS = 100;
 export const EVAL_SCOPE_HEADER = "x-rovara-eval-scope";
 export const EVAL_HOLD_PATH = "/v1/product/eval/hold";
 export const EVAL_RELEASE_PATH = "/v1/product/eval/release";
+/** PRODUCT-AI S3 (round 2): what this task has spent on the product meter so far (the plain-token and Bedrock calls that carry no stage scope), so the worker can stop a stage at its approved dollars. */
+export const EVAL_SPENT_PATH = "/v1/product/eval/spent";
 export const EVAL_HOLD_REFUSED = "the eval budget could not be held";
 export const EVAL_STAGE_SPENT = "the eval stage's held budget is used up";
 export const EVAL_ALREADY_RELEASED = "the eval hold was already released";
@@ -303,7 +305,18 @@ export class ProductEvalStages {
     if (path === EVAL_HOLD_PATH) return { control: true, handle: (claims, body, signal) => this.hold(claims, body, signal) };
     // A release only gives budget back: it is taken after the task ended too.
     if (path === EVAL_RELEASE_PATH) return { control: true, afterTaskEnd: true, handle: (claims, body) => this.release(claims, body) };
+    if (path === EVAL_SPENT_PATH) return { control: true, handle: (claims) => this.spent(claims) };
     return undefined;
+  }
+
+  /** The dollars (micros) this task has settled on the product meter: its own task row, nothing of another task, company or project. Reads only; 503 when the meter cannot be read. */
+  async spent(claims: TaskClaims): Promise<{ status: number; body: Record<string, unknown> }> {
+    const context = this.#context; if (context === undefined) return UNAVAILABLE;
+    try {
+      const rows = await context.meter.read({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid });
+      const task = rows.find((row) => row.item === "task");
+      return { status: 200, body: { costMicros: task === undefined ? 0 : Math.max(0, Math.floor(task.spentMicros)) } };
+    } catch { return UNAVAILABLE; }
   }
 
   /**

@@ -1,14 +1,15 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { caps as agentCaps, mint, now, scope as agentScope, sse } from "./model-gateway-fixture.js";
+import { caps as agentCaps, MemorySink, mint, now, scope as agentScope, sse } from "./model-gateway-fixture.js";
 import { change, cid, iss, maintainer, pid, productCall, productGateway, productScope, storeKit, PRODUCT_COMPANY_OWNER } from "./model-gateway-product-fixture.js";
 import { openRouterRows } from "./model-gateway-openrouter-rows.js";
 import { PRODUCT_KEY_REFUSED, PRODUCT_NOT_SET_UP, PRODUCT_PROVIDER_QUOTA, PRODUCT_PROVIDER_REFUSED, type ProductKeySource } from "../../packages/model-gateway/src/product-route.js";
 import { createProductCaps } from "../../packages/model-gateway/src/product-route.js";
 import type { CapsSource } from "../../packages/model-gateway/src/caps.js";
 import { PRODUCT_MODEL_UNPRICED, PRODUCT_OPENROUTER_TEXT_ONLY } from "../../packages/model-gateway/src/guard.js";
-import { ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
+import { EVAL_SPENT_PATH, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
+import { handleGateway, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
 import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
 import { guardOpenAiResponses, PRODUCT_RESPONSES_REFUSED } from "../../packages/model-gateway/src/product-openai.js";
 import { guardOpenAi, OPENAI_IMAGE_HOLD_TOKENS } from "../../packages/model-gateway/src/learning-openai.js";
@@ -484,5 +485,36 @@ describe("PRODUCT-AI S3: the eval stage's connected test counts a mounted plain-
     expect(await stages.connected({ iss, cid, pid }, live())).toBe(false);
     const stop = new AbortController(); stop.abort();
     await expect(stages.connected({ iss, cid, pid }, stop.signal)).rejects.toThrow();
+  });
+});
+
+describe("PRODUCT-AI S3 round 2: /v1/product/eval/spent tells the worker what this task has settled on the product meter", () => {
+  async function spentOf(deps: GatewayDependencies, token = mint(), path = EVAL_SPENT_PATH, method = "POST") {
+    const sink = new MemorySink();
+    await handleGateway(deps, { method, url: path, headers: { "content-type": "application/json", "x-api-key": token }, body: (async function* () { yield Buffer.from("{}"); })() }, sink);
+    return { status: sink.status, json: (() => { try { return JSON.parse(sink.text()) as Record<string, unknown>; } catch { return {}; } })() };
+  }
+  async function bound() {
+    const kit = storeKit();
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals(kit.store, () => now), budget: storedEvalBudget(kit.store), now: () => now });
+    const w = world(() => ({ status: 200, body: chatAnswer() }));
+    const g = await productGateway({ kit, keys: keySource(kit.store, { openai: {} }), connect: false, evalStages: stages, chatTransports: { openai: w.transport } });
+    return g;
+  }
+  it("reads zero before any call, then the task's settled product spend (the same figure the meter holds), for this task only", async () => {
+    const g = await bound();
+    expect(await spentOf(g.deps)).toEqual({ status: 200, json: { costMicros: 0 } });
+    expect((await productCall(g.deps, OPENAI_CHAT, chat)).status).toBe(200);
+    expect(await spentOf(g.deps)).toEqual({ status: 200, json: { costMicros: 20 } });
+    expect((await rowsOf(g.productMeter)).find((r) => r.item === "task")!.spentMicros).toBe(20);
+    // another task of the same project sees none of it
+    expect((await spentOf(g.deps, mint({ tid: "another-task" }))).json).toEqual({ costMicros: 0 });
+  });
+  it("needs a task token, is a POST control only, and does not exist without eval stages", async () => {
+    const g = await bound();
+    expect((await spentOf(g.deps, "not-a-token")).status).toBe(401);
+    expect((await spentOf(g.deps, mint(), `${EVAL_SPENT_PATH}?x=1`)).status).toBe(404);
+    const plain = await productGateway({});
+    expect((await spentOf(plain.deps)).status).toBe(404);
   });
 });
