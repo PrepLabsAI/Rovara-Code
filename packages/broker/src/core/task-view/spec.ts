@@ -14,7 +14,7 @@ import { redactedPlan } from "../../aws/task-plan-document.js";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { planIsTooBig } from "../../developer/plan-one-screen.js";
 import { currentDocumentType, waitingDocumentDigest } from "../decisions/workflow-subject.js";
-import { planFiles } from "../decisions/plan-facts.js";
+import { planChangedFiles } from "../decisions/plan-facts.js";
 import { riskTierOf } from "../decisions/risk-tier.js";
 import type { TaskRecord } from "../task-flow/records.js";
 
@@ -118,7 +118,7 @@ const withoutPathsIn = (reason: string): string => { for (const pattern of PATH_
 
 /** Why a Quick plan looks bigger than Quick, in fixed sentences from the same readers the plan card uses (the files it names and the tier rules, the setup change, the one-screen size). Empty when it does not. Files are named only where the reader may see source code. */
 function biggerThanQuickOf(plan: PlanDocument, paths: boolean): string[] {
-  const reasons = riskTierOf("approve_plan", { plan: { files: planFiles(plan), untestedClaims: 0, unread: false, setupChange: planHasSetupChanges(plan) } }).reasons;
+  const reasons = riskTierOf("approve_plan", { plan: { files: planChangedFiles(plan), untestedClaims: 0, unread: false, setupChange: planHasSetupChanges(plan) } }).reasons;
   return [...(paths ? reasons : reasons.map(withoutPathsIn)), ...(planIsTooBig(plan) ? ["The plan is longer than fits on one screen."] : [])].map(redactText);
 }
 

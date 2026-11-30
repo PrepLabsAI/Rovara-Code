@@ -236,6 +236,8 @@ describe("the deployed decision cards: what is listed", () => {
     await t.waitingTask("dev-a", ORG, { foreignKey: true });
     const items = await t.deps.sources.list(cardCaller("dev-a", ORG));
     expect(items.map((item) => (item as { files?: readonly string[] }).files).sort()).toEqual([[], ["src/health.ts"]]);
+    // The card lists the files the plan changes (`changeFiles`); the tier reads the wider `files`.
+    expect(items.map((item) => (item as { changeFiles?: readonly string[] }).changeFiles).sort()).toEqual([[], ["src/health.ts"]]);
   });
 
   it("leaves out a closed task, a task that waits on nothing, and a structured document that does not read back", async () => {

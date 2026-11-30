@@ -46,6 +46,12 @@ export interface DynamoMeterOptions {
    * the company's one overrun-capable call in flight is the agent markers table's INFLIGHT item, shared by both routes.
    */
   combinedCompany?: { meter: string; markers: string };
+  /**
+   * PRODUCT-AI S2 (owner 2026-11-29: app-test AI is its own cap): false = the meter still shares the agent markers (the one overrun-capable call
+   * in flight, the source-stop rows) but its holds do NOT take the agent meter's company ROW, so product spend never counts toward the coding
+   * company month. Only meaningful with `combinedCompany`. Default true (learning, answers).
+   */
+  combinedCompanyRow?: false;
   /** Test seam (the conformance's pause before commit). */
   beforeWrite?: (operation: "settle" | "correct" | "expire", rows?: MeterRow[]) => void | Promise<void>;
 }
@@ -168,13 +174,17 @@ export class DynamoMeter implements Meter {
   /** This process has seen the run-index marker (markRunIndex). */
   #runIndexMarked = false;
   readonly #combined: { meter: string; markers: string } | undefined;
+  readonly #takesRow: boolean;
   constructor(options: DynamoMeterOptions) {
     this.#db = options.db; this.#t = options.tables; this.#now = options.now ?? Date.now; this.#beforeWrite = options.beforeWrite ?? (() => undefined);
     const combined = options.combinedCompany;
     if (combined !== undefined && (typeof combined.meter !== "string" || typeof combined.markers !== "string" || combined.meter.length === 0 || combined.markers.length === 0 || combined.meter === options.tables.meter)) throw new Error("meter unavailable");
     this.#combined = combined === undefined ? undefined : { meter: combined.meter, markers: combined.markers };
+    this.#takesRow = options.combinedCompanyRow !== false;
   }
   get combinedCompany(): boolean { return this.#combined !== undefined; }
+  /** True when this meter's holds take the agent meter's company row (combined, and not the product meter's separate-cap mode). */
+  get combinedCompanyRow(): boolean { return this.#combined !== undefined && this.#takesRow; }
   /** The agent meter tables this meter combines with (startServe checks them against its own). */
   combinedTables(): { meter: string; markers: string } | undefined { return this.#combined === undefined ? undefined : { ...this.#combined }; }
   /** Its own tables (startServe refuses two meters that would share rows, holds or a ledger). */
@@ -229,7 +239,7 @@ export class DynamoMeter implements Meter {
     const customerSource = input.customerSource ?? receiptCustomerSource(input.charge?.receipt);
     if (customerSource !== undefined && (!validRouteClass(input.routeClass) || !validCustomerSource(customerSource) || (input.charge !== undefined && receiptCustomerSource(input.charge.receipt) !== customerSource))) return { ok: false, reason: "busy" };
     // Fail closed: a combined meter without the combined company cap holds nothing.
-    if (this.#combined !== undefined && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
+    if (this.combinedCompanyRow && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
     // The environment's "runs are indexed since" marker exists before the first run item does (a failure here never refuses the call: the next reserve, or the first read of a run, writes it).
     if (input.run !== undefined && !this.#runIndexMarked) { try { await this.markRunIndex(); this.#runIndexMarked = true; } catch { /* retried */ } }
     const now = this.#now();
@@ -245,7 +255,7 @@ export class DynamoMeter implements Meter {
     }
     const pk = companyPartition(scope.iss, scope.cid);
     const month = this.#month();
-    const items = targetsFor(scope, caps, month, this.#combined !== undefined);
+    const items = targetsFor(scope, caps, month, this.combinedCompanyRow);
     // Existing ROW/task kind with a reserved key tuple, no monthly suffix or TTL.
     if (input.charge?.receipt.model.provider === "openrouter") items.push({ sk: `ROW#${JSON.stringify(["task", "", "openrouter", input.charge.receipt.source.id])}`, item: "task" });
     const id = input.charge?.receipt.callId ?? randomUUID();

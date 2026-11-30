@@ -64,7 +64,8 @@ function wellFormed(events: Event[]): void {
   expect(events.slice(1, -1).every((e) => e.kind === "chunk")).toBe(true);
 }
 const projectRow = async (k: Kit) => (await k.g.productMeter.read(productScope)).find((r) => r.item === "project")!;
-const combinedRow = async (k: Kit) => (await k.g.meter.read(agentScope)).find((r) => r.item === "company")!;
+// PRODUCT-AI S2: the product meter's OWN company row (app-test AI is its own cap; the agent meter's company row is never touched).
+const combinedRow = async (k: Kit) => (await k.g.productMeter.read(productScope)).find((r) => r.item === "company")!;
 const scopeOf = (r: { json: Record<string, unknown> }) => r.json.scope as string;
 
 describe("eval stage hold: one atomic hold of the whole stage", () => {
@@ -479,7 +480,7 @@ describe("eval stage: two companies (conformance)", () => {
     const projectOf = async (company: string) => (await k.g.productMeter.read({ ...productScope, cid: company })).find((r) => r.item === "project")!;
     expect(await projectOf(cid)).toMatchObject({ reservedMicros: 100_000, company: cid });
     expect(await projectOf(OTHER)).toMatchObject({ reservedMicros: 7_000, company: OTHER });
-    expect((await k.g.meter.read({ ...agentScope, cid: OTHER })).find((r) => r.item === "company")).toMatchObject({ reservedMicros: 7_000 });
+    expect((await k.g.productMeter.read({ ...productScope, cid: OTHER })).find((r) => r.item === "company")).toMatchObject({ reservedMicros: 7_000 });
     // A's approval does not serve B: B's grant naming company A is refused.
     expect((await hold(k.g.deps, { grant: grant(), calls: 1, costMicros: 1 }, tokenB)).sink.status).toBe(422);
   });
@@ -566,7 +567,7 @@ describe("eval stage: review fixes (spend after close, marker until settled, ret
       if (!counting || operation !== "settle") return;
       settles++;
       if (settles === 2) await new Promise<void>((resolve) => { hang = resolve; second(); });
-    }, { combineCompanyWith: agentMeter });
+    }, { combineCompanyWith: agentMeter, combinedCompanyRow: false });
     const stages = new ProductEvalStages({ approvals: { current: async () => approvalOf(), roleOf: async () => "maintainer" }, now: () => now });
     const gate = pause();
     const g = await productGateway({ evalStages: stages, productMeter, overrides: { meter: agentMeter }, transport: async (request) => {
@@ -598,9 +599,9 @@ describe("eval stage: review fixes (spend after close, marker until settled, ret
   it("a call that won the marker after its stage was released is not sent, and the marker is given back", async () => {
     const markerGate = pause(); let markerAsked!: () => void; const asked = new Promise<void>((resolve) => { markerAsked = resolve; });
     const agentMeter = new InMemoryMeter(() => now);
-    const inner = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agentMeter });
+    const inner = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agentMeter, combinedCompanyRow: false });
     const slow: Meter = {
-      combinedCompany: true,
+      combinedCompany: true, combinedCompanyRow: false,
       reserve: async (input: ReserveInput) => { if (input.estimateMicros === 0) { markerAsked(); await markerGate.gate; } return inner.reserve(input); },
       settle: (r: Reservation, a: number, e?: EstimatedSettlement) => inner.settle(r, a, e),
       read: (scope: MeterScope) => inner.read(scope),
@@ -626,7 +627,7 @@ describe("eval stage: review fixes (spend after close, marker until settled, ret
   it("a failed parent settle answers 503 and the release can be retried", async () => {
     let failNext = false;
     const agentMeter = new InMemoryMeter(() => now);
-    const productMeter = new InMemoryMeter(() => now, undefined, (operation) => { if (operation === "settle" && failNext) { failNext = false; throw new Error("conflict"); } }, { combineCompanyWith: agentMeter });
+    const productMeter = new InMemoryMeter(() => now, undefined, (operation) => { if (operation === "settle" && failNext) { failNext = false; throw new Error("conflict"); } }, { combineCompanyWith: agentMeter, combinedCompanyRow: false });
     const stages = new ProductEvalStages({ approvals: { current: async () => approvalOf(), roleOf: async () => "maintainer" }, now: () => now });
     const g = await productGateway({ evalStages: stages, productMeter, overrides: { meter: agentMeter } });
     const scope = scopeOf(await hold(g.deps, { grant: grant(), calls: 10, costMicros: 1000 }));
@@ -638,7 +639,7 @@ describe("eval stage: review fixes (spend after close, marker until settled, ret
   it("a failed settle at expiry is retried by the next maintenance pass", async () => {
     let failNext = false;
     const agentMeter = new InMemoryMeter(() => now);
-    const productMeter = new InMemoryMeter(() => now, undefined, (operation) => { if (operation === "settle" && failNext) { failNext = false; throw new Error("conflict"); } }, { combineCompanyWith: agentMeter });
+    const productMeter = new InMemoryMeter(() => now, undefined, (operation) => { if (operation === "settle" && failNext) { failNext = false; throw new Error("conflict"); } }, { combineCompanyWith: agentMeter, combinedCompanyRow: false });
     const stages = new ProductEvalStages({ approvals: { current: async () => approvalOf(), roleOf: async () => "maintainer" }, now: () => now });
     const g = await productGateway({ evalStages: stages, productMeter, overrides: { meter: agentMeter } });
     await hold(g.deps, { grant: grant(), calls: 10, costMicros: 1000 });
@@ -650,7 +651,7 @@ describe("eval stage: review fixes (spend after close, marker until settled, ret
   it("a release while the parent is being settled answers 503 and can be retried (recheck L1)", async () => {
     let hang: (() => void) | undefined; let entered!: () => void; const inSettle = new Promise<void>((resolve) => { entered = resolve; });
     const agentMeter = new InMemoryMeter(() => now);
-    const productMeter = new InMemoryMeter(() => now, undefined, async (operation) => { if (operation === "settle" && hang === undefined) { await new Promise<void>((resolve) => { hang = resolve; entered(); }); } }, { combineCompanyWith: agentMeter });
+    const productMeter = new InMemoryMeter(() => now, undefined, async (operation) => { if (operation === "settle" && hang === undefined) { await new Promise<void>((resolve) => { hang = resolve; entered(); }); } }, { combineCompanyWith: agentMeter, combinedCompanyRow: false });
     const stages = new ProductEvalStages({ approvals: { current: async () => approvalOf(), roleOf: async () => "maintainer" }, now: () => now });
     const g = await productGateway({ evalStages: stages, productMeter, overrides: { meter: agentMeter } });
     const scope = scopeOf(await hold(g.deps, { grant: grant(), calls: 10, costMicros: 1000 }));
@@ -700,19 +701,22 @@ describe("eval stage: audio and video calls (#55, DEC 228e)", () => {
     expect((await release(k.g.deps, scope, { calls: 2, costMicros: 952, unknown: false })).json).toEqual({ released: 4_000_000 - 952 });
     expect(await combinedRow(k)).toMatchObject({ reservedMicros: 0, spentMicros: 952 });
   });
-  it("an audio product call counts on the one combined company row and holds the company marker against the agent route", async () => {
+  it("an audio product call counts on the product meter's own company row (not the agent's) and holds the company marker against the agent route", async () => {
     let open!: () => void; const gate = new Promise<void>((resolve) => { open = resolve; });
     const g = await productGateway({ media: audioRates, overrides: { prices: { priceFor: () => undefined } }, transport: async () => { await gate; return { status: 200, body: geminiAnswer({ promptTokenCount: 200, candidatesTokenCount: 10, promptTokensDetails: [{ modality: "AUDIO", tokenCount: 128 }] }) }; } });
     const running = productCall(g.deps, streamPath, audio);
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 2));
-    const held = (await g.meter.read(agentScope)).find((r) => r.item === "company")!;
+    const held = (await g.productMeter.read(productScope)).find((r) => r.item === "company")!;
     expect(held.reservedMicros).toBeGreaterThan(0);
+    // The coding company row has nothing held: app-test AI is its own cap.
+    expect((await g.meter.read(agentScope)).every((r) => r.reservedMicros === 0 && r.committed === 0)).toBe(true);
     // An overrun-capable agent call (unknown price) waits: one such call per company across both routes.
     const agent = await call(g.deps);
     expect(agent.status).toBe(429); expect(agent.text()).toContain("busy");
     open(); expect((await running).status).toBe(200);
-    const after = (await g.meter.read(agentScope)).find((r) => r.item === "company")!;
+    const after = (await g.productMeter.read(productScope)).find((r) => r.item === "company")!;
     expect(after.reservedMicros).toBe(0); expect(after.spentMicros).toBeGreaterThan(0);
+    expect((await g.meter.read(agentScope)).every((r) => r.spentMicros === 0)).toBe(true);
     expect((await call(g.deps)).status).toBe(200);
   });
 });

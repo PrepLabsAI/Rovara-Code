@@ -8,8 +8,7 @@ import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyLessonsSwitch, CompanyU
 import type { UpkeepLimits } from "./upkeep-cap.js";
 import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions, type LessonsSwitch } from "./learning-route.js";
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
-import { createOpenAiTransport } from "./learning-openai.js";
-import { createChatCompletionsTransport } from "./agent-openai.js";
+import { createChatTransport } from "./agent-openai.js";
 import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
 import { createEndpointTransport, parseEndpointConnect } from "./endpoint-source.js";
 import { createGeminiTransport } from "./product-gemini.js";
@@ -362,6 +361,8 @@ export interface ServeDependencies {
   vertexHttp?: TokenHttp;
   /** The deployed product route's Gemini transport (default: product-gemini.ts createGeminiTransport over HTTPS). */
   geminiTransport?: ProviderTransport;
+  /** Test seam: the product route's OpenAI, OpenRouter and Anthropic transports (default: the fixed-host ones; never the agent route's). */
+  productChatTransports?: { openai?: ProviderTransport; openrouter?: ProviderTransport; anthropic?: ProviderTransport };
   env?: GatewayEnv; log?: GatewayLog; credentials?: CredentialSource; db?: Dynamo;
   fetch?: typeof fetch; transport?: ProviderTransport; keys?: ProviderKeys; caps?: CapsSource; modelLimits?: ModelLimitsSource;
   /** #1583: the wait between the shared Prices table reads after a cold-start seed that left no prices (default SEED_RELOAD_DELAY_MS; tests: 0). */
@@ -395,7 +396,7 @@ export interface ServeDependencies {
   agentKeys?: LearningKeySource;
   /** DEC 240 in company-key mode: the companies' agent AI choices (default: Cloud's Companies table) and Bedrock (default: the fixed transport on the task role). */
   agentAiSources?: AgentAiSourceReader; bedrockTransport?: ProviderTransport;
-  /** DEC 254t (A2): the own-key Chat Completions transports (default: agent-openai.ts createChatCompletionsTransport, fixed hosts). */
+  /** DEC 254t (A2): the own-key Chat Completions transports (default: agent-openai.ts createChatTransport, fixed hosts). */
   openaiAgentTransport?: ProviderTransport; openrouterAgentTransport?: ProviderTransport;
   /** DEC 254t (A3): the endpoint transport per checked target (default: endpoint-source.ts createEndpointTransport). */
   endpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string) => ProviderTransport;
@@ -405,12 +406,22 @@ export interface RunningGateway { server: Server; port: number; draining(): bool
 
 const UNAVAILABLE = JSON.stringify({ error: { type: "unavailable", message: "model access unavailable" } });
 
+/** PRODUCT-AI S2: the product meter shares the agent meter's overrun marker and source stops and takes none of its company row (its spend is its own cap). */
+function productMeterProblem(meter: { combinedCompany?: boolean; combinedCompanyRow?: boolean } | undefined): string | undefined {
+  if (meter === undefined) return undefined;
+  if (meter.combinedCompany !== true) return "product meter must share the overrun marker with the agent meter";
+  return meter.combinedCompanyRow === false ? undefined : "product meter must take none of the agent meter's company row";
+}
+const notCombinedWords = (name: "product" | "learning" | "answers"): string => name === "product" ? "product meter must share the overrun marker with the agent meter" : `${name} meter must combine the company cap with the agent meter`;
 /** DEC 228c: refuse to start with a product or learning meter that does not combine with THIS agent meter, or shares its tables. */
 function checkMeters(config: ServeConfig, deps: ServeDependencies): void {
-  // DEC 228c: one company monthly cap over every route. A product or learning meter that does not take the agent meter's company
-  // row would let each route's spend reach the cap on its own: refuse to start rather than run it.
+  // DEC 228c: one company monthly cap over the agent, learning and answers routes. A learning or answers meter that does not take the agent meter's company
+  // row would let each route's spend reach the cap on its own: refuse to start rather than run it. (The product route is its own cap, below.)
   type TableView = { combinedTables?: () => { meter: string; markers: string } | undefined; ownTables?: () => { meter: string; ledger: string; markers: string } };
-  if (deps.product !== undefined && deps.product.meter.combinedCompany !== true) throw new Error("product meter must combine the company cap with the agent meter");
+  // PRODUCT-AI S2 (owner 2026-11-29): app-test AI is its own cap. The product meter shares the agent meter's overrun marker and source stops, but takes no
+  // row of the agent meter's company month: refuse to start with one that does (product spend would count toward coding) or that shares nothing.
+  const productProblem = productMeterProblem(deps.product?.meter);
+  if (productProblem !== undefined) throw new Error(productProblem);
   if (deps.learning !== undefined && deps.learning.meter.combinedCompany !== true) throw new Error("learning meter must combine the company cap with the agent meter");
   if (deps.answers !== undefined && deps.answers.meter.combinedCompany !== true) throw new Error("answers meter must combine the company cap with the agent meter");
   // ...and the checks below need to SEE a meter's tables: a meter that cannot say which tables it combines with and owns (anything
@@ -421,7 +432,7 @@ function checkMeters(config: ServeConfig, deps: ServeDependencies): void {
     const own = typeof view.ownTables === "function" ? view.ownTables() : undefined;
     if (combined === undefined || own === undefined) throw new Error(`${name} meter must expose its tables`);
     // Combined with THIS agent meter's tables...
-    if (combined.meter !== config.tables.meter || combined.markers !== config.tables.markers) throw new Error(`${name} meter must combine the company cap with the agent meter`);
+    if (combined.meter !== config.tables.meter || combined.markers !== config.tables.markers) throw new Error(notCombinedWords(name));
     return own;
   };
   const productOwn = deps.product === undefined ? undefined : views("product", deps.product.meter);
@@ -550,13 +561,17 @@ function buildAgentAiDependencies(input: {
       ...(input.config.bedrockByo === undefined || input.deps.byoBedrock === undefined ? {} : { byo: input.deps.byoBedrock }),
       switchedOn: input.switchedOn,
       rovaraDisabled: input.rovaraDisabled,
-      openai: { transport: input.deps.openaiAgentTransport ?? createChatCompletionsTransport("openai"), maxOutputTokens: (model: string) => input.prices.maxOutputTokens("openai", model) },
-      openrouter: { transport: input.deps.openrouterAgentTransport ?? createChatCompletionsTransport("openrouter"), maxOutputTokens: (model: string) => input.prices.maxOutputTokens("openrouter", model) },
+      openai: { transport: input.deps.openaiAgentTransport ?? createChatTransport("openai", { translate: true }), maxOutputTokens: (model: string) => input.prices.maxOutputTokens("openai", model) },
+      openrouter: { transport: input.deps.openrouterAgentTransport ?? createChatTransport("openrouter", { translate: true }), maxOutputTokens: (model: string) => input.prices.maxOutputTokens("openrouter", model) },
       endpoint: { transport: input.deps.endpointTransport ?? ((target, onRefused, company) => createEndpointTransport(target, { onRefused, company })), maxOutputTokens: (provider: string, model: string) => input.prices.maxOutputTokens(provider, model) },
     },
   };
 }
 
+/** The product route's OpenAI, OpenRouter and Anthropic transports: the fixed-host ones unless a test gives its own. Never the agent route's source. */
+function productChatTransports(given: ServeDependencies["productChatTransports"]): Required<NonNullable<ServeDependencies["productChatTransports"]>> {
+  return { openai: given?.openai ?? createChatTransport("openai", { translate: false, responses: true }), openrouter: given?.openrouter ?? createChatTransport("openrouter", { translate: false }), anthropic: given?.anthropic ?? createAnthropicTransport() };
+}
 /** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
 const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });
 
@@ -581,7 +596,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const standalone = config.tables.companies === undefined;
   const caps = deps.caps ?? (standalone ? new StaticBudgetCaps(config.defaultCaps!) : new CompanyBudgetCaps(db, config.tables.companies!));
   // The deployed product and learning routes, from the configured tables (deps.product / deps.learning still win: tests).
-  const built = deployedRoutes(config, deps, { db, credentials, now, prices, caps });
+  const built = deployedRoutes(config, deps, { db, credentials, now, prices, caps, openRouter: openRouterCatalog });
   deps = { ...deps, ...(built.product === undefined ? {} : { product: built.product }), ...(built.learning === undefined ? {} : { learning: built.learning }), ...(built.answers === undefined ? {} : { answers: built.answers }), ...(built.agentKeys === undefined ? {} : { agentKeys: built.agentKeys }), ...(built.byo === undefined ? {} : { byoBedrock: built.byo.agent }) };
   // Company-key mode never starts without the company key source (no silent fallback to the install key).
   const companyKeys = standalone ? (deps.agentKeys ?? buildStandaloneKeys(config, credentials, now)) : (config.agentKeys === "company" ? deps.agentKeys : undefined);
@@ -605,7 +620,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     keys: deps.learning.keys, meter: deps.learning.meter, companyCaps: caps, lessons: lessonsSwitch(db, config.tables.companies), transport,
     // Anthropic keeps the agent route's ceilings; the other providers' guards read their own price rows (and fall back to their own defaults).
     modelLimits: { maxOutputTokens: (provider, model) => provider === "anthropic" ? modelLimits.maxOutputTokens(provider, model) : prices.maxOutputTokens(provider, model) },
-    transports: deps.learning.transports ?? { gemini: createGeminiTransport(), vertex: createVertexTransport(), openai: createOpenAiTransport() },
+    transports: deps.learning.transports ?? { gemini: createGeminiTransport(), vertex: createVertexTransport(), openai: createChatTransport("openai", { translate: false }) },
     ...(deps.learning.monthCeilingMicros === undefined ? {} : { monthCeilingMicros: deps.learning.monthCeilingMicros }),
   });
   const upkeepLimits: UpkeepLimits = deps.upkeepLimits ?? (standalone ? { limitFor: async () => undefined } : new CompanyUpkeepLimits(db, config.tables.companies!));
@@ -613,7 +628,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     ...rovaraDefault,
     keys: deps.answers.keys, meter: deps.answers.meter, companyCaps: caps, limits: deps.answersLimits ?? answersLimits(db, config.tables.companies), transport,
     modelLimits: { maxOutputTokens: (provider, model) => provider === "anthropic" ? modelLimits.maxOutputTokens(provider, model) : prices.maxOutputTokens(provider, model) },
-    transports: deps.answers.transports ?? { gemini: createGeminiTransport(), vertex: createVertexTransport(), openai: createOpenAiTransport() },
+    transports: deps.answers.transports ?? { gemini: createGeminiTransport(), vertex: createVertexTransport(), openai: createChatTransport("openai", { translate: false }) },
     ...(deps.answers.monthDefaultMicros === undefined ? {} : { monthDefaultMicros: deps.answers.monthDefaultMicros }),
   });
   // The ended-task record: the server reads it on every agent call; the task-ended notice (task-ended-notice.ts) is the only writer.
@@ -859,7 +874,7 @@ const READ_ONLY_FINGERPRINT: ProductKeyFingerprinter = async () => { throw new E
  * Gemini over HTTPS with media prices) and the learning route (the company's own account from the same key store, its own meter
  * combined the same way). Nothing is built for settings that are absent.
  */
-function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { db: Dynamo; credentials: CredentialSource; now: () => number; prices: SnapshotPriceSource; caps: CapsSource }): { product?: NonNullable<ServeDependencies["product"]>; learning?: NonNullable<ServeDependencies["learning"]>; answers?: NonNullable<ServeDependencies["answers"]>; vertex?: VertexTokens; verifier?: MacVerifier; agentKeys?: LearningKeySource; byo?: { agent: ByoBedrock; service?: ReturnType<typeof createBedrockServiceHandlers> } } {
+function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { db: Dynamo; credentials: CredentialSource; now: () => number; prices: SnapshotPriceSource; caps: CapsSource; openRouter: OpenRouterRows }): { product?: NonNullable<ServeDependencies["product"]>; learning?: NonNullable<ServeDependencies["learning"]>; answers?: NonNullable<ServeDependencies["answers"]>; vertex?: VertexTokens; verifier?: MacVerifier; agentKeys?: LearningKeySource; byo?: { agent: ByoBedrock; service?: ReturnType<typeof createBedrockServiceHandlers> } } {
   const p = config.product;
   const wantsAgentKeys = config.agentKeys === "company" && deps.agentKeys === undefined;
   const wantsByo = config.bedrockByo !== undefined && deps.byoBedrock === undefined;
@@ -880,12 +895,16 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
   let product: NonNullable<ServeDependencies["product"]> | undefined;
   let vertexTokens: VertexTokens | undefined;
   if (deps.product === undefined) {
-    const productMeter = new DynamoMeter({ db, tables: { meter: p.meter, ledger: p.ledger, markers: p.markers }, now, combinedCompany });
+    // The product meter is its own cap (owner 2026-11-29): it shares the agent meter's overrun marker and source stops but takes none of its company row.
+    const productMeter = new DynamoMeter({ db, tables: { meter: p.meter, ledger: p.ledger, markers: p.markers }, now, combinedCompany, combinedCompanyRow: false });
     const evalStages = new ProductEvalStages({ approvals: storedEvalApprovals(store, now), budget: storedEvalBudget(store), now, store: new DynamoEvalStageStore(db, p.stages) });
     // Vertex (DEC 229b), only when the federation role is configured: tokens minted with this task's own credentials.
     const vertex = p.vertexFederationRoleArn === undefined ? undefined : new VertexTokens({ http: deps.vertexHttp ?? createTokenHttp(), aws: shared.credentials, federationRoleArn: p.vertexFederationRoleArn, awsRegion: config.region, now });
     const routes = createProductRoutes({
-      keys: store, meter: productMeter, modelLimits: productModelLimitsFrom(prices), transports: { gemini: deps.geminiTransport ?? createGeminiTransport(), ...(vertex === undefined ? {} : { vertex: createVertexTransport() }) }, media: prices,
+      keys: store, meter: productMeter, modelLimits: productModelLimitsFrom(prices), media: prices,
+      // The project's own OpenAI, OpenRouter and Anthropic keys (PRODUCT-AI S2): the one chat transport, byte for byte, and the Anthropic one. Never the agent route's source.
+      transports: { gemini: deps.geminiTransport ?? createGeminiTransport(), ...(vertex === undefined ? {} : { vertex: createVertexTransport() }), ...productChatTransports(deps.productChatTransports) },
+      openRouter: shared.openRouter,
       ...(vertex === undefined ? {} : { vertex: { tokens: vertex } }),
       // Slice 2: the project's own role, or the company's it links to, through the same sessions as the agents' (the fixed Bedrock transport).
       ...(bedrockSessions === undefined ? {} : { bedrock: { sessions: bedrockSessions, transport: (region: string, credentials: CredentialSource) => deps.bedrockProductTransport?.(region, credentials) ?? createBedrockProductTransport({ region, credentials, now }) } }),

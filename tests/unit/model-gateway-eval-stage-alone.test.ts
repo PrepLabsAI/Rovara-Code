@@ -21,7 +21,7 @@ describe("an overrun-capable stage call runs alone, across tasks", () => {
     await kit.store.connect({ ...change(pid, 0, maintainer), sourceId: "src_gem", provider: "gemini", key: geminiKey() });
     const store = new InMemoryEvalStageStore();
     const agent = new InMemoryMeter(() => now);
-    const product = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent });
+    const product = new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent, combinedCompanyRow: false });
     let open!: () => void; const gate = new Promise<void>((resolve) => { open = resolve; });
     let sent = 0;
     const transport = async () => { sent++; if (sent === 1) await gate; return { status: 200, body: geminiAnswer({ promptTokenCount: 5, candidatesTokenCount: 2 }) }; };

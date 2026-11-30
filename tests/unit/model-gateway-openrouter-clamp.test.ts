@@ -158,7 +158,9 @@ it("Q-B: the only builder of an OpenRouter request body in the gateway is openRo
  const dir = new URL("../../packages/model-gateway/src/", import.meta.url);
  const sources = readdirSync(dir).filter(f => f.endsWith(".ts")).map(f => [f, readFileSync(new URL(f, dir), "utf8")] as const);
  expect(sources.filter(([, text]) => text.includes("max_price")).map(([f]) => f)).toEqual(["openrouter-policy.ts"]);
- expect(sources.filter(([, text]) => text.includes("openRouterRequest(")).map(([f]) => f).sort()).toEqual(["agent-openai.ts", "openrouter-policy.ts"]);
+ // Callers, not builders: the agent route's translator and (PRODUCT-AI S2) the product route's OpenRouter Chat guard (guardOpenAi, learning-openai.ts) both build their
+ // body THROUGH openRouterRequest and send nothing it did not return; the body is built once, there.
+ expect(sources.filter(([, text]) => text.includes("openRouterRequest(")).map(([f]) => f).sort()).toEqual(["agent-openai.ts", "learning-openai.ts", "openrouter-policy.ts"]);
  // The other mentions are read-only GETs that send nothing a call could cost: the public model-list URL (no key, no request body) the daily
  // price job reads (openrouter-catalog.ts), and the key test (provider-key-check.ts, PRODUCT-AI S1), which asks GET /api/v1/key (the key's own
  // record) before a key is sealed. The key test builds no model request; the assertions below pin that it has no request body, no POST and no

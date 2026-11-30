@@ -9,7 +9,7 @@ import { EVAL_VERTEX_PLACEHOLDER, parseVertexPath } from "../../packages/model-g
 import { VertexTokens } from "../../packages/model-gateway/src/product-vertex-token.js";
 import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
 import { handleGateway, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
-import { MemorySink, mint, now, scope as agentScope } from "./model-gateway-fixture.js";
+import { MemorySink, mint, now } from "./model-gateway-fixture.js";
 import { change, cid, geminiAnswer, geminiBody, maintainer, pid, productCall, productGateway, productScope, storeKit } from "./model-gateway-product-fixture.js";
 import { AWS_REGION, FakeGoogle, ROLE_ARN, audienceOf, sessionArn } from "./model-gateway-vertex-fake.js";
 beforeAll(denyNetwork);
@@ -83,7 +83,7 @@ describe("a Vertex call under an eval stage's scope with Rovara's placeholder pr
     const released = await control(k.deps, EVAL_RELEASE_PATH, { scope: held.scope, calls: 1, costMicros: 20, unknown: false });
     expect(released.sink.status).toBe(200);
     expect(await projectRow(k)).toMatchObject({ reservedMicros: 0, spentMicros: 20 });
-    expect((await k.meter.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ reservedMicros: 0, spentMicros: 20 });
+    expect((await k.productMeter.read(productScope)).find((r) => r.item === "company")).toMatchObject({ reservedMicros: 0, spentMicros: 20 });
   });
   it("streams under the scope too, and v1 and v1beta1 are both read", async () => {
     const k = await kit();

@@ -16,7 +16,7 @@ import { EVAL_SCOPE_HEADER, ProductEvalStages } from "../../packages/model-gatew
 import type { ProductKeyRow } from "../../packages/model-gateway/src/product-seal.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { NotSentError } from "../../packages/model-gateway/src/provider.js";
-import { type MemorySink, claims, mint, now, scope as agentScope } from "./model-gateway-fixture.js";
+import { type MemorySink, claims, mint, now } from "./model-gateway-fixture.js";
 import { admin, cid, iss, maintainer, pid, productCall, productGateway, productScope, storeKit, PRODUCT_COMPANY_OWNER } from "./model-gateway-product-fixture.js";
 
 const A = cid; const B = `org_${"b".repeat(20)}`;
@@ -111,7 +111,7 @@ describe("Bedrock product route: Converse", () => {
     // Dearer per component: input max($3, $4) = $4/M, output max($15, $12) = $15/M: 100 x 4 + 10 x 15 = 550 micros, on the project and the agent company row.
     expect(g.priced).toEqual([["bedrock", CLAUDE, "chat"], ["anthropic", "claude-sonnet-4-5-20250929", "chat"]]);
     expect(await spent(g)).toEqual([550, 550, 550]);
-    expect((await g.meter.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550, reservedMicros: 0 });
+    expect((await g.productMeter.read(productScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550, reservedMicros: 0 });
     expect(g.productMeter.billedCalls(iss, A)).toEqual([]); expect(g.meter.billedCalls(iss, A)).toEqual([]);
     expect(g.logs).toContainEqual({ event: "settled", costMicros: 550, estimated: false, appliedMaxOutputTokens: 50, route: "product" });
   });
@@ -371,10 +371,10 @@ describe("Bedrock product route: two companies never meet", () => {
 });
 
 describe("Bedrock product route: the one combined company cap", () => {
-  it("counts product spend on the same company row the agents use: a call on the project's own account runs, and the next one is refused once the month is passed", async () => {
+  it("counts product spend on the product meter's OWN company row (not the agents'): a call on the project's own account runs, and the next one is refused once the month is passed", async () => {
     const g = await gateway({ companyMonth: 500 });
     expect((await call(g, url(CLAUDE, "converse"))).status).toBe(200);
-    expect((await g.meter.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550, overrun: false });
+    expect((await g.productMeter.read(productScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550, overrun: false });
     // Checked after the call (the customer's own account): the row is over its month, so the next call is refused with by how much, nothing sent.
     const second = await call(g, url(CLAUDE, "converse"));
     expect(second.status).toBe(422); expect(err(second).error).toMatchObject({ type: "budget_exceeded", afterSpend: true, overMicros: 50 });

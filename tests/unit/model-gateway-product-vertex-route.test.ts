@@ -15,7 +15,7 @@ import { VertexTokens } from "../../packages/model-gateway/src/product-vertex-to
 import { EVAL_HOLD_PATH, EVAL_SCOPE_HEADER, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
 import { PRODUCT_AUDIO_REFUSED, PRODUCT_MEDIA_FILE_REFUSED, PRODUCT_TOOL_REFUSED } from "../../packages/model-gateway/src/product-gemini.js";
 import { handleGateway, type GatewayDependencies, type GatewayLogEvent } from "../../packages/model-gateway/src/server.js";
-import { MemorySink, mint, now, scope as agentScope } from "./model-gateway-fixture.js";
+import { MemorySink, mint, now } from "./model-gateway-fixture.js";
 import { change, cid, geminiAnswer, geminiBody, iss, maintainer, pid, productCall, productGateway, productScope, storeKit } from "./model-gateway-product-fixture.js";
 import { AWS_REGION, FakeGoogle, ROLE_ARN, audienceOf, keyFile, sessionArn } from "./model-gateway-vertex-fake.js";
 beforeAll(denyNetwork);
@@ -51,7 +51,7 @@ describe("Vertex product route: the journey", () => {
     expect((JSON.parse(Buffer.from(sent.body).toString()) as { generationConfig: { maxOutputTokens: number } }).generationConfig.maxOutputTokens).toBe(100);
     // Same price as the Gemini journey: 10 x $1/M + 5 x $2/M = 20 micros, settled to the project and the agent company row.
     expect((await g.productMeter.read(productScope)).map((r) => r.spentMicros)).toEqual([20, 20, 20]);
-    expect((await g.meter.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 20, reservedMicros: 0 });
+    expect((await g.productMeter.read(productScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 20, reservedMicros: 0 });
     expect(g.logs).toContainEqual({ event: "settled", costMicros: 20, estimated: false, appliedMaxOutputTokens: 100, route: "product" });
   });
   it("whole answers and the global location and v1beta1 work; the token is reused across calls", async () => {

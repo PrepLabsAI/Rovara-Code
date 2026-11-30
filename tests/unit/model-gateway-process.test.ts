@@ -188,7 +188,7 @@ describe("gateway process: product route", () => {
     const lines: Array<Record<string, unknown>> = [];
     const swept: number[] = [];
     // A meter must say which tables it combines with and owns (a DynamoMeter does), so the startup checks can see them.
-    const productMeter = Object.assign(new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: new InMemoryMeter(() => now) }), { sweepOpenHolds: async (at: number) => { swept.push(at); return { swept: 2, already: 0, failed: 0, more: false }; }, combinedTables: () => ({ meter: TABLES.meter, markers: TABLES.markers }), ownTables: () => ({ meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }) });
+    const productMeter = Object.assign(new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: new InMemoryMeter(() => now), combinedCompanyRow: false }), { sweepOpenHolds: async (at: number) => { swept.push(at); return { swept: 2, already: 0, failed: 0, more: false }; }, combinedTables: () => ({ meter: TABLES.meter, markers: TABLES.markers }), ownTables: () => ({ meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }) });
     const routes = { route: () => undefined };
     const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0 };
     const stageSweeps: number[] = [];
@@ -223,7 +223,7 @@ describe("gateway process: one combined company cap (DEC 228c)", () => {
     const productMeter = Object.assign(new InMemoryMeter(() => now), { sweepOpenHolds: async () => ({ swept: 0, already: 0, failed: 0, more: false }) });
     const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0 };
     await expect(startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps), product: { routes: { route: () => undefined }, meter: productMeter, caps: new FixedCapsSource(caps) } }))
-      .rejects.toThrow("product meter must combine the company cap with the agent meter");
+      .rejects.toThrow("product meter must share the overrun marker with the agent meter");
     expect(wire.calls).toHaveLength(0);
   });
 });
@@ -233,9 +233,23 @@ describe("gateway process: the product meter combines with THIS agent meter", ()
     const wire = new WireDynamo(Object.values(TABLES));
     const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport });
     const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0 };
-    const productMeter = new DynamoMeter({ db, tables: { meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }, combinedCompany: { meter: "someone-elses-meter", markers: config.tables.markers } });
+    const productMeter = new DynamoMeter({ db, tables: { meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }, combinedCompany: { meter: "someone-elses-meter", markers: config.tables.markers }, combinedCompanyRow: false });
     await expect(startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps), product: { routes: { route: () => undefined }, meter: productMeter, caps: new FixedCapsSource(caps) } }))
-      .rejects.toThrow("product meter must combine the company cap with the agent meter");
+      .rejects.toThrow("product meter must share the overrun marker with the agent meter");
+  });
+});
+
+describe("gateway process: the product route is its own cap (PRODUCT-AI S2)", () => {
+  it("refuses to start with a product meter that takes the agent meter's company row (product spend would count toward coding)", async () => {
+    const wire = new WireDynamo(Object.values(TABLES));
+    const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real" }), transport: wire.transport });
+    const config: ServeConfig = { ...(readGatewayConfig(ENV) as ServeConfig), port: 0 };
+    const sweep = { sweepOpenHolds: async () => ({ swept: 0, already: 0, failed: 0, more: false }) };
+    const takesRow = Object.assign(new DynamoMeter({ db, tables: { meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers } }), sweep);
+    await expect(startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps), product: { routes: { route: () => undefined }, meter: takesRow, caps: new FixedCapsSource(caps) } }))
+      .rejects.toThrow("product meter must take none of the agent meter's company row");
+    const rowless = Object.assign(new DynamoMeter({ db, tables: { meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers }, combinedCompanyRow: false }), sweep);
+    running.push(await startServe(config, { db, fetch: jwksFetch, now: () => now, listen: false, log: () => undefined, keys: { keyFor: async () => "fixture-provider-key" }, caps: new FixedCapsSource(caps), product: { routes: { route: () => undefined }, meter: rowless, caps: new FixedCapsSource(caps) } }));
   });
 });
 
@@ -250,14 +264,14 @@ describe("gateway process: a wired product meter must show its tables (DEFERRED 
   const sweep = { sweepOpenHolds: async () => ({ swept: 0, already: 0, failed: 0, more: false }) };
   it("refuses a meter that combines but cannot say which tables (an in-memory meter, or a half-given view)", async () => {
     const { start } = fixture();
-    const combined = () => new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: new InMemoryMeter(() => now) });
+    const combined = () => new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: new InMemoryMeter(() => now), combinedCompanyRow: false });
     await expect(start(Object.assign(combined(), sweep))).rejects.toThrow("product meter must expose its tables");
     await expect(start(Object.assign(combined(), sweep, { combinedTables: () => ({ meter: TABLES.meter, markers: TABLES.markers }) }))).rejects.toThrow("product meter must expose its tables");
     await expect(start(Object.assign(combined(), sweep, { ownTables: () => ({ meter: "p-meter", ledger: "p-ledger", markers: "p-markers" }) }))).rejects.toThrow("product meter must expose its tables");
   });
   it("refuses a product meter whose ledger is the agent meter's (DynamoMeter itself already refuses its meter or markers table being the agent's)", async () => {
     const { db, start } = fixture();
-    const own = (tables: { meter: string; ledger: string; markers: string }) => Object.assign(new DynamoMeter({ db, tables, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers } }), sweep);
+    const own = (tables: { meter: string; ledger: string; markers: string }) => Object.assign(new DynamoMeter({ db, tables, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers }, combinedCompanyRow: false }), sweep);
     await expect(start(own({ meter: "p-meter", ledger: TABLES.ledger, markers: "p-markers" }))).rejects.toThrow("product meter must have tables of its own");
     expect(() => own({ meter: TABLES.meter, ledger: "p-ledger", markers: "p-markers" })).toThrow();
     running.push(await start(own({ meter: "p-meter", ledger: "p-ledger", markers: "p-markers" })));

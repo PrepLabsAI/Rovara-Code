@@ -8,7 +8,7 @@ import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
-import type { ProductProvider, ProductSourceResolution } from "./product-keys.js";
+import { PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider, type ProductSourceResolution } from "./product-keys.js";
 import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
 import type { GatewayRoute, GatewaySink, ProductControl, ProductRouteResolver, RouteCall, RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
@@ -21,6 +21,8 @@ import { parseBedrockConnect, type BedrockConnection } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS, type BedrockSessionSource } from "./bedrock-byo-sessions.js";
 import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrockUsageKind, guardBedrockProduct, parseBedrockProductPath, PRODUCT_BEDROCK_FEATURE, PRODUCT_BEDROCK_MODEL_NOT_ENABLED, PRODUCT_BEDROCK_NOT_CONNECTED, PRODUCT_BEDROCK_QUOTA, PRODUCT_BEDROCK_REFUSED, PRODUCT_BEDROCK_THROTTLED, type BedrockFamily, type BedrockProductPath } from "./product-bedrock.js";
 import { NotSentError } from "./provider.js";
+import { mountedWires, productWireOf, type ProductWire, type ProductWireTransports } from "./product-wires.js";
+import type { OpenRouterRows } from "./openrouter-policy.js";
 
 /** What the route needs from the product key store (ProductKeyStore implements it). */
 export interface ProductKeySource {
@@ -39,13 +41,20 @@ export class InMemoryProductOverrunTasks implements ProductOverrunTasks {
 export interface ProductRouteOptions {
   keys: ProductKeySource;
   /**
-   * A meter of its OWN (separate tables) for the task, project and product-ceiling rows, combined with the agent meter for the
-   * company row (DEC 228c: `meter.combinedCompany` must be true; otherwise every product call answers 503 and nothing is held).
+   * A meter of its OWN (separate tables) for the task, project and company rows. PRODUCT-AI S2 (owner 2026-11-29: app-test AI is its own cap):
+   * it still shares the agent meter's overrun marker and source-stop rows (`combinedCompany` true), but it does NOT take the agent meter's company
+   * row (`combinedCompanyRow` false), so product spend never counts toward the coding company month. Any other meter: every product call answers 503
+   * and nothing is held (it would count product spend against coding, or share nothing with it).
    */
   meter: Meter;
   /** Per-model output ceilings: the price snapshot's rows (#53 SnapshotPriceSource); see productModelLimitsFrom. */
   modelLimits: ModelLimitsSource;
-  transports: { gemini: ProviderTransport; vertex?: ProviderTransport };
+  transports: { gemini: ProviderTransport; vertex?: ProviderTransport } & ProductWireTransports;
+  /**
+   * OpenRouter's live model list (the gateway's own copy): a call to the OpenRouter wire is held, priced and constrained by the model's row
+   * (listed and priced models only). Without it that wire is not mounted.
+   */
+  openRouter?: OpenRouterRows;
   /**
    * Vertex AI (DEC 229b): short-lived Google tokens for the project's Vertex credential (VertexTokens). With `transports.vertex`
    * it mounts `/v1/product/vertex/...`; without either, those paths are 404.
@@ -68,14 +77,20 @@ export interface ProductRouteOptions {
    */
   bedrock?: { sessions: BedrockSessionSource; transport(region: string, credentials: CredentialSource): ProviderTransport };
 }
-/** Gemini and Bedrock rows' own max output tokens from the price snapshot; a model with no row falls back to GEMINI_DEFAULT_MAX_OUTPUT_TOKENS in the guard. */
+/**
+ * Every provider's own row of max output tokens from the price snapshot (the provider passes through: openai, openrouter, anthropic, gemini,
+ * bedrock). A model with no row falls back to GEMINI_DEFAULT_MAX_OUTPUT_TOKENS in the Gemini guard; the OpenAI, OpenRouter and Anthropic wires
+ * refuse a model with no row (no price, no worst case to hold).
+ */
 export function productModelLimitsFrom(rows: { maxOutputTokens(provider: string, model: string): number | undefined }): ModelLimitsSource {
-  return { maxOutputTokens: (provider, model) => provider !== "gemini" && provider !== "bedrock" ? undefined : rows.maxOutputTokens(provider, model) };
+  return { maxOutputTokens: (provider, model) => rows.maxOutputTokens(provider, model) };
 }
 /**
- * Product caps for a scope: the project's product caps (clamped by the product ceiling), with the company month bounded by the
- * company backend's monthly cap. Used by the route and by the product meter's corrections. Anything unreadable or a company
- * with no monthly cap answers caps that validCaps refuses (503, nothing held or sent).
+ * Product caps for a scope: the project's product caps (clamped by the product ceiling), with the product meter's OWN company month bounded
+ * by the smaller of the company backend's monthly cap and the product ceiling (an unset ceiling is the fixed $50 default, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS). Used by the route and by the product meter's corrections.
+ * Anything unreadable or a company with no monthly cap answers caps that validCaps refuses (503, nothing held or sent).
+ * PRODUCT-AI S2 (owner 2026-11-29, supersedes DEC 228c for product spend): the company's coding month does NOT include app-test AI, so these caps carry
+ * no `combinedCompanyMonth`: the product meter takes no row of the agent meter (Meter.combinedCompanyRow false).
  */
 export function createProductCaps(keys: ProductKeySource, companyCaps: CapsSource): CapsSource {
   return {
@@ -83,8 +98,7 @@ export function createProductCaps(keys: ProductKeySource, companyCaps: CapsSourc
       const company = await companyCaps.capsFor(scope, signal);
       if (!validCaps(company) || company.companyMonth === undefined) return UNAVAILABLE_CAPS;
       const product = await keys.capsFor(scope.iss, scope.cid, scope.pid);
-      // DEC 228c: the company backend's monthly cap is ONE cap over agent and product spend together (the agent meter's company row).
-      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, companyMonth: Math.min(company.companyMonth, product.companyMonthMicros ?? company.companyMonth), combinedCompanyMonth: company.companyMonth };
+      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, companyMonth: Math.min(company.companyMonth, product.companyMonthMicros ?? PRODUCT_DEFAULT_COMPANY_MONTH_MICROS) };
     },
   };
 }
@@ -96,6 +110,32 @@ function missingDetailsKind(call: RouteCall | undefined): { missingDetails?: "au
   return { missingDetails: value(call.mediaRates?.videoInput) > value(call.mediaRates?.audioInput) ? "video" : "audio" };
 }
 const UNAVAILABLE_CAPS = Object.freeze({}) as unknown as Caps;
+/** Who is paid for a plain-token wire call (the project's own saved key) or a Bedrock one (its own role): a source named by id and revision, billed by the provider. */
+function chargeSourceOf(wire: ProductWire | undefined, resolution: ProductSourceResolution | undefined, bedrockRow: ProductKeyRow | undefined) {
+  const own = (id: string, name: string, provider: string, connectionRevision: string) => ({ source: { kind: "company_key" as const, id, name, provider, connectionRevision }, billing: "external_provider" as const });
+  if (wire !== undefined) return resolution === undefined ? undefined : own(resolution.sourceId, wire.label, wire.priced, resolution.versionId);
+  return bedrockRow === undefined ? undefined : own(bedrockRow.sourceId, "Product Bedrock", "bedrock", bedrockRow.versionId);
+}
+/** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and, except Bedrock's older company link (removed with the store's `link`, S4), this project's own. */
+const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || (provider !== "bedrock" && resolution.owner !== project);
+/** A provider's non-2xx answer other than a refused key (401/403) and Bedrock's own: nothing generated costs nothing; an overload or an unknown failure after the send is charged as for every provider. */
+function plainFailure(provider: ProductProvider, status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } {
+  const free = (refusal: RouteRefusal) => ({ charged: false, refusal });
+  if (status === 400 || status === 404 || status === 413 || status === 422) return free({ ok: false, status: 400, code: "provider_refused", message: PRODUCT_PROVIDER_REFUSED });
+  // OpenRouter's own "insufficient credits" (402): nothing was generated, and the project's key has no balance left.
+  if (status === 402 && provider === "openrouter") return free({ ok: false, status: 429, code: "provider_quota", message: PRODUCT_PROVIDER_QUOTA });
+  if (status === 429) {
+    const kind = productLimitKind(body);
+    if (kind === "quota") return free({ ok: false, status: 429, code: "provider_quota", message: PRODUCT_PROVIDER_QUOTA });
+    if (kind === "overloaded") return free({ ok: false, status: 429, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } });
+    return free({ ok: false, status: 429, code: "provider_limited", message: PRODUCT_PROVIDER_LIMITED, headers: { "retry-after": "5" } });
+  }
+  // Overloaded (503, 529): charged as any other failure after the send, but named for what it is.
+  if (status === 503 || status === 529) return { charged: true, refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
+  return { charged: true, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
+}
+/** The one meter shape the product route runs on: shares the overrun marker and source stops with the agent meter, takes none of its company row. */
+const separateCap = (meter: Meter): boolean => meter.combinedCompany === true && meter.combinedCompanyRow === false;
 export const PRODUCT_OVER_BY_ONE_CALL = "budget exceeded by one call";
 export const PRODUCT_NOT_SET_UP = "product AI is not set up for this project";
 export const PRODUCT_KEY_REFUSED = "not run: the product key was refused (check it in Settings)";
@@ -130,12 +170,17 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   const productCaps = createProductCaps(options.keys, options.companyCaps);
   const vertexOn = options.vertex !== undefined && options.transports.vertex !== undefined;
   const bedrockOn = options.bedrock !== undefined;
+  const wires = mountedWires(options.transports, options.openRouter);
+  /**
+   * The providers an eval STAGE can run on: "connected" for the stage hold. The plain-token wires are left out until S3 gives them eval rows: their calls
+   * are 404 under a stage scope, so a project with only such a key must not open (and hold budget for) a stage nothing can use.
+   */
+  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : [])];
   options.evalStages?.bind({
     meter: options.meter,
-    caps: { capsFor: async (scope, signal) => (options.meter.combinedCompany === true ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },
-    // A project with only Bedrock counts: its own saved role, or a link to the company's saved role (resolve answers a link only while the company's source is current).
-    connected: async (claims) => (await options.keys.resolve(claims.iss, claims.cid, claims.pid, "gemini")) !== undefined || (vertexOn && (await options.keys.resolve(claims.iss, claims.cid, claims.pid, "vertex")) !== undefined)
-      || (bedrockOn && (await options.keys.resolve(claims.iss, claims.cid, claims.pid, "bedrock")) !== undefined),
+    caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },
+    // A project with any served source counts: its own key or role (a Bedrock link to the company's saved role still resolves until S4: resolve answers a link only while the company's source is current).
+    connected: async (claims) => { for (const provider of served) if ((await options.keys.resolve(claims.iss, claims.cid, claims.pid, provider)) !== undefined) return true; return false; },
     blocked: (claims) => options.overrun.isBlocked(claims.iss, claims.cid, claims.tid),
     block: (claims) => options.overrun.block(claims.iss, claims.cid, claims.tid),
   });
@@ -178,21 +223,31 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     if (connection === undefined) return unavailable;
     return { row: { iss: claims.iss, cid: claims.cid, owner: resolution.owner, sourceId: resolution.sourceId, versionId: resolution.versionId }, connection, family };
   }
+  /** The wire a product path names, among those this route mounts (one place for "which provider is this call"). */
+  const classify = (path: string, query: string): { parsed?: ReturnType<typeof parseGeminiPath>; vertexPath?: VertexPath; bedrockPath?: BedrockProductPath; wire?: ProductWire; provider: ProductProvider } | undefined => {
+    const parsed = parseGeminiPath(path, query);
+    if (parsed !== undefined) return { parsed, provider: "gemini" };
+    const vertexPath = vertexOn ? parseVertexPath(path, query) : undefined;
+    if (vertexPath !== undefined) return { vertexPath, provider: "vertex" };
+    const bedrockPath = bedrockOn ? parseBedrockProductPath(path, query) : undefined;
+    if (bedrockPath !== undefined) return { bedrockPath, provider: "bedrock" };
+    const wire = productWireOf(path, query, wires);
+    return wire === undefined ? undefined : { wire, provider: wire.provider };
+  };
   return {
     caps: productCaps,
     // The maintenance pass releases expired stages from here when startServe is not given them separately.
     ...(options.evalStages === undefined ? {} : { evalStages: options.evalStages }),
     route(path, query, headers): GatewayRoute | ProductControl | undefined {
       if (path === EVAL_HOLD_PATH || path === EVAL_RELEASE_PATH) return query === "" ? options.evalStages?.control(path) : undefined;
-      const parsed = parseGeminiPath(path, query);
-      const vertexPath: VertexPath | undefined = parsed === undefined && vertexOn ? parseVertexPath(path, query) : undefined;
-      const bedrockPath: BedrockProductPath | undefined = parsed === undefined && vertexPath === undefined && bedrockOn ? parseBedrockProductPath(path, query) : undefined;
-      if (parsed === undefined && vertexPath === undefined && bedrockPath === undefined) return undefined;
-      const provider: ProductProvider = bedrockPath !== undefined ? "bedrock" : parsed === undefined ? "vertex" : "gemini";
+      const named = classify(path, query);
+      if (named === undefined) return undefined;
+      const { parsed, vertexPath, bedrockPath, wire, provider } = named;
       const scopeId = headers?.[EVAL_SCOPE_HEADER];
       if (scopeId !== undefined && options.evalStages === undefined) return undefined;
-      // A Bedrock call is not an eval stage call: its answer is AWS's own bytes, not events.
-      if (scopeId !== undefined && bedrockPath !== undefined) return undefined;
+      // A Bedrock call, and a call on any plain-token wire (OpenAI, OpenRouter, Anthropic), is not an eval stage call: its answer is the provider's own bytes, not events
+      // (per-call spend-first on the project's own key, outside the stage events, as Bedrock's is).
+      if (scopeId !== undefined && (bedrockPath !== undefined || wire !== undefined)) return undefined;
       const stages = options.evalStages;
       let stage: EvalStage | undefined;
       let callMeter: (Meter & { settled(): StageSettle | undefined }) | undefined;
@@ -226,11 +281,11 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
       };
       const route: GatewayRoute = {
         // Vertex calls are logged and corrected on the Gemini rows, priced at the dearer of those and the Vertex rows (alsoPricedAs).
-        provider: bedrockPath !== undefined ? "bedrock" : "gemini", product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
+        provider: wire !== undefined ? wire.priced : bedrockPath !== undefined ? "bedrock" : "gemini", product: true, meter: options.meter, prefix: PRODUCT_PREFIX,
         get payer() { return bedrockPath === undefined ? undefined : "bedrock_byo"; },
         // Every product call is on a saved customer key (admission read it): checked after the call, even where no receipt can name the source (Gemini, Vertex).
         get ownKey() { return resolution === undefined ? undefined : true as const; },
-        get chargeSource() { return bedrock === undefined ? undefined : { source: { kind: "company_key" as const, id: bedrock.row.sourceId, name: "Product Bedrock", provider: "bedrock", connectionRevision: bedrock.row.versionId }, billing: "external_provider" as const }; },
+        get chargeSource() { return chargeSourceOf(wire, resolution, bedrock?.row); },
         async admit(claims, signal) {
           admitted = claims;
           // Provisioned throughput, application inference profiles and prompts are named by ARN: refused before anything is read.
@@ -240,6 +295,10 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
             resolution = await options.keys.resolve(claims.iss, claims.cid, claims.pid, provider);
           } catch { return unavailable; }
           if (resolution === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
+          // Company coding keys are NEVER borrowed (owner 2026-11-29): a source that is not this project's own (another owner, such as the company's
+          // `_learning` or `_company` documents) or is another provider's is answered as "nothing connected", and its key is never opened. Bedrock's
+          // company link is the one older path, removed with the store's `link` (S4).
+          if (notTheProjectsOwn(resolution, provider, claims.pid)) { resolution = undefined; return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP }; }
           if (scopeId !== undefined && stages !== undefined) {
             // Missing, another company's, another project's or another task's stage: one answer.
             try { stage = await stages.find(claims, scopeId); } catch { return unavailable; }
@@ -259,7 +318,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
           return undefined;
         },
         guard: (bytes, headers, claims) => {
-          const checked = bedrockPath !== undefined ? (bedrock === undefined ? unavailableGuard : guardBedrockProduct({ bytes, headers, path: bedrockPath, connection: bedrock.connection, claims, modelLimits: options.modelLimits }))
+          const checked = wire !== undefined ? wire.guard(bytes, headers, { modelLimits: options.modelLimits, ...(options.openRouter === undefined ? {} : { openRouter: options.openRouter }) })
+            : bedrockPath !== undefined ? (bedrock === undefined ? unavailableGuard : guardBedrockProduct({ bytes, headers, path: bedrockPath, connection: bedrock.connection, claims, modelLimits: options.modelLimits }))
             : parsed !== undefined ? guardGemini(bytes, headers, parsed, options.modelLimits, options.media)
             : vertex === undefined ? unavailableGuard : guardVertex(bytes, headers, vertexPath!, vertex.target, options.modelLimits, options.media);
           // The approved model selection: every call of the stage names the approved model.
@@ -270,7 +330,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
         // Settled to the project: no person item, whoever started the task.
         scope: (claims) => ({ iss: claims.iss, cid: claims.cid, pid: claims.pid, tid: claims.tid }),
         async caps(scope, _claims, signal): Promise<Caps | RouteRefusal> {
-          if (resolution === undefined || options.meter.combinedCompany !== true) return unavailable;
+          if (resolution === undefined || !separateCap(options.meter)) return unavailable;
           if (scopeId !== undefined) return callMeter === undefined ? unavailable : STAGE_CAPS;
           return productCaps.capsFor(scope, signal);
         },
@@ -300,8 +360,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
             const credentials = state.credentials;
             return options.bedrock.transport(state.connection.region, async () => credentials)(request);
           }
-          : provider === "gemini" ? options.transports.gemini : options.transports.vertex!,
-        usage: () => provider === "bedrock" && bedrockPath !== undefined && bedrock !== undefined ? new BedrockUsage(bedrockUsageKind(bedrockPath, bedrock.family)) : new GeminiUsageCollector(missingDetailsKind(guarded)),
+          : wire !== undefined ? options.transports[wire.provider]! : provider === "gemini" ? options.transports.gemini : options.transports.vertex!,
+        usage: () => wire !== undefined ? wire.usage() : provider === "bedrock" && bedrockPath !== undefined && bedrock !== undefined ? new BedrockUsage(bedrockUsageKind(bedrockPath, bedrock.family)) : new GeminiUsageCollector(missingDetailsKind(guarded)),
         failureBody: true,
         ...(provider === "bedrock" ? { notSent: () => bedrockNotSent, refusalBody: (type: string, message: string) => ({ message, error: { type, message } }) } : {}),
         providerFailure(status, body) {
@@ -314,16 +374,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
             if (vertex !== undefined) { try { options.vertex?.tokens.forget(vertex.row); } catch { /* Never changes the call. */ } }
             return { charged: false, refusal: { ok: false, status: 502, code: "product_key_refused", message: PRODUCT_KEY_REFUSED } };
           }
-          if (status === 400 || status === 404) return { charged: false, refusal: { ok: false, status: 400, code: "provider_refused", message: PRODUCT_PROVIDER_REFUSED } };
-          if (status === 429) {
-            const kind = productLimitKind(body);
-            if (kind === "quota") return { charged: false, refusal: { ok: false, status: 429, code: "provider_quota", message: PRODUCT_PROVIDER_QUOTA } };
-            if (kind === "overloaded") return { charged: false, refusal: { ok: false, status: 429, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
-            return { charged: false, refusal: { ok: false, status: 429, code: "provider_limited", message: PRODUCT_PROVIDER_LIMITED, headers: { "retry-after": "5" } } };
-          }
-          // Overloaded (503, 529): charged as any other failure after the send, but named for what it is.
-          if (status === 503 || status === 529) return { charged: true, refusal: { ok: false, status: 503, code: "provider_overloaded", message: PRODUCT_PROVIDER_OVERLOADED, headers: { "retry-after": "5" } } };
-          return { charged: true, refusal: { ok: false, status: 502, code: "provider_error", message: "provider unavailable" } };
+          return plainFailure(provider, status, body);
         },
         async overReservation(claims) { await options.overrun.block(claims.iss, claims.cid, claims.tid); },
         // Bedrock: Claude is also priced at the Anthropic row of each model name the company's agents use for that id (never below either).
