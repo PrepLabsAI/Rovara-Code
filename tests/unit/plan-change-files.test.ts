@@ -1,14 +1,15 @@
 // "Files that change" on the plan approval card: only the places the plan works in, once each, in one path form. The plan document has no field that names them, so they are read from the claims (and the code they cite),
 // the ordered work items and the sentences that do not say a place stays as it is; `notChanging`, installed folders and website addresses are left out. The tier keeps its wide reading.
 import { describe, expect, it } from "vitest";
-import type { PlanDocument } from "@agentx/contracts";
+import { PlanDocumentSchema, type PlanDocument } from "@agentx/contracts";
 import { planChangedFiles, tidyFilePaths } from "../../packages/broker/src/core/decisions/plan-facts.js";
-import { planChangeFilesOf, planFactsOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
+import { planChangeFilesOf, planFactsOf, planRiskOf } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { cardOfItem, detailsOfItem, type DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
 import { planDocument } from "../support/plan-documents.js";
 
 const TASK = "11111111-1111-4111-8111-111111111111";
 const work = (id: string, title: string, description: string) => ({ id: `0000000${id}-0000-4000-8000-000000000000`, title, description, repository: "api-service", dependsOn: [] as string[] });
+const proved = { proposed: [{ id: "unit", label: "Unit tests", command: { cwd: "repo/demo", executable: "npm", args: ["test"], timeoutSeconds: 60 } }], proves: { unit: ["1", "2"] } };
 const evidence = (path: string) => ({ kind: "code" as const, path, startLine: 1, endLine: 5 });
 
 /** The plan from the bug report: code cited as proof from an installed package, the same files named with and without their repo folder, and files the plan says stay as they are. */
@@ -27,10 +28,23 @@ describe("the files a plan changes", () => {
     expect(planChangedFiles(reported())).toEqual(["src/app.ts", "src/app.test.ts"]);
   });
 
-  it("keeps the wide reading for the tier: every path the plan names still counts toward its risk", () => {
+  it("the tier reads the same list as the card: a path the plan only keeps (notChanging, cited as proof) no longer counts", () => {
     const facts = planFactsOf({ format: "structured", artifact: {} as never, plan: reported(), markdown: "" });
-    expect(facts.files).toEqual(expect.arrayContaining(["server.ts", "package.json", "repo/api-service/node_modules/@acme/shared/src/index.d.ts"]));
-    expect(facts.files.length).toBeGreaterThan(planChangedFiles(reported()).length);
+    expect(facts.files).toEqual(planChangedFiles(reported()));
+    const keeps = planDocument({ claims: [{ id: "1", text: "Retry in src/retry.ts.", evidence: [evidence("src/retry.ts")] }, { id: "2", text: "Never twice." }], notChanging: ["infra/iam/policy.tf is unchanged."], checks: proved });
+    const kept = planFactsOf({ format: "structured", artifact: {} as never, plan: keeps, markdown: "" });
+    expect(kept.files).toEqual(["src/retry.ts"]);
+    expect(planRiskOf(kept, 1)).toBe("low");
+    const changed = planFactsOf({ format: "structured", artifact: {} as never, plan: { ...keeps, filesChanged: ["src/retry.ts", "infra/iam/policy.tf"] }, markdown: "" });
+    expect(changed.files).toEqual(["src/retry.ts", "infra/iam/policy.tf"]);
+    expect(planRiskOf(changed, 1)).toBe("high");
+  });
+
+  it("lists exactly what the planner names in filesChanged (tidied), and falls back to the reading when it is absent or empty", () => {
+    const named = { ...reported(), filesChanged: ["./src/app.ts", "repo/api-service/src/app.ts", "src/health.ts", "node_modules/x/index.js"] };
+    expect(planChangedFiles(named)).toEqual(["src/app.ts", "src/health.ts"]);
+    expect(planChangedFiles({ ...reported(), filesChanged: [] })).toEqual(planChangedFiles(reported()));
+    expect(planFactsOf({ format: "structured", artifact: {} as never, plan: named, markdown: "" }).files).toEqual(["src/app.ts", "src/health.ts"]);
   });
 
   it("keeps each file's repo folder when the plan works in more than one repository, and names a file once", () => {
@@ -63,5 +77,16 @@ describe("the plan card's list and count", () => {
     const card = cardOfItem(narrow)!.card;
     expect(detailsOfItem(narrow, card)[0]).toEqual({ title: "Files that change", lines: ["src/app.ts", "src/app.test.ts"] });
     expect(cardOfItem(narrow)!.card.risk).toBe(cardOfItem(wide)!.card.risk);
+  });
+});
+
+describe("filesChanged in the plan document", () => {
+  it("is optional for the reader: a plan with it and a plan without it both read", () => {
+    const base = planDocument();
+    expect(PlanDocumentSchema.safeParse(base).success).toBe(true);
+    const withFiles = PlanDocumentSchema.safeParse({ ...base, filesChanged: ["src/retry.ts"] });
+    expect(withFiles.success).toBe(true);
+    expect(PlanDocumentSchema.safeParse({ ...base, filesChanged: Array.from({ length: 51 }, (_, n) => `src/f${String(n)}.ts`) }).success).toBe(false);
+    expect(PlanDocumentSchema.safeParse({ ...base, filesChanged: [""] }).success).toBe(false);
   });
 });

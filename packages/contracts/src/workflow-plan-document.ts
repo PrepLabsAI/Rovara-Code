@@ -43,6 +43,11 @@ export interface PlanDocument {
   why: Array<{ text: string; author: string }>;
   claims: PlanClaim[];
   notChanging: string[];
+  /**
+   * Coding plans only. The files this plan changes, by workspace path, as the planner names them (up to 50). The approval card lists and counts exactly these and the risk tier reads them. Absent (a plan written before
+   * this member, or one that did not name them): the readers work the files out from the claims and work items (`planChangedFiles`).
+   */
+  filesChanged?: string[] | undefined;
   risks: string[];
   decisions: PlanDecision[];
   /** Optional strict ordered work breakdown for coding plans only. */
@@ -181,12 +186,16 @@ const SCENARIO_PROVES_MAX_SCENARIOS = 32;
 const ScenarioProvesSchema = z.record(z.string().min(1).max(120), z.array(z.string().min(1).max(60)).max(PLAN_CLAIMS_MAX + 10))
   .refine((value) => Object.keys(value).length <= SCENARIO_PROVES_MAX_SCENARIOS, { error: `has more than ${SCENARIO_PROVES_MAX_SCENARIOS} scenarios` });
 
+/** The most files a plan names in `filesChanged`. */
+export const PLAN_FILES_CHANGED_MAX = 50;
+
 const planBodyShape = {
   schemaVersion: z.literal(1),
   title: text(80),
   why: z.array(z.object({ text: text(500), author: text(80) }).strict()).min(1).max(10),
   claims: z.array(ClaimSchema).min(1),
   notChanging: z.array(text(200)).min(1).max(10),
+  filesChanged: z.array(text(300)).max(PLAN_FILES_CHANGED_MAX).optional(),
   risks: z.array(text(200)).min(1).max(10),
   decisions: z.array(DecisionSchema).max(PLAN_DECISIONS_MAX),
   workBreakdown: TaskGraphV1Schema.optional(),

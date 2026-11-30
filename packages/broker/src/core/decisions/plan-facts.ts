@@ -40,8 +40,8 @@ export function planFiles(plan: PlanDocument): string[] {
 
 // ---- the files a plan changes (what the approval card lists as "Files that change")
 //
-// The plan document has no field that names the files it changes. What it does carry: `code` evidence (a file the planner READ, which may be changed or only cited as proof), the paths its ordered work items
-// and its claims name, and `notChanging` (what stays as it is). `planFiles` is the wide reading the risk tier uses (it only ever raises a tier). The card lists the narrow one: the same places, minus anything the
+// A plan names the files it changes in `filesChanged` (coding plans, written by the planner). Without it the plan document carries only: `code` evidence (a file the planner READ, which may be changed or only cited as proof), the paths its ordered work items
+// and its claims name, and `notChanging` (what stays as it is). The card lists and counts, and the tier reads, the narrow reading: the same places, minus anything the
 // plan says stays as it is, minus folders nobody edits by hand, one path form, once each.
 
 /** Folders that are installed, built or generated: a plan cites them as proof, never as a change. */
@@ -66,8 +66,17 @@ export function tidyFilePaths(values: readonly string[]): string[] {
   return unique.filter((path) => !unique.some((other) => other !== path && other.endsWith(`/${path}`)));
 }
 
-/** The files a plan changes, for the card to list: where the plan says it works (claims, work items, the code it cites on a claim), without what its `notChanging` list names and without anything a sentence says stays as it is. */
+/**
+ * The files a plan changes, for the card to list and the tier to count. When the planner named them (`filesChanged`) those are the list, tidied. A plan with none (written before the member, or that left it empty) is read:
+ * where the plan says it works (claims, work items, the code it cites on a claim), without what its `notChanging` list names and without anything a sentence says stays as it is.
+ */
 export function planChangedFiles(plan: PlanDocument): string[] {
+  const named = tidyFilePaths(plan.filesChanged ?? []);
+  if (named.length > 0) return named;
+  return derivedChangedFiles(plan);
+}
+
+function derivedChangedFiles(plan: PlanDocument): string[] {
   const staying = cleaned(plan.notChanging.flatMap((entry) => entry.match(PATH_TOKEN) ?? []));
   const claimTexts = (claims: readonly PlanClaim[]): string[] => claims.flatMap((claim) => [claim.text, ...claimTexts(claim.children ?? [])]);
   const named = [

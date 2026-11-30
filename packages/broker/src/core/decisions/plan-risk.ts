@@ -1,6 +1,6 @@
 // Decision journey slice 2 (review fix): the coding plan card's facts and tier, read from the plan document itself, never assumed. ONE function for the card (plan-cards.ts), the workflow decision
 // (decide.ts: who may approve, from where) and the Slack message (the notifier), so a plan is the same tier wherever it is decided.
-//   structured   files: the code its claims cite, the paths its work items name, and every path its text names (claims, risks, decisions, work items), plus the files the design under review names;
+//   structured   files: the plan's `filesChanged` when it names them, else the places it works in (the code its claims cite, the paths its claims and work items name, less what its notChanging list keeps: `planChangedFiles`), plus the files the design under review names;
 //                untested claims: top-level claims no check or scenario proves. A plan that names no file at all is "unread": what it changes is not stated.
 //   Markdown     files: the paths its text names (for the infrastructure rule); which checks prove it is not stated, so the plan is unread.
 //   unreadable   no files, no proof: unread.
@@ -11,7 +11,7 @@ import type { DecisionRisk, WorkflowSnapshot } from "@agentx/contracts";
 import { planHasSetupChanges } from "@agentx/contracts";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { raiseRisk } from "@agentx/contracts";
-import { pathsIn, planChangedFiles, planFiles, planText, planUntestedClaims, tidyFilePaths } from "./plan-facts.js";
+import { pathsIn, planChangedFiles, planUntestedClaims, tidyFilePaths } from "./plan-facts.js";
 import { riskTierOf } from "./risk-tier.js";
 
 export interface PlanFacts {
@@ -32,15 +32,16 @@ function designFiles(workflow: Pick<WorkflowSnapshot, "designReview"> | undefine
 export function planFactsOf(loaded: LoadedDocument | undefined, workflow?: Pick<WorkflowSnapshot, "designReview">): PlanFacts {
   if (loaded === undefined) return { files: [], untestedClaims: 0, unread: true };
   if (loaded.format === "structured") {
-    const files = [...new Set([...planFiles(loaded.plan), ...pathsIn(planText(loaded.plan)), ...designFiles(workflow)])];
+    const files = [...new Set([...planChangedFiles(loaded.plan), ...designFiles(workflow)])];
     return { files, untestedClaims: planUntestedClaims(loaded.plan), unread: files.length === 0, ...(planHasSetupChanges(loaded.plan) ? { setupChange: true as const } : {}) };
   }
   return { files: [...new Set([...pathsIn(loaded.markdown), ...designFiles(workflow)])], untestedClaims: 0, unread: true };
 }
 
 /**
- * The files the card lists as "Files that change": the places the plan works in, without what it says stays as it is, without installed or generated folders, one path form (`planChangedFiles`).
- * The tier does NOT read this: it reads `planFactsOf(...).files`, the wide reading, which can only raise it. A Markdown plan has no structure to read, so its named paths are tidied and listed as they are.
+ * The files the card lists as "Files that change": the ones the plan names in `filesChanged`, else the places it works in without what it says stays as it is, without installed or generated folders, one path form
+ * (`planChangedFiles`). The tier reads the same list (`planFactsOf(...).files`, plus the files a design under review cites); `planRiskFloor` still reads the whole plan text and only raises it. A Markdown plan has no structure
+ * to read, so its named paths are tidied and listed as they are.
  */
 export function planChangeFilesOf(loaded: LoadedDocument | undefined): string[] {
   if (loaded === undefined) return [];
