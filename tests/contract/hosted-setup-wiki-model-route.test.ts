@@ -103,18 +103,17 @@ async function world(mode: "SETUP_AGENT" | "WIKI_BUILD", egress: "bridge" | "gat
       taskShell: { kind: "sandbox", environment, docker, image: environment.AGENTX_SANDBOX_IMAGE! }, docker, setupAgent: callback, wikiBuild: callback }) };
 }
 describe("composed generated boot / broker / selected session / setup and wiki", () => {
-  for (const mode of ["SETUP_AGENT", "WIKI_BUILD"] as const) for (const egress of ["bridge", "gateway"] as const) {
+  for (const mode of ["WIKI_BUILD"] as const) for (const egress of ["bridge", "gateway"] as const) {
     it(`${mode} runs without a laptop proxy in ${egress} mode with exact company/model claims and positive spend`, async () => {
       const t = await world(mode, egress, { alias: "zai.glm-5", api: "anthropic-messages", catalog: "zai.glm-5" });
       const result = await t.run();
       expect(result).toBeDefined(); expect(t.outbound).toHaveLength(1);
       expect(t.outbound[0]).toMatchObject({ url: "https://gateway.example/v1/messages", model: "zai.glm-5", claims: { cid: COMPANY, ws: t.job.workspaceId, op: t.job.operationId, mdl: ["zai.glm-5"], runPrice: { model: "zai.glm-5", sourceId: "operator-ai" } } });
       expect(JSON.stringify({ result, callbacks: t.bodies })).toMatch(/spen[dt]Cents[^0-9]*[1-9]/);
-      if (mode === "SETUP_AGENT") expect(result).toHaveProperty("setupProposal");
-      else expect(t.bodies).toContainEqual(expect.objectContaining({ kind: "page", answer: expect.objectContaining({ draft: expect.objectContaining({ pageId: "overview" }) as unknown }) as unknown }));
+      expect(t.bodies).toContainEqual(expect.objectContaining({ kind: "page", answer: expect.objectContaining({ draft: expect.objectContaining({ pageId: "overview" }) as unknown }) as unknown }));
     });
   }
-  it.each(["SETUP_AGENT", "WIKI_BUILD"] as const)("%s refuses absent authority before network, sandbox or provider session", async mode => {
+  it.each(["WIKI_BUILD"] as const)("%s refuses absent authority before network, sandbox or provider session", async mode => {
     const t = await world(mode, "bridge", { alias: "unpriced", api: "anthropic-messages", catalog: "unpriced" });
     await expect(t.run()).rejects.toThrow("model's price");
     expect(t.dockerCalls).toEqual([]); expect(t.outbound).toEqual([]); expect(t.bodies).toEqual([]);
@@ -123,7 +122,7 @@ describe("composed generated boot / broker / selected session / setup and wiki",
 
 // PRICE-BANDS: the route's answer keeps `runPrice` in its old strict shape with the base band BESIDE it (an older worker must still parse it), and the signed task token carries the band inside `runPrice`.
 it("a base band rides beside runPrice in the answer and inside runPrice in the signed token", async () => {
-  const t = await world("SETUP_AGENT", "bridge", { alias: "zai.glm-5", api: "anthropic-messages", catalog: "zai.glm-5" });
+  const t = await world("WIKI_BUILD", "bridge", { alias: "zai.glm-5", api: "anthropic-messages", catalog: "zai.glm-5" });
   const band = { upToInputTokens: 200_000, inputUsdPerMillion: 5, outputUsdPerMillion: 20, cacheWriteUsdPerMillion: 15, cacheReadUsdPerMillion: 1 };
   const pooled = runPriceFor("zai.glm-5", t.h.clock.now);
   t.setPrice({ ...pooled, baseBand: band });
@@ -134,12 +133,12 @@ it("a base band rides beside runPrice in the answer and inside runPrice in the s
   await t.run();
   expect(t.outbound[0]!.claims).toMatchObject({ runPrice: { inputUsdPerMillion: 10, baseBand: band } });
   // An older gateway's price (no band): no sibling, no band in the token.
-  const old = await world("SETUP_AGENT", "bridge", { alias: "zai.glm-5", api: "anthropic-messages", catalog: "zai.glm-5" });
+  const old = await world("WIKI_BUILD", "bridge", { alias: "zai.glm-5", api: "anthropic-messages", catalog: "zai.glm-5" });
   const plain = JSON.parse((await old.get()).body) as Record<string, unknown>;
   expect(plain).not.toHaveProperty("runPriceBaseBand");
 });
 
-for (const mode of ["SETUP_AGENT", "WIKI_BUILD"] as const) {
+for (const mode of ["WIKI_BUILD"] as const) {
   it.each([
     { alias: "claude-haiku-4-5", catalog: "claude-haiku-4-5", api: "anthropic-messages" },
     { alias: "company-alias", catalog: "zai.glm-5", api: "anthropic-messages" },

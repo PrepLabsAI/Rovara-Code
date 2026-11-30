@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "../../packages/contracts/src/index.js";
-import { runSetupAgentInvocation } from "../../packages/worker/src/environment-invocation.js";
+import { SETUP_RUN_NO_LONGER_SERVED, runSetupAgentInvocation } from "../../packages/worker/src/environment-invocation.js";
 import { SETUP_ISOLATION_ENVIRONMENT, SETUP_ISOLATION_UNAVAILABLE_MESSAGE, setupIsolationUnavailable } from "../../packages/worker/src/environment-isolation.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 
@@ -36,9 +36,9 @@ describe("a setup run on a worker whose launcher withdrew the setup firewall rul
     expect(calls).toEqual([]);
   });
 
-  it("is not refused when the launcher says ready (it goes on to the next check, here the missing model proxy)", async () => {
+  it("is not refused when the launcher says ready (it goes on to the next check: an operation of the removed setup agent, which carries no environmentRun, is refused)", async () => {
     const { error } = await attempt({ ...EC2_NAMED, [SETUP_ISOLATION_ENVIRONMENT]: "ready" });
-    expect(error?.message).toContain("model proxy");
+    expect(error?.message).toContain(SETUP_RUN_NO_LONGER_SERVED);
   });
 
   it("does not gate a runtime that has no launcher (a developer's machine, tests)", () => {
@@ -67,15 +67,15 @@ describe("a setup run on a worker whose launcher withdrew the setup firewall rul
     expect(calls).toEqual([]);
   });
 
-  it("an EC2 worker that is not a named environment runs on when the launcher says ready (next check: the model proxy)", async () => {
+  it("an EC2 worker that is not a named environment runs on when the launcher says ready (next check: an operation of the removed setup agent is refused)", async () => {
     const { error } = await attempt({ AGENTX_RUNTIME: "ec2", AGENTX_SANDBOX_IMAGE: EC2_NAMED.AGENTX_SANDBOX_IMAGE, [SETUP_ISOLATION_ENVIRONMENT]: "ready" });
-    expect(error?.message).toContain("model proxy");
+    expect(error?.message).toContain(SETUP_RUN_NO_LONGER_SERVED);
     expect(error?.message).not.toContain(SETUP_ISOLATION_UNAVAILABLE_MESSAGE);
   });
 
   it("gates the setup run only: no other mode reads the fact, so ordinary tasks are unaffected", () => {
     const sources = ["run-task.ts", "server.ts", "task-sandbox.ts", "setup-draft.ts"].map((name) => readFileSync(new URL(`../../packages/worker/src/${name}`, import.meta.url), "utf8"));
     for (const source of sources) expect(source).not.toMatch(/setup-isolation|AGENTX_SETUP_ISOLATION/u);
-    expect(readFileSync(new URL("../../packages/worker/src/setup-agent-invocation.ts", import.meta.url), "utf8")).toContain("assertSetupIsolation(environment);");
+    expect(readFileSync(new URL("../../packages/worker/src/environment-invocation.ts", import.meta.url), "utf8")).toContain("assertSetupIsolation(environment);");
   });
 });

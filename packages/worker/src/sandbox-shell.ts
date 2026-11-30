@@ -21,7 +21,6 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { snapshotTree, withIsolatedGit } from "./isolated-git.js";
 import { runIsolatedGit } from "./isolated-repository.js";
 import type { CollectedProcess, CollectedProcessOptions } from "./collected-process.js";
-import { asksForCodeChange } from "./setup-agent-prompt.js";
 import { SETUP_AGENT_MAX_OUTPUT_TOKENS } from "./run-governor.js";
 import { readSetupProposalAnswer, type SetupDraftRepository } from "./setup-draft.js";
 import type { SetupScan } from "./environment-scan.js";
@@ -451,4 +450,12 @@ export async function finishSetupAgent(input: {
   });
   if (!read.ok) return { ok: false, end: "infrastructure", errors: read.errors };
   return { ok: true, end: asksForCodeChange(input.finalText) ? "needs_code_change" : "proposed", proposal: read.proposal, answered: read.answered, flaggedRan: input.records.filter((record) => record.flagged).length };
+}
+
+/** The first line of an answer that says the setup needs a change in the repository's own files (the removed setup agent's prompt asked for it; kept while the proposal end below is trimmed). */
+export const SETUP_AGENT_NEEDS_CODE_CHANGE_MARKER = "NEEDS CODE CHANGE:" as const;
+
+/** Whether the final answer asks for a change to the repository, by its first line. Read in code; the model's reasons are not kept. */
+export function asksForCodeChange(finalText: string): boolean {
+  return finalText.trimStart().startsWith(SETUP_AGENT_NEEDS_CODE_CHANGE_MARKER);
 }

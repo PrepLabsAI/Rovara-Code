@@ -16,7 +16,7 @@ import { EventBatcher, type EventBatchSink } from "./events.js";
 import type { WorkerCancellationController } from "./cancel.js";
 import type { PreparationManifest } from "./prepare.js";
 import { NightlyWallClockError, coverageMapFromContexts, reportLocation, runNightly, type NightlyPorts } from "./nightly-run.js";
-import { setupRepositoriesOf } from "./setup-agent-run.js";
+import { setupRepositoriesOf } from "./environment-manifest.js";
 import type { CheckRunners } from "./verification/checks.js";
 import { readContainedReport } from "./verification/report-file.js";
 import { readTestReportAt } from "./verification/test-report-folder.js";

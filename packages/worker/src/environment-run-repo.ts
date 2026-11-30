@@ -8,7 +8,7 @@ import { ENVIRONMENT_LIMITS, SESSION_BUDGET_CENTS, type ScanRepo } from "@prepla
 import { setupAgentSessionParts, setupAgentShell, type SetupAgentRepository, type SetupAgentShell, type SetupCommandRecord } from "./sandbox-shell.js";
 import { governorSessionListener } from "./run-governor.js";
 import { defaultRealPath, sharesWorkspace } from "./workspace-prove.js";
-import { serialize } from "./setup-agent-run.js";
+import { serialize } from "./environment-manifest.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { assistantOutcome, failedTurn } from "./session-events.js";
 import { quotedContextJson } from "./context-text.js";

@@ -19,7 +19,7 @@ import { boundedReader, scanGuarded } from "@agentx/environment";
 import { trackedPathsOf } from "./environment-citations.js";
 import type { ModelPrice } from "./model-price.js";
 import type { SetupAgentRepository, TrackedFilesVerdict, setupAgentSessionParts } from "./sandbox-shell.js";
-import { assertCommitsMatch, setupRepositoriesOf, type SetupCommits, type SetupManifestRepository } from "./setup-agent-run.js";
+import { assertCommitsMatch, setupRepositoriesOf, type SetupCommits, type SetupManifestRepository } from "./environment-manifest.js";
 import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
