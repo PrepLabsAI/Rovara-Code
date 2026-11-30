@@ -12,24 +12,27 @@ export interface OpenSetupAsk { project: string; repo: string; taskId: string; n
 const NAMED = /^[A-Za-z_][A-Za-z0-9_.-]{0,99}$/u;
 const NEEDS: readonly string[] = SESSION_ASK_NEEDS;
 
+/** The asks one repository's row names, each need once per name. */
+function asksOfRow(row: { repo: string; asks: readonly unknown[]; at: string }, project: string, taskId: string): OpenSetupAsk[] {
+  const seen = new Set<string>();
+  const out: OpenSetupAsk[] = [];
+  for (const raw of row.asks) {
+    const ask = raw as { kind?: unknown; name?: unknown } | null;
+    if (ask === null || typeof ask !== "object" || typeof ask.kind !== "string" || !NEEDS.includes(ask.kind)) continue;
+    const name = typeof ask.name === "string" && NAMED.test(ask.name) && redactText(ask.name) === ask.name ? ask.name : undefined;
+    const key = `${ask.kind}\n${name ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ project, repo: row.repo, taskId, need: ask.kind as SessionAskNeed, ...(name === undefined ? {} : { name }), at: row.at });
+  }
+  return out;
+}
+
 /** The open asks of one project's current run, in repository order. A project with no run, or a run whose rows name no ask, has none. */
 export async function openSetupAsks(deps: { store: Pick<DocumentStore, "get" | "query"> }, orgId: OrgId, project: string): Promise<OpenSetupAsk[]> {
   const pointer = await deps.store.get(setupAgentKey(orgId, project));
   const taskId = pointer?.["entityType"] === "SETUP_AGENT" && pointer["orgId"] === orgId && typeof pointer["taskId"] === "string" ? pointer["taskId"] : undefined;
   if (taskId === undefined) return [];
   const rows = await readRows(deps, { orgId, project, taskId });
-  const out: OpenSetupAsk[] = [];
-  for (const row of [...rows.values()].sort((a, b) => a.repo.localeCompare(b.repo))) {
-    const seen = new Set<string>();
-    for (const raw of row.asks) {
-      const ask = raw as { kind?: unknown; name?: unknown } | null;
-      if (ask === null || typeof ask !== "object" || typeof ask.kind !== "string" || !NEEDS.includes(ask.kind)) continue;
-      const name = typeof ask.name === "string" && NAMED.test(ask.name) && redactText(ask.name) === ask.name ? ask.name : undefined;
-      const key = `${ask.kind}\n${name ?? ""}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ project, repo: row.repo, taskId, need: ask.kind as SessionAskNeed, ...(name === undefined ? {} : { name }), at: row.at });
-    }
-  }
-  return out;
+  return [...rows.values()].sort((a, b) => a.repo.localeCompare(b.repo)).flatMap((row) => asksOfRow(row, project, taskId));
 }

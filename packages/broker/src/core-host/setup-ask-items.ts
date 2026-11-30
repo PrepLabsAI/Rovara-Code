@@ -34,10 +34,13 @@ export interface SetupAskSources {
   /** Whether the viewer may answer a setup ask of this project, read live (a company owner or admin always may; a member only as the project's administrator). */
   mayAnswer: (project: string) => Promise<boolean>;
   log: (entry: Record<string, unknown>) => void;
+  /** The later kinds the listing keeps (`?also=`); without `setup_ask` in it nothing is read. Undefined: every kind is wanted. */
+  wantedLater?: ReadonlySet<string> | undefined;
 }
 
 /** The cards for a company's open setup asks the viewer may answer, newest first. A project that cannot be read lists none and is logged; archived and deleted projects list none. */
 export async function setupAskItems(deps: SetupAskSources, companyId: OrgId): Promise<DecisionItem[]> {
+  if (deps.wantedLater?.has("setup_ask") === false) return [];
   // One bounded page of the company's project catalog (never every page): a company with more projects than the bound is cut, and the log says so.
   let names: string[];
   try {

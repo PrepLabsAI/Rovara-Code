@@ -22,7 +22,8 @@ const DONE: PerformOutcome = { kind: "done" };
 
 function setup(items: DecisionItem[] = [low(), medium(), high()], now = { ms: Date.parse("2026-10-30T10:05:00.000Z") }) {
   const state = { items };
-  const sources: DecisionSources = { list: vi.fn(async (caller: DecisionCaller) => (caller.developerId === "dev1" ? state.items : [])), locks: async () => ({}) };
+  const list = vi.fn<DecisionSources["list"]>(async (caller) => (caller.developerId === "dev1" ? state.items : []));
+  const sources: DecisionSources = { list, locks: async () => ({}) };
   const performer = { approve: vi.fn(async (): Promise<PerformOutcome> => DONE), reject: vi.fn(async (): Promise<PerformOutcome> => DONE) } satisfies DecisionPerformer;
   const store = inMemoryDecisionStore(() => now.ms);
   const measures: DecisionMeasure[] = [];
@@ -34,7 +35,7 @@ function setup(items: DecisionItem[] = [low(), medium(), high()], now = { ms: Da
   const shown = async (cardId: string, caller: DecisionCaller = ME) => DecisionCardsViewSchema.parse((await call(caller, "GET", "/v1/app/decisions"))?.body).digests[cardId]!;
   const open = async (cardId: string, query = "", digest?: string) => call(ME, "POST", path(cardId, "evidence-opened"), { requestId: REQ(900), shownDigest: digest ?? await shown(cardId) }, query);
   const approve = async (cardId: string, n: number, extra: Record<string, unknown> = {}, digest?: string) => call(ME, "POST", path(cardId, "approve"), { requestId: REQ(n), shownDigest: digest ?? await shown(cardId), ...extra });
-  return { state, sources, performer, store, measures, deps, call, path, now, shown, open, approve };
+  return { state, sources, list, performer, store, measures, deps, call, path, now, shown, open, approve };
 }
 
 describe("GET /v1/app/decisions", () => {
@@ -67,7 +68,7 @@ describe("GET /v1/app/decisions: kinds added later (?also=)", () => {
     const t = setup([low(), askItem()]);
     await kindsOf(t);
     await kindsOf(t, "also=setup_ask&also=x");
-    const wanted = vi.mocked(t.sources.list).mock.calls.map((call) => [...(call[1] ?? [])]);
+    const wanted = t.list.mock.calls.map((call) => [...(call[1] ?? [])]);
     expect(wanted).toEqual([[], ["setup_ask", "x"]]);
   });
   it("leaves the total and the other cards alone, and the card it lists has the same digest on every read", async () => {
