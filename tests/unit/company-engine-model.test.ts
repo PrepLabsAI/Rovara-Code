@@ -71,7 +71,8 @@ describe("the start check", () => {
   });
 
   describe("the install's model, when the company chose none", () => {
-    const install = { route: async () => ({ alias: "zai.glm-5", api: "anthropic-messages", catalog: "zai.glm-5" }) } as never;
+    const installRoute = async () => ({ alias: "zai.glm-5", api: "anthropic-messages" as const, catalog: "zai.glm-5" });
+    const install = { route: installRoute } as never;
     it("is MODEL_NOT_ALLOWED (the company's words) when the company's list does not offer it, and goes on when it does", async () => {
       const store = new MemoryDocumentStore();
       expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5", "gpt-5-mini"] }), install })()).toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining(ENGINE_MODEL_NOT_OFFERED) as string });
@@ -80,7 +81,7 @@ describe("the start check", () => {
     it("the company's own model wins over the install's (the install's is not even read)", async () => {
       const store = new MemoryDocumentStore();
       await store.put({ item: row(A, "gpt-5") });
-      const route = vi.fn(install.route);
+      const route = vi.fn(installRoute);
       expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5"] }), install: { route } })()).toBeUndefined();
       expect(route).not.toHaveBeenCalled();
     });
