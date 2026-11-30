@@ -71,7 +71,7 @@ async function gateway(options: { transport?: (request: ProviderRequest, region:
   }
   void company;
   const g = await productGateway({
-    kit, connect: false, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: options.companyMonth ?? 1_000_000_000 }),
+    kit, connect: false, ...(options.companyMonth === undefined ? {} : { ceilingMicros: options.companyMonth }), companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: options.companyMonth ?? 1_000_000_000 }),
     ...(options.evalStages === undefined ? {} : { evalStages: options.evalStages }),
     modelLimits: { maxOutputTokens: (provider, model) => (provider === "bedrock" && model === CLAUDE ? 64_000 : undefined) },
     ...(options.noBedrock === true ? {} : { bedrock: { sessions, transport: (region: string, credentials: CredentialSource) => async (request: ProviderRequest) => {

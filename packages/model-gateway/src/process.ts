@@ -10,7 +10,7 @@ import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
 import { createChatTransport } from "./agent-openai.js";
 import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
-import { createEndpointTransport, parseEndpointConnect } from "./endpoint-source.js";
+import { createEndpointTransport, createProductEndpointTransport, parseEndpointConnect } from "./endpoint-source.js";
 import { createGeminiTransport } from "./product-gemini.js";
 import { createVertexTransport } from "./product-vertex.js";
 import { runCorrections, runExpirySweep } from "./correction.js";
@@ -400,6 +400,8 @@ export interface ServeDependencies {
   openaiAgentTransport?: ProviderTransport; openrouterAgentTransport?: ProviderTransport;
   /** DEC 254t (A3): the endpoint transport per checked target (default: endpoint-source.ts createEndpointTransport). */
   endpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string) => ProviderTransport;
+  /** AI-STORES V3-3: the same for a PROJECT's own OpenAI-compatible address (default: createEndpointTransport with the answer passed through). Never the agent route's. */
+  productEndpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string) => ProviderTransport;
   now?: () => number; host?: string; port?: number; /** false: no listener (tests drive the server's request event). */ listen?: boolean; drainMs?: number; maintenanceMs?: number;
 }
 export interface RunningGateway { server: Server; port: number; draining(): boolean; drain(): Promise<void>; maintain(): Promise<void> }
@@ -572,6 +574,10 @@ function buildAgentAiDependencies(input: {
 function productChatTransports(given: ServeDependencies["productChatTransports"]): Required<NonNullable<ServeDependencies["productChatTransports"]>> {
   return { openai: given?.openai ?? createChatTransport("openai", { translate: false, responses: true }), openrouter: given?.openrouter ?? createChatTransport("openrouter", { translate: false }), anthropic: given?.anthropic ?? createAnthropicTransport() };
 }
+/** AI-STORES V3-3: a project's own OpenAI-compatible address: the endpoint transport with the answer passed through, unless a test gives its own. Never the agent route's (that one translates). */
+function productEndpointTransport(given: ServeDependencies["productEndpointTransport"]): NonNullable<ServeDependencies["productEndpointTransport"]> {
+  return given ?? ((target, onRefused, company, project) => createProductEndpointTransport(target, { onRefused, company, project }));
+}
 /** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
 const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });
 
@@ -674,7 +680,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
     reviewer: { keys: companyKeys, companyLimitMicros: (iss: string, cid: string) => companyRoomMicros(caps, meter, iss, cid) },
     // The endpoint's registered model names, from the company's sealed endpoint account (this company only).
-    endpointModels: async (iss: string, cid: string) => { const text = await companyKeys.keyFor(iss, cid, "endpoint"); const c = text === undefined ? undefined : parseEndpointConnect(text); // An endpoint whose address the agent route's guard refuses offers nothing (the route would refuse it: review 1, Low 1).
+    endpointModels: async (iss: string, cid: string) => { const text = await companyKeys.keyFor(iss, cid, "endpoint"); const c = text === undefined ? undefined : parseEndpointConnect(text, { project: false }); // An endpoint whose address the agent route's guard refuses offers nothing (the route would refuse it: review 1, Low 1).
       return c === undefined || endpointTarget(c.baseUrl) === undefined ? undefined : c.models.map((m) => m.name); },
   });
   // DEC 253k: Code's eval spend authority (eval-authority.ts), answered from the product route's eval stages (the stored approval,
@@ -908,6 +914,7 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
       ...(vertex === undefined ? {} : { vertex: { tokens: vertex } }),
       // Slice 2: the project's own role, or the company's it links to, through the same sessions as the agents' (the fixed Bedrock transport).
       ...(bedrockSessions === undefined ? {} : { bedrock: { sessions: bedrockSessions, transport: (region: string, credentials: CredentialSource) => deps.bedrockProductTransport?.(region, credentials) ?? createBedrockProductTransport({ region, credentials, now }) } }),
+      endpoint: { transport: productEndpointTransport(deps.productEndpointTransport) },
       overrun: new DynamoProductOverrunTasks(db, p.markers, now), companyCaps: caps, evalStages,
     });
     product = { routes, meter: productMeter, caps: routes.caps };

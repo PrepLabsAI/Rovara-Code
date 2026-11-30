@@ -7,7 +7,7 @@ import { GITHUB_ACTIONS_APP_ID, IMPLICIT_COMPANY_ID, type Check } from "@agentx/
 import { GitHubAppCredentialProvider } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { githubActionsCheckRunner } from "../../packages/broker/src/plugins/check-runner/github-actions/index.js";
 import {
-  RUN_ATTEMPT_MAX, SEEN_CHECKS_MAX, addSeenCheckNames, latestCheckRunOf, latestStatusOf, parseCheckRunFacts, recentPullRequestHeads, type SeenCheckName,
+  RUN_ATTEMPT_MAX, SEEN_CHECKS_MAX, addSeenCheckNames, baseChecksOf, branchHeadCommittedAt, latestCheckRunOf, mergeQueueInRules, requiredOfBase, latestStatusOf, parseCheckRunFacts, recentPullRequestHeads, type SeenCheckName,
 } from "../../packages/broker/src/github-check-facts.js";
 
 const SHA_A = "a".repeat(40);
@@ -241,5 +241,101 @@ describe("the GitHub Actions check runner's reads", () => {
     const runner = githubActionsCheckRunner({ ...base, listSeenCheckNames: async () => ({ checks: [{ name: "e2e-real" }, { name: "" }], complete: true }) });
     await expect(runner.seenChecks!({ url: REPO }, {} as never)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     expect(await runner.seenChecks!({ url: REPO }, ORG)).toEqual({ checks: [{ name: "e2e-real" }], complete: false });
+  });
+});
+
+// ---- PR-SYNC-1: how a base branch is doing
+
+describe("the base branch's checks, as the update rules read them", () => {
+  const ok = (over: Record<string, unknown> = {}) => ({ status: "completed", conclusion: "success", ...over });
+  const verdict = (runs: unknown, statuses: unknown, required?: Array<{ name: string }>) => baseChecksOf(runs, statuses, required).checks;
+  it("fails on any failed or timed-out run or failed status, even on a list that was cut", () => {
+    expect(verdict({ check_runs: [ok(), ok({ conclusion: "failure" })] }, { statuses: [] })).toBe("failing");
+    expect(verdict({ check_runs: [ok({ conclusion: "timed_out" })] }, { statuses: [] })).toBe("failing");
+    expect(verdict({ check_runs: [ok()] }, { statuses: [{ state: "error" }] })).toBe("failing");
+    expect(verdict({ total_count: 150, check_runs: [ok({ conclusion: "failure" })] }, { statuses: [] })).toBe("failing");
+  });
+  it("passes only a whole, finished list; none at all is none; a superseded or skipped run does not count against the base", () => {
+    expect(verdict({ check_runs: [ok(), ok({ conclusion: "skipped" }), ok({ conclusion: "cancelled" }), ok({ conclusion: "neutral" })] }, { statuses: [{ state: "success" }] })).toBe("passing");
+    expect(verdict({ check_runs: [] }, { statuses: [] })).toBe("none");
+    expect(verdict({ check_runs: [ok(), ok({ status: "in_progress", conclusion: null })] }, { statuses: [] })).toBe("pending");
+    expect(verdict({ check_runs: [ok()] }, { statuses: [{ state: "pending" }] })).toBe("pending");
+  });
+  it("says a run that waits for someone's approval is its own state, not an endless unknown", () => {
+    expect(baseChecksOf({ check_runs: [ok(), ok({ conclusion: "action_required" })] }, { statuses: [] })).toEqual({ checks: "action_required", basis: "all" });
+    expect(verdict({ check_runs: [ok({ conclusion: "action_required" }), ok({ conclusion: "failure" })] }, { statuses: [] }), "a failure is said first").toBe("failing");
+  });
+  it("never reads an answer that does not fit as a pass", () => {
+    expect(verdict({ total_count: 150, check_runs: [ok()] }, { statuses: [] })).toBe("unknown");
+    expect(verdict(undefined, { statuses: [] })).toBe("unknown");
+    expect(verdict({ check_runs: [ok()] }, undefined)).toBe("unknown");
+    expect(verdict({ check_runs: [ok({ conclusion: "surprising" })] }, { statuses: [] })).toBe("unknown");
+    expect(verdict({ check_runs: ["nope"] }, { statuses: [] })).toBe("unknown");
+  });
+  it("judges only the checks the branch requires, and a required check nobody reported yet is still running", () => {
+    const required = [{ name: "build" }, { name: "unit" }];
+    const runs = { check_runs: [ok({ name: "build" }), ok({ name: "unit" }), ok({ name: "nightly", conclusion: "failure" })] };
+    expect(baseChecksOf(runs, { statuses: [] }, required)).toEqual({ checks: "passing", basis: "required" });
+    expect(verdict({ check_runs: [ok({ name: "build" }), ok({ name: "unit", conclusion: "failure" })] }, { statuses: [] }, required)).toBe("failing");
+    expect(verdict({ check_runs: [ok({ name: "build" })] }, { statuses: [] }, required), "unit not reported").toBe("pending");
+    expect(verdict({ check_runs: [ok({ name: "build" })] }, { statuses: [{ context: "unit", state: "success" }] }, required)).toBe("passing");
+    expect(verdict({ total_count: 600, check_runs: [ok({ name: "build" })] }, { statuses: [] }, required), "a cut list missing a required check").toBe("unknown");
+    expect(baseChecksOf(runs, { statuses: [] }, [])).toEqual({ checks: "failing", basis: "all" });
+  });
+  it("reads when the head was committed, whether a ruleset has a merge queue and which checks are required", () => {
+    expect(branchHeadCommittedAt({ commit: { sha: SHA_A, commit: { committer: { date: "2026-11-30T10:00:00Z" } } } })).toBe("2026-11-30T10:00:00Z");
+    expect(branchHeadCommittedAt({ commit: { commit: { committer: { date: "last tuesday" } } } })).toBeUndefined();
+    expect(branchHeadCommittedAt({})).toBeUndefined();
+    expect(mergeQueueInRules([{ type: "pull_request" }, { type: "merge_queue" }])).toBe(true);
+    expect(mergeQueueInRules([{ type: "pull_request" }])).toBe(false);
+    expect(mergeQueueInRules({ message: "nope" })).toBeUndefined();
+    const protectedBranch = { protection: { required_status_checks: { contexts: ["build"] } } };
+    expect(requiredOfBase(protectedBranch, { status: 200, body: [] })?.map((check) => check.name)).toEqual(["build"]);
+    expect(requiredOfBase({}, { status: 200, body: [] })).toEqual([]);
+    expect(requiredOfBase({}, { status: 404, body: {} }), "no rulesets on this plan").toEqual([]);
+    expect(requiredOfBase({}, { status: 500, body: {} }), "rules unreadable: which are required is not known").toBeUndefined();
+    expect(requiredOfBase({ protection: { required_status_checks: { contexts: "nope" } } }, { status: 200, body: [] })).toBeUndefined();
+  });
+
+  const routes = (over: { branch?: unknown; runs?: unknown; statuses?: unknown; rules?: unknown } = {}) => ({
+    "/repos/acme/svc/branches/main": json(over.branch ?? { commit: { sha: SHA_B, commit: { committer: { date: "2026-11-30T10:00:00Z" } } } }),
+    [`/repos/acme/svc/commits/${SHA_B}/check-runs`]: json(over.runs ?? { check_runs: [ok({ name: "ci" })] }),
+    [`/repos/acme/svc/commits/${SHA_B}/status`]: json(over.statuses ?? { sha: SHA_B, statuses: [] }),
+    "/repos/acme/svc/rules/branches/main": json(over.rules ?? []),
+  });
+  it("reads the head, its time, its checks at that one commit and the queue, with a token that has contents read for the branch", async () => {
+    const { client, requests, mints } = fakeClient(routes());
+    expect(await client.getBaseBranchState(REPO, "main", ORG)).toEqual({ headRevision: SHA_B, committedAt: "2026-11-30T10:00:00Z", checks: "passing", checksBasis: "all", mergeQueue: false });
+    expect(requests.map((request) => request.path)).toEqual(["/repos/acme/svc/branches/main", "/repos/acme/svc/rules/branches/main", `/repos/acme/svc/commits/${SHA_B}/check-runs`, `/repos/acme/svc/commits/${SHA_B}/status`]);
+    expect(mints).toEqual([{ contents: "read", checks: "read", statuses: "read" }]);
+    expect((await fakeClient(routes({ rules: [{ type: "merge_queue" }] })).client.getBaseBranchState(REPO, "main", ORG)).mergeQueue).toBe(true);
+    expect((await fakeClient(routes({ runs: { check_runs: [ok({ conclusion: "failure" })] } })).client.getBaseBranchState(REPO, "main", ORG)).checks).toBe("failing");
+  });
+  it("judges the required checks of a protected branch, so an optional red job does not make the base red", async () => {
+    const branch = { commit: { sha: SHA_B, commit: { committer: { date: "2026-11-30T10:00:00Z" } } }, protection: { required_status_checks: { contexts: ["ci"] } } };
+    const runs = { check_runs: [ok({ name: "ci" }), ok({ name: "nightly", conclusion: "failure" })] };
+    expect(await fakeClient(routes({ branch, runs })).client.getBaseBranchState(REPO, "main", ORG)).toMatchObject({ checks: "passing", checksBasis: "required" });
+    expect(await fakeClient(routes({ runs })).client.getBaseBranchState(REPO, "main", ORG)).toMatchObject({ checks: "failing", checksBasis: "all" });
+  });
+  it("reads every page of a large matrix, up to 500 runs, and says unknown past that", async () => {
+    const page = (from: number, count: number) => Array.from({ length: count }, (_, index) => ok({ name: `job-${String(from + index)}` }));
+    const paged = (total: number) => fakeClient({
+      ...routes(),
+      [`/repos/acme/svc/commits/${SHA_B}/check-runs`]: (url) => new Response(JSON.stringify({ total_count: total, check_runs: page((Number(url.searchParams.get("page")) - 1) * 100, Math.max(0, Math.min(100, total - (Number(url.searchParams.get("page")) - 1) * 100))) }), { status: 200 }),
+    });
+    const big = paged(230);
+    expect(await big.client.getBaseBranchState(REPO, "main", ORG)).toMatchObject({ checks: "passing" });
+    expect(big.requests.filter((request) => request.path.endsWith("/check-runs")).map((request) => request.search)).toEqual(["?filter=latest&per_page=100&page=1", "?filter=latest&per_page=100&page=2", "?filter=latest&per_page=100&page=3"]);
+    expect((await paged(900).client.getBaseBranchState(REPO, "main", ORG)).checks).toBe("unknown");
+  });
+  it("does not know what it could not read: unreadable checks are unknown, no rules answer leaves the queue unknown, a missing branch throws", async () => {
+    const noChecks = fakeClient({ ...routes(), [`/repos/acme/svc/commits/${SHA_B}/check-runs`]: json({}, 500) });
+    expect((await noChecks.client.getBaseBranchState(REPO, "main", ORG)).checks).toBe("unknown");
+    const noRules = fakeClient({ ...routes(), "/repos/acme/svc/rules/branches/main": json({}, 500) });
+    expect((await noRules.client.getBaseBranchState(REPO, "main", ORG)).mergeQueue).toBeUndefined();
+    const noPlan = fakeClient({ ...routes(), "/repos/acme/svc/rules/branches/main": json({ message: "x" }, 404) });
+    expect((await noPlan.client.getBaseBranchState(REPO, "main", ORG)).mergeQueue).toBe(false);
+    await expect(fakeClient({}).client.getBaseBranchState(REPO, "main", ORG)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    await expect(fakeClient({}).client.getBaseBranchState(REPO, "bad..branch", ORG)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
   });
 });

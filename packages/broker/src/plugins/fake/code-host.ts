@@ -3,7 +3,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   isAiInstructionPath, type FileEntryType, agentXError, EvalWrapperPullRequestInputSchema, CodeHostEventSchema, ROVARA_REPLY_MARKER, HostRateLimitError, HostScopeSchema, ChangeRequestUpdateSchema, ChangeRequestInputSchema,
-  type BranchPage, type CommitActivityRead, type DirectoryRead, type RepositoryTreeRead, type TreeEntry, type TreeEntryKind, type DeploymentStatusRead, type ChangeRequestDetails, type ChangeRequestFeedback, type ChangeRequestFilesPage, type ChangeRequestInput, type ChangeRequestReconciled,
+  type BaseBranchState, type BranchPage, type CommitActivityRead, type DirectoryRead, type RepositoryTreeRead, type TreeEntry, type TreeEntryKind, type DeploymentStatusRead, type ChangeRequestDetails, type ChangeRequestFeedback, type ChangeRequestFilesPage, type ChangeRequestInput, type ChangeRequestReconciled,
   type ChangeRequestRef, type CommitChanges, type CompareChanges, type PageBudget, type CodeOwnersRead, type PathKind, type ChangeRequestStatus, type ChangeRequestUpdate, type CodeHost, type CodeHostCapabilities, type CodeHostEvent, type CodeHostEvents, type EvalWrapperPullRequestHost, type GitAccess,
   type GitCredential, type HostAccount, type HostCommentsPage, type HostScope, type HostStanding, type MergeMethod, type MergeObservation, type MergeResult, type RawDelivery, type ReadBudget, type RepositoryIdentity,
   type RepositoryRef, type SetupFilesRead, type SummaryCheckPost,
@@ -216,6 +216,24 @@ export class FakeCodeHost implements CodeHost {
   async baseBranchHead(repository: RepositoryRef, branch: string, scope: HostScope): Promise<string> {
     this.checkScope(scope);
     return (this.registered(repository).headOf(branch));
+  }
+
+  /** PR-SYNC-1: the base branch's head, its commit time (the model's, else absent), the verdict of its checks and whether it merges through a queue. */
+  async baseBranchState(repository: RepositoryRef, branch: string, scope: HostScope, budget?: ReadBudget): Promise<BaseBranchState> {
+    this.checkScope(scope);
+    this.spend(budget);
+    const model = this.registered(repository);
+    const head = model.headOf(branch);
+    const all = model.checksOf(head);
+    // The branch's required checks (the model's names) when it has any; else every check on the head.
+    const required = model.requiredChecks;
+    const checks = required.length === 0 ? all : required.map((name) => all.find((check) => check.name === name) ?? { name, state: "pending" as const });
+    const failed = (conclusion: string | undefined): boolean => conclusion === "failure" || conclusion === "timed_out" || conclusion === "startup_failure" || conclusion === "error";
+    const verdict: BaseBranchState["checks"] = checks.some((check) => check.state === "completed" && failed(check.conclusion)) ? "failing"
+      : checks.some((check) => check.state === "completed" && check.conclusion === "action_required") ? "action_required"
+      : checks.some((check) => check.state !== "completed") ? "pending" : checks.length === 0 ? "none" : "passing";
+    const committedAt = model.commitTimes.get(head);
+    return { headRevision: head, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict, ...(required.length === 0 ? {} : { checksBasis: "required" as const }), mergeQueue: model.mergeQueueBranches.has(branch) };
   }
 
   async commitParents(repository: RepositoryRef, revision: string, scope: HostScope): Promise<string[]> {

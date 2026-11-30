@@ -42,7 +42,20 @@ export const PARALLEL_PARTS_MAX = 3;
 export const CI_FIX_ROUNDS_MAX = 3;
 export const CONFLICT_ROUNDS_MAX = 2;
 export const FEEDBACK_AUTO_ROUNDS_MAX = 3;
-export const BRANCH_SYNCS_PER_DAY_MAX = 4;
+/** A hidden backstop, not a rule (PR-SYNC-1): the real limits are the quiet wait, the green base, the idle pause and the per-repository limit. A pull request that reaches it is a bug, and is logged as one. */
+export const BRANCH_SYNCS_PER_DAY_MAX = 10;
+/** PR-SYNC-1: a pull request nobody has touched for this many days is not updated until a person touches it again (people only: a comment, review, push or opening the task page; bots do not count). */
+export const BRANCH_SYNC_IDLE_DAYS = 3;
+/** PR-SYNC-1: a conflict is merged only once the base branch has had no new commit for this long (never for the sync a person's Merge press asks for). */
+export const BRANCH_SYNC_QUIET_MINUTES = 15;
+/** PR-SYNC-1 round 2: a base head whose checks are still running is waited for this long after its commit; a head older than this with checks still running is not waited on (a hung or slow build must not hold every update). */
+export const BRANCH_SYNC_PENDING_WAIT_MINUTES = 10;
+/** PR-SYNC-1 round 2: no automatic wait (a running base, a busy base, a full repository) lasts longer than this from the first time it is said on the task: after it the update goes ahead. */
+export const BRANCH_SYNC_HOLD_MAX_HOURS = 2;
+/** PR-SYNC-1 round 2: a person's Merge press or go-ahead asks for the update for this long; automatic waits (quiet time, a running base, the idle pause) do not apply to it. */
+export const BRANCH_SYNC_ASK_MINUTES = 60;
+/** PR-SYNC-1: at most this many branch updates run at once in one repository, so one merge into the base cannot start a CI storm. */
+export const BRANCH_SYNCS_RUNNING_PER_REPOSITORY_MAX = 2;
 export const CI_FAILED_JOBS_MAX = 5;
 export const CI_LOG_TAIL_LINES = 200;
 export const CI_LOG_BYTES_MAX = 32_768;
@@ -340,6 +353,11 @@ export function isCiFixBlockReason(reason: string | undefined): boolean {
     || CI_EVIDENCE_BLOCK_PREFIXES.some((prefix) => reason.startsWith(prefix)));
 }
 
+/** The CI-fix blocks a person's Retry lets Rovara go on from (it waited to be told, the rounds are used up, or a round changed nothing); the marked-check blocks of `CI_EVIDENCE_BLOCK_PREFIXES` need a person's own look. */
+export function isCiFixRetryReason(reason: string | undefined): boolean {
+  return reason !== undefined && (reason.startsWith(CI_FIX_ASK_PREFIX) || reason.startsWith(CI_FIX_STOP_PREFIX) || reason.startsWith(CI_FIX_UNRELATED_PREFIX));
+}
+
 // ---- keeping the branch up to date (Plan 6 Task 17)
 
 /** What the owner reads when the base branch changed CI workflow files and GitHub refused Rovara's push of the merge (the App has no `workflows` permission). */
@@ -349,13 +367,21 @@ export const BRANCH_CONFLICT_STOP_PREFIX = "The branch still conflicts with ";
 export function branchConflictStopMessage(base: string): string {
   return `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"} after ${String(CONFLICT_ROUNDS_MAX)} tries. Resolve it on GitHub or close the task.`;
 }
-/** What the owner reads when the branch conflicts and Rovara is set to suggest: it waits to be told to go on (Retry), or the owner updates the branch on GitHub. */
-export const BRANCH_CONFLICT_ASK_PREFIX = "The branch conflicts with ";
+/**
+ * What the owner reads when the branch conflicts and Rovara is set to suggest: the question and the button that answers it ("Fix conflict": Retry, pressed by a person, lets Rovara resolve it). The words before
+ * round 2 of MARK-READY (`BRANCH_CONFLICT_ASK_LEGACY_PREFIX`) are still read as this ask, so a task blocked with them keeps its button.
+ */
+export const BRANCH_CONFLICT_ASK_PREFIX = "This pull request conflicts with ";
+export const BRANCH_CONFLICT_ASK_LEGACY_PREFIX = "The branch conflicts with ";
 export function branchConflictAskMessage(base: string): string {
-  return `${BRANCH_CONFLICT_ASK_PREFIX}${ciCheckName(base) || "the base branch"}. Rovara is set to suggest, so it won't change the branch on its own. Retry to let it resolve the conflict, or update the branch on GitHub.`;
+  return `${BRANCH_CONFLICT_ASK_PREFIX}${ciCheckName(base) || "the base branch"}. Fix it?`;
 }
 export function isBranchConflictAskReason(reason: string | undefined): boolean {
-  return reason !== undefined && reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX);
+  return reason !== undefined && (reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX) || reason.startsWith(BRANCH_CONFLICT_ASK_LEGACY_PREFIX));
+}
+/** PR-SYNC-1: the words for a pull request that is not updated because the base branch's own checks fail (the status line of the next step says them; this step logs them). */
+export function baseBranchFailingMessage(base: string): string {
+  return `${ciCheckName(base) || "the base branch"} is failing its checks.`;
 }
 /** How many times a merge of the base may fail on the same head before Rovara stops and tells the owner (instead of trying again every day). */
 export const SYNC_FAILURES_MAX = 2;
@@ -437,6 +463,8 @@ export const CI_STATE_WORDS = {
   /** TE-B5: the base branch requires a check that no app has reported on this head, so it can never pass: the repository's settings name a check nothing runs. */
   required_missing: "A required check has not reported",
 } as const;
+/** MARK-READY (owner 2026-11-30): what is said wherever a pull request has no CI at all and Rovara took it (or keeps it) on its own checks: the task page, the timeline, the "Rovara" Check, the merge card. Starts with `CI_STATE_WORDS.none`. */
+export const NO_CI_OWN_CHECKS_WORDS = `${CI_STATE_WORDS.none}: only Rovara's own checks ran.`;
 /** The evidence level (`EVIDENCE_LEVELS`) a CI state stands for on the pull request's first line: `their_ci` when checks reported, `no_ci` and `ci_not_readable` for the two honest states; `undefined` while the checks run. */
 export function ciEvidenceLevel(ci: "none" | "pending" | "passing" | "failing" | "unreadable" | "required_missing"): "their_ci" | "no_ci" | "ci_not_readable" | undefined {
   // `required_missing` has no level of its own in the pack's closed list (TE-A2's `EVIDENCE_LEVELS`): its words come from `CI_STATE_WORDS`, and the first line says nothing better than "waiting" until the check reports.
@@ -595,8 +623,12 @@ export const MERGE_NOT_READY_MESSAGES = {
   conflicted: (base: string): string => `The branch conflicts with ${base}. I'm resolving it.`,
   baseChanged: (branch: string): string => `The pull request's base changed to ${branch}. Change it back or close the task.`,
   draft: "The pull request is still a draft.",
-  /** TE-B2: a draft that has no CI to wait for. The default mode keeps it a draft (nothing checked it); a project in sandbox_only has it marked ready. */
-  draftNoCi: `${CI_STATE_WORDS.none}, so nothing checked this code. The pull request is still a draft: mark it ready on the code host when you are happy with it.`,
+  /** MARK-READY: a draft that has no CI to wait for. Rovara takes it out of draft itself once its own checks and reviews pass (not at autonomy "suggest", not while a hold applies); until then, or for good, a person may mark it ready on GitHub. */
+  draftNoCi: `${NO_CI_OWN_CHECKS_WORDS} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
+  /** MARK-READY: a ready pull request with no CI, where Merge needs a CI pass (the hosted Merge button): say what is true instead of "Checks haven't passed". */
+  noCi: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews haven't all passed on the latest code, so Rovara can't merge it.`,
+  /** A person pushed after Rovara's checks and reviews ran: they did not run on this code. */
+  noCiNewHead: `${CI_STATE_WORDS.none}, and Rovara's own checks and reviews did not run on the latest code (someone pushed after they ran). Send it back to Rovara to check it again, or merge it on GitHub.`,
   /** TE-B2: the checks could not be read for a whole wait. Rovara always reads CI before merging (there is no setting to skip it), so the two ways out are a Checks grant on the GitHub app, or merging on GitHub. Cloud adds the link. */
   ciNotReadable: "Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.",
   /** TE-B5: a required check has not reported. */

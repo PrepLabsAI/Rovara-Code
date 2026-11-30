@@ -120,12 +120,12 @@ describe("Vertex in the product key store", () => {
     expect(s.checks[0]!.cid).toBe(other);
     expect(await s.store.resolve(iss, cid, pid, "vertex")).toBeUndefined();
   });
-  it("Gemini and Vertex can both be connected to one project; a company Vertex source is never borrowed by a project", async () => {
+  it("Gemini and Vertex can both be connected to one project; a Coding AI Vertex source (the learning document) is never borrowed by a project", async () => {
     const s = kit(ok);
     await s.store.connect({ ...change(pid, 0, maintainer), sourceId: "src_gem", provider: "gemini", key: geminiKey() });
     await s.store.connect({ ...change(pid, 1, maintainer), sourceId: "src_vx", provider: "vertex", key: fed() });
     expect((await s.store.resolve(iss, cid, pid, "vertex"))?.sourceId).toBe("src_vx");
-    await s.store.connect({ iss, cid, owner: "_company", requestId: randomUUID(), expectedRevision: 0, actor: admin, sourceId: "src_cvx", provider: "vertex", key: fed() });
+    await s.store.connect({ iss, cid, owner: "_learning", requestId: randomUUID(), expectedRevision: 0, actor: admin, sourceId: "src_cvx", provider: "vertex", key: fed() });
     expect(await s.store.resolve(iss, cid, "api", "vertex")).toBeUndefined();
   });
   it("a stored document with a malformed Vertex summary is 'unavailable'", async () => {

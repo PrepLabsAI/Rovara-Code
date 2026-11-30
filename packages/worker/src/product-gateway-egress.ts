@@ -1,7 +1,7 @@
 // Bedrock v2 is opt-in via `family: "bedrock"`; it uses only the four product operations, strips all AWS/SDK credential headers
 // through an allow list, and preserves binary event-stream bytes. No run-task wiring is introduced here.
-// The worker's side of the product bridge (plan 7.4 item 7; contracts/shared/model-gateway-product-ai.v1.json, copied byte for
-// byte from the gateway's repository and pinned by SHA-256 in tests/unit/product-gateway-egress.test.ts). A `ModelEgress` the
+// The worker's side of the product bridge (plan 7.4 item 7; packages/model-gateway/contracts/model-gateway-product-ai.v1.json, the gateway's own
+// file in this repository, its SHA-256 pinned in tests/unit/bridge-contracts-pins.test.ts). A `ModelEgress` the
 // model bridge (TE-F1c, `model-bridge.ts`) hands checked frames to, in a deployed install where the PRODUCT key stays with the
 // model gateway:
 //
@@ -28,7 +28,7 @@ import {
   type KeyEchoScanner, type ModelEgressFamily, type ModelEgress, type ModelEgressClass, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
 } from "@agentx/contracts";
 
-/** The contract's own values (tests compare each with contracts/shared/model-gateway-product-ai.v1.json). */
+/** The contract's own values (tests compare each with packages/model-gateway/contracts/model-gateway-product-ai.v1.json). */
 export const PRODUCT_BRIDGE_CONTRACT = Object.freeze({
   version: 1,
   routePrefix: "/v1/product/",

@@ -1,7 +1,7 @@
 import { SECOND_REVIEW_BLOCK_REASON } from "./second-review.js";
 import { DigestSchema } from "./workflow-dependencies.js";
 import {
-  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
+  ANSWER_EVERY_QUESTION_MESSAGE, INTENT_ANSWER_MAX_CHARS, INTENT_ANSWER_SOURCES, INTENT_QUESTIONS_MAX, INTENT_RESTATEMENT_MAX, IntentAnswerSchema, IntentAssessmentSchema, UNDERSTAND_ROUNDS_MAX, UNDERSTAND_TIMED_OUT_MESSAGE, CI_FIX_PROBLEMS_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, ciFixUnrelatedMessage, isCiFixBlockReason, isBranchSyncBlockReason, isBranchConflictAskReason, isCiFixRetryReason, CONFLICT_PATHS_MAX, SYNC_FAILURES_MAX, SYNC_BACKOFF_MINUTES, isBranchSyncGiveUpReason, type BranchSyncReason, type WorkflowBranchSync, intentAssessmentDuplicateIds, intentAssumptionLine, plainAnswerText, PLAN_CRITIC_REVISIONS_MAX, PlanCritiqueSchema, type PlanCritique, type WorkflowCritique, type IntentAnswer, type IntentAssessment, type NoChangeNeeded, type WorkflowIntent, type FixSource, type WorkflowFixRounds, FEEDBACK_AUTONOMY_ACTOR_ID, FEEDBACK_CI_CHECKS_MAX, WorkflowFeedbackAutonomySchema, type FeedbackCiFailures, type WorkflowFeedbackAutonomy,
 } from "./rovara-code.js";
 import { INTENT_NOT_WAITING_MESSAGE } from "./errors.js";
 import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, workflowIsDesignReviewing } from "./design-review-state.js";
@@ -256,8 +256,21 @@ const STEP_RETRY_STAGES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "P
 export function workflowStepRetryOffered(workflow: { stage: string; state: string; blockReason?: string | undefined; revision: number }): boolean {
   if (workflow.state !== "BLOCKED" || !STEP_RETRY_STAGES.has(workflow.stage)) return false;
   if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.budgetPaused || isRunLimitBlockReason(workflow.blockReason)) return false;
-  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed) return false;
+  if (workflow.stage === "WAIT_FOR_MERGE" && workflow.blockReason !== WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed && !workflowMergeWaitRetryOffered(workflow.blockReason)) return false;
   return Number.isSafeInteger(workflow.revision) && workflow.revision >= 1;
+}
+
+/**
+ * MARK-READY round 2: the blocks of the merge wait that a person's press lets Rovara go on from: the conflict ask ("Fix conflict"), a merge of the base that failed twice ("Try again"), and a CI fix that waited for a
+ * person ("Fix CI"). `retryBlockedStep` runs the matching `retryWorkflow...` and the next tracking pass starts the round. Every other block of the merge wait is a person's to resolve on the code host.
+ */
+export function workflowMergeWaitRetryOffered(blockReason: string | undefined): boolean {
+  return isBranchConflictAskReason(blockReason) || isBranchSyncGiveUpReason(blockReason) || isCiFixRetryReason(blockReason);
+}
+
+/** The label of the button for such a block (the conflict ask's is "Fix conflict"). */
+export function mergeWaitRetryLabel(blockReason: string | undefined): string | undefined {
+  return isBranchConflictAskReason(blockReason) ? "Fix conflict" : isBranchSyncGiveUpReason(blockReason) ? "Update the branch again" : isCiFixRetryReason(blockReason) ? "Fix CI" : undefined;
 }
 
 /**

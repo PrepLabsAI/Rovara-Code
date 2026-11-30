@@ -7,7 +7,7 @@ import { openRouterAdmitted, openRouterAdmittedPolicy, openRouterDecimal, openRo
 import { runPriceDenial, type RunPriceDenial } from "./run-price.js";
 import { AGENT_AI_SOURCES, agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type ResolvedAgentSource, type AgentSourceVia, type AgentAiSourceReader, type ByoBedrock, type CompanyChatAi, type CompanyEndpointAi, type RovaraAi } from "./agent-ai.js";
 import { endpointTarget, ENDPOINT_ADDRESS_REFUSED, type EndpointTarget } from "./endpoint-guard.js";
-import { parseEndpointConnect, type EndpointConnection, type EndpointModel } from "./endpoint-source.js";
+import { parseEndpointConnect, type CatalogEndpointConnection, type CatalogEndpointModel } from "./endpoint-source.js";
 import { OPENAI_AGENT_DEFAULT_MAX_OUTPUT_TOKENS, OPENAI_AGENT_MODEL, OPENAI_AGENT_UPSTREAM, toChatCompletions, type OpenAiAgentProvider } from "./agent-openai.js";
 import type { AwsCredentials } from "./aws.js";
 import { BEDROCK_BYO_REGION } from "./bedrock-byo.js";
@@ -27,7 +27,7 @@ import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type Learn
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
 import { usageEstimated } from "./price-tiers.js";
-import { dearerPrice, resolvePrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
+import { dearerPrice, resolvePrice, typedResolvedPrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
 import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BYTES, NotSentError, SecretScanner, type ProviderKeys, type ProviderResponse, type ProviderTransport } from "./provider.js";
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
@@ -133,6 +133,13 @@ export interface RouteCall {
   streamContentType?: string;
   /** The price kind of the call's model (a Titan embedding is priced as "embedding"). Absent: "chat". */
   priceKind?: PriceKind;
+  /** AI-STORES V3-3: a price an admin typed for a project's own OpenAI-compatible address. It prices the call instead of the price snapshot (no row there); no price, no call. */
+  typedPrice?: { inputMicrosPerMTok: number; outputMicrosPerMTok: number };
+}
+/** A call's price: the one its admin typed (a project's own OpenAI-compatible address, V3-3), else the price snapshot's for (provider, model). */
+async function callPrice(deps: GatewayDependencies, provider: string, guarded: RouteCall, signal: AbortSignal): Promise<ResolvedPrice> {
+  if (guarded.typedPrice !== undefined) return typedResolvedPrice(guarded.typedPrice);
+  return resolvePrice(deps.prices ?? UnknownPriceSource, provider, guarded.model, deps.cautiousCeiling, signal, guarded.priceKind ?? "chat");
 }
 export interface UsageReader { actualInputTokens?(): number | undefined; /** How far a stream got (failed-call.ts). */ progress?(): StreamProgress; push(bytes: Uint8Array): void; whole(value: unknown): void; finish(): TokenUsage | undefined }
 /** A fixed refusal a route answers before any money moves. */
@@ -321,7 +328,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
   let chat: { provider: OpenAiAgentProvider; ai: CompanyChatAi } | undefined;
   let claimsOf: TaskClaims | undefined;
   // DEC 254t (A3): set by admit when the company chose its own endpoint (its sealed connection, opened for this company only).
-  let endpoint: { ai: CompanyEndpointAi; connection: EndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: EndpointModel; refused?: "address" | "busy" } | undefined;
+  let endpoint: { ai: CompanyEndpointAi; connection: CatalogEndpointConnection; target: EndpointTarget; transport: ProviderTransport; model?: CatalogEndpointModel; refused?: "address" | "busy" } | undefined;
   type Candidate = { admit(): void } | { refusal: RouteRefusal; hard: boolean };
   const soft = (refusal: RouteRefusal): Candidate => ({ refusal, hard: false });
   const hard = (refusal: RouteRefusal): Candidate => ({ refusal, hard: true });
@@ -368,7 +375,7 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
         text = await (connected.boundKey?.() ?? keys.keyFor(claims.iss, claims.cid, "endpoint", signal));
       } catch { return hard(AGENT_UNAVAILABLE); }
       if (text === undefined) return soft(AGENT_KEY_MISSING);
-      const connection = parseEndpointConnect(text);
+      const connection = parseEndpointConnect(text, { project: false });
       if (connection === undefined) return hard(AGENT_UNAVAILABLE);
       const target = endpointTarget(connection.baseUrl);
       if (target === undefined) return soft(ENDPOINT_REFUSED);
@@ -881,7 +888,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
     const inputBytes = guarded.bytes.length - (guarded.images?.dataBytes ?? 0) + (guarded.images?.tokens ?? 0);
     const inputCeiling = inputBytes + (guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0);
     const scope = route.scope(claims);
-    let resolved = await wait(resolvePrice(deps.prices ?? UnknownPriceSource, route.provider, guarded.model, deps.cautiousCeiling, controller.signal, guarded.priceKind ?? "chat"));
+    let resolved = await wait(callPrice(deps, route.provider, guarded, controller.signal));
     const providerPrice = resolved;
     for (const also of route.alsoPricedAs?.(guarded.model) ?? []) resolved = dearerPrice(resolved, await wait(resolvePrice(deps.prices ?? UnknownPriceSource, also.provider, also.model, deps.cautiousCeiling, controller.signal, guarded.priceKind ?? "chat")));
     const price = guarded.mediaRates === undefined ? resolved : { ...resolved, media: guarded.mediaRates };

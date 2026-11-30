@@ -5,7 +5,7 @@
 // milestones to record. The pass (merge tracking, lane L7a) turns the dispatch into a row through the task-flow core (L6a) and the milestones into rows and session lines through the
 // notifications module (L6b), and commits all of it with the tracking item in one `DocumentStore.transact`. No decider names a table, a queue or a provider.
 import type { MarkedDecision } from "../ci-evidence/tracking.js";
-import type { Autonomy, CodeMilestone, MergeTrackingItem, OrgId, TransactItem, WorkflowSnapshot } from "@agentx/contracts";
+import type { Autonomy, BaseBranchState, CodeMilestone, MergeTrackingItem, OrgId, TransactItem, WorkflowSnapshot } from "@agentx/contracts";
 
 /** The slots, in the order the pass tries them: a conflict, then failing CI, then feedback, then a branch sync. */
 export const MERGE_ACTION_ORDER = ["conflict", "ci_fix", "feedback", "sync"] as const;
@@ -70,6 +70,18 @@ export interface MergeActionContext {
   readJobLog?: ((jobId: string) => Promise<string | undefined>) | undefined;
   /** The host itself calls the branch `behind`, which it does only for a base that requires up-to-date branches: a branch a commit behind a base that does not care is not. */
   behindRequired?: boolean | undefined;
+  /** PR-SYNC-1: the repository as the code host keys it (the running-update index is kept under it). Absent: no running-update row is written and none is counted. */
+  repositoryKey?: string | undefined;
+  /** PR-SYNC-1: when a PERSON last touched the pull request (ms): a comment, review, push, or opening the task page; a bot never counts. Undefined: not known, which is not idle. */
+  humanActivityAt?: number | undefined;
+  /** PR-SYNC-1 round 2: when a person last asked for an update (the Merge press), ms. A standing ask is served by every automatic wait, and by "suggest". */
+  syncAskedAt?: number | undefined;
+  /** PR-SYNC-1 round 2: when the line saying a hold was first said on this task (ms), or undefined when it was not said yet: the clock the bounded waits end by, and what keeps a hold from being said twice. */
+  holdSaidAt?: ((kind: "fixing" | "stuck", n: number) => Promise<number | undefined>) | undefined;
+  /** PR-SYNC-1: reads the base branch's head, checks and merge queue once (memoised), only when a sync is about to start. Undefined, or a read that fails: the base is not known, and nothing is merged into the branch. */
+  readBase?: (() => Promise<BaseBranchState | undefined>) | undefined;
+  /** PR-SYNC-1: how many other tasks have an update running in this repository now (read only when a sync is about to start). Absent: none counted. */
+  countRunningSyncs?: (() => Promise<number>) | undefined;
   log?: ((event: string, fields: Record<string, unknown>) => void) | undefined;
   /** The attribute the document store sweeps for expiry (`DocumentStore.ttlAttribute`); the rows a decider writes carry their expiry under it. Absent: the scheme default. */
   ttlAttribute?: string | undefined;

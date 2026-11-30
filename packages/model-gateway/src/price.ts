@@ -40,7 +40,7 @@ function validDerived(value: unknown): boolean {
     return b !== undefined && (b.aboveTokens === 0 || CONTEXT_THRESHOLDS.some((n) => n === b.aboveTokens)) && (i === 0 || Number(record(all[i - 1])?.aboveTokens) < Number(b.aboveTokens)) && Array.isArray(b.keys) && b.keys.length <= RATE_KEYS.length && new Set(b.keys).size === b.keys.length && b.keys.every((key: unknown) => RATE_KEYS.some((k) => k === key));
   });
 }
-export { resolvePrice } from "./price-sanity.js";
+export { resolvePrice, typedResolvedPrice } from "./price-sanity.js";
 
 /**
  * Two rows for one call (Vertex: the AI Studio row and the Vertex row of the same model): the dearer rate per component, each

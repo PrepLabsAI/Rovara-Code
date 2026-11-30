@@ -266,6 +266,22 @@ export const MERGEABLE_STATES = ["clean", "conflicted", "behind", "blocked", "un
 export const MergeableStateSchema = z.enum(MERGEABLE_STATES);
 export type MergeableState = z.infer<typeof MergeableStateSchema>;
 
+/**
+ * PR-SYNC-1: how a base branch is doing, read before Rovara merges it into a pull request. `checks` is the verdict of the checks the branch requires (`checksBasis: required`), or of every check on its head commit when the host does not say which are required: `passing`, `failing` (any failed or
+ * timed out), `pending` (any still running or not reported yet), `action_required` (a run waits for someone to approve it), `none` (the head has no checks at all) or `unknown` (the host could not tell). `committedAt` is when that head commit was made (the branch is quiet since then).
+ * `mergeQueue` is whether the branch merges through the host's merge queue (undefined: not known).
+ */
+export const BASE_BRANCH_CHECKS = ["passing", "failing", "pending", "action_required", "none", "unknown"] as const;
+export const BaseBranchStateSchema = z.object({
+  headRevision: RevisionSchema,
+  committedAt: ISO_TIME.optional(),
+  checks: z.enum(BASE_BRANCH_CHECKS),
+  /** Which checks `checks` is the verdict of: the ones the branch REQUIRES (when the host says which), or every check on the head. Absent: every check. */
+  checksBasis: z.enum(["required", "all"]).optional(),
+  mergeQueue: z.boolean().optional(),
+}).strict();
+export type BaseBranchState = z.infer<typeof BaseBranchStateSchema>;
+
 export const ChangeRequestStatusSchema = z.object({
   id: ExternalIdSchema,
   state: ChangeRequestStateSchema,
@@ -605,6 +621,8 @@ export interface CodeHost {
   branchHead(repository: RepositoryRef, branch: string, scope: HostScope): Promise<string>;
   /** P6: the head of an ordinary branch (a default or base branch), not only Rovara's own working branches. Throws when the branch does not exist. */
   baseBranchHead(repository: RepositoryRef, branch: string, scope: HostScope): Promise<string>;
+  /** PR-SYNC-1 (optional, add-only, read-only): the base branch's head, when it was committed, how its checks stand and whether it uses a merge queue. A host that cannot answer leaves it out or THROWS: the caller reads that as "not known" and does not update a branch on a guess. */
+  baseBranchState?(repository: RepositoryRef, branch: string, scope: HostScope, budget?: ReadBudget): Promise<BaseBranchState>;
   /** P6: the revisions a revision builds on (its parents): one for an ordinary commit, two for a merge, none for a root. Throws when the revision does not exist. */
   commitParents(repository: RepositoryRef, revision: string, scope: HostScope): Promise<string[]>;
   /**

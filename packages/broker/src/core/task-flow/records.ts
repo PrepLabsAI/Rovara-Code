@@ -278,6 +278,8 @@ export interface DispatchRowRecord {
   deferredSince?: string;
   /** A `base-merged` AUTOFIX row: when admission granted its start, so a look that comes after a start that did not finish does not ask for a second allowance. */
   admittedAt?: string;
+  /** An AUTOFIX row: when the task's spend first could not be read (a run had just ended); the wait is capped from here. */
+  spendDeferredSince?: string;
 }
 
 /** A record as the store keeps it: plain JSON, with undefined fields dropped. */

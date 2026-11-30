@@ -8,21 +8,6 @@
   "contracts/shared/eval-authority-developer-id.v1.json": [
     "shared"
   ],
-  "contracts/shared/model-gateway-product-ai.v1.json": [
-    "shared"
-  ],
-  "contracts/shared/model-gateway-product-anthropic.v1.json": [
-    "shared"
-  ],
-  "contracts/shared/model-gateway-product-bedrock.v2.json": [
-    "shared"
-  ],
-  "contracts/shared/model-gateway-product-openai.v1.json": [
-    "shared"
-  ],
-  "contracts/shared/model-gateway-product-vertex.v1.json": [
-    "shared"
-  ],
   "contracts/shared/model-gateway-token.v1.json": [
     "shared"
   ],

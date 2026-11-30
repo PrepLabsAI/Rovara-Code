@@ -9,7 +9,7 @@
 // The client holds the rest (see the rules on `GitHubCodeHostProvider`): tenant binding, least-privilege tokens, no redirects.
 import {
   WORKING_BRANCH_PATTERN, agentXError, hostRateLimitRetryAt, ChangeRequestInputSchema, EvalWrapperPullRequestInputSchema, DeploymentStatusReadSchema, RecentCommitsReadSchema, type RecentCommitsRead, ChangeRequestUpdateSchema, HostScopeSchema,
-  type BranchPage, type CommitActivityRead, type DirectoryRead, type RepositoryTreeRead, type TreeEntry, type TreeEntryKind, type DeploymentStatusRead, type CodeOwnersRead, type CommitChanges, type CompareChanges, type PageBudget, type PathKind, type ChangeRequestDetails, type ChangeRequestFeedback, type ChangeRequestFilesPage, type ChangeRequestInput, type ChangeRequestReconciled, type ChangeRequestRef,
+  type BaseBranchState, type BranchPage, type CommitActivityRead, type DirectoryRead, type RepositoryTreeRead, type TreeEntry, type TreeEntryKind, type DeploymentStatusRead, type CodeOwnersRead, type CommitChanges, type CompareChanges, type PageBudget, type PathKind, type ChangeRequestDetails, type ChangeRequestFeedback, type ChangeRequestFilesPage, type ChangeRequestInput, type ChangeRequestReconciled, type ChangeRequestRef,
   type ChangeRequestStatus, type ChangeRequestUpdate, type EvalWrapperPullRequestHost, type CodeHost, type CodeHostCapabilities, type GitAccess, type GitCredential, type HostAccount, type HostScope,
   type HostCommentsPage, type HostStanding, type MergeMethod, type MergeObservation, type MergeResult, type ReadBudget, type RepositoryIdentity, type RepositoryRef, type SummaryCheckPost,
 } from "@agentx/contracts";
@@ -59,6 +59,13 @@ function checkedScope(scope: HostScope): HostScope {
   const parsed = HostScopeSchema.safeParse(scope);
   if (!parsed.success) throw agentXError("CONFIG_INVALID", "the plug-in call has no valid scope");
   return parsed.data;
+}
+
+/** PR-SYNC-1: the base branch's state, only where the provider can tell; a host without it leaves the base unknown, and nothing is merged into a branch on a guess. */
+function baseBranchStateOf(provider: GitHubCodeHostProvider): Pick<CodeHost, "baseBranchState"> {
+  const read = typeof provider.getBaseBranchState === "function" ? provider.getBaseBranchState.bind(provider) : undefined;
+  if (read === undefined) return {};
+  return { async baseBranchState(repository: RepositoryRef, branch: string, scope: HostScope, budget?: ReadBudget): Promise<BaseBranchState> { return read(repository.url, branch, checkedScope(scope), budget); } };
 }
 
 export function githubCodeHost(provider: GitHubCodeHostProvider, options: GitHubCodeHostOptions): CodeHost {
@@ -148,6 +155,8 @@ export function githubCodeHost(provider: GitHubCodeHostProvider, options: GitHub
     async baseBranchHead(repository: RepositoryRef, branch: string, scope: HostScope): Promise<string> {
       return provider.getDefaultBranchHead(repository.url, branch, checkedScope(scope));
     },
+
+    ...baseBranchStateOf(provider),
 
     async commitParents(repository: RepositoryRef, revision: string, scope: HostScope): Promise<string[]> {
       return provider.getCommitParents(repository.url, revision, checkedScope(scope));

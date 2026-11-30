@@ -94,7 +94,9 @@ describe("product key store: write-only, sealed, revisioned", () => {
     const kit = storeKit();
     expect(await code(kit.store.connect({ ...change(COMPANY, 0, maintainer), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("forbidden");
     expect(await code(kit.store.setCeiling({ ...change(COMPANY, 0, maintainer), ceiling: { taskMicros: 1 } }))).toBe("forbidden");
-    expect(await code(kit.store.connect({ ...change(COMPANY, 0, admin), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("ok");
+    expect(await code(kit.store.connect({ ...change(COMPANY, 0, admin), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("invalid"); // V3-3: the company document is Bedrock only
+    expect(await code(kit.store.connect({ ...change("_learning", 0, maintainer), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("forbidden");
+    expect(await code(kit.store.connect({ ...change("_learning", 0, admin), sourceId: "src_co", provider: "gemini", key: geminiKey() }))).toBe("ok");
   });
   it("the company ceiling clamps project caps (DEC 157)", async () => {
     const kit = await connected();

@@ -15,6 +15,7 @@ import {
   TRACKING_REQUESTS_BASE,
   TRACKING_REQUESTS_PER_EXTRA_PR,
   CI_STATE_WORDS,
+  NO_CI_OWN_CHECKS_WORDS,
   CodeMilestoneSchema,
   agentXError,
   codeMilestoneKey,
@@ -45,6 +46,7 @@ import {
   MERGE_ACTION_ORDER, type FailingCheck, type MergeActionContext, type MergeActionDecider, type MergeActionRequest, type MergeActionSlot, type MergeDispatchKind, type RegisterMergeActionDecider,
 } from "../branch-sync/merge-action.js";
 import { noteBranchHead } from "../branch-sync/branch-writers.js";
+import { branchSyncFacts } from "../branch-sync/sync-facts.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 import { judgeProofHold, type ProofHoldSource } from "./proof-hold.js";
 import { ownCheckSourceOf, readVerdict, stopSummaryChecks, syncSummaryCheck, type SummaryCheckSource } from "./summary-check.js";
@@ -106,15 +108,19 @@ export type TrackedTask = MergeTask;
 
 /**
  * TE-B2: the project's real-check mode (the four stage presets of the testing plan; TE-D2/TE-D3 store them). Until they do, a project has `DEFAULT_CI_MODE`, today's version 2 behaviour. Only `sandbox_only`
- * (the project does not rely on its CI) lets a pull request with no CI, or whose CI cannot be read, be marked ready.
+ * (the project does not rely on its CI) lets a pull request whose CI cannot be read be marked ready; a pull request with no CI at all is marked ready in every mode (`ciAllowsReady`).
  */
 export type ProjectCiMode = "sandbox_only" | "their_ci_watch" | "their_ci_fix" | "rovara_real_run";
 export const DEFAULT_CI_MODE: ProjectCiMode = "their_ci_fix";
 
-/** Whether the checks allow taking a draft out of draft. "No CI" is never read as a pass: it allows ready only where the project's mode says it does not rely on CI. */
+/**
+ * Whether the checks allow taking a draft out of draft. "No CI" is never read as a CI pass, but where the repository has no CI at all there is nothing to wait for: Rovara's own checks and reviews are what there is, so
+ * Rovara takes the draft out of draft itself in every mode (MARK-READY, owner 2026-11-30; `readCi` reads "none" only when nothing ever reported, the head defines no workflow and the base requires no check). Checks that could not be read
+ * are not "no CI": only a project that does not rely on its CI (`sandbox_only`) takes the draft out of draft then.
+ */
 export function ciAllowsReady(ci: MergeTrackingItem["ci"], mode: ProjectCiMode): boolean {
-  if (ci === "passing") return true;
-  if (ci === "none" || ci === "unreadable") return mode === "sandbox_only";
+  if (ci === "passing" || ci === "none") return true;
+  if (ci === "unreadable") return mode === "sandbox_only";
   return false;
 }
 /**
@@ -570,6 +576,35 @@ const isAgentXError = (error: unknown): error is AgentXError => error instanceof
 /** One line for a milestone or a session: no @-mentions, no control characters. */
 const inertLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}@]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 200);
 
+/** What the "ready for review" line says of the CI when there is none to name (or it could not be read). */
+const readyCiWords = (ci: MergeTrackingItem["ci"]): string => (ci === "none" ? ` ${NO_CI_OWN_CHECKS_WORDS}` : ci === "unreadable" ? ` ${CI_STATE_WORDS.unreadable}.` : "");
+
+/**
+ * The autonomy the deciders run under for this task (the frozen recipe's with its digest, else the host's, else `prepare`). Round 3 (review F2): a setting that cannot be read fails closed for THIS decision only: the deciders
+ * run as at `suggest` (no paid work; a conflict or a CI fix is asked about), it is logged, and the rest of the pass (the item, the approvals, the CI state, a merge on GitHub, the feedback card) goes on.
+ */
+async function autonomyBoundTo(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">, task: TrackedTask): Promise<{ autonomy: Autonomy; recipeDigest?: string | undefined }> {
+  try {
+    return deps.autonomyBinding !== undefined ? await deps.autonomyBinding(task) : { autonomy: await (deps.autonomy?.(task) ?? "prepare") };
+  } catch (error) {
+    deps.log?.("merge_tracking.autonomy_unreadable", { taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return { autonomy: "suggest" };
+  }
+}
+
+/** MARK-READY: whether the project's autonomy lets Rovara take a no-CI draft out of draft itself (`applies`: this is that case, else nothing is asked): never at "suggest", and never when the autonomy cannot be read (`prepare` when the host gives no reader). */
+async function autonomyAllowsReady(deps: Pick<MergeTrackingDependencies, "autonomy" | "autonomyBinding" | "log">, task: TrackedTask, applies: boolean): Promise<boolean> {
+  if (!applies) return true;
+  try {
+    const autonomy = deps.autonomyBinding !== undefined ? (await deps.autonomyBinding(task)).autonomy : await (deps.autonomy?.(task) ?? "prepare");
+    if (autonomy === "suggest") deps.log?.("merge_tracking.ready_held_autonomy", { taskId: task.taskId });
+    return autonomy !== "suggest";
+  } catch {
+    deps.log?.("merge_tracking.ready_held_autonomy", { taskId: task.taskId, unreadable: true });
+    return false;
+  }
+}
+
 /**
  * Follows every pull request of the task once: reads GitHub, keeps the tracking items, marks a draft ready for review and asks for the project's reviewers, and runs
  * `nextMergeAction`. Returns `gone` for a task that is closed, finished, not tracked or has no org, `changed` when an item or the workflow was written, else `unchanged`.
@@ -771,7 +806,9 @@ async function trackOne(
   const wantsReadyOtherwise = status.state === "open" && early.readyAt === undefined && early.headByRovara
     // A draft is taken out of draft only where the mode allows it; a pull request that is not a draft (the host refuses drafts, or a person marked it ready) cannot be kept back, so it gets its reviewers on passing CI or no CI.
     && (status.draft ? ciAllowsReady(ci.ci, ciMode) : ciAllowsMerge(ci.ci))
-    && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING";
+    && task.workflow.stage === "WAIT_FOR_MERGE" && task.workflow.state === "WAITING"
+    // MARK-READY: no CI at all, so Rovara's own checks are all there is. Where a project's autonomy is "suggest" (or cannot be read) Rovara does not take such a draft out of draft: a person does.
+    && await autonomyAllowsReady(deps, task, status.draft && ci.ci === "none" && ciMode !== "sandbox_only");
   // A change that grew to risky stays a draft until a person keeps it and the risky reviews pass: it is not marked ready, and one a person marked ready on the code host is noted (it cannot be undone from here).
   // A task that skipped planning is also held until its tier, its reviewer's questions and any grown review are on the record for the head the host shows (never ready on a stale or untiered head).
   const scopeHeld = deps.readyHold === undefined ? false : await deps.readyHold(task, { repositoryId: pullRequest.repositoryId, headSha: status.headRevision }).catch(() => true);
@@ -927,19 +964,22 @@ async function trackOne(
     const readLog = runner === undefined ? undefined : (jobId: string) => runner.logTail(
       { kind: "change-request", ref }, status.checks.find((check) => check.runId === jobId) ?? { name: "job", state: "completed", conclusion: "failure", required: false, url: "", runId: jobId }, scope, budget,
     );
-    const bound = deps.autonomyBinding !== undefined ? await deps.autonomyBinding(task) : { autonomy: await (deps.autonomy?.(task) ?? "prepare") };
+    const bound = await autonomyBoundTo(deps, task);
     const recipeDigest = bound.recipeDigest;
     // MR4: while this pull request's CI is failing, which repositories it depends on have not merged (only read then: the facts are not consulted for a pull request whose checks are not failing).
     const deciding = unchanged && current !== undefined ? current : nextItem;
     const ciWaitsFor = deciding.ci === "failing" ? await providersWaitingFor(deps, task, pullRequest.repositoryId) : [];
     if (ciWaitsFor.length > 0) noteCiWaits(deps, task, pullRequest.number, status.headRevision);
     let ranOut = false;
+    // PR-SYNC-1: what the branch-sync rules need beyond the item (lazy readers; nothing for a branch that is neither behind nor conflicted).
+    const syncFacts = await branchSyncFacts({ store: deps.store, orgId: task.orgId, taskId: task.taskId, repositoryKey, repository: { url }, branch: deciding.branch, baseBranch: deciding.baseBranch, codeHost, scope, budget, reviews: status.reviews, now });
     const decision = await nextMergeAction(deciding, task.workflow, bound.autonomy, now, {
       ...(ciWaitsFor.length === 0 ? {} : { ciWaitsFor }),
       ...(deps.store.ttlAttribute === undefined ? {} : { ttlAttribute: deps.store.ttlAttribute }), orgId: task.orgId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }),
       repositoryId: pullRequest.repositoryId, pullRequestNumber: pullRequest.number, pullRequestUrl: pullRequest.url, headSha: status.headRevision,
       failing: pipeline === undefined ? ci.failingDetails : pipeline.failing(ci.failingDetails), ...(pipeline?.decision === undefined ? {} : { marked: pipeline.decision }),
       behindRequired: status.mergeableState === "behind",
+      ...syncFacts,
       ...(readLog === undefined ? {} : { readJobLog: readLog }),
       ...(deps.log === undefined ? {} : { log: (event: string, fields: Record<string, unknown>) => deps.log?.(event, fields) }),
       standingOf: (login, repositoryId) => standingOn(repositoryId, login),
@@ -976,7 +1016,7 @@ async function trackOne(
     if (justReady) {
       const read = await readVerdict(deps.verdict, { task, repositoryId: pullRequest.repositoryId, number: pullRequest.number, headSha: status.headRevision });
       const index = Math.max(0, (task.workflow.pullRequests ?? []).findIndex((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number));
-      const readyText = `Rovara marked ${inertLine(pullRequest.repositoryId)} pull request ${String(pullRequest.number)} ready for review.${ci.ci === "none" || ci.ci === "unreadable" ? ` ${CI_STATE_WORDS[ci.ci]}.` : ""}${markedAnyway ? " It was held for its change proof and a person marked it ready anyway." : ""}`;
+      const readyText = `Rovara marked ${inertLine(pullRequest.repositoryId)} pull request ${String(pullRequest.number)} ready for review.${readyCiWords(ci.ci)}${markedAnyway ? " It was held for its change proof and a person marked it ready anyway." : ""}`;
       // The heading (fixed words and counts) goes in only when the milestone's own schema takes it, so words can never stop a pull request from being marked ready.
       const heading = read !== undefined && CodeMilestoneSchema.shape.verdict.safeParse(read.heading).success && `${readyText} ${read.heading}.`.length <= 500 ? read.heading : undefined;
       const readyBase = heading === undefined ? readyText : `${readyText} ${heading}.`;

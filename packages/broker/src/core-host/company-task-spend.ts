@@ -25,6 +25,12 @@ import { runIsBooked } from "./hosted-modules.js";
 /** The one sentence a refused read throws (fixed words: never the task, the company, the figures or the cause). */
 export const TASK_SPEND_UNKNOWN = "the task's spend could not be read";
 
+/** The refusal of a spend read, with why (a `TaskSpendRefusal`): `run_unreported` is the only one that passes by itself (a run that just ended has not booked its usage yet). Callers read `reason`, never the message. */
+export class TaskSpendUnknownError extends Error {
+  readonly reason: TaskSpendRefusal;
+  constructor(reason: TaskSpendRefusal) { super(TASK_SPEND_UNKNOWN); this.name = "TaskSpendUnknownError"; this.reason = reason; }
+}
+
 /** Why a read refused, in fixed words, for the host's log. */
 export type TaskSpendRefusal = "bad_task_id" | "not_recorded" | "other_owner" | "unreadable_figures" | "unpriced_usage" | "other_currency" | "run_unreported" | "storage_unavailable";
 
@@ -129,7 +135,7 @@ export function createCompanyTaskSpend(options: CompanyTaskSpendOptions): (taskI
   const refuse = (reason: TaskSpendRefusal): never => {
     // A log that fails (throws, or answers a promise that fails) changes nothing about the answer.
     try { void Promise.resolve(options.refused?.(reason)).catch(() => undefined); } catch { /* ignored */ }
-    throw new Error(TASK_SPEND_UNKNOWN);
+    throw new TaskSpendUnknownError(reason);
   };
   return async (taskId) => {
     if (typeof taskId !== "string" || !TASK_ID.test(taskId)) return refuse("bad_task_id");
