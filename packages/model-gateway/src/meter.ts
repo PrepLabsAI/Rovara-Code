@@ -1,4 +1,4 @@
-import { validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop } from "./source-stop.js";
+import { openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, stoppedBy, validClear, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -260,7 +260,7 @@ export class InMemoryMeter implements Meter {
     const items = targets(scope, caps, month, this.combinedCompanyRow);
     // Existing spend-row kind, reserved non-task key: source quarantine survives month/task changes.
     // Review clears this row's sticky overrun explicitly; key rotation does not clear it.
-    if (input.charge?.receipt.model.provider === "openrouter") items.push({ key: JSON.stringify([scope.iss, scope.cid, "task", "", "openrouter", input.charge.receipt.source.id]), item: "task", cap: undefined });
+    if (input.charge?.receipt.model.provider === "openrouter") items.push({ key: JSON.stringify([scope.iss, scope.cid, ...openRouterRowParts(input.routeClass, scope.pid, input.charge.receipt.source.id)]), item: "task", cap: undefined });
     for (let attempt = 0; attempt < 3; attempt++) {
       if (this.conflict()) continue;
       const sourceKey = customerSource === undefined ? undefined : this.#sourceKey(scope.iss, scope.cid, customerSource);

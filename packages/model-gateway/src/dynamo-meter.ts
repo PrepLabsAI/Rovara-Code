@@ -1,4 +1,4 @@
-import { validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, stoppedBy, readSourceStop, validClear, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop } from "./source-stop.js";
+import { openRouterRowParts, validRouteClass, validCustomerSource, receiptCustomerSource, sourceStopKey, stoppedBy, readSourceStop, validClear, type RouteClass, type CustomerSource, type SourceStop, type ClearSourceStop } from "./source-stop.js";
 import { validProvisionalContext, historyOutput, neverConfirmedReceipt, provisionalEstimate, USAGE_WAIT_MS, type ProvisionalContext, type ProvisionalEstimate } from "./provisional.js";
 import { chargeValue, chargeReceiptContent, type ApplyChargeResult, type ChargeReceiptV1, type SettleV2 } from "./charge-receipt.js";
 import { checkReceiptScope, estimatedReceipt, readSettlementReceipt, receiptIdentity, receiptRevision } from "./charge-settlement.js";
@@ -257,7 +257,7 @@ export class DynamoMeter implements Meter {
     const month = this.#month();
     const items = targetsFor(scope, caps, month, this.combinedCompanyRow);
     // Existing ROW/task kind with a reserved key tuple, no monthly suffix or TTL.
-    if (input.charge?.receipt.model.provider === "openrouter") items.push({ sk: `ROW#${JSON.stringify(["task", "", "openrouter", input.charge.receipt.source.id])}`, item: "task" });
+    if (input.charge?.receipt.model.provider === "openrouter") items.push({ sk: `ROW#${JSON.stringify(openRouterRowParts(input.routeClass, scope.pid, input.charge.receipt.source.id))}`, item: "task" });
     const id = input.charge?.receipt.callId ?? randomUUID();
     if (input.charge !== undefined) {
       try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, id, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(id) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }

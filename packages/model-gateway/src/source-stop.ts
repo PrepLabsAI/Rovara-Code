@@ -8,6 +8,14 @@ export type RouteClass = "product" | "agent";
 /** `legacy` explicitly selects the pre-migration, class-less stop for operator clear only. */
 export type ClearRouteClass = RouteClass | "legacy";
 export const validRouteClass = (value: unknown): value is RouteClass => value === "product" || value === "agent";
+/**
+ * The tuple of the sticky-overrun sentinel row an OpenRouter hold adds (a reserved key of the spend-row kind "task"). The company's CODING source
+ * (agent class) is one source for the whole company, so its row stays company-wide and byte-identical to before. A PRODUCT-class source is the
+ * project's own (PRODUCT-AI S4: every project's source id is `src_openrouter`), so its row carries the project: one project's sticky stop never
+ * stops another's.
+ */
+export const openRouterRowParts = (routeClass: RouteClass | undefined, pid: string, sourceId: string): string[] =>
+  routeClass === "product" ? ["task", "", "openrouter", sourceId, pid] : ["task", "", "openrouter", sourceId];
 export const sourceStopKey = (source: CustomerSource, routeClass?: RouteClass): string => `SOURCESTOP#${source}${routeClass === undefined ? "" : `#${routeClass}`}`;
 export interface SourceStop {
   routeClass?: RouteClass; source: CustomerSource; stopped: boolean; stopId?: string; stoppedAt?: number; callId?: string; costMicros?: number; heldMicros?: number; inFlight?: string;

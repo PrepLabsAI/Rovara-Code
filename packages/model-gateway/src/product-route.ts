@@ -116,8 +116,8 @@ function chargeSourceOf(wire: ProductWire | undefined, resolution: ProductSource
   if (wire !== undefined) return resolution === undefined ? undefined : own(resolution.sourceId, wire.label, wire.priced, resolution.versionId);
   return bedrockRow === undefined ? undefined : own(bedrockRow.sourceId, "Product Bedrock", "bedrock", bedrockRow.versionId);
 }
-/** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and, except Bedrock's older company link (removed with the store's `link`, S4), this project's own. */
-const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || (provider !== "bedrock" && resolution.owner !== project);
+/** Company coding keys are NEVER borrowed (owner 2026-11-29): a resolved source must be this provider's and this project's own (the store's `resolve` returns nothing else since S4; this is the second lock). */
+const notTheProjectsOwn = (resolution: ProductSourceResolution, provider: ProductProvider, project: string): boolean => resolution.provider !== provider || resolution.owner !== project;
 /** A provider's non-2xx answer other than a refused key (401/403) and Bedrock's own: nothing generated costs nothing; an overload or an unknown failure after the send is charged as for every provider. */
 function plainFailure(provider: ProductProvider, status: number, body: Uint8Array | undefined): { charged: boolean; refusal: RouteRefusal } {
   const free = (refusal: RouteRefusal) => ({ charged: false, refusal });
@@ -179,7 +179,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   options.evalStages?.bind({
     meter: options.meter,
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },
-    // A project with any served source counts: its own key or role (a Bedrock link to the company's saved role still resolves until S4: resolve answers a link only while the company's source is current).
+    // A project with any served source counts: its own key or role (the store resolves only the project's own source; an old link record reads as not set up, PRODUCT-AI S4).
     connected: async (claims) => { for (const provider of served) if ((await options.keys.resolve(claims.iss, claims.cid, claims.pid, provider)) !== undefined) return true; return false; },
     blocked: (claims) => options.overrun.isBlocked(claims.iss, claims.cid, claims.tid),
     block: (claims) => options.overrun.block(claims.iss, claims.cid, claims.tid),
@@ -296,8 +296,8 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
           } catch { return unavailable; }
           if (resolution === undefined) return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP };
           // Company coding keys are NEVER borrowed (owner 2026-11-29): a source that is not this project's own (another owner, such as the company's
-          // `_learning` or `_company` documents) or is another provider's is answered as "nothing connected", and its key is never opened. Bedrock's
-          // company link is the one older path, removed with the store's `link` (S4).
+          // `_learning` or `_company` documents) or is another provider's is answered as "nothing connected", and its key is never opened (the store's `resolve`
+          // already answers only the project's own source since S4; this is the second lock).
           if (notTheProjectsOwn(resolution, provider, claims.pid)) { resolution = undefined; return { ok: false, status: 404, code: "not_set_up", message: PRODUCT_NOT_SET_UP }; }
           if (scopeId !== undefined && stages !== undefined) {
             // Missing, another company's, another project's or another task's stage: one answer.
