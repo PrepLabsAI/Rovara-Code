@@ -97,7 +97,7 @@ describe("the /v1/app route table", () => {
     // Lead 4 N1: the nightly upkeep switch.
     ["GET", "/v1/app/projects/payments/upkeep", "full"], ["PUT", "/v1/app/projects/payments/upkeep", "full"],
     // L4-EVCI2: the setup card's eval check from the customer's CI (additive: no existing row changed).
-    ["GET", "/v1/app/projects/payments/ci-eval-check", "full"], ["PUT", "/v1/app/projects/payments/ci-eval-check", "full"],
+    ["GET", "/v1/app/projects/payments/ci-eval-check", "full"], ["PUT", "/v1/app/projects/payments/ci-eval-check", "full"], ["POST", "/v1/app/projects/payments/ci-eval-check/approve", "full"],
     // L4-B5: the task's log of questions, answers and decisions (core/task-log/read.ts), for whoever may read the session.
     ["GET", "/v1/app/sessions/s1/log", "tasks:read"],
     // #1589: the task's agent activity (core-host/app/session-activity.ts), for whoever may read the session; missing, hosted Code refused it "route not found" before auth.

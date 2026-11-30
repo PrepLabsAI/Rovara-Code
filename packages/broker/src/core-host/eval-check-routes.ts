@@ -10,12 +10,17 @@
 //     the project's own, keyed by that company AND the project.
 //   - Anyone with no role on the project, another company's project, a missing one and a malformed name all answer the same 404 "project not found". A reader's change is 403 in fixed words.
 //   - The audit record (naming the person and why they were allowed) is written BEFORE the row: nothing changes when it cannot be written. Refusals are fixed words; nothing a caller sent is echoed.
+//   - Q1 (SETUP-AGENT-REMOVAL): `POST .../ci-eval-check/approve { requestId, report, selection, paths, seen }` is the one way left to approve an eval's spend (core/eval-plan/eval-check-approval.ts): the same manage standing, the audit record
+//     BEFORE anything is kept, then the existing confirm-and-approve act. It exists only where the install wires `eval` (the approvers point, the bound reservation adapter's cap, the company's code host); otherwise 404.
 //   - Advisory: the check only decides which result Rovara SAYS on its pull requests. It is never a gate, a fix or a payer, so it needs nothing more than the role rule.
-import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId, type Principal } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import type { CiDefinitionReader } from "@agentx/environment";
+import type { EvalDiscoveryConfirmDeps } from "../core/eval-plan/eval-discovery.js";
+import { approveEvalThroughCheck } from "../core/eval-plan/eval-check-approval.js";
+import { approveEvalSpend, type HostedEvalApproval } from "./eval-approval.js";
 import { EVAL_CHECK_WORDS, evalCheckView, setEvalCheck, type EvalCheckCardDeps, type EvalCheckRepository } from "../core/ci-evidence/eval-check-card.js";
 import { EVAL_CHECK_PROJECT } from "../core/ci-evidence/eval-check-setting.js";
 import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
@@ -26,6 +31,15 @@ export interface HostedEvalCheckWiring {
   standing(personId: string, companyId: OrgId, project: string): Promise<SetupRunStanding>;
   /** A read-only view of a repository's workflow files on its default branch, through THIS company's own code host. Undefined (or a throw): this install cannot read them, so nothing can be proposed or confirmed. */
   readerFor(companyId: OrgId, repository: EvalCheckRepository): Promise<CiDefinitionReader | undefined>;
+  /** Q1: what approving an eval's spend needs. Absent: this install cannot approve one (the approve path answers 404). */
+  eval?: {
+    /** The company's approval gate over the approvers point, and its live members. */
+    approval: HostedEvalApproval;
+    /** The monthly cap from the install's bound `eval-reservation` adapter (none: no eval is approved). */
+    monthlyCap?: EvalDiscoveryConfirmDeps["monthlyCap"];
+    /** The company's own code host's read of a whole file at a commit. */
+    readFile?: EvalDiscoveryConfirmDeps["readFile"];
+  } | undefined;
 }
 
 export interface HostedEvalCheckInput {
@@ -40,11 +54,13 @@ export interface HostedEvalCheckInput {
   log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
-const EVAL_CHECK_PATH = /^\/v1\/app\/projects\/([^/]+)\/ci-eval-check$/u;
+const EVAL_CHECK_PATH = /^\/v1\/app\/projects\/([^/]+)\/ci-eval-check(\/approve)?$/u;
+const EVAL_APPROVE_UNAVAILABLE = "Approving an eval's spend isn't available on this install yet.";
 
-/** Whether this method and path is the eval check card's. */
+/** Whether this method and path is the eval check card's (or its approve act). */
 export function isEvalCheckPath(path: string, method: string): boolean {
-  return EVAL_CHECK_PATH.test(path) && (method === "GET" || method === "PUT");
+  const match = EVAL_CHECK_PATH.exec(path);
+  return match !== null && (match[2] === undefined ? method === "GET" || method === "PUT" : method === "POST");
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
@@ -62,6 +78,14 @@ const auditChoice = (check: { name: string; source?: string | undefined } | unde
 
 const isManage = (standing: SetupRunStanding): standing is Extract<SetupRunStanding, { access: "manage" }> =>
   standingMay(standing, "project.manage");
+
+async function recordAudit(input: HostedEvalCheckInput, event: { action: string; eventId: string; project: string; details: Record<string, unknown> }): Promise<void> {
+  const record: AuditEvent = {
+    eventId: event.eventId, companyId: input.companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: input.principal.personId },
+    action: event.action, subject: { type: "project", id: event.project }, details: event.details,
+  };
+  await input.audit.record(record);
+}
 
 /** One request on the hosted eval-check path (`isEvalCheckPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise<BrokerResponse> {
@@ -87,6 +111,22 @@ export async function routeHostedEvalCheck(input: HostedEvalCheckInput): Promise
       readerFor: async (repository) => { try { return await wiring.readerFor(companyId, repository); } catch { return undefined; } },
       ...(input.log === undefined ? {} : { log: (event, fields) => input.log?.({ event, ...fields }) }),
     };
+    if (match[2] !== undefined) {
+      // Q1: confirm and approve an eval in one act. The audit record first; the confirm reads the person's live role again and the broker works the dollars out itself.
+      const approval = wiring.eval;
+      if (approval === undefined) throw agentXError("NOT_FOUND", EVAL_APPROVE_UNAVAILABLE);
+      if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);
+      const raw = bodyOf(input.request);
+      const requestId = typeof (raw as { requestId?: unknown })?.requestId === "string" ? (raw as { requestId: string }).requestId : "";
+      await recordAudit(input, { action: "eval.approve_requested", eventId: `eval.approve:${companyId}:${project}:${personId}:${requestId || String(input.now())}`, project, details: { project, basis: standing.basis, requestId } });
+      const answer = await approveEvalThroughCheck({
+        store: flow.store, companyId, now: input.now, members: approval.approval.evalMembers, monthlyCap: approval.monthlyCap, readFile: approval.readFile,
+        latest: async (name) => await flow.projects.latest(name),
+        approve: (offer, principal) => approveEvalSpend(approval.approval, companyId, project, offer, principal),
+        ...(input.log === undefined ? {} : { log: (entry) => input.log?.({ ...entry }) }),
+      }, project, raw, input.principal as Principal);
+      return json(200, { project, state: answer.evalSpend?.state, ...(answer.evalSpend?.card === undefined ? {} : { perPr: answer.evalSpend.card.perPr, monthly: answer.evalSpend.card.monthly, carried: answer.evalSpend.card.carried === true }) });
+    }
     if (input.request.method === "GET") return json(200, await evalCheckView(deps, { project, canManage: isManage(standing), repositories }));
     if (input.request.method !== "PUT") throw routeNotServed();
     if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);

@@ -75,6 +75,8 @@ import type { CiReporting } from "../core-host/core-wiring-guard.js";
 import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from "../core-host/dev-routes.js";
 import { SETUP_RUN_NOT_ALLOWED, type SetupRunStanding } from "../core-host/standing.js";
 import { createHostedTestEnvironmentApproval } from "../core-host/test-environment-approval.js";
+import { createHostedEvalApproval } from "../core-host/eval-approval.js";
+import { boundEvalMonthlyCap } from "../core/eval-plan/eval-reservation.js";
 import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
 import { gatewayRunChargesReaderFromEnvironment } from "../core-host/gateway-run-charges-http.js";
@@ -1251,6 +1253,17 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           evalCheck: {
             standing: setupRunStanding,
             readerFor: async (companyId, repository) => companyId !== runtime.companyId ? undefined : ciDefinitionReaderOf(codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }), repository, { orgId: companyId }),
+            // SETUP-AGENT-REMOVAL Q1: approving an eval's spend from the CI eval check. The approvers point's proof for the act, the live members, the cap only from the install's bound `eval-reservation` adapter (none: no eval is
+            // approved), and the broker's own reads of the question files from the company's own code host.
+            eval: {
+              approval: createHostedEvalApproval({
+                flow: runtime.flow.deps, store: runtime.flow.deps.store, approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
+                people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
+              }),
+              ...(boundEvalMonthlyCap(registry) === undefined ? {} : { monthlyCap: boundEvalMonthlyCap(registry)! }),
+              readFile: (repository, path, commit, readOptions) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } })
+                .fileAtRevision({ url: repository.url }, path, commit, { orgId: runtime.companyId }, { timeoutMs: readOptions.timeoutMs, maxBytes: readOptions.maxBytes }),
+            },
           },
           // Audit gap 11b: the project's ticket-sharing settings. The same live standing; the trackers a hosted company's tickets are written back to (Linear, over its own connection: hosted-intake.ts).
           ticketUpdates: { standing: setupRunStanding, trackers: HOSTED_TICKET_TRACKERS },

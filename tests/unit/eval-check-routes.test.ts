@@ -81,9 +81,11 @@ const task = (org: OrgId, project: string) => ({ orgId: org, project });
 const EVALS = { name: "evals", source: ACTIONS };
 
 describe("the path", () => {
-  it("is GET and PUT of one project's ci-eval-check, nothing else", () => {
+  it("is GET and PUT of one project's ci-eval-check, and POST of its approve act, nothing else", () => {
     expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check", "GET")).toBe(true);
     expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check", "PUT")).toBe(true);
+    expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check/approve", "POST")).toBe(true);
+    for (const method of ["GET", "PUT", "DELETE"] as const) expect(isEvalCheckPath("/v1/app/projects/beacon/ci-eval-check/approve", method)).toBe(false);
     for (const [path, method] of [["/v1/app/projects/beacon/ci-eval-check", "POST"], ["/v1/app/projects/beacon/ci-eval-check", "DELETE"], ["/v1/app/projects/beacon/ci-eval-check/x", "GET"], ["/v1/app/projects/beacon/ci-eval-checks", "GET"], ["/v1/app/projects/a/b/ci-eval-check", "GET"]] as const) expect(isEvalCheckPath(path, method), `${method} ${path}`).toBe(false);
   });
 });

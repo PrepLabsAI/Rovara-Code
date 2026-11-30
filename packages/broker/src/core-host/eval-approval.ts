@@ -2,9 +2,9 @@
 // (eval-spend.ts `roleFor`: a company owner or admin, or the project's maintainer), read from the person's LIVE membership and project grant inside the decision. The proof is the hosted approvers point's one
 // method, a proof of this one act (hosted-approvers.ts `issueEvalSpendApprovalProof`), bound to the company, the person, the request id, the revision and digest, the answer and the card `eval_spend:<project>`.
 import type { SessionMembers } from "../core/sessions/access.js";
-import { type AuditSink, type Approvers, type IdentityProvider, type OrgId, type OrgRole, type DocumentStore } from "@agentx/contracts";
-import { createDecisionGate, type Credential, type DecisionGate } from "../core/decisions/approval-gate.js";
-import { createEvalSpendSubject } from "../core/eval-plan/eval-spend.js";
+import { agentXError, type AgentXError, type AuditSink, type Approvers, type IdentityProvider, type OrgId, type OrgRole, type DocumentStore } from "@agentx/contracts";
+import { createDecisionGate, type Credential, type DecisionGate, type GateResult } from "../core/decisions/approval-gate.js";
+import { EVAL_SPEND_KIND, createEvalSpendSubject } from "../core/eval-plan/eval-spend.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { deployedSessionMembers } from "./deployed-decisions.js";
 import { issueEvalSpendApprovalProof, type SetupApprovalProofInput } from "./hosted-approvers.js";
@@ -51,4 +51,37 @@ export function createHostedEvalApproval(options: HostedEvalApprovalOptions): Ho
     ...(options.identity === undefined ? {} : { identity: options.identity }),
   });
   return { gate, evalMembers, issueEval: (act) => issueEvalSpendApprovalProof(options.proofKey, act, options.now().getTime()) };
+}
+
+/** The words when the approvers point cannot issue a proof for the act. */
+export const EVAL_PROOF_UNAVAILABLE = "Your approval could not be proved just now, so nothing was decided. Try again.";
+
+/** A gate's refusal as the route answers it: fixed words (the gate's own), the status by reason. */
+function gateRefusal(result: Extract<GateResult, { status: "refused" }>): AgentXError {
+  switch (result.reason) {
+    case "stale": case "not_waiting": case "not_found": case "link_gone": return agentXError("CHANGE_STALE", result.detail);
+    case "expired": return agentXError("REAUTH_REQUIRED", result.detail);
+    case "proof_already_used": case "request_id_reused": return agentXError("IDEMPOTENCY_CONFLICT", result.detail);
+    case "invalid": case "unsupported": case "invalid_outcome": return agentXError("CONFIG_INVALID", result.detail);
+    default: return agentXError("FORBIDDEN", result.detail);
+  }
+}
+
+/** Approve a project's waiting eval spend item as `principal`: the approvers point's proof for this one act, then the gate (which reads the person's live role again). Throws on any refusal; nothing is approved then. */
+export async function approveEvalSpend(
+  approval: HostedEvalApproval, companyId: OrgId, project: string,
+  act: { requestId: string; revision: number; artifactDigest: string }, principal: { personId: string },
+): Promise<void> {
+  const card = evalSpendCardOf(project, act.artifactDigest);
+  let credential: Credential;
+  try {
+    credential = await approval.issueEval({ companyId, personId: principal.personId, requestId: act.requestId, kind: EVAL_SPEND_KIND, project, revision: act.revision, artifactDigest: act.artifactDigest, outcome: "approve", card });
+  } catch {
+    throw agentXError("FORBIDDEN", EVAL_PROOF_UNAVAILABLE);
+  }
+  const result = await approval.gate.decide({
+    companyId, kind: EVAL_SPEND_KIND, subjectId: project, requestId: act.requestId, outcome: "approve", seen: { revision: act.revision, artifactDigest: act.artifactDigest },
+    credentials: [{ method: credential.method, token: credential.token }], card,
+  });
+  if (result.status === "refused") throw gateRefusal(result);
 }
