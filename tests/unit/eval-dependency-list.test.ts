@@ -1,0 +1,171 @@
+// L4-E12 (E2, DEC 254zzz55 N6): the free dry run's dependency list on the broker's side. It used to arrive through the setup run's callback (`eval_dry_run`, gone with the old run); the writer stays and is called directly here. It is kept once per company and project (the newest run's), is read only at
+// the caller's own company's key, and is shown through the TH1 words. Two-company cases, a fixed-words refusal, and the hosted wiring.
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  EVAL_TEST_SERVICES_OFF_WORDS, EvalDependencyListSchema, evalBlockedReachClause, evalDependencyListToBlockedReach, evalDependencyListWords, type EvalDependencyList,
+} from "@agentx/contracts";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { EVAL_DEPENDENCY_LIST_ENTITY, evalDependencyListKey, evalReachesView, readEvalDependencyList, recordEvalDependencyList } from "../../packages/broker/src/core/eval-plan/eval-dependency-list.js";
+import { setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
+import { workspaceKey, } from "../../packages/broker/src/core/task-flow/keys.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { taskKey } from "../../packages/broker/src/developer/task-records.js";
+import { hostedWorkersRunTestServices } from "../../packages/broker/src/aws/hosted-test-services.js";
+import { testServicesEnabled } from "../../packages/broker/src/core/test-env/test-services-switch.js";
+import { COMPANY_A, COMPANY_B } from "../../packages/testing/src/isolation/two-company.js";
+
+const A = COMPANY_A.orgId;
+const B = COMPANY_B.orgId;
+const project = "demo";
+const NOW = Date.parse("2026-11-18T10:00:00.000Z");
+
+/** The brief's case: a database, an outside host and a missing variable. */
+const LIST: EvalDependencyList = {
+  version: 1, modelCalls: 0, ended: "failed",
+  databases: [{ port: 5432, engine: "postgres" }], hosts: [{ name: "api.vendor.example.test", port: 443 }], envVars: ["STRIPE_API_KEY"],
+};
+
+async function world(companyId: string, store = new MemoryDocumentStore()) {
+  const workspaceId = randomUUID(); const taskId = randomUUID();
+  await store.put({ item: { ...workspaceKey(companyId, workspaceId), entityType: "WORKSPACE", id: workspaceId, companyId } });
+  await store.put({ item: { ...(await workspaceKeys({ store, companyId }, workspaceId)).taskPointerKey(), taskId } });
+  await store.put({ item: { ...taskKey(taskId), taskId, workspaceId, project, companyId, purpose: "setup_agent" } });
+  await store.put({ item: { ...setupAgentKey(companyId, project), entityType: "SETUP_AGENT", taskId } });
+  const operation = { kind: "task", workflowMode: "SETUP_AGENT", status: "RUNNING", workspaceId, companyId };
+  const logs: Array<{ event: string; reason?: string }> = [];
+  // SETUP-AGENT-REMOVAL: the worker's `eval_dry_run` callback kind is gone with the old run; the writer is what is tested, called as the callback used to call it.
+  const callback = (body: { kind: string; list?: unknown }, _op: object = operation, as: string = companyId) => recordEvalDependencyList({ store, now: () => NOW, log: (e) => logs.push(e) }, { orgId: as, project, taskId }, body.list);
+  return { store, taskId, workspaceId, operation, logs, callback };
+}
+
+describe("the contract: the list and its words", () => {
+  it("is strict and bounded: no extra member, a model call claimed, a port out of range, a host that is an address or a path, a variable in lower case (mutant: the schema)", () => {
+    expect(EvalDependencyListSchema.safeParse(LIST).success).toBe(true);
+    for (const bad of [
+      { ...LIST, modelCalls: 1 }, { ...LIST, extra: true }, { ...LIST, version: 2 }, { ...LIST, databases: [{ port: 70_000, engine: "postgres" }] }, { ...LIST, databases: [{ port: 5432, engine: "oracle" }] },
+      { ...LIST, hosts: [{ name: "10.0.0.5" }] }, { ...LIST, hosts: [{ name: "https://a.example.test/x" }] }, { ...LIST, hosts: [{ name: "a".repeat(60) + ".test" }] }, { ...LIST, envVars: ["lower_case"] }, { ...LIST, envVars: ["A B"] },
+      { ...LIST, hosts: Array.from({ length: 17 }, (_, i) => ({ name: `h${String(i)}.example.test` })) }, { ...LIST, envVars: Array.from({ length: 17 }, (_, i) => `VAR_${String(i)}`) }, { ...LIST, ended: "crashed" }, { ...LIST, stoppedEarly: "exited" },
+    ]) expect(EvalDependencyListSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("says it in the TH1 words: the same clause a failed eval gets, then what it needs", () => {
+    const words = evalDependencyListWords(LIST)!;
+    expect(words).toBe("A free dry run of your eval on main found it reaches a database (port 5432) and an outside service (api.vendor.example.test) and needs the variable STRIPE_API_KEY.");
+    // the TH1 clause itself is inside it
+    const blocked = evalDependencyListToBlockedReach(LIST)!;
+    expect(blocked).toEqual({ items: [{ kind: "database", port: 5432 }, { kind: "service", host: "api.vendor.example.test" }] });
+    expect(evalBlockedReachClause(blocked)).toContain("a database (port 5432) and an outside service (api.vendor.example.test)");
+  });
+
+  it("says nothing for an empty list, except that a run which stopped early may be incomplete; says test services are off when they are; a list with more than 3 items says 'among others'", () => {
+    const empty: EvalDependencyList = { version: 1, modelCalls: 0, ended: "finished", databases: [], hosts: [], envVars: [] };
+    expect(evalDependencyListWords(empty)).toBeUndefined();
+    expect(evalDependencyListToBlockedReach(empty)).toBeUndefined();
+    expect(evalDependencyListWords({ ...empty, stoppedEarly: "missing_package", ended: "failed" })).toMatch(/found nothing it reaches\. The dry run stopped early .*may be incomplete\./u);
+    expect(evalDependencyListWords({ ...LIST, servicesOff: true })).toContain(EVAL_TEST_SERVICES_OFF_WORDS);
+    const only = evalDependencyListWords({ ...empty, envVars: ["DATABASE_URL"] });
+    expect(only).toBe("A free dry run of your eval on main found it needs the variable DATABASE_URL.");
+    const many = evalDependencyListToBlockedReach({ ...LIST, hosts: ["a", "b", "c"].map((name) => ({ name: `${name}.example.test` })) })!;
+    expect(many.items).toHaveLength(3);
+    expect(many.more).toBe(true);
+    expect(evalDependencyListWords({ ...LIST, hosts: ["a", "b", "c"].map((name) => ({ name: `${name}.example.test` })) })).toContain("among others");
+  });
+
+  it("never echoes anything but the fixed shapes: a malformed list gives no words", () => {
+    expect(evalDependencyListWords({ ...LIST, hosts: [{ name: "x y" }] })).toBeUndefined();
+    expect(evalDependencyListToBlockedReach({ ...LIST, modelCalls: 3 } as never)).toBeUndefined();
+  });
+});
+
+describe("the list as the old callback kept it", () => {
+  it("keeps the list under the run's company and project, and the newest run's list replaces the older one", async () => {
+    const w = await world(A);
+    expect(await w.callback({ kind: "eval_dry_run", list: LIST })).toEqual({ recorded: true });
+    expect(await readEvalDependencyList({ store: w.store, companyId: A }, project)).toEqual({ taskId: w.taskId, list: LIST });
+    const row = (await w.store.get(evalDependencyListKey(A, project)))!;
+    expect(row).toMatchObject({ entityType: EVAL_DEPENDENCY_LIST_ENTITY, company: A, project, taskId: w.taskId });
+    expect(w.logs).toContainEqual({ event: "eval_dry_run_recorded" });
+    const newer: EvalDependencyList = { ...LIST, databases: [], hosts: [], envVars: ["OTHER_VAR"] };
+    await w.callback({ kind: "eval_dry_run", list: newer });
+    expect((await readEvalDependencyList({ store: w.store, companyId: A }, project))!.list).toEqual(newer);
+  });
+
+  it("refuses an unreadable list and a list that claims a model call, with fixed words (no input echoed) and writes nothing (mutant: the schema check)", async () => {
+    const w = await world(A);
+    for (const bad of [{ canary: "secret-canary" }, { ...LIST, modelCalls: 1 }, { ...LIST, hosts: [{ name: "secret-canary.example.test", port: 99_999 }] }, "text", null]) {
+      const error = await w.callback({ kind: "eval_dry_run", list: bad }).catch((e: unknown) => e) as Error;
+      expect(error).toMatchObject({ code: "CONFIG_INVALID" });
+      expect(error.message).not.toContain("secret-canary");
+    }
+    expect(await w.store.get(evalDependencyListKey(A, project))).toBeUndefined();
+    expect(w.logs.filter((entry) => entry.event === "eval_dry_run_refused").length).toBe(5);
+  });
+});
+
+describe("two companies: the list never crosses", () => {
+
+  it("a row copied into the other company's partition, a relabelled row, a changed project and a row whose list is no longer the contract's shape all read as absent (mutants: the company and project checks)", async () => {
+    const a = await world(A);
+    await a.callback({ kind: "eval_dry_run", list: LIST });
+    const row = (await a.store.get(evalDependencyListKey(A, project)))!;
+    const { pk, sk, ...value } = row; void pk; void sk;
+    // A's row copied under B's key still says it is A's
+    await a.store.put({ item: { ...evalDependencyListKey(B, project), ...value } });
+    expect(await readEvalDependencyList({ store: a.store, companyId: B }, project)).toBeUndefined();
+    // relabelled to B but for another project
+    await a.store.put({ item: { ...evalDependencyListKey(B, project), ...value, company: B, project: "other" } });
+    expect(await readEvalDependencyList({ store: a.store, companyId: B }, project)).toBeUndefined();
+    // a list that is no longer the contract's shape (a model call claimed after the fact)
+    await a.store.put({ item: { ...evalDependencyListKey(A, project), ...value, list: { ...LIST, modelCalls: 2 } as never } });
+    expect(await readEvalDependencyList({ store: a.store, companyId: A }, project)).toBeUndefined();
+    // an unknown member in the row
+    await a.store.put({ item: { ...evalDependencyListKey(A, project), ...value, extra: 1 } });
+    expect(await readEvalDependencyList({ store: a.store, companyId: A }, project)).toBeUndefined();
+  });
+
+  it("a store that fails to read gives nothing, never a throw", async () => {
+    const broken = { get: async () => { throw new Error("down"); } } as never;
+    expect(await readEvalDependencyList({ store: broken, companyId: A }, project)).toBeUndefined();
+  });
+});
+
+
+describe("what a page shows: the TH1 words, and 'test services are off' read from the install NOW", () => {
+  it("`reaches` is this company's only, and the off words follow the switch given (the card that carried it is gone; the view stays until the eval remainder slice)", async () => {
+    const w = await world(A);
+    const b = await world(B, w.store);
+    await w.callback({ kind: "eval_dry_run", list: LIST });
+    const off = await evalReachesView({ store: w.store, companyId: A }, project, { servicesOff: true });
+    expect(off?.words).toContain("a database (port 5432)");
+    expect(off?.words).toContain(EVAL_TEST_SERVICES_OFF_WORDS);
+    expect((await evalReachesView({ store: w.store, companyId: A }, project, { servicesOff: false }))?.words).not.toContain("Test services");
+    expect(await evalReachesView({ store: b.store, companyId: B }, project, { servicesOff: true })).toBeUndefined();
+    expect(await evalReachesView({ store: w.store, companyId: A }, "other-project", { servicesOff: false })).toBeUndefined();
+  });
+});
+
+describe("hosted wiring", () => {
+  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+
+  it("hosted: test services count as off unless the operator set TestServiceImages=mirrored and the switch is on (the same rule that starts them on the workers)", () => {
+    const off = (env: Record<string, string>) => !hostedWorkersRunTestServices(env);
+    expect(off({})).toBe(true);
+    expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "none" })).toBe(true);
+    expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "mirrored" })).toBe(false);
+    expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "mirrored", ROVARA_TEST_SERVICES: "0" })).toBe(true);
+    expect(off({ ROVARA_TEST_SERVICES_HOSTED_IMAGES: "Mirrored" })).toBe(true);
+  });
+
+  it("hosted: the deployed root hands the card that very rule, and the route passes it on (source pins: a root that forgot it would say nothing)", () => {
+    expect(read("packages/broker/src/aws/core-engine-root.ts")).toMatch(/testServicesOff: \(\) => !hostedWorkersRunTestServices\(env\),/u);
+    expect(read("packages/broker/src/core-host/setup-run-routes.ts")).toMatch(/healthRuns: input\.wiring\.eval\.healthRuns, testServicesOff: input\.wiring\.eval\.testServicesOff, now: input\.now/u);
+  });
+
+  it("the install's own switch (testServicesEnabled): on unless turned off or the images are unavailable", () => {
+    expect(testServicesEnabled({})).toBe(true);
+    expect(testServicesEnabled({ ROVARA_TEST_SERVICES: "0" })).toBe(false);
+    expect(testServicesEnabled({ ROVARA_TEST_SERVICES_UNAVAILABLE: "images" })).toBe(false);
+  });
+});
