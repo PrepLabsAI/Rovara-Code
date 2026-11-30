@@ -185,7 +185,7 @@ describe("the events timeline of a core task (the core's log and decisions)", ()
     await withHistory(h);
     const deps = (await h.app.runtimeFor(FAKE_COMPANY)).flow.deps;
     const record = (await deps.store.get(taskKey(h.task.taskId)))!;
-    const workflow = record["workflow"] as Record<string, unknown> & { decisions: Array<Record<string, unknown>> };
+    const workflow = record["workflow"] as Record<string, JsonValue> & { decisions: Array<Record<string, JsonValue>> };
     await deps.store.put({ item: { ...record, workflow: { ...workflow, decisions: [...workflow.decisions, { ...workflow.decisions[0]!, requestId: randomUUID(), reason: "Approved.", at: "2026-11-15T10:05:00.000Z" }] } } });
     const events = ((await h.dev(MAYA, "GET", `/v1/dev/tasks/${h.task.taskId}/events`)).body as { events: Array<{ text: string }> }).events;
     expect(events.map((event) => event.text).slice(-2)).toEqual(["Approved: Looks right.", "Approved"]);
