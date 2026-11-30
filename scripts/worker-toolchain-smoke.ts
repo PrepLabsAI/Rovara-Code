@@ -1,8 +1,7 @@
 #!/usr/bin/env tsx
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
@@ -124,7 +123,8 @@ type Run = (args: string[]) => { status: number | null; output: string };
 
 // ---- the home caches (HOME-CACHES design, section 5): what one container downloads, a LATER container with no network must find.
 // A sandbox command's cache variables point every tool at `<workspace>/.agentx-cache` (packages/worker/src/home-cache.ts), and each operation of a task is a new container.
-// Here two containers share one host folder at the same path, as two sandboxes share a workspace: the first (network on) downloads and builds, the second (`--network none`, like a sealed
+// Here two containers share one Docker named volume at the same path, as two sandboxes share a workspace (a named volume, not a host folder: the local release builds on colima, which shares
+// only the home folder with its VM, so a bind mount of a /var/folders temp folder would arrive empty and root-owned): the first (network on) downloads and builds, the second (`--network none`, like a sealed
 // check round) must build and test again from the folder alone. The variables come from the IMAGE'S OWN built `homeCacheEnvironment` (the worker's dist is in the image), so what ships is what is proved.
 
 const CACHE_SMOKE_NAME = "Home caches survive between containers (uv 3.13, Go, cargo, Maven and .NET offline in a second container)";
@@ -185,23 +185,29 @@ export function cacheReuseScript(dir: string): string {
   ].join("\n");
 }
 
-/** `docker run` arguments for the folder `dir` shared at the same path, as the user a task runs as. `offline` adds `--network none`. */
-export function cacheContainerArgs(image: string, dir: string, script: string, offline: boolean): string[] {
-  return ["run", "--rm", "--user", "1000:1000", ...(offline ? ["--network", "none"] : []), "--volume", `${dir}:${dir}`, "--entrypoint", "sh", image, "-c", script];
+/** Where both containers mount the volume. */
+export const CACHE_SMOKE_MOUNT = "/rovara-cache-smoke";
+
+/** `docker run` arguments for the named volume `volume` mounted at CACHE_SMOKE_MOUNT, as the user a task runs as (or root, once, to hand the volume to that user). `offline` adds `--network none`. */
+export function cacheContainerArgs(image: string, volume: string, script: string, options: { offline?: boolean; user?: string } = {}): string[] {
+  return ["run", "--rm", "--user", options.user ?? "1000:1000", ...(options.offline === true ? ["--network", "none"] : []), "--volume", `${volume}:${CACHE_SMOKE_MOUNT}`, "--entrypoint", "sh", image, "-c", script];
 }
 
-/** The cache reuse proof: the second container passes only if the first one's caches survived. The folder is removed inside a container too (Go makes its module cache read-only, and the files are the image user's). */
+/** The cache reuse proof: the second container passes only if the first one's caches survived. The volume is made, handed to the task user by one root container, and removed at the end. */
 export function cacheReuseSmoke(image: string, run: Run = dockerRun): StepResult {
-  const dir = mkdtempSync(join(tmpdir(), "rovara-cache-smoke-"));
-  chmodSync(dir, 0o1777);
+  const volume = `rovara-cache-smoke-${String(process.pid)}-${randomBytes(4).toString("hex")}`;
+  const failure = (output: string): StepResult => ({ name: CACHE_SMOKE_NAME, ok: false, output });
   try {
-    const first = run(cacheContainerArgs(image, dir, cacheFillScript(dir), false));
-    if (first.status !== 0) return { name: CACHE_SMOKE_NAME, ok: false, output: `--- the first container (network on) failed\n${first.output}` };
-    const second = run(cacheContainerArgs(image, dir, cacheReuseScript(dir), true));
+    const made = run(["volume", "create", volume]);
+    if (made.status !== 0) return failure(`--- the cache volume could not be made\n${made.output}`);
+    const handed = run(cacheContainerArgs(image, volume, `chown 1000:1000 ${CACHE_SMOKE_MOUNT}`, { user: "0" }));
+    if (handed.status !== 0) return failure(`--- the cache volume could not be handed to the task user\n${handed.output}`);
+    const first = run(cacheContainerArgs(image, volume, cacheFillScript(CACHE_SMOKE_MOUNT)));
+    if (first.status !== 0) return failure(`--- the first container (network on) failed\n${first.output}`);
+    const second = run(cacheContainerArgs(image, volume, cacheReuseScript(CACHE_SMOKE_MOUNT), { offline: true }));
     return { name: CACHE_SMOKE_NAME, ok: second.status === 0, output: second.status === 0 ? "" : `--- the second container (no network) could not use the first one's caches\n${second.output}` };
   } finally {
-    run(cacheContainerArgs(image, dir, `chmod -R u+rwX ${quoted(dir)}; find ${quoted(dir)} -mindepth 1 -delete`, true));
-    rmSync(dir, { recursive: true, force: true });
+    run(["volume", "rm", "--force", volume]);
   }
 }
 

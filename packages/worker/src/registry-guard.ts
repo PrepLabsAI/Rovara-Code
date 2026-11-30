@@ -15,6 +15,7 @@ import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } f
 import { join, resolve } from "node:path";
 import { REGISTRY_TOKEN_MIN_LENGTH, e2eSecretSpellings } from "@agentx/contracts";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
+import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 
 export const ISSUED_TOKENS_PATH = ".agentx/registry-issued-tokens.json";
 /** Worker-private folders of the workspace root: never scanned (the worker's own state), never wiped with a tainted workspace. */
@@ -76,6 +77,15 @@ function hasRecordedToken(text: string, records: readonly IssuedTokenRecord[]): 
   return false;
 }
 
+/** True the first time a file is met: a file with several hard links is the same file under every path (uv and pnpm link a cache into `.venv` and `node_modules`), and is read and counted once. */
+function firstSight(info: { nlink: number; dev: number; ino: number }, seen: Set<string>): boolean {
+  if (info.nlink <= 1) return true;
+  const inode = `${String(info.dev)}:${String(info.ino)}`;
+  if (seen.has(inode)) return false;
+  seen.add(inode);
+  return true;
+}
+
 export interface ScanInput {
   rootPath: string;
   /** Absolute folders not read (this session's config folder). The worker-private root folders are always skipped. */
@@ -86,6 +96,8 @@ export interface ScanInput {
   issued: readonly IssuedTokenRecord[];
   /** Only files whose inode changed at or after this time (ms) are read; 0 reads everything. */
   changedSinceMs: number;
+  /** Lower limits for a test; the real ones are SCAN_LIMITS. */
+  limits?: Partial<Record<keyof typeof SCAN_LIMITS, number>>;
   /** Where an unfinished scan says why (a fixed code). Default: the worker's log. */
   log?: (event: Record<string, unknown>) => void;
 }
@@ -97,9 +109,11 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   if (forms.length === 0 && input.issued.length === 0) return false;
   const overlap = Math.max(1, ...forms.map((form) => form.length), ...input.issued.map((record) => record.length)) - 1;
   const skipped = new Set([...PRIVATE_ROOT_FOLDERS.map((name) => join(root, name)), ...input.skip.map((path) => resolve(path))]);
+  const limits = { ...SCAN_LIMITS, ...input.limits };
   const started = Date.now();
   let files = 0;
   let bytes = 0;
+  const seenInodes = new Set<string>();
   // The reason is a fixed code (never a path): it is logged so an admin can see why a very large tree keeps being cloned again.
   const unfinished = (reason: "files" | "bytes" | "time" | "unreadable"): never => {
     (input.log ?? ((event) => { console.log(JSON.stringify({ component: "worker", ...event })); }))({ event: "registry.scan_unfinished", reason });
@@ -111,7 +125,7 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
   const fileHolds = async (path: string, size: number): Promise<boolean> => {
     if (size === 0) return false;
     bytes += size;
-    if (bytes > SCAN_LIMITS.bytes) unfinished("bytes");
+    if (bytes > limits.bytes) unfinished("bytes");
     // A file that cannot be opened (a mode of 000, a read error) could hold the token: an unread file is an unfinished scan. Only a file that vanished meanwhile is skipped.
     const handle = await open(path, "r").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : unfinished("unreadable"));
     if (handle === undefined) return false;
@@ -132,8 +146,15 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
     }
   };
 
+  /** Counts one file and reads it when its inode changed since the session opened. */
+  const fileScan = async (path: string, info: { ctimeMs: number; size: number }): Promise<boolean> => {
+    files += 1;
+    if (files > limits.files) unfinished("files");
+    return info.ctimeMs >= input.changedSinceMs && await fileHolds(path, info.size);
+  };
+
   const walk = async (directory: string): Promise<boolean> => {
-    if (Date.now() - started > SCAN_LIMITS.milliseconds) unfinished("time");
+    if (Date.now() - started > limits.milliseconds) unfinished("time");
     let entries;
     try {
       entries = await readdir(directory, { withFileTypes: true });
@@ -150,10 +171,8 @@ export async function workspaceHoldsToken(input: ScanInput): Promise<boolean> {
       if (info === undefined) continue;
       if (info.isDirectory()) {
         if (await walk(path)) return true;
-      } else if (info.isFile()) {
-        files += 1;
-        if (files > SCAN_LIMITS.files) unfinished("files");
-        if (info.ctimeMs >= input.changedSinceMs && await fileHolds(path, info.size)) return true;
+      } else if (info.isFile() && firstSight(info, seenInodes) && await fileScan(path, info)) {
+        return true;
       }
       // A link is not followed (what it points at is read where it lives, or is outside the workspace).
     }
@@ -194,14 +213,15 @@ export async function removeTree(path: string): Promise<void> {
 
 /**
  * A digest of each `.git` folder's history and objects: HEAD, packed-refs, every file under refs/ (branches, tags, the stash), the loose object ids and the pack names. Index and worktree
- * files are not part of it (the walk reads those). A `.git` that is a file (a worktree or submodule link) is its text. Folders named `node_modules` and the worker's private ones are not entered.
+ * files are not part of it (the walk reads those). A `.git` that is a file (a worktree or submodule link) is its text. Folders named `node_modules`, the worker's private ones and the sandbox's `.agentx-cache` are not entered.
  * After a setup or readiness command, any difference from the digests taken before the first command (a new commit, ref, stash or object, a new or removed repository) taints the workspace:
  * a token committed or stashed would otherwise ride into a pull request inside compressed objects. Not covered: a repository created under `node_modules`, and archives (documented).
  */
 export async function gitStates(rootPath: string): Promise<Map<string, string>> {
   const root = resolve(rootPath);
   const states = new Map<string, string>();
-  const skip = new Set(PRIVATE_ROOT_FOLDERS.map((name) => join(root, name)));
+  // The sandbox's home caches are not repositories: uv writes `sdists-v10/.git` on every run and git dependencies are checked out there (home-cache.ts). The work-tree scan above still reads their files.
+  const skip = new Set([...PRIVATE_ROOT_FOLDERS, SANDBOX_CACHE_DIRECTORY].map((name) => join(root, name)));
   const digestOf = async (gitDir: string): Promise<string> => {
     const hash = createHash("sha256");
     const read = async (path: string): Promise<string> => readFile(path, "utf8").catch(() => "");
