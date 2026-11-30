@@ -40,7 +40,8 @@ export type EnvironmentBody = Pick<EnvironmentRevision, "repo" | "repoUrl" | "in
 export function environmentDigest(body: EnvironmentBody): string {
   const checks = body.checks.map((check) => ({ id: check.id, label: check.label, text: check.text, ...(check.kind === undefined ? {} : { kind: check.kind }),
     ...(check.reportPath === undefined ? {} : { reportPath: check.reportPath }), ...(check.coveragePath === undefined ? {} : { coveragePath: check.coveragePath }),
-    ...(check.sarifPath === undefined ? {} : { sarifPath: check.sarifPath }), ...(check.selectArgs === undefined ? {} : { selectArgs: check.selectArgs }) }));
+    ...(check.sarifPath === undefined ? {} : { sarifPath: check.sarifPath }), ...(check.selectArgs === undefined ? {} : { selectArgs: check.selectArgs }),
+    ...(check.timeoutSeconds === undefined ? {} : { timeoutSeconds: check.timeoutSeconds }) }));
   return createHash("sha256").update(canonicalJson({ repo: body.repo, repoUrl: body.repoUrl, ...(body.githubRepositoryId === undefined ? {} : { githubRepositoryId: body.githubRepositoryId }), install: body.install.map((line) => (line.secrets === undefined || line.secrets.length === 0 ? line.text : { text: line.text, secrets: line.secrets })), checks })).digest("hex");
 }
 

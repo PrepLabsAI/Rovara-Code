@@ -25,10 +25,11 @@ describe("the one route table", () => {
     // SCAN: one developer row for a repository's free scan, GET /v1/dev/projects/{project}/environment/scan (187 became 188).
     // SESSION-1: four developer rows for the Get ready session (start, read, stop, journal) under .../environment/session, after the scan row (192 after 188).
     // COMPANY-MOVE part A: eight app rows for the company's own limits, rules, AI choice and lessons switch (GET and PUT each), before the package registries' rows (113 became 121).
+    // SAVE: four developer rows after the save row (revisions, restore, builds read and start): 192 became 196.
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
-    // SECRETS: three developer rows for a project's secrets, GET /v1/dev/projects/{project}/secrets and PUT/DELETE .../secrets/{name}, after the Environment rows (192 became 195).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([195, 121]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("c536565f1ed0c2bd2793ce2dedc80a8a0dbbaf449c79e839d35b89f5bad0b0b2");
+    // SECRETS: three developer rows for a project's secrets, GET /v1/dev/projects/{project}/secrets and PUT/DELETE .../secrets/{name}, after SAVE's rows (196 became 199).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([199, 121]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("e4805c4af591471857a2c3bb0446d109903896c0e71e1e7a8edec0f6880785a6");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
   });
 
@@ -44,7 +45,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.journal", "environment.save", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.journal", "environment.save", "environment.revisions", "environment.restore", "environment.builds.read", "environment.builds.start", "secrets.read", "secrets.save", "secrets.delete", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });

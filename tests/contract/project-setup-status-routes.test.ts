@@ -1346,14 +1346,16 @@ describe("what did not change", () => {
     const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full",
       // SESSION-1: the Get ready session's four rows (start, read, stop, the journal).
       "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "GET /v1/dev/projects/{project}/environment/session/journal full",
-      "PUT /v1/dev/projects/{project}/environment/{repo} full"];
+      "PUT /v1/dev/projects/{project}/environment/{repo} full",
+      // SAVE: a repository's revisions and restore, and the project's builds and Rebuild now.
+      "GET /v1/dev/projects/{project}/environment/{repo}/revisions full", "POST /v1/dev/projects/{project}/environment/{repo}/restore full", "GET /v1/dev/projects/{project}/environment/builds full", "POST /v1/dev/projects/{project}/environment/builds full"];
     expect(rows.filter((row) => environmentRows.includes(row))).toEqual(environmentRows);
     // SECRETS (rule D): the project secrets' three rows (list, save, delete) are additive, full access only; removing exactly those rows gives back the pins below.
     const secretsRows = ["GET /v1/dev/projects/{project}/secrets full", "PUT /v1/dev/projects/{project}/secrets/{name} full", "DELETE /v1/dev/projects/{project}/secrets/{name} full"];
     expect(rows.filter((row) => secretsRows.includes(row))).toEqual(secretsRows);
     const withPreview = rows.filter((row) => !added.some((path) => row === `${path} full`) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && !environmentRows.includes(row) && !secretsRows.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const existing = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(existing).toHaveLength(DEV_ROUTES.length - 35);
+    expect(existing).toHaveLength(DEV_ROUTES.length - 39);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(rows.filter((row) => movedIntake.includes(row))).toEqual([]);

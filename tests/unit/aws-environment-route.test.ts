@@ -51,8 +51,10 @@ function world() {
   let authorization = client();
   const get = (project = "pa") => h.read(`/v1/dev/projects/${project}/environment`, { headers: { authorization } });
   const put = (body: unknown = SAVE, project = "pa", repo = "demo") => h.read(`/v1/dev/projects/${project}/environment/${repo}`, { method: "PUT", headers: { authorization }, body: JSON.stringify(body) });
+  const history = (project = "pa", repo = "demo") => h.read(`/v1/dev/projects/${project}/environment/${repo}/revisions`, { headers: { authorization } });
+  const restore = (body: unknown, project = "pa", repo = "demo") => h.read(`/v1/dev/projects/${project}/environment/${repo}/restore`, { method: "POST", headers: { authorization }, body: JSON.stringify(body) });
   const audits = () => h.db.find((row) => JSON.stringify(row).includes("environment.saved")).length;
-  return { ...h, membership, grant, get, put, audits, scoped: () => { authorization = client("scoped"); } };
+  return { ...h, membership, grant, get, put, history, restore, audits, scoped: () => { authorization = client("scoped"); } };
 }
 const code = (response: { body: string }) => (JSON.parse(response.body) as { error?: { code: string } }).error?.code;
 
@@ -90,5 +92,43 @@ describe("the Environment through the developer route", () => {
     expect((await w.get()).statusCode).toBe(403);
     expect((await w.put()).statusCode).toBe(403);
     expect(w.audits()).toBe(0);
+  });
+
+  // SAVE: how the repository stands, its history, and putting an earlier revision back.
+  it("the read says how each repository stands in fixed words and gives the project's line: nothing saved is `not_ready`, a person's save is `works_with_limits` (nobody proved it)", async () => {
+    const w = world(); w.membership(A, "owner"); w.grant("administrator");
+    expect(JSON.parse((await w.get()).body)).toMatchObject({ repos: [{ repo: "demo", readiness: { key: "not_ready" } }], summary: { ready: 0, total: 1, headline: "0 of 1 repository is ready." } });
+    await w.put();
+    expect(JSON.parse((await w.get()).body)).toMatchObject({ repos: [{ repo: "demo", readiness: { key: "works_with_limits", words: "Works with limits" } }], summary: { ready: 0, total: 1 } });
+  });
+
+  it("any member reads the history; the administrator puts an earlier revision back as a new one, audited once; a plain member may not", async () => {
+    const w = world(); w.membership(A, "member"); w.grant("developer");
+    expect((await w.history()).statusCode).toBe(200);
+    expect(JSON.parse((await w.history()).body)).toMatchObject({ repo: "demo", current: 0, revisions: [] });
+    const admin = world(); admin.membership(A, "owner"); admin.grant("administrator");
+    await admin.put();
+    await admin.put({ expectedRevision: 1, install: [{ text: "pnpm i" }], checks: [] });
+    const refusedFor = await w.restore({ revision: 1, expectedRevision: 2 });
+    expect([refusedFor.statusCode, code(refusedFor)]).toEqual([403, "FORBIDDEN"]);
+    const restored = await admin.restore({ revision: 1, expectedRevision: 2 });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(JSON.parse(restored.body)).toMatchObject({ repo: "demo", revision: 3 });
+    expect(JSON.parse((await admin.history()).body)).toMatchObject({ current: 3, revisions: [{ revision: 3, restoredFrom: 1 }, { revision: 2 }, { revision: 1 }] });
+    expect(JSON.parse((await admin.get()).body)).toMatchObject({ repos: [{ current: { revision: 3, install: [{ text: "npm ci" }], checks: [{ text: "npm test" }] } }] });
+    expect(admin.audits()).toBe(3);
+  });
+
+  it("an install-only edit keeps the checks it did not send (a save keeps what it is not told)", async () => {
+    const w = world(); w.membership(A, "owner"); w.grant("administrator");
+    await w.put();
+    await w.put({ expectedRevision: 1, install: [{ text: "npm ci" }, { text: "npm run build" }] });
+    expect(JSON.parse((await w.get()).body)).toMatchObject({ repos: [{ current: { revision: 2, install: [{ text: "npm ci" }, { text: "npm run build" }], checks: [{ id: "unit", text: "npm test", kind: "test" }] } }] });
+  });
+
+  it("another company's person finds no history and cannot restore", async () => {
+    const w = world(); w.membership(B, "owner");
+    expect((await w.history()).statusCode).toBe(404);
+    expect((await w.restore({ revision: 1, expectedRevision: 2 })).statusCode).toBe(404);
   });
 });

@@ -85,6 +85,8 @@ export const SessionRepoSchema = z.object({
   change: z.enum(SESSION_CHANGES).optional().catch(undefined),
   /** The earlier run this row was kept from (Continue): the repository was not run again. */
   carriedFrom: z.string().max(100).optional().catch(undefined),
+  /** SAVE: this draft was saved as `revision` (by `via`: Rovara itself when the repository was clean, or a person), so it is no longer waiting for a Save. */
+  saved: z.object({ revision: z.number().int().min(1), via: z.enum(["auto_save", "session"]).catch("session"), at: z.string() }).passthrough().optional().catch(undefined),
   asks: z.array(Ask).default([]),
   notes: z.array(z.string()).default([]),
   aiCents: z.number().int().min(0).default(0),

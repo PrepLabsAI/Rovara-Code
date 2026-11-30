@@ -5,7 +5,17 @@ import { createSavedEnvCleanupDeps } from "../core/test-env/saved-env-real.js";
 import { headOf } from "../core/setup-agent/snapshot.js";
 import { codeHostForRepositoryAddress } from "../plugins/routing.js";
 
-export function hostedSavedEnvDeps(input: { registry: AdapterRegistry; flow: TaskFlowDeps; companyId: string; env: NodeJS.ProcessEnv; now: () => number }) {
+/** The digest part of an image reference (`...@sha256:<64 hex>`), or undefined when it is not pinned by digest. */
+export const imageDigestOf = (image: string | undefined): string | undefined => /@(sha256:[a-f0-9]{64})$/u.exec(image ?? "")?.[1];
+
+export function hostedSavedEnvDeps(input: {
+  registry: AdapterRegistry; flow: TaskFlowDeps; companyId: string; env: NodeJS.ProcessEnv; now: () => number;
+  /**
+   * The image the install's workers run on (`workerImageSource`: the worker image setting, read through the broker's parameter reader). A broker has no `AGENTX_SANDBOX_IMAGE` of its own (that is a worker variable), so
+   * without this a hosted broker never knew a base image and never built a saved image. Absent: the environment variable alone (a laptop install).
+   */
+  image?: (() => Promise<string | undefined> | string | undefined) | undefined;
+}) {
   if (input.registry.names("image-registry").length === 0) return undefined;
   const { registry, flow, companyId, env, now } = input;
   const host = async (project: string, url: string): Promise<CodeHost> => {
@@ -20,7 +30,7 @@ export function hostedSavedEnvDeps(input: { registry: AdapterRegistry; flow: Tas
     flow, registry: registry.require("image-registry"), adapters: registry,
     env,
     envName: env["AGENTX_ENV"] ?? "",
-    baseImageDigest: async () => /@(sha256:[a-f0-9]{64})$/u.exec(env["AGENTX_SANDBOX_IMAGE"] ?? "")?.[1],
+    baseImageDigest: async () => imageDigestOf(await (input.image ?? (() => env["AGENTX_SANDBOX_IMAGE"]))()),
     keyHost: (company, project) => {
       if (company !== companyId) throw new Error("saved environment company is unavailable");
       return {
