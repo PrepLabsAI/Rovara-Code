@@ -15,6 +15,7 @@ import {
   AGENTX_BETA_RELEASE_ROLE_NAME,
   AGENTX_PRODUCTION_WORKER_REPOSITORY,
   AGENTX_RELEASE_STACKS,
+  machineImageReleaseStatements,
 } from "./release-pipeline.js";
 import { AGENTX_SLACK_ORCHESTRATOR_REPOSITORY } from "./slack-orchestrator.js";
 
@@ -71,6 +72,7 @@ export class BetaReleaseAccessStack extends Stack {
         actions: ["cloudformation:DescribeStacks"],
         resources: AGENTX_RELEASE_STACKS.map((name) => scoped("cloudformation", `stack/${name}/*`)),
       }),
+      ...machineImageReleaseStatements(scoped, this.partition, this.region),
       new iam.PolicyStatement({
         sid: "BetaModelGatewayRepository",
         actions: [...RELEASE_IMAGE_REPOSITORY_ACTIONS],

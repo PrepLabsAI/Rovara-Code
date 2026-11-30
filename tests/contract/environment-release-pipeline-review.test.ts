@@ -59,7 +59,7 @@ describe("P1 review: production pipeline", () => {
     // ISSUE-1578 (2026-11-27): re-pinned from f666faa65ac67edcd17eae5a4387458ea6c299e6bc67d426d08490cdea306e3f; Cloud removed from AgentXProductionRelease and Code deploys its own model gateway (see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts).
     // REPO-RENAME (2026-11-27): re-pinned from df1212323e4debfdaa5a5ef1aa49caba306fe23bba2b43c2fa398cc0c2783b8f; the repository is now PrepLabsAI/Rovara-Code, so only the GitHub source action's FullRepositoryId, the connection parameter's description and the two release-ci-proof --repository arguments changed (reverting the name gives the old digest).
     // X86-PR3 (2026-11-29; pin before it: 5b05c7f56bf04cf2ddd98889a44714025db9c2362a74194843a14d6ec769ab04): every CodeBuild project of the pipeline is x86 (LINUX_CONTAINER, amazonlinux-x86_64-standard:5.0) and the pinned tool downloads are the x64 builds (Node, AWS CLI, gitleaks with its x64 checksum, crane with its x86_64 checksum). Nothing else changed.
-    expect(digest).toBe("c698608a99a9ad453c2a6933f111292ae5ec76f26ad55b1811497a681f8dddba");
+    expect(digest).toBe("ff0777990fc1c107f08477221131e85d1ac9e6edf464a8e830b262bed5a999fb");
   });
 });
 
