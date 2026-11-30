@@ -33,7 +33,8 @@ const MAX_GREP_LINE_CHARS = 1_000;
 const MAX_CONTEXT_LINES = 50;
 const MAX_RESULT_LIMIT = 10_000;
 /** `.agentx-cache` is the sandbox's home caches (home-cache.ts, spelled out here because this file runs alone in the container): gigabytes of downloads the agent has no reason to search. A shell `ls` still shows it. */
-const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([".git", "node_modules", ".agentx-cache"]);
+const HOME_CACHES_DIRECTORY = ".agentx-cache";
+const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([".git", "node_modules", HOME_CACHES_DIRECTORY]);
 const WATCHDOG_MS = 58_000;
 /** How long a grep or a glob may match before the helper gives up on the pattern (the match runs in a thread it can end). */
 export const DEFAULT_MATCH_DEADLINE_MS = 20_000;
@@ -695,6 +696,8 @@ async function globOp(walker: RootWalker, request: Extract<SandboxFileRequest, {
   const ignored = (request.ignore ?? []).map((entry) => globToRegExp(entry));
   const found: string[] = [];
   await walkTree(start, hiding(walker, async (entry) => {
+    // The caller's ignore list names `.git` and `node_modules`; the home caches' folder is left out here, as a search leaves it out.
+    if (entry.kind === "dir" && entry.name === HOME_CACHES_DIRECTORY) return "skip";
     if (ignored.some((expression) => expression.test(entry.relative))) return "skip";
     if (matcher.test(hasSlash ? entry.relative : entry.name)) {
       found.push(`${entry.relative}${entry.kind === "dir" ? "/" : ""}`);
