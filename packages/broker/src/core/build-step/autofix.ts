@@ -159,12 +159,12 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
   if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== row.workflowRevision || workflow.state !== "BLOCKED" || (workflow.stage !== "VERIFY" && workflow.stage !== "REVIEW")) return done("STALE");
   const stage: "VERIFY" | "REVIEW" = workflow.stage;
   // The whole task's spend, when it can be told; nothing priced counts as nothing spent, and the count limits alone then bound the rounds.
-  const spent = await readSpend(deps, task.taskId);
+  const { spent, notYet } = await readSpend(deps, task.taskId);
   // How the block came about when no finished run wrote it (the row says so): a lost run is the infrastructure's, one automatic retry, never a send back to coding; a merged base is rechecked at once.
   const row_ = fromDocument<DispatchRowRecord>(await deps.store.get(dispatchRowKey(deps.companyId, row.taskId, row.workflowRevision)));
-  // A spend that cannot be read a moment after a run ended is "not known yet" (its usage is still being booked), not "unknown": the row waits and the next look decides (the same wait as a merged base's allowance), a few minutes at most.
+  // A spend refused only because a run that just ended has not reported its usage (`run_unreported`) is "not known yet", not "unknown"; any other refusal asks at once: the row waits and the next look decides (the same wait as a merged base's allowance), a few minutes at most.
   const nowMs = (deps.now?.() ?? new Date()).getTime();
-  if (spent === undefined && await spendNotYetKnown(deps, task, workflow, nowMs, row_)) return "STARTED";
+  if (notYet && await spendNotYetKnown(deps, task, workflow, nowMs, row_)) return "STARTED";
   const capUsd = await autofixCapUsd(deps, task, config.capUsd);
   const spentUsd = wholeTaskSpendUsd(spent ?? Number.NaN);
   // L4-TA6b: the round is estimated at what fits under the cap (at most the usual estimate), so a small cap still gets one bounded round instead of always asking.
@@ -289,9 +289,12 @@ const SPEND_WAIT_MS = 30_000;
 /** A task's spend that still cannot be read this long after the first look asks the owner instead of waiting on (a run's usage is booked in seconds; longer is a real fault). */
 export const AUTOFIX_SPEND_WAIT_MAX_MS = 300_000;
 
-/** The whole task's spend, when it can be told; nothing priced counts as nothing spent, and the count limits alone then bound the rounds. Undefined when the read is refused (a run that has just ended is not booked yet). */
-async function readSpend(deps: TaskFlowDeps, taskId: string): Promise<number | undefined> {
-  try { return deps.taskSpendUsd === undefined ? 0 : (await deps.taskSpendUsd(taskId)) ?? 0; } catch { return undefined; }
+/** The refusal reason of a spend read that is only "not booked yet": a run that has just ended has not reported its usage (company-task-spend.ts `TaskSpendUnknownError.reason`; read by name, core does not import the host). */
+const SPEND_NOT_YET_REPORTED = "run_unreported";
+
+/** The whole task's spend, when it can be told; nothing priced counts as nothing spent, and the count limits alone then bound the rounds. A refused read is `spent: undefined`; `notYet` says it is only the just-ended run's usage not being booked yet. */
+async function readSpend(deps: TaskFlowDeps, taskId: string): Promise<{ spent: number | undefined; notYet: boolean }> {
+  try { return { spent: deps.taskSpendUsd === undefined ? 0 : (await deps.taskSpendUsd(taskId)) ?? 0, notYet: false }; } catch (error) { return { spent: undefined, notYet: (error as { reason?: unknown } | null)?.reason === SPEND_NOT_YET_REPORTED }; }
 }
 
 /** True when the row now waits for the spend to become readable (a run ended moments ago and its usage is not booked yet); false when the wait is over (or no row can hold it), and the policy asks with the reason `spend-unreadable`. */

@@ -4,6 +4,7 @@ import { AUTOFIX_SPEND_WAIT_MAX_MS, runAutofix } from "../../packages/broker/src
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { dispatchRowKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fromDocument, toDocument, type DispatchRowRecord, type TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
+import { TaskSpendUnknownError } from "../../packages/broker/src/core-host/company-task-spend.js";
 import { AutoFixAskSchema, autoFixCardLines } from "../../packages/broker/src/developer/autofix-messages.js";
 import { createHarness } from "../support/task-flow-harness.js";
 
@@ -32,7 +33,7 @@ async function blockedWithSpend(taskSpendUsd: () => Promise<number>) {
 describe("automatic fixing when the spend is not readable yet", () => {
   it("waits for a run that has just ended, then decides on the next look without asking anyone", async () => {
     let refused = true;
-    const w = await blockedWithSpend(async () => { if (refused) throw new Error("the task's spend could not be read"); return 1; });
+    const w = await blockedWithSpend(async () => { if (refused) throw new TaskSpendUnknownError("run_unreported"); return 1; });
     await w.run();
     let task = await w.read();
     expect(task.autofixAsk).toBeUndefined();
@@ -51,13 +52,24 @@ describe("automatic fixing when the spend is not readable yet", () => {
   });
 
   it("asks, with a plain reason on the card, only after the wait is over", async () => {
-    const w = await blockedWithSpend(async () => { throw new Error("the task's spend could not be read"); });
+    const w = await blockedWithSpend(async () => { throw new TaskSpendUnknownError("run_unreported"); });
     await w.run();
     expect((await w.read()).autofixAsk).toBeUndefined();
     w.h.clock.advance(AUTOFIX_SPEND_WAIT_MAX_MS / 1_000 - 10);
     await w.run();
     expect((await w.read()).autofixAsk).toBeUndefined();
     w.h.clock.advance(20);
+    await w.run();
+    const task = await w.read();
+    expect(task.workflow).toMatchObject({ state: "BLOCKED", revision: 7 });
+    const ask = AutoFixAskSchema.parse(task.autofixAsk);
+    expect(ask.reason).toBe("spend-unreadable");
+    expect(autoFixCardLines(task.workflow!, ask).join("\n")).toContain("Rovara couldn't read this task's spend");
+    expect(await w.readRow()).toBeUndefined();
+  });
+
+  it("a refusal that will not pass by itself (unpriced usage) asks at once with its own reason, no wait", async () => {
+    const w = await blockedWithSpend(async () => { throw new TaskSpendUnknownError("unpriced_usage"); });
     await w.run();
     const task = await w.read();
     expect(task.workflow).toMatchObject({ state: "BLOCKED", revision: 7 });
