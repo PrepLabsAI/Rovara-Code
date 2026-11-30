@@ -17,7 +17,7 @@ export interface ReportedRepo {
   outcome: (typeof REPORT_OUTCOMES)[number];
   limit?: string | undefined;
 }
-export interface NotedAsk { kind: (typeof ASK_KINDS)[number]; name?: string | undefined; host?: string | undefined; why?: string | undefined }
+export interface NotedAsk { kind: (typeof ASK_KINDS)[number]; name?: string | undefined; host?: string | undefined; why?: string | undefined; /** A package-token ask made by the run's own check, never by the agent. */ scopes?: string[] | undefined; detail?: "missing" | "refused" | undefined }
 
 export interface EnvironmentTools {
   tools: ToolDefinition[];

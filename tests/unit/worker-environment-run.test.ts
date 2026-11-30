@@ -10,7 +10,7 @@ import { RepoResultBodySchema } from "../../packages/broker/src/core/environment
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { ROW_REFUSED_NOTE, runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
-import { PACKAGE_TOKEN_REFUSED_WORDS, PACKAGE_TOKEN_WORDS } from "../../packages/worker/src/environment-run-repo.js";
+import { packageKeyWords } from "@preplabsai/rovara-code-api";
 import { trustPackageCache } from "../../packages/worker/src/environment-run-git.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER } from "../../packages/worker/src/package-cache.js";
 import { createRunNotes } from "../../packages/worker/src/environment-run-notes.js";
@@ -56,6 +56,10 @@ interface Options {
   streaming?: () => boolean;
   /** The broker refuses (throws on) every `repo_result` for which this says true. */
   refuseRow?: (body: Record<string, unknown>) => boolean;
+  /** What a failing command prints (default: "ok"). */
+  tail?: string;
+  /** An older broker: a `repo_result` whose ask carries `scopes` or `detail` is refused. */
+  rejectAskMembers?: boolean;
   /** The manifest's record of the preparation's private install step. */
   privateInstall?: Array<{ repo: string; outcome?: string }>;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
@@ -89,8 +93,8 @@ async function world(options: Options = {}) {
       const key = `${id}|${command}`;
       calls.set(key, (calls.get(key) ?? 0) + 1);
       order.push(`exec:${id}:${command}`);
-      opts.onData(Buffer.from("ok\n"));
       const code = options.exit?.({ sandbox: id, command, calls: calls.get(key)! }) ?? 0;
+      opts.onData(Buffer.from(code !== 0 && options.tail !== undefined ? `${options.tail}\n` : "ok\n"));
       if (code === "timeout") throw new Error("timeout:600");
       return { exitCode: code };
     },
@@ -116,6 +120,7 @@ async function world(options: Options = {}) {
     callback: async (body) => {
       callbacks.push(body as Record<string, unknown>);
       const asked = body as { kind?: string; repo?: string };
+      if (options.rejectAskMembers === true && asked.kind === "repo_result" && (body as { asks: Array<Record<string, unknown>> }).asks.some((ask) => "scopes" in ask || "detail" in ask)) throw new Error("refused");
       if (asked.kind === "journal") return options.journalAnswer?.((body as { entries: Array<{ repo?: string }> }).entries) ?? {};
       if (asked.kind === "repo_result" && options.refuseRow?.(body as Record<string, unknown>) === true) throw new Error("the repository result is not one of its shapes");
       if (asked.kind !== "lines") return {};
@@ -345,21 +350,66 @@ describe("the typed tools", () => {
 describe("a private package and the company's package token", () => {
   const withNpmrc = async (w: Awaited<ReturnType<typeof world>>) => { await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n"); };
   const failing = ({ command }: { command: string }) => (command === "npm ci" ? 1 : 0);
-  it("with no token stored, a failing install of a GitHub Packages repository ends `needs you` with the plain words, no AI attempt (even where the AI is set up)", async () => {
+  const MISSING_WORDS = packageKeyWords("missing", "GitHub Packages", ["@acme"]);
+  const REFUSED_WORDS = packageKeyWords("refused", "GitHub Packages", ["@acme"]);
+  const execs = (w: Awaited<ReturnType<typeof world>>): string[] => w.order.filter((entry) => entry.startsWith("exec:"));
+  it("with no token stored, a GitHub Packages repository is marked BEFORE any install: zero commands, no sandbox, no AI (even where the AI is set up)", async () => {
     for (const withAi of [true, false]) {
       const w = await world({ withAi, exit: failing });
       await withNpmrc(w);
       await runEnvironmentSession(w.input);
-      expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "needs_you", reason: "needs_token", aiCents: 0, verified: false, asks: [{ kind: "token", host: "npm.pkg.github.com", why: PACKAGE_TOKEN_WORDS }] });
-      expect(w.rows()[0]!["notes"]).toContain(PACKAGE_TOKEN_WORDS);
-      expect(PACKAGE_TOKEN_WORDS).toContain("Admin, Connections, Private packages");
+      expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "needs_you", reason: "needs_token", aiCents: 0, verified: false, asks: [{ kind: "token", host: "npm.pkg.github.com", scopes: ["@acme"], detail: "missing", why: MISSING_WORDS }] });
+      expect(w.rows()[0]!["notes"]).toEqual([]);
+      expect(MISSING_WORDS).toContain("Admin, Connections, Private packages");
+      expect(MISSING_WORDS).toContain("@acme (GitHub Packages)");
+      expect(execs(w)).toEqual([]);
+      expect(w.sandboxes).toEqual([]);
       expect(w.sessionsOpened()).toBe(0);
+      expect(w.prompts()).toBe(0);
+      expect(w.rows()[0]).not.toHaveProperty("noAutomatedTests");
+    }
+  });
+  it("a yarn-only repository (a lockfile, no .npmrc scope line) naming GitHub Packages is marked the same way", async () => {
+    const w = await world({ exit: failing });
+    await writeFile(join(w.rootPath, "repo", "web", "yarn.lock"), '"@acme/lib@^1.0.0":\n  version "1.0.0"\n  resolved "https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc#def"\n');
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", asks: [{ kind: "token", detail: "missing" }] });
+    expect(execs(w)).toEqual([]);
+  });
+  it("one repository waiting for a token does not stop the others: they finish, the run ends done", async () => {
+    const w = await world({ repos: ["web", "api"] });
+    await withNpmrc(w);
+    const result = await runEnvironmentSession(w.input);
+    expect(result.environmentRunSummary.stop).toBe("done");
+    expect(w.rows().map((row) => [row["repo"], row["outcome"], row["reason"]])).toEqual([["web", "needs_you", "needs_token"], ["api", "ok", undefined]]);
+    expect(w.rows()[1]).toMatchObject({ verified: true });
+    expect(execs(w).every((entry) => !entry.includes(":web:") && !entry.includes("-web:"))).toBe(true);
+  });
+  it("its row is sent FIRST, before a repository listed ahead of it runs: a long run elsewhere cannot leave it \"not started\"", async () => {
+    const w = await world({ repos: ["api", "web"] });
+    await withNpmrc(w);
+    await runEnvironmentSession(w.input);
+    expect(w.rows().map((row) => row["repo"])).toEqual(["web", "api"]);
+  });
+  it("an install that the registry answers with a 401 (npm or yarn) ends the same way, once, with no AI: the host comes from the output when the files did not name it", async () => {
+    const outputs = ["YN0035: @acme/lib@npm:^1.0.0: The remote server failed to provide the requested resource\n  Response Code: 401 (Unauthorized)\n  Request Method: GET\n  Request URL: https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc", "npm ERR! code E401\nnpm ERR! 401 Unauthorized - GET https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc - unauthenticated", 'error An unexpected error occurred: "https://npm.pkg.github.com/@acme%2flib: Request failed "401 Unauthorized"".'];
+    for (const output of outputs) {
+      const w = await world({ withAi: true, exit: failing, tail: output, privateInstall: [{ repo: "web", outcome: "installed" }] });
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", aiCents: 0, asks: [{ kind: "token", host: "npm.pkg.github.com", detail: "refused" }] });
       expect(w.prompts()).toBe(0);
     }
   });
+  it("a DNS block or timeout during an install is not a token matter", async () => {
+    const w = await world({ withAi: true, exit: failing, tail: "npm ERR! code ENOTFOUND\nnpm ERR! request to https://npm.pkg.github.com/@acme%2flib failed", prompt: async () => undefined });
+    await runEnvironmentSession(w.input);
+    expect(w.prompts()).toBe(1);
+    expect(w.rows()[0]!["reason"]).not.toBe("needs_token");
+  });
   it("the words a repository says for a missing or a refused package token pass the redactor and the broker's strict row schema (a row with redacted words was refused whole, and the repository read \"not started\")", async () => {
-    for (const words of [PACKAGE_TOKEN_WORDS, PACKAGE_TOKEN_REFUSED_WORDS, ROW_REFUSED_NOTE]) expect(redactText(words)).toBe(words);
-    // The very row the run sends (same body shape), parsed by the broker's schema.
+    const longScopes = Array.from({ length: 8 }, (_, index) => `@${"s".repeat(60)}${String(index)}`);
+    for (const words of [MISSING_WORDS, REFUSED_WORDS, ROW_REFUSED_NOTE, packageKeyWords("missing", "npm.example.org", []), packageKeyWords("refused", "GitHub Packages", longScopes)]) { expect(redactText(words)).toBe(words); expect(words.length).toBeLessThanOrEqual(400); }
+    // The very row the run sends, parsed by the broker's schema.
     const w = await world({ exit: failing });
     await withNpmrc(w);
     await runEnvironmentSession(w.input);
@@ -451,18 +501,30 @@ describe("a private package and the company's package token", () => {
     expect(w.prompts()).toBe(1);
     expect(w.rows()[0]!["reason"]).not.toBe("needs_token");
   });
-  it("a stored token the registry refused for this repository's packages says so (its scopes), with no AI attempt; any other recorded failure may still go to the AI", async () => {
+  it("a stored token the registry refused for this repository's packages says so (its scopes), with zero installs; a repository the install step already installed is never marked; any other recorded failure may still go to the AI", async () => {
     const refused = await world({ withAi: true, exit: failing, privateInstall: [{ repo: "web", outcome: "untested_refused" }] });
     await withNpmrc(refused);
     await runEnvironmentSession(refused.input);
-    expect(refused.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", aiCents: 0, asks: [{ kind: "token", host: "npm.pkg.github.com", why: PACKAGE_TOKEN_REFUSED_WORDS }] });
-    expect(refused.rows()[0]!["notes"]).toContain(PACKAGE_TOKEN_REFUSED_WORDS);
-    expect(PACKAGE_TOKEN_REFUSED_WORDS).not.toBe(PACKAGE_TOKEN_WORDS);
+    expect(refused.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", aiCents: 0, asks: [{ kind: "token", host: "npm.pkg.github.com", detail: "refused", scopes: ["@acme"], why: REFUSED_WORDS }] });
+    expect(REFUSED_WORDS).not.toBe(MISSING_WORDS);
+    expect(execs(refused)).toEqual([]);
     expect(refused.prompts()).toBe(0);
+    const installed = await world({ exit: () => 0, privateInstall: [{ repo: "web", outcome: "installed" }] });
+    await withNpmrc(installed);
+    await runEnvironmentSession(installed.input);
+    expect(installed.rows()[0]).toMatchObject({ outcome: "ok", verified: true });
     const other = await world({ withAi: true, exit: failing, prompt: async () => undefined, privateInstall: [{ repo: "web", outcome: "failed_unknown" }] });
     await withNpmrc(other);
     await runEnvironmentSession(other.input);
     expect(other.prompts()).toBe(1);
+  });
+  it("an older broker that refuses the package-token members of an ask gets the row again without them", async () => {
+    const w = await world({ rejectAskMembers: true });
+    await withNpmrc(w);
+    await runEnvironmentSession(w.input);
+    const sent = w.rows();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!["asks"]).toEqual([{ kind: "token", host: "npm.pkg.github.com", why: MISSING_WORDS }]);
   });
 });
 

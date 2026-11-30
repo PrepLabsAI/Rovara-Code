@@ -62,10 +62,31 @@ export const SESSION_HEADLINES = {
   none: "There are no repositories to get ready.",
   all: (total: number) => (total === 1 ? "The repository is ready." : `All ${total} repositories are ready.`),
   some: (ready: number, total: number) => `${ready} of ${total} ${total === 1 ? "repository is" : "repositories are"} ready.`,
+  /** Appended when repositories wait only for a package token: the run is finished for the rest, and tasks may start (those repositories are read and edited, never tested). */
+  needsToken: (count: number) => `${count} ${count === 1 ? "needs" : "need"} a package token, so tasks can start now and will read and edit ${count === 1 ? "it" : "them"}, never test ${count === 1 ? "it" : "them"}.`,
 } as const;
+
+/** A package token a repository needs and the company has not given (`missing`) or the registry did not accept (`refused`). Fixed words: the registry's name and scope names are the only variable parts (PACKAGE-KEY-WIRING). */
+export const SESSION_PACKAGE_KEY_DETAILS = ["missing", "refused"] as const;
+const SCOPES_NAMED = 2;
+/** The registry's plain name for the words; any other host is named as it is. */
+export const packageRegistryName = (host: string | undefined): string => (host === "npm.pkg.github.com" ? "GitHub Packages" : host ?? "a private registry");
+export function packageKeyWords(detail: (typeof SESSION_PACKAGE_KEY_DETAILS)[number], registry: string, scopes: readonly string[]): string {
+  const named = scopes.length === 0 ? "private packages" : `${scopes.slice(0, SCOPES_NAMED).join(", ")}${scopes.length > SCOPES_NAMED ? ` and ${scopes.length - SCOPES_NAMED} more` : ""}`;
+  // Never "token:" (the redactor reads "token: <word>" as a credential and the broker would refuse the whole row): the registry follows "for".
+  return detail === "refused"
+    ? `The package token for ${named} (${registry}) was not accepted: it may be wrong, expired or too narrow. Check it at Admin, Connections, Private packages. Read and edit only until then.`
+    : `Read and edit only: needs a package token for ${named} (${registry}). Add one at Admin, Connections, Private packages.`;
+}
 
 const Ask = z.object({ kind: z.enum(SESSION_ASK_KINDS).catch("choice"), name: z.string().max(200).optional(), host: z.string().max(300).optional(), why: z.string().max(400).optional() }).passthrough();
 export type SessionAsk = z.infer<typeof Ask>;
+/**
+ * A package-token ask carries two more members, served additively and NOT declared in the row's schema yet (the schema is tolerant: a client reads unknown members as they are; declaring them is a Code API minor bump, decided
+ * with the next declared change): `scopes` (the npm scopes routed to the registry) and `detail` (`missing` or `refused`).
+ */
+export interface PackageKeyAsk { scopes?: readonly string[] | undefined; detail?: (typeof SESSION_PACKAGE_KEY_DETAILS)[number] | undefined }
+const packageKeyOf = (ask: SessionAsk): PackageKeyAsk => ask as PackageKeyAsk;
 
 export const SessionReadinessSchema = z.object({ key: z.enum(SESSION_READINESS_KEYS).catch("not_started"), words: z.string(), detail: z.string() }).passthrough();
 export type SessionReadiness = z.infer<typeof SessionReadinessSchema>;
@@ -95,7 +116,8 @@ export const SessionSummarySchema = z.object({
   ready: z.number().int().min(0), worksWithLimits: z.number().int().min(0), needsYou: z.number().int().min(0), failed: z.number().int().min(0), notStarted: z.number().int().min(0), gettingReady: z.number().int().min(0),
   total: z.number().int().min(0), headline: z.string(),
 }).passthrough();
-export type SessionSummary = z.infer<typeof SessionSummarySchema>;
+/** `needsToken` (how many repositories wait only for a package token) is served additively and is not declared in the schema yet (see PackageKeyAsk). */
+export type SessionSummary = z.infer<typeof SessionSummarySchema> & { needsToken?: number };
 
 /** One repository's proof, in numbers and fixed words: what ran, what passed, and whether it was checked on a clean copy ("checked on a clean copy", never "fresh machine"). */
 export const SessionValidationSchema = z.object({
@@ -179,12 +201,15 @@ export function repoReadiness(input: { row?: { outcome?: string | undefined; ver
 }
 
 /** How many repositories stand how, and the headline, from the same readiness every repository's own words come from. ONE function: the run's read and the Environment's read both use it. */
-export function summaryOf(repos: ReadonlyArray<{ readiness: { key: string } }>): SessionSummary {
+export function summaryOf(repos: ReadonlyArray<{ readiness: { key: string }; reason?: string | undefined }>): SessionSummary {
   const count = (key: SessionReadinessKey): number => repos.filter((repo) => repo.readiness.key === key).length;
   const ready = count("ready");
   const total = repos.length;
-  const headline = total === 0 ? SESSION_HEADLINES.none : ready === total ? SESSION_HEADLINES.all(total) : SESSION_HEADLINES.some(ready, total);
-  return { ready, worksWithLimits: count("works_with_limits"), needsYou: count("needs_you"), failed: count("failed"), notStarted: count("not_started"), gettingReady: count("getting_ready"), total, headline };
+  // Repositories that wait only for a package token (they are not broken: read and edited, never tested). Said in the headline so "ready, N untested" is plain.
+  const needsToken = repos.filter((repo) => repo.readiness.key === "needs_you" && repo.reason === "needs_token").length;
+  const base = total === 0 ? SESSION_HEADLINES.none : ready === total ? SESSION_HEADLINES.all(total) : SESSION_HEADLINES.some(ready, total);
+  const headline = needsToken > 0 && total > 0 ? `${base} ${SESSION_HEADLINES.needsToken(needsToken)}` : base;
+  return { ready, worksWithLimits: count("works_with_limits"), needsYou: count("needs_you"), failed: count("failed"), notStarted: count("not_started"), gettingReady: count("getting_ready"), total, headline, ...(needsToken > 0 ? { needsToken } : {}) };
 }
 
 type ReportRepo = Pick<SessionRepo, "repo" | "readiness" | "outcome" | "reason" | "verified" | "asks" | "change"> & { draft?: { install?: ReadonlyArray<{ source?: unknown }>; checks?: ReadonlyArray<{ source?: unknown; result?: { status?: string } | undefined }> } | undefined };
@@ -218,7 +243,7 @@ function actionOf(repo: ReportRepo): z.infer<typeof SessionActionSchema> | undef
   const key = repo.readiness.key;
   if (key === "ready") return repo.change === "same_as_saved" ? undefined : act("save", SESSION_FIX_WORDS.save);
   const ask = repo.asks[0];
-  if (ask !== undefined) return act("ask", SESSION_ASK_WORDS[ask.kind]);
+  if (ask !== undefined) return act("ask", ask.kind === "token" && packageKeyOf(ask).detail !== undefined ? packageKeyWords(packageKeyOf(ask).detail!, packageRegistryName(ask.host), packageKeyOf(ask).scopes ?? []) : SESSION_ASK_WORDS[ask.kind]);
   if (repo.reason === "needs_code_change") return act("code_change", SESSION_FIX_WORDS.code_change);
   if (repo.reason === "ai_not_set_up") return act("continue", SESSION_FIX_WORDS.ai);
   if (key === "not_started" || key === "getting_ready" || repo.reason === "run_budget_used") return act("continue", SESSION_FIX_WORDS.continue);

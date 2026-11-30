@@ -15,8 +15,8 @@ import { z } from "zod";
 import { agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
 import {
-  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
-  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, repoReadiness, reportOf, summaryOf, todosOf,
+  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
+  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf,
   type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo,
 } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
@@ -309,15 +309,19 @@ const ReportedCheck = z.object({
 const unredacted = (text: string): boolean => redactText(text) === text;
 const ReportedAsk = z.object({
   kind: z.enum(SESSION_ASK_KINDS), name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,99}$/u).refine(unredacted).optional(), host: z.string().max(253).regex(/^[a-z0-9.-]+$/iu).optional(),
-  why: z.string().max(300).refine(unredacted).optional(),
+  why: z.string().max(400).refine(unredacted).optional(),
+  /** A package-token ask made by the worker's own check (additive): the npm scopes routed to the registry, and whether a token is missing or the registry refused it. */
+  scopes: z.array(z.string().regex(/^@[a-z0-9][a-z0-9._-]{0,63}$/u)).max(8).optional(), detail: z.enum(SESSION_PACKAGE_KEY_DETAILS).optional(),
 }).strict();
+/** A package-token ask the worker's own check made says its words in the broker's table, never the worker's. */
+const askOf = (ask: RepoResultBody["asks"][number]): RepoResultBody["asks"][number] => (ask.kind === "token" && ask.detail !== undefined ? { ...ask, why: packageKeyWords(ask.detail, packageRegistryName(ask.host), ask.scopes ?? []) } : ask);
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
   outcome: z.enum(SESSION_OUTCOMES), reason: z.enum(SESSION_REASONS).optional(),
   install: z.array(ReportedLine).max(ENVIRONMENT_LIMITS.install), checks: z.array(ReportedCheck).max(ENVIRONMENT_LIMITS.checks),
   noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).strict().optional(),
-  verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(300)).max(10),
+  verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(400)).max(10),
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
 
@@ -386,7 +390,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     ...(refused ? { reason: "line_refused" } : body.reason === undefined ? {} : { reason: body.reason }),
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
-    verified: body.verified && !refused, asks: body.asks, aiCents: body.aiCents, notes, at,
+    verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(image === undefined ? {} : { image }),
   };
 }
