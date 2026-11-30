@@ -3,10 +3,10 @@
 // pause a pull request nobody (a person) has touched for 3 days; wait for 15 quiet minutes on the base before fixing a conflict, but never before the sync a person's Merge press asks for; at most 2 updates
 // running in one repository. A hold is only logged: the status words are the next step's.
 import {
-  BRANCH_SYNC_IDLE_DAYS, BRANCH_SYNC_QUIET_MINUTES, BRANCH_SYNCS_RUNNING_PER_REPOSITORY_MAX, INDEX_EXPIRY_ATTRIBUTE, prHeadKey, queryAll,
+  BRANCH_SYNC_IDLE_DAYS, BRANCH_SYNC_QUIET_MINUTES, BRANCH_SYNCS_RUNNING_PER_REPOSITORY_MAX, prHeadKey, queryAll,
   type BaseBranchState, type BranchSyncReason, type DocumentStore, type OrgId, type TransactItem,
 } from "@agentx/contracts";
-import { plain, taskRecordKey } from "../merge/store.js";
+import { prHeadItems, taskRecordKey } from "../merge/store.js";
 
 /** Why a sync is not started now. Fixed words for the log (and, later, the status line). */
 export type SyncHold = "merge_queue" | "idle" | "base_unknown" | "base_failing" | "base_pending" | "base_busy" | "repository_busy";
@@ -56,22 +56,21 @@ export function holdOnSync(input: { reason: BranchSyncReason; now: number; activ
 
 /** How long a running update is believed without its marker being checked again: a crashed one frees its place after this. */
 const RUNNING_LEASE_MS = 2 * 3_600_000;
-const RUNNING_RETENTION_SECONDS = 86_400;
 const RUNNING_PREFIX = "sync:";
 
-const runningKey = (orgId: OrgId, repositoryKey: string, taskId: string, number: number) => prHeadKey(orgId, repositoryKey.toLowerCase(), `${RUNNING_PREFIX}${taskId}:${String(number)}`);
-
-/** The row that says "an update started here" (the repository's pull request index, as `sync:<task>:<number>`: no new record family). Written in the transaction that starts the sync. */
+/**
+ * The row that says "an update started here": an entry of the repository's pull request index (`prHeadItems`, the family that already holds a row for each head), keyed `sync:<task>:<number>`, with the time it started.
+ * No new record family. Written in the transaction that starts the sync.
+ */
 export function runningSyncItem(input: { orgId: OrgId; repositoryKey: string; taskId: string; repositoryId: string; number: number; now: number; ttlAttribute?: string | undefined }): TransactItem {
-  return { kind: "put", item: plain({
-    ...runningKey(input.orgId, input.repositoryKey, input.taskId, input.number), entityType: "PR_HEAD", orgId: input.orgId, taskId: input.taskId, repositoryId: input.repositoryId, number: input.number,
-    syncStartedAt: input.now, [input.ttlAttribute ?? INDEX_EXPIRY_ATTRIBUTE]: Math.floor(input.now / 1000) + RUNNING_RETENTION_SECONDS,
-  }) };
+  const [row] = prHeadItems({ orgId: input.orgId, repositoryKey: input.repositoryKey, headSha: `${RUNNING_PREFIX}${input.taskId}:${String(input.number)}`, taskId: input.taskId, repositoryId: input.repositoryId, number: input.number }, input.now, input.ttlAttribute);
+  if (row?.kind !== "put") throw new Error("the pull request index row is a put");
+  return { ...row, item: { ...row.item, syncStartedAt: input.now } };
 }
 
 /** How many OTHER tasks have an update running in the repository now: a row of the index whose task still holds a merge marker, and which started within the lease. A row that no longer matches is simply not counted. */
 export async function countRunningSyncs(store: Pick<DocumentStore, "query" | "get">, input: { orgId: OrgId; repositoryKey: string; exceptTaskId: string; now: number }): Promise<number> {
-  const { pk } = runningKey(input.orgId, input.repositoryKey, "x", 1);
+  const { pk } = prHeadKey(input.orgId, input.repositoryKey.toLowerCase(), "x");
   const rows = await queryAll(store, { pk, sk: { op: "beginsWith", prefix: RUNNING_PREFIX } });
   const tasks = new Set<string>();
   for (const row of rows) {
