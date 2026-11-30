@@ -14,7 +14,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { EGRESS_GATEWAY_SOURCE } from "../../packages/contracts/src/egress-gateway-source.js";
 import { SANDBOX_REGISTRY_DENY, SANDBOX_S3_DENY } from "../../packages/contracts/src/sandbox-deny-domains.js";
 import { EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_MAX_MS, egressJudge, policyFileOf, type EgressPolicy } from "../../packages/contracts/src/egress-policy.js";
@@ -33,6 +33,9 @@ interface Gateway {
   parseDnsAnswer(message: Buffer, id: Buffer, host: string): { addresses: string[]; names: string[] };
   resolvePublic(host: string, route: string): Promise<string[]>;
   blockedAddress(address: string): boolean;
+  testLines: Array<Record<string, unknown>>;
+  logNow(event: string, fields: Record<string, unknown>, budget?: string): void;
+  flushDropped(): void;
   sweep(): void;
   main(): Started[];
 }
@@ -606,5 +609,120 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
       setTimeout(() => socket.destroy(), 2000).unref();
     });
     expect(text).toBe("Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.\r\n");
+  });
+});
+
+describe("a kept lookup is judged again under the policy in force now (round 3, S2)", () => {
+  it("a project host that is an alias for an AI provider is allowed while that is not blocked (restricted, setting off), and is refused at once when the open phase starts, though its answer is still kept", async () => {
+    hostResolver({});
+    const calls = dohResolvers({ "tools.example.org": { cname: "api.openai.com" }, "api.openai.com": { a: ["104.18.1.1"] } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, RESTRICTED);
+    const { udp } = await startHost(baseConfig(file));
+    expect(await rcodeOf(udp, "tools.example.org")).toBe(0);
+    const asked = calls.length;
+    writePolicy(file, { phase: "open", hosts: [], blocked: [] });
+    // The answer is still inside its five seconds: no new lookup is made, and it is refused all the same.
+    expect(await rcodeOf(udp, "tools.example.org")).toBe(3);
+    expect(calls.length).toBe(asked);
+    // Back to restricted: the same kept answer is good again (nothing in this phase refuses it).
+    writePolicy(file, RESTRICTED);
+    expect(await rcodeOf(udp, "tools.example.org")).toBe(0);
+  });
+
+  it("an alias for the company's own gateway host is refused in the open phase, fresh or kept", async () => {
+    hostResolver({});
+    dohResolvers({ "innocent.example.com": { cname: "llm.company-gateway.example.org" }, "llm.company-gateway.example.org": { a: ["198.51.101.9"] } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [], blocked: ["llm.company-gateway.example.org"] });
+    const gateway = await load(baseConfig(file));
+    expect(await gateway.resolvePublic("innocent.example.com", "doh")).toEqual(["198.51.101.9"]);
+    writePolicy(file, { phase: "open", hosts: [], blocked: ["llm.company-gateway.example.org"] });
+    await expect(gateway.resolvePublic("innocent.example.com", "doh")).rejects.toThrow("blocked_name");
+    const fresh = await load(baseConfig(file));
+    await expect(fresh.resolvePublic("innocent.example.com", "doh")).rejects.toThrow("blocked_name");
+  });
+});
+
+describe("the open phase's destinations are logged, and a flood of one kind of line cannot hide another (round 3, S1)", () => {
+  function helloFor(servername: string): Promise<Buffer> {
+    return new Promise((resolve) => {
+      const server = createNetServer((socket) => { socket.once("data", (data) => { resolve(data); socket.destroy(); server.close(); }); }).listen(0, "127.0.0.1", () => {
+        const client = tlsConnect({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, rejectUnauthorized: false, servername });
+        client.on("error", () => undefined);
+      });
+    });
+  }
+  function fakeUpstream(): void {
+    const original = net.connect;
+    (net as { connect: unknown }).connect = (options: { host: string; port: number }, ...rest: unknown[]) => {
+      if (options.host === "127.0.0.1") return (original as (...args: unknown[]) => net.Socket)(options, ...rest);
+      class Fake extends Duplex { setTimeout(): this { return this; } override _read(): void { /* nothing to read */ } override _write(_chunk: unknown, _encoding: unknown, done: () => void): void { done(); } }
+      const fake = new Fake();
+      setImmediate(() => fake.emit("connect"));
+      return fake;
+    };
+    cleanup.push(() => { (net as { connect: unknown }).connect = original; });
+  }
+  const connectTls = async (port: number, name: string): Promise<void> => {
+    const hello = await helloFor(name);
+    await new Promise<void>((resolve) => { const socket = netConnect({ host: "127.0.0.1", port }, () => socket.write(hello)); socket.on("error", () => undefined); setTimeout(() => { socket.destroy(); resolve(); }, 250); });
+  };
+
+  it("every allowed destination is one line (host, port, phase and why it was let through), once per ten minutes for the same one; a base name in a normal step is not logged; nothing else is on the line", async () => {
+    hostResolver({ "registry.npmjs.org": ["104.16.1.1"] });
+    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] }, "plain.example.com": { a: ["93.184.216.35"] }, "tools.example.org": { a: ["198.51.101.7"] } });
+    fakeUpstream();
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_LOG: "1", ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }) });
+    const started = gateway.main();
+    const one = started[0]!;
+    cleanup.push(async () => { one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); (one.plain as Server & { closeAllConnections?: () => void }).closeAllConnections?.(); });
+    const listening = (server: Server): Promise<number> => new Promise((resolve) => { const done = (): void => resolve((server.address() as AddressInfo).port); if (server.listening) done(); else server.once("listening", done); });
+    const tls = await listening(one.tls);
+    const plain = await listening(one.plain);
+    await connectTls(tls, "download.example.com");
+    await connectTls(tls, "download.example.com");
+    await new Promise<void>((resolve) => { const socket = netConnect({ host: "127.0.0.1", port: plain }, () => socket.write("GET /secret/path?token=abc HTTP/1.1\r\nHost: plain.example.com\r\nConnection: close\r\n\r\n")); socket.on("error", () => undefined); socket.on("close", () => { resolve(); }); setTimeout(() => { socket.destroy(); resolve(); }, 500); });
+    writePolicy(file, RESTRICTED);
+    await connectTls(tls, "registry.npmjs.org");
+    await connectTls(tls, "tools.example.org");
+    const allowed = gateway.testLines.filter((line) => line["event"] === "allowed");
+    expect(allowed).toEqual([
+      { component: "egress-gateway", event: "allowed", host: "download.example.com", port: 443, phase: "open", kind: "open" },
+      { component: "egress-gateway", event: "allowed", host: "plain.example.com", port: 80, phase: "open", kind: "open" },
+      { component: "egress-gateway", event: "allowed", host: "tools.example.org", port: 443, phase: "restricted", kind: "project" },
+    ]);
+    expect(JSON.stringify(gateway.testLines)).not.toContain("secret");
+    expect(JSON.stringify(gateway.testLines)).not.toContain("token");
+  });
+
+  it("each kind of line has its own budget: 250 refusals do not hide a metadata refusal, the lines dropped are counted in a log_dropped line, and a quiet minute still reports them", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_LOG: "1" });
+    let clock = 1_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    cleanup.push(() => { spy.mockRestore(); });
+    for (let index = 0; index < 250; index += 1) gateway.logNow("refused", { port: 443, reason: "ai_provider", host: `h${String(index)}.example.com` }, "refused");
+    gateway.logNow("refused", { port: 443, reason: "metadata", host: "metadata.google.internal" }, "metadata");
+    gateway.logNow("allowed", { host: "download.example.com", port: 443, phase: "open", kind: "open" }, "allowed");
+    expect(gateway.testLines.filter((line) => line["event"] === "refused").length).toBe(201);
+    expect(gateway.testLines.filter((line) => line["reason"] === "metadata").length).toBe(1);
+    expect(gateway.testLines.filter((line) => line["event"] === "allowed").length).toBe(1);
+    expect(gateway.testLines.some((line) => line["event"] === "log_dropped")).toBe(false);
+    // The minute ends with nothing more said: the periodic flush reports what was dropped.
+    clock += 61_000;
+    gateway.flushDropped();
+    expect(gateway.testLines.filter((line) => line["event"] === "log_dropped")).toEqual([{ component: "egress-gateway", event: "log_dropped", budget: "refused", dropped: 50 }]);
+    // And a busy gateway reports it with the next line of that kind.
+    for (let index = 0; index < 205; index += 1) gateway.logNow("refused", { port: 443, reason: "ai_provider", host: "x.example.com" }, "refused");
+    clock += 61_000;
+    gateway.logNow("refused", { port: 443, reason: "ai_provider", host: "y.example.com" }, "refused");
+    expect(gateway.testLines.filter((line) => line["event"] === "log_dropped").map((line) => line["dropped"])).toEqual([50, 5]);
   });
 });

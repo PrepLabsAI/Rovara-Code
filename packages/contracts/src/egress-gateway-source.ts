@@ -62,8 +62,11 @@ const DEFAULT_REFUSED_PORTS = ${JSON.stringify(EGRESS_REFUSED_PORTS)};
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const stats = { dnsAllowed: 0, dnsRefused: 0, webAllowed: 0, webRefused: 0 };
 
-// ---- logging: refusals only, at most 40 lines a minute, names cleaned (a name is repository-controlled text)
-const QUIET = process.env.ROVARA_GW_LIBRARY === "1"; // loaded as a library by the tests: say nothing
+// ---- logging (round 3, S1). Each class of line has its own budget per minute, so a flood of one cannot hide another: ordinary lines 40, refusals 200, cloud metadata refusals 100 (never suppressed by the rest), allowed destinations 600.
+// A budget that ran out says how many lines it dropped (one "log_dropped" line when its minute ends). Names are cleaned (a name is repository-controlled text); a line never carries a path, a URL, a header or a body.
+const QUIET = process.env.ROVARA_GW_LIBRARY === "1"; // loaded as a library by the tests: say nothing, unless a test asks for the lines (ROVARA_GW_TEST_LOG=1: they are kept in testLines)
+const TEST_LOG = QUIET && process.env.ROVARA_GW_TEST_LOG === "1";
+const testLines = [];
 // Library mode only: the tests open the 443 and 80 forwarders on a port of their own (0 for any free one). A running gateway always uses 443 and 80.
 const TLS_PORT = QUIET && process.env.ROVARA_GW_TLS_PORT !== undefined ? Number(process.env.ROVARA_GW_TLS_PORT) : 443;
 const PLAIN_PORT = QUIET && process.env.ROVARA_GW_PLAIN_PORT !== undefined ? Number(process.env.ROVARA_GW_PLAIN_PORT) : 80;
@@ -79,16 +82,58 @@ const OPEN_BLOCKED = HOST_MODE ? (QUIET && Array.isArray(config.openBlocked) ? c
 // The other ports that answer with words (see EGRESS_REFUSED_PORTS). A library test names its own (an unprivileged port); with none named a library load binds none.
 const REFUSED_PORTS = HOST_MODE ? (QUIET ? (process.env.ROVARA_GW_REFUSED_PORTS === undefined ? [] : JSON.parse(process.env.ROVARA_GW_REFUSED_PORTS)) : DEFAULT_REFUSED_PORTS) : [];
 const DOH = HOST_MODE ? (QUIET && Array.isArray(config.doh) ? config.doh : DEFAULT_DOH) : [];
-let logged = 0;
-let logWindow = Date.now();
-function log(event, fields) {
-  if (QUIET) return;
+const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600 };
+const LOG_WINDOW_MS = 60000;
+const logState = {};
+function emitLine(line) {
+  if (TEST_LOG) testLines.push(line);
+  else process.stdout.write(JSON.stringify(line) + "\n");
+}
+function log(event, fields, budget) {
+  if (QUIET && !TEST_LOG) return;
+  const name = budget || "ordinary";
   const now = Date.now();
-  if (now - logWindow > 60000) { logWindow = now; logged = 0; }
-  if (++logged > 40) return;
+  const state = logState[name] || (logState[name] = { start: now, count: 0, dropped: 0 });
+  if (now - state.start > LOG_WINDOW_MS) {
+    if (state.dropped > 0) emitLine({ component: "egress-gateway", event: "log_dropped", budget: name, dropped: state.dropped });
+    state.start = now;
+    state.count = 0;
+    state.dropped = 0;
+  }
+  if (state.count >= LOG_BUDGETS[name]) { state.dropped += 1; return; }
+  state.count += 1;
   const line = Object.assign({ component: "egress-gateway", event: event }, fields || {});
   if (typeof line.host === "string") line.host = line.host.replace(/[^a-z0-9.*-]/gi, "?").slice(0, 100);
-  process.stdout.write(JSON.stringify(line) + "\n");
+  emitLine(line);
+}
+// A budget that ran out in a quiet minute still reports what it dropped (called once a minute by a running gateway).
+function flushDropped() {
+  const now = Date.now();
+  Object.keys(logState).forEach(function (name) {
+    const state = logState[name];
+    if (now - state.start > LOG_WINDOW_MS && state.dropped > 0) {
+      emitLine({ component: "egress-gateway", event: "log_dropped", budget: name, dropped: state.dropped });
+      state.start = now;
+      state.count = 0;
+      state.dropped = 0;
+    }
+  });
+}
+// The refusal budget a reason belongs to: cloud metadata has its own.
+function refusalBudget(reason) { return reason === "metadata" ? "metadata" : "refused"; }
+// Every destination a sandbox is let through to in the open phase (and every project host), once per host, port and phase for ten minutes: host, port, phase, nothing else. A Get ready run's contacted sites can be listed from these lines afterwards.
+const ALLOWED_REPEAT_MS = 600000;
+const allowedSeen = new Map();
+function noteAllowed(host, port, verdict) {
+  if (!HOST_MODE || verdict === undefined || (verdict.kind !== "open" && verdict.kind !== "project")) return;
+  const phase = verdict.kind === "open" ? "open" : "restricted";
+  const key = host + "|" + String(port) + "|" + phase;
+  const now = Date.now();
+  const last = allowedSeen.get(key);
+  if (last !== undefined && now - last < ALLOWED_REPEAT_MS) return;
+  if (allowedSeen.size >= 4000) allowedSeen.clear();
+  allowedSeen.set(key, now);
+  log("allowed", { host: host, port: port, phase: phase, kind: verdict.kind }, "allowed");
 }
 
 // ---- names and the allow-list
@@ -302,7 +347,7 @@ function answerFor(message, localIp, role, resolutionFailed) {
       answers = 1;
     }
   }
-  if (rcode === 3) log("dns_refused", { host: question.name });
+  if (rcode === 3) { const refusal = HOST_MODE && role !== "worker" ? judge(question.name).reason : undefined; log("dns_refused", { host: question.name, ...(refusal === undefined ? {} : { reason: refusal }) }, refusalBudget(refusal)); }
   header.writeUInt16BE(0x8000 | (question.opcode << 11) | (question.recursion ? 0x0100 : 0) | 0x0080 | rcode, 2);
   header.writeUInt16BE(1, 4);
   header.writeUInt16BE(answers, 6);
@@ -458,6 +503,16 @@ function dohAsk(upstream, message) {
     request.end(message);
   });
 }
+// A name on a chain of aliases that is refused under the policy in force NOW: cloud metadata always; the AI providers and the company's own gateways in the open phase, and in the restricted phase once that is on (an alias for such a name is that name).
+function chainBlocked(names) {
+  const policy = currentPolicy();
+  const ai = policy.phase === "open" || RESTRICTED_BLOCKS_AI;
+  for (let n = 0; n < names.length; n++) {
+    if (listCovers(METADATA_NAMES, names[n])) return true;
+    if (ai && (listCovers(OPEN_BLOCKED, names[n]) || policy.blocked.has(names[n]))) return true;
+  }
+  return false;
+}
 async function resolveDoh(host) {
   let failure = new Error("upstream");
   for (let i = 0; i < DOH.length; i++) {
@@ -469,11 +524,9 @@ async function resolveDoh(host) {
       failure = error;
       continue;
     }
-    // A name that is an alias for a name on the open block list is that name (a provider behind an innocent-looking host).
-    const chainBlocked = currentPolicy().phase === "open" || RESTRICTED_BLOCKS_AI ? OPEN_BLOCKED : METADATA_NAMES;
-    for (let n = 0; n < answer.names.length; n++) if (listCovers(chainBlocked, answer.names[n])) throw new Error("blocked_name");
+    if (chainBlocked(answer.names)) throw new Error("blocked_name");
     if (answer.addresses.length === 0) throw new Error("unresolved");
-    return answer.addresses;
+    return { addresses: answer.addresses, names: answer.names };
   }
   throw failure;
 }
@@ -483,11 +536,16 @@ async function resolvePublic(host, route) {
   const key = (route === "doh" ? "d:" : "h:") + host;
   if (HOST_MODE) {
     const kept = recent.get(key);
-    if (kept !== undefined && Date.now() - kept.at < 5000) return kept.addresses;
+    if (kept !== undefined && Date.now() - kept.at < 5000) {
+      // A kept answer is checked again against the policy in force now (round 3, S2): the chain of names it came through may be refused in this phase though it was not in the one it was kept in.
+      if (chainBlocked(kept.names)) throw new Error("blocked_name");
+      return kept.addresses;
+    }
   }
   let addresses;
+  let names = [host];
   if (route === "doh" && DOH.length > 0) {
-    try { addresses = await resolveDoh(host); } catch (error) {
+    try { const found = await resolveDoh(host); addresses = found.addresses; names = found.names; } catch (error) {
       if (error && (error.message === "blocked_name" || error.message === "nxdomain")) throw error;
     }
   }
@@ -500,7 +558,7 @@ async function resolvePublic(host, route) {
   for (let i = 0; i < addresses.length; i++) if (blockedAddress(addresses[i])) throw new Error("private_address");
   if (HOST_MODE) {
     if (recent.size > 512) recent.clear();
-    recent.set(key, { at: Date.now(), addresses: addresses });
+    recent.set(key, { at: Date.now(), addresses: addresses, names: names });
   }
   return addresses;
 }
@@ -619,7 +677,7 @@ function startTlsForwarder(ip, cidr, role) {
       decided = true;
       clearTimeout(timer);
       stats.webRefused += 1;
-      log("refused", { port: 443, reason: reason, host: host });
+      log("refused", { port: 443, reason: reason, host: host }, refusalBudget(reason));
       client.destroy();
     };
     client.on("data", function onData(chunk) {
@@ -637,18 +695,19 @@ function startTlsForwarder(ip, cidr, role) {
       connectPublic(parsed.name, 443, verdict.route).then(function (upstream) {
         if (HOST_MODE && role !== "worker" && !stillAllowed(parsed.name, verdict.kind)) {
           stats.webRefused += 1;
-          log("refused", { port: 443, reason: "policy_changed", host: parsed.name });
+          log("refused", { port: 443, reason: "policy_changed", host: parsed.name }, "refused");
           upstream.destroy();
           client.destroy();
           return;
         }
         stats.webAllowed += 1;
+        noteAllowed(parsed.name, 443, role !== "worker" ? verdict : undefined);
         upstream.write(held);
         tie(client, upstream, { host: parsed.name, kind: verdict.kind });
         client.resume();
       }, function (error) {
         stats.webRefused += 1;
-        log("refused", { port: 443, reason: error.message === "private_address" ? "private_address" : "upstream", host: parsed.name });
+        log("refused", { port: 443, reason: error.message === "private_address" ? "private_address" : "upstream", host: parsed.name }, "refused");
         client.destroy();
       });
     });
@@ -663,7 +722,7 @@ function startPlainForwarder(ip, cidr, role) {
   const server = http.createServer({ maxHeaderSize: 16384 }, function (request, response) {
     const refuse = function (status, reason, host) {
       stats.webRefused += 1;
-      log("refused", { port: 80, reason: reason, host: host });
+      log("refused", { port: 80, reason: reason, host: host }, refusalBudget(reason));
       response.writeHead(status, { "content-type": "text/plain", connection: "close" });
       response.end((REFUSAL_WORDS[reason] || "Blocked by Rovara: this address is not allowed.") + "\n");
     };
@@ -678,6 +737,7 @@ function startPlainForwarder(ip, cidr, role) {
     resolvePublic(host, verdict.route).then(function (addresses) {
       if (HOST_MODE && role !== "worker" && !stillAllowed(host, verdict.kind)) return refuse(403, "policy_changed", host);
       stats.webAllowed += 1;
+      noteAllowed(host, 80, role !== "worker" ? verdict : undefined);
       const headers = Object.assign({}, request.headers);
       delete headers.connection;
       delete headers["proxy-connection"];
@@ -723,14 +783,14 @@ function startDaemonProxy(ip) {
   const peer = PROXY.peer;
   const refuseSocket = function (socket, status, reason, host) {
     stats.webRefused += 1;
-    log("proxy_refused", { reason: reason, host: host });
+    log("proxy_refused", { reason: reason, host: host }, "refused");
     socket.end("HTTP/1.1 " + status + " " + (status === 403 ? "Forbidden" : "Bad Request") + "\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
   };
   const server = http.createServer({ maxHeaderSize: 16384 }, function (request, response) {
     if (!peerIn(request.socket.remoteAddress, peer)) return request.socket.destroy();
     const refuse = function (status, reason, host) {
       stats.webRefused += 1;
-      log("proxy_refused", { reason: reason, host: host });
+      log("proxy_refused", { reason: reason, host: host }, "refused");
       response.writeHead(status, { "content-type": "text/plain", connection: "close" });
       response.end("not allowed\n");
     };
@@ -898,7 +958,7 @@ function startRefusedPorts(ip, cidr) {
       socket.on("error", function () {});
       if (!peerIn(socket.remoteAddress, cidr)) return socket.destroy();
       stats.webRefused += 1;
-      log("refused", { port: port, reason: "port" });
+      log("refused", { port: port, reason: "port" }, "refused");
       socket.end(PORT_WORDS + "\r\n");
     });
     server.on("error", function (error) { log("listen_error", { port: port, reason: error.code }); });
@@ -924,6 +984,8 @@ function main() {
     if (PROXY !== undefined) addresses.external.forEach(function (ip) { hosted.push({ role: "daemon-proxy", proxy: startDaemonProxy(ip) }); });
     if (QUIET) return hosted;
     process.on("uncaughtException", function (error) { log("error", { reason: String(error && error.code) }); });
+    const flusher = setInterval(flushDropped, LOG_WINDOW_MS);
+    if (flusher.unref) flusher.unref();
     process.on("SIGTERM", function () { process.exit(0); });
     process.stdout.write(JSON.stringify({ component: "egress-gateway", event: "ready", mode: "host", sandbox: addresses.sandbox }) + "\n");
     return hosted;
@@ -944,7 +1006,7 @@ function main() {
 }
 
 if (process.env.ROVARA_GW_LIBRARY === "1") {
-  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
+  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, testLines: testLines, logNow: log, flushDropped: flushDropped, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
 } else {
   main();
 }
