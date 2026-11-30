@@ -27,8 +27,9 @@ describe("the one route table", () => {
     // COMPANY-MOVE part A: eight app rows for the company's own limits, rules, AI choice and lessons switch (GET and PUT each), before the package registries' rows (113 became 121).
     // ENVREC: two developer rows for a repository's saved Environment, GET /v1/dev/projects/{project}/environment and PUT .../environment/{repo}, after the project settings' rows (185 became 187).
     // NETWORK-B: three developer rows for a project's allowed addresses (read, add, remove) under /v1/dev/projects/{project}/addresses, after the Environment save row (192 became 195).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([195, 121]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("7b037b5973cab24929136ccdb6df45fcf58dd00b5f6376662a5429f33ccef671");
+    // PACKAGE-KEY-WIRING: one developer row for "Skip for now", POST /v1/dev/projects/{project}/environment/session/skip, after the session stop row (195 became 196 with NETWORK-B merged first).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([196, 121]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("5a757dd282ff6beafd968205440ccb0571ee8d642cf7dbf31dce80bf27fe8cb3");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("729b7a89c18b205c5b98b9f5bb5a53e2e52ff5fb9f365018d8703de2d47c128d");
   });
 
@@ -44,7 +45,7 @@ describe("the one route table", () => {
       else expect(["id", "method", "path", "requires", "response"].every((key) => keys.includes(key)) && keys.every((key) => ["id", "method", "path", "requires", "webAppOnly", "request", "response", "errors", "example"].includes(key)), keyOf(route)).toBe(true);
     }
     expect(ROUTES.filter((route) => route.response !== undefined).map(routeIdOf)).toEqual([
-      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
+      "environment.read", "environment.scan", "environment.session.start", "environment.session.read", "environment.session.stop", "environment.session.skip", "environment.session.journal", "environment.save", "addresses.read", "addresses.add", "addresses.remove", "tasks.list", "tasks.read", "tasks.events", "tasks.plan", "tasks.people", "tasks.diff", "tasks.comments", "tasks.evidence.list", "tasks.spec", "tasks.checks", "tasks.changes", "tasks.timeline",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });
