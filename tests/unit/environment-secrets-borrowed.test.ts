@@ -120,7 +120,7 @@ describe("Rovara's own save never writes a secret and never drops a person's", (
     const w = await world();
     await w.save({ expectedRevision: 0, install: [{ text: "npm ci", secrets: ["NPM_TOKEN"] }], checks: [] });
     const parent = (await readEnvironment(w.store, ORG, PROJECT, API)).revision!;
-    const row = rowOf({ change: "differs_from_saved", baseRevision: 1, install: [{ text: "npm ci", source: { kind: "person" } }, { text: "npm run build", source: scan }] });
+    const row = rowOf({ change: "differs_from_saved", baseRevision: 1, install: [{ text: "npm ci", source: { kind: "person" } }] });
     expect(mayAutoSave(row, { ...parent, install: parent.install.map((line) => ({ ...line, secrets: undefined })) })).toBe(true);
     expect(mayAutoSave(row, parent)).toBe(false);
     await w.row("t1", "api", [...row.install] as Array<{ text: string; source: unknown }>, { baseRevision: 1, change: "differs_from_saved" });

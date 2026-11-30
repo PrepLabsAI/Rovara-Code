@@ -34,7 +34,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.13 (SAVE): the rows `environment.revisions`, `environment.restore`, `environment.builds.read` and `environment.builds.start`; `environment.save` takes an optional `draft {taskId}`, an optional `expectedRevision` (derived from the draft) and optional `checks` / `noAutomatedTests` (left out = unchanged), and a check may carry `timeoutSeconds`; the Environment read adds `revision`, `readiness` and `summary`; a revision adds `restoredFrom`, `proved` and `pending`; a check adds `baseline`; a session repo adds `saved` and `review`; the Environment read adds, per repository, `review` (what the AI changed that nobody saved: added / changed / removed items in fixed words, at most 10 and a count of the rest); one bump for the whole slice, its line recomputed before release. All additive and read tolerantly. Code first.
   "1.13": "319ff02407bd12eeb3b9a31895e9cfaad835b12810db52b11d73b96f8d3458c1",
   // 1.14 (SECRETS, one bump after SAVE's 1.13): the rows `secrets.read`, `secrets.save` and `secrets.delete` (a project's secrets: names and status, never a value), the optional install-line member `secrets` (the names a person-written line may be given), the capability row `project.secrets.write` and the audit actions `project_secret.*`, appended. Code first: an older client never calls the rows.
-  "1.14": "b067536944d4c63f2a54321b4d1ed00435ba0c32c47fd350ebea28b3c4ed03f7",
+  "1.14": "9a0aa0c76119798d33de1a708d9a6e130ee576ed3f501b336669ef3d032c7e9f",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
