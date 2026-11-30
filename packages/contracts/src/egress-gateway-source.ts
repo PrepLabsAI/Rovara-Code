@@ -1,7 +1,7 @@
 // Port lane L4b: the egress gateway of one local worker. Lane L4-NETG: the same program also runs on each EC2 worker host ("host" mode, below), started by packages/worker/ec2/sandbox-egress.sh.
 // This is the program that runs inside the helper container (`node -e`), kept as text so the broker needs no build step for it and
 // tests can run the very same text. It uses only Node built-ins. Edit it here; there is no other copy.
-import { EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK } from "./egress-policy.js";
+import { EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_BLOCKED_MAX, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK } from "./egress-policy.js";
 
 // NETWORK-B slice 2: the constants below are written into the program text from egress-policy.ts, so the program and the typed reference (`egressJudge`) can never disagree about the block list, the open ceiling or the resolvers.
 // A test runs both over one corpus. Nothing in the program text may use a backtick or a dollar-brace of its own.
@@ -49,6 +49,7 @@ const SANDBOX_DENIED_S3 = HOST_MODE ? (config.sandboxDeniedS3 || []).map(functio
 const POLICY_FILE = HOST_MODE && typeof config.policyFile === "string" ? config.policyFile : "";
 const POLICY_MAX_HOSTS = ${EGRESS_POLICY_HOSTS_MAX};
 const POLICY_MAX_BYTES = ${EGRESS_POLICY_FILE_MAX_BYTES};
+const POLICY_MAX_BLOCKED = ${EGRESS_POLICY_BLOCKED_MAX};
 const OPEN_MAX_MS = ${EGRESS_OPEN_MAX_MS};
 const DEFAULT_OPEN_BLOCKED = ${JSON.stringify(EGRESS_OPEN_BLOCK)};
 const METADATA_ADDRESSES = ${JSON.stringify(METADATA_ADDRESS_BLOCK)};
@@ -120,8 +121,8 @@ function listCovers(list, host) {
   return false;
 }
 // ---- the per-invocation policy (host mode, NETWORK-B slice 2): read on every decision, closed on any doubt
-function policyOf(phase, hosts) {
-  return { phase: phase, hosts: hosts, exact: new Set(hosts.filter(function (entry) { return entry.indexOf("*") === -1; })), wild: hosts.filter(function (entry) { return entry.indexOf("*.") === 0; }) };
+function policyOf(phase, hosts, blocked) {
+  return { phase: phase, hosts: hosts, blocked: new Set(blocked || []), exact: new Set(hosts.filter(function (entry) { return entry.indexOf("*") === -1; })), wild: hosts.filter(function (entry) { return entry.indexOf("*.") === 0; }) };
 }
 const RESTRICTED = policyOf("restricted", []);
 // A host of the policy: exact, lower-case, a plain name, or "*." and a plain name (subdomains only). No other "*", no address, no odd character.
@@ -136,10 +137,13 @@ function parsePolicy(text, now) {
   if (parsed === null || typeof parsed !== "object" || parsed.version !== 1 || !Array.isArray(parsed.hosts)) return RESTRICTED;
   const hosts = [];
   for (let i = 0; i < parsed.hosts.length && hosts.length < POLICY_MAX_HOSTS; i++) if (policyHost(parsed.hosts[i]) && hosts.indexOf(parsed.hosts[i]) === -1) hosts.push(parsed.hosts[i]);
+  // The company's own model gateway hosts the open phase may not reach: plain, lower-case names only.
+  const blocked = [];
+  if (Array.isArray(parsed.blocked)) for (let i = 0; i < parsed.blocked.length && blocked.length < POLICY_MAX_BLOCKED; i++) if (typeof parsed.blocked[i] === "string" && parsed.blocked[i] === parsed.blocked[i].toLowerCase() && validName(parsed.blocked[i])) blocked.push(parsed.blocked[i]);
   if (parsed.phase !== "open") return policyOf("restricted", hosts);
   // An open policy is good only until its notAfter, and never further away than the ceiling (a dead worker, a clock fault, a hand-written file cannot hold a machine open).
   const notAfter = parsed.notAfter;
-  return typeof notAfter === "number" && isFinite(notAfter) && notAfter > now && notAfter <= now + OPEN_MAX_MS + 60000 ? policyOf("open", hosts) : policyOf("restricted", hosts);
+  return typeof notAfter === "number" && isFinite(notAfter) && notAfter > now && notAfter <= now + OPEN_MAX_MS + 60000 ? policyOf("open", hosts, blocked) : policyOf("restricted", hosts);
 }
 function currentPolicy() {
   if (POLICY_FILE === "") return RESTRICTED;
@@ -157,7 +161,7 @@ const DENIED = { allowed: false };
 function judge(host) {
   if (!validName(host)) return DENIED;
   const policy = currentPolicy();
-  if (policy.phase === "open") return listCovers(OPEN_BLOCKED, host) ? DENIED : { allowed: true, route: "doh", kind: "open" };
+  if (policy.phase === "open") return listCovers(OPEN_BLOCKED, host) || policy.blocked.has(host) ? DENIED : { allowed: true, route: "doh", kind: "open" };
   if (listCovers(SANDBOX_DENIED, host)) return DENIED;
   const exact = policy.exact.has(host);
   // The S3 names: denied to a sandbox unless the project lifted exactly this host. The hard (registry) deny above is never lifted, and a wildcard never lifts S3.
@@ -508,6 +512,12 @@ function sweep() {
     if (!verdict.allowed || verdict.kind === "base") { live.delete(entry); entry.left.destroy(); entry.right.destroy(); }
   });
 }
+// A connection that was judged, looked up and dialled while the policy changed (round 2, F1): judged again just before the first byte goes out, with the rule the sweep uses. A name that is no longer allowed, or that was let in only
+// by the open phase or a project host and is now only the base list's, goes nowhere.
+function stillAllowed(host, kind) {
+  const verdict = judge(host);
+  return verdict.allowed && !(verdict.kind === "base" && kind !== "base");
+}
 function track(left, right, meta) {
   if (meta === undefined || meta.kind === "base") return;
   const entry = { left: left, right: right, host: meta.host };
@@ -607,6 +617,13 @@ function startTlsForwarder(ip, cidr, role) {
       client.pause();
       client.removeListener("data", onData);
       connectPublic(parsed.name, 443, verdict.route).then(function (upstream) {
+        if (HOST_MODE && role !== "worker" && !stillAllowed(parsed.name, verdict.kind)) {
+          stats.webRefused += 1;
+          log("refused", { port: 443, reason: "policy_changed", host: parsed.name });
+          upstream.destroy();
+          client.destroy();
+          return;
+        }
         stats.webAllowed += 1;
         upstream.write(held);
         tie(client, upstream, { host: parsed.name, kind: verdict.kind });
@@ -641,6 +658,7 @@ function startPlainForwarder(ip, cidr, role) {
     if (typeof request.url !== "string" || request.url.charAt(0) !== "/") return refuse(400, "bad_target", host);
     if (request.headers.upgrade !== undefined) return refuse(400, "upgrade", host);
     resolvePublic(host, verdict.route).then(function (addresses) {
+      if (HOST_MODE && role !== "worker" && !stillAllowed(host, verdict.kind)) return refuse(403, "policy_changed", host);
       stats.webAllowed += 1;
       const headers = Object.assign({}, request.headers);
       delete headers.connection;

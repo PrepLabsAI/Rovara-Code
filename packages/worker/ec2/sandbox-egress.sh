@@ -429,14 +429,15 @@ se_proxy_probe() {
 se_install_restore_unit() {
   { printf 'readonly SE_GATEWAY=%s SE_INNER_NET=%s SE_OUTER_NET=%s SE_INNER_IP=%s\n' "$SE_GATEWAY" "$SE_INNER_NET" "$SE_OUTER_NET" "$SE_INNER_IP"
     declare -f se_rule se_task_bridge se_walls se_gateway_running se_daemon_dns_is se_dropin_is se_allow_dir se_network_is se_port_isolation se_container_port_index se_restore_ports
-    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_DROPIN=%s\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_DROPIN"
+    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN"
     printf 'SE_DROPIN_WANT=%q\n' "$SE_DROPIN_WANT"
     printf 'se_daemon_dns_is || exit 1\n'
     printf 'se_dropin_is || exit 1\n'
     printf 'readonly SE_INNER_BRIDGE=%s SE_INNER_SUBNET=%s SE_OUTER_BRIDGE=%s SE_OUTER_SUBNET=%s\n' "$SE_INNER_BRIDGE" "$SE_INNER_SUBNET" "$SE_OUTER_BRIDGE" "$SE_OUTER_SUBNET"
     printf 'se_network_is "$SE_INNER_NET" true true "$SE_INNER_BRIDGE" "$SE_INNER_SUBNET" || exit 1\n'
     printf 'se_network_is "$SE_OUTER_NET" false "" "$SE_OUTER_BRIDGE" "$SE_OUTER_SUBNET" || exit 1\n'
-    printf 'se_walls || exit 1\nse_allow_dir || exit 1\n'
+    # After a reboot or a Docker restart nothing runs yet: the egress policy file is taken away (a missing file reads as restricted), so an open lease an earlier worker left never carries over (round 2, F2).
+    printf 'se_walls || exit 1\nse_allow_dir || exit 1\nrm -f "$SE_ALLOW_FILE" || exit 1\n'
     printf 'se_gateway_running || { docker start "$SE_GATEWAY" >/dev/null 2>&1; sleep 3; }\n'
     printf 'se_gateway_running || exit 1\nse_restore_ports || exit 1\n'
   } >"$SE_RESTORE" || return 1

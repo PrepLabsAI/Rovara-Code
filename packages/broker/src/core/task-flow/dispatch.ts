@@ -556,7 +556,12 @@ async function egressPolicyForStep(deps: TaskFlowDeps, spec: OperationRecord["di
       log(deps, { event: "egress_policy.list_unreadable" });
     }
   }
-  return egressPolicyFor(spec, hosts);
+  // The company's own model gateway hosts, for the open phase only. A reader that fails closes the invocation (restricted, base list only): never open without them.
+  let gateways: readonly string[] | undefined;
+  if (egressPhaseOf(spec) === "open" && deps.companyModelGatewayHosts !== undefined) {
+    try { gateways = await deps.companyModelGatewayHosts(); } catch { log(deps, { event: "egress_policy.gateway_hosts_unreadable" }); return egressPolicyFor({ kind: spec.kind, payload: {} }, undefined); }
+  }
+  return egressPolicyFor(spec, hosts, gateways);
 }
 
 /** Builds the worker's invocation, or a sentence saying why this operation cannot be sent to this worker. */

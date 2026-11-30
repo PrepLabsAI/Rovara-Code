@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, RESTRICTED_NO_HOSTS, aiProviderBlock, effectiveEgress, effectiveHosts, egressJudge, isBlockedAddress, isOpenBlockedName,
-  normalizeEgressPolicy, parsePolicyFile, policyFileOf, projectCovers, type EgressPolicy,
+  normalizeEgressPolicy, parsePolicyFile, policyFileOf, projectCovers, effectiveBlocked, type EgressPolicy,
 } from "../../packages/contracts/src/egress-policy.js";
 import { builtinModelCatalog } from "../../packages/contracts/src/model-catalog-rows.js";
 
@@ -30,6 +30,24 @@ describe("the open block list", () => {
     for (const name of ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "us-central1-aiplatform.googleapis.com", "openrouter.ai", "api.mistral.ai", "bedrock-runtime.us-east-1.amazonaws.com", "bedrock-runtime.eu-west-3.amazonaws.com", "bedrock-agent-runtime.us-west-2.amazonaws.com", "myres.openai.azure.com", "chatgpt.com"]) expect(isOpenBlockedName(name), name).toBe(true);
     for (const name of ["registry.npmjs.org", "github.com", "storage.googleapis.com", "oauth2.googleapis.com", "sts.googleapis.com", "example.com", "s3.us-east-1.amazonaws.com", "docs.openai.com", "openai.azure.com"]) expect(isOpenBlockedName(name), name).toBe(false);
     expect(EGRESS_OPEN_BLOCK.length).toBeGreaterThan(40);
+  });
+
+  it("the consumer and developer web apps of the AI vendors are blocked too, and so are the bare suffixes of the catalog (round 2, F4)", () => {
+    for (const name of ["claude.ai", "x.claude.ai", "platform.claude.com", "console.anthropic.com", "openai.com", "codex.openai.com", "platform.openai.com", "grok.com", "x.ai", "inference.api.cohere.com", "cloud.cerebras.ai", "gemini.google.com", "aistudio.google.com",
+      "ml.googleapis.com", "us-central1-ml.googleapis.com", "api.cursor.sh", "api2.cursor.sh", "copilot-proxy.githubusercontent.com", "api.openrouter.ai", "chat.mistral.ai", "chat.deepseek.com", "perplexity.ai", "openai.azure.com", "cognitiveservices.azure.com"]) expect(isOpenBlockedName(name), name).toBe(true);
+    // Not AI: model weights and datasets, the google token hosts, ordinary sites.
+    for (const name of ["huggingface.co", "cdn-lfs.huggingface.co", "oauth2.googleapis.com", "storage.googleapis.com", "github.com", "docs.python.org"]) expect(isOpenBlockedName(name), name).toBe(false);
+  });
+
+  it("the company's own gateway hosts are exact plain names, at most twenty, in the policy and its file", () => {
+    expect(effectiveBlocked(["LLM.example.org", "llm.example.org", "*.example.org", "1.2.3.4", "x", 5, "b.example.org"])).toEqual(["b.example.org", "llm.example.org"]);
+    expect(effectiveBlocked(Array.from({ length: 60 }, (_, index) => `g${String(index)}.example.org`)).length).toBe(20);
+    expect(effectiveEgress({ phase: "open", projectHosts: [], blockedHosts: ["llm.example.org"] })).toEqual({ phase: "open", hosts: [], blocked: ["llm.example.org"] });
+    expect(effectiveEgress({ phase: "restricted", projectHosts: [], blockedHosts: [] })).toEqual({ phase: "restricted", hosts: [] });
+    expect(normalizeEgressPolicy({ phase: "open", hosts: [], blocked: ["llm.example.org", "bad host"] })).toEqual({ phase: "open", hosts: [], blocked: ["llm.example.org"] });
+    expect(parsePolicyFile(JSON.stringify(policyFileOf({ phase: "open", hosts: [], blocked: ["llm.example.org"] }, NOW)), NOW + 1000)).toEqual({ phase: "open", hosts: [], blocked: ["llm.example.org"] });
+    expect(egressJudge({ phase: "open", hosts: [], blocked: ["llm.example.org"] }, "llm.example.org").allowed).toBe(false);
+    expect(egressJudge({ phase: "open", hosts: [], blocked: ["llm.example.org"] }, "other.example.org").allowed).toBe(true);
   });
 
   it("the resolvers are two fixed public addresses with the name their certificate carries, on the standard path", () => {

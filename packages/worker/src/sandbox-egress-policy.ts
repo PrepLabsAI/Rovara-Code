@@ -11,7 +11,7 @@
 //     machine open either.
 //   - A host that is not on a gateway-mode EC2 worker (a laptop, `bridge`) has no gate: nothing here does anything.
 import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { agentXError, normalizeEgressPolicy, policyFileOf, RESTRICTED_NO_HOSTS, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
+import { EGRESS_OPEN_HEARTBEAT_MS, agentXError, normalizeEgressPolicy, policyFileOf, RESTRICTED_NO_HOSTS, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
 import { gatewayEgressFromEnvironment } from "./task-sandbox.js";
 
 /** Fixed: the gateway reads exactly this folder; nothing in the environment or the project can name another. */
@@ -35,7 +35,8 @@ export function egressPolicyOf(invocation: Pick<WorkerInvocation, "payload">): E
 export function combineEgressPolicies(policies: readonly EgressPolicy[]): EgressPolicy {
   if (policies.length === 0) return RESTRICTED_NO_HOSTS;
   const hosts = [...new Set(policies.flatMap((policy) => policy.hosts))].sort();
-  return { phase: policies.every((policy) => policy.phase === "open") ? "open" : "restricted", hosts };
+  const blocked = [...new Set(policies.flatMap((policy) => policy.blocked ?? []))].sort();
+  return { phase: policies.every((policy) => policy.phase === "open") ? "open" : "restricted", hosts, ...(blocked.length === 0 ? {} : { blocked }) };
 }
 
 export interface EgressPolicyKeeperOptions {
@@ -46,6 +47,8 @@ export interface EgressPolicyKeeperOptions {
   /** Test seam: the pause after an open policy is closed. */
   settle?: (milliseconds: number) => Promise<void>;
   onDiagnostic?: (event: string) => void;
+  /** Test seam: the timer that renews an open lease. */
+  timer?: { start(run: () => void, milliseconds: number): () => void };
 }
 
 export class EgressPolicyKeeper {
@@ -57,6 +60,8 @@ export class EgressPolicyKeeper {
   private readonly now: () => number;
   private readonly settle: (milliseconds: number) => Promise<void>;
   private readonly onDiagnostic: (event: string) => void;
+  private readonly timer: { start(run: () => void, milliseconds: number): () => void };
+  private stopHeartbeat: (() => void) | undefined;
 
   constructor(options: EgressPolicyKeeperOptions = {}) {
     this.environment = options.environment ?? process.env;
@@ -64,6 +69,7 @@ export class EgressPolicyKeeper {
     this.now = options.now ?? Date.now;
     this.settle = options.settle ?? ((milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }));
     this.onDiagnostic = options.onDiagnostic ?? (() => undefined);
+    this.timer = options.timer ?? { start: (run, milliseconds) => { const handle = setInterval(run, milliseconds); handle.unref(); return () => { clearInterval(handle); }; } };
   }
 
   /** Whether this worker has a gate to set (a gateway-mode EC2 worker). */
@@ -92,15 +98,29 @@ export class EgressPolicyKeeper {
       } catch (error) {
         // The file may still say something older: take it away (a missing file reads as closed) and say it did not work.
         this.lastPhase = undefined;
+        this.keepLease(false);
         await rm(this.file, { force: true }).catch(() => undefined);
         throw error;
       }
       this.lastPhase = policy.phase;
+      this.keepLease(policy.phase === "open");
       if (closing) await this.settle(EGRESS_SWITCH_SETTLE_MS);
     };
     const result = this.queue.then(run, run);
     this.queue = result.then(() => undefined, () => undefined);
     return result;
+  }
+
+  /**
+   * The open lease (round 2, F2): while the machine is open the file is rewritten every EGRESS_OPEN_HEARTBEAT_MS, and the gateway reads an open file only until its `notAfter` (EGRESS_OPEN_MAX_MS ahead). A worker that dies, hangs or
+   * reboots stops renewing, and the machine is restricted within the lease. A renewal that cannot be written removes the file (closed) and stops.
+   */
+  private keepLease(open: boolean): void {
+    if (!open) { this.stopHeartbeat?.(); this.stopHeartbeat = undefined; return; }
+    if (this.stopHeartbeat !== undefined) return;
+    this.stopHeartbeat = this.timer.start(() => {
+      this.apply().catch(() => { this.onDiagnostic("egress.policy.lease_failed"); });
+    }, EGRESS_OPEN_HEARTBEAT_MS);
   }
 
   /**

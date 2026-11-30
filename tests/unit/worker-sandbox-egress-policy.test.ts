@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, symlink, mkdir, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { EGRESS_OPEN_MAX_MS, parsePolicyFile, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
+import { EGRESS_OPEN_HEARTBEAT_MS, EGRESS_OPEN_MAX_MS, parsePolicyFile, type EgressPolicy, type WorkerInvocation } from "@agentx/contracts";
 import {
   EGRESS_POLICY_DIRECTORY, EGRESS_POLICY_FILE, EGRESS_POLICY_WRITE_FAILED, EGRESS_SWITCH_SETTLE_MS, EgressPolicyKeeper, combineEgressPolicies, egressPolicyOf, withEgressPolicy,
 } from "../../packages/worker/src/sandbox-egress-policy.js";
@@ -181,5 +181,75 @@ describe("the worker's wiring", () => {
     expect(main.indexOf("return withEgressPolicy(egressPolicy, invocation")).toBeLessThan(main.indexOf('if (invocation.kind === "project-setup-smoke")'));
     expect(main.indexOf("await egressPolicy.reset()")).toBeLessThan(main.indexOf("startWorkerServer(state"));
     expect(main).not.toContain("publishEgressS3Allow");
+  });
+});
+
+describe("the open lease (round 2, F2)", () => {
+  /** A timer the test fires by hand, and a clock it moves. */
+  function leased() {
+    const fired: Array<() => void> = [];
+    const stopped: boolean[] = [];
+    const clock = { now: NOW };
+    const timer = { start(run: () => void, milliseconds: number) { expect(milliseconds).toBe(EGRESS_OPEN_HEARTBEAT_MS); fired.push(run); const index = stopped.length; stopped.push(false); return () => { stopped[index] = true; const at = fired.indexOf(run); if (at >= 0) fired.splice(at, 1); }; } };
+    return { fired, stopped, clock, timer };
+  }
+  const setupLeased = async () => {
+    const directory = await folder();
+    const lease = leased();
+    const keeper = new EgressPolicyKeeper({ environment: GATEWAY, directory, now: () => lease.clock.now, settle: async () => undefined, timer: lease.timer });
+    const file = join(directory, "egress-policy.json");
+    const text = async () => JSON.parse(await readFile(file, "utf8")) as { phase: string; notAfter?: number };
+    return { keeper, lease, file, text, directory };
+  };
+
+  it("an open invocation renews its lease every heartbeat (a short one, ninety seconds), and a closed one has no timer", async () => {
+    const h = await setupLeased();
+    expect(EGRESS_OPEN_MAX_MS).toBeLessThanOrEqual(120_000);
+    expect(EGRESS_OPEN_HEARTBEAT_MS * 2).toBeLessThan(EGRESS_OPEN_MAX_MS);
+    const restricted = await h.keeper.begin(invocation("task", 1, RESTRICTED));
+    expect(h.lease.fired.length).toBe(0);
+    await restricted();
+    const end = await h.keeper.begin(invocation("prepare", 2, OPEN));
+    expect(h.lease.fired.length).toBe(1);
+    expect((await h.text()).notAfter).toBe(NOW + EGRESS_OPEN_MAX_MS);
+    h.lease.clock.now = NOW + EGRESS_OPEN_HEARTBEAT_MS;
+    h.lease.fired[0]!();
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect((await h.text()).notAfter).toBe(NOW + EGRESS_OPEN_HEARTBEAT_MS + EGRESS_OPEN_MAX_MS);
+    await end();
+    expect(h.lease.fired.length).toBe(0);
+    expect(h.lease.stopped).toEqual([true]);
+    expect((await h.text()).phase).toBe("restricted");
+  });
+
+  it("a worker that stops renewing is restricted when the lease ends: the gateway's reading of the file at that moment", async () => {
+    const h = await setupLeased();
+    await h.keeper.begin(invocation("prepare", 1, OPEN));
+    const raw = await readFile(h.file, "utf8");
+    expect(parsePolicyFile(raw, NOW + EGRESS_OPEN_MAX_MS - 1).phase).toBe("open");
+    expect(parsePolicyFile(raw, NOW + EGRESS_OPEN_MAX_MS + 1).phase).toBe("restricted");
+  });
+
+  it("a renewal that cannot be written removes the file (closed) and stops renewing", async () => {
+    const h = await setupLeased();
+    await h.keeper.begin(invocation("prepare", 1, OPEN));
+    await mkdir(`${h.file}.${String(process.pid)}.tmp`);
+    h.lease.fired[0]!();
+    await new Promise((resolve) => { setTimeout(resolve, 30); });
+    await expect(stat(h.file)).rejects.toThrow();
+    expect(h.lease.fired.length).toBe(0);
+  });
+
+  it("the restore unit takes the policy file away after a reboot, before the gateway starts", async () => {
+    const stage = await readFile(new URL("../../packages/worker/ec2/sandbox-egress.sh", import.meta.url), "utf8");
+    expect(stage).toContain('rm -f "$SE_ALLOW_FILE" || exit 1');
+    expect(stage).toContain("SE_ALLOW_FILE=%s SE_DROPIN=%s");
+  });
+
+  it("one worker per host: the boot starts exactly one named worker container, so one keeper owns the file", async () => {
+    const boot = await readFile(new URL("../../packages/worker/ec2/boot.sh", import.meta.url), "utf8");
+    expect(boot).toContain('args=(run --rm --name "$WORKER_CONTAINER" --network host');
+    expect(boot.match(/--name "\$WORKER_CONTAINER"/gu)?.length).toBe(1);
+    expect(boot.match(/readonly WORKER_UNIT=/gu)?.length).toBe(1);
   });
 });

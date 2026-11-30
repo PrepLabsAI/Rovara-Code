@@ -23,18 +23,29 @@ export type EgressPhase = (typeof EGRESS_PHASES)[number];
 
 /** At most this many project hosts in one policy (the project's list holds 100). */
 export const EGRESS_POLICY_HOSTS_MAX = 100;
-/** The longest the gateway reads an `open` policy as open without a fresh write: a worker that died mid-run cannot leave a machine open for ever. */
-export const EGRESS_OPEN_MAX_MS = 3 * 60 * 60 * 1000;
+/**
+ * An `open` policy is a LEASE (round 2, F2): the worker rewrites it every EGRESS_OPEN_HEARTBEAT_MS while an open invocation runs, and the gateway reads it as open only until its `notAfter`, which is at most EGRESS_OPEN_MAX_MS ahead.
+ * A worker that died, a reboot, a hung process: the machine is restricted within the lease, with nobody having to notice.
+ */
+export const EGRESS_OPEN_MAX_MS = 90_000;
+export const EGRESS_OPEN_HEARTBEAT_MS = 30_000;
+/** At most this many extra blocked hosts (a company's own model gateway hosts) in one policy. */
+export const EGRESS_POLICY_BLOCKED_MAX = 20;
 export const EGRESS_POLICY_FILE_MAX_BYTES = 16_384;
 
 /** The field of an invocation. The worker takes any short strings and filters (so a broker with a newer rule never makes an older worker refuse an invocation). */
-export const EgressPolicySchema = z.object({ phase: z.enum(EGRESS_PHASES), hosts: z.array(z.string().max(253)).max(EGRESS_POLICY_HOSTS_MAX) }).strict();
+export const EgressPolicySchema = z.object({
+  phase: z.enum(EGRESS_PHASES),
+  hosts: z.array(z.string().max(253)).max(EGRESS_POLICY_HOSTS_MAX),
+  /** Exact hosts the open phase may not reach besides the fixed block list: the company's own model gateway hosts. Absent = none. */
+  blocked: z.array(z.string().max(253)).max(EGRESS_POLICY_BLOCKED_MAX).optional(),
+}).strict();
 export type EgressPolicy = z.infer<typeof EgressPolicySchema>;
 
 /** The policy of anything that is not said: closed, no project hosts. */
 export const RESTRICTED_NO_HOSTS: EgressPolicy = { phase: "restricted", hosts: [] };
 
-/** The file the worker writes and the gateway reads (`/var/lib/rovara-egress/egress-policy.json`): the policy and, for `open`, the moment after which it reads as restricted. */
+/** The file the worker writes and the gateway reads (`/var/lib/rovara-egress/egress-policy.json`): the policy and, for `open`, the moment its lease ends (after which it reads as restricted). */
 export interface EgressPolicyFile extends EgressPolicy { version: 1; notAfter?: number }
 
 // ---- the open block list
@@ -76,12 +87,17 @@ export const AI_PROVIDER_PATTERNS: readonly string[] = [
   "runtime.sagemaker.*.amazonaws.com", "runtime-fips.sagemaker.*.amazonaws.com", "runtime.sagemaker.*.amazonaws.com.cn", "runtime.sagemaker.*.api.aws", "runtime-fips.sagemaker.*.api.aws",
   "*.openai.azure.com", "*.cognitiveservices.azure.com", "*.services.ai.azure.com", "*.models.ai.azure.com", "models.inference.ai.azure.com",
   "gateway.ai.cloudflare.com", "ai-gateway.vercel.sh", "api.portkey.ai",
+  // The consumer and developer web apps of the AI vendors (a script or an agent can spend a person's plan or a key through them): the vendor's own sites and every name under them.
+  "claude.ai", "*.claude.ai", "platform.claude.com", "console.anthropic.com", "openai.com", "*.openai.com", "*.chatgpt.com", "grok.com", "*.grok.com", "x.ai", "*.x.ai",
+  "gemini.google.com", "aistudio.google.com", "makersuite.google.com", "notebooklm.google.com", "ml.googleapis.com", "*.ml.googleapis.com", "*.cohere.com", "*.cohere.ai", "*.cerebras.ai", "*.mistral.ai", "perplexity.ai", "*.perplexity.ai",
+  "*.deepseek.com", "*.openrouter.ai", "*.cursor.sh", "*.cursor.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com", "*.groq.com", "*.together.ai", "*.together.xyz", "*.fireworks.ai",
+  "*.replicate.com", "*.stability.ai", "*.voyageai.com", "*.sambanova.ai", "*.moonshot.ai", "*.moonshot.cn", "*.inceptionlabs.ai", "*.llama.com",
 ];
 
 /** The AI provider hosts: every host and host suffix (as `*.suffix`) of the model catalog, then AI_PROVIDER_PATTERNS; sorted, no duplicates. */
 export function aiProviderBlock(): string[] {
   const rows = builtinModelCatalog().rows;
-  return [...new Set([...modelHostBlockList(rows, []), ...modelHostSuffixBlockList(rows).map((suffix) => `*.${suffix}`), ...AI_PROVIDER_PATTERNS])].sort();
+  return [...new Set([...modelHostBlockList(rows, []), ...modelHostSuffixBlockList(rows).flatMap((suffix) => [suffix, `*.${suffix}`]), ...AI_PROVIDER_PATTERNS])].sort();
 }
 
 /** The ONE list of AI provider hosts (see AI_PROVIDER_PATTERNS). */
@@ -169,9 +185,17 @@ function projectHostKept(entry: string): boolean {
   return !isPattern(entry) && isProjectAllowableS3Host(entry);
 }
 
-/** N2: the policy of one invocation, from its phase and the project's whole list. */
-export function effectiveEgress(input: { phase: EgressPhase; projectHosts: readonly string[] | undefined }): EgressPolicy {
-  return { phase: input.phase, hosts: effectiveHosts(input.projectHosts) };
+/** The extra blocked hosts of a policy: exact plain names, lower case, sorted, no duplicates, at most EGRESS_POLICY_BLOCKED_MAX; anything else is dropped. */
+export function effectiveBlocked(blocked: readonly unknown[] | undefined): string[] {
+  const kept = new Set<string>();
+  for (const raw of blocked ?? []) if (typeof raw === "string" && isPlainName(raw.toLowerCase())) kept.add(raw.toLowerCase());
+  return [...kept].sort().slice(0, EGRESS_POLICY_BLOCKED_MAX);
+}
+
+/** N2: the policy of one invocation, from its phase, the project's whole list and (for the open phase) the company's own model gateway hosts. */
+export function effectiveEgress(input: { phase: EgressPhase; projectHosts: readonly string[] | undefined; blockedHosts?: readonly string[] | undefined }): EgressPolicy {
+  const blocked = effectiveBlocked(input.blockedHosts);
+  return { phase: input.phase, hosts: effectiveHosts(input.projectHosts), ...(blocked.length === 0 ? {} : { blocked }) };
 }
 
 /** What a worker does with the field it was sent: anything that does not read is closed, with no project hosts. */
@@ -179,16 +203,18 @@ export function normalizeEgressPolicy(value: unknown): EgressPolicy {
   if (typeof value !== "object" || value === null) return RESTRICTED_NO_HOSTS;
   const phase = (value as { phase?: unknown }).phase;
   const hosts = (value as { hosts?: unknown }).hosts;
+  const rawBlocked = (value as { blocked?: unknown }).blocked;
   if ((phase !== "open" && phase !== "restricted") || !Array.isArray(hosts)) return RESTRICTED_NO_HOSTS;
-  return { phase, hosts: effectiveHosts(hosts.filter((host): host is string => typeof host === "string")) };
+  const blocked = effectiveBlocked(Array.isArray(rawBlocked) ? rawBlocked : undefined);
+  return { phase, hosts: effectiveHosts(hosts.filter((host): host is string => typeof host === "string")), ...(blocked.length === 0 ? {} : { blocked }) };
 }
 
-/** The file for a policy at `now`: `open` carries the moment it stops being read as open. */
+/** The file for a policy at `now`: `open` carries the moment its lease ends. */
 export function policyFileOf(policy: EgressPolicy, now: number): EgressPolicyFile {
-  return { version: 1, phase: policy.phase, hosts: [...policy.hosts], ...(policy.phase === "open" ? { notAfter: now + EGRESS_OPEN_MAX_MS } : {}) };
+  return { version: 1, phase: policy.phase, hosts: [...policy.hosts], ...(policy.blocked === undefined || policy.blocked.length === 0 ? {} : { blocked: [...policy.blocked] }), ...(policy.phase === "open" ? { notAfter: now + EGRESS_OPEN_MAX_MS } : {}) };
 }
 
-/** What the gateway makes of the file's text at `now`: anything that does not read exactly, or an `open` that has no future `notAfter` (or one further away than the ceiling), is closed with no project hosts. */
+/** What the gateway makes of the file's text at `now`: anything that does not read exactly, or an `open` that has no future `notAfter` (or one further away than the lease), is closed with no project hosts. */
 export function parsePolicyFile(text: string, now: number): EgressPolicy {
   if (typeof text !== "string" || text.length > EGRESS_POLICY_FILE_MAX_BYTES) return RESTRICTED_NO_HOSTS;
   let value: unknown;
@@ -221,7 +247,7 @@ const DENIED: EgressVerdict = { allowed: false };
  */
 export function egressJudge(policy: EgressPolicy, host: string): EgressVerdict {
   if (!isPlainName(host)) return DENIED;
-  if (policy.phase === "open") return isOpenBlockedName(host) ? DENIED : { allowed: true, route: "doh", kind: "open" };
+  if (policy.phase === "open") return isOpenBlockedName(host) || (policy.blocked ?? []).includes(host) ? DENIED : { allowed: true, route: "doh", kind: "open" };
   if (covers(SANDBOX_REGISTRY_DENY, host)) return DENIED;
   const exact = policy.hosts.includes(host);
   if (covers(SANDBOX_S3_DENY, host) && !exact) return DENIED;

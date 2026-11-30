@@ -141,3 +141,24 @@ describe("what the dispatcher sends", () => {
     expect(policyOf(task)).toEqual({ phase: "restricted", hosts: [] });
   });
 });
+
+describe("the company's own model gateway hosts (round 2, F4b)", () => {
+  const GATEWAY_HOST = "llm.company-gateway.example.org";
+  const features = [...CURRENT, EGRESS_POLICY_FEATURE];
+  it("a Get ready invocation carries them as blocked, a task carries none, and a company with none sends no field", async () => {
+    const h = createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async () => [GATEWAY_HOST, "UPPER.example.org", "not a host", GATEWAY_HOST] }) });
+    const ready = await session(h);
+    expect(policyOf(ready.prepare)).toEqual({ phase: "open", hosts: [], blocked: [GATEWAY_HOST, "upper.example.org"] });
+    expect(policyOf(ready.task)).toEqual({ phase: "open", hosts: [], blocked: [GATEWAY_HOST, "upper.example.org"] });
+    const task = await ordinaryTask(createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async () => [GATEWAY_HOST] }) }));
+    expect(policyOf(task.task)).toEqual({ phase: "restricted", hosts: [] });
+    const none = await session(createHarness({ machines: { features } }));
+    expect(policyOf(none.prepare)).toEqual({ phase: "open", hosts: [] });
+  });
+
+  it("a reader that fails makes the Get ready invocation restricted (base list only), never open without the block", async () => {
+    const h = createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async () => { throw new Error("store down"); } }) });
+    const ready = await session(h);
+    expect(policyOf(ready.prepare)).toEqual({ phase: "restricted", hosts: [] });
+  });
+});

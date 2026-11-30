@@ -71,7 +71,7 @@ function hostResolver(answers: Record<string, string[]>): string[] {
 }
 
 // ---- the DoH resolvers, replaced
-interface Doh { a?: string[]; cname?: string; nx?: boolean; fail?: boolean; wrongId?: boolean; status?: number }
+interface Doh { a?: string[]; cname?: string; nx?: boolean; fail?: boolean; wrongId?: boolean; status?: number; delay?: number }
 const labelsOf = (name: string): Buffer => Buffer.concat([...name.split(".").map((label) => Buffer.concat([Buffer.from([label.length]), Buffer.from(label)])), Buffer.from([0])]);
 function questionOf(message: Buffer): { name: string; end: number } {
   const labels: string[] = [];
@@ -108,12 +108,12 @@ function dohResolvers(table: Record<string, Doh>): Array<{ host: string; servern
       const asked = questionOf(message).name;
       calls.push({ host: options.host, servername: options.servername, path: options.path, name: asked });
       const answer = table[asked] ?? { nx: true };
-      setImmediate(() => {
+      setTimeout(() => {
         if (answer.fail === true) { request.emit("error", new Error("no route")); return; }
         const response = Readable.from([dnsReply(message, asked, answer, table)]) as Readable & { statusCode: number };
         response.statusCode = answer.status ?? 200;
         callback(response);
-      });
+      }, answer.delay ?? 0);
     };
     return request;
   };
@@ -420,5 +420,107 @@ describe("a tunnel opened under the open phase does not outlive it", () => {
     const refused = await open(tls, await helloFor("download.example.com"));
     expect(await Promise.race([refused.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
     expect(dialed).toEqual([]);
+  });
+});
+
+describe("a connection that is being set up while the policy changes is judged again before its first byte (round 2, F1)", () => {
+  function helloFor(servername: string): Promise<Buffer> {
+    return new Promise((resolve) => {
+      const server = createNetServer((socket) => { socket.once("data", (data) => { resolve(data); socket.destroy(); server.close(); }); }).listen(0, "127.0.0.1", () => {
+        const client = tlsConnect({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, rejectUnauthorized: false, servername });
+        client.on("error", () => undefined);
+      });
+    });
+  }
+  /** Connections out are replaced by a socket that records what was written to it. */
+  function fakeUpstream(): { dialed: string[]; written: Buffer[] } {
+    const seen = { dialed: [] as string[], written: [] as Buffer[] };
+    const original = net.connect;
+    (net as { connect: unknown }).connect = (options: { host: string; port: number }, ...rest: unknown[]) => {
+      if (options.host === "127.0.0.1") return (original as (...args: unknown[]) => net.Socket)(options, ...rest);
+      seen.dialed.push(options.host);
+      class Fake extends Duplex { setTimeout(): this { return this; } override _read(): void { /* nothing to read */ } override _write(chunk: Buffer, _encoding: unknown, done: () => void): void { seen.written.push(Buffer.from(chunk)); done(); } }
+      const fake = new Fake();
+      setImmediate(() => fake.emit("connect"));
+      return fake;
+    };
+    cleanup.push(() => { (net as { connect: unknown }).connect = original; });
+    return seen;
+  }
+
+  it("TLS: the name is resolved slowly under `open`, the policy closes meanwhile: the hello is never sent upstream and the client is cut", async () => {
+    hostResolver({});
+    dohResolvers({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
+    const seen = fakeUpstream();
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const { tls } = await startHost(baseConfig(file));
+    const hello = await helloFor("slow.example.com");
+    const closed = await new Promise<number>((resolve) => {
+      const started = Date.now();
+      const socket = netConnect({ host: "127.0.0.1", port: tls }, () => socket.write(hello));
+      socket.on("close", () => { resolve(Date.now() - started); });
+      socket.on("error", () => undefined);
+      setTimeout(() => { writePolicy(file, RESTRICTED); }, 100);
+      setTimeout(() => { socket.destroy(); resolve(-1); }, 3000).unref();
+    });
+    expect(closed).toBeGreaterThan(0);
+    expect(seen.written).toEqual([]);
+  });
+
+  it("port 80: a request judged under `open` whose lookup finishes after the policy closed is refused, and nothing is sent to the name", async () => {
+    hostResolver({});
+    dohResolvers({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
+    const requested: unknown[] = [];
+    const http = await import("node:http");
+    const original = http.request;
+    (http as { request: unknown }).request = (...args: unknown[]) => { requested.push(args[0]); return original(...(args as Parameters<typeof original>)); };
+    cleanup.push(() => { (http as { request: unknown }).request = original; });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const { plain } = await startHost(baseConfig(file));
+    setTimeout(() => { writePolicy(file, RESTRICTED); }, 100);
+    const status = await new Promise<number | undefined>((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: plain }, () => socket.write("POST / HTTP/1.1\r\nHost: slow.example.com\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"));
+      let text = "";
+      socket.on("data", (chunk) => { text += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("close", () => { resolve(Number(/^HTTP\/1\.1 (\d{3})/u.exec(text)?.[1]) || undefined); });
+      setTimeout(() => socket.destroy(), 3000).unref();
+    });
+    expect(status).toBe(403);
+    expect(requested.filter((entry) => (entry as { host?: string } | undefined)?.host === "93.184.216.34")).toEqual([]);
+  });
+});
+
+describe("the company's own model gateway hosts (blocked list of the policy) and the lease", () => {
+  const WITH_GATEWAY: EgressPolicy = { phase: "open", hosts: [], blocked: ["llm.company-gateway.example.org"] };
+  it("the open phase refuses the hosts the policy names, the program and the typed reference agree, and restricted ignores them", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, WITH_GATEWAY);
+    const gateway = await load(baseConfig(file));
+    for (const host of ["llm.company-gateway.example.org", "other.example.com", "claude.ai", "api.openai.com"]) expect(gateway.judge(host).allowed, host).toBe(egressJudge(WITH_GATEWAY, host).allowed);
+    expect(gateway.judge("llm.company-gateway.example.org").allowed).toBe(false);
+    expect(gateway.judge("other.example.com").allowed).toBe(true);
+    // Odd entries are ignored, not the file.
+    writeFileSync(file, JSON.stringify({ ...policyFileOf(WITH_GATEWAY, Date.now()), blocked: ["UPPER.example.org", "*.example.org", 5, "llm.company-gateway.example.org"] }));
+    expect(gateway.judge("llm.company-gateway.example.org").allowed).toBe(false);
+    expect(gateway.judge("upper.example.org").allowed).toBe(true);
+  });
+
+  it("an open policy is a lease: ninety seconds, and a file written for longer reads as restricted", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    const gateway = await load(baseConfig(file));
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [], notAfter: Date.now() + 60_000 }));
+    expect(gateway.currentPolicy().phase).toBe("open");
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [], notAfter: Date.now() - 1 }));
+    expect(gateway.currentPolicy().phase).toBe("restricted");
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [], notAfter: Date.now() + 3 * 60 * 60 * 1000 }));
+    expect(gateway.currentPolicy().phase).toBe("restricted");
+    expect(EGRESS_OPEN_MAX_MS).toBe(90_000);
   });
 });
