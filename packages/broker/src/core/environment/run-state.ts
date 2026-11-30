@@ -165,8 +165,6 @@ export interface SetupAgentReadDeps {
   store: Pick<DocumentStore, "get">;
   companyId: OrgId;
   now: () => number;
-  /** The project's own setup-run limit setting, as stored (any shape: `effectiveSetupAgentLimits` reads it and never throws). */
-  limitSetting?: ((project: string) => Promise<unknown>) | undefined;
   /** A person's name, for "stopped by <person>". Absent or throwing: "Unknown". */
   stopperName?: ((developerId: string) => Promise<string | undefined>) | undefined;
 }
@@ -185,7 +183,7 @@ export async function readState(deps: SetupAgentReadDeps, project: string, lates
   const orgId = deps.companyId;
   const item = await deps.store.get(setupAgentKey(orgId, project));
   if (item === undefined || item["entityType"] !== "SETUP_AGENT" || item["orgId"] !== orgId) {
-    return { view: { status: "none", basedOnRevision: latestRevision, limits: effectiveSetupAgentLimits(await deps.limitSetting?.(project)) } };
+    return { view: { status: "none", basedOnRevision: latestRevision, limits: effectiveSetupAgentLimits(undefined) } };
   }
   const pointer = item as unknown as SetupAgentPointer;
   // The limits the run started with. A pointer whose limits do not read is held to the defaults (never looser).
@@ -443,7 +441,7 @@ export async function startSetupAgent(deps: SetupAgentDeps, project: string, raw
   if (deps.modelAccessConfigured !== true) throw agentXError("NOT_FOUND", "setting up a project with Rovara needs this installation's model proxy");
   const latest = await deps.latest(project);
   if (latest === undefined) throw agentXError("PROJECT_NOT_FOUND", `project \`${project}\` doesn't exist`);
-  const limits = effectiveSetupAgentLimits(await deps.limitSetting?.(project));
+  const limits = effectiveSetupAgentLimits(undefined);
   const starter = deps.starter;
   const text = setupAgentRequestText(project);
   const before = await readState(deps, project, latest.revision);
