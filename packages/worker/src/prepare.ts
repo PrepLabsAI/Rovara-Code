@@ -38,6 +38,7 @@ import { RunnerKillUnconfirmedError, runCollected, type CollectedProcess } from 
 import { describeCommandFailure } from "./command-failure.js";
 import { FRESH_RUN_FLOOR_SECONDS, SetupBudget, outcomeFailureOf, passingKeys, passingReadiness, setupOutcomeOf, type BestEffortOptions } from "./prepare-best-effort.js";
 import { projectSecretsOrNone, type ProjectSecretsInjection } from "./project-secrets.js";
+import { SECRET_LEAK_WORDS, ProjectSecretLeakError } from "./secret-line-guard.js";
 import { closeShellSession, groupLimitSeconds, newShellSession, type ShellSession } from "./shell-session.js";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { evaluateReadiness, type CommandResult } from "./readiness.js";
@@ -532,16 +533,21 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     // W-PREP: in best effort a failed setup step ends the setup (the rest depends on it) and is recorded; the time the setup may take in all is capped (prepare-best-effort.ts).
     const budget = options.bestEffort === undefined ? undefined : options.bestEffort.budget ?? new SetupBudget(options.bestEffort);
     let setupFailure: SetupOutcomeFailure | undefined;
+    let stateRemoved = true;
     try {
       ({ manifest, failure: setupFailure } = await runSetupSteps({ project, canonicalRoot, manifest, run, session: setupSession, budget, options }));
     } finally {
-      await closeShellSession(setupSession);
+      stateRemoved = await closeShellSession(setupSession);
     }
+    // SECRETS (M2): the shell's saved state holds every value a line exported; a group that held a project secret and could not remove it stops here (fail closed), as does a leak the secret guard found.
+    if (!stateRemoved && secrets.values().length > 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.state);
+    const setupLeak = secrets.leak();
+    if (setupLeak !== undefined) throw setupLeak;
     // The test commands are the second group: their own shell session, started clean (a test line that needs the virtual environment activates it itself, or on an earlier test line). After a failed setup in best
     // effort they are not run: they depend on the install.
     const readiness = setupFailure === undefined ? await runReadiness({ project, canonicalRoot, run, services }) : undefined;
     // The readiness runner turns an error into a result; a leak found by a check's scan is thrown here instead.
-    const leak = registrySession?.leak();
+    const leak = registrySession?.leak() ?? secrets.leak();
     if (leak !== undefined) throw leak;
     // VL-1: a readiness command runs code of the repository's as well, after the last check of the setup steps. A link it left to somewhere outside the workspace is refused here,
     // before anything is recorded as the result (a failed readiness included), and before the check history under `.agentx` is written.

@@ -18,6 +18,7 @@ import { lineProblem, type LineProblem } from "@agentx/environment";
 import { projectIncarnationSettlement, requireProjectIncarnation } from "../project-incarnation.js";
 import { environmentCurrentKey, environmentDigest, environmentRevisionKey, readEnvironment, readEnvironmentPointer, readEnvironmentRevision, type EnvironmentRepository } from "./store.js";
 import { readDraft, sourcePool, takeSource, type Draft, type DraftCheck } from "./save-draft.js";
+import { refuseSecretsOnBorrowedLines } from "./secret-lines.js";
 
 /** The most bytes of one revision (its canonical JSON): a record this large is a mistake, and the row must fit the store. */
 export const ENVIRONMENT_ROW_MAX_BYTES = 128 * 1024;
@@ -67,6 +68,8 @@ export async function writeRevision(deps: SaveEnvironmentDeps, input: Environmen
   const savedAt = new Date(deps.now()).toISOString();
   const { install, checks, noAutomatedTests, proved, pending } = plan.lines(parent, savedAt);
   await refuseOverProjectLimits(deps, input, { install, checks }, parent);
+  // SECRETS (M3): the one place every door passes: a line may name a project secret only if a person wrote it (secret-lines.ts).
+  await refuseSecretsOnBorrowedLines(deps.store, input, plan.via, install, parent);
 
   const revision = currentNumber + 1;
   const body = { repo, repoUrl: repository.url, ...(repository.githubRepositoryId === undefined ? {} : { githubRepositoryId: repository.githubRepositoryId }), install, checks };

@@ -5,7 +5,7 @@
 // overwritten). The HTTP door can never say `auto_save`: only this file gives that word. Called best-effort from the repository's row (`recordRepoResult`): a failure here leaves the draft for a person and never
 // fails the run's report.
 //
-// Not checked here, because it does not exist yet: that the repository has no bound project secret (SECRETS lane). The revision says `auto_save`, so SECRETS can treat it as not person-saved.
+// A repository whose saved revision names a project secret is never auto-saved (it would drop the names), and `writeRevision` refuses `secrets` on an `auto_save` revision (secret-lines.ts).
 import { agentXError, type DocumentKey } from "@agentx/contracts";
 import type { EnvironmentCheck, EnvironmentLine, EnvironmentRevision, EnvironmentSaved, EnvironmentSource } from "@preplabsai/rovara-code-api";
 import { environmentRepoRowKey } from "../setup-agent/keys.js";
@@ -48,6 +48,8 @@ function rowIsClean(row: AutoSaveRow): boolean {
  */
 export function mayAutoSave(row: AutoSaveRow, parent: EnvironmentRevision | undefined): boolean {
   if (!rowIsClean(row)) return false;
+  // SECRETS: Rovara's own save never writes a secret, and must not silently drop the names a person's line carries (the row's lines have none): such a repository waits for a person's Save.
+  if ((parent?.install ?? []).some((line) => (line.secrets?.length ?? 0) > 0)) return false;
   const lists: Array<[readonly Line[], readonly Line[]]> = [[row.install, parent?.install ?? []], [row.checks, parent?.checks ?? []]];
   return lists.every(([now, before]) => now.every((line) => OWN_FILES.has(kindOf(line.source)) || before.some((old) => same(line, old) && HELD_BEFORE.has(kindOf(old.source))))
     && before.every((old) => kindOf(old.source) !== "person" || now.some((line) => same(line, old))));

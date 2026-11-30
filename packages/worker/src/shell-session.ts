@@ -61,12 +61,16 @@ export function remainingMs(session: ShellSession | undefined, now: () => number
   return session?.deadlineAt === undefined ? undefined : session.deadlineAt - now();
 }
 
-/** Removes the session's state file from the container, best effort (a container that is gone has nothing left to remove). */
-export async function closeShellSession(session: ShellSession | undefined): Promise<void> {
-  if (session?.exec === undefined) return;
+/**
+ * Removes the session's state file from the container. Best effort for every caller that does not care (a container that is gone has nothing left to remove); the answer says whether the file is certainly gone
+ * (removed, or the session never wrote one), so a group that held a project secret can refuse to go on when it is not (the state file holds every exported value, project/secrets: SECRETS M2).
+ */
+export async function closeShellSession(session: ShellSession | undefined): Promise<boolean> {
+  if (session?.exec === undefined) return true;
   const exec = session.exec;
   delete session.exec;
-  await exec(["bash", "-c", 'command -p rm -f -- "$1" 2>/dev/null || :', "bash", session.stateFile], { timeoutMs: 10_000 }).catch(() => undefined);
+  const removed = await exec(["bash", "-c", 'command -p rm -f -- "$1" 2>/dev/null || :; [ ! -e "$1" ]', "bash", session.stateFile], { timeoutMs: 10_000 }).catch(() => undefined);
+  return (removed as { exitCode?: number | null } | undefined)?.exitCode === 0;
 }
 
 /**

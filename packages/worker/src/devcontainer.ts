@@ -39,6 +39,7 @@ import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import { hiddenWorkspaceDirectories, isMaskVolumeName } from "./workspace-state.js";
 import { assertNoInstallSecrets } from "./install-secrets.js";
 import { SHELL_SESSION_SCRIPT, remainingMs, type ShellSession } from "./shell-session.js";
+import { SECRET_LINE_MARKER, sweepSecretProcesses } from "./secret-line-guard.js";
 
 const execFile = promisify(execFileCallback);
 const UP_TIMEOUT_MS = 20 * 60_000;
@@ -606,6 +607,9 @@ export async function runContainerCommand(
   });
   // A shell line has run (or tried to): from now on every line of the session runs in its shell, and the state file is the session's to remove.
   if (plan.line !== undefined && session !== undefined) { session.stateful = true; session.exec = exec; }
+  // SECRETS (M2): a command that ran while project secrets were held (it carries the marker) leaves no process behind that holds them, whatever the command's own end was.
+  const secretLine = command.env?.[SECRET_LINE_MARKER];
+  if (secretLine !== undefined) await sweepSecretProcesses(exec, secretLine);
   const { result } = run;
   // An abort whose stop could not be confirmed: the command may still be running in the container, which mounts the workspace.
   if (run.killUnconfirmed) throw new RunnerKillUnconfirmedError({ kind: options.target ?? "devcontainer" });

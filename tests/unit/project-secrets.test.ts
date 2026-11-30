@@ -10,6 +10,7 @@ import { isProjectSecretsPath, routeHostedProjectSecrets } from "../../packages/
 import { admitSecretName, BEING_REMOVED_MESSAGE, type ConnectionSecrets } from "../../packages/broker/src/connections/org-secrets.js";
 import type { RegistrySecretStore } from "../../packages/broker/src/core/project-registries/company-registry-control.js";
 import { projectSecretReader } from "../../packages/broker/src/core/project-secrets/store.js";
+import { deleteProjectSecrets } from "../../packages/broker/src/core/project-secrets/erase.js";
 import type { SetupRunStanding } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { COMPANY_A, COMPANY_B } from "../support/wiki-build-fixtures.js";
 
@@ -316,16 +317,13 @@ describe("two projects and two companies never meet", () => {
 });
 
 describe("deleting", () => {
-  it("schedules the value's deletion with the recovery window, says so, refuses a new value during it, and is a plain 'not set' after it", async () => {
+  it("schedules the value's deletion with the recovery window and says so; the value is not served while it waits, and it is a plain 'not set' after the window", async () => {
     const w = await world();
     await w.put("STRIPE_KEY", CANARY);
     const deleted = await w.del("STRIPE_KEY");
     expect(deleted.body).toMatchObject({ state: "being_removed", revision: 2 });
     expect(w.secrets.calls.filter((call) => call.op === "scheduleDelete")).toHaveLength(1);
     expect(w.audited.map((event) => event.action)).toEqual(["project_secret.set", "project_secret.deleted"]);
-    const during = await w.put("STRIPE_KEY", CANARY_TWO, { expectedRevision: 2 });
-    expect(during.status).toBe(400);
-    expect(errorOf(during).message).toBe(PROJECT_SECRET_WORDS.beingRemoved);
     const read = projectSecretReader({ env: ENV, store: w.store, secrets: w.secrets.store, now: w.now });
     expect(await read(COMPANY_A, PROJECT, "STRIPE_KEY")).toBeUndefined();
     w.tick(8 * DAY);
@@ -333,6 +331,26 @@ describe("deleting", () => {
     const again = await w.put("STRIPE_KEY", CANARY_TWO, { expectedRevision: 2 });
     expect(again.body).toMatchObject({ state: "set", revision: 3 });
     expect(await read(COMPANY_A, PROJECT, "STRIPE_KEY")).toBe(CANARY_TWO);
+  });
+
+  // SECRETS round 2, S2. MUTANT S2: PUT on a name in its recovery window is refused (a leaked key cannot be rotated for a week, and the words pointed at an action nobody could do).
+  it("a name in its recovery window can be set again at once: the value is restored (audited), a new version is written, the row says set again, and the old value is never served", async () => {
+    const w = await world();
+    await w.put("STRIPE_KEY", CANARY);
+    await w.del("STRIPE_KEY");
+    w.tick(2 * DAY);
+    const during = await w.put("STRIPE_KEY", CANARY_TWO, { expectedRevision: 2 });
+    expect(during.status).toBe(200);
+    expect(during.body).toMatchObject({ state: "set", revision: 3 });
+    expect(during.body).not.toHaveProperty("removedAt");
+    expect(w.audited.map((event) => event.action)).toEqual(["project_secret.set", "project_secret.deleted", "project_secret.replaced", "project_secret.restored"]);
+    expect(w.secrets.calls.filter((call) => call.op === "restore")).toHaveLength(1);
+    const read = projectSecretReader({ env: ENV, store: w.store, secrets: w.secrets.store, now: w.now });
+    expect(await read(COMPANY_A, PROJECT, "STRIPE_KEY")).toBe(CANARY_TWO);
+    // After the old window would have ended, the new value is still there (the deletion was cancelled).
+    w.tick(10 * DAY);
+    expect(await read(COMPANY_A, PROJECT, "STRIPE_KEY")).toBe(CANARY_TWO);
+    expect(PROJECT_SECRET_WORDS.beingRemoved).not.toMatch(/anew/u);
   });
 
   it("refuses to delete what is not set, and a stale delete, in fixed words", async () => {
@@ -398,5 +416,55 @@ describe("what no route can do", () => {
     expect((await w.call("GET", w.base())).status).toBe(404);
     const status = ((await w.list()).body["secrets"] as Array<Record<string, unknown>>)[0]!;
     expect(Object.keys(status).sort()).toEqual(["name", "revision", "setAt", "setBy", "state"]);
+  });
+});
+
+describe("round 2: audit ids and a project's removal", () => {
+  // SECRETS round 2, S5. MUTANT S5: the event id is action:company:project:requestId, so two names saved under one request id collide (a sink that dedupes drops the second change, one that throws refuses it).
+  it("the audit event id names the secret: one request id used for two names records two events", async () => {
+    const w = await world();
+    const requestId = randomUUID();
+    expect((await w.put("STRIPE_KEY", CANARY, { requestId })).status).toBe(200);
+    expect((await w.put("OTHER_KEY", CANARY_TWO, { requestId })).status).toBe(200);
+    const ids = w.audited.map((event) => event.eventId);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids[0]).toContain("STRIPE_KEY");
+    expect(ids[1]).toContain("OTHER_KEY");
+  });
+
+  // SECRETS round 2, S7. MUTANT S7: a removed project's rows and values stay (a project made again under the name would ADOPT the orphan value, and the values would be kept for ever).
+  it("a project's removal schedules the deletion of every value it holds and removes every row, for that company and project only; repeating it is safe", async () => {
+    const w = await world();
+    await w.put("STRIPE_KEY", CANARY);
+    await w.put("OTHER_KEY", CANARY_TWO);
+    await w.del("OTHER_KEY");
+    await w.put("STRIPE_KEY", CANARY, {}, { company: COMPANY_B });
+    const before = w.secrets.calls.filter((call) => call.op === "scheduleDelete").length;
+    const erased = await deleteProjectSecrets({ store: w.store, companyId: COMPANY_A, env: ENV, secrets: w.secrets.store }, PROJECT);
+    expect(erased).toEqual({ rows: 2, scheduled: 2 });
+    expect(w.secrets.calls.filter((call) => call.op === "scheduleDelete").length - before).toBe(2);
+    expect((await w.list()).body["secrets"]).toEqual([]);
+    expect(await w.store.get(projectSecretKey(COMPANY_A, PROJECT, "STRIPE_KEY"))).toBeUndefined();
+    expect(await w.store.get(projectSecretKey(COMPANY_A, PROJECT, "OTHER_KEY"))).toBeUndefined();
+    const read = projectSecretReader({ env: ENV, store: w.store, secrets: w.secrets.store, now: w.now });
+    expect(await read(COMPANY_A, PROJECT, "STRIPE_KEY")).toBeUndefined();
+    // The other company's project is untouched.
+    expect((await w.list({ company: COMPANY_B })).body["secrets"]).toHaveLength(1);
+    expect(await read(COMPANY_B, PROJECT, "STRIPE_KEY")).toBe(CANARY);
+    expect(await deleteProjectSecrets({ store: w.store, companyId: COMPANY_A, env: ENV, secrets: w.secrets.store }, PROJECT)).toEqual({ rows: 0, scheduled: 0 });
+    // A project made again under the name starts empty, and a first PUT is revision 1 (the old value is restored, then replaced, never read).
+    const again = await w.put("STRIPE_KEY", CANARY_TWO);
+    expect(again.body).toMatchObject({ state: "set", revision: 1 });
+    expect(await read(COMPANY_A, PROJECT, "STRIPE_KEY")).toBe(CANARY_TWO);
+  });
+
+  it("a failure to schedule a value's deletion leaves its row, so the removal is repeated", async () => {
+    const w = await world();
+    await w.put("STRIPE_KEY", CANARY);
+    w.secrets.fail(new Error("store down"));
+    await expect(deleteProjectSecrets({ store: w.store, companyId: COMPANY_A, env: ENV, secrets: w.secrets.store }, PROJECT)).rejects.toThrow();
+    expect(await w.store.get(projectSecretKey(COMPANY_A, PROJECT, "STRIPE_KEY"))).toBeDefined();
+    w.secrets.fail(undefined);
+    expect(await deleteProjectSecrets({ store: w.store, companyId: COMPANY_A, env: ENV, secrets: w.secrets.store }, PROJECT)).toEqual({ rows: 1, scheduled: 1 });
   });
 });

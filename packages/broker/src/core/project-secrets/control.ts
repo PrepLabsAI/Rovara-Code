@@ -2,7 +2,7 @@
 //   1. who: the caller says whether the person may write (`mayWrite`: the route read their live standing and asked the capability row `project.secrets.write`); nothing is remembered. A reader sees status lines only.
 //   2. the body (strict; `requestId` + `expectedRevision` as every signed write has), the name (capitals, not one the system uses), the value (one plain line, 8 to 4096 characters: a shorter one could not be hidden when
 //      printed), then a replay of the same `requestId` answers the status it already made.
-//   3. the revision the person saw must still be the row's; a name being removed cannot be set again until its recovery window is over; a project holds at most PROJECT_SECRETS_MAX names.
+//   3. the revision the person saw must still be the row's; a name being removed CAN be set again inside its recovery window (restore, then a new version: round 2, S2); a project holds at most PROJECT_SECRETS_MAX names.
 //   4. the audit record (who, which project, name, revision; never the value) is written BEFORE the secret changes; an act whose record cannot be written is not done.
 //   5. the secret: a new version of `projectSecretStoreName` (created, or ADOPTED when one already exists with no live row, or restored first when it is scheduled for deletion). A removal schedules the secret's deletion
 //      WITH the 7 day recovery window.
@@ -112,11 +112,11 @@ export async function putProjectSecret(deps: ProjectSecretControlDeps, rawName: 
   if (row !== undefined && row.requestId === body.requestId) return projectSecretStatus(name, row, deps.now());
   if (body.expectedRevision !== (row?.revision ?? 0)) throw agentXError("CHANGE_STALE", W.stale);
   const state = effectiveState(row, deps.now());
-  if (state === "being_removed") throw agentXError("CONFIG_INVALID", W.beingRemoved);
+  // A name in its recovery window can be set again (rotation after a leak must not wait a week): the value is restored first (audited), then a new version is written, and the row says `set` again.
   if (state === "not_set") await refuseOverLimit(deps);
   const storeName = projectSecretStoreName(deps.env, deps.companyId, deps.project, name);
   if (storeName === undefined) throw agentXError("RUNTIME_UNAVAILABLE", W.unavailable);
-  const replacing = state === "set";
+  const replacing = state === "set" || state === "being_removed";
   await recordOrRefuse(deps, replacing ? PROJECT_SECRET_AUDIT.replace : PROJECT_SECRET_AUDIT.set, body.requestId, { name, revision: (row?.revision ?? 0) + 1 });
   let write: Awaited<ReturnType<RegistrySecretStore["putRegistryToken"]>>;
   try {

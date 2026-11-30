@@ -43,3 +43,9 @@ export const ProjectSecretsAnswerSchema = z.object({
   missing: z.array(z.string().regex(PROJECT_SECRET_NAME_PATTERN)),
 }).strict();
 export type ProjectSecretsAnswer = z.infer<typeof ProjectSecretsAnswerSchema>;
+
+/**
+ * A preparation whose setup lines name project secrets (`secretNames`) goes only to a worker that lists this (SECRETS round 2, S3): a worker without it would refuse the whole payload (the field is strict), or, older
+ * still, run the line without the secret. The broker sends such a preparation to an older worker as a sentence that ends it (fail closed), never as a payload.
+ */
+export const PREPARE_PROJECT_SECRETS_FEATURE = "prepare.projectSecrets.v1" as const;

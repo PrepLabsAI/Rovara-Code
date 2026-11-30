@@ -2,17 +2,24 @@
 // with the preparation's own repository grant (the broker releases a name only to a whole, running preparation, and only if the pinned Environment's person-written lines declare it: core/project-secrets/exchange.ts).
 //
 // What this file guarantees (each has a test):
-//   - THE VALUE GOES TO ONE COMMAND'S `env` AND NOWHERE ELSE. `withProjectSecrets` wraps the preparation's command runner: for a command that names secrets it adds them to that command's own environment for that one
-//     run. A command that names none is run as it is. The command is never changed in the caller's hands (the caller's copy has no values), so the failure words, the manifest and the setup outcome never see one.
-//   - EVERYTHING THE COMMAND PRINTS IS REDACTED before it is returned: stdout, stderr and the message of an error it raises, in every spelling of each value (service-env.ts `createServiceRedactor`, which also applies the
-//     contracts' general credential rule). `scrub` does the same for any other text the preparation writes (the failure line of the manifest).
+//   - THE VALUE GOES TO ONE COMMAND'S `env` AND NOWHERE ELSE. `wrap` adds the secrets a command names to that command's own environment for that one run. The command is never changed in the caller's hands (the
+//     caller's copy has no values), so the failure words, the manifest and the setup outcome never see one.
+//   - EVERYTHING EVERY LATER COMMAND PRINTS IS REDACTED too (round 2, M1): once the values are fetched, the stdout, stderr and the error message of every command of the preparation, named or not, are redacted in every
+//     spelling of each value (service-env.ts `createServiceRedactor`, which also applies the contracts' general credential rule). A value reaches a later line through the shell session's exports or a daemon's log.
+//     `scrub` does the same for any other text the preparation writes (the failure line of the manifest).
+//   - NOTHING IS LEFT BEHIND (round 2, M2): after every command the workspace and the repositories' history are searched for the value (secret-line-guard.ts); a hit stops the preparation and taints the workspace.
+//     Every command carries a marker the container runner sweeps for, so no process a line started keeps the value in its environment.
 //   - A NAME THAT IS NOT SET STOPS THE LINE, with fixed words, before anything runs. A broker that cannot be reached, or says no, stops it the same way: the line never runs without what it asked for.
 //   - A COMMAND THAT NAMES SECRETS, WITH NO WAY TO GET THEM, DOES NOT RUN. The values are remembered in memory only, for the saved-image build's secret scan (`values()`); they are never written by this file.
-import { PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { PROJECT_SECRET_VALUE_MIN, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { ProjectSecretsAnswerSchema, type ProjectCommand, type ProjectSecretsAnswer, type WorkerInvocation } from "@agentx/contracts";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import type { PreparationCommandRunner } from "./prepare.js";
 import type { CommandResult } from "./readiness.js";
+import { RegistryTokenLeakError, gitStates, gitStatesDiffer, workspaceHoldsToken } from "./registry-guard.js";
+import { SECRET_LEAK_WORDS, SECRET_LINE_MARKER, ProjectSecretLeakError } from "./secret-line-guard.js";
 import { createServiceRedactor } from "./service-env.js";
 
 /** Asks the broker for these names. Throws a fixed-words error on any failure (never the broker's own answer). */
@@ -58,6 +65,8 @@ export interface ProjectSecretsInjection {
   scrub(text: string): string;
   /** The values fetched so far, for the saved-image build's secret scan. In memory only. */
   values(): readonly string[];
+  /** The leak a command's scan found, if one did (later commands do not run once it is set); the caller rethrows it, as for a registry token. */
+  leak(): ProjectSecretLeakError | undefined;
 }
 
 /** The injection a preparation was given, or one that serves nothing (a command that names secrets then does not run). */
@@ -65,11 +74,18 @@ export const projectSecretsOrNone = (given: ProjectSecretsInjection | undefined)
 
 /**
  * `names`: every name any setup command asks for (fetched together, once, at the first command that needs one). `provider` absent: the install serves none, and a command that names secrets does not run.
+ *
+ * Once the values are fetched, EVERY later command of the preparation is held to the same rules, whether or not it names a secret (the shell session carries an `export` to the next line, and a daemon the line
+ * started keeps the value): its output and its errors are redacted, its process carries the sweep marker, and after it the workspace is searched for the value (secret-line-guard.ts).
  */
 export function createProjectSecretsInjection(input: { names: readonly string[]; provider: ProjectSecretsProvider | undefined }): ProjectSecretsInjection {
   let fetched: Promise<ProjectSecretsAnswer> | undefined;
   let redactor = createServiceRedactor([]);
   const seen = new Set<string>();
+  const marker = randomUUID();
+  let leaked: ProjectSecretLeakError | undefined;
+  let gitBaseline: Map<string, string> | undefined;
+  let changedSince = 0;
   const fetchOnce = (): Promise<ProjectSecretsAnswer> => {
     fetched ??= (async () => {
       if (input.provider === undefined || input.names.length === 0) throw new Error(PROJECT_SECRETS_UNAVAILABLE_WORDS);
@@ -82,29 +98,58 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
   };
   const refused = (text: string): CommandResult => ({ exitCode: -1, stdout: "", stderr: text });
   const redacted = (error: unknown): unknown => {
-    // A stop that could not be confirmed is its own kind of error the caller must see as it is.
-    if (!(error instanceof Error) || error instanceof RunnerKillUnconfirmedError) return error;
+    // A stop that could not be confirmed, and a leak, are their own kinds of error the caller must see as they are.
+    if (!(error instanceof Error) || error instanceof RunnerKillUnconfirmedError || error instanceof RegistryTokenLeakError) return error;
     const message = redactor.text(error.message);
     return message === error.message ? error : new Error(message);
+  };
+  /** After a command: the git history, then every file the command changed, for every value held (all spellings). A scan that cannot finish is a leak, as for a registry token. */
+  const scan = async (rootPath: string): Promise<void> => {
+    const root = resolve(rootPath);
+    const started = Date.now();
+    try {
+      if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.history);
+      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: changedSince, minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
+    } catch (error) {
+      leaked ??= error instanceof ProjectSecretLeakError ? error : new ProjectSecretLeakError(error instanceof RegistryTokenLeakError ? SECRET_LEAK_WORDS.unfinished : SECRET_LEAK_WORDS.unfinished);
+      throw leaked;
+    }
+    changedSince = started - 2_000;
   };
   return {
     wrap(run) {
       return async (command, index, rootPath, session) => {
-        const wanted = command.secretNames;
-        if (wanted === undefined || wanted.length === 0) return run(command, index, rootPath, session);
-        let answer: ProjectSecretsAnswer;
-        try { answer = await fetchOnce(); } catch { return refused(PROJECT_SECRETS_UNAVAILABLE_WORDS); }
-        const missing = wanted.filter((name) => answer.values[name] === undefined);
-        if (missing.length > 0) return refused(PROJECT_SECRET_WORDS.lineMissing(missing));
+        if (leaked !== undefined) throw leaked;
+        const wanted = command.secretNames ?? [];
+        // Before the first fetch a command that names nothing is run as it is.
+        if (wanted.length === 0 && seen.size === 0) return run(command, index, rootPath, session);
+        let given: Record<string, string> = {};
+        if (wanted.length > 0) {
+          let answer: ProjectSecretsAnswer;
+          try { answer = await fetchOnce(); } catch { return refused(PROJECT_SECRETS_UNAVAILABLE_WORDS); }
+          const missing = wanted.filter((name) => answer.values[name] === undefined);
+          if (missing.length > 0) return refused(PROJECT_SECRET_WORDS.lineMissing(missing));
+          given = Object.fromEntries(wanted.map((name) => [name, answer.values[name]!]));
+        }
+        // The repositories' history before the first command that runs with a value held, and the time files are looked at from.
+        if (gitBaseline === undefined) {
+          gitBaseline = await gitStates(resolve(rootPath));
+          changedSince = Date.now() - 2_000;
+        }
         const { secretNames: _names, ...plain } = command;
         void _names;
-        const given = Object.fromEntries(wanted.map((name) => [name, answer.values[name]!]));
-        let result: CommandResult;
-        try { result = await run({ ...plain, env: { ...(plain.env ?? {}), ...given } }, index, rootPath, session); } catch (error) { throw redacted(error); }
-        return { ...result, stdout: redactor.text(result.stdout), stderr: redactor.text(result.stderr) };
+        let outcome: { result: CommandResult } | { error: unknown };
+        try { outcome = { result: await run({ ...plain, env: { ...(plain.env ?? {}), ...given, [SECRET_LINE_MARKER]: marker } }, index, rootPath, session) }; } catch (error) { outcome = { error }; }
+        // A stop that could not be confirmed: the command may still be running, so nothing is read or touched after it.
+        if ("error" in outcome && outcome.error instanceof RunnerKillUnconfirmedError) throw outcome.error;
+        if ("error" in outcome && outcome.error instanceof ProjectSecretLeakError) { leaked ??= outcome.error; throw outcome.error; }
+        await scan(rootPath);
+        if ("error" in outcome) throw redacted(outcome.error);
+        return { ...outcome.result, stdout: redactor.text(outcome.result.stdout), stderr: redactor.text(outcome.result.stderr) };
       };
     },
     scrub: (text) => redactor.text(text),
     values: () => [...seen],
+    leak: () => leaked,
   };
 }
