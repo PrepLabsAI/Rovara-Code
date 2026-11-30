@@ -22,7 +22,8 @@ const DONE: PerformOutcome = { kind: "done" };
 
 function setup(items: DecisionItem[] = [low(), medium(), high()], now = { ms: Date.parse("2026-10-30T10:05:00.000Z") }) {
   const state = { items };
-  const sources: DecisionSources = { list: vi.fn(async (caller: DecisionCaller) => (caller.developerId === "dev1" ? state.items : [])), locks: async () => ({}) };
+  const list = vi.fn<DecisionSources["list"]>(async (caller) => (caller.developerId === "dev1" ? state.items : []));
+  const sources: DecisionSources = { list, locks: async () => ({}) };
   const performer = { approve: vi.fn(async (): Promise<PerformOutcome> => DONE), reject: vi.fn(async (): Promise<PerformOutcome> => DONE) } satisfies DecisionPerformer;
   const store = inMemoryDecisionStore(() => now.ms);
   const measures: DecisionMeasure[] = [];
@@ -34,7 +35,7 @@ function setup(items: DecisionItem[] = [low(), medium(), high()], now = { ms: Da
   const shown = async (cardId: string, caller: DecisionCaller = ME) => DecisionCardsViewSchema.parse((await call(caller, "GET", "/v1/app/decisions"))?.body).digests[cardId]!;
   const open = async (cardId: string, query = "", digest?: string) => call(ME, "POST", path(cardId, "evidence-opened"), { requestId: REQ(900), shownDigest: digest ?? await shown(cardId) }, query);
   const approve = async (cardId: string, n: number, extra: Record<string, unknown> = {}, digest?: string) => call(ME, "POST", path(cardId, "approve"), { requestId: REQ(n), shownDigest: digest ?? await shown(cardId), ...extra });
-  return { state, sources, performer, store, measures, deps, call, path, now, shown, open, approve };
+  return { state, sources, list, performer, store, measures, deps, call, path, now, shown, open, approve };
 }
 
 describe("GET /v1/app/decisions", () => {
@@ -44,6 +45,38 @@ describe("GET /v1/app/decisions", () => {
     expect(await t.call(ME, "POST", "/v1/app/decisions", { ids: ["a"] })).toBeUndefined();
     expect(await t.call(ME, "POST", "/v1/app/decisions/approve-all", {})).toBeUndefined();
     expect(await t.call(ME, "GET", "/v1/app/decisions/approve_plan/plan1/approve")).toBeUndefined();
+  });
+});
+
+describe("GET /v1/app/decisions: kinds added later (?also=)", () => {
+  const askItem = (): DecisionItem => ({ ...base("ask1", { openPath: "/app/projects/payments?tab=environment" }), kind: "setup_ask", need: "secret", repo: "api", name: "STRIPE_TEST_KEY" });
+  const kindsOf = async (t: ReturnType<typeof setup>, query = "") => DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions", undefined, query))?.body).cards.map((card) => card.kind);
+  it("lists a later kind only for a client that names it, so an older client's reader never meets a card it cannot place", async () => {
+    const t = setup([low(), askItem()]);
+    expect(await kindsOf(t)).toEqual(["approve_plan"]);
+    expect(await kindsOf(t, "also=approve_plan")).toEqual(["approve_plan"]);
+    expect(await kindsOf(t, "also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+    expect(await kindsOf(t, "also=other_kind,%20setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+  });
+  it("reads every `also` parameter, each a comma list", async () => {
+    const t = setup([low(), askItem()]);
+    expect(await kindsOf(t, "also=approve_plan&also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+    expect(await kindsOf(t, "also=x&also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+    expect(await kindsOf(t, "also=x,setup_ask&also=y")).toEqual(["approve_plan", "setup_ask"]);
+  });
+  it("tells the source which later kinds the listing keeps, so it can skip the work for the rest", async () => {
+    const t = setup([low(), askItem()]);
+    await kindsOf(t);
+    await kindsOf(t, "also=setup_ask&also=x");
+    const wanted = t.list.mock.calls.map((call) => [...(call[1] ?? [])]);
+    expect(wanted).toEqual([[], ["setup_ask", "x"]]);
+  });
+  it("leaves the total and the other cards alone, and the card it lists has the same digest on every read", async () => {
+    const t = setup([low(), askItem()]);
+    const without = DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions"))?.body);
+    const withAlso = DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions", undefined, "also=setup_ask"))?.body);
+    expect([without.total, withAlso.total]).toEqual([1, 2]);
+    expect(withAlso.digests["approve_plan:plan1"]).toBe(without.digests["approve_plan:plan1"]);
   });
 });
 

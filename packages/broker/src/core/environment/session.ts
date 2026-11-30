@@ -199,9 +199,10 @@ const RowSchema = z.object({
   install: z.array(z.unknown()), checks: z.array(z.unknown()), noAutomatedTests: z.object({ at: z.string(), looked: z.array(z.string()) }).passthrough().optional(),
   verified: z.boolean(), asks: z.array(z.unknown()), aiCents: z.number().int().min(0), notes: z.array(z.string()), at: z.string(),
 }).passthrough();
-type Row = z.infer<typeof RowSchema>;
+export type Row = z.infer<typeof RowSchema>;
 
-async function readRows(deps: Pick<EnvironmentSessionDeps, "store">, scope: RunScope): Promise<Map<string, Row>> {
+/** One run's repository rows by repository (a row that does not read is skipped). */
+export async function readRows(deps: { store: Pick<DocumentStore, "query"> }, scope: RunScope): Promise<Map<string, Row>> {
   const out = new Map<string, Row>();
   const items = await queryAll(deps.store, { pk: setupPartition(scope.orgId, scope.project), sk: { op: "beginsWith", prefix: environmentRepoRowPrefix(scope.taskId) } });
   for (const item of items) {
