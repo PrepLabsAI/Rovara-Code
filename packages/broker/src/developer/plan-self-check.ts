@@ -17,12 +17,17 @@ export const PLAN_AUTO_REVISIONS_MAX = 1;
 const ARTIFACT_TYPES = ["requirements", "design", "plan"] as const;
 export type PlanSelfCheckArtifactType = (typeof ARTIFACT_TYPES)[number];
 
+/** The most findings kept from a revision (the revision prompt names this many). */
+const PLAN_REVISION_FINDINGS_MAX = 8;
+
 /** Kept on the task record: which document version the automatic revision budget is for, and how much of it is spent. */
 export const PlanSelfCheckStateSchema = z.object({
   artifactType: z.enum(ARTIFACT_TYPES),
   /** The version the planner is writing (the number of documents of that type already stored, plus one). */
   version: z.number().int().min(1).max(1_000),
   used: z.number().int().min(0).max(PLAN_AUTO_REVISIONS_MAX),
+  /** The findings the automatic revision was spent on (absent for an unreadable-answer retry, and on a record written before this existed); stored with the revised plan so the owner can see why it was sent back. */
+  revised: z.array(PlanQualityFindingSchema).max(PLAN_REVISION_FINDINGS_MAX).optional(),
 }).strict();
 export type PlanSelfCheckState = z.infer<typeof PlanSelfCheckStateSchema>;
 
@@ -57,6 +62,8 @@ export const PlanSelfCheckRecordSchema = z.object({
   notes: z.array(PlanSelfCheckNoteSchema).max(8),
   /** Automatic revisions spent on this document version before this plan was shown. */
   autoRevisions: z.number().int().min(0).max(PLAN_AUTO_REVISIONS_MAX),
+  /** The findings that made Rovara send the planner's earlier answer back once, unseen, before this plan was written; absent when the plan is the first answer or the retry was for an unreadable answer. */
+  revisedFor: z.array(PlanQualityFindingSchema).max(PLAN_REVISION_FINDINGS_MAX).optional(),
   /** What the worker's dry run found for each proposed check on the unchanged code (a fixed class, never output or a duration); absent when nothing was tried. */
   tried: z.array(z.object({ checkId: z.string().min(1).max(64), class: z.enum(PLAN_DRY_RUN_CLASSES) }).strict()).max(16).optional(),
 }).strict();
@@ -73,6 +80,8 @@ export interface PlanSelfCheckView {
   tried: Readonly<Record<string, Extract<PlanDryRunClass, "passed" | "failed" | "broken">>>;
   /** The checks the dry run did not try, with the fixed class (`not-checked`: needs tools the sandbox does not run; `not-run`: out of time or could not start). */
   notTried: Readonly<Record<string, PlanNotTriedClass>>;
+  /** The fixed sentences of the findings that made Rovara send the planner's first answer back before showing this plan; present only when it did. */
+  revisedFor?: string[];
 }
 
 /** For a document the plan check never judges (requirements, a design): nothing to say, and not "not checked". */
@@ -91,13 +100,14 @@ export function readPlanSelfCheck(raw: string | undefined, artifactSha256: strin
   let parsed: ReturnType<typeof PlanSelfCheckRecordSchema.safeParse>;
   try { parsed = PlanSelfCheckRecordSchema.safeParse(JSON.parse(raw)); } catch { return NOT_CHECKED_VIEW(); }
   if (!parsed.success || parsed.data.artifactSha256 !== artifactSha256 || parsed.data.status !== "checked") return NOT_CHECKED_VIEW();
-  const { findings, notes, tried } = parsed.data;
+  const { findings, notes, tried, revisedFor } = parsed.data;
   const sentences = [...findings.filter((finding) => !finding.revisable), ...findings.filter((finding) => finding.revisable)].map((finding) => finding.ownerSentence)
     .concat(notes.map((note) => note.ownerSentence));
   return {
     checked: true, sentences: [...new Set(sentences)],
     tried: Object.fromEntries((tried ?? []).flatMap((entry) => (entry.class === "passed" || entry.class === "failed" || entry.class === "broken" ? [[entry.checkId, entry.class] as const] : []))),
     notTried: notTriedOf(tried ?? []),
+    ...(revisedFor === undefined || revisedFor.length === 0 ? {} : { revisedFor: [...new Set(revisedFor.map((finding) => finding.ownerSentence))] }),
   };
 }
 
@@ -137,7 +147,7 @@ export function autoRevisableFindings(findings: readonly PlanQualityFinding[], p
 }
 
 /** The most findings named in a revision prompt. */
-const PROMPT_FINDINGS_MAX = 8;
+const PROMPT_FINDINGS_MAX = PLAN_REVISION_FINDINGS_MAX;
 
 /** What the planner is told when a plan that parsed is sent back for the findings: fixed text and plan IDs only. */
 export function planRevisionPrompt(findings: readonly PlanQualityFinding[]): string {
