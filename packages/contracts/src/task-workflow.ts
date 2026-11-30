@@ -1142,10 +1142,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
   if (workflow.stage === "WAIT_FOR_MERGE" || workflow.stage === "MERGED") {
     const pullRequests = workflow.pullRequests ?? [];
     const required = pullRequests.filter((pullRequest) => pullRequest.required);
+    // A merged pull request keeps the code it was merged with (a person may merge one repository's pull request before a fix round's other repository has its own), so only an unmerged one is held to the current candidate.
     // A pull request holds earlier reviewed code only after pushing its fix failed (or was stopped because the autonomy was lowered), or when it merged before the fix was pushed.
     const earlierAllowed = workflow.stage === "MERGED" || (workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed || workflow.blockReason === FEEDBACK_STOPPED_REASON || isStepNotRunReason(workflow.blockReason)));
     if (required.length === 0 || workflow.candidate === undefined
-      || (!earlierAllowed && pullRequests.some((pullRequest) => pullRequest.candidateDigest !== workflow.candidate?.digest))
+      || (!earlierAllowed && pullRequests.some((pullRequest) => pullRequest.state !== "MERGED" && pullRequest.candidateDigest !== workflow.candidate?.digest))
       || repositoriesNeedingPullRequest(workflow.candidate.repositories).some((repository) => !required.some((pullRequest) => pullRequest.repositoryId === repository.repositoryId))) {
       context.addIssue({ code: "custom", path: ["pullRequests"], message: "merge tracking requires candidate-bound required pull requests" });
     }
