@@ -26,6 +26,7 @@ import { createDecisionService, type DecisionService, type DecisionServiceOption
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
 import { setupHostItems } from "./setup-host-items.js";
+import { setupAskItems } from "./setup-ask-items.js";
 import { createDecisionGate } from "../core/decisions/approval-gate.js";
 import { CARD_REFUSAL_OF_GATE } from "../core/decisions/performer.js";
 import type { Credential, DecisionOutcome } from "../core/decisions/approval-gate.js";
@@ -398,6 +399,12 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       if (cursor !== undefined) log({ event: "core_engine.decision_cards_cut", companyId, read });
       // The websites a setup run asked for: only the people who may decide one (a company owner or admin) are shown the card.
       items.push(...await setupHostItems({ store: deps.store, now: nowMs }, companyId, roleMay(viewer.role, "project.setup.website"), log));
+      // What Get ready still needs from a person (a token, a secret, a version, a choice): the company's owners and admins, and each project's administrator, are shown the asks of their projects.
+      items.push(...await setupAskItems({
+        store: deps.store, projects: deps.projects, log,
+        mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save")
+          || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(people, personId, project).catch(() => undefined) }),
+      }, companyId));
       items.push(...await knownFailing.items(companyId, caller.principal));
       return items;
     },

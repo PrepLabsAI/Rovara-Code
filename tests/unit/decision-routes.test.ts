@@ -47,6 +47,25 @@ describe("GET /v1/app/decisions", () => {
   });
 });
 
+describe("GET /v1/app/decisions: kinds added later (?also=)", () => {
+  const askItem = (): DecisionItem => ({ ...base("ask1", { openPath: "/app/projects/payments?tab=environment" }), kind: "setup_ask", need: "secret", repo: "api", name: "STRIPE_TEST_KEY" });
+  const kindsOf = async (t: ReturnType<typeof setup>, query = "") => DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions", undefined, query))?.body).cards.map((card) => card.kind);
+  it("lists a later kind only for a client that names it, so an older client's reader never meets a card it cannot place", async () => {
+    const t = setup([low(), askItem()]);
+    expect(await kindsOf(t)).toEqual(["approve_plan"]);
+    expect(await kindsOf(t, "also=approve_plan")).toEqual(["approve_plan"]);
+    expect(await kindsOf(t, "also=setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+    expect(await kindsOf(t, "also=other_kind,%20setup_ask")).toEqual(["approve_plan", "setup_ask"]);
+  });
+  it("leaves the total and the other cards alone, and the card it lists has the same digest on every read", async () => {
+    const t = setup([low(), askItem()]);
+    const without = DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions"))?.body);
+    const withAlso = DecisionCardsViewSchema.parse((await t.call(ME, "GET", "/v1/app/decisions", undefined, "also=setup_ask"))?.body);
+    expect([without.total, withAlso.total]).toEqual([1, 2]);
+    expect(withAlso.digests["approve_plan:plan1"]).toBe(without.digests["approve_plan:plan1"]);
+  });
+});
+
 describe("a low-risk card is one request", () => {
   it("still refuses an approve without the digest it was shown", async () => {
     const t = setup();

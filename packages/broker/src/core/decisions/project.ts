@@ -11,6 +11,7 @@ import {
   CI_STATE_WORDS, SETUP_CHANGE_CHIP, DECISION_LABELS, DECISION_REJECT_REASONS, decisionFocusPath, DESIGN_SOURCE_ONLY_LABEL, DecisionCardIdSchema, DecisionCardSchema, DecisionPlanChoicesSchema, DecisionTabsSchema, PlanFeatureSchema, decisionFriction, canonicalJson,
   isValidTestId, type CardAction, type PlanFeature, type DecisionPlanChoices, type DecisionCard, type DecisionKind, type DecisionDetailGroup, type DecisionRejectReason, type DecisionRisk, type DecisionTab, type DecisionTabId, type EvidenceChip,
 } from "@agentx/contracts";
+import { SESSION_ASK_WORDS, type SessionAskNeed } from "@preplabsai/rovara-code-api";
 import { DECISION_SPEND_LOW_MAX_USD, riskTierOf, type DecisionLocks, type TierInputs, type TierResult } from "./risk-tier.js";
 import { reviewCoverage, type DesignCardFacts } from "./design-facts.js";
 import { cardDigest } from "./digest.js";
@@ -123,6 +124,11 @@ export type DecisionItem =
    */
   | (ItemBase & { kind: "approve_fixture_set"; dependency: string; origin: "recorded" | "written" | "imported"; entries: number; faults: number; scanClean: boolean; schemaSynth: boolean; firstFromTestAccount: boolean })
   /**
+   * ASK slice 1: Get ready needs something for ONE repository that only a person can give. `need` says what (a token for a private package registry, a named secret, a tool version, a choice); `name` is the one the run named
+   * (a validated identifier, never a value). The card only opens the Environment tab: no value is ever on it. Fixed words only (`SESSION_ASK_WORDS`), nothing the AI or the repository wrote.
+   */
+  | (ItemBase & { kind: "setup_ask"; need: SessionAskNeed; repo: string; name?: string | undefined })
+  /**
    * SH12: a website the setup run needs, one card per host per project. `host` is a plain DNS name the broker checked; `from` is the repository file and line that led to it and `journalN` the setup command
    * that hit it: both are shown quoted and marked "from the repository", never read as instructions. `staffStep` is true where Rovara staff also approve the website (Cloud).
    */
@@ -171,8 +177,10 @@ const APPROVABLE: ReadonlySet<DecisionKind> = new Set<DecisionKind>([
   "approve_spend", "approve_test_env", "confirm_env_change", "approve_fixture_set",
 ]);
 
+const SETUP_ASK_NEED_WORDS: Record<SessionAskNeed, string> = { token: "A package registry token", secret: "A secret", version: "A tool version", choice: "A choice" };
+
 /** Kinds whose card only opens a page, with the words of its open link. */
-const OPEN_ONLY_LABEL: Partial<Record<DecisionKind, string>> = { second_review_notice: "Open the settings", setup_host: "Open the setup" };
+const OPEN_ONLY_LABEL: Partial<Record<DecisionKind, string>> = { second_review_notice: "Open the settings", setup_host: "Open the setup", setup_ask: "Open the environment" };
 
 const usd = (value: number): string => `$${value.toFixed(2)}`;
 const plural = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
@@ -182,6 +190,17 @@ function costText(cost: Cost | undefined): string | undefined {
   if (cost === undefined) return undefined;
   const money = cost.lowUsd === undefined || cost.lowUsd === cost.highUsd ? `about ${usd(cost.highUsd)}` : `about ${usd(cost.lowUsd)} to ${usd(cost.highUsd)}`;
   return cost.minutes === undefined ? money : `${money}, ${String(cost.minutes.low)} to ${String(cost.minutes.high)} minutes`;
+}
+
+/** The words of a setup ask's card: the fixed question for what is needed (`SESSION_ASK_WORDS`), the repository, and the name the run gave (never a value). */
+function setupAskWords(item: Extract<DecisionItem, { kind: "setup_ask" }>): ReturnType<typeof wordsOf> {
+  const named = item.name === undefined ? [] : [chip("environment", "Named", item.name, "unknown")];
+  return {
+    question: plainLine(SESSION_ASK_WORDS[item.need], 160),
+    next: "Nothing else waits on this. Once it is given, Get ready runs again from the Environment tab.",
+    evidence: [chip("environment", "Repository", item.repo, "unknown"), chip("environment", "Needs", SETUP_ASK_NEED_WORDS[item.need], "warning"), ...named],
+    why: "Only a person can give this. Rovara asks for the name, never the value.",
+  };
 }
 
 /** What each kind says in the card: the fixed question, what happens next, and the evidence chips. Only counts and fixed words, plus plain text of the item's own title or question. */
@@ -319,6 +338,7 @@ function wordsOf(item: DecisionItem): { question: string; next: string; costUsd?
         ],
         why: "A setup command could not reach this address. Allow it only if you know what it is.",
       };
+    case "setup_ask": return setupAskWords(item);
     case "approve_fixture_set":
       return {
         question: plainLine(`Use these ${item.origin === "written" ? "written" : item.origin === "imported" ? "imported" : "recorded"} answers for ${item.dependency}?`, 160),

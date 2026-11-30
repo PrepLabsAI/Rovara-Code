@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  agentXError, change, orgScoped, spendUnreadableWords, INDEX_EXPIRY_ATTRIBUTE, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, submitWorkflowArtifact,
+  agentXError, change, orgScoped, spendUnreadableWords, INDEX_EXPIRY_ATTRIBUTE, DecisionCardsViewSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectMetaKey, projectRevisionKey, submitWorkflowArtifact,
   type AdapterRegistry, type ApprovalProof, type ApprovalRequest, type Approvers, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -25,7 +25,7 @@ import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { hostAskDigest, hostAskSubjectId, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
-import { hostAskKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { environmentRepoRowKey, hostAskKey, setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
 import { deleteInvolvedRow, writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import type { TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";
@@ -919,5 +919,87 @@ describe("the deployed decision cards: a setup run's website asks", () => {
     };
     expect(await list("dev-b")).toHaveLength(1);
     expect(await list("dev-a")).toEqual([]);
+  });
+});
+
+// ASK slice 1: what Get ready still needs from a person (a package token, a secret, a tool version, a choice) is a card on Home for the people who can answer it, read from the project's CURRENT run rows.
+describe("the deployed decision cards: what Get ready still needs (setup asks)", () => {
+  const RUN = "22222222-2222-4222-8222-222222222222";
+  const NEXT_RUN = "33333333-3333-4333-8333-333333333333";
+  async function askWorld() {
+    const t = await setup();
+    t.memberships.set("dev-o", { companyId: ORG, role: "owner" });
+    t.grants.set("dev-o|payments", "developer");
+    // A project administrator who is only a member of the company, and a plain member with no grant on the project.
+    t.memberships.set("dev-m", { companyId: ORG, role: "member" });
+    t.grants.set("dev-m|payments", "administrator");
+    t.memberships.set("dev-n", { companyId: ORG, role: "member" });
+    const seedRun = async (companyId: OrgId, project: string, asks: unknown[], taskId = RUN, repo = "api") => {
+      await t.world.store.put({ item: { ...setupAgentKey(companyId, project), entityType: "SETUP_AGENT", orgId: companyId, project, taskId } });
+      await t.world.store.put({ item: {
+        ...environmentRepoRowKey({ orgId: companyId, project, taskId }, repo), entityType: "ENV_SESSION_REPO", orgId: companyId, project, taskId,
+        row: { repo, commit: "a".repeat(40), startedFrom: "scan", outcome: "needs_you", install: [], checks: [], verified: false, asks, aiCents: 0, notes: [], at: "2026-11-30T10:00:00.000Z" } as unknown as JsonValue,
+      } });
+    };
+    return { ...t, seedRun };
+  }
+  const askCards = async (deps: Deps, personId: string, companyId: OrgId = ORG, query = "also=setup_ask") => DecisionCardsViewSchema.parse(
+    (await routeDecisionCards(deps, cardCaller(personId, companyId), { method: "GET", pathname: "/v1/app/decisions", searchParams: new URLSearchParams(query), body: {} }))?.body,
+  ).cards.filter((card) => card.kind === "setup_ask");
+
+  it("draws one card per need of the current run, for a company owner or admin and for the project's administrator, and opens the Environment tab", async () => {
+    const t = await askWorld();
+    await t.seedRun(ORG, "payments", [{ kind: "token", name: "NPM_TOKEN" }, { kind: "version" }, { kind: "token", name: "NPM_TOKEN" }, { kind: "address", host: "registry.example.com" }]);
+    for (const person of ["dev-o", "dev-b", "dev-m"]) {
+      const cards = await askCards(t.deps, person);
+      expect(cards.map((card) => card.title).sort(), person).toEqual(["api needs a package token", "api needs a tool version"]);
+      const token = cards.find((card) => card.title.includes("token"))!;
+      expect(token).toMatchObject({ kind: "setup_ask", project: "payments", taskId: RUN, status: "pending", risk: "low" });
+      expect(token.actions).toEqual([{ kind: "open", label: "Open the environment", href: "/app/projects/payments?tab=environment", method: "GET" }]);
+      expect(token.evidence.map((chip) => chip.value)).toContain("NPM_TOKEN");
+      // The address is the website card's (`setup_host`), never a second card for the same thing.
+      expect(JSON.stringify(cards)).not.toContain("registry.example.com");
+    }
+  });
+
+  it("shows nothing to a member who may not answer it, to a non-member, or to a client that did not say it reads the kind", async () => {
+    const t = await askWorld();
+    await t.seedRun(ORG, "payments", [{ kind: "secret", name: "STRIPE_TEST_KEY" }]);
+    for (const person of ["dev-a", "dev-n", "nobody"]) expect(await askCards(t.deps, person), person).toEqual([]);
+    for (const person of ["dev-o", "dev-b", "dev-m"]) expect(await askCards(t.deps, person, ORG, ""), person).toEqual([]);
+    expect((await view(t.deps, "dev-b")).cards.filter((card) => card.kind === "setup_ask")).toEqual([]);
+  });
+
+  it("goes when the run moves on: a newer run's rows replace the older run's asks, and a run with no ask leaves no card", async () => {
+    const t = await askWorld();
+    await t.seedRun(ORG, "payments", [{ kind: "choice" }]);
+    expect(await askCards(t.deps, "dev-b")).toHaveLength(1);
+    await t.seedRun(ORG, "payments", [], NEXT_RUN);
+    expect(await askCards(t.deps, "dev-b")).toEqual([]);
+  });
+
+  it("lists nothing for an archived project, never reads another company's rows, and never puts a value-shaped name on a card", async () => {
+    const t = await askWorld();
+    await t.seedRun(ORG, "payments", [{ kind: "secret", name: "AKIAIOSFODNN7EXAMPLE" }]);
+    const cards = await askCards(t.deps, "dev-b");
+    expect(cards).toHaveLength(1);
+    expect(JSON.stringify(cards)).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    await t.world.store.put({ item: { ...projectMetaKey(ORG, "payments"), entityType: "PROJECT_META", companyId: ORG, project: "payments", status: "archived" } });
+    expect(await askCards(t.deps, "dev-b")).toEqual([]);
+    await t.seedRun(OTHER, "payments", [{ kind: "token", name: "THEIRS_TOKEN" }]);
+    expect(await askCards(t.deps, "dev-b")).toEqual([]);
+    const theirs = await askCards(t.otherDeps, "dev-x", OTHER);
+    expect(theirs).toHaveLength(1);
+    expect(JSON.stringify(theirs)).toContain("THEIRS_TOKEN");
+  });
+
+  it("gives the same card the same id on the next run, so a person's place on Home does not move", async () => {
+    const t = await askWorld();
+    await t.seedRun(ORG, "payments", [{ kind: "token", name: "NPM_TOKEN" }]);
+    const first = (await askCards(t.deps, "dev-b"))[0]!;
+    await t.seedRun(ORG, "payments", [{ kind: "token", name: "NPM_TOKEN" }], NEXT_RUN);
+    const second = (await askCards(t.deps, "dev-b"))[0]!;
+    expect(second.id).toBe(first.id);
+    expect(second.taskId).toBe(NEXT_RUN);
   });
 });

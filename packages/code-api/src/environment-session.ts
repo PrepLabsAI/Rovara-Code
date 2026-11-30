@@ -15,6 +15,9 @@ export const SESSION_REASONS = [
 export const SESSION_STATUSES = ["none", "running", "done", "stopped", "failed"] as const;
 export const SESSION_TODO_STATES = ["todo", "doing", "done", "skipped"] as const;
 export const SESSION_ASK_KINDS = ["token", "secret", "address", "version", "choice"] as const;
+/** The asks a person answers on the Environment tab: every kind but an address, which the website card carries until NETWORK-B (ASK slice 1). */
+export const SESSION_ASK_NEEDS = ["token", "secret", "version", "choice"] as const satisfies readonly (typeof SESSION_ASK_KINDS)[number][];
+export type SessionAskNeed = (typeof SESSION_ASK_NEEDS)[number];
 /** Where a repository's first lines came from: the saved record, an earlier run's draft that is newer than the record, the free scan, or nothing readable. */
 export const SESSION_STARTED_FROM = ["record", "draft", "scan", "none"] as const;
 /** How a repository's lines compare with what is saved: nothing saved yet, the same, or different. */
