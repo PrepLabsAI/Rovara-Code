@@ -87,6 +87,19 @@ describe("workspace links: virtual environment interpreter links", () => {
     expect(isAllowedInterpreterTarget("/opt/py/bin/python3", configured)).toBe(true);
   });
 
+  it("accepts a uv venv linked to the worker image's own Python under /opt/mise/installs/python (the x86 image), and nothing else under /opt/mise", async () => {
+    const shipped = "/opt/mise/installs/python/3.12.16/bin/python3.12";
+    const venv = await makeVenv({ "bin/python": shipped, "bin/python3": "python", "bin/python3.12": "python" });
+    for (const name of ["python", "python3", "python3.12"]) expect(await isVenvInterpreterLink(join(venv, "bin", name), policy), name).toBe(true);
+    const defaults = defaultVenvLinkPolicy({}, "/home/node");
+    expect(isAllowedInterpreterTarget(shipped, defaults)).toBe(true);
+    expect(isAllowedInterpreterTarget("/opt/mise/installs/node/24.11.1/bin/node", defaults)).toBe(false);
+    expect(isAllowedInterpreterTarget("/opt/mise/installs/python/3.12.16/lib/python3.12", defaults)).toBe(false);
+    expect(isAllowedInterpreterTarget("/opt/mise/installs/python/../../../etc/python3", defaults)).toBe(false);
+    // A configured list still replaces the default, the image's folder included.
+    expect(isAllowedInterpreterTarget(shipped, defaultVenvLinkPolicy({ AGENTX_VENV_MANAGED_PYTHON_ROOTS: "/srv/uv" }, "/home/node"))).toBe(false);
+  });
+
   it("refuses a planted venv whose interpreter link points at /etc/passwd, and one that points at /usr/bin/bash", async () => {
     const passwd = await makeVenv({ "bin/python3": "/etc/passwd", "bin/python": "python3" });
     expect(await isVenvInterpreterLink(join(passwd, "bin", "python3"), policy)).toBe(false);
