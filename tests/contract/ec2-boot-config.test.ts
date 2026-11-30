@@ -299,6 +299,55 @@ function runBootFunction(name: string, args: string[], environment: Record<strin
   return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr };
 }
 
+describe("the baked machine image seeds a new workspace volume's Docker store (MACHINE-IMAGE)", () => {
+  const machineImageScript = new URL("../../packages/worker/ec2/machine-image.sh", import.meta.url).pathname;
+  const seeded = (options: { complete?: boolean; existingStore?: boolean; failCopy?: boolean } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), "boot-seed-"));
+    const seed = join(root, "seed");
+    const data = join(root, "volume", ".docker");
+    mkdirSync(join(seed, "image", "overlay2"), { recursive: true });
+    writeFileSync(join(seed, "image", "overlay2", "repositories.json"), "{}");
+    if (options.complete !== false) writeFileSync(join(seed, ".complete"), "");
+    if (options.existingStore === true) { mkdirSync(join(data, "image"), { recursive: true }); writeFileSync(join(data, "image", "mine"), "keep"); }
+    // A copy that cannot work: the data root's parent is a file.
+    const dataRoot = options.failCopy === true ? join(root, "not-a-directory", ".docker") : data;
+    if (options.failCopy === true) writeFileSync(join(root, "not-a-directory"), "");
+    const ran = spawnSync("bash", [machineImageScript, "seed", dataRoot], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ROVARA_SEED_DIR: seed } });
+    return { ran, data, dataRoot };
+  };
+
+  it("copies the baked store into a volume that has no Docker store yet", () => {
+    const { ran, data } = seeded();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(existsSync(join(data, "image", "overlay2", "repositories.json"))).toBe(true);
+    expect(ran.stderr).toContain("seeded Docker from the machine image");
+  });
+  it("leaves a volume that already has a store alone (a relaunch keeps its own layers)", () => {
+    const { ran, data } = seeded({ existingStore: true });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(readFileSync(join(data, "image", "mine"), "utf8")).toBe("keep");
+    expect(existsSync(join(data, "image", "overlay2"))).toBe(false);
+  });
+  it("does nothing when the bake did not finish", () => {
+    const { ran, data } = seeded({ complete: false });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(existsSync(data)).toBe(false);
+  });
+  it("never stops the boot when the copy fails: the pulls fetch everything", () => {
+    const { ran, dataRoot } = seeded({ failCopy: true });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stderr).toContain("pulling instead");
+    expect(existsSync(dataRoot)).toBe(false);
+  });
+  it("is called by ensure_docker after Docker's data root is written and before Docker first starts, and is optional (the stock image has no such file)", () => {
+    const body = /^ensure_docker\(\) \{\n([\s\S]*?)\n\}\n/m.exec(bootScript)?.[1] ?? "";
+    const call = body.indexOf("rovara-machine-image; [ ! -x $m ] || $m seed");
+    expect(call).toBeGreaterThan(body.indexOf("daemon.json"));
+    expect(call).toBeLessThan(body.indexOf("systemctl restart docker.service"));
+    expect(body.slice(call, body.indexOf("\n", call))).toContain("|| true");
+  });
+});
+
 describe("the executor image on the worker", () => {
   it("passes EXECUTOR_IMAGE through the boot config, only when the release has one, and only as an ECR image pinned by digest", () => {
     expect(ec2WorkerBootScript({ ...config, executorImage }, bootScript)).toContain(`export EXECUTOR_IMAGE='${executorImage}'`);

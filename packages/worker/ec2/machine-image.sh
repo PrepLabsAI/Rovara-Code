@@ -1,0 +1,107 @@
+#!/bin/bash
+# MACHINE-IMAGE: the two scripts EC2 Image Builder runs when it bakes the worker machine image (infra/lib/machine-image.ts embeds this file in its component).
+#   bake   <region> <settings prefix> <verifier image>   on the build instance: Docker and the three images into /opt/rovara/docker-seed
+#   verify <region> <settings prefix> <verifier image>   on a second instance booted from the new image, before the image is published
+#   seed   <docker data root>                             at every boot (boot.sh, ensure_docker): a workspace volume with no Docker store yet starts as a copy of the seed
+# A failed copy empties the data root, so the pulls that follow fetch everything as before. Nothing here is secret: the images are Rovara's own and the verifier's public image.
+set -euo pipefail
+
+readonly SEED=${ROVARA_SEED_DIR:-/opt/rovara/docker-seed}
+log() { printf 'machine-image: %s\n' "$*" >&2; }
+die() { log "FAILED: $*"; exit 1; }
+
+setting() { aws ssm get-parameter --region "$REGION" --name "$PREFIX$1" --query Parameter.Value --output text; }
+
+# The refs this image holds: the worker image, the executor image when the release has one, the verifier image.
+image_refs() {
+  local worker executor
+  worker=$(setting worker-image) || die "cannot read the worker image setting"
+  executor=$(setting worker-executor-image 2>/dev/null || echo none)
+  printf '%s\n' "$worker"
+  [[ -z $executor || $executor == none ]] || printf '%s\n' "$executor"
+  printf '%s\n' "$VERIFIER"
+}
+
+# REFS is read once, up front: a setting that cannot be read stops the script before anything is pulled.
+quoted_refs() { printf '%s\n' "$REFS" | sed 's/.*/"&"/' | paste -sd, -; }
+
+docker_up() {
+  local i
+  systemctl restart docker.service
+  for i in $(seq 1 30); do docker info >/dev/null 2>&1 && return 0; sleep 2; done
+  die "Docker did not answer"
+}
+
+# The kernel stays the one the machine runs on (boot.sh pins the same line).
+pin_kernel() { [ -f /etc/dnf/dnf.conf ] && { grep -q '^exclude=' /etc/dnf/dnf.conf || echo 'exclude=kernel*' >>/etc/dnf/dnf.conf; } || true; }
+
+use_seed_as_data_root() { install -d -m 0755 /etc/docker; printf '{"data-root": "%s"}\n' "$SEED" >/etc/docker/daemon.json; }
+
+leave_docker_stopped() {
+  systemctl stop docker.service docker.socket || true
+  rm -f /etc/docker/daemon.json
+  systemctl disable docker.service || true   # boot.sh enables it again, after the workspace is mounted
+}
+
+# No registry login and no key of any kind stays in the image.
+scrub_credentials() { rm -rf /root/.docker /home/*/.docker /root/.aws /home/*/.aws /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; }
+
+bake() {
+  local ref registry logged=""
+  REFS=$(image_refs)
+  pin_kernel
+  command -v docker >/dev/null || dnf install -y docker
+  rm -rf "$SEED"; install -d -m 0755 "$SEED"
+  use_seed_as_data_root
+  docker_up
+  while read -r ref; do
+    registry=${ref%%/*}
+    if [[ $ref == *.dkr.ecr.*.amazonaws.com/* && $logged != *"|$registry|"* ]]; then
+      aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$registry" >/dev/null
+      logged="$logged|$registry|"
+    fi
+    log "pulling $ref"
+    docker pull "$ref" >/dev/null
+  done <<<"$REFS"
+  printf '{"schema":1,"images":[%s]}\n' "$(quoted_refs)" >"$SEED/manifest.json"
+  leave_docker_stopped
+  scrub_credentials
+  touch "$SEED/.complete"
+  log "baked $(printf '%s\n' "$REFS" | wc -l | tr -d ' ') images, $(du -sm "$SEED" | cut -f1) MiB"
+}
+
+verify() {
+  local ref
+  REFS=$(image_refs)
+  [[ $(uname -m) == x86_64 ]] || die "not an x86_64 machine"
+  [[ -f $SEED/.complete ]] || die "the seed is not complete"
+  grep -q '^exclude=kernel' /etc/dnf/dnf.conf || die "the kernel is not excluded from dnf"
+  [[ ! -e /root/.docker/config.json && ! -e /root/.aws ]] || die "a registry login or AWS credential is left in the image"
+  ! compgen -G '/home/*/.docker/config.json' >/dev/null || die "a registry login is left in the image"
+  # The seed was baked from the settings as they are now: a release that landed during the bake makes this image the wrong one.
+  local baked wanted
+  baked=$(sed -n 's/.*"images":\[\(.*\)\].*/\1/p' "$SEED/manifest.json")
+  wanted=$(quoted_refs)
+  [[ $baked == "$wanted" ]] || die "the settings changed during the bake (seed: $baked; settings: $wanted)"
+  use_seed_as_data_root
+  docker_up
+  while read -r ref; do docker image inspect "$ref" >/dev/null || die "$ref is not in the seed"; done <<<"$REFS"
+  leave_docker_stopped
+  log "verified"
+}
+
+seed() {
+  local root=$1 t=$SECONDS
+  [[ -f $SEED/.complete && ! -e $root/image ]] || return 0
+  mkdir -p "$root" && cp -a "$SEED/." "$root/" && log "seeded Docker from the machine image in $((SECONDS - t))s" \
+    || { rm -rf "${root:?}"; log "could not seed Docker from the machine image; pulling instead"; }
+}
+
+main() {
+  [[ ${1:-} != seed || $# -ne 2 ]] || { seed "$2"; return; }
+  [[ $# -eq 4 ]] || die "usage: machine-image.sh bake|verify <region> <settings prefix> <verifier image>"
+  REGION=$2 PREFIX=$3 VERIFIER=$4
+  case $1 in bake) bake ;; verify) verify ;; *) die "unknown command $1" ;; esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

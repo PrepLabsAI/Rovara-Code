@@ -220,6 +220,7 @@ ensure_docker() {
   command -v docker >/dev/null || retry "could not install Docker: package download failed" install_docker_package
   install -d -m 0755 /etc/docker
   printf '{"data-root": "%s"}\n' "$DOCKER_DATA_ROOT" >/etc/docker/daemon.json
+  m=/usr/local/libexec/rovara-machine-image; [ ! -x $m ] || $m seed "$DOCKER_DATA_ROOT" || true # MACHINE-IMAGE seeds a new volume
   systemctl enable docker.service
   timeout "$(try_seconds 120)s" systemctl restart docker.service
   retry "Docker did not answer after its restart" timeout "$(try_seconds 15)s" docker info

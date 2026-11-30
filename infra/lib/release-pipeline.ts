@@ -21,6 +21,7 @@ import {
   RELEASE_IMAGE_REPOSITORY_ACTIONS,
 } from "./model-gateway-boundary.js";
 import { RESOURCE_PREFIX } from "./model-gateway-contracts.js";
+import { legacyNaming } from "./naming.js";
 import { portGuardNamesParameter, portGuardNamesReadStatements, portGuardStepCommands, portGuardStepVariables } from "./port-guard-step.js";
 import { AGENTX_SLACK_ORCHESTRATOR_REPOSITORY } from "./slack-orchestrator.js";
 
@@ -163,6 +164,7 @@ export const AGENTX_RELEASE_STACKS = [
   "AgentXProductionRuntime",
   "AgentXSlackOrchestrator",
   "AgentXApiAddress",
+  "AgentXMachineImage",
 ] as const;
 
 // Deployable inputs only: the worker, Slack orchestrator and model gateway images, the control-plane Lambdas, and the CDK app.
@@ -493,6 +495,25 @@ export class ReleasePipelineStack extends Stack {
   }
 }
 
+/** The machine image pipeline and recipe of the legacy install (infra/lib/machine-image.ts names them `<resource prefix>-worker-machine-image`). */
+export const MACHINE_IMAGE_PIPELINE_NAME = `${legacyNaming().resourcePrefix}-worker-machine-image`;
+/**
+ * MACHINE-IMAGE (scripts/release-machine-image.ts): what the release build may do besides deploying through the CDK roles. Start the one image pipeline and read its builds, read AMIs,
+ * tag only AMIs this pipeline made, and write the one pin the session provisioner reads. Nothing here launches, ends or deletes anything.
+ */
+export function machineImageReleaseStatements(scoped: (service: string, resource: string) => string, partition: string, region: string): iam.PolicyStatement[] {
+  return [
+    new iam.PolicyStatement({ sid: "StartMachineImageBake", actions: ["imagebuilder:StartImagePipelineExecution"], resources: [scoped("imagebuilder", `image-pipeline/${MACHINE_IMAGE_PIPELINE_NAME}`)] }),
+    new iam.PolicyStatement({ sid: "ReadMachineImageBuilds", actions: ["imagebuilder:GetImage"], resources: [scoped("imagebuilder", `image/${MACHINE_IMAGE_PIPELINE_NAME}/*`)] }),
+    new iam.PolicyStatement({ sid: "DescribeMachineImages", actions: ["ec2:DescribeImages"], resources: ["*"] }),
+    new iam.PolicyStatement({
+      sid: "TagMachineImages", actions: ["ec2:CreateTags"], resources: [`arn:${partition}:ec2:${region}::image/*`],
+      conditions: { StringEquals: { "aws:ResourceTag/rovara:purpose": "machine-image" } },
+    }),
+    new iam.PolicyStatement({ sid: "PinMachineImage", actions: ["ssm:PutParameter"], resources: [scoped("ssm", `parameter${legacyNaming().ec2.workerSettingsPrefix}worker-qualified-ami-x86`)] }),
+  ];
+}
+
 function buildProductionReleasePolicies(
   stack: Stack,
   scoped: (service: string, resource: string) => string,
@@ -531,6 +552,7 @@ function buildProductionReleasePolicies(
       actions: ["cloudformation:DescribeStacks"],
       resources: AGENTX_RELEASE_STACKS.map((name) => scoped("cloudformation", `stack/${name}/*`)),
     }),
+    ...machineImageReleaseStatements(scoped, stack.partition, stack.region),
     useConnection,
   ];
 }

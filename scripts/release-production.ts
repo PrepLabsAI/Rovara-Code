@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 // Nothing from packages/ is imported at the top of this file: the release builds run `npm ci` and then this script on a fresh checkout, with no `dist/` anywhere, and contracts source reaches
@@ -356,6 +356,7 @@ export async function releaseProduction(
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
       "5. Refuse foundation drift on routine releases; publish the EC2 worker image and model settings to SSM.",
       "5b. Where AgentXApiAddress exists, refuse an empty or different PublicApiUrl, and a foundation firewall that does not allow its host.",
+      "5c. Where AgentXMachineImage exists, bake (or find) the machine image holding these images and pin it; a failed bake only warns.",
       "6. Update the control plane after the worker settings.",
       options.createSlackOrchestrator
         ? "7. Build or reuse the Slack orchestrator image and create or update AgentXSlackOrchestrator."
@@ -450,6 +451,23 @@ export async function releaseProduction(
     "--outputs-file",
     "cdk.out/agentx-production-runtime-outputs.json",
   ]);
+
+  // MACHINE-IMAGE: the AMI holding these images, pinned for new workers. Never fails the release (scripts/release-machine-image.ts); loaded here, after the build, like the contracts above.
+  const { ensureMachineImage } = await import("./release-machine-image.js");
+  const { verifierImageOf } = await import("../packages/contracts/src/machine-image.js");
+  const executorImage = stackParameter(describeStack(runner, options.region, RUNTIME_STACK), "ExecutorImageUri");
+  await ensureMachineImage({
+    runner,
+    sleep: (milliseconds) => new Promise((done) => setTimeout(done, milliseconds)),
+    now: () => Date.now(),
+    log: (line) => process.stdout.write(`\n${line}\n`),
+  }, {
+    region: options.region,
+    settingsPrefix: "/agentx/production/",
+    workerImage,
+    executorImage,
+    verifierImage: verifierImageOf(readFileSync(resolve("packages/worker/ec2/boot.sh"), "utf8")),
+  });
 
   // The control plane goes last. The worker parses invocations strictly, so a broker that sends a
   // field an older worker image does not know about fails the task. Publishing the image first

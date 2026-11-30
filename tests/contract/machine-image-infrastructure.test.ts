@@ -1,0 +1,111 @@
+// MACHINE-IMAGE (infra/lib/machine-image.ts): the pipeline that bakes the worker machine image, and the release roles' rights to use it.
+import { readFileSync } from "node:fs";
+import { App, Stack } from "aws-cdk-lib";
+import { Template } from "aws-cdk-lib/assertions";
+import { parse } from "yaml";
+import { beforeAll, describe, expect, it } from "vitest";
+import { MACHINE_IMAGE_SEED_DIR, verifierImageOf } from "../../packages/contracts/src/machine-image.js";
+import { QUALIFIED_AMI_SETTING_NAME } from "../../packages/contracts/src/qualification-launch.js";
+import { buildAgentXApp } from "../../infra/lib/app.js";
+import { MACHINE_IMAGE_PARENT, MachineImageStack, contentVersion, machineImageComponentDocument } from "../../infra/lib/machine-image.js";
+import { MACHINE_IMAGE_PIPELINE_NAME } from "../../infra/lib/release-pipeline.js";
+import { MACHINE_IMAGE_PIN_SETTING } from "../../scripts/release-machine-image.js";
+import { skipLambdaBundling } from "../support/skip-bundling.js";
+
+skipLambdaBundling();
+
+type Resource = { Type: string; Properties: Record<string, any> };
+const bootScript = readFileSync(new URL("../../packages/worker/ec2/boot.sh", import.meta.url), "utf8");
+const bakeScript = readFileSync(new URL("../../packages/worker/ec2/machine-image.sh", import.meta.url), "utf8");
+
+describe("the machine image pipeline", () => {
+  let template: Template;
+  let resources: Record<string, Resource>;
+  beforeAll(() => {
+    const stack = new MachineImageStack(new App(), "AgentXMachineImage", { env: { account: "111122223333", region: "us-east-1" } });
+    template = Template.fromStack(stack);
+    resources = template.toJSON().Resources as Record<string, Resource>;
+  });
+  const ofType = (type: string) => Object.values(resources).filter((r) => r.Type === type);
+
+  it("is one manual pipeline: stock Amazon Linux 2023 x86, one component, tests on, no schedule", () => {
+    const [pipeline] = ofType("AWS::ImageBuilder::ImagePipeline");
+    expect(ofType("AWS::ImageBuilder::ImagePipeline")).toHaveLength(1);
+    expect(pipeline!.Properties.Name).toBe(MACHINE_IMAGE_PIPELINE_NAME);
+    expect(pipeline!.Properties.ImageTestsConfiguration).toMatchObject({ ImageTestsEnabled: true });
+    expect(pipeline!.Properties.Schedule).toBeUndefined();
+    const [recipe] = ofType("AWS::ImageBuilder::ImageRecipe");
+    expect(JSON.stringify(recipe!.Properties.ParentImage)).toContain(":imagebuilder:us-east-1:aws:image/amazon-linux-2023-x86/x.x.x");
+    expect(MACHINE_IMAGE_PARENT("us-east-1", "aws")).toBe("arn:aws:imagebuilder:us-east-1:aws:image/amazon-linux-2023-x86/x.x.x");
+    expect(recipe!.Properties.Components).toHaveLength(1);
+  });
+
+  it("gives the recipe and the component the same content-derived version, and publishes it for the release step", () => {
+    const [component] = ofType("AWS::ImageBuilder::Component");
+    const [recipe] = ofType("AWS::ImageBuilder::ImageRecipe");
+    expect(component!.Properties.Version).toBe(contentVersion(component!.Properties.Data));
+    expect(recipe!.Properties.Version).toBe(component!.Properties.Version);
+    expect(component!.Properties.Version).toMatch(/^1\.0\.\d+$/);
+    expect(Object.keys(template.toJSON().Outputs)).toEqual(expect.arrayContaining(["MachineImagePipelineArn", "MachineImageRecipeVersion"]));
+  });
+
+  it("bakes in the build phase and verifies in the test phase, each with the same script and the one verifier image boot.sh pulls", () => {
+    const document = parse(machineImageComponentDocument({ region: "us-east-1", settingsPrefix: "/agentx/production/", verifierImage: verifierImageOf(bootScript) })) as { phases: Array<{ name: string; steps: Array<{ action: string; inputs: { commands: string[] } }> }> };
+    expect(document.phases.map((p) => p.name)).toEqual(["build", "test"]);
+    for (const [index, command] of ["bake", "verify"].entries()) {
+      const text = document.phases[index]!.steps[0]!.inputs.commands[0]!;
+      expect(text).toContain(bakeScript.trimEnd());
+      expect(text).toContain(`/usr/local/libexec/rovara-machine-image ${command} us-east-1 /agentx/production/ ${verifierImageOf(bootScript)}`);
+    }
+    const [component] = ofType("AWS::ImageBuilder::Component");
+    expect(parse(component!.Properties.Data)).toEqual(document);
+  });
+
+  it("keeps the seed where boot.sh looks for it", () => {
+    expect(MACHINE_IMAGE_SEED_DIR).toBe("/opt/rovara/docker-seed");
+    expect(bakeScript).toContain(`${MACHINE_IMAGE_SEED_DIR}`);
+  });
+
+  it("builds in the worker network with HTTPS egress only and the instance profile below", () => {
+    const [group] = ofType("AWS::EC2::SecurityGroup");
+    expect(group!.Properties.SecurityGroupEgress).toEqual([expect.objectContaining({ IpProtocol: "tcp", FromPort: 443, ToPort: 443 })]);
+    expect(group!.Properties.SecurityGroupIngress).toBeUndefined();
+    const [infrastructure] = ofType("AWS::ImageBuilder::InfrastructureConfiguration");
+    expect(infrastructure!.Properties.InstanceTypes).toEqual(["m6i.large"]);
+    expect(infrastructure!.Properties.TerminateInstanceOnFailure).toBe(true);
+    expect(infrastructure!.Properties.InstanceMetadataOptions.HttpTokens).toBe("required");
+    expect(Object.keys(template.toJSON().Parameters)).toEqual(expect.arrayContaining(["VpcId", "PrivateSubnetId"]));
+  });
+
+  it("lets the build machines read the two image settings and pull the worker repository, and nothing else of their own", () => {
+    const statements = ofType("AWS::IAM::Policy").flatMap((p) => p.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown; Effect: string }>);
+    const actions = statements.flatMap((s) => [s.Action].flat());
+    expect(new Set(actions)).toEqual(new Set(["ssm:GetParameter", "ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]));
+    const ssm = statements.find((s) => s.Action === "ssm:GetParameter")!;
+    expect(JSON.stringify(ssm.Resource)).toContain("/agentx/production/worker-image");
+    expect(JSON.stringify(ssm.Resource)).toContain("/agentx/production/worker-executor-image");
+    expect(JSON.stringify(statements.find((s) => [s.Action].flat().includes("ecr:BatchGetImage"))!.Resource)).toContain("repository/agentx-worker-production");
+    expect(statements.every((s) => s.Effect === "Allow")).toBe(true);
+  });
+
+  it("is mounted only when asked for, in the legacy install", () => {
+    const names = (context: Record<string, unknown>) => buildAgentXApp(context).node.children.filter(Stack.isStack).map((s) => s.stackName);
+    expect(names({})).not.toContain("AgentXMachineImage");
+    expect(names({ agentxMachineImage: "enabled" })).toContain("AgentXMachineImage");
+  }, 240_000);
+});
+
+describe("the release roles' rights for the machine image", () => {
+  it("name the one pipeline, the pin the provisioner reads, and tag only machine image AMIs", () => {
+    expect(MACHINE_IMAGE_PIN_SETTING).toBe(QUALIFIED_AMI_SETTING_NAME);
+    const app = buildAgentXApp();
+    const pipeline = app.node.children.find((c): c is Stack => Stack.isStack(c) && c.stackName === "AgentXReleasePipeline")!;
+    const policies = Object.values(Template.fromStack(pipeline).toJSON().Resources as Record<string, Resource>).filter((r) => r.Type === "AWS::IAM::Policy");
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement as Array<{ Sid?: string; Action: string | string[]; Resource: unknown; Condition?: unknown }>);
+    const byId = (sid: string) => statements.find((s) => s.Sid === sid)!;
+    expect(JSON.stringify(byId("StartMachineImageBake").Resource)).toContain(`image-pipeline/${MACHINE_IMAGE_PIPELINE_NAME}`);
+    expect(JSON.stringify(byId("PinMachineImage").Resource)).toContain(`parameter/agentx/production/${QUALIFIED_AMI_SETTING_NAME}`);
+    expect(byId("TagMachineImages").Condition).toEqual({ StringEquals: { "aws:ResourceTag/rovara:purpose": "machine-image" } });
+    expect(JSON.stringify(byId("ReadReleaseStacks").Resource)).toContain("AgentXMachineImage");
+  }, 240_000);
+});
