@@ -1,6 +1,6 @@
 // TE-B2 (honest CI states): "No CI" never counts as passing silently and unreadable CI times out to "CI not readable" instead of waiting as `pending` forever.
-// Pure rules (`readCi`, `ciAllowsReady`, `mergeReadiness`) plus the tracking pass over the fake host: the default mode leaves a no-CI pull request a draft with the reason, `sandbox_only` marks it ready and
-// says "No CI on this repository", and a row written by the code before this lane still reads.
+// Pure rules (`readCi`, `ciAllowsReady`, `mergeReadiness`) plus the tracking pass over the fake host: unreadable checks keep a draft a draft with the reason, `sandbox_only` marks it ready, and a row written by the code
+// before this lane still reads. A pull request with no CI at all is marked ready by Rovara in every mode: core-merge-no-ci-ready.test.ts.
 import { describe, expect, it } from "vitest";
 import {
   CI_STATE_WORDS, MERGE_NOT_READY_MESSAGES as M, ciEvidenceLevel, type ChangeRequestStatus,
@@ -39,8 +39,8 @@ describe("mergeReadiness words for the new states", () => {
   });
   it("says why a no-CI pull request is still a draft, and that unreadable CI is not readable, with the way out", () => {
     expect(mergeReadiness(input(facts({ draft: true, ci: "none" })))).toEqual({ ready: false, message: M.draftNoCi });
-    expect(mergeReadiness(input(facts({ ci: "unreadable" })))).toEqual({ ready: false, message: M.ciNotReadable });
-    expect(mergeReadiness(input(facts({ draft: true, ci: "unreadable" })))).toEqual({ ready: false, message: M.ciNotReadable });
+    expect(mergeReadiness(input(facts({ ci: "unreadable" })))).toEqual({ ready: false, message: M.ciNotReadable, code: "ci_unreadable" });
+    expect(mergeReadiness(input(facts({ draft: true, ci: "unreadable" })))).toEqual({ ready: false, message: M.ciNotReadable, code: "ci_unreadable" });
     expect(M.draftNoCi).toContain(CI_STATE_WORDS.none);
     expect(M.ciNotReadable).toBe("Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.");
     expect(M.ciNotReadable).not.toMatch(/do not read CI/iu);

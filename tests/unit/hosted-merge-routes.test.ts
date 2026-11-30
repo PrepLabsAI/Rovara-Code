@@ -176,8 +176,17 @@ describe("hosted Merge button: every merge-core gate holds (H1)", () => {
   it("no CI at all never merges (checks must have passed)", async () => {
     const h = await hosted();
     await h.world.seedTracking({ ci: "none" });
-    await refusedBy(h, M.checks);
-    expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.checks });
+    await refusedBy(h, M.noCi);
+    const body = (await h.call("GET")).body;
+    expect(body).toMatchObject({ mayMerge: true, ready: false, message: M.noCi });
+    // No CI is not a checks-permission problem: the page must not offer that help.
+    expect(body).not.toHaveProperty("reason");
+  });
+
+  it("only unreadable CI answers with the reason that lets the page explain the Checks permission", async () => {
+    const h = await hosted();
+    await h.world.seedTracking({ ci: "unreadable" });
+    expect((await h.call("GET")).body).toMatchObject({ mayMerge: true, ready: false, message: M.ciNotReadable, reason: "ci_unreadable" });
   });
 
   it("a closed task never merges", async () => {

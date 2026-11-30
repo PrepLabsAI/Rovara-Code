@@ -437,6 +437,8 @@ export const CI_STATE_WORDS = {
   /** TE-B5: the base branch requires a check that no app has reported on this head, so it can never pass: the repository's settings name a check nothing runs. */
   required_missing: "A required check has not reported",
 } as const;
+/** MARK-READY (owner 2026-11-30): what is said wherever a pull request has no CI at all and Rovara took it (or keeps it) on its own checks: the task page, the timeline, the "Rovara" Check, the merge card. Starts with `CI_STATE_WORDS.none`. */
+export const NO_CI_OWN_CHECKS_WORDS = `${CI_STATE_WORDS.none}: only Rovara's own checks ran.`;
 /** The evidence level (`EVIDENCE_LEVELS`) a CI state stands for on the pull request's first line: `their_ci` when checks reported, `no_ci` and `ci_not_readable` for the two honest states; `undefined` while the checks run. */
 export function ciEvidenceLevel(ci: "none" | "pending" | "passing" | "failing" | "unreadable" | "required_missing"): "their_ci" | "no_ci" | "ci_not_readable" | undefined {
   // `required_missing` has no level of its own in the pack's closed list (TE-A2's `EVIDENCE_LEVELS`): its words come from `CI_STATE_WORDS`, and the first line says nothing better than "waiting" until the check reports.
@@ -595,8 +597,10 @@ export const MERGE_NOT_READY_MESSAGES = {
   conflicted: (base: string): string => `The branch conflicts with ${base}. I'm resolving it.`,
   baseChanged: (branch: string): string => `The pull request's base changed to ${branch}. Change it back or close the task.`,
   draft: "The pull request is still a draft.",
-  /** TE-B2: a draft that has no CI to wait for. The default mode keeps it a draft (nothing checked it); a project in sandbox_only has it marked ready. */
-  draftNoCi: `${CI_STATE_WORDS.none}, so nothing checked this code. The pull request is still a draft: mark it ready on the code host when you are happy with it.`,
+  /** MARK-READY: a draft that has no CI to wait for. Rovara takes it out of draft itself once its own checks and reviews pass (not at autonomy "suggest", not while a hold applies); until then, or for good, a person may mark it ready on GitHub. */
+  draftNoCi: `${NO_CI_OWN_CHECKS_WORDS} The pull request is still a draft: Rovara marks it ready once its own checks and reviews pass, or you can mark it ready on GitHub.`,
+  /** MARK-READY: a ready pull request with no CI, where Merge needs a CI pass (the hosted Merge button): say what is true instead of "Checks haven't passed". */
+  noCi: `${NO_CI_OWN_CHECKS_WORDS} Rovara only merges after a CI pass: merge it on GitHub if you are happy with it.`,
   /** TE-B2: the checks could not be read for a whole wait. Rovara always reads CI before merging (there is no setting to skip it), so the two ways out are a Checks grant on the GitHub app, or merging on GitHub. Cloud adds the link. */
   ciNotReadable: "Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.",
   /** TE-B5: a required check has not reported. */
