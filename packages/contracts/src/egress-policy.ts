@@ -246,6 +246,13 @@ export const EGRESS_REFUSAL_WORDS: Record<EgressRefusal, string> = {
 export const EGRESS_REFUSED_PORTS: readonly number[] = [21, 22, 23, 25, 110, 143, 465, 587, 993, 995, 1433, 3306, 5432, 5672, 6379, 8080, 8443, 9092, 9200, 11211, 27017];
 export const EGRESS_PORT_WORDS = "Blocked by Rovara: this machine can only reach web addresses on ports 80 and 443; any other port is not allowed.";
 
+/**
+ * THE setting (owner 2026-11-30): whether the AI provider hosts (and the company's own model gateway hosts) are refused to a sandbox in the RESTRICTED phase, that is on every normal task step. OFF until Product AI stage 3 (the worker's
+ * model egress through the Product AI route) is live; the Product AI lane flips this one constant to `true`. Cloud metadata is refused in every phase whatever this says, and the open (Get ready) phase refuses the AI hosts from day one.
+ * The gateway program carries the value (written in from here); `egressJudge` takes it as an option so a test can run both states.
+ */
+export const RESTRICTED_BLOCKS_AI_PROVIDERS = false;
+
 export type EgressLookup = "host" | "doh";
 export interface EgressVerdict {
   readonly allowed: boolean;
@@ -259,15 +266,17 @@ export interface EgressVerdict {
 const denied = (reason: EgressRefusal): EgressVerdict => ({ allowed: false, reason });
 
 /**
- * The typed reference of the gateway's name judgement for a SANDBOX, before any lookup. Every phase: metadata, AI providers and the company's own gateways are refused. `restricted`: the registry deny always; an S3 name only when the project lists that exact host; a project host (exact, or under its `*.`) is looked
+ * The typed reference of the gateway's name judgement for a SANDBOX, before any lookup. Every phase: metadata is refused; the AI providers and the company's own gateways in the open phase, and in the restricted phase when RESTRICTED_BLOCKS_AI_PROVIDERS is on. `restricted`: the registry deny always; an S3 name only when the project lists that exact host; a project host (exact, or under its `*.`) is looked
  * up by the gateway itself; any other name is left to the host's resolver (the base list), exactly as before. `open`: every plain name except the open block list, looked up by the gateway itself.
  */
-export function egressJudge(policy: EgressPolicy, host: string): EgressVerdict {
+export function egressJudge(policy: EgressPolicy, host: string, options: { restrictedBlocksAi?: boolean } = {}): EgressVerdict {
   if (!isPlainName(host)) return denied("not_a_name");
-  // In EVERY phase (owner 2026-11-30): cloud metadata, the AI providers (model calls go through Rovara's own AI route, never straight out) and the company's own AI gateways.
+  // Cloud metadata in EVERY phase. The AI providers (model calls go through Rovara's own AI route, never straight out) and the company's own AI gateways: in the open phase always, in the restricted phase when RESTRICTED_BLOCKS_AI_PROVIDERS is on.
   if (covers(METADATA_NAME_BLOCK, host)) return denied("metadata");
-  if (isAiProviderHost(host)) return denied("ai_provider");
-  if ((policy.blocked ?? []).includes(host)) return denied("company_gateway");
+  if (policy.phase === "open" || (options.restrictedBlocksAi ?? RESTRICTED_BLOCKS_AI_PROVIDERS)) {
+    if (isAiProviderHost(host)) return denied("ai_provider");
+    if ((policy.blocked ?? []).includes(host)) return denied("company_gateway");
+  }
   if (policy.phase === "open") return { allowed: true, route: "doh", kind: "open" };
   if (covers(SANDBOX_REGISTRY_DENY, host)) return denied("registry");
   const exact = policy.hosts.includes(host);

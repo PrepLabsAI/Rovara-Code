@@ -163,12 +163,13 @@ const settle = (ms = 80): Promise<void> => new Promise((resolve) => { setTimeout
 const RESTRICTED: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org", "*.corp-cdn.example.net", "assets.s3.us-east-2.amazonaws.com"] };
 const OPEN: EgressPolicy = { phase: "open", hosts: [] };
 
-describe("the gateway's judgement mirrors the typed reference", () => {
-  const corpus = [
+const corpus = [
     "registry.npmjs.org", "github.com", "tools.example.org", "x.tools.example.org", "a.corp-cdn.example.net", "a.b.corp-cdn.example.net", "corp-cdn.example.net", "assets.s3.us-east-2.amazonaws.com", "other.s3.us-east-2.amazonaws.com",
     "s3.us-east-2.amazonaws.com", "x.s3.amazonaws.com", "ghcr.io", "registry-1.docker.io", "123456789012.dkr.ecr.us-west-2.amazonaws.com", "api.openai.com", "api.anthropic.com", "bedrock-runtime.us-west-2.amazonaws.com", "us-east5-aiplatform.googleapis.com",
     "resource.openai.azure.com", "metadata.google.internal", "x.metadata.goog", "instance-data.ec2.internal", "unlisted.example.com", "storage.googleapis.com", "oauth2.googleapis.com", "1.1.1.1", "localhost", "a_b.example.com", "", "2130706433", "openai.azure.com",
   ];
+
+describe("the gateway's judgement mirrors the typed reference", () => {
   it.each<[string, EgressPolicy]>([
     ["restricted with project hosts", RESTRICTED], ["restricted with none", { phase: "restricted", hosts: [] }], ["open", OPEN],
   ])("%s: every name of the corpus gets the same verdict from the program and from egressJudge", async (_label, policy) => {
@@ -182,6 +183,28 @@ describe("the gateway's judgement mirrors the typed reference", () => {
       expect(live.allowed, `${host} allowed`).toBe(typed.allowed);
       if (typed.allowed) expect([live.route, live.kind], `${host} route`).toEqual([typed.route, typed.kind]);
     }
+  });
+});
+
+describe("the restricted-phase AI block is one setting (RESTRICTED_BLOCKS_AI_PROVIDERS), off today, and the gateway and the reference agree in both states", () => {
+  it.each([[false], [true]])("restrictedBlocksAi=%s: the program and egressJudge give the same verdict and reason over the corpus", async (on) => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    const policy: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org"], blocked: ["llm.company-gateway.example.org"] };
+    writePolicy(file, policy);
+    const gateway = await load(baseConfig(file, { restrictedBlocksAi: on }));
+    for (const host of [...corpus, "llm.company-gateway.example.org", "claude.ai", "metadata.google.internal"]) {
+      const typed = egressJudge(policy, host, { restrictedBlocksAi: on });
+      const live = gateway.judge(host);
+      expect({ allowed: live.allowed, reason: live.reason }, host).toEqual({ allowed: typed.allowed, reason: typed.reason });
+    }
+    expect(gateway.judge("api.anthropic.com").allowed).toBe(!on);
+    expect(gateway.judge("llm.company-gateway.example.org").allowed).toBe(!on);
+    expect(gateway.judge("metadata.google.internal").allowed).toBe(false);
+    // The open phase blocks the AI hosts from day one, whatever the setting.
+    writePolicy(file, { phase: "open", hosts: [], blocked: ["llm.company-gateway.example.org"] });
+    expect(gateway.judge("api.anthropic.com")).toMatchObject({ allowed: false, reason: "ai_provider" });
+    expect(gateway.judge("llm.company-gateway.example.org")).toMatchObject({ allowed: false, reason: "company_gateway" });
   });
 });
 
@@ -206,7 +229,7 @@ describe("a file the gateway cannot trust is closed, with no project hosts", () 
     expect(gateway.judge("anything.example.com")).toMatchObject({ allowed: true, route: "host", kind: "base" });
     expect(gateway.hostAllowed("tools.example.org", "sandbox")).toBe(true); // a base name still goes to the host's resolver, which says no
     expect(gateway.judge("tools.example.org").kind).toBe("base");
-    expect(gateway.judge("api.openai.com")).toMatchObject({ allowed: false, reason: "ai_provider" }); // in EVERY phase (owner 2026-11-30)
+    expect(gateway.judge("api.openai.com").allowed).toBe(true); // restricted: the AI block is OFF until Product AI stage 3 (RESTRICTED_BLOCKS_AI_PROVIDERS), the host resolver's base list decides
   });
 
   it("a folder where the file should be, and a gateway with no policy file configured, are closed too", async () => {
@@ -526,11 +549,11 @@ describe("the company's own model gateway hosts (blocked list of the policy) and
 });
 
 describe("AI providers are refused in every phase, with a reason (owner Q2), and the other ports answer with words (owner Q5)", () => {
-  it("restricted refuses metadata, AI providers and the company's gateway hosts, with the reason a person can read", async () => {
+  it("restricted (with the setting on) refuses metadata, AI providers and the company's gateway hosts, with the reason a person can read", async () => {
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, { phase: "restricted", hosts: ["tools.example.org"], blocked: ["llm.company-gateway.example.org"] });
-    const gateway = await load(baseConfig(file));
+    const gateway = await load(baseConfig(file, { restrictedBlocksAi: true }));
     expect(gateway.judge("api.anthropic.com")).toMatchObject({ allowed: false, reason: "ai_provider" });
     expect(gateway.judge("claude.ai")).toMatchObject({ allowed: false, reason: "ai_provider" });
     expect(gateway.judge("metadata.google.internal")).toMatchObject({ allowed: false, reason: "metadata" });
@@ -540,7 +563,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
     expect(gateway.judge("tools.example.org").allowed).toBe(true);
     for (const host of ["api.anthropic.com", "claude.ai", "metadata.google.internal", "llm.company-gateway.example.org", "ghcr.io", "other.s3.us-west-2.amazonaws.com", "tools.example.org", "registry.npmjs.org"]) {
       const policy: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org"], blocked: ["llm.company-gateway.example.org"] };
-      expect({ allowed: gateway.judge(host).allowed, reason: gateway.judge(host).reason }, host).toEqual({ allowed: egressJudge(policy, host).allowed, reason: egressJudge(policy, host).reason });
+      expect({ allowed: gateway.judge(host).allowed, reason: gateway.judge(host).reason }, host).toEqual({ allowed: egressJudge(policy, host, { restrictedBlocksAi: true }).allowed, reason: egressJudge(policy, host, { restrictedBlocksAi: true }).reason });
     }
     // The worker (the host's own model calls) is not a sandbox.
     expect(gateway.hostAllowed("api.anthropic.com", "worker")).toBe(true);
@@ -551,7 +574,7 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
     const directory = await folder();
     const file = join(directory, "egress-policy.json");
     writePolicy(file, RESTRICTED);
-    const { plain } = await startHost(baseConfig(file));
+    const { plain } = await startHost(baseConfig(file, { restrictedBlocksAi: true }));
     const ask80 = (host: string): Promise<string> => new Promise((resolve) => {
       const socket = netConnect({ host: "127.0.0.1", port: plain }, () => socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
       let text = "";
