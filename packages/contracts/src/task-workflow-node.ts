@@ -64,8 +64,14 @@ export function candidateCaptureReasonIn(text: string | undefined): string | und
   return text === undefined ? undefined : Object.values(CANDIDATE_CAPTURE_REASONS).find((phrase) => text.includes(phrase));
 }
 
-/** What a task page says when the worker could not take a snapshot of the changed code, for a phrase found by `candidateCaptureReasonIn`. */
+/** What a task page says when the worker could not take a snapshot of the changed code, for a phrase of `CANDIDATE_CAPTURE_REASONS`. */
 export const candidateCaptureBlockReason = (phrase: string): string => `AgentX couldn't capture the changed code because ${phrase}. Retry, or close the task.`;
+
+/** The block reason for a worker error text that carries one of the phrases; nothing when it carries none. */
+export function candidateCaptureBlockReasonIn(text: string | undefined): string | undefined {
+  const phrase = candidateCaptureReasonIn(text);
+  return phrase === undefined ? undefined : candidateCaptureBlockReason(phrase);
+}
 
 /** Shown to the owner when the code no longer descends from the commit the task started from. */
 export const WORKFLOW_HISTORY_REWRITTEN_MESSAGE = "The change history was rewritten past where this task started, so AgentX can't compare it. Ask for the change again in a new task.";

@@ -5,9 +5,9 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { CANDIDATE_CAPTURE_REASONS, candidateCaptureBlockReason, candidateCaptureReasonIn } from "@agentx/contracts";
+import { CANDIDATE_CAPTURE_REASONS, candidateCaptureBlockReason, candidateCaptureBlockReasonIn, candidateCaptureReasonIn } from "@agentx/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { blockReasonOfFailedRun, capturedReasonOf } from "../../packages/broker/src/core/build-step/results.js";
+import { blockReasonOfFailedRun, runEndedReason } from "../../packages/broker/src/core/build-step/results.js";
 import { CandidateSnapshotError, commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import { GIT_CAUSES } from "../../packages/worker/src/git-failure-cause.js";
 import { describeFailure } from "../../packages/worker/src/worker-log.js";
@@ -110,7 +110,7 @@ describe("what the broker puts on the task page", () => {
     for (const phrase of Object.values(CANDIDATE_CAPTURE_REASONS)) {
       const error = `candidate repository api is not a readable Git worktree: ${phrase}`;
       expect(candidateCaptureReasonIn(error)).toBe(phrase);
-      expect(capturedReasonOf(error)).toBe(`AgentX couldn't capture the changed code because ${phrase}. Retry, or close the task.`);
+      expect(candidateCaptureBlockReasonIn(error)).toBe(`AgentX couldn't capture the changed code because ${phrase}. Retry, or close the task.`);
       expect(blockReasonOfFailedRun("IMPLEMENT", { status: "FAILED", error }, workflow)).toBe(candidateCaptureBlockReason(phrase));
       expect(blockReasonOfFailedRun("CHECKS", { status: "FAILED", error: `${error}` }, workflow)).toBe(candidateCaptureBlockReason(phrase));
     }
@@ -118,7 +118,8 @@ describe("what the broker puts on the task page", () => {
   it("keeps today's generic words when the error names no cause", () => {
     for (const error of ["candidate repository api is not a readable Git worktree", "candidate repository api could not be safely committed", undefined]) {
       expect(blockReasonOfFailedRun("IMPLEMENT", { status: "FAILED", error }, workflow)).toBe("implementation operation ended failed");
-      expect(capturedReasonOf(error)).toBeUndefined();
+      expect(candidateCaptureBlockReasonIn(error)).toBeUndefined();
+      expect(runEndedReason("REVIEW", "FAILED", error)).toBe("independent review operation ended failed");
     }
   });
 });
