@@ -209,6 +209,7 @@ export const DEVICE_PATTERNS: readonly RegExp[] = [
 export const WORKER_IMAGE_PATTERNS: readonly RegExp[] = [
   /^environments\/base\//,
   /^scripts\/worker-toolchain-smoke\.ts$/,
+  /^packages\/worker\/src\/home-cache\.ts$/,
   /^\.github\/ci-images\.json$/,
 ];
 /** Runs that are not a pull request but run the emulator once anyway: a merge to code/next (the batch landing) and a scheduled full run. A manual run does not. */
