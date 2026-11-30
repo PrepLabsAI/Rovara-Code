@@ -205,11 +205,11 @@ export const DEVICE_PATTERNS: readonly RegExp[] = [
   /^scripts\/ci-images\.ts$/,
   /^\.github\/ci-images\.json$/,
 ];
-/** What shapes the worker image: its Dockerfile and mise file, and the one script that smoke-tests its toolchains. The packages it copies in are NOT here: they change in nearly every pull request. */
+/** What shapes the worker image: its Dockerfile and mise file, the one script that smoke-tests its toolchains, the workspace link rule that smoke runs in it (workspace-links.ts and prepare.ts), and home-cache.ts (the cache variables the smoke proves offline). The packages it copies in are NOT here: they change in nearly every pull request. */
 export const WORKER_IMAGE_PATTERNS: readonly RegExp[] = [
   /^environments\/base\//,
   /^scripts\/worker-toolchain-smoke\.ts$/,
-  /^packages\/worker\/src\/home-cache\.ts$/,
+  /^packages\/worker\/src\/(workspace-links|prepare|home-cache)\.ts$/,
   /^\.github\/ci-images\.json$/,
 ];
 /** Runs that are not a pull request but run the emulator once anyway: a merge to code/next (the batch landing) and a scheduled full run. A manual run does not. */

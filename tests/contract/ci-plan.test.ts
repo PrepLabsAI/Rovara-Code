@@ -185,8 +185,8 @@ describe("the outputs the workflow reads", () => {
 
 // X86 PR-2: building the universal worker image takes minutes and about a gigabyte of downloads, so only a change to what shapes it (or a run with no changed-file list) pays for it.
 describe("when the worker image is built and smoke-tested", () => {
-  it("runs for a change to its Dockerfile, mise file, smoke script or home-cache.ts (the cache variables the smoke proves offline), and for a run with no changed-file list", () => {
-    for (const changed of [["environments/base/Dockerfile"], ["environments/base/mise.toml"], ["scripts/worker-toolchain-smoke.ts"], ["packages/worker/src/home-cache.ts"], [".github/ci-images.json"], []]) {
+  it("runs for a change to its Dockerfile, mise file, smoke script, workspace link rule or home-cache.ts (the cache variables the smoke proves offline), and for a run with no changed-file list", () => {
+    for (const changed of [["environments/base/Dockerfile"], ["environments/base/mise.toml"], ["scripts/worker-toolchain-smoke.ts"], ["packages/worker/src/workspace-links.ts"], ["packages/worker/src/prepare.ts"], ["packages/worker/src/home-cache.ts"], [".github/ci-images.json"], []]) {
       expect(planCi(input({ changed })).workerImage, JSON.stringify(changed)).toBe(true);
     }
   });

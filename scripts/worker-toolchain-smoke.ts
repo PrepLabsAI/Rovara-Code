@@ -46,7 +46,10 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         `test "$(/opt/mise/installs/node/${node20}/bin/node --version)" = v${node20}`,
         `test "$(PATH=/opt/rovara/node/24/bin:$PATH node --version)" = v${node24}`,
         `test "$(PATH=/opt/rovara/node/24/bin:$PATH npm --version)" != ""`,
-        'echo \'{"name":"smoke","version":"1.0.0","scripts":{"test":"node --test"}}\' > package.json',
+        // An npm workspace with a bin: npm's relative `.bin` and workspace links go through the workspace link check.
+        'mkdir -p packages/cli && echo \'{"name":"cli","version":"1.0.0","bin":{"smoke-cli":"cli.js"}}\' > packages/cli/package.json && printf \'#!/usr/bin/env node\\n\' > packages/cli/cli.js',
+        'echo \'{"name":"smoke","version":"1.0.0","private":true,"workspaces":["packages/*"],"scripts":{"test":"node --test"}}\' > package.json',
+        "npm install --offline --no-audit --no-fund && test -L node_modules/.bin/smoke-cli",
         "echo \"require('node:test').test('adds', () => require('node:assert').equal(1 + 1, 2));\" > smoke.test.js",
         "npm test",
       ].join("\n"),
@@ -60,6 +63,11 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         "python3 -m venv v && ./v/bin/python -c 'print(1)'",
         "printf 'import unittest\\nclass T(unittest.TestCase):\\n    def test_adds(self):\\n        self.assertEqual(1 + 1, 2)\\n' > test_smoke.py",
         "python3.12 -m unittest",
+        // What real repositories run: uv and the image's own Python 3.12 (downloads off, so the image's one must be found), and a venv from it. Their interpreter links go through the workspace link check.
+        "printf '[project]\\nname = \"smoke\"\\nversion = \"0\"\\nrequires-python = \">=3.12\"\\n' > pyproject.toml",
+        "UV_PYTHON_DOWNLOADS=never uv sync --offline",
+        "test \"$(.venv/bin/python -c 'import sys; print(sys.version_info[:2])')\" = '(3, 12)'",
+        "UV_PYTHON_DOWNLOADS=never uv venv --offline --python 3.12 uvv && python3.12 -m venv v312",
       ].join("\n"),
     },
     {
@@ -113,9 +121,17 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
   ];
 }
 
-/** `docker run` arguments for one step: the image's own user and PATH, an empty scratch folder, no entrypoint. */
+/**
+ * The worker's own workspace link check (prepare.ts `assertContainedSymlinks`, the one a prepare runs after every setup step), run in the image on a step's folder: a link the
+ * check would refuse (a venv or a package manager pointing outside the folder, or at a path the rule does not allow) fails the smoke here, not in a beta prepare.
+ */
+export const WORKSPACE_LINK_CHECK =
+  `node --input-type=module -e 'import { realpathSync } from "node:fs"; import { assertContainedSymlinks } from "/opt/agentx/packages/worker/dist/prepare.js"; await assertContainedSymlinks(realpathSync("."));'`;
+
+/** `docker run` arguments for one step: the image's own user and PATH, an empty scratch folder, no entrypoint. The step runs in a subshell, then the link check runs on the folder. */
 export function toolchainStepArgs(image: string, step: ToolchainStep): string[] {
-  return ["run", "--rm", "--entrypoint", "sh", image, "-c", `set -eu\ncd "$(mktemp -d)"\n${step.script}`];
+  const shown = 'find . -type l -exec ls -l {} + >&2';
+  return ["run", "--rm", "--entrypoint", "sh", image, "-c", `set -eu\nroot="$(mktemp -d)"\ncd "$root"\n(\n${step.script}\n)\ncd "$root"\n${WORKSPACE_LINK_CHECK} || { ${shown}; exit 1; }`];
 }
 
 export interface StepResult { name: string; ok: boolean; output: string }
