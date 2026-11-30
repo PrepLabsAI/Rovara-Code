@@ -269,6 +269,21 @@ async function openAskBySubject(store: Pick<DocumentStore, "query">, orgId: OrgI
 }
 
 /**
+ * What approving an ask writes besides the ask row. The host is checked against the refusal list AGAIN (the list or the deny list may have changed since the ask), then Allow WORKS: the host goes on the project's
+ * list in the decision's own transaction (a lost race or a full list refuses the whole decision and the ask stays open).
+ */
+async function stageApproval(options: { store: DocumentStore; audit?: AuditSink | undefined; prodDeny?: ((project: string) => Promise<TestEnvProdDeny | undefined>) | undefined; sandboxDenied?: ((project: string) => readonly string[]) | undefined }, ask: SetupHostAsk, by: string, at: string): Promise<readonly TransactItem[]> {
+  const prodDeny = options.prodDeny === undefined ? undefined : await options.prodDeny(ask.project);
+  const refusal = refuseSetupHost(ask.host, prodDeny, options.sandboxDenied?.(ask.project));
+  if (refusal !== undefined) throw new SubjectRefusal("invalid", SETUP_HOST_REFUSAL_WORDS[refusal]);
+  try {
+    return (await stageAllow({ store: options.store, audit: options.audit }, { orgId: ask.orgId, project: ask.project, host: ask.host, via: "ask", by, at, prodDeny })).items;
+  } catch (error) {
+    throw error instanceof AgentXError && error.code === "CONFIG_INVALID" ? new SubjectRefusal("invalid", error.message.replace(/^CONFIG_INVALID: /u, "")) : error;
+  }
+}
+
+/**
  * The gate's subject for a host ask. Approving lets the install's machines reach the host when they next start; refusing keeps the host out for a week. It decides nothing about the project's code. The owner is the
  * approver (Code's one company has one owner); a repository collaborator's comment is never one (`SubjectRefusal`). Both outcomes settle the ask, its index row and the open counter in the decision's transaction.
  */
@@ -307,15 +322,8 @@ export function createSetupHostSubject(options: { store: DocumentStore; /** The 
         { kind: "update", key: countKey(ask.orgId, ask.project), ops: [change.add("open", -1)], condition: when.gt("open", 0) },
       ];
       if (attempt.outcome === "approve") {
-        // The host is checked against the refusal list AGAIN: the list or the deny list may have changed since the ask.
-        const refusal = refuseSetupHost(ask.host, options.prodDeny === undefined ? undefined : await options.prodDeny(ask.project), options.sandboxDenied?.(ask.project));
-        if (refusal !== undefined) throw new SubjectRefusal("invalid", SETUP_HOST_REFUSAL_WORDS[refusal]);
-        // Allow WORKS: the host goes on the project's list in this same transaction (a lost race or a full list refuses the whole decision, the ask stays open).
-        const staged = await stageAllow({ store: options.store, audit: options.audit }, {
-          orgId: ask.orgId, project: ask.project, host: ask.host, via: "ask", by: approver.personId, at,
-          ...(options.prodDeny === undefined ? {} : { prodDeny: await options.prodDeny(ask.project) }),
-        }).catch((error: unknown) => { throw error instanceof AgentXError && error.code === "CONFIG_INVALID" ? new SubjectRefusal("invalid", error.message.replace(/^CONFIG_INVALID: /u, "")) : error; });
-        return { ops: [change.set("state", "approved"), change.set("decidedAt", at), change.set("decidedBy", approver.personId)], extra: [...open, ...staged.items], result: { host: ask.host, state: "approved" } };
+        const staged = await stageApproval(options, ask, approver.personId, at);
+        return { ops: [change.set("state", "approved"), change.set("decidedAt", at), change.set("decidedBy", approver.personId)], extra: [...open, ...staged], result: { host: ask.host, state: "approved" } };
       }
       if (attempt.outcome === "reject") {
         return {

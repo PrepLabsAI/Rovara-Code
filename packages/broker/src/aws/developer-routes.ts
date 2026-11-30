@@ -3031,8 +3031,6 @@ function routeDeveloperProjectAndWorkspaceRequest(deps: DeveloperRouteDependenci
   if (environmentCore !== undefined) return environmentCore;
   const environment = routeEnvironmentPath(deps, caller, request, url);
   if (environment !== undefined) return environment;
-  const addresses = /^\/v1\/dev\/projects\/([^/]+)\/addresses(\/remove)?$/u.exec(url.pathname);
-  if (addresses !== null && (request.method === "GET" ? addresses[2] === undefined : request.method === "POST")) return routeAddresses(deps, caller, request, addresses[1]!, request.method === "GET" ? "read" : addresses[2] === undefined ? "add" : "remove");
   const settings = /^\/v1\/dev\/projects\/([^/]+)\/settings$/.exec(url.pathname);
   if (settings !== null) return projectSettingsRoute(deps, caller, request, settings[1]!);
   if (url.pathname === "/v1/dev/company/settings-compliance") return projectSettingsComplianceRoute(deps, caller, url);
@@ -3056,9 +3054,20 @@ async function routePersonProjectRegistration(deps: DeveloperRouteDependencies, 
   return deps.registerPersonProject(caller.developerId, companyId, jsonBody(request));
 }
 
+/** NETWORK-B: the project's allowed-address rows (`GET`/`POST .../addresses`, `POST .../addresses/remove`); undefined for any other path. */
+function routeAddressesRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  const found = /^\/v1\/dev\/projects\/([^/]+)\/addresses(\/remove)?$/u.exec(url.pathname);
+  if (found === null) return undefined;
+  const byMethod: Record<string, "read" | "add" | "remove" | undefined> = { GET: found[2] === undefined ? "read" : undefined, POST: found[2] === undefined ? "add" : "remove" };
+  const action = Object.hasOwn(byMethod, request.method) ? byMethod[request.method] : undefined;
+  return action === undefined ? undefined : routeAddresses(deps, caller, request, found[1]!, action);
+}
+
 function routeAuthenticatedDeveloperRequest(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const projectResponse = routeDeveloperProjectAndWorkspaceRequest(deps, caller, request, url);
   if (projectResponse !== undefined) return projectResponse;
+  const addressesResponse = routeAddressesRequest(deps, caller, request, url);
+  if (addressesResponse !== undefined) return addressesResponse;
   if (request.method === "PUT" && url.pathname === "/v1/dev/me/name") return setMyName(deps, caller, request);
   if (/^\/v1\/dev\/(?:me\/sign-ins(?:\/link|\/link\/finish|\/[^/]+)?|company\/members\/[^/]+\/sign-ins(?:\/[^/]+)?)$/.test(url.pathname)) return routeSignInLinks(deps.developer.signInLinks, caller, request, url); // DEC 254w: connected sign-ins (sign-in-link-routes.ts).
   const lessonsResponse = routeDeveloperLessonsRequest(deps, caller, request, url);
