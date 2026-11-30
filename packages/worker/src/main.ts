@@ -165,6 +165,8 @@ const state = createWorkerServerState(
           ...(invocation.payload.readOnly === true ? { readOnly: true } : {}),
           // W-PREP: a task's own start (never the setup check) runs in best effort: a failed setup step or test command is recorded in `setupOutcome`, not thrown.
           ...bestEffortOf(invocation.payload),
+          // START: the clone phase, then the install phase, of a task's own best-effort start (absent = one pass).
+          ...(invocation.payload.phase === undefined ? {} : { phase: invocation.payload.phase }),
           // Meta repo lane A3: the project's meta repository, read-only and sparse.
           ...(invocation.payload.meta === undefined ? {} : { meta: invocation.payload.meta }),
           // P1: the heads the broker pinned for a setup run.

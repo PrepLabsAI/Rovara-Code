@@ -69,7 +69,7 @@ import {
   type PiWorkflowMode,
   type WorkspaceModelConfiguration,
 } from "./pi-session.js";
-import { assertWorkspaceArchitecture, verifyCheckedOutHeads, type PreparationManifest } from "./prepare.js";
+import { INSTALL_PENDING_STEP_MODES, assertInstalled, assertWorkspaceArchitecture, verifyCheckedOutHeads, type PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import { ownerRedirectPrompt, reapprovalStop, steerStreaming } from "./steer-invocation.js";
 import type { FeedbackApprovalAuthorizer, FeedbackBundleReader } from "./callback-client.js";
@@ -352,6 +352,8 @@ async function runTask(
   if (!manifest.complete || manifest.projectRevision !== invocation.projectRevision) {
     throw agentXError("WORKSPACE_NOT_READY", "workspace manifest is incomplete or revision-mismatched");
   }
+  // START: a clone whose install has not run yet reads (understand, plan, plan check, review); a step that edits or runs a check waits for the install (the broker orders it; this is the worker's own check).
+  if (manifest.installPending === true && (mode === undefined || !INSTALL_PENDING_STEP_MODES.has(mode))) assertInstalled(manifest, "this step");
   // A workspace another kind of machine prepared holds native modules that do not run here: no step runs on it until it is prepared again.
   assertWorkspaceArchitecture(manifest);
   // SH14 (the broker sends this mode only while `su` is on, and only to a worker that lists "task.setupAgent.v1"): the setup run that runs commands has its own module; nothing below applies to it.

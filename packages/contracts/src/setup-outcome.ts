@@ -6,6 +6,9 @@ import { z } from "zod";
 /** A worker that lists this takes `setupMode: "best_effort"` on a prepare invocation. A worker that does not is sent no field and keeps today's strict preparation (an older worker, during a rollout only). */
 export const PREPARE_BEST_EFFORT_FEATURE = "prepare.bestEffort.v1" as const;
 
+/** A worker that lists this takes `phase: "clone" | "install"` on a best-effort prepare invocation (START): the clone phase leaves the workspace readable with its install pending, the install phase finishes it. An older worker is sent no field and prepares in one pass. */
+export const PREPARE_PHASES_FEATURE = "prepare.phases.v1" as const;
+
 /** The most time a best-effort preparation gives the project's setup steps in all (owner decision): a stuck install waits this long, then the task goes on and the outcome says it timed out. */
 export const BEST_EFFORT_SETUP_SECONDS = 600 as const;
 

@@ -134,6 +134,19 @@ export interface PreparationManifest {
    * package-manager output. A resumed preparation installs again only the repositories without an `installed` entry at the same lockfile digest.
    */
   privateInstall?: PrivateInstallEntry[];
+  /**
+   * START (two-phase prepare): the clone phase finished and the install phase (devcontainer-free setup steps and readiness commands) has not. The manifest is `complete` so the reading steps (understand, plan,
+   * plan check, review) can run on the clone; a step that edits or runs a check must not (`assertInstalled`). Absent = the install finished or was never split off: every manifest written before this reads that way.
+   */
+  installPending?: true;
+}
+
+/** The steps that only read the workspace, so they may run on a clone whose install has not run yet (the same words as the broker's step modes). */
+export const INSTALL_PENDING_STEP_MODES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "REVIEW", "FEEDBACK_REVIEW"]);
+
+/** A step that edits files, runs a check or publishes is refused while the install is pending: the broker orders the install first, and this is the worker's own check that it did. */
+export function assertInstalled(manifest: Pick<PreparationManifest, "installPending">, what: string): void {
+  if (manifest.installPending === true) throw agentXError("WORKSPACE_NOT_READY", `the project's install has not run in this workspace yet, so ${what} cannot start`);
 }
 
 export type RepositoryMaterializer = (
@@ -207,6 +220,12 @@ export interface PrepareWorkspaceOptions {
    * workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
    */
   bestEffort?: BestEffortOptions;
+  /**
+   * START: split the preparation in two. `clone` clones (and the meta repository) and stops, leaving the manifest complete with `installPending` so the reading steps can start at once; `install` finishes it
+   * (private install step, setup steps, readiness commands) on that manifest. Absent = one pass, which also finishes a manifest left `installPending`. Best effort only, and never with a dev container (it must exist
+   * before any step runs): either combination throws.
+   */
+  phase?: "clone" | "install";
   /**
    * Meta repo lane A3: the project's meta repository, which the project's own repositories no longer list. It is cloned like the others (same credential exchange and retries), then only
    * the listed knowledge paths are materialized, read-only, at the default branch's head. The preparation fails if it cannot: a task never runs without the team's rules.
@@ -353,6 +372,11 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   const materializer = savedEnv ?? options.materializer ?? cloneRepository;
   const readOnly = options.readOnly === true;
   const target = readOnly ? undefined : devcontainerTarget(canonicalRoot, project);
+  // START: the two phases are for a task's own best-effort start of a project with no dev container (a dev container must exist before any step).
+  if (options.phase !== undefined && (options.bestEffort === undefined || readOnly || target !== undefined || options.savedEnv !== undefined)) {
+    throw new Error("a split preparation is for a task's own best-effort start of a project without a dev container or a saved environment");
+  }
+  const cloneOnly = options.phase === "clone";
   const runtimeBackingPath = options.trustedRuntimeBackingOwner === undefined
     ? undefined
     : resolve(canonicalRoot, RUNTIME_BACKING_DIRECTORY);
@@ -361,12 +385,12 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (projectRegistries.length > 0 && target !== undefined) {
     throw new Error("a project with a devcontainer cannot use private package registries yet");
   }
-  if (projectRegistries.length > 0 && options.registryCredentialProvider === undefined) {
+  if (projectRegistries.length > 0 && !cloneOnly && options.registryCredentialProvider === undefined) {
     throw new Error("package registries need the broker's credential exchange");
   }
   const devcontainerCli = target === undefined ? undefined : options.devcontainerCli ?? createDevcontainerCli();
   // With a devcontainer, setup and readiness run in it, like the agent's shell; without one, in the task sandbox (R56).
-  const sandbox = readOnly || options.commandRunner !== undefined || (target !== undefined && devcontainerCli !== undefined)
+  const sandbox = readOnly || cloneOnly || options.commandRunner !== undefined || (target !== undefined && devcontainerCli !== undefined)
     ? undefined
     : taskSandboxFor(options.taskShell ?? taskShellSelection(), { rootPath: canonicalRoot, taskId: options.creationIdentity ?? randomUUID() });
   const commandRunner = options.commandRunner
@@ -410,17 +434,21 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (manifest.complete && options.bestEffort === undefined && manifest.setupOutcome !== undefined && manifest.setupOutcome.setup !== "ok") {
     throw new Error("this workspace was prepared in best effort and the project's setup did not finish; a strict preparation will not reuse it");
   }
-  if (manifest.complete) {
+  // START: a manifest the clone phase left `installPending` is finished here, unless this call is the clone phase again (then it is already done).
+  const finishingInstall = manifest.complete && manifest.installPending === true && !cloneOnly;
+  if (manifest.complete && !finishingInstall) {
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     return manifest;
   }
+  // The finished install writes the manifest complete again; a stop before that leaves it incomplete, which no step accepts.
+  if (finishingInstall) manifest = await writeManifest(canonicalRoot, { ...manifest, complete: false });
 
   // HOME-CACHES S-5: a preparation that is about to run its setup (online, so the cache refills) first drops an oversized cache, or any cache when the volume is nearly full. Never after a setup step ran: a venv may point into it.
   if (manifest.completedSetupSteps.length === 0) await pruneHomeCache(canonicalRoot, { log: (event) => { (options.onDiagnostic ?? logPreparationDiagnostic)(`home cache dropped (${String(event["reason"])})`); } });
   try {
     // N9: the registries' tokens exist from here to the end of this preparation, for the setup and readiness commands only. They are asked for FIRST: the repository grant
     // that authorizes the request lives 15 minutes from the invocation, and a slow clone must not outlast it. No token reaches a clone, which runs none of the project's code.
-    if (projectRegistries.length > 0) {
+    if (projectRegistries.length > 0 && !cloneOnly) {
       registrySession = await openRegistrySession({
         rootPath: canonicalRoot,
         registries: projectRegistries,
@@ -487,6 +515,9 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     if (options.meta !== undefined && manifest.meta === undefined) {
       manifest = await writeManifest(canonicalRoot, withoutFailure({ ...manifest, meta: await prepareMetaRepository(canonicalRoot, options.meta, options, materializer, runtimeBackingPath) }));
     }
+
+    // START: the clone phase ends here, before anything of the repository runs: complete (the reading steps may start), install pending.
+    if (cloneOnly) return await writeManifest(canonicalRoot, withoutFailure({ ...manifest, complete: true, installPending: true }));
 
     // Private packages P2a: the install container, after the clone and the meta repository and before anything of the repository runs (a devcontainer, test services, a setup or readiness command, any sandbox).
     manifest = await writeManifest(canonicalRoot, withoutFailure({
@@ -564,7 +595,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     };
     manifest = await writeManifest(
       canonicalRoot,
-      strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest,
+      withoutInstallPending(strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest),
     );
     if (readinessFailure !== undefined) throw new Error(readinessFailure);
     return manifest;
@@ -712,13 +743,13 @@ async function completeBestEffort(input: {
 }): Promise<PreparationManifest> {
   const passing = passingReadiness(input.project.readiness, input.readiness?.results);
   if (input.readiness !== undefined) await resetCheckHistory(input.canonicalRoot, passing, input.onDiagnostic);
-  return writeManifest(input.canonicalRoot, withoutFailure({
+  return writeManifest(input.canonicalRoot, withoutInstallPending(withoutFailure({
     ...input.manifest,
     readinessResults: input.readiness?.results ?? [],
     readinessCommandKeys: passingKeys(passing),
     setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed }),
     complete: true,
-  }));
+  })));
 }
 
 /** #154: the first failed readiness check, and how many more failed. */
@@ -1075,6 +1106,12 @@ async function pathKind(path: string): Promise<"missing" | "directory" | "other"
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
+}
+
+function withoutInstallPending(manifest: PreparationManifest): PreparationManifest {
+  const next = { ...manifest };
+  delete next.installPending;
+  return next;
 }
 
 function withoutFailure(manifest: PreparationManifest): PreparationManifest {
