@@ -6,6 +6,7 @@ import type { OrgId } from "@agentx/contracts";
 import { CAPABILITIES } from "@preplabsai/rovara-code-api";
 import { grantKeyFor } from "../../packages/broker/src/aws/company-layout.js";
 import { mayChangeAddresses } from "../../packages/broker/src/aws/developer-routes.js";
+import { addressesChangeAllows, type SetupApproverStanding } from "../../packages/broker/src/core/environment/host-approver.js";
 
 const COMPANY = "org_testaaaaaaaaaaaaaaaa" as OrgId;
 const OTHER_COMPANY = "org_otherbbbbbbbbbbbbbbb";
@@ -40,8 +41,13 @@ describe("the typed door: who may change a project's addresses", () => {
   });
 });
 
-describe("the capability rows: the new row is its own, the website row is not widened", () => {
-  it("project.addresses.change: company owner and admin, and the project's administrator; project.setup.website stays owner and admin only", () => {
+describe("the approval's rule: the new row is its own, the website row is not widened", () => {
+  const standing = (companyRole: Role, projectGrant?: "administrator" | "developer"): SetupApproverStanding => ({ companyRole, ...(projectGrant === undefined ? {} : { projectGrant }) });
+  it("project.addresses.change: owner and admin, and a member who administers the project; not a contributor or a plain member; nothing for a missing standing", () => {
+    expect([addressesChangeAllows(standing("owner")), addressesChangeAllows(standing("admin")), addressesChangeAllows(standing("member", "administrator"))]).toEqual([true, true, true]);
+    expect([addressesChangeAllows(standing("member", "developer")), addressesChangeAllows(standing("member")), addressesChangeAllows(undefined)]).toEqual([false, false, false]);
+  });
+  it("project.setup.website stays owner and admin only (its row is not widened), and project.addresses.change is its own row", () => {
     expect(CAPABILITIES["project.setup.website"]).toEqual({ company: ["owner", "admin"], words: expect.any(String) as string });
     expect(CAPABILITIES["project.addresses.change"]).toMatchObject({ company: ["owner", "admin"], project: ["project_admin"] });
   });

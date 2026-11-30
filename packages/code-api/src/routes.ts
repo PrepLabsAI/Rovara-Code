@@ -391,6 +391,10 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/test-environment/approve", requires: "full" },
   // L4-MF1: a project's saved environment image panel (read only: fixed words, counts and times; off with the install's saved-environments switch). Like the test environment: full access only.
   { method: "GET", path: "/v1/app/projects/{project}/environment-image", requires: "full" },
+  // NETWORK-B / L4-SF (d): the project's address list (core-host/host-decide-routes.ts), kept when the old setup agent's routes were removed: the run's journal with the addresses it asked for (any live role on the project reads;
+  // each open ask carries `canDecide` and its `approval`), and Allow or refuse one (a company owner or admin, or the project's administrator; bound to the exact ask). Full access only.
+  { method: "GET", path: "/v1/app/projects/{project}/setup-agent/journal", requires: "full" },
+  { method: "POST", path: "/v1/app/projects/{project}/setup-agent/host-decide", requires: "full" },
   // Wiki W0: a project's free file map (code host listings only: no model call, nothing spent or stored): full access only, then a live company owner or admin, or the project's administrator, to make one;
   // any person with a role on the project reads a kept one.
   { method: "GET", path: "/v1/app/projects/{project}/wiki-map", requires: "full" },

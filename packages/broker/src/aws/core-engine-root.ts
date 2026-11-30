@@ -76,6 +76,7 @@ import { createCoreDevRoutes, type CompanyMembership, type DeployedCaller } from
 import { SETUP_RUN_NOT_ALLOWED, type SetupRunStanding } from "../core-host/standing.js";
 import { createHostedTestEnvironmentApproval } from "../core-host/test-environment-approval.js";
 import { createHostedEvalApproval } from "../core-host/eval-approval.js";
+import { createHostedHostApproval } from "../core-host/host-approval.js";
 import { boundEvalMonthlyCap } from "../core/eval-plan/eval-reservation.js";
 import { createCompanyTaskSpend } from "../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../core-host/unreported-run-settle.js";
@@ -1228,6 +1229,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             standing: setupRunStanding,
             modelAccessConfigured: () => { try { return modelGateway() !== undefined; } catch { return false; } },
             displayName: displayNameOf,
+            // NETWORK-B: Allow or refuse an address a Get ready run asked for (a company owner or admin, or the project's administrator), through the ONE approval gate over the company's approvers point.
+            hostApproval: createHostedHostApproval({
+              flow: runtime.flow.deps, store: runtime.flow.deps.store, approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
+              people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
+            }),
           },
           // Wiki W0: the free file map reads the company's own code host (company-bound, listings only) and uses the setup run's live standing; no model key is involved.
           wikiMap: wikiMapWiring,

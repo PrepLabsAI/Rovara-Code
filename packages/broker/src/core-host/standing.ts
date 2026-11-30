@@ -5,6 +5,7 @@ import { agentXError, type AuditEvent, type AuditSink, type OrgId, type OrgRole 
 import type { BrokerRequest } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { standingMay } from "./setup-run-standing.js";
+import type { HostedHostApproval } from "./host-approval.js";
 
 export const SETUP_RUN_PROJECT_NOT_FOUND = "project not found";
 export const SETUP_RUN_NOT_ALLOWED = "Only company owners and admins, or this project's admins, can run the project's setup.";
@@ -28,6 +29,8 @@ export interface HostedSetupRunWiring {
   standing(personId: string, companyId: OrgId, project: string): Promise<SetupRunStanding>;
   /** Whether the install's model gateway is configured (it meters and prices a run). False: a start is refused. */
   modelAccessConfigured(): boolean;
+  /** NETWORK-B: the hosted approval of an address a Get ready run asked for (host-approval.ts). Absent: the address routes answer the journal without a decision and host-decide is not served. */
+  hostApproval?: HostedHostApproval | undefined;
   /** A person's display name, for "stopped by". Absent or unknown: "Unknown". */
   displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
 }

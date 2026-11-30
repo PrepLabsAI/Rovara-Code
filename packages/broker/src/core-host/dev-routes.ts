@@ -91,6 +91,7 @@ import type { CoreRuntime } from "./core-runtime.js";
 import { AGENT_MODELS_PATH, agentModelRoute } from "./agent-model-routes.js";
 import type { AgentModelChoice } from "./gateway-model-selection.js";
 import { type HostedSetupRunWiring } from "./standing.js";
+import { isHostDecidePath, routeHostedHostDecide } from "./host-decide-routes.js";
 import { isWikiMapPath, routeHostedWikiMap, type HostedWikiMapWiring } from "./wiki-map-routes.js";
 import { scriptTokenRoute } from "../core/script-tokens/authenticate.js";
 import { isWikiPath, routeHostedWiki, type HostedWikiWiring } from "./wiki-routes.js";
@@ -342,7 +343,7 @@ function tokenIdOf(raw: string): string {
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
 const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
-  isHostedMergePath, isWikiMapPath, isReportPath, isKnownFailingPath,
+  isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath,
@@ -910,6 +911,13 @@ async function assertScriptTokenWikiAccess(ctx: RouteContext): Promise<void> {
 }
 
 async function handleSetupAndWikiRoute(ctx: RouteContext): Promise<RouteOutcome> {
+  if (isHostDecidePath(ctx.path, ctx.request.method)) {
+    // NETWORK-B: the address list's two routes (the run's journal with its address asks, and Allow or refuse): the company's own runtime, the caller's live standing on the project (read inside), the request's audit sink naming the caller.
+    return await routeHostedHostDecide({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, client: ctx.caller.client, webApp: ctx.caller.webApp === true, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.setupRun),
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
   if (isWikiMapPath(ctx.path, ctx.request.method)) {
     // Wiki W0: the company's own runtime, the caller's live standing on the project (read inside), the company's code host.
     return await routeHostedWikiMap({ request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.wikiMap), now: () => nowOf(ctx.target), log: ctx.log });
