@@ -2,13 +2,14 @@
 // paths are ignored by one of your .gitignore files"), once the ignored folder exists. So a path Git already ignores is never hidden (it is outside the snapshot anyway), judged again on every snapshot by the same isolated Git the add runs
 // in; a hidden path whose parent became a link is left out of the excludes too. Both used to make every later snapshot and commit fail ("not a readable Git worktree" / "could not be safely committed").
 import { execFile as execFileCallback } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectCommand } from "@agentx/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { hiddenPathPlan, hiddenPathsToExclude, withIsolatedGit, type IsolatedGit } from "../../packages/worker/src/isolated-git.js";
+import { addWorkTree, hiddenPathPlan, hiddenPathsToExclude, withIsolatedGit, type IsolatedGit } from "../../packages/worker/src/isolated-git.js";
+import { gitOriginalCode } from "../../packages/worker/src/verification/original-code.js";
 import { commitCandidateWorktree, readCandidateRepositories } from "../../packages/worker/src/verification/candidate.js";
 import { describeFailure } from "../../packages/worker/src/worker-log.js";
 import { hideCheckReports } from "../../packages/worker/src/verification/check-report-paths.js";
@@ -218,5 +219,67 @@ describe("the real git failure reaches the worker log", () => {
     const described = describeFailure(error);
     expect(described).toMatchObject({ errorClass: "git", gitCause: expect.any(String) as string });
     expect(JSON.stringify(described)).not.toContain(directory);
+  });
+});
+
+describe("the original-code round trip leaves a hidden report as the agent has it (recheck R1)", () => {
+  /** The agent force-commits the report after the task started (so HEAD holds it, and `.gitignore` keeps ignoring its folder), then edits it on disk. */
+  async function committedReport(ignore: string): Promise<{ directory: string; start: string; repositories: Array<{ repositoryId: string; directory: string }> }> {
+    const { root, directory, repositories } = await workspace({ "src/app.py": "x = 1\n", ".gitignore": ignore });
+    const start = await git(directory, "rev-parse", "HEAD");
+    expect((await hideCheckReports([pytest], root, repositories)).hidden).toEqual(["api/reports/junit.xml"]);
+    await runCheck(directory);
+    await git(directory, "add", "-f", "reports/junit.xml");
+    await git(directory, "commit", "--quiet", "-m", "agent commits the report");
+    await writeFile(join(directory, "reports/junit.xml"), "<testsuite edited=\"by the check run\"/>\n");
+    await writeFile(join(directory, "src/app.py"), "x = 2\n");
+    return { directory, start, repositories };
+  }
+
+  it.each([["reports/\n", "under an ignored folder"], ["# nothing ignored\n", "that no ignore rule matches"]])("never deletes a report the agent committed, %s", async (ignore) => {
+    const { directory, start } = await committedReport(ignore);
+    const report = join(directory, "reports/junit.xml");
+    const before = await readFile(report, "utf8");
+    const status = await git(directory, "status", "--porcelain", "--untracked-files=all");
+    const seen = await gitOriginalCode([{ directory: await realpath(directory), commit: start }]).run(async () => ({ source: await readFile(join(directory, "src/app.py"), "utf8") }));
+    // The source shows the original code during the run, and is the agent's again after it.
+    expect(seen.source).toBe("x = 1\n");
+    expect(await readFile(join(directory, "src/app.py"), "utf8")).toBe("x = 2\n");
+    expect(await readFile(report, "utf8")).toBe(before);
+    expect(await git(directory, "status", "--porcelain", "--untracked-files=all")).toBe(status);
+  });
+});
+
+describe("an intent-to-add report keeps being one (recheck R2)", () => {
+  it("is not written back as an empty file: the work index still holds it as intent-to-add and the tree leaves it out", async () => {
+    const { root, directory, repositories } = await workspace({ "src/app.py": "x = 1\n", ".gitignore": "reports/\n" });
+    expect((await hideCheckReports([pytest], root, repositories)).hidden).toEqual(["api/reports/junit.xml"]);
+    await runCheck(directory);
+    await git(directory, "add", "-N", "-f", "reports/junit.xml");
+    const baseline = await git(directory, "rev-parse", "HEAD^{tree}");
+    const inspected = await withIsolatedGit(directory, "write", async (isolated) => {
+      // The "work" index of the original-code round trip: a copy of the repository's own index.
+      await copyFile(join(directory, ".git/index"), join(isolated.scratch, "work-index"));
+      await addWorkTree(isolated, "work", []);
+      return {
+        tree: (await isolated.text(["write-tree"], { index: "work" })).trim(),
+        added: (await isolated.text(["diff-files", "--name-only", "--diff-filter=A", "-z"], { index: "work" })).split("\0").filter(Boolean),
+      };
+    });
+    expect(inspected.tree).toBe(baseline);
+    expect(inspected.added).toEqual(["reports/junit.xml"]);
+  });
+
+  it("keeps the report's content on disk through the original-code round trip", async () => {
+    const { root, directory, repositories } = await workspace({ "src/app.py": "x = 1\n", ".gitignore": "reports/\n" });
+    const start = await git(directory, "rev-parse", "HEAD");
+    await hideCheckReports([pytest], root, repositories);
+    await runCheck(directory);
+    await git(directory, "add", "-N", "-f", "reports/junit.xml");
+    await writeFile(join(directory, "src/app.py"), "x = 2\n");
+    const before = await readFile(join(directory, "reports/junit.xml"), "utf8");
+    await gitOriginalCode([{ directory: await realpath(directory), commit: start }]).run(async () => undefined);
+    expect(await readFile(join(directory, "reports/junit.xml"), "utf8")).toBe(before);
+    expect(await git(directory, "status", "--porcelain", "--untracked-files=all")).toContain("src/app.py");
   });
 });

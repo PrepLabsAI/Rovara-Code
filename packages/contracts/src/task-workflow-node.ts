@@ -43,6 +43,50 @@ export const WORKFLOW_LEFTOVER_PROCESSES_MESSAGE = "couldn't stop the programs l
 /** The worker's one fixed reason when the checks' fresh dev container ran its setup and that changed the project's files: the checks are not run on code nobody wrote or reviewed. */
 export const WORKFLOW_SETUP_CHANGED_FILES_MESSAGE = "the dev container's setup changed the project's files";
 
+/**
+ * Why the worker could not take a snapshot of the code a task changed (read it, or commit it), one plain phrase per cause, keyed by the worker's fixed Git cause labels (worker/src/git-failure-cause.ts). The worker
+ * appends a phrase to its error message and the broker finds it there; no Git text, path or command is ever carried. A cause with no phrase here (`other`) is not named.
+ */
+export const CANDIDATE_CAPTURE_REASONS = {
+  "ignored-path": "a file Git ignores was in the way",
+  "beyond-symlink": "a link points outside the workspace",
+  "index-lock": "Git's index was locked",
+  "pathspec-no-match": "a file Git was asked to read was missing",
+  "bad-object": "part of the saved Git history was missing or damaged",
+  "no-space": "the disk was full",
+  "permission-denied": "Git was not allowed to read or write a file",
+  "ignore-check-failed": "Git could not check which files it ignores",
+  // A failure with no label of its own (REPORTS-FOLLOWUPS M7): one fixed phrase, never the failure's text.
+  "other": "of a problem AgentX could not name",
+} as const;
+export type CandidateCaptureCause = keyof typeof CANDIDATE_CAPTURE_REASONS;
+
+/** The phrase of `CANDIDATE_CAPTURE_REASONS` that a worker error text carries, if any. */
+export function candidateCaptureReasonIn(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : Object.values(CANDIDATE_CAPTURE_REASONS).find((phrase) => text.includes(phrase));
+}
+
+/** The start of every block reason `candidateCaptureBlockReason` makes. */
+export const CANDIDATE_CAPTURE_BLOCK_PREFIX = "AgentX couldn't capture the changed code because";
+
+/**
+ * What a task page says when the worker could not take a snapshot of the changed code, for a phrase of `CANDIDATE_CAPTURE_REASONS`. The worker has already repaired what it can and tried once more
+ * (worker/src/candidate-self-repair.ts), so only a person's Retry, or closing the task, is left.
+ */
+export const candidateCaptureBlockReason = (phrase: string): string => `${CANDIDATE_CAPTURE_BLOCK_PREFIX} ${phrase}. Retry, or close the task.`;
+
+/** Whether `reason` is exactly one of the block reasons `candidateCaptureBlockReason` makes (a fixed table sentence; never free text that merely starts the same way). */
+export function isCandidateCaptureBlockReason(reason: string | undefined): boolean {
+  return reason !== undefined && reason.startsWith(CANDIDATE_CAPTURE_BLOCK_PREFIX)
+    && Object.values(CANDIDATE_CAPTURE_REASONS).some((phrase) => reason === candidateCaptureBlockReason(phrase));
+}
+
+/** The block reason for a worker error text that carries one of the phrases; nothing when it carries none. */
+export function candidateCaptureBlockReasonIn(text: string | undefined): string | undefined {
+  const phrase = candidateCaptureReasonIn(text);
+  return phrase === undefined ? undefined : candidateCaptureBlockReason(phrase);
+}
+
 /** Shown to the owner when the code no longer descends from the commit the task started from. */
 export const WORKFLOW_HISTORY_REWRITTEN_MESSAGE = "The change history was rewritten past where this task started, so AgentX can't compare it. Ask for the change again in a new task.";
 
@@ -2439,7 +2483,9 @@ export function workflowAutoFixCounts(decisions: readonly WorkflowDecision[]): W
 
 /** Block reasons only a person can resolve: sending the work back to coding never helps, so the broker never does it on its own. */
 function personOnlyBlock(blockReason: string | undefined): boolean {
+  // A snapshot the worker could not take, after it repaired what it can and tried again (REPORTS-FOLLOWUPS): new code does not fix it, and the same workspace gives the same answer, so a retry is a person's choice.
   return blockReason === WORKFLOW_HISTORY_REWRITTEN_MESSAGE || blockReason === WORKFLOW_BLOCK_REASONS.leftoverProcesses || blockReason === WORKFLOW_BLOCK_REASONS.setupChangedFiles
+    || isCandidateCaptureBlockReason(blockReason)
     || [WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX]
       .some((prefix) => blockReason?.startsWith(prefix) === true);
 }

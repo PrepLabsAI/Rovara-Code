@@ -109,6 +109,30 @@ export async function fileOpsExec<Op extends SandboxFileRequest["op"]>(
   return { ok: true, result: result.data as FileOpsResult<Op> };
 }
 
+/**
+ * What gives a repository's files back to the sandbox's user, as a list of commands, each run `as` root or as the user. Neither follows a link: `chown -R -P -h` never follows one into a folder and changes a link itself, never its
+ * target, and `chmod -R` skips links. The sandbox drops every capability, so root there cannot change a file another user owns, and only the owner can change a file's mode: ownership goes first (it works where the container
+ * kept root's capabilities, as a dev container's does), then the mode, as the user, on what it owns.
+ */
+export function permissionRepairSteps(path: string, owner: string): ReadonlyArray<{ as: "root" | "user"; argv: readonly string[] }> {
+  return [
+    { as: "root", argv: ["chown", "-R", "-P", "-h", owner, "--", path] },
+    { as: "user", argv: ["chmod", "-R", "u+rwX", "--", path] },
+  ];
+}
+
+/** Runs `permissionRepairSteps` for `containerPath` in the target's container. True when at least one step succeeded; a step that fails changes nothing the others did not. */
+export async function repairPermissions(target: FileOpsTarget, containerPath: string): Promise<boolean> {
+  const docker = target.docker ?? defaultDocker();
+  let changed = false;
+  for (const step of permissionRepairSteps(containerPath, target.user)) {
+    const result = await docker.run(["exec", "--user", step.as === "root" ? "0" : target.user, target.container, ...step.argv], { timeoutMs: PERMISSION_REPAIR_TIMEOUT_MS }).catch(() => undefined);
+    if (result?.exitCode === 0) changed = true;
+  }
+  return changed;
+}
+const PERMISSION_REPAIR_TIMEOUT_MS = 120_000;
+
 /** A helper call that did not finish (a timeout or an abort), so a temporary file may be left behind (the worker sweeps). */
 export class FileOpsInterruptedError extends Error {
   constructor(message: string) {
