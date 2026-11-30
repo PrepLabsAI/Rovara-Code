@@ -74,6 +74,10 @@ export interface MergeActionContext {
   repositoryKey?: string | undefined;
   /** PR-SYNC-1: when a PERSON last touched the pull request (ms): a comment, review, push, or opening the task page; a bot never counts. Undefined: not known, which is not idle. */
   humanActivityAt?: number | undefined;
+  /** PR-SYNC-1 round 2: when a person last asked for an update (the Merge press), ms. A standing ask is served by every automatic wait, and by "suggest". */
+  syncAskedAt?: number | undefined;
+  /** PR-SYNC-1 round 2: when the line saying a hold was first said on this task (ms), or undefined when it was not said yet: the clock the bounded waits end by, and what keeps a hold from being said twice. */
+  holdSaidAt?: ((kind: "fixing" | "stuck", n: number) => Promise<number | undefined>) | undefined;
   /** PR-SYNC-1: reads the base branch's head, checks and merge queue once (memoised), only when a sync is about to start. Undefined, or a read that fails: the base is not known, and nothing is merged into the branch. */
   readBase?: (() => Promise<BaseBranchState | undefined>) | undefined;
   /** PR-SYNC-1: how many other tasks have an update running in this repository now (read only when a sync is about to start). Absent: none counted. */

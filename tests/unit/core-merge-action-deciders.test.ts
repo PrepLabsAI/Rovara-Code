@@ -212,76 +212,144 @@ describe("filling the slots", () => {
   });
 });
 
-// ---- PR-SYNC-1: the rules that say "not now" (owner decisions 2026-11-30)
+// ---- PR-SYNC-1: the rules that say "not now" (owner decisions 2026-11-30, review round 2)
 
 describe("PR-SYNC-1: when a sync may start", () => {
   const DAY_MS = 86_400_000;
+  const MINUTE = 60_000;
   const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
   const base = (over: Partial<BaseBranchState> = {}): MergeActionContext["readBase"] => async () => ({ ...GREEN_BASE, ...over });
+  const minutesAgo = (minutes: number): string => new Date(NOW - minutes * MINUTE).toISOString();
   const logged = (): { log: (event: string, fields: Record<string, unknown>) => void; events: Array<{ event: string; fields: Record<string, unknown> }> } => {
     const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
     return { events, log: (event, fields) => { events.push({ event, fields }); } };
   };
+  /** A hold is said, not run: a line for the task, the workflow as it was, and no merge. */
+  const said = (request: Awaited<ReturnType<typeof syncDecider>>): { kind: string; text: string } | undefined => {
+    if (request === undefined) return undefined;
+    expect(request.dispatch, "a hold starts no merge").toBeUndefined();
+    expect(request.syncs, "a hold uses none of the day").toBeUndefined();
+    expect(request.workflow.revision, "a hold changes nothing in the workflow").toBe(waiting().revision);
+    expect(request.milestones).toHaveLength(1);
+    return { kind: request.milestones[0]!.milestone.kind, text: request.milestones[0]!.milestone.text };
+  };
+  const started = (request: Awaited<ReturnType<typeof syncDecider>>): boolean => request?.dispatch?.kind === "SYNC";
 
-  it("updates only onto a base whose own checks pass (none at all counts as passing), and says why it did not", async () => {
-    expect((await syncDecider(input({ ctx: { readBase: base({ checks: "none" }) } })))?.slot).toBe("sync");
+  it("updates only onto a base whose required checks pass (none at all counts as passing), and says why it did not", async () => {
+    expect(started(await syncDecider(input({ ctx: { readBase: base({ checks: "none" }) } })))).toBe(true);
     const sink = logged();
-    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), log: sink.log } }))).toBeUndefined();
+    const failing = said(await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), log: sink.log } })));
+    expect(failing).toEqual({ kind: "stuck", text: "main is failing its checks. Rovara waits for it to pass." });
     expect(sink.events).toHaveLength(1);
     expect(sink.events[0]).toMatchObject({ event: "branch_sync.held", fields: { hold: "base_failing", reason: "behind", message: "main is failing its checks." } });
-    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "pending" }) } })), "still running").toBeUndefined();
-    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "unknown" }) } })), "host could not tell").toBeUndefined();
-    expect(await syncDecider(input({ ctx: { readBase: async () => { throw new Error("host down"); } } })), "read failed").toBeUndefined();
-    expect(await syncDecider(input({ ctx: { readBase: async () => undefined } })), "host has no such read").toBeUndefined();
-    expect(await syncDecider(input({ ctx: { readBase: undefined } })), "no reader").toBeUndefined();
-    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ checks: "failing" }) } })), "a conflict is not merged onto a red base either").toBeUndefined();
+    expect(said(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ checks: "failing" }) } }))), "a conflict is not merged onto a red base either").toMatchObject({ kind: "stuck" });
+    expect(said(await syncDecider(input({ ctx: { readBase: base({ checks: "action_required" }) } })))?.text).toBe("A check on main waits for someone to approve it, so Rovara is not updating this branch yet.");
   });
 
-  it("a spent read allowance goes up to the pass, never read as a failing base", async () => {
+  it("does not hold an update for a base it could not read, and says so in the log", async () => {
+    const sink = logged();
+    expect(started(await syncDecider(input({ ctx: { readBase: base({ checks: "unknown" }), log: sink.log } })))).toBe(true);
+    expect(sink.events[0]).toMatchObject({ event: "branch_sync.base_unknown" });
+    expect(started(await syncDecider(input({ ctx: { readBase: async () => { throw new Error("host down"); } } }))), "read failed").toBe(true);
+    expect(started(await syncDecider(input({ ctx: { readBase: async () => undefined } }))), "host has no such read").toBe(true);
+    expect(started(await syncDecider(input({ ctx: { readBase: undefined } }))), "no reader").toBe(true);
+  });
+
+  it("a spent read allowance goes up to the pass, never read as a base state", async () => {
     const spent = Object.assign(new Error("allowance"), { name: "GithubBudgetExhaustedError" });
     await expect(syncDecider(input({ ctx: { readBase: async () => { throw spent; } } }))).rejects.toBe(spent);
   });
 
-  it("skips a branch that is only behind when the base uses a merge queue, but still fixes a conflict", async () => {
+  it("skips a branch that is only behind when the base uses a merge queue (said nowhere: it is no wait), but still fixes a conflict", async () => {
     const sink = logged();
     expect(await syncDecider(input({ ctx: { readBase: base({ mergeQueue: true }), log: sink.log } }))).toBeUndefined();
     expect(sink.events[0]?.fields).toMatchObject({ hold: "merge_queue" });
-    expect((await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ mergeQueue: true }) } })))?.slot).toBe("conflict");
-    // A queue the host could not tell about is not a queue.
-    expect((await syncDecider(input({ ctx: { readBase: async () => ({ headRevision: GREEN_BASE.headRevision, checks: "passing" }) } })))?.slot).toBe("sync");
+    expect(started(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ mergeQueue: true }) } })))).toBe(true);
+    expect(started(await syncDecider(input({ ctx: { readBase: async () => ({ headRevision: GREEN_BASE.headRevision, checks: "passing" }) } })))).toBe(true);
   });
 
-  it("pauses a pull request nobody touched for 3 days, for both a sync and a conflict, and does nothing about a base it need not read", async () => {
+  it("pauses a pull request nobody touched for 3 days, says so, and reads nothing about the base", async () => {
     let reads = 0;
     const counted: MergeActionContext["readBase"] = async () => { reads += 1; return GREEN_BASE; };
-    const sink = logged();
-    expect(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS, readBase: counted, log: sink.log } }))).toBeUndefined();
-    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { humanActivityAt: NOW - 3 * DAY_MS - 1, readBase: counted } }))).toBeUndefined();
-    expect(sink.events[0]?.fields).toMatchObject({ hold: "idle" });
+    expect(said(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS, readBase: counted } })))).toEqual({ kind: "stuck", text: "Paused: nobody has touched this pull request for 3 days. Rovara updates the branch again as soon as someone does." });
+    expect(said(await conflictDecider(input({ itemOverrides: conflicted, ctx: { humanActivityAt: NOW - 3 * DAY_MS - 1, readBase: counted } })))?.kind).toBe("stuck");
     expect(reads, "an idle pull request reads nothing about the base").toBe(0);
-    // Just inside the 3 days, and with no touch known (never read as idle), a sync goes ahead.
-    expect((await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS + 1_000 } })))?.slot).toBe("sync");
-    expect((await syncDecider(input({ ctx: { humanActivityAt: undefined } })))?.slot).toBe("sync");
+    expect(started(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS + 1_000 } })))).toBe(true);
+    expect(started(await syncDecider(input({ ctx: { humanActivityAt: undefined } })))).toBe(true);
   });
 
-  it("waits for 15 quiet minutes on the base before a conflict sync, but never before the sync a person's Merge press needs", async () => {
-    const minutesAgo = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
-    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(14) }) } })), "the base moved 14 minutes ago").toBeUndefined();
-    expect((await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(15) }) } })))?.slot).toBe("conflict");
-    expect((await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: undefined }) } })))?.slot, "no commit time: nothing to wait for").toBe("conflict");
-    // The behind sync is the one a person's press asks for: it has no quiet wait.
-    expect((await syncDecider(input({ ctx: { readBase: base({ committedAt: minutesAgo(1) }) } })))?.slot).toBe("sync");
+  it("waits 15 quiet minutes on the base before a conflict sync, and says so; the behind sync of a Merge press never waits", async () => {
+    expect(said(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(14) }) } })))).toEqual({ kind: "fixing", text: "main changed a moment ago. Rovara fixes the conflict once it has been quiet for 15 minutes." });
+    expect(started(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(15) }) } })))).toBe(true);
+    expect(started(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: undefined }) } }))), "no commit time: nothing to wait for").toBe(true);
+    expect(started(await syncDecider(input({ ctx: { readBase: base({ committedAt: minutesAgo(1) }) } })))).toBe(true);
+  });
+
+  it("waits for a running base head 10 minutes, no longer, and says so", async () => {
+    expect(said(await syncDecider(input({ ctx: { readBase: base({ checks: "pending", committedAt: minutesAgo(9) }) } })))).toEqual({ kind: "fixing", text: "main is still running its checks. Rovara waits up to 10 minutes for them, then updates the branch anyway." });
+    expect(started(await syncDecider(input({ ctx: { readBase: base({ checks: "pending", committedAt: minutesAgo(10) }) } }))), "a base that has been running 10 minutes is not waited on").toBe(true);
+  });
+
+  it("ends every automatic wait 2 hours after it was first said, but never a red base or a pause", async () => {
+    const sinceHours = (hours: number): MergeActionContext["holdSaidAt"] => async () => NOW - hours * 3_600_000;
+    const pending = { readBase: base({ checks: "pending", committedAt: minutesAgo(1) }) };
+    expect(said(await syncDecider(input({ ctx: { ...pending, holdSaidAt: sinceHours(1) } }))), "said an hour ago: still waiting, but already said").toBeUndefined();
+    expect(started(await syncDecider(input({ ctx: { ...pending, holdSaidAt: sinceHours(2) } })))).toBe(true);
+    expect(started(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(1) }), holdSaidAt: sinceHours(3) } })))).toBe(true);
+    expect(started(await syncDecider(input({ ctx: { countRunningSyncs: async () => 2, holdSaidAt: sinceHours(2) } })))).toBe(true);
+    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), holdSaidAt: sinceHours(50) } })), "a red base is said once and holds").toBeUndefined();
+    expect(await syncDecider(input({ ctx: { humanActivityAt: NOW - 9 * DAY_MS, holdSaidAt: sinceHours(50) } }))).toBeUndefined();
+  });
+
+  it("says a hold once: the line is kept under a number, and not said again", async () => {
+    const first = (await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }) } })))!;
+    const n = first.milestones[0]!.n;
+    const looked: Array<[string, number]> = [];
+    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), holdSaidAt: async (kind, number) => { looked.push([kind, number]); return NOW - 1; } } }))).toBeUndefined();
+    expect(looked).toEqual([["stuck", n]]);
+    // Another head of the pull request is another occurrence.
+    const other = (await syncDecider(input({ workflow: waiting({ pullRequests: [{ ...PULL_REQUEST, headSha: "c".repeat(40) }] }), ctx: { headSha: "c".repeat(40), readBase: base({ checks: "failing" }) } })))!;
+    expect(other.milestones[0]!.n).not.toBe(n);
   });
 
   it("runs at most 2 updates in a repository, and counts only when one is about to start", async () => {
     let counts = 0;
     const running = (n: number): MergeActionContext["countRunningSyncs"] => async () => { counts += 1; return n; };
-    expect(await syncDecider(input({ ctx: { countRunningSyncs: running(2) } }))).toBeUndefined();
-    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { countRunningSyncs: running(3) } }))).toBeUndefined();
-    expect((await syncDecider(input({ ctx: { countRunningSyncs: running(1) } })))?.slot).toBe("sync");
+    expect(said(await syncDecider(input({ ctx: { countRunningSyncs: running(2) } })))).toEqual({ kind: "fixing", text: "Other branches in this repository are being updated. This one is next." });
+    expect(said(await conflictDecider(input({ itemOverrides: conflicted, ctx: { countRunningSyncs: running(3) } })))?.kind).toBe("fixing");
+    expect(started(await syncDecider(input({ ctx: { countRunningSyncs: running(1) } })))).toBe(true);
     const before = counts;
     await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), countRunningSyncs: running(0) } }));
     expect(counts, "a red base is held before anything is counted").toBe(before);
+  });
+
+  it("never holds a person's Merge press for an automatic wait; only a base whose REQUIRED checks fail, which it says", async () => {
+    const asked = { syncAskedAt: NOW - 5 * MINUTE };
+    const pressed = (ctx: Partial<MergeActionContext>) => syncDecider(input({ ctx: { ...asked, ...ctx } }));
+    expect(started(await pressed({ humanActivityAt: NOW - 9 * DAY_MS })), "idle").toBe(true);
+    expect(started(await pressed({ readBase: base({ checks: "pending", committedAt: minutesAgo(1) }) })), "a running base").toBe(true);
+    expect(started(await pressed({ readBase: base({ checks: "action_required" }) }))).toBe(true);
+    expect(started(await pressed({ countRunningSyncs: async () => 2 })), "a full repository").toBe(true);
+    expect(started(await pressed({ readBase: base({ checks: "failing", checksBasis: "all" }) })), "an optional or unsorted red check").toBe(true);
+    expect(said(await pressed({ readBase: base({ checks: "failing", checksBasis: "required" }) }))).toEqual({ kind: "stuck", text: "main is failing its checks. Rovara won't update this branch onto a base that fails its required checks." });
+    expect(await pressed({ readBase: base({ mergeQueue: true }) }), "a queue makes the update unneeded").toBeUndefined();
+    expect(said(await syncDecider(input({ ctx: { syncAskedAt: NOW - 61 * MINUTE, readBase: base({ checks: "failing", checksBasis: "all" }) } }))), "an ask stands for an hour").toMatchObject({ kind: "stuck" });
+  });
+
+  it("a person's conflict go-ahead or Retry skips the 15 quiet minutes and a running base, but not a base whose required checks fail", async () => {
+    const approved = waiting({ conflictApproved: [HEAD_A] });
+    const retry = (ctx: Partial<MergeActionContext>) => conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", workflow: approved, ctx }));
+    expect(started(await retry({ readBase: base({ committedAt: minutesAgo(1) }) }))).toBe(true);
+    expect(started(await retry({ readBase: base({ checks: "pending", committedAt: minutesAgo(1) }) }))).toBe(true);
+    expect(started(await retry({ humanActivityAt: NOW - 9 * DAY_MS }))).toBe(true);
+    expect(said(await retry({ readBase: base({ checks: "failing", checksBasis: "required" }) }))).toMatchObject({ kind: "stuck" });
+    expect(said(await conflictDecider(input({ itemOverrides: conflicted, workflow: waiting({ conflictApproved: ["9".repeat(40)] }), ctx: { readBase: base({ committedAt: minutesAgo(1) }) } })))?.kind, "another head's go-ahead is not this one's").toBe("fixing");
+  });
+
+  it("with the agent set to suggest, a person's Merge press that found the branch behind is the go-ahead; without one nothing is done", async () => {
+    expect(await syncDecider(input({ autonomy: "suggest" }))).toBeUndefined();
+    expect(started(await syncDecider(input({ autonomy: "suggest", ctx: { syncAskedAt: NOW - MINUTE } })))).toBe(true);
+    expect(await syncDecider(input({ autonomy: "suggest", ctx: { syncAskedAt: NOW - 2 * 3_600_000 } }))).toBeUndefined();
   });
 
   it("keeps the day's count as a hidden backstop of ten, logged as a bug when it is reached", async () => {
@@ -293,10 +361,18 @@ describe("PR-SYNC-1: when a sync may start", () => {
     expect(sink.events[0]).toMatchObject({ event: "branch_sync.backstop_reached", fields: { bug: true, reason: "behind", count: 10 } });
     const nine = (await syncDecider(input({ itemOverrides: { syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX - 1 } } })))!;
     expect(nine.syncs).toEqual({ day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX });
-    // A pull request that is not asking for a sync never logs it.
     const quiet = logged();
     await syncDecider(input({ itemOverrides: { ...used, review: "requested", approval: undefined }, ctx: { log: quiet.log } }));
     expect(quiet.events).toEqual([]);
+  });
+
+  it("logs a standing hold when it changes, not on every pass", async () => {
+    const sink = logged();
+    const ctx = { readBase: base({ checks: "failing" }), log: sink.log, taskId: OTHER_TASK };
+    await syncDecider(input({ ctx }));
+    await syncDecider(input({ ctx }));
+    await syncDecider(input({ ctx: { ...ctx, readBase: base({ checks: "action_required" }) } }));
+    expect(sink.events.map((event) => event.fields["hold"])).toEqual(["base_failing", "base_action_required"]);
   });
 
   it("records where the update runs, in the transaction that starts it", async () => {

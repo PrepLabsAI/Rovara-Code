@@ -267,15 +267,17 @@ export const MergeableStateSchema = z.enum(MERGEABLE_STATES);
 export type MergeableState = z.infer<typeof MergeableStateSchema>;
 
 /**
- * PR-SYNC-1: how a base branch is doing, read before Rovara merges it into a pull request. `checks` is the verdict of every check the host shows on the branch's head commit: `passing`, `failing` (any failed or
- * timed out), `pending` (any still running), `none` (the head has no checks at all) or `unknown` (the host could not tell). `committedAt` is when that head commit was made (the branch is quiet since then).
+ * PR-SYNC-1: how a base branch is doing, read before Rovara merges it into a pull request. `checks` is the verdict of the checks the branch requires (`checksBasis: required`), or of every check on its head commit when the host does not say which are required: `passing`, `failing` (any failed or
+ * timed out), `pending` (any still running or not reported yet), `action_required` (a run waits for someone to approve it), `none` (the head has no checks at all) or `unknown` (the host could not tell). `committedAt` is when that head commit was made (the branch is quiet since then).
  * `mergeQueue` is whether the branch merges through the host's merge queue (undefined: not known).
  */
-export const BASE_BRANCH_CHECKS = ["passing", "failing", "pending", "none", "unknown"] as const;
+export const BASE_BRANCH_CHECKS = ["passing", "failing", "pending", "action_required", "none", "unknown"] as const;
 export const BaseBranchStateSchema = z.object({
   headRevision: RevisionSchema,
   committedAt: ISO_TIME.optional(),
   checks: z.enum(BASE_BRANCH_CHECKS),
+  /** Which checks `checks` is the verdict of: the ones the branch REQUIRES (when the host says which), or every check on the head. Absent: every check. */
+  checksBasis: z.enum(["required", "all"]).optional(),
   mergeQueue: z.boolean().optional(),
 }).strict();
 export type BaseBranchState = z.infer<typeof BaseBranchStateSchema>;

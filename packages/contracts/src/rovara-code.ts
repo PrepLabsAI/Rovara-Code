@@ -48,6 +48,12 @@ export const BRANCH_SYNCS_PER_DAY_MAX = 10;
 export const BRANCH_SYNC_IDLE_DAYS = 3;
 /** PR-SYNC-1: a conflict is merged only once the base branch has had no new commit for this long (never for the sync a person's Merge press asks for). */
 export const BRANCH_SYNC_QUIET_MINUTES = 15;
+/** PR-SYNC-1 round 2: a base head whose checks are still running is waited for this long after its commit; a head older than this with checks still running is not waited on (a hung or slow build must not hold every update). */
+export const BRANCH_SYNC_PENDING_WAIT_MINUTES = 10;
+/** PR-SYNC-1 round 2: no automatic wait (a running base, a busy base, a full repository) lasts longer than this from the first time it is said on the task: after it the update goes ahead. */
+export const BRANCH_SYNC_HOLD_MAX_HOURS = 2;
+/** PR-SYNC-1 round 2: a person's Merge press or go-ahead asks for the update for this long; automatic waits (quiet time, a running base, the idle pause) do not apply to it. */
+export const BRANCH_SYNC_ASK_MINUTES = 60;
 /** PR-SYNC-1: at most this many branch updates run at once in one repository, so one merge into the base cannot start a CI storm. */
 export const BRANCH_SYNCS_RUNNING_PER_REPOSITORY_MAX = 2;
 export const CI_FAILED_JOBS_MAX = 5;

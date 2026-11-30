@@ -92,6 +92,25 @@ it("hosted branch sync leaves the branch alone when today's sync allowance is sp
   expect(await w.rows()).toHaveLength(0);
 });
 
+it("hosted branch sync holds for a base whose checks fail, says why on the task once, and syncs when the base is green", async () => {
+  const w = await world("behind");
+  const base = w.pr.model.headOf(w.pr.model.defaultBranch);
+  w.pr.model.setChecks(base, [{ name: "ci", state: "completed", conclusion: "failure", required: false, url: "", runId: "31" }]);
+  const lines = async () => (await w.events()).filter((event) => typeof event["text"] === "string" && event["text"].includes("is failing its checks"));
+  expect(await w.pass()).toMatchObject({ attempted: 1, failed: 0 });
+  expect((await w.world.task()).workflow.branchSync).toBeUndefined();
+  expect(await w.rows()).toHaveLength(0);
+  expect(await lines()).toHaveLength(1);
+  // The next pass finds the line said already: no second line, and no failed transaction.
+  expect(await w.pass()).toMatchObject({ attempted: 1, failed: 0 });
+  expect(await lines()).toHaveLength(1);
+  expect((await w.h.store.get(mergeTrackingKey(TASK_ID, w.pr.repositoryId, w.pr.number)))).toMatchObject({ syncs: { count: 0 } });
+  w.pr.model.setChecks(base, [{ name: "ci", state: "completed", conclusion: "success", required: false, url: "", runId: "31" }]);
+  await w.pass();
+  expect((await w.world.task()).workflow.branchSync).toMatchObject({ reason: "behind" });
+  expect(await w.rows()).toHaveLength(1);
+});
+
 it("hosted CI fixing leaves another company's task and its workflow untouched", async () => {
   const w = await world();
   const before = (await w.world.task()).workflow;

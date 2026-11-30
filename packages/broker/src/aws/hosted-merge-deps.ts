@@ -21,6 +21,7 @@ import { storeLinkedChangeRequests } from "../core/merge/linked.js";
 import { createHostedMergePeople, type HostedTaskPeopleSource } from "./hosted-merge-people.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { pullRequestRecordOf } from "../core/build-step/records.js";
+import { askForSync } from "../core/branch-sync/human-activity.js";
 import { createMilestoneService, createRepositoryResolver, mergeTaskOf, sessionTimeline, wakeMergeTrackingForPerson } from "../services/merge-tracking.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
@@ -53,7 +54,8 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       scope: (orgId) => ({ orgId }),
       loadTask: async (taskId) => { const record = await readTask(flow, taskId); return record === undefined ? undefined : mergeTaskOf(record, companyId); },
       recordedBase: async (workspaceId, repositoryId, number) => (await pullRequestRecordOf(flow, workspaceId, repositoryId, number))?.baseBranch,
-      requireSyncForMerge: async (task) => { await wakeMergeTrackingForPerson(store, task.taskId, now()); },
+      // PR-SYNC-1: the press that found the branch behind is a person's ask: no automatic wait holds it, and "suggest" counts it as the go-ahead.
+      requireSyncForMerge: async (task) => { await askForSync(store, task.taskId, now()); await wakeMergeTrackingForPerson(store, task.taskId, now()); },
     },
     approvers,
     // The request's own sink when the route gives it (it names the client the press came through), else the flow's.

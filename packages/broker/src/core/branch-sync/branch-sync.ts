@@ -12,6 +12,9 @@
 import {
   BRANCH_SYNCS_PER_DAY_MAX,
   BRANCH_WORKFLOW_FILES_MESSAGE,
+  BRANCH_SYNC_IDLE_DAYS,
+  BRANCH_SYNC_PENDING_WAIT_MINUTES,
+  BRANCH_SYNC_QUIET_MINUTES,
   baseBranchFailingMessage,
   branchConflictAskMessage,
   branchSyncGiveUpMessage,
@@ -37,7 +40,8 @@ import {
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
 import { HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
-import { baseFactsOf, holdOnSync, isIdle, runningSyncItem, type BaseFacts, type SyncHold } from "./sync-rules.js";
+import { BOUNDED_HOLDS, SYNC_HOLD_MAX_MS, baseFactsOf, holdOnSync, isAsked, isIdle, runningSyncItem, type BaseFacts, type SyncHold } from "./sync-rules.js";
+import { createHash } from "node:crypto";
 
 // ---- the day's count
 
@@ -293,32 +297,90 @@ async function softly<T>(read: (() => Promise<T>) | undefined, fallback: T): Pro
   }
 }
 
+/** What is said on the task when a hold begins: the kind of line (a wait or a stop that needs someone) and its words. A queue is not a wait: nothing is said. Fixed words; the base's name is the only thing put in. */
+const HOLD_LINES: Readonly<Record<SyncHold, { kind: "fixing" | "stuck"; words: (base: string, asked: boolean) => string } | undefined>> = {
+  merge_queue: undefined,
+  idle: { kind: "stuck", words: () => `Paused: nobody has touched this pull request for ${String(BRANCH_SYNC_IDLE_DAYS)} days. Rovara updates the branch again as soon as someone does.` },
+  base_failing: { kind: "stuck", words: (base, asked) => `${baseBranchFailingMessage(base)}${asked ? " Rovara won't update this branch onto a base that fails its required checks." : " Rovara waits for it to pass."}` },
+  base_action_required: { kind: "stuck", words: (base) => `A check on ${base} waits for someone to approve it, so Rovara is not updating this branch yet.` },
+  base_pending: { kind: "fixing", words: (base) => `${base} is still running its checks. Rovara waits up to ${String(BRANCH_SYNC_PENDING_WAIT_MINUTES)} minutes for them, then updates the branch anyway.` },
+  base_busy: { kind: "fixing", words: (base) => `${base} changed a moment ago. Rovara fixes the conflict once it has been quiet for ${String(BRANCH_SYNC_QUIET_MINUTES)} minutes.` },
+  repository_busy: { kind: "fixing", words: () => "Other branches in this repository are being updated. This one is next." },
+};
+
+/** The number a hold's line is kept under: the same task, pull request, head and hold are said once. */
+const holdNumber = (context: MergeActionContext, hold: SyncHold): number =>
+  Number.parseInt(createHash("sha256").update(`${context.taskId}\n${context.repositoryId}\n${String(context.pullRequestNumber)}\n${context.headSha}\n${hold}`).digest("hex").slice(0, 6), 16) % 1_000_000;
+
+/** What was last logged for each pull request, so a hold that stands for hours is logged when it changes, not every pass. */
+const lastLogged = new Map<string, string>();
+function logOnce(context: MergeActionContext, event: string, fields: Record<string, unknown>): void {
+  const key = `${context.taskId}:${context.repositoryId}:${String(context.pullRequestNumber)}`;
+  const hold = fields["hold"];
+  const value = `${event}:${typeof hold === "string" ? hold : ""}:${context.headSha}`;
+  if (lastLogged.get(key) === value) return;
+  if (lastLogged.size >= 2_000) lastLogged.clear();
+  lastLogged.set(key, value);
+  context.log?.(event, { taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, ...fields });
+}
+
+/** Whether a person asked for this update: a standing Merge press, or (for a conflict) the go-ahead they gave this head. */
+const askedFor = (input: MergeActionInput, reason: BranchSyncReason): boolean =>
+  isAsked(input.context?.syncAskedAt, input.now) || (reason === "conflict" && input.workflow.conflictApproved?.includes(input.item.headSha) === true);
+
 /**
- * PR-SYNC-1: whether a merge of the base may start NOW. The facts are read only here, after the pure decision said a merge is needed (a quiet pass reads nothing more). A hold is logged and is not an error: the next
- * pass decides again. The day's count is the hidden backstop: reaching it is a bug, logged as one.
+ * PR-SYNC-1: why a merge of the base may NOT start now (undefined: it may). The facts are read only here, after the pure decision said a merge is needed (a quiet pass reads nothing more). The day's count is the hidden
+ * backstop: reaching it is a bug, logged as one (`"backstop"`). A base that cannot be read holds nothing. A bounded wait that has stood for 2 hours since it was first said is over.
  */
-async function held(input: MergeActionInput, reason: BranchSyncReason): Promise<boolean> {
+async function holdOf(input: MergeActionInput, reason: BranchSyncReason): Promise<SyncHold | "backstop" | undefined> {
   const { context } = input;
-  if (context === undefined) return true;
+  if (context === undefined) return "backstop";
   if (syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) {
     context.log?.("branch_sync.backstop_reached", { bug: true, taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason, count: input.item.syncs.count });
-    return true;
+    return "backstop";
   }
+  const asked = askedFor(input, reason);
+  const common = { reason, now: input.now, activityAt: context.humanActivityAt, asked };
   // The cheapest fact first: a pull request nobody touched needs no read of the base, and a base that is not fine needs no count of the repository's running updates.
-  const common = { reason, now: input.now, activityAt: context.humanActivityAt };
-  let hold: SyncHold | undefined = isIdle(context.humanActivityAt, input.now) ? "idle" : undefined;
+  let hold: SyncHold | undefined = !asked && isIdle(context.humanActivityAt, input.now) ? "idle" : undefined;
   let base: BaseFacts | undefined;
   if (hold === undefined) {
     base = baseFactsOf(await softly(context.readBase, undefined));
+    if (base === undefined || base.checks === "unknown") logOnce(context, "branch_sync.base_unknown", { reason, note: "the base's checks could not be read, so nothing is held for them" });
     hold = holdOnSync({ ...common, base, runningInRepository: 0 });
   }
   if (hold === undefined) hold = holdOnSync({ ...common, base, runningInRepository: await softly(context.countRunningSyncs, 0) });
-  if (hold === undefined) return false;
-  context.log?.("branch_sync.held", {
-    taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason, hold,
-    ...(hold === "base_failing" ? { message: baseBranchFailingMessage(input.item.baseBranch) } : {}),
-  });
-  return true;
+  // A wait that is bounded: how long has it stood? Past the limit it is over, and the rules are asked again without it.
+  const heldMs: Partial<Record<SyncHold, number>> = {};
+  while (hold !== undefined && BOUNDED_HOLDS.includes(hold) && heldMs[hold] === undefined) {
+    const said = await softly(() => context.holdSaidAt?.(HOLD_LINES[hold!]!.kind, holdNumber(context, hold!)) ?? Promise.resolve(undefined), undefined);
+    const stood = said === undefined ? 0 : input.now - said;
+    heldMs[hold] = stood;
+    if (stood >= SYNC_HOLD_MAX_MS) hold = holdOnSync({ ...common, base, runningInRepository: await softly(context.countRunningSyncs, 0), heldMs });
+  }
+  return hold;
+}
+
+/** Says why an update is not started, once: a line on the task (kept under a number so a repeat adds nothing), and a log line when it changes. Undefined when it was said already, or is no wait at all. */
+async function holdNotice(input: MergeActionInput, reason: BranchSyncReason, hold: SyncHold): Promise<MergeActionRequest | undefined> {
+  const { context } = input;
+  if (context === undefined) return undefined;
+  logOnce(context, "branch_sync.held", { reason, hold, ...(hold === "base_failing" ? { message: baseBranchFailingMessage(input.item.baseBranch) } : {}) });
+  const line = HOLD_LINES[hold];
+  if (line === undefined) return undefined;
+  const n = holdNumber(context, hold);
+  if (await softly(() => context.holdSaidAt?.(line.kind, n) ?? Promise.resolve(undefined), undefined) !== undefined) return undefined;
+  const at = iso(input.now);
+  const base = redactText(input.item.baseBranch).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 80);
+  // The workflow is handed back as it is: the pass writes the line in its one transaction and changes nothing else.
+  return { slot: reason === "conflict" ? "conflict" : "sync", workflow: input.workflow, steps: [], milestones: [{ n, milestone: { ...milestone(context, at, line.words(base, askedFor(input, reason))), kind: line.kind } }] };
+}
+
+/** Starts the merge, or says why not. */
+async function startOrHold(input: MergeActionInput, reason: BranchSyncReason): Promise<MergeActionRequest | undefined> {
+  const hold = await holdOf(input, reason);
+  if (hold === "backstop") return undefined;
+  return hold === undefined ? begin(input, reason) : holdNotice(input, reason, hold);
 }
 
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
@@ -326,10 +388,10 @@ export async function conflictDecider(input: MergeActionInput): Promise<MergeAct
   const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now });
   if (decision === "none") {
     // The day's count reads "none" for a used-up day too: that is the backstop, and it is said.
-    if (input.item.branch === "conflicted" && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await held(input, "conflict");
+    if (input.item.branch === "conflicted" && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await holdOf(input, "conflict");
     return undefined;
   }
-  if (decision === "sync") return await held(input, "conflict") ? undefined : begin(input, "conflict");
+  if (decision === "sync") return startOrHold(input, "conflict");
   const { context } = input;
   if (context === undefined) return undefined;
   const at = iso(input.now);
@@ -343,12 +405,13 @@ export async function syncDecider(input: MergeActionInput): Promise<MergeActionR
   // source for them. The branch stays behind; merge tracking says so and the person updates it on the code host (or sends the task back). A merge for a conflict still runs: its fix goes through coding, which exports its source.
   if (input.workflow.e2e?.required === true) return undefined;
   const decision = decideBranchSync({ item: input.item, behindRequired: input.context?.behindRequired === true, now: input.now });
-  if (input.autonomy === "suggest") return undefined;
+  // With the agent set to suggest Rovara changes nothing on its own; a person's Merge press that found the branch behind is their go-ahead for this update.
+  if (input.autonomy === "suggest" && !isAsked(input.context?.syncAskedAt, input.now)) return undefined;
   if (decision === "none") {
-    if (input.item.branch === "behind" && input.context?.behindRequired === true && input.item.review === "approved" && input.item.approval !== undefined && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await held(input, "behind");
+    if (input.item.branch === "behind" && input.context?.behindRequired === true && input.item.review === "approved" && input.item.approval !== undefined && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await holdOf(input, "behind");
     return undefined;
   }
-  return await held(input, "behind") ? undefined : begin(input, "behind");
+  return startOrHold(input, "behind");
 }
 
 let installed: Array<() => void> | undefined;

@@ -224,12 +224,16 @@ export class FakeCodeHost implements CodeHost {
     this.spend(budget);
     const model = this.registered(repository);
     const head = model.headOf(branch);
-    const checks = model.checksOf(head);
+    const all = model.checksOf(head);
+    // The branch's required checks (the model's names) when it has any; else every check on the head.
+    const required = model.requiredChecks;
+    const checks = required.length === 0 ? all : required.map((name) => all.find((check) => check.name === name) ?? { name, state: "pending" as const });
     const failed = (conclusion: string | undefined): boolean => conclusion === "failure" || conclusion === "timed_out" || conclusion === "startup_failure" || conclusion === "error";
     const verdict: BaseBranchState["checks"] = checks.some((check) => check.state === "completed" && failed(check.conclusion)) ? "failing"
+      : checks.some((check) => check.state === "completed" && check.conclusion === "action_required") ? "action_required"
       : checks.some((check) => check.state !== "completed") ? "pending" : checks.length === 0 ? "none" : "passing";
     const committedAt = model.commitTimes.get(head);
-    return { headRevision: head, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict, mergeQueue: model.mergeQueueBranches.has(branch) };
+    return { headRevision: head, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict, ...(required.length === 0 ? {} : { checksBasis: "required" as const }), mergeQueue: model.mergeQueueBranches.has(branch) };
   }
 
   async commitParents(repository: RepositoryRef, revision: string, scope: HostScope): Promise<string[]> {

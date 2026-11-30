@@ -18,6 +18,22 @@ export async function touchHumanActivity(store: Store, taskId: string, at: numbe
   } catch { /* best effort: the next touch or the pass's own seed fills it */ }
 }
 
+/**
+ * A person asked for the branch to be brought up to date (the Merge press found it behind): a touch, and a standing ask (`syncAskedAt`, only grows) that automatic waits do not hold and that "suggest" counts as the go-ahead
+ * for. Best effort.
+ */
+export async function askForSync(store: Store, taskId: string, at: number): Promise<void> {
+  await touchHumanActivity(store, taskId, at);
+  const key = recoveryRowKey(taskId);
+  try {
+    const row = await store.get(key);
+    if (row === undefined || row["kind"] !== "tracking") return;
+    const prior = typeof row["syncAskedAt"] === "number" ? row["syncAskedAt"] : undefined;
+    if (prior !== undefined && prior >= at) return;
+    await store.update({ key, ops: [change.set("syncAskedAt", at)], condition: when.and(when.present(), when.eq("kind", "tracking"), prior === undefined ? when.notExists("syncAskedAt") : when.eq("syncAskedAt", prior)) });
+  } catch { /* best effort: the Merge press still wakes the pass */ }
+}
+
 /** The reviews a pass has read, as far as a touch is judged by them. */
 export type PersonReviews = ReadonlyArray<{ accountType: string; state: ReviewState; submittedAt: string }>;
 
@@ -33,18 +49,21 @@ export function latestPersonReviewAt(reviews: PersonReviews): number | undefined
 }
 
 /**
- * When a person last touched the pull request: the later of the row's record and a review the pass has read. None recorded yet: the row is seeded with `now` (a task seen for the first time counts as touched now,
- * so it pauses 3 days after Rovara first looks, never at once; an older review does not make it idle). A row that is not there or a read that fails reads as not known (undefined), which is never idle.
+ * When a person last touched the pull request (`at`: the later of the row's record and a review the pass has read) and when one last asked for an update (`askedAt`). None recorded yet: the row is seeded with `now`
+ * (a task seen for the first time counts as touched now, so it pauses 3 days after Rovara first looks, never at once; an older review does not make it idle). A row that is not there or a read that fails reads as not known
+ * (undefined), which is never idle.
  */
-export async function readHumanActivity(store: Store, taskId: string, reviews: PersonReviews, now: number): Promise<number | undefined> {
+export async function readHumanActivity(store: Store, taskId: string, reviews: PersonReviews, now: number): Promise<{ at: number | undefined; askedAt: number | undefined }> {
   let recorded: number | undefined;
+  let askedAt: number | undefined;
   try {
     const row = await store.get(recoveryRowKey(taskId));
     // No tracking row (or a store that fails): there is nowhere to start a clock, so it is not known, which is never idle.
-    if (row === undefined || row["kind"] !== "tracking") return undefined;
+    if (row === undefined || row["kind"] !== "tracking") return { at: undefined, askedAt: undefined };
     recorded = typeof row["humanAt"] === "number" ? row["humanAt"] : undefined;
+    askedAt = typeof row["syncAskedAt"] === "number" ? row["syncAskedAt"] : undefined;
   } catch {
-    return undefined;
+    return { at: undefined, askedAt: undefined };
   }
   // Seeded at the first sight whatever the reviews say: a review from before this was looked at is not "a touch 3 days ago, so paused now" but old news; the clock starts when Rovara first needed it.
   if (recorded === undefined) {
@@ -52,7 +71,7 @@ export async function readHumanActivity(store: Store, taskId: string, reviews: P
     recorded = now;
   }
   const reviewed = latestPersonReviewAt(reviews);
-  if (reviewed === undefined || reviewed <= recorded) return recorded;
+  if (reviewed === undefined || reviewed <= recorded) return { at: recorded, askedAt };
   await touchHumanActivity(store, taskId, reviewed);
-  return reviewed;
+  return { at: reviewed, askedAt };
 }

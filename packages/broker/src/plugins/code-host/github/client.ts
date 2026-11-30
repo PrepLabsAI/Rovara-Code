@@ -16,7 +16,7 @@ import {
 
 export type { PullRequestCheck, PullRequestReview, PullRequestStatus } from "../../../github-pull-status.js";
 import { ARTIFACT_ZIP_BYTES_MAX, ZIP_REPORTS_TOTAL_BYTES_MAX, ZIP_REPORT_FILES_MAX, zipReports } from "../../../core/ci-evidence/zip.js";
-import { addSeenCheckNames, baseChecksOf, branchHeadCommittedAt, latestCheckRunOf, latestStatusOf, mergeQueueInRules, parseCheckRunFacts, recentPullRequestHeads, type CheckRunFacts, type LatestCheckRun, type SeenCheckName } from "../../../github-check-facts.js";
+import { BASE_CHECKS_MAX, addSeenCheckNames, baseChecksOf, branchHeadCommittedAt, latestCheckRunOf, latestStatusOf, mergeQueueInRules, parseCheckRunFacts, requiredOfBase, recentPullRequestHeads, type BaseChecks, type CheckRunFacts, type LatestCheckRun, type SeenCheckName } from "../../../github-check-facts.js";
 export type { CheckRunFacts, LatestCheckRun, SeenCheckName } from "../../../github-check-facts.js";
 
 /** TE-E0 option A, setup: how many recently updated pull requests' heads the check-name listing reads. */
@@ -357,6 +357,8 @@ const WEBHOOK_SCOPE: GitHubTokenScope = { system: "webhook" };
 const STATUS_TOKEN_PERMISSIONS = { contents: "read", pull_requests: "read", checks: "read", statuses: "read" } as const;
 /** TE-E0: the reads of check runs and commit statuses alone. */
 const CHECK_READ_PERMISSIONS = { checks: "read", statuses: "read" } as const;
+/** PR-SYNC-1: the base branch read (`branches/{branch}` needs contents, like the pull request status read's) with its checks and statuses. */
+const BASE_STATE_PERMISSIONS = { contents: "read", checks: "read", statuses: "read" } as const;
 /** The same without the checks and statuses access, for an installation that has not accepted it yet. */
 /** How many pages of 100 reviews a tracking read takes. */
 const REVIEW_PAGES_MAX = 5;
@@ -1518,29 +1520,48 @@ export class GitHubAppCredentialProvider {
   }
 
   /**
-   * PR-SYNC-1: how a base branch is doing, from reads the App already has (`contents`, `checks`, `statuses` at read): its head commit and when it was made (`GET branches/{branch}`), the verdict of every check run and commit status
-   * on that commit, and whether a ruleset puts the branch behind a merge queue (`GET rules/branches/{branch}`; a queue set up through classic branch protection only is not shown by REST, so it reads as no queue). A branch that
-   * does not exist, or an answer that does not fit, throws: the caller reads that as "not known", never as a pass. The checks are read at the one commit found.
+   * PR-SYNC-1: how a base branch is doing, from reads the App already has (`contents`, `checks`, `statuses` at read: the branch read needs `contents`, as the pull request status read's does): its head commit and when it was made
+   * (`GET branches/{branch}`), which checks the branch requires (its protection and rulesets), the verdict of those checks (or of every check when none are required) on that one commit, and whether a ruleset puts the
+   * branch behind a merge queue (a queue set up through classic branch protection only is not shown by REST, so it reads as no queue). A branch that does not exist, or an answer that does not fit, throws: the caller reads
+   * that as "not known" and does not hold the update for it.
    */
-  async getBaseBranchState(repositoryUrl: string, branch: string, scope: GitHubTokenScope, budget?: GithubMergeReadBudget): Promise<{ headRevision: string; committedAt?: string; checks: "passing" | "failing" | "pending" | "none" | "unknown"; mergeQueue?: boolean }> {
+  async getBaseBranchState(repositoryUrl: string, branch: string, scope: GitHubTokenScope, budget?: GithubMergeReadBudget): Promise<{ headRevision: string; committedAt?: string; checks: "passing" | "failing" | "pending" | "action_required" | "none" | "unknown"; checksBasis?: "required" | "all"; mergeQueue?: boolean }> {
     if (!GitBranchNameSchema.safeParse(branch).success) throw agentXError("CONFIG_INVALID", "branch name is invalid");
     const provider = this.trackingProvider(budget);
     const repository = await provider.installed(parseGitHubRepository(repositoryUrl), scope);
     const root = `https://api.github.com/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
-    const token = await provider.createInstallationToken(repository, CHECK_READ_PERMISSIONS, scope);
+    const token = await provider.createInstallationToken(repository, BASE_STATE_PERMISSIONS, scope);
     const path = branch.split("/").map(encodeURIComponent).join("/");
     const read = await provider.trackingJson(`${root}/branches/${path}`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
     const sha = (read.body as { commit?: { sha?: unknown } } | undefined)?.commit?.sha;
     if (read.status !== 200 || read.tooLarge === true || typeof sha !== "string" || !/^[a-f0-9]{40}$/u.test(sha)) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub branch lookup failed with HTTP ${read.status}`);
     const committedAt = branchHeadCommittedAt(read.body);
-    const runs = await provider.trackingJson(`${root}/commits/${sha}/check-runs?filter=latest&per_page=100`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
-    const statuses = await provider.trackingJson(`${root}/commits/${sha}/status?per_page=100`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
-    const readable = (answer: { status: number; tooLarge?: true }): boolean => answer.status === 200 && answer.tooLarge !== true;
-    // A read that failed is not "no checks": it is not known.
-    const checks = !readable(runs) || !readable(statuses) ? "unknown" as const : baseChecksOf(runs.body, statuses.body);
     const rules = await provider.trackingJson(`${root}/rules/branches/${path}`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
     const mergeQueue = rules.status === 200 && rules.tooLarge !== true ? mergeQueueInRules(rules.body) : rulesetsNotOffered(rules) ? false : undefined;
-    return { headRevision: sha, ...(committedAt === undefined ? {} : { committedAt }), checks, ...(mergeQueue === undefined ? {} : { mergeQueue }) };
+    const verdict = await this.baseHeadChecks(provider, root, sha, token, requiredOfBase(read.body, rules));
+    return { headRevision: sha, ...(committedAt === undefined ? {} : { committedAt }), checks: verdict.checks, ...(verdict.checks === "unknown" ? {} : { checksBasis: verdict.basis }), ...(mergeQueue === undefined ? {} : { mergeQueue }) };
+  }
+
+  /** The verdict of a base head's checks: every page of its check runs (up to `BASE_CHECKS_MAX`) and of its commit statuses, read at the one commit. A page that cannot be read leaves it `unknown`. */
+  private async baseHeadChecks(provider: GitHubAppCredentialProvider, root: string, sha: string, token: string, required: readonly { name: string }[] | undefined): Promise<BaseChecks> {
+    const runs = await this.readPages(provider, `${root}/commits/${sha}/check-runs?filter=latest`, token, "check_runs");
+    const statuses = await this.readPages(provider, `${root}/commits/${sha}/status`, token, "statuses");
+    return runs === undefined || statuses === undefined ? { checks: "unknown", basis: "all" } : baseChecksOf(runs, statuses, required);
+  }
+
+  /** One list of an answer read page by page while GitHub says there is more (a hundred a page, `BASE_CHECKS_MAX` in all), merged into one answer. Undefined when a page could not be read. */
+  private async readPages(provider: GitHubAppCredentialProvider, url: string, token: string, key: "check_runs" | "statuses"): Promise<Record<string, unknown> | undefined> {
+    const merged: unknown[] = [];
+    let total: unknown;
+    for (let page = 1; page <= BASE_CHECKS_MAX / 100; page += 1) {
+      const answer = await provider.trackingJson(`${url}${url.includes("?") ? "&" : "?"}per_page=100&page=${String(page)}`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
+      const list = (answer.body as Record<string, unknown> | undefined)?.[key];
+      if (answer.status !== 200 || answer.tooLarge === true || !Array.isArray(list)) return undefined;
+      total = (answer.body as Record<string, unknown>)["total_count"];
+      merged.push(...(list as unknown[]));
+      if (list.length < 100 || (typeof total === "number" && merged.length >= total)) break;
+    }
+    return key === "check_runs" ? { check_runs: merged, total_count: total } : { statuses: merged, total_count: total };
   }
 
   /**

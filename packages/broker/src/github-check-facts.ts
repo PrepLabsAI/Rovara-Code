@@ -5,7 +5,7 @@
 //  - the check names seen on recent pull requests, for the setup screen.
 // An answer that does not fit is refused (undefined, or a throw the caller treats as "not known"), never read as fine.
 import { GITHUB_ACTIONS_APP_ID } from "@agentx/contracts";
-import { cleanName, type PullRequestCheck, type PullRequestCheckConclusion } from "./github-pull-status.js";
+import { cleanName, mergeRequiredChecks, requiredChecksFromProtection, requiredChecksFromRules, rulesetsNotOffered, type PullRequestCheck, type RequiredCheck, type PullRequestCheckConclusion } from "./github-pull-status.js";
 
 const SHA = /^[a-f0-9]{40}$/u;
 /** ISO times as GitHub writes them; anything else is not a time. */
@@ -185,40 +185,68 @@ export const isActionsApp = (appId: number | undefined): boolean => appId === GI
 
 // ---- PR-SYNC-1: how a base branch is doing
 
-type Verdict = "failing" | "pending" | "ok" | "unknown";
-/** A finished check run's conclusion as it counts against a base: a superseded, skipped or neutral run does not; an unfinished one waits; a conclusion not in the list is not known. */
+/** The most check runs (or statuses) read from a base head: five pages of a hundred. A matrix build with more is not read whole. */
+export const BASE_CHECKS_MAX = 500;
+
+type Verdict = "failing" | "pending" | "action_required" | "ok" | "unknown";
+/** A finished check run's conclusion as it counts against a base: a superseded, skipped or neutral run does not; a run that waits for approval is its own word; a conclusion not in the list is not known. */
 const RUN_VERDICTS: Readonly<Record<string, Verdict>> = {
-  failure: "failing", timed_out: "failing", startup_failure: "failing", action_required: "pending", success: "ok", neutral: "ok", skipped: "ok", cancelled: "ok", stale: "ok",
+  failure: "failing", timed_out: "failing", startup_failure: "failing", action_required: "action_required", success: "ok", neutral: "ok", skipped: "ok", cancelled: "ok", stale: "ok",
 };
 const STATUS_VERDICTS: Readonly<Record<string, Verdict>> = { failure: "failing", error: "failing", pending: "pending", success: "ok" };
 
-function runVerdict(value: unknown): Verdict {
+interface Named { name: string | undefined; verdict: Verdict }
+
+function namedRun(value: unknown): Named {
   const run = record(value);
-  if (run === undefined || typeof run["status"] !== "string") return "unknown";
-  return run["status"] !== "completed" ? "pending" : RUN_VERDICTS[String(run["conclusion"])] ?? "unknown";
+  const name = typeof run?.["name"] === "string" ? run["name"] : undefined;
+  if (run === undefined || typeof run["status"] !== "string") return { name, verdict: "unknown" };
+  return { name, verdict: run["status"] !== "completed" ? "pending" : RUN_VERDICTS[String(run["conclusion"])] ?? "unknown" };
 }
-const statusVerdict = (value: unknown): Verdict => STATUS_VERDICTS[String(record(value)?.["state"])] ?? "unknown";
+function namedStatus(value: unknown): Named {
+  const status = record(value);
+  return { name: typeof status?.["context"] === "string" ? status["context"] : undefined, verdict: STATUS_VERDICTS[String(status?.["state"])] ?? "unknown" };
+}
 
 /** The entries of one page of an answer's list, and whether the list is whole (an answer past one page, or not a list at all, is not). */
 function pageOf(body: unknown, key: string): { entries: unknown[]; whole: boolean } {
   const list = record(body)?.[key];
   if (!Array.isArray(list)) return { entries: [], whole: false };
   const total = record(body)?.["total_count"];
-  return { entries: list.slice(0, 100), whole: list.length <= 100 && !(typeof total === "number" && total > list.length) };
+  return { entries: list.slice(0, BASE_CHECKS_MAX), whole: list.length <= BASE_CHECKS_MAX && !(typeof total === "number" && total > list.length) };
 }
 
+/** The worst verdict of a set, worst first: failing, not known, waiting for approval, running, fine. Nothing at all is fine here (the caller says `none`). */
+function worst(verdicts: readonly Verdict[]): Verdict {
+  for (const bad of ["failing", "unknown", "action_required", "pending"] as const) if (verdicts.includes(bad)) return bad;
+  return "ok";
+}
+
+export type BaseChecks = { checks: "passing" | "failing" | "pending" | "action_required" | "none" | "unknown"; basis: "required" | "all" };
+
 /**
- * What the checks on a base branch's head commit say, from `GET commits/{sha}/check-runs` and `GET commits/{sha}/status`. A failed or timed-out run (or a failed status) is `failing` even on a cut list;
- * anything that cannot be read whole is `unknown`; a run still going is `pending`; nothing at all is `none`.
+ * What the checks on a base branch's head commit say, from `GET commits/{sha}/check-runs` (all pages the caller read, merged into one list) and `GET commits/{sha}/status`.
+ * With `required` (the checks the branch requires, from its protection and rulesets) only those count, and a required check no run has reported yet is `pending`; without them every check on the head counts.
+ * A failed or timed-out run (or a failed status) is `failing` even on a cut list; anything that cannot be read whole is `unknown`; a run that waits for someone to approve it is `action_required`; a run still going is `pending`; nothing at all is `none`.
  */
-export function baseChecksOf(checkRuns: unknown, combined: unknown): "passing" | "failing" | "pending" | "none" | "unknown" {
+export function baseChecksOf(checkRuns: unknown, combined: unknown, required?: readonly { name: string }[]): BaseChecks {
   const runs = pageOf(checkRuns, "check_runs");
   const statuses = pageOf(combined, "statuses");
-  const verdicts = [...runs.entries.map(runVerdict), ...statuses.entries.map(statusVerdict)];
-  if (verdicts.includes("failing")) return "failing";
-  if (verdicts.includes("unknown") || !runs.whole || !statuses.whole) return "unknown";
-  if (verdicts.includes("pending")) return "pending";
-  return verdicts.length === 0 ? "none" : "passing";
+  const named = [...runs.entries.map(namedRun), ...statuses.entries.map(namedStatus)];
+  const whole = runs.whole && statuses.whole;
+  if (required !== undefined && required.length > 0) {
+    const verdicts = required.flatMap((entry) => {
+      const found = named.filter((candidate) => candidate.name === entry.name).map((candidate) => candidate.verdict);
+      return found.length > 0 ? [worst(found)] : [whole ? "pending" as const : "unknown" as const];
+    });
+    const verdict = worst(verdicts);
+    return { checks: verdict === "ok" ? "passing" : verdict, basis: "required" };
+  }
+  const verdict = worst(named.map((entry) => entry.verdict));
+  if (verdict === "failing" || verdict === "action_required") return { checks: verdict, basis: "all" };
+  if (verdict === "unknown" || !whole) return { checks: "unknown", basis: "all" };
+  if (verdict === "pending") return { checks: "pending", basis: "all" };
+  return { checks: named.length === 0 ? "none" : "passing", basis: "all" };
 }
 
 /** When the branch's head commit was made, from `GET branches/{branch}` (the committer's date). Undefined when GitHub did not give a time that can be believed. */
@@ -231,4 +259,20 @@ export function branchHeadCommittedAt(branch: unknown): string | undefined {
 export function mergeQueueInRules(rules: unknown): boolean | undefined {
   if (!Array.isArray(rules)) return undefined;
   return rules.some((rule) => record(rule)?.["type"] === "merge_queue");
+}
+
+/**
+ * The checks a base branch requires, from its protection (`GET branches/{branch}`) and its rulesets (`GET rules/branches/{branch}`) taken together, as the pull request status read takes them. Undefined when either answer
+ * cannot be read or does not fit (then which checks are required is not known, and the verdict covers every check); an empty list says the branch requires none.
+ */
+export function requiredOfBase(branch: unknown, rules: { status: number; body: unknown }): RequiredCheck[] | undefined {
+  const found: RequiredCheck[] = [];
+  try {
+    mergeRequiredChecks(found, requiredChecksFromProtection(branch));
+    if (rules.status === 200) mergeRequiredChecks(found, requiredChecksFromRules(rules.body));
+    else if (!rulesetsNotOffered(rules)) return undefined;
+  } catch {
+    return undefined;
+  }
+  return found;
 }
