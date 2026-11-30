@@ -81,12 +81,14 @@ function takenOut(ctx: Context, addedChecks: ReadonlyArray<Sourced>): Set<Source
   return paired;
 }
 
-/** A line the AI wrote, or (against a saved version) ANY line that version does not hold: a person may have taken it out on purpose, so the repository's own files bringing it back is still an edit to review. */
-const newLines = (basis: ReviewBasis, where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>): Sourced[] => surplus(where, ref).filter((line) => basis.base.state === "ok" || copySource(line.source)?.kind === "agent");
+/** EVERY copy of a line beyond what the reference holds, whatever its source (a person may have taken it out on purpose; the AI may have doubled a line the repository's files hold once): each is an edit to review. */
+const newLines = (where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>): Sourced[] => surplus(where, ref);
 
 function added(ctx: Context, area: "install" | "check", line: Sourced): void {
   const reason = ctx.why(line.text);
-  if (copySource(line.source)?.kind === "agent") { ctx.item("added", area, line.text, ENVIRONMENT_REVIEW_WORDS.added(area, clip(line.text), reason), reasonOf(reason)); return; }
+  // The AI wrote it, or it is one more copy of a line the reference already holds (the AI's doing, whatever the copied source says).
+  const another = ctx.reference(area === "check" ? "checks" : "install").some((old) => keyOf(old) === keyOf(line));
+  if (another || copySource(line.source)?.kind === "agent") { ctx.item("added", area, line.text, ENVIRONMENT_REVIEW_WORDS.added(area, clip(line.text), reason), reasonOf(reason)); return; }
   const from = fromOf(line);
   ctx.item("added", area, line.text, ENVIRONMENT_REVIEW_WORDS.addedFrom(area, clip(line.text), fromWords(from), reason), { from, ...reasonOf(reason) });
 }
@@ -99,9 +101,9 @@ export function reviewOf(basis: ReviewBasis): EnvironmentReview | undefined {
   // Everything shown goes through the redactor (a stored line cannot hold a value today; this is the second guard).
   const item: Push = (kind, area, text, words, extra = {}) => { items.push({ kind, area, text: clip(text), ...(extra.before === undefined ? extra : { ...extra, before: clip(extra.before) }), words: redactText(words) }); };
   const ctx: Context = { basis, item, reference, why: (text) => basis.why.get(text) };
-  const addedChecks = newLines(basis, basis.checks, reference("checks"));
+  const addedChecks = newLines(basis.checks, reference("checks"));
   const paired = takenOut(ctx, addedChecks);
-  for (const line of newLines(basis, basis.install, reference("install"))) added(ctx, "install", line);
+  for (const line of newLines(basis.install, reference("install"))) added(ctx, "install", line);
   for (const line of addedChecks) if (!paired.has(line)) added(ctx, "check", line);
   const order = reordered(reference("install"), basis.install);
   if (order !== undefined) item("changed", "install", order.now, ENVIRONMENT_REVIEW_WORDS.reordered, { before: order.before });
