@@ -182,3 +182,53 @@ export function recentPullRequestHeads(list: unknown, max: number): string[] {
 
 /** Whether a check run is a GitHub Actions job (its run attempt can be read). */
 export const isActionsApp = (appId: number | undefined): boolean => appId === GITHUB_ACTIONS_APP_ID;
+
+// ---- PR-SYNC-1: how a base branch is doing
+
+type Verdict = "failing" | "pending" | "ok" | "unknown";
+/** A finished check run's conclusion as it counts against a base: a superseded, skipped or neutral run does not; an unfinished one waits; a conclusion not in the list is not known. */
+const RUN_VERDICTS: Readonly<Record<string, Verdict>> = {
+  failure: "failing", timed_out: "failing", startup_failure: "failing", action_required: "pending", success: "ok", neutral: "ok", skipped: "ok", cancelled: "ok", stale: "ok",
+};
+const STATUS_VERDICTS: Readonly<Record<string, Verdict>> = { failure: "failing", error: "failing", pending: "pending", success: "ok" };
+
+function runVerdict(value: unknown): Verdict {
+  const run = record(value);
+  if (run === undefined || typeof run["status"] !== "string") return "unknown";
+  return run["status"] !== "completed" ? "pending" : RUN_VERDICTS[String(run["conclusion"])] ?? "unknown";
+}
+const statusVerdict = (value: unknown): Verdict => STATUS_VERDICTS[String(record(value)?.["state"])] ?? "unknown";
+
+/** The entries of one page of an answer's list, and whether the list is whole (an answer past one page, or not a list at all, is not). */
+function pageOf(body: unknown, key: string): { entries: unknown[]; whole: boolean } {
+  const list = record(body)?.[key];
+  if (!Array.isArray(list)) return { entries: [], whole: false };
+  const total = record(body)?.["total_count"];
+  return { entries: list.slice(0, 100), whole: list.length <= 100 && !(typeof total === "number" && total > list.length) };
+}
+
+/**
+ * What the checks on a base branch's head commit say, from `GET commits/{sha}/check-runs` and `GET commits/{sha}/status`. A failed or timed-out run (or a failed status) is `failing` even on a cut list;
+ * anything that cannot be read whole is `unknown`; a run still going is `pending`; nothing at all is `none`.
+ */
+export function baseChecksOf(checkRuns: unknown, combined: unknown): "passing" | "failing" | "pending" | "none" | "unknown" {
+  const runs = pageOf(checkRuns, "check_runs");
+  const statuses = pageOf(combined, "statuses");
+  const verdicts = [...runs.entries.map(runVerdict), ...statuses.entries.map(statusVerdict)];
+  if (verdicts.includes("failing")) return "failing";
+  if (verdicts.includes("unknown") || !runs.whole || !statuses.whole) return "unknown";
+  if (verdicts.includes("pending")) return "pending";
+  return verdicts.length === 0 ? "none" : "passing";
+}
+
+/** When the branch's head commit was made, from `GET branches/{branch}` (the committer's date). Undefined when GitHub did not give a time that can be believed. */
+export function branchHeadCommittedAt(branch: unknown): string | undefined {
+  const committer = record(record(record(branch)?.["commit"])?.["commit"])?.["committer"];
+  return time(record(committer)?.["date"]);
+}
+
+/** Whether the rulesets that apply to a branch (`GET rules/branches/{branch}`) include a merge queue. Undefined when the answer is not a list of rules. */
+export function mergeQueueInRules(rules: unknown): boolean | undefined {
+  if (!Array.isArray(rules)) return undefined;
+  return rules.some((rule) => record(rule)?.["type"] === "merge_queue");
+}

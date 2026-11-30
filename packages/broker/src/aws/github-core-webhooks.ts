@@ -72,6 +72,8 @@ const Payload = z.object({
   check_run: z.object({ head_sha: Sha }).passthrough().optional(),
   sha: Sha.optional(),
   state: z.string().max(40).optional(),
+  // PR-SYNC-1: who did it. Only the kind is read: a user is a person's touch, a bot or an app is not.
+  sender: z.unknown().optional(),
 }).passthrough();
 type ParsedPayload = z.infer<typeof Payload>;
 
@@ -123,6 +125,9 @@ const RULES: Record<GithubCoreEvent, Rule> = {
   status: onStatus,
 };
 const hitOf = (event: GithubCoreEvent, payload: ParsedPayload): Hit | "malformed" | undefined => RULES[event](payload);
+
+/** PR-SYNC-1: whether a person (a GitHub user, never a bot or an app) did it. Checks and statuses are machines' events; every other delivery counts when a user sent it. */
+const byPerson = (event: GithubCoreEvent, payload: ParsedPayload): boolean => event !== "check_suite" && event !== "check_run" && event !== "status" && (payload.sender as { type?: unknown } | null | undefined)?.type === "User";
 
 // ---- fairness (memory): one installation's excess is refused before any read
 
@@ -270,7 +275,7 @@ async function release(input: GithubCoreWebhookInput, eventHash: string): Promis
 const numeric = (row: Item, name: string, fallback = 0): number => typeof row[name] === "number" ? row[name] : fallback;
 
 /** The update one hint makes to the row as read: its values, its set clauses, and the condition that the row's `lastHintAt` is still what was read. */
-function hintUpdate(row: Item, now: number, hint: { kind: HintKind; due: readonly DueField[]; pollMs?: number }): { values: Record<string, unknown>; sets: string[]; condition: string } {
+function hintUpdate(row: Item, now: number, hint: { kind: HintKind; due: readonly DueField[]; pollMs?: number; human?: boolean }): { values: Record<string, unknown>; sets: string[]; condition: string } {
   const attempts = numeric(row, "attempts");
   const lastAttemptAt = numeric(row, "lastAttemptAt", typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) || 0 : 0);
   const failureWait = attempts > 0 ? lastAttemptAt + Math.min((hint.pollMs ?? TRACKING_POLL_MS) * attempts, TRACKING_FAILURE_MAX_MS) : 0;
@@ -278,6 +283,8 @@ function hintUpdate(row: Item, now: number, hint: { kind: HintKind; due: readonl
     ":hint": Math.max(numeric(row, "lastHintAt") + 1, now), ":kind": hint.kind, ":tracking": "tracking" };
   const sets = ["nextAttemptAt = :next", "quiet = :zero", "lastHintAt = :hint", "lastHintKind = :kind"];
   for (const field of hint.due) { values[`:${field}`] = Math.max(numeric(row, field), now); sets.push(`${field} = :${field}`); }
+  // PR-SYNC-1: a person's delivery is a touch (only grows), which ends the 3-day idle pause.
+  if (hint.human === true) { values[":humanAt"] = Math.max(numeric(row, "humanAt"), now); sets.push("humanAt = :humanAt"); }
   const prior = row["lastHintAt"];
   if (typeof prior === "number") values[":prior"] = prior;
   return { values, sets, condition: `attribute_exists(pk) AND #kind = :tracking AND ${typeof prior === "number" ? "lastHintAt = :prior" : "attribute_not_exists(lastHintAt)"}` };
@@ -287,7 +294,7 @@ function hintUpdate(row: Item, now: number, hint: { kind: HintKind; due: readonl
  * The hint: makes the task's tracking row due sooner, and nothing else. Monotonic (`lastHintAt` and the due fields only grow, each hint at least 1 ms after the last, so a pass that read the row earlier
  * keeps the hint); coalescing (no per-task cap that skips a write: a compare-and-set on `lastHintAt`, retried, so two hints at once both land); a failing row is not made due before its failure wait is over.
  */
-export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "documentClient" | "tableName">, taskId: string, now: number, hint: { kind: HintKind; due: readonly DueField[]; pollMs?: number }): Promise<"woken" | "coalesced" | "no_row"> {
+export async function hintTrackingRow(input: Pick<GithubCoreWebhookInput, "documentClient" | "tableName">, taskId: string, now: number, hint: { kind: HintKind; due: readonly DueField[]; pollMs?: number; human?: boolean }): Promise<"woken" | "coalesced" | "no_row"> {
   const key = recoveryRowKey(taskId);
   for (let attempt = 0; attempt < HINT_ATTEMPTS; attempt += 1) {
     const row = await get(input, key);
@@ -334,7 +341,7 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
   }
   let wake: "woken" | "coalesced" | "no_row";
   try {
-    wake = await hintTrackingRow(input, mapped.taskId, input.now(), { kind: hit.kind, due: hit.due });
+    wake = await hintTrackingRow(input, mapped.taskId, input.now(), { kind: hit.kind, due: hit.due, ...(byPerson(input.eventName, parsed.data) ? { human: true } : {}) });
   } catch (error) {
     await release(input, eventHash);
     throw error;

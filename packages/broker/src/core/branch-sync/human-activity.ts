@@ -1,0 +1,58 @@
+// PR-SYNC-1: when a PERSON last touched a pull request, kept as the `humanAt` field (ms, only grows) of the task's tracking row. A comment, a review, a push, or opening the task page counts; a bot never does.
+// Written by: a GitHub delivery whose sender is a user (aws/github-core-webhooks.ts), the Merge press and the task page (services/merge-tracking.ts), and the tracking pass for a person's review it reads.
+// Read by the pass for the 3-day idle pause (sync-rules.ts). A task with no touch recorded is seeded with "now" the first time the pass needs it, so nothing is paused the moment this ships.
+import { change, when, type DocumentStore, type ReviewState } from "@agentx/contracts";
+import { recoveryRowKey } from "../merge/store.js";
+
+type Store = Pick<DocumentStore, "get" | "update">;
+
+/** Records a person's touch. Monotonic: an older time never replaces a newer one. Best effort: a store that fails leaves the pull request looking as idle as it was. */
+export async function touchHumanActivity(store: Store, taskId: string, at: number): Promise<void> {
+  const key = recoveryRowKey(taskId);
+  try {
+    const row = await store.get(key);
+    if (row === undefined || row["kind"] !== "tracking") return;
+    const prior = typeof row["humanAt"] === "number" ? row["humanAt"] : undefined;
+    if (prior !== undefined && prior >= at) return;
+    await store.update({ key, ops: [change.set("humanAt", at)], condition: when.and(when.present(), when.eq("kind", "tracking"), prior === undefined ? when.notExists("humanAt") : when.eq("humanAt", prior)) });
+  } catch { /* best effort: the next touch or the pass's own seed fills it */ }
+}
+
+/** The reviews a pass has read, as far as a touch is judged by them. */
+export type PersonReviews = ReadonlyArray<{ accountType: string; state: ReviewState; submittedAt: string }>;
+
+/** The latest review a person (never a bot) submitted, in ms. A review that is only pending is not a touch. */
+export function latestPersonReviewAt(reviews: PersonReviews): number | undefined {
+  let latest: number | undefined;
+  for (const review of reviews) {
+    if (review.accountType !== "person" || review.state === "PENDING") continue;
+    const at = Date.parse(review.submittedAt);
+    if (Number.isFinite(at) && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
+}
+
+/**
+ * When a person last touched the pull request: the later of the row's record and a review the pass has read. None recorded yet: the row is seeded with `now` (a task seen for the first time counts as touched now,
+ * so it pauses 3 days after Rovara first looks, never at once; an older review does not make it idle). A row that is not there or a read that fails reads as not known (undefined), which is never idle.
+ */
+export async function readHumanActivity(store: Store, taskId: string, reviews: PersonReviews, now: number): Promise<number | undefined> {
+  let recorded: number | undefined;
+  try {
+    const row = await store.get(recoveryRowKey(taskId));
+    // No tracking row (or a store that fails): there is nowhere to start a clock, so it is not known, which is never idle.
+    if (row === undefined || row["kind"] !== "tracking") return undefined;
+    recorded = typeof row["humanAt"] === "number" ? row["humanAt"] : undefined;
+  } catch {
+    return undefined;
+  }
+  // Seeded at the first sight whatever the reviews say: a review from before this was looked at is not "a touch 3 days ago, so paused now" but old news; the clock starts when Rovara first needed it.
+  if (recorded === undefined) {
+    await touchHumanActivity(store, taskId, now);
+    recorded = now;
+  }
+  const reviewed = latestPersonReviewAt(reviews);
+  if (reviewed === undefined || reviewed <= recorded) return recorded;
+  await touchHumanActivity(store, taskId, reviewed);
+  return reviewed;
+}

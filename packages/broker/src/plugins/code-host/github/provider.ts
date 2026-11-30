@@ -193,6 +193,8 @@ export interface GitHubCodeHostProvider {
   getCheckRunFacts?(repositoryUrl: string, checkRunId: string, scope: GitHubTokenScope, budget?: ReadBudget, options?: { actionsJob?: boolean }): Promise<CheckRunFacts | undefined>;
   /** TE-E0 option A: the latest run of a named check on a commit or a branch's head. */
   getLatestCheckRun?(repositoryUrl: string, at: { revision: string } | { branch: string }, check: { name: string; appId?: number | undefined }, scope: GitHubTokenScope, budget?: ReadBudget): Promise<LatestCheckRun | undefined>;
+  /** PR-SYNC-1 (optional): how a base branch is doing: its head, when it was committed, the verdict of its checks, and whether a ruleset puts it behind a merge queue. Throws when not known. */
+  getBaseBranchState?(repositoryUrl: string, branch: string, scope: GitHubTokenScope, budget?: ReadBudget): Promise<{ headRevision: string; committedAt?: string; checks: "passing" | "failing" | "pending" | "none" | "unknown"; mergeQueue?: boolean }>;
   /** TE-E0 option B: the per-test report files of one GitHub Actions workflow run. */
   getRunReportFiles?(repositoryUrl: string, workflowRunId: string, scope: GitHubTokenScope, budget?: ReadBudget, options?: { since?: string }): Promise<{ kind: "read"; files: Array<{ name: string; text: string }> } | { kind: "none" } | { kind: "unreadable" } | { kind: "ambiguous" }>;
   /** TE-E0 option A, setup: the check names seen on recent pull requests. */

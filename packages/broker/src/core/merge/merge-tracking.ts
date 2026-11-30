@@ -46,6 +46,7 @@ import {
   MERGE_ACTION_ORDER, type FailingCheck, type MergeActionContext, type MergeActionDecider, type MergeActionRequest, type MergeActionSlot, type MergeDispatchKind, type RegisterMergeActionDecider,
 } from "../branch-sync/merge-action.js";
 import { noteBranchHead } from "../branch-sync/branch-writers.js";
+import { branchSyncFacts } from "../branch-sync/sync-facts.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 import { judgeProofHold, type ProofHoldSource } from "./proof-hold.js";
 import { ownCheckSourceOf, readVerdict, stopSummaryChecks, syncSummaryCheck, type SummaryCheckSource } from "./summary-check.js";
@@ -970,12 +971,15 @@ async function trackOne(
     const ciWaitsFor = deciding.ci === "failing" ? await providersWaitingFor(deps, task, pullRequest.repositoryId) : [];
     if (ciWaitsFor.length > 0) noteCiWaits(deps, task, pullRequest.number, status.headRevision);
     let ranOut = false;
+    // PR-SYNC-1: what the branch-sync rules need beyond the item (lazy readers; nothing for a branch that is neither behind nor conflicted).
+    const syncFacts = await branchSyncFacts({ store: deps.store, orgId: task.orgId, taskId: task.taskId, repositoryKey, repository: { url }, branch: deciding.branch, baseBranch: deciding.baseBranch, codeHost, scope, budget, reviews: status.reviews, now });
     const decision = await nextMergeAction(deciding, task.workflow, bound.autonomy, now, {
       ...(ciWaitsFor.length === 0 ? {} : { ciWaitsFor }),
       ...(deps.store.ttlAttribute === undefined ? {} : { ttlAttribute: deps.store.ttlAttribute }), orgId: task.orgId, taskId: task.taskId, ...(task.sessionId === undefined ? {} : { sessionId: task.sessionId }),
       repositoryId: pullRequest.repositoryId, pullRequestNumber: pullRequest.number, pullRequestUrl: pullRequest.url, headSha: status.headRevision,
       failing: pipeline === undefined ? ci.failingDetails : pipeline.failing(ci.failingDetails), ...(pipeline?.decision === undefined ? {} : { marked: pipeline.decision }),
       behindRequired: status.mergeableState === "behind",
+      ...syncFacts,
       ...(readLog === undefined ? {} : { readJobLog: readLog }),
       ...(deps.log === undefined ? {} : { log: (event: string, fields: Record<string, unknown>) => deps.log?.(event, fields) }),
       standingOf: (login, repositoryId) => standingOn(repositoryId, login),

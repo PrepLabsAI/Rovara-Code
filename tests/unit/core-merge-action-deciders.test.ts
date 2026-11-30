@@ -2,7 +2,7 @@
 // the milestones), committed by the tracking pass (lane L7a) with the task-flow core's dispatch row (L6a) and the notifications module's milestone rows (L6b).
 import { describe, expect, it } from "vitest";
 import {
-  BRANCH_SYNCS_PER_DAY_MAX, CI_FAILED_JOBS_MAX, CI_FIX_ROUNDS_MAX, CI_OUTPUT_BLOCK_HEADER, WorkflowSnapshotSchema, branchConflictAskMessage, branchConflictStopMessage, ciFixAskMessage, ciFixStopMessage,
+  BRANCH_SYNCS_PER_DAY_MAX, CI_FAILED_JOBS_MAX, type BaseBranchState, CI_FIX_ROUNDS_MAX, CI_OUTPUT_BLOCK_HEADER, WorkflowSnapshotSchema, branchConflictAskMessage, branchConflictStopMessage, ciFixAskMessage, ciFixStopMessage,
   createCandidateManifest, createWorkflowSnapshot, type MergeTrackingItem, type OrgId, type WorkflowProgram, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -40,8 +40,11 @@ const item = (overrides: Partial<MergeTrackingItem> = {}): MergeTrackingItem => 
   syncs: { day: "2026-10-25", count: 0 }, decisionDigest: "d".repeat(64), observedAt: at, ...overrides,
 });
 
+const GREEN_BASE: BaseBranchState = { headRevision: "f".repeat(40), committedAt: new Date(NOW - 3_600_000).toISOString(), checks: "passing", mergeQueue: false };
 const context = (overrides: Partial<MergeActionContext> = {}): MergeActionContext => ({
-  orgId: ORG, taskId: TASK, sessionId: "ses_aaaaaaaaaaaaaaaaaaaa", repositoryId: "payments", pullRequestNumber: 7, pullRequestUrl: PULL_REQUEST.url, headSha: HEAD_A, failing: [], behindRequired: true, ...overrides,
+  orgId: ORG, taskId: TASK, sessionId: "ses_aaaaaaaaaaaaaaaaaaaa", repositoryId: "payments", pullRequestNumber: 7, pullRequestUrl: PULL_REQUEST.url, headSha: HEAD_A, failing: [], behindRequired: true,
+  // PR-SYNC-1: the rules read these only when a sync is about to start; the default is a green, quiet base and a pull request a person touched a minute ago.
+  humanActivityAt: NOW - 60_000, readBase: async () => GREEN_BASE, countRunningSyncs: async () => 0, repositoryKey: "github:acme/payments", ...overrides,
 });
 const input = (overrides: Partial<MergeActionInput> & { itemOverrides?: Partial<MergeTrackingItem>; ctx?: Partial<MergeActionContext> } = {}): MergeActionInput => ({
   item: item(overrides.itemOverrides), workflow: overrides.workflow ?? waiting(), autonomy: overrides.autonomy ?? "prepare", now: NOW, context: context(overrides.ctx), ...("context" in overrides ? { context: overrides.context } : {}),
@@ -49,31 +52,31 @@ const input = (overrides: Partial<MergeActionInput> & { itemOverrides?: Partial<
 
 describe("the sync slot", () => {
 
-  it("does nothing without an approval, with a base that does not require it, when the day's merges are used up, or with the agent set to suggest", () => {
-    expect(syncDecider(input({ itemOverrides: { review: "requested", approval: undefined } }))).toBeUndefined();
-    expect(syncDecider(input({ ctx: { behindRequired: false } }))).toBeUndefined();
-    expect(syncDecider(input({ itemOverrides: { syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } } }))).toBeUndefined();
-    expect(syncDecider(input({ autonomy: "suggest" }))).toBeUndefined();
-    expect(syncDecider(input({ context: undefined }))).toBeUndefined();
+  it("does nothing without an approval, with a base that does not require it, when the day's merges are used up, or with the agent set to suggest", async () => {
+    expect(await syncDecider(input({ itemOverrides: { review: "requested", approval: undefined } }))).toBeUndefined();
+    expect(await syncDecider(input({ ctx: { behindRequired: false } }))).toBeUndefined();
+    expect(await syncDecider(input({ itemOverrides: { syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } } }))).toBeUndefined();
+    expect(await syncDecider(input({ autonomy: "suggest" }))).toBeUndefined();
+    expect(await syncDecider(input({ context: undefined }))).toBeUndefined();
   });
 
-  it("waits for a head the workflow has not recorded yet, and uses no merge of the day on it", () => {
-    expect(syncDecider(input({ ctx: { headSha: "c".repeat(40) } }))).toBeUndefined();
+  it("waits for a head the workflow has not recorded yet, and uses no merge of the day on it", async () => {
+    expect(await syncDecider(input({ ctx: { headSha: "c".repeat(40) } }))).toBeUndefined();
   });
 
-  it("does not start while another action holds the task, or a merge is under way", () => {
-    const busy = syncDecider(input())!.workflow;
-    expect(syncDecider(input({ workflow: busy }))).toBeUndefined();
+  it("does not start while another action holds the task, or a merge is under way", async () => {
+    const busy = (await syncDecider(input()))!.workflow;
+    expect(await syncDecider(input({ workflow: busy }))).toBeUndefined();
   });
 
-  it("does not try a head the merge gave up on, nor one whose last failure's delay is not over; a new head starts from none", () => {
+  it("does not try a head the merge gave up on, nor one whose last failure's delay is not over; a new head starts from none", async () => {
     const gaveUp = waiting({ syncFailures: { headSha: HEAD_A, count: 2 } });
-    expect(syncDecider(input({ workflow: gaveUp }))).toBeUndefined();
+    expect(await syncDecider(input({ workflow: gaveUp }))).toBeUndefined();
     const delayed = waiting({ syncFailures: { headSha: HEAD_A, count: 1, retryAfter: new Date(NOW + 60_000).toISOString() } });
-    expect(syncDecider(input({ workflow: delayed }))).toBeUndefined();
+    expect(await syncDecider(input({ workflow: delayed }))).toBeUndefined();
     const over = waiting({ syncFailures: { headSha: HEAD_A, count: 1, retryAfter: new Date(NOW - 1).toISOString() } });
-    expect(syncDecider(input({ workflow: over }))).toBeDefined();
-    expect(syncDecider(input({ workflow: waiting({ syncFailures: { headSha: "9".repeat(40), count: 2 } }) }))).toBeDefined();
+    expect(await syncDecider(input({ workflow: over }))).toBeDefined();
+    expect(await syncDecider(input({ workflow: waiting({ syncFailures: { headSha: "9".repeat(40), count: 2 } }) }))).toBeDefined();
   });
 });
 
@@ -88,35 +91,35 @@ describe("a task whose changes need browser or API checks (decision 70(c))", () 
       : { ...digests, required, currentGroupRunIds: [], resultRefs: [] },
   });
 
-  it("is not brought up to date by Rovara: its merged code could not be checked again, while the same task without that need is", () => {
-    expect(syncDecider(input({ workflow: withE2E(true) })), "e2e required").toBeUndefined();
-    expect(syncDecider(input({ workflow: withE2E(false) }))?.slot, "e2e recorded, not required").toBe("sync");
-    expect(syncDecider(input())?.slot, "no e2e").toBe("sync");
+  it("is not brought up to date by Rovara: its merged code could not be checked again, while the same task without that need is", async () => {
+    expect(await syncDecider(input({ workflow: withE2E(true) })), "e2e required").toBeUndefined();
+    expect((await syncDecider(input({ workflow: withE2E(false) })))?.slot, "e2e recorded, not required").toBe("sync");
+    expect((await syncDecider(input()))?.slot, "no e2e").toBe("sync");
   });
 });
 
 describe("the conflict slot", () => {
   const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
 
-  it("two conflict rounds that did not help stop with the exact text and a stuck milestone, and start no machine", () => {
+  it("two conflict rounds that did not help stop with the exact text and a stuck milestone, and start no machine", async () => {
     const used = waiting({ fixRounds: { ci: 0, conflict: 2, feedbackAuto: 0 } });
-    const request = conflictDecider(input({ itemOverrides: { ...conflicted, syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }, workflow: used }))!;
+    const request = (await conflictDecider(input({ itemOverrides: { ...conflicted, syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } }, workflow: used })))!;
     expect(request.dispatch).toBeUndefined();
     expect(request.syncs).toBeUndefined();
     expect(request.workflow).toMatchObject({ state: "BLOCKED", blockReason: branchConflictStopMessage("main") });
     expect(request.milestones).toEqual([{ n: request.workflow.revision, milestone: { kind: "stuck", orgId: ORG, taskId: TASK, sessionId: "ses_aaaaaaaaaaaaaaaaaaaa", at, text: branchConflictStopMessage("main"), pullRequests: [{ repository: "payments", number: 7, url: PULL_REQUEST.url }] } }]);
   });
 
-  it("with the agent set to suggest, a conflict is asked about before any machine or paid round; a go-ahead for this head lets it go on", () => {
-    const asked = conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest" }))!;
+  it("with the agent set to suggest, a conflict is asked about before any machine or paid round; a go-ahead for this head lets it go on", async () => {
+    const asked = (await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest" })))!;
     expect(asked.workflow).toMatchObject({ state: "BLOCKED", blockReason: branchConflictAskMessage("main") });
     expect(asked.dispatch).toBeUndefined();
-    const approved = conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", workflow: waiting({ conflictApproved: [HEAD_A] }) }))!;
+    const approved = (await conflictDecider(input({ itemOverrides: conflicted, autonomy: "suggest", workflow: waiting({ conflictApproved: [HEAD_A] }) })))!;
     expect(approved.dispatch).toMatchObject({ kind: "SYNC" });
   });
 
-  it("waits when the day's merges are used up, and is not stopped for it", () => {
-    expect(conflictDecider(input({ itemOverrides: { ...conflicted, syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } } }))).toBeUndefined();
+  it("waits when the day's merges are used up, and is not stopped for it", async () => {
+    expect(await conflictDecider(input({ itemOverrides: { ...conflicted, syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } } }))).toBeUndefined();
   });
 });
 
@@ -182,7 +185,7 @@ describe("the CI slot", () => {
     expect(custom.item["indexExpiresAt"]).toBeUndefined();
   });
 
-  it("uses the all-zero digest where the task has no candidate yet", () => {
+  it("uses the all-zero digest where the task has no candidate yet", async () => {
     expect(WORKFLOW_NO_CANDIDATE_DIGEST).toBe("0".repeat(64));
   });
 });
@@ -193,7 +196,7 @@ describe("filling the slots", () => {
     return { slots, register: (slot: MergeActionSlot, decide: MergeActionDecider) => { if (slots.has(slot)) throw new Error("taken"); slots.set(slot, decide); return () => { slots.delete(slot); }; } };
   }
 
-  it("fills the conflict, ci_fix and sync slots once through the registry it is given, and gives them back", () => {
+  it("fills the conflict, ci_fix and sync slots once through the registry it is given, and gives them back", async () => {
     const { slots, register } = registry();
     installBranchSyncDeciders(register);
     installBranchSyncDeciders(register);
@@ -206,5 +209,100 @@ describe("filling the slots", () => {
     installBranchSyncDeciders(register);
     expect(slots.size).toBe(2);
     uninstallBranchSyncDeciders();
+  });
+});
+
+// ---- PR-SYNC-1: the rules that say "not now" (owner decisions 2026-11-30)
+
+describe("PR-SYNC-1: when a sync may start", () => {
+  const DAY_MS = 86_400_000;
+  const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
+  const base = (over: Partial<BaseBranchState> = {}): MergeActionContext["readBase"] => async () => ({ ...GREEN_BASE, ...over });
+  const logged = (): { log: (event: string, fields: Record<string, unknown>) => void; events: Array<{ event: string; fields: Record<string, unknown> }> } => {
+    const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    return { events, log: (event, fields) => { events.push({ event, fields }); } };
+  };
+
+  it("updates only onto a base whose own checks pass (none at all counts as passing), and says why it did not", async () => {
+    expect((await syncDecider(input({ ctx: { readBase: base({ checks: "none" }) } })))?.slot).toBe("sync");
+    const sink = logged();
+    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), log: sink.log } }))).toBeUndefined();
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]).toMatchObject({ event: "branch_sync.held", fields: { hold: "base_failing", reason: "behind", message: "main is failing its checks." } });
+    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "pending" }) } })), "still running").toBeUndefined();
+    expect(await syncDecider(input({ ctx: { readBase: base({ checks: "unknown" }) } })), "host could not tell").toBeUndefined();
+    expect(await syncDecider(input({ ctx: { readBase: async () => { throw new Error("host down"); } } })), "read failed").toBeUndefined();
+    expect(await syncDecider(input({ ctx: { readBase: async () => undefined } })), "host has no such read").toBeUndefined();
+    expect(await syncDecider(input({ ctx: { readBase: undefined } })), "no reader").toBeUndefined();
+    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ checks: "failing" }) } })), "a conflict is not merged onto a red base either").toBeUndefined();
+  });
+
+  it("a spent read allowance goes up to the pass, never read as a failing base", async () => {
+    const spent = Object.assign(new Error("allowance"), { name: "GithubBudgetExhaustedError" });
+    await expect(syncDecider(input({ ctx: { readBase: async () => { throw spent; } } }))).rejects.toBe(spent);
+  });
+
+  it("skips a branch that is only behind when the base uses a merge queue, but still fixes a conflict", async () => {
+    const sink = logged();
+    expect(await syncDecider(input({ ctx: { readBase: base({ mergeQueue: true }), log: sink.log } }))).toBeUndefined();
+    expect(sink.events[0]?.fields).toMatchObject({ hold: "merge_queue" });
+    expect((await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ mergeQueue: true }) } })))?.slot).toBe("conflict");
+    // A queue the host could not tell about is not a queue.
+    expect((await syncDecider(input({ ctx: { readBase: async () => ({ headRevision: GREEN_BASE.headRevision, checks: "passing" }) } })))?.slot).toBe("sync");
+  });
+
+  it("pauses a pull request nobody touched for 3 days, for both a sync and a conflict, and does nothing about a base it need not read", async () => {
+    let reads = 0;
+    const counted: MergeActionContext["readBase"] = async () => { reads += 1; return GREEN_BASE; };
+    const sink = logged();
+    expect(await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS, readBase: counted, log: sink.log } }))).toBeUndefined();
+    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { humanActivityAt: NOW - 3 * DAY_MS - 1, readBase: counted } }))).toBeUndefined();
+    expect(sink.events[0]?.fields).toMatchObject({ hold: "idle" });
+    expect(reads, "an idle pull request reads nothing about the base").toBe(0);
+    // Just inside the 3 days, and with no touch known (never read as idle), a sync goes ahead.
+    expect((await syncDecider(input({ ctx: { humanActivityAt: NOW - 3 * DAY_MS + 1_000 } })))?.slot).toBe("sync");
+    expect((await syncDecider(input({ ctx: { humanActivityAt: undefined } })))?.slot).toBe("sync");
+  });
+
+  it("waits for 15 quiet minutes on the base before a conflict sync, but never before the sync a person's Merge press needs", async () => {
+    const minutesAgo = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
+    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(14) }) } })), "the base moved 14 minutes ago").toBeUndefined();
+    expect((await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: minutesAgo(15) }) } })))?.slot).toBe("conflict");
+    expect((await conflictDecider(input({ itemOverrides: conflicted, ctx: { readBase: base({ committedAt: undefined }) } })))?.slot, "no commit time: nothing to wait for").toBe("conflict");
+    // The behind sync is the one a person's press asks for: it has no quiet wait.
+    expect((await syncDecider(input({ ctx: { readBase: base({ committedAt: minutesAgo(1) }) } })))?.slot).toBe("sync");
+  });
+
+  it("runs at most 2 updates in a repository, and counts only when one is about to start", async () => {
+    let counts = 0;
+    const running = (n: number): MergeActionContext["countRunningSyncs"] => async () => { counts += 1; return n; };
+    expect(await syncDecider(input({ ctx: { countRunningSyncs: running(2) } }))).toBeUndefined();
+    expect(await conflictDecider(input({ itemOverrides: conflicted, ctx: { countRunningSyncs: running(3) } }))).toBeUndefined();
+    expect((await syncDecider(input({ ctx: { countRunningSyncs: running(1) } })))?.slot).toBe("sync");
+    const before = counts;
+    await syncDecider(input({ ctx: { readBase: base({ checks: "failing" }), countRunningSyncs: running(0) } }));
+    expect(counts, "a red base is held before anything is counted").toBe(before);
+  });
+
+  it("keeps the day's count as a hidden backstop of ten, logged as a bug when it is reached", async () => {
+    const sink = logged();
+    const used = { syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX } };
+    expect(BRANCH_SYNCS_PER_DAY_MAX).toBe(10);
+    expect(await syncDecider(input({ itemOverrides: used, ctx: { log: sink.log } }))).toBeUndefined();
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]).toMatchObject({ event: "branch_sync.backstop_reached", fields: { bug: true, reason: "behind", count: 10 } });
+    const nine = (await syncDecider(input({ itemOverrides: { syncs: { day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX - 1 } } })))!;
+    expect(nine.syncs).toEqual({ day: "2026-10-25", count: BRANCH_SYNCS_PER_DAY_MAX });
+    // A pull request that is not asking for a sync never logs it.
+    const quiet = logged();
+    await syncDecider(input({ itemOverrides: { ...used, review: "requested", approval: undefined }, ctx: { log: quiet.log } }));
+    expect(quiet.events).toEqual([]);
+  });
+
+  it("records where the update runs, in the transaction that starts it", async () => {
+    const request = (await syncDecider(input()))!;
+    expect(request.steps).toHaveLength(1);
+    expect(request.steps[0]).toMatchObject({ kind: "put", item: { orgId: ORG, taskId: TASK, number: 7, syncStartedAt: NOW } });
+    expect((await syncDecider(input({ ctx: { repositoryKey: undefined } })))!.steps).toEqual([]);
   });
 });

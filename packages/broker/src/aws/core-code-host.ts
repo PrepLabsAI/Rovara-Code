@@ -149,6 +149,12 @@ export interface CompanyScopedProviderOptions {
   log?: (entry: Record<string, unknown>) => void;
 }
 
+/** PR-SYNC-1: the optional read of a base branch's state, behind the same company check as every other read (only where the client has it). */
+function scopedBaseBranchState(client: GitHubCodeHostProvider, companyScope: (repositoryUrl: unknown, scope: HostScope) => Promise<{ orgId: OrgId }>): Pick<GitHubCodeHostProvider, "getBaseBranchState"> {
+  const read = client.getBaseBranchState?.bind(client);
+  return read === undefined ? {} : { getBaseBranchState: async (url, branch, scope, budget) => read(url, branch, await companyScope(url, scope), budget) };
+}
+
 /**
  * The App client behind the company rules (see the top of this file). Only the methods named here exist on the result: a method the client gains later is not served until it is
  * added here with its check.
@@ -230,6 +236,7 @@ export function companyScopedGitHubProvider(client: GitHubCodeHostProvider, opti
   if (getCommitChanges !== undefined) scoped.getCommitChanges = async (url, commit, scope, beforePage) => getCommitChanges(url, commit, await companyScope(url, scope), beforePage);
   const getCompareChanges = client.getCompareChanges?.bind(client);
   if (getCompareChanges !== undefined) scoped.getCompareChanges = async (url, base, head, scope, beforePage) => getCompareChanges(url, base, head, await companyScope(url, scope), beforePage);
+  Object.assign(scoped, scopedBaseBranchState(client, companyScope));
   const listPullRequestComments = client.listPullRequestComments?.bind(client);
   if (listPullRequestComments !== undefined) scoped.listPullRequestComments = async (url, number, page, scope, budget) => listPullRequestComments(url, number, page, await companyScope(url, scope), budget);
   const postPullRequestComment = client.postPullRequestComment?.bind(client);

@@ -1,3 +1,4 @@
+import { touchHumanActivity } from "../core/branch-sync/human-activity.js";
 import { readFeedbackReport } from "../core/pr-feedback/validate.js";
 import { installFeedbackDecider } from "../core/pr-feedback/merge-action.js";
 import { sendPrFeedbackReplies } from "../core/pr-feedback/replies.js";
@@ -152,8 +153,11 @@ export async function wakeMergeTracking(store: Pick<TaskFlowDeps["store"], "get"
 }
 
 /** A wake for a person's own action (the Merge press, a branch the press found behind): never delayed by a failing row's wait. Only background wakes (a webhook) respect it. */
-export const wakeMergeTrackingForPerson = (store: Pick<TaskFlowDeps["store"], "get" | "update">, taskId: string, now: number): Promise<void> =>
-  wakeMergeTracking(store, taskId, now, { bypassBackoff: true });
+export const wakeMergeTrackingForPerson = async (store: Pick<TaskFlowDeps["store"], "get" | "update">, taskId: string, now: number): Promise<void> => {
+  // PR-SYNC-1: a person's own action is a touch: it ends the 3-day idle pause of the task's pull requests.
+  await touchHumanActivity(store, taskId, now);
+  await wakeMergeTracking(store, taskId, now, { bypassBackoff: true });
+};
 
 const budgetExhausted = (): Error => {
   const exhausted = new Error("the sweep used its request allowance");

@@ -42,7 +42,14 @@ export const PARALLEL_PARTS_MAX = 3;
 export const CI_FIX_ROUNDS_MAX = 3;
 export const CONFLICT_ROUNDS_MAX = 2;
 export const FEEDBACK_AUTO_ROUNDS_MAX = 3;
-export const BRANCH_SYNCS_PER_DAY_MAX = 4;
+/** A hidden backstop, not a rule (PR-SYNC-1): the real limits are the quiet wait, the green base, the idle pause and the per-repository limit. A pull request that reaches it is a bug, and is logged as one. */
+export const BRANCH_SYNCS_PER_DAY_MAX = 10;
+/** PR-SYNC-1: a pull request nobody has touched for this many days is not updated until a person touches it again (people only: a comment, review, push or opening the task page; bots do not count). */
+export const BRANCH_SYNC_IDLE_DAYS = 3;
+/** PR-SYNC-1: a conflict is merged only once the base branch has had no new commit for this long (never for the sync a person's Merge press asks for). */
+export const BRANCH_SYNC_QUIET_MINUTES = 15;
+/** PR-SYNC-1: at most this many branch updates run at once in one repository, so one merge into the base cannot start a CI storm. */
+export const BRANCH_SYNCS_RUNNING_PER_REPOSITORY_MAX = 2;
 export const CI_FAILED_JOBS_MAX = 5;
 export const CI_LOG_TAIL_LINES = 200;
 export const CI_LOG_BYTES_MAX = 32_768;
@@ -365,6 +372,10 @@ export function branchConflictAskMessage(base: string): string {
 }
 export function isBranchConflictAskReason(reason: string | undefined): boolean {
   return reason !== undefined && (reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX) || reason.startsWith(BRANCH_CONFLICT_ASK_LEGACY_PREFIX));
+}
+/** PR-SYNC-1: the words for a pull request that is not updated because the base branch's own checks fail (the status line of the next step says them; this step logs them). */
+export function baseBranchFailingMessage(base: string): string {
+  return `${ciCheckName(base) || "the base branch"} is failing its checks.`;
 }
 /** How many times a merge of the base may fail on the same head before Rovara stops and tells the owner (instead of trying again every day). */
 export const SYNC_FAILURES_MAX = 2;

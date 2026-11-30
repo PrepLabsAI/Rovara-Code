@@ -16,7 +16,7 @@ import {
 
 export type { PullRequestCheck, PullRequestReview, PullRequestStatus } from "../../../github-pull-status.js";
 import { ARTIFACT_ZIP_BYTES_MAX, ZIP_REPORTS_TOTAL_BYTES_MAX, ZIP_REPORT_FILES_MAX, zipReports } from "../../../core/ci-evidence/zip.js";
-import { addSeenCheckNames, latestCheckRunOf, latestStatusOf, parseCheckRunFacts, recentPullRequestHeads, type CheckRunFacts, type LatestCheckRun, type SeenCheckName } from "../../../github-check-facts.js";
+import { addSeenCheckNames, baseChecksOf, branchHeadCommittedAt, latestCheckRunOf, latestStatusOf, mergeQueueInRules, parseCheckRunFacts, recentPullRequestHeads, type CheckRunFacts, type LatestCheckRun, type SeenCheckName } from "../../../github-check-facts.js";
 export type { CheckRunFacts, LatestCheckRun, SeenCheckName } from "../../../github-check-facts.js";
 
 /** TE-E0 option A, setup: how many recently updated pull requests' heads the check-name listing reads. */
@@ -1515,6 +1515,32 @@ export class GitHubAppCredentialProvider {
     if (statuses.status === 404 || statuses.status === 422) return undefined;
     if (statuses.status !== 200 || statuses.tooLarge === true) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub commit status lookup failed with HTTP ${statuses.status}`);
     try { return latestStatusOf(statuses.body, wanted); } catch { return unreadable(); }
+  }
+
+  /**
+   * PR-SYNC-1: how a base branch is doing, from reads the App already has (`contents`, `checks`, `statuses` at read): its head commit and when it was made (`GET branches/{branch}`), the verdict of every check run and commit status
+   * on that commit, and whether a ruleset puts the branch behind a merge queue (`GET rules/branches/{branch}`; a queue set up through classic branch protection only is not shown by REST, so it reads as no queue). A branch that
+   * does not exist, or an answer that does not fit, throws: the caller reads that as "not known", never as a pass. The checks are read at the one commit found.
+   */
+  async getBaseBranchState(repositoryUrl: string, branch: string, scope: GitHubTokenScope, budget?: GithubMergeReadBudget): Promise<{ headRevision: string; committedAt?: string; checks: "passing" | "failing" | "pending" | "none" | "unknown"; mergeQueue?: boolean }> {
+    if (!GitBranchNameSchema.safeParse(branch).success) throw agentXError("CONFIG_INVALID", "branch name is invalid");
+    const provider = this.trackingProvider(budget);
+    const repository = await provider.installed(parseGitHubRepository(repositoryUrl), scope);
+    const root = `https://api.github.com/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
+    const token = await provider.createInstallationToken(repository, CHECK_READ_PERMISSIONS, scope);
+    const path = branch.split("/").map(encodeURIComponent).join("/");
+    const read = await provider.trackingJson(`${root}/branches/${path}`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
+    const sha = (read.body as { commit?: { sha?: unknown } } | undefined)?.commit?.sha;
+    if (read.status !== 200 || read.tooLarge === true || typeof sha !== "string" || !/^[a-f0-9]{40}$/u.test(sha)) throw agentXError("RUNTIME_UNAVAILABLE", `GitHub branch lookup failed with HTTP ${read.status}`);
+    const committedAt = branchHeadCommittedAt(read.body);
+    const runs = await provider.trackingJson(`${root}/commits/${sha}/check-runs?filter=latest&per_page=100`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
+    const statuses = await provider.trackingJson(`${root}/commits/${sha}/status?per_page=100`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
+    const readable = (answer: { status: number; tooLarge?: true }): boolean => answer.status === 200 && answer.tooLarge !== true;
+    // A read that failed is not "no checks": it is not known.
+    const checks = !readable(runs) || !readable(statuses) ? "unknown" as const : baseChecksOf(runs.body, statuses.body);
+    const rules = await provider.trackingJson(`${root}/rules/branches/${path}`, token, { rateLimit: true, maxBytes: CHECK_LIST_MAX_BYTES });
+    const mergeQueue = rules.status === 200 && rules.tooLarge !== true ? mergeQueueInRules(rules.body) : rulesetsNotOffered(rules) ? false : undefined;
+    return { headRevision: sha, ...(committedAt === undefined ? {} : { committedAt }), checks, ...(mergeQueue === undefined ? {} : { mergeQueue }) };
   }
 
   /**

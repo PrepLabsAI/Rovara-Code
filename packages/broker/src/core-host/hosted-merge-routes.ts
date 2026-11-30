@@ -76,6 +76,8 @@ export interface HostedMergeWiring {
   merge(audit: AuditSink): MergeDependencies;
   /** Makes the task's tracking row due now (`wakeMergeTracking`), after a merge. Best effort. */
   afterMerge(taskId: string): Promise<void>;
+  /** PR-SYNC-1: a person opened the task page (the readiness read): a touch that ends the 3-day idle pause of its pull requests. Best effort; absent: nothing is recorded. */
+  touch?(taskId: string): Promise<void>;
 }
 
 export interface HostedMergeInput {
@@ -238,6 +240,7 @@ export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerR
     if (wiring === undefined) throw agentXError("NOT_FOUND", HOSTED_MERGE_WORDS.notSetUp);
     const { task, may } = await standingOf(input, wiring, taskId);
     if (!pressing) {
+      await wiring.touch?.(taskId).catch(() => undefined);
       const pullRequests = openPullRequestsOf(task);
       if (may === undefined) return json(200, { mayMerge: false, ready: false, pullRequests });
       const view = await readinessView(input, depsOf(wiring, input.audit), task);

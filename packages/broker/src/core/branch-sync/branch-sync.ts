@@ -5,11 +5,14 @@
 // - GitHub says it is behind a base that requires up-to-date branches, and a person's approval counts (the sync slot): a clean merge keeps that approval under the conditions of owner decision 4
 //   (the merge was clean, Rovara's checks passed on the merged head, the repository's CI passes on it, and GitHub still shows the approval; the last two are Task 19's to check at the press);
 // - just before a person presses Merge (Task 19 asks for it).
+// PR-SYNC-1 (owner decisions 2026-11-30): beside "is a merge needed" sit the rules of sync-rules.ts that say "not now": only onto a base whose checks pass, a merge queue leaves a merely-behind branch alone, a pull request nobody
+// touched for 3 days is paused, a conflict waits for 15 quiet minutes on the base, at most 2 merges run in a repository; the day's count is only a hidden backstop (reaching it is logged as a bug).
 // A merge is pushed only to the task's own branch, on the head Rovara recorded (a person's push wins), by the existing maintain path. With the agent set to `suggest` Rovara changes nothing on its own, a merge
 // of the base included. This file holds the decisions, the plan of what a finished merge is, and the slots' deciders; the broker does the reads and the writes.
 import {
   BRANCH_SYNCS_PER_DAY_MAX,
   BRANCH_WORKFLOW_FILES_MESSAGE,
+  baseBranchFailingMessage,
   branchConflictAskMessage,
   branchSyncGiveUpMessage,
   SYNC_FAILURES_MAX,
@@ -33,7 +36,8 @@ import {
   type WorkflowSnapshot,
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
-import { WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
+import { HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
+import { baseFactsOf, holdOnSync, isIdle, runningSyncItem, type BaseFacts, type SyncHold } from "./sync-rules.js";
 
 // ---- the day's count
 
@@ -270,17 +274,62 @@ function begin(input: MergeActionInput, reason: BranchSyncReason): MergeActionRe
     throw error;
   }
   return {
-    slot: reason === "conflict" ? "conflict" : "sync", workflow: next, syncs: bumpSyncs(item.syncs, input.now), steps: [],
+    slot: reason === "conflict" ? "conflict" : "sync", workflow: next, syncs: bumpSyncs(item.syncs, input.now),
+    // The index the per-repository limit counts by: this task's update is running here (the marker on its workflow is what is believed; this row only says where to look).
+    steps: context.repositoryKey === undefined ? [] : [runningSyncItem({ orgId: context.orgId, repositoryKey: context.repositoryKey, taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, now: input.now, ttlAttribute: context.ttlAttribute })],
     milestones: [{ n: next.revision, milestone: { ...milestone(context, at, `Updating the branch with ${redactText(item.baseBranch).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 80)}.`), kind: "fixing" } }],
     dispatch: { kind: "SYNC", workflowRevision: next.revision, candidateDigest: next.candidate?.digest ?? WORKFLOW_NO_CANDIDATE_DIGEST, at },
   };
 }
 
+/** A fact read for the rules: a read that fails is "not known" (`fallback`), except a spent allowance, which is the pass's to retry. */
+async function softly<T>(read: (() => Promise<T>) | undefined, fallback: T): Promise<T> {
+  if (read === undefined) return fallback;
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof Error && (error.name === TRACKING_REQUEST_CAP_ERROR_NAME || error.name === HOST_BUDGET_EXHAUSTED_ERROR_NAME)) throw error;
+    return fallback;
+  }
+}
+
+/**
+ * PR-SYNC-1: whether a merge of the base may start NOW. The facts are read only here, after the pure decision said a merge is needed (a quiet pass reads nothing more). A hold is logged and is not an error: the next
+ * pass decides again. The day's count is the hidden backstop: reaching it is a bug, logged as one.
+ */
+async function held(input: MergeActionInput, reason: BranchSyncReason): Promise<boolean> {
+  const { context } = input;
+  if (context === undefined) return true;
+  if (syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) {
+    context.log?.("branch_sync.backstop_reached", { bug: true, taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason, count: input.item.syncs.count });
+    return true;
+  }
+  // The cheapest fact first: a pull request nobody touched needs no read of the base, and a base that is not fine needs no count of the repository's running updates.
+  const common = { reason, now: input.now, activityAt: context.humanActivityAt };
+  let hold: SyncHold | undefined = isIdle(context.humanActivityAt, input.now) ? "idle" : undefined;
+  let base: BaseFacts | undefined;
+  if (hold === undefined) {
+    base = baseFactsOf(await softly(context.readBase, undefined));
+    hold = holdOnSync({ ...common, base, runningInRepository: 0 });
+  }
+  if (hold === undefined) hold = holdOnSync({ ...common, base, runningInRepository: await softly(context.countRunningSyncs, 0) });
+  if (hold === undefined) return false;
+  context.log?.("branch_sync.held", {
+    taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason, hold,
+    ...(hold === "base_failing" ? { message: baseBranchFailingMessage(input.item.baseBranch) } : {}),
+  });
+  return true;
+}
+
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
-export function conflictDecider(input: MergeActionInput): MergeActionRequest | undefined {
+export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
   const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now });
-  if (decision === "none") return undefined;
-  if (decision === "sync") return begin(input, "conflict");
+  if (decision === "none") {
+    // The day's count reads "none" for a used-up day too: that is the backstop, and it is said.
+    if (input.item.branch === "conflicted" && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await held(input, "conflict");
+    return undefined;
+  }
+  if (decision === "sync") return await held(input, "conflict") ? undefined : begin(input, "conflict");
   const { context } = input;
   if (context === undefined) return undefined;
   const at = iso(input.now);
@@ -289,12 +338,17 @@ export function conflictDecider(input: MergeActionInput): MergeActionRequest | u
 }
 
 /** The sync slot: a merge of the base into a branch that is behind it, where a base that requires it and a counted approval make it needed. */
-export function syncDecider(input: MergeActionInput): MergeActionRequest | undefined {
+export async function syncDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
   // A task whose changes need browser or API checks is not brought up to date by Rovara: the merged code is a new candidate that must pass those checks again, and the merge worker exports no
   // source for them. The branch stays behind; merge tracking says so and the person updates it on the code host (or sends the task back). A merge for a conflict still runs: its fix goes through coding, which exports its source.
   if (input.workflow.e2e?.required === true) return undefined;
   const decision = decideBranchSync({ item: input.item, behindRequired: input.context?.behindRequired === true, now: input.now });
-  return decision === "sync" && input.autonomy !== "suggest" ? begin(input, "behind") : undefined;
+  if (input.autonomy === "suggest") return undefined;
+  if (decision === "none") {
+    if (input.item.branch === "behind" && input.context?.behindRequired === true && input.item.review === "approved" && input.item.approval !== undefined && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await held(input, "behind");
+    return undefined;
+  }
+  return await held(input, "behind") ? undefined : begin(input, "behind");
 }
 
 let installed: Array<() => void> | undefined;
