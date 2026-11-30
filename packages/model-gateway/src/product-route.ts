@@ -21,7 +21,7 @@ import { parseBedrockConnect, type BedrockConnection } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS, type BedrockSessionSource } from "./bedrock-byo-sessions.js";
 import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrockUsageKind, guardBedrockProduct, parseBedrockProductPath, PRODUCT_BEDROCK_FEATURE, PRODUCT_BEDROCK_MODEL_NOT_ENABLED, PRODUCT_BEDROCK_NOT_CONNECTED, PRODUCT_BEDROCK_QUOTA, PRODUCT_BEDROCK_REFUSED, PRODUCT_BEDROCK_THROTTLED, type BedrockFamily, type BedrockProductPath } from "./product-bedrock.js";
 import { NotSentError } from "./provider.js";
-import { mountedWires, productWireOf, type ProductWire, type ProductWireTransports } from "./product-wires.js";
+import { mountedWires, productWireOf, PRODUCT_WIRES, type ProductWire, type ProductWireTransports } from "./product-wires.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
 
 /** What the route needs from the product key store (ProductKeyStore implements it). */
@@ -172,10 +172,10 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   const bedrockOn = options.bedrock !== undefined;
   const wires = mountedWires(options.transports, options.openRouter);
   /**
-   * The providers an eval STAGE can run on: "connected" for the stage hold. The plain-token wires are left out until S3 gives them eval rows: their calls
-   * are 404 under a stage scope, so a project with only such a key must not open (and hold budget for) a stage nothing can use.
+   * The providers an eval STAGE can run on: "connected" for the stage hold. A plain-token wire counts once it is mounted (PRODUCT-AI S3 gave OpenAI, OpenRouter and Anthropic their eval rows): the worker sends
+   * their calls unscoped, one at a time, as Bedrock's are, so a project with only such a key may open a stage.
    */
-  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : [])];
+  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...new Set(PRODUCT_WIRES.filter((w) => wires.has(w.id)).map((w) => w.provider))];
   options.evalStages?.bind({
     meter: options.meter,
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },

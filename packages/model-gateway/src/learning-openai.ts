@@ -5,7 +5,7 @@
 // tier, several answers) is refused as a whole, so the hold's input bound (bytes, or the image bound) and output bound (one answer,
 // max_completion_tokens) both hold, and the price is the model's plain text price.
 import { record, whole } from "./model-gateway-token.js";
-import { MAX_BODY_BYTES, PRODUCT_MODEL_UNPRICED, tooLarge, type GuardFailure, type ModelLimitsSource } from "./guard.js";
+import { MAX_BODY_BYTES, PRODUCT_MODEL_UNPRICED, PRODUCT_OPENROUTER_TEXT_ONLY, tooLarge, type GuardFailure, type ModelLimitsSource } from "./guard.js";
 import { inlineImageBound, MAX_INLINE_IMAGES, type InlineImageBound } from "./inline-image.js";
 import { openRouterAdmittedPolicy, openRouterRequest, type OpenRouterRows } from "./openrouter-policy.js";
 import { anthropicUsageOf, OPENAI_AGENT_MODEL, OPENAI_AGENT_UPSTREAM, type OpenAiAgentProvider } from "./agent-openai.js";
@@ -102,6 +102,8 @@ function chatFieldsOk(b: Record<string, unknown>): boolean {
  * for OpenRouter only the policy-checked request (listed priced models, usage accounting, a price cap, no fallbacks: openRouterRequest).
  */
 export interface OpenAiGuardOptions { provider?: OpenAiAgentProvider; product?: { openRouter?: OpenRouterRows } }
+/** openRouterRequest refused the body. Its policy takes string content only, so a part array or an image gets one fixed word; every other refusal keeps the generic one. */
+const unsentFailure = (body: Record<string, unknown>): GuardFailure => (Array.isArray(body.messages) && body.messages.some((m) => Array.isArray(record(m)?.content)) ? { ok: false, status: 400, code: "invalid_request", message: PRODUCT_OPENROUTER_TEXT_ONLY } : bad());
 /** The checked Chat Completions call: `POST /v1/learning/openai/chat/completions` (learning, answers) or the product route's own path; the upstream path is fixed by the provider. */
 export function guardOpenAi(bytes: Buffer, headers: Readonly<Record<string, string | undefined>>, modelLimits: ModelLimitsSource, options: OpenAiGuardOptions = {}): RouteCall | GuardFailure {
   const provider = options.provider ?? "openai";
@@ -132,7 +134,7 @@ export function guardOpenAi(bytes: Buffer, headers: Readonly<Record<string, stri
   try {
     const body = { ...rest, ...(provider === "openrouter" ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens }), ...(streaming ? { stream_options: { include_usage: true } } : {}) };
     const sent = policy === undefined ? body : openRouterRequest(body, policy);
-    if (sent === undefined) return bad();
+    if (sent === undefined) return unsentFailure(body);
     forwarded = Buffer.from(JSON.stringify(sent));
   } catch { return bad(); }
   const bound = images?.bound;

@@ -26,8 +26,8 @@
 //   round Not run" all apply) but not its dollars. The hold's own cost is released unspent. The words for a person: "counted by the company's gateway cap".
 // - No header, token, provider word or error text leaves this file: faults are fixed words.
 import {
-  MODEL_EGRESS_CLASSES, MODEL_EGRESS_REFUSALS, parseModelEgressFrame, refusalResponse, sanitizeResponseHeaders,
-  type ModelEgress, type ModelEgressEvent, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
+  MODEL_EGRESS_CLASSES, MODEL_EGRESS_REFUSALS, PRODUCT_PLAIN_ROWS, parseModelEgressFrame, productFamilyOf, productPlainOf, refusalResponse, sanitizeResponseHeaders,
+  type ModelEgress, type ModelEgressEvent, type ModelEgressFamily, type ModelEgressFrame, type ModelEgressRefusal, type ModelEgressScope, type ModelEgressSettle,
 } from "@agentx/contracts";
 import { createProductGatewayEgress } from "../product-gateway-egress.js";
 import type { EvalModelAccess, EvalModelHold } from "./eval-model-access.js";
@@ -110,7 +110,7 @@ async function boundedText(response: Response, limit: number): Promise<string | 
 async function discard(response: Response): Promise<void> { try { await response.body?.cancel(); } catch { /* nothing to read */ } }
 
 /** One of the adapter's own refusals as events: a head with the fixed refusal answer, its body, and a settle at cost 0. Nothing was sent. */
-function* ownRefusal(word: Extract<ModelEgressRefusal, "cap" | "not_allowed" | "not_found">, family: "gemini" | "vertex" | "bedrock" = "gemini"): Generator<ModelEgressEvent> {
+function* ownRefusal(word: Extract<ModelEgressRefusal, "cap" | "not_allowed" | "not_found">, family: ModelEgressFamily = "gemini"): Generator<ModelEgressEvent> {
   const answer = refusalResponse(family, word);
   yield { kind: "head", status: answer.status, headers: answer.headers };
   yield { kind: "chunk", bytes: answer.body };
@@ -151,6 +151,15 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
   const transport = options.fetch ?? fetch;
   // RF-5: the Bedrock product route of the same gateway, with the same task token source and transport. Made once; it never sees the stage's scope.
   const bedrockEgress = createProductGatewayEgress({ gatewayUrl: base, family: "bedrock", tokenSource, fetch: transport });
+  // PRODUCT-AI S3: the plain-token rows (OpenAI, OpenRouter, Anthropic) go the same way: one egress per row (its own paths, queries and gateway path from the product family table), no scope header, one call at a time.
+  const plainEgress = new Map(PRODUCT_PLAIN_ROWS.map((row) => [row as string, createProductGatewayEgress({ gatewayUrl: base, family: row, tokenSource, fetch: transport })] as const));
+  /** The unscoped lane a frame takes, or undefined for the stage's own route. A plain-token row's frames are named by their ROW (OpenAI and OpenRouter share their paths); Bedrock's by the path's own shape (RF-5). */
+  const laneOf = (frame: unknown): { readonly egress: ModelEgress; readonly wire: ModelEgressFamily } | undefined => {
+    const row = rec(frame)?.["row"];
+    const plain = productPlainOf(row) === undefined ? undefined : plainEgress.get(row as string);
+    if (plain !== undefined) return { egress: plain, wire: productFamilyOf(row)?.wire ?? "gemini" };
+    return BEDROCK_PATH.test(String(rec(frame)?.["path"])) ? { egress: bedrockEgress, wire: "bedrock" } : undefined;
+  };
   const controlTimeoutMs = positive(options.controlTimeoutMs, EVAL_GATEWAY_CONTROL_TIMEOUT_MS);
   const streamLimit = positive(options.streamBytes, EVAL_GATEWAY_STREAM_BYTES);
   const token = async (): Promise<string | undefined> => {
@@ -205,20 +214,20 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
     let forwarded = 0; let known = 0; let unknown = false; let stopped = false; let released = false; let open = 0;
     const lost = (): EvalGatewayUnknownCost => { unknown = true; return new EvalGatewayUnknownCost(); };
 
-    // RF-5: Bedrock calls go one at a time (the gateway admits one call in flight per company and source; a second at once would read `busy`, which is a cap refusal and would make the round Not run).
-    let bedrockTurn: Promise<void> = Promise.resolve();
-    /** One Bedrock product call, outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), the same unknown-cost rule (no settle: unknown), and the settle's cost (0) is added to the known spend. */
-    async function* bedrockCall(input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
-      if (released || stopped || unknown || forwarded >= heldCalls || known >= heldCost) { yield* ownRefusal("cap", "bedrock"); return; }
+    // RF-5: Bedrock calls (and, PRODUCT-AI S3, the plain-token rows') go one at a time (the gateway admits one call in flight per company and source; a second at once would read `busy`, which is a cap refusal and would make the round Not run).
+    let laneTurn: Promise<void> = Promise.resolve();
+    /** One unscoped product call (Bedrock, OpenAI, OpenRouter, Anthropic), outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), the same unknown-cost rule (no settle: unknown), and the settle's cost (0) is added to the known spend. */
+    async function* laneCall(lane: { readonly egress: ModelEgress; readonly wire: ModelEgressFamily }, input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
+      if (released || stopped || unknown || forwarded >= heldCalls || known >= heldCost) { yield* ownRefusal("cap", lane.wire); return; }
       forwarded++; open++;
       let delivered = false;
-      const before = bedrockTurn;
+      const before = laneTurn;
       let next!: () => void;
-      bedrockTurn = new Promise<void>(resolve => { next = resolve; });
+      laneTurn = new Promise<void>(resolve => { next = resolve; });
       try {
         await before;
         if (signal?.aborted === true) throw lost();
-        for await (const event of bedrockEgress.forward(handle, input, signal === undefined ? undefined : { signal })) {
+        for await (const event of lane.egress.forward(handle, input, signal === undefined ? undefined : { signal })) {
           if (event.kind === "settle") { known += event.costMicros; if (!Number.isSafeInteger(known)) throw lost(); delivered = true; }
           yield event;
         }
@@ -320,8 +329,8 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
 
     return {
       scope: handle,
-      // The path's own shape decides the lane (RF-5): a Bedrock product path under this hold's own scope goes to the Bedrock lane, anything else to the stage's own route.
-      egress: { capabilities: { schemes: [] }, forward: (given, frame, opts) => (given === handle && BEDROCK_PATH.test(String(frame?.path)) ? bedrockCall(frame, opts?.signal) : forward(given, frame, opts?.signal)) } satisfies ModelEgress,
+      // The frame's row or its path's own shape decides the lane (RF-5, S3): a plain-token row's frame, or a Bedrock product path, under this hold's own scope goes to the unscoped lane, anything else to the stage's own route.
+      egress: { capabilities: { schemes: [] }, forward: (given, frame, opts) => { const lane = given === handle ? laneOf(frame) : undefined; return lane !== undefined ? laneCall(lane, frame, opts?.signal) : forward(given, frame, opts?.signal); } } satisfies ModelEgress,
       async release(spent) {
         if (released) throw new Error("eval hold already released");
         released = true;

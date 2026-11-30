@@ -36,7 +36,7 @@ describe("the judge contract: named by the run, pinned by the broker", () => {
       evalJudgePinOf({ catalogRowId: "gemini", judge: { kind: "rule", scoringPath: JUDGE.scoringPath }, scoringHash: "a".repeat(64) })]) expect(other).not.toBe(base);
   });
   it("refuses a row the eval route does not serve, a judge model of another family and a hash that is not one", () => {
-    expect(() => evalJudgePinOf({ catalogRowId: "openai", judge: JUDGE, scoringHash: "a".repeat(64) })).toThrow();
+    expect(() => evalJudgePinOf({ catalogRowId: "cohere", judge: JUDGE, scoringHash: "a".repeat(64) })).toThrow();
     expect(() => evalJudgePinOf({ catalogRowId: "gemini", judge: { ...JUDGE, model: "claude-opus-5" }, scoringHash: "a".repeat(64) })).toThrow();
     expect(() => evalJudgePinOf({ catalogRowId: "gemini", judge: JUDGE, scoringHash: "nope" })).toThrow();
   });

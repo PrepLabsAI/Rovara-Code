@@ -9,7 +9,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EVAL_BLOCKED_HOST, EVAL_DEPENDENCY_DATABASES_MAX, EVAL_DEPENDENCY_ENV_NAME, EVAL_DEPENDENCY_ENV_VARS_MAX, EVAL_DEPENDENCY_HOSTS_MAX, EVAL_PINNED_IMAGE, EvalDependencyListSchema, type EvalDependencyList, type SetupEvalDiscoveryReport } from "@agentx/contracts";
+import { EVAL_BLOCKED_HOST, EVAL_DEPENDENCY_DATABASES_MAX, EVAL_DEPENDENCY_ENV_NAME, EVAL_DEPENDENCY_ENV_VARS_MAX, EVAL_DEPENDENCY_HOSTS_MAX, EVAL_PINNED_IMAGE, PRODUCT_BOX_VARIABLES, EvalDependencyListSchema, type EvalDependencyList, type SetupEvalDiscoveryReport } from "@agentx/contracts";
 import type { DockerCli } from "../docker-cli.js";
 import { createFreshEvalSandbox, type EvalDryRunObservation, type FreshEvalSandbox, type FreshEvalSandboxConfig } from "./eval-bridged-exec.js";
 import { cleanHost, diagnoseEvalFailure, findAllReaches, isModelRoute } from "./eval-run-diagnostic.js";
@@ -23,8 +23,8 @@ const ENGINE_OF_PORT: ReadonlyMap<number, EvalDependencyList["databases"][number
   [5432, "postgres"], [5433, "postgres"], [5439, "postgres"], [3306, "mysql"], [3307, "mysql"], [6379, "redis"], [27017, "mongodb"],
 ]);
 
-/** Variables the sealed box sets itself: never "missing". */
-const BOX_VARIABLES: ReadonlySet<string> = new Set(["HOME", "PATH", "PYTHONUSERBASE", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GCE_METADATA_HOST", "GCE_METADATA_IP", "ROVARA_EVAL_SIDE", "ROVARA_EVAL_RUNS", "ROVARA_EVAL_IDS", "USER", "PWD", "SHELL", "TMPDIR", "LANG"]);
+/** Variables the sealed box sets itself: never "missing". Its own few, and every variable the fresh eval sandbox sets for some product row (PRODUCT-AI S3: the one product family table, so an app reading OPENAI_* or ANTHROPIC_* is not told they are missing). */
+const BOX_VARIABLES: ReadonlySet<string> = new Set(["HOME", "PATH", "PYTHONUSERBASE", ...PRODUCT_BOX_VARIABLES, "ROVARA_EVAL_SIDE", "ROVARA_EVAL_RUNS", "ROVARA_EVAL_IDS", "USER", "PWD", "SHELL", "TMPDIR", "LANG"]);
 
 const NAME = "([A-Z][A-Z0-9_]{1,63})";
 /**

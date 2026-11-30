@@ -493,6 +493,8 @@ export * from "./eval-dependency-list.js";
 // DEC 253j(1): the trusted EVAL_PLAN record (stored next to EVAL_SPEND, bound by its digest).
 export * from "./eval-plan-record.js";
 export * from "./eval-stand-in-version.js";
+// PRODUCT-AI S3: the one table of the product families an eval and the worker's product bridge run on (rows, wire, variables, plain-token paths).
+export * from "./product-families.js";
 export * from "./eval-discovery-report.js";
 export * from "./eval-wrapper.js";
 export * from "./eval-wrapper-templates.js";

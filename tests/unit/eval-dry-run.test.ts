@@ -61,7 +61,7 @@ describe("the dependency list from what a dry run left behind", () => {
 
   it("reads a missing variable only from the shapes that name one: an environ lookup's KeyError, 'Missing required environment variable X', 'X is not set'; never a plain KeyError, never a value, never the box's own variables", () => {
     expect(findMissingEnvVars('    url = os.environ["DATABASE_URL"]\nKeyError: \'DATABASE_URL\'')).toEqual(["DATABASE_URL"]);
-    expect(findMissingEnvVars("Error: Missing required environment variable: OPENAI_API_KEY")).toEqual(["OPENAI_API_KEY"]);
+    expect(findMissingEnvVars("Error: Missing required environment variable: COHERE_ENDPOINT_TOKEN")).toEqual(["COHERE_ENDPOINT_TOKEN"]);
     expect(findMissingEnvVars("Error: REDIS_URL is not set")).toEqual(["REDIS_URL"]);
     expect(findMissingEnvVars("environment variable SENDGRID_KEY is required")).toEqual(["SENDGRID_KEY"]);
     expect(findMissingEnvVars("KeyError: 'DATABASE_URL'")).toEqual([]);
