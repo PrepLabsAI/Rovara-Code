@@ -10,6 +10,63 @@ import { NO_MACHINE_IN_TIME } from "../../packages/broker/src/core/machine-queue
 import { queuePlaceOf } from "../../packages/broker/src/core/machine-queue/queue.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
+describe("SF-1: a close that races an expiry claim does not take the counts down twice", () => {
+  it("a close whose read of the row is older than a claim fails and is read again, so waiting is taken down once", async () => {
+    const { h } = world({ company: 1 });
+    await h.registerProject();
+    const one = await start(h, "one");
+    h.clock.advance(1);
+    const two = await start(h, "two");
+    h.clock.advance(1);
+    const three = await start(h, "three");
+    h.clock.advance(1);
+    await h.flow.dispatchOnce({ maxMessages: 3 });
+    expect(await num(h, companySlotsKey(h.deps.companyId), "waiting")).toBe(2);
+    const waiting = waitRowOf(await h.store.get(waitRowKey(h.deps.companyId, two.prepareId)))!;
+    // A pump pass claims run two between the close's read of the row and the close's commit.
+    let fired = false;
+    const undo = around(h, "transact", async (arg) => {
+      const items = arg as TransactItem[];
+      if (fired || !items.some((item) => item.kind === "delete" && item.key.sk === waitRowKey(h.deps.companyId, two.prepareId).sk)) return;
+      fired = true;
+      expect((await h.store.transact(claimItems(waiting, h.clock.now))).applied).toBe(true);
+    });
+    await h.flow.close(h.owner, two.taskId);
+    undo();
+    expect(fired).toBe(true);
+    expect(waitRowOf(await h.store.get(waitRowKey(h.deps.companyId, two.prepareId)))).toBeUndefined();
+    // Run three still waits, and the count says so.
+    expect(waitRowOf(await h.store.get(waitRowKey(h.deps.companyId, three.prepareId)))).toBeDefined();
+    expect(await num(h, companySlotsKey(h.deps.companyId), "waiting")).toBe(1);
+    // Run one ends: a brand-new run does not jump run three.
+    await h.flow.close(h.owner, one.taskId);
+    h.clock.advance(1);
+    const four = await start(h, "four");
+    await h.flow.dispatchOnce({ maxMessages: 5 });
+    await h.flow.machineQueueOnce();
+    const holders = (await queryAll(h.store, { pk: slotPartition(h.deps.companyId) })).filter((item) => String(item["sk"]).startsWith("SLOT#")).map((item) => item["operationId"]);
+    expect(holders).toEqual([three.prepareId]);
+    expect(holders).not.toContain(four.prepareId);
+    expect(await num(h, companySlotsKey(h.deps.companyId), "count")).toBe(1);
+  });
+
+  it("an unclaimed leave is refused once the row is claimed, and a leave of the claimed row deletes only the row", async () => {
+    const { h } = world({ company: 1 });
+    await h.registerProject();
+    await start(h, "one");
+    const two = await start(h, "two");
+    await h.flow.dispatchOnce({ maxMessages: 2 });
+    const waiting = waitRowOf(await h.store.get(waitRowKey(h.deps.companyId, two.prepareId)))!;
+    expect((await h.store.transact(claimItems(waiting, h.clock.now))).applied).toBe(true);
+    expect(await num(h, companySlotsKey(h.deps.companyId), "waiting")).toBe(0);
+    expect((await h.store.transact(leaveItems(waiting))).applied).toBe(false);
+    expect(await num(h, companySlotsKey(h.deps.companyId), "waiting")).toBe(0);
+    const claimed = waitRowOf(await h.store.get(waitRowKey(h.deps.companyId, two.prepareId)))!;
+    expect((await h.store.transact(leaveItems(claimed))).applied).toBe(true);
+    expect(await num(h, companySlotsKey(h.deps.companyId), "waiting")).toBe(0);
+  });
+});
+
 const num = async (h: Harness, key: DocumentKey, field: string): Promise<number> => ((await h.store.get(key))?.[field] as number | undefined) ?? 0;
 
 function world(initial: { company: number; installVcpu?: number; drain?: boolean }) {
