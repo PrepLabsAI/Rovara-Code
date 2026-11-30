@@ -38,7 +38,7 @@ describe("DynamoMeter at the wire", () => {
     const r = await meter.reserve({ scope, caps, estimateMicros: 40, overrun: { deadlineSeconds: T0 / 1000 + 60, tokenExpiresSeconds: T0 / 1000 + 900 } });
     expect(r.ok).toBe(true); if (!r.ok) return;
     const marker = wire.items(TABLES.markers)[0]!;
-    expect(marker).toMatchObject({ pk: companyPartition(scope.iss, scope.cid), sk: "INFLIGHT", expiresAt: T0 / 1000 + 60 });
+    expect(marker).toMatchObject({ pk: companyPartition(scope.iss, scope.cid), sk: `INFLIGHT#${scope.pid}`, expiresAt: T0 / 1000 + 60 });
     await meter.settle(r.reservation, 30, { provider: "anthropic", model: "claude-x", kind: "chat", usage, settledAt: T0 });
     for (const call of wire.calls.filter((c) => c.table !== "gw-prices")) for (const key of call.keys) expect(key.pk.startsWith("CO#")).toBe(true);
     const deletes = wire.calls.filter((c) => c.operation === "DeleteItem");

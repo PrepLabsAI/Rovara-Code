@@ -179,13 +179,13 @@ describe("`link` is gone; an old link document reads as not set up", () => {
 });
 
 describe("the OpenRouter sentinel row is keyed by the project that owns the source", () => {
-  it("the product class adds the owner; the agent class is byte-identical to before (company-wide)", () => {
+  it("the product class adds the owner; the agent class adds the project and a trailing class (V3-1: per project)", () => {
     expect(openRouterRowParts("product", "web", "src_openrouter")).toEqual(["task", "", "openrouter", "src_openrouter", "web"]);
     expect(openRouterRowParts("product", "api", "src_openrouter")).not.toEqual(openRouterRowParts("product", "web", "src_openrouter"));
-    expect(openRouterRowParts("agent", "web", "src_openrouter")).toEqual(["task", "", "openrouter", "src_openrouter"]);
+    expect(openRouterRowParts("agent", "web", "src_openrouter")).toEqual(["task", "", "openrouter", "src_openrouter", "web", "agent"]);
     expect(openRouterRowParts(undefined, "web", "src_openrouter")).toEqual(["task", "", "openrouter", "src_openrouter"]);
   });
-  it("the deployed meter writes the product hold under the project's own row, and the agent hold under the company's", async () => {
+  it("the deployed meter writes the product hold and the agent hold under the project's own rows", async () => {
     const wire = new WireDynamo(["meter", "ledger", "markers"]);
     const db = new Dynamo({ region: "us-west-2", credentials: async () => ({ accessKeyId: "TEST", secretAccessKey: "not-real" }), transport: wire.transport });
     const meter = new DynamoMeter({ db, tables: { meter: "meter", ledger: "ledger", markers: "markers" }, now: () => Date.parse("2026-01-31T23:59:00.000Z") });
@@ -201,6 +201,7 @@ describe("the OpenRouter sentinel row is keyed by the project that owns the sour
     const second = await hold("api", "task_2", "agent"); expect(second, JSON.stringify(second)).toMatchObject({ ok: true });
     const sks = wire.items("meter").map((i) => String(i.sk)).filter((sk) => sk.includes("openrouter") && sk.startsWith("ROW#"));
     expect(sks).toContain(`ROW#${JSON.stringify(["task", "", "openrouter", "src_openrouter", "web"])}`);
-    expect(sks).toContain(`ROW#${JSON.stringify(["task", "", "openrouter", "src_openrouter"])}`);
+    expect(sks).toContain(`ROW#${JSON.stringify(["task", "", "openrouter", "src_openrouter", "api", "agent"])}`);
+    expect(sks).not.toContain(`ROW#${JSON.stringify(["task", "", "openrouter", "src_openrouter"])}`);
   });
 });
