@@ -9,7 +9,7 @@ import type { DispatchMessage } from "../task-flow/accept.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchQueueName, iso, log } from "../task-flow/support.js";
 import {
-  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, companySlotsKey, grantable, installBound, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems, whileInLine,
+  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, claimItems, companySlotsKey, grantable, inLine, installBound, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems,
   waitPartition, waitRowKey, waitRowOf, type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import { pickNext, type CompanyRoom, type Waiter } from "./pick-next.js";
@@ -72,7 +72,7 @@ export async function reconcileSlots(deps: TaskFlowDeps, report: QueueReport): P
   }
   const counter = await deps.store.get(companySlotsKey(deps.companyId));
   const kept = await markersOf(deps);
-  const waiting = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).filter((item) => waitRowOf(item) !== undefined).length;
+  const waiting = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).filter((item) => inLine(waitRowOf(item))).length;
   const count = kept.length;
   const vcpu = kept.reduce((sum, marker) => sum + marker.vcpu, 0);
   if (numberOf(counter?.["count"]) !== count || numberOf(counter?.["vcpu"]) !== vcpu || numberOf(counter?.["waiting"]) !== waiting) {
@@ -91,9 +91,9 @@ export async function reconcileSlots(deps: TaskFlowDeps, report: QueueReport): P
 async function reconcileBlocked(deps: TaskFlowDeps, report: QueueReport): Promise<void> {
   const install = await deps.store.get(INSTALL_SLOTS_KEY);
   // This company's rows are read from its own partition (a consistent read), the others' from the index, which can lag by about a minute: a join or move of another company that the index has not shown yet is counted by that company's own pass, and this count is corrected by the next pass.
-  const own = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => entry !== undefined && installBound(entry.reason)).length;
+  const own = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry) && installBound(entry.reason)).length;
   const rows = await queryIndexAll(deps.store, { index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: INSTALL_WAIT_PARTITION });
-  const blocked = own + rows.map((item) => waitRowOf(item)).filter((entry) => entry !== undefined && entry.companyId !== deps.companyId).length;
+  const blocked = own + rows.map((item) => waitRowOf(item)).filter((entry) => inLine(entry) && entry.companyId !== deps.companyId).length;
   if (numberOf(install?.["blocked"]) === blocked) return;
   const applied = await deps.store.update({ key: INSTALL_SLOTS_KEY, ops: [change.set("blocked", blocked), change.set("entityType", "MACHINE_SLOT_COUNT")], condition: install === undefined ? when.absent() : holds("blocked", numberOf(install["blocked"])) }).then((result) => result.applied, () => false);
   if (applied) { report.corrected += 1; log(deps, { event: "machine_queue.blocked_corrected", blocked }); }
@@ -130,27 +130,28 @@ async function dropIfUnwanted(deps: TaskFlowDeps, row: WaitRow, now: number, rep
   const workspace = await readWorkspace(deps, row.workspaceId);
   const operation = await readOperation(deps, row.workspaceId, row.operationId);
   const stale = isStale(workspace, operation);
-  const expired = !stale && now - row.enqueuedAt >= MAX_WAIT_MS[row.class];
+  // A row a pass already claimed for expiry (it died or failed before the end was written) is expired for every reader, whatever the clock of this pass says.
+  const expired = !stale && (row.expiring !== undefined || now - row.enqueuedAt >= MAX_WAIT_MS[row.class]);
   if (!stale && !expired) return false;
   if (expired && operation !== undefined) {
     // Claim the row first (still in its line, and `expiring` set): a grant's delete refuses a claimed row, so an overlapping pass can never grant a run this pass is ending, and this pass never ends a run another pass just granted.
-    if (!(await claimForExpiry(deps, row, now))) return true;
+    // A row already claimed by an earlier pass whose end did not get written is not claimed again (its counters left when it was claimed).
+    if (row.expiring === undefined && !(await claimForExpiry(deps, row, now))) return true;
     await recordOperationResult(deps, { workspaceId: row.workspaceId, operationId: row.operationId, fence: operation.fence, status: "FAILED", error: NO_MACHINE_IN_TIME });
     report.expired += 1;
     log(deps, { event: "machine_queue.expired", operationId: row.operationId });
   } else report.dropped += 1;
-  await deps.store.transact(leaveItems(row));
+  // The leave of a row this pass just claimed is the claimed row's (its counters already left in the claim).
+  await deps.store.transact(leaveItems(expired && operation !== undefined ? { ...row, expiring: row.expiring ?? now } : row));
   return true;
 }
 
 /** Marks the row as being expired, only while it is still in the line it was read in. False when it is gone or moved (another pass granted, moved or closed it): the caller then leaves the run alone. */
 async function claimForExpiry(deps: TaskFlowDeps, row: WaitRow, now: number): Promise<boolean> {
-  try {
-    return (await deps.store.update({ key: waitRowKey(row.companyId, row.operationId), ops: [change.set("expiring", now)], condition: whileInLine(row) })).applied;
-  } catch (error) {
-    if (error instanceof DocumentStoreError && error.code === "conflict") return false;
-    throw error;
-  }
+  const claimed = await deps.store.transact(claimItems(row, now)).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });
+  if (claimed?.applied === true) return true;
+  log(deps, { event: "machine_queue.expire_lost", operationId: row.operationId, workspaceId: row.workspaceId });
+  return false;
 }
 
 /** Runs one step of a pass on its own: a fault in it is logged and counted, and never stops the rest of the company's pass (the next pass tries again). */
@@ -201,7 +202,7 @@ export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport |
   const install = installCapOf(limits.installVcpu, installRow, now);
   // The other companies' runs the install's room keeps waiting: they take room ahead of this company's when their company uses a smaller share of its own cap.
   const others = (await deps.store.queryIndex({ index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: INSTALL_WAIT_PARTITION, limit: PAGE })).items
-    .map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => entry !== undefined && entry.companyId !== deps.companyId && entry.companyCap > 0);
+    .map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry) && entry.companyId !== deps.companyId && entry.companyCap > 0);
   const companies = await companyRooms(deps, limits.company, others);
   const picked = pickNext({ waiters: [...live, ...others].map(waiterOf), companies, ...(install === undefined ? {} : { install: { used: numberOf(installRow?.["vcpu"]), cap: install.cap, held: install.held } }), now });
   const byId = new Map(live.map((row) => [row.operationId, row]));
@@ -244,7 +245,11 @@ async function grantSlot(deps: TaskFlowDeps, row: WaitRow, companyCap: number, i
     deps.outbox.stage({ id: outboxId, companyId: deps.companyId, queue: dispatchQueueName(deps), body: { ...message }, attributes: { kind: row.kind } }),
   ];
   const result = await deps.store.transact(steps).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });
-  if (result?.applied !== true) return false;
+  if (result?.applied !== true) {
+    // The row was claimed, moved or closed, or a cap filled, since this pass read it: the next pass looks again.
+    log(deps, { event: "machine_queue.grant_lost", operationId: row.operationId, workspaceId: row.workspaceId });
+    return false;
+  }
   log(deps, { event: "machine_queue.granted", via: "pump", operationId: row.operationId });
   const operation = await readOperation(deps, row.workspaceId, row.operationId);
   if (operation !== undefined) await restartPreparationWatch(deps, operation);

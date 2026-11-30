@@ -13,7 +13,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
 import { PREPARATION_TIMEOUT_MS, extendPrepareWatch } from "../task-flow/prepare-watch.js";
 import {
-  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
+  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
   type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import type { WaitClass, WaitReason } from "./pick-next.js";
@@ -152,8 +152,8 @@ export interface QueuePlace { position: number; reason: WaitReason; since: strin
 export async function queuePlaceOf(deps: TaskFlowDeps, operationId: string): Promise<QueuePlace | undefined> {
   if (deps.capacity === undefined) return undefined;
   const row = waitRowOf(await deps.store.get(waitRowKey(deps.companyId, operationId)));
-  if (row === undefined) return undefined;
-  const mine = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item: StoredDocument) => waitRowOf(item)).filter((entry): entry is WaitRow => entry !== undefined);
+  if (!inLine(row)) return undefined;
+  const mine = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item: StoredDocument) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry));
   const ahead = mine.filter((entry) => installBound(entry.reason) === installBound(row.reason) && (entry.enqueuedAt < row.enqueuedAt || (entry.enqueuedAt === row.enqueuedAt && entry.operationId < row.operationId))).length;
   const limits = await deps.capacity.limits();
   const counter = await deps.store.get(companySlotsKey(deps.companyId));
