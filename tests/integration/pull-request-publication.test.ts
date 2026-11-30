@@ -45,6 +45,21 @@ afterEach(async () => {
 });
 
 describe("pull request publication", () => {
+  it("START: refuses to publish from a workspace whose install phase has not run, before any credential or push", async () => {
+    const fixture = await createFixture();
+    await writeFile(join(fixture.checkout, "WORK.md"), "work\n", "utf8");
+    const manifestPath = join(fixture.root, ".agentx", "preparation-manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as PreparationManifest;
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, installPending: true }), "utf8");
+    const before = (await git(fixture.bare, ["rev-parse", "main"])).trim();
+    const credentials = vi.fn(async () => ({}));
+    const sink = vi.fn(async () => ({ number: 1, url: "https://github.com/example/demo/pull/1" }));
+    await expect(publishWorkspace({ rootPath: fixture.root, invocation: fixture.invocation, credentialProvider: credentials, pullRequestSink: sink })).rejects.toThrow("WORKSPACE_NOT_READY: workspace preparation manifest is incomplete or stale");
+    expect(credentials).not.toHaveBeenCalled();
+    expect(sink).not.toHaveBeenCalled();
+    expect((await git(fixture.bare, ["rev-parse", "main"])).trim()).toBe(before);
+  });
+
   it("captures zero TE-R1 checkout files including generated package, Go and Maven manifests", async () => {
     const fixture = await createFixture();
     const reserved = join(fixture.checkout, ".agentx-check-fixture", "app");
