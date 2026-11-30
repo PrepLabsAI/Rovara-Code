@@ -262,7 +262,43 @@ export function hideFromCandidate(workTree: string, path: string): void {
   paths.add(path);
   hiddenFromCandidate.set(workTree, paths);
 }
-const hiddenPathspecs = (workTree: string): string[] => [...(hiddenFromCandidate.get(workTree) ?? [])].map((path) => `:(top,exclude,literal)${path}`);
+
+/** A hidden path with a link above it: Git refuses an exclude pathspec "beyond a symbolic link", and never follows the link into the snapshot, so such a path needs no exclude. */
+async function beyondLink(workTree: string, path: string): Promise<boolean> {
+  const parents = path.split("/").slice(0, -1);
+  let current = workTree;
+  for (const part of parents) {
+    current = join(current, part);
+    const stat = await lstat(current).catch(() => undefined);
+    if (stat === undefined) return false;
+    if (stat.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+/**
+ * The paths of `paths` that still need an exclude: those Git does not already ignore. `git add` refuses an exclude pathspec that names an untracked path a .gitignore ignores ("The following paths are ignored by one of your
+ * .gitignore files", exit 1, once the ignored folder exists), and an ignored path is outside the snapshot anyway. Asked of the same isolated Git, work tree and index the add runs in, on every snapshot, so a .gitignore the
+ * task edits is honoured at once. A path the index holds is never reported as ignored (Git applies no exclude rule to a tracked path, and accepts its exclude), so a hidden tracked path stays hidden.
+ * `check-ignore` exits 0 when some path is ignored and 1 when none is; any other end is a failure, and then nothing is guessed: the snapshot fails with a message that says why.
+ */
+export async function hiddenPathsToExclude(git: IsolatedGit, index: IndexKind, paths: readonly string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  const stdout = await git.text(["check-ignore", "--stdin", "-z"], { index, maxBuffer: 1024 * 1024, input: paths.map((path) => `${path}\0`).join("") }).catch((error: unknown) => {
+    if ((error as { code?: unknown }).code === 1) return "";
+    throw new Error("AgentX could not tell which hidden paths Git already ignores in the repository", { cause: error });
+  });
+  const ignored = new Set(stdout.split("\0").filter((path) => path !== ""));
+  return paths.filter((path) => !ignored.has(path));
+}
+
+/** The exclude pathspecs of this snapshot: the hidden paths of the work tree that are not beyond a link and not already ignored. Evaluated again on every snapshot. */
+async function hiddenPathspecs(git: IsolatedGit, index: IndexKind): Promise<string[]> {
+  const registered = [...(hiddenFromCandidate.get(git.layout.workTree) ?? [])];
+  const reachable: string[] = [];
+  for (const path of registered) if (!(await beyondLink(git.layout.workTree, path))) reachable.push(path);
+  return (await hiddenPathsToExclude(git, index, reachable)).map((path) => `:(top,exclude,literal)${path}`);
+}
 
 /**
  * The tree of `commit` plus the work tree as it is now, computed in `git`'s temporary index (never the candidate's real one): `read-tree`, then `add --all`, then
@@ -294,7 +330,7 @@ export async function addWorkTree(git: IsolatedGit, index: IndexKind, gitlinks: 
       throw agentXError("CONFIG_INVALID", `the repository has a submodule at ${path} that is no longer a directory. AgentX tasks do not yet support changes to a project's submodules.`);
     }
   }
-  const hidden = hiddenPathspecs(git.layout.workTree);
+  const hidden = await hiddenPathspecs(git, index);
   if (gitlinks.length === 0) await git.text(["add", "--all", "--", ".", CANDIDATE_EXCLUDE_PATHSPEC, CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, ...ROVARA_NEVER_COMMIT_EXCLUDE, ...hidden], { index, maxBuffer: 1024 * 1024 });
   else {
     const pathspecs = join(git.scratch, "pathspecs");
