@@ -2,7 +2,7 @@
 // The commands run only against a built image (CI's `worker-image` job and the release's worker smoke); here the list itself and its failure reporting are checked.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { WORKER_NODE_VERSION, assertToolchainSmoke, miseVersions, runToolchainSmoke, toolchainStepArgs, toolchainSteps } from "../../scripts/worker-toolchain-smoke.js";
+import { WORKER_NODE_VERSION, WORKSPACE_LINK_CHECK, assertToolchainSmoke, miseVersions, runToolchainSmoke, toolchainStepArgs, toolchainSteps } from "../../scripts/worker-toolchain-smoke.js";
 
 const mise = miseVersions(readFileSync("environments/base/mise.toml", "utf8"));
 const steps = toolchainSteps(mise);
@@ -33,7 +33,25 @@ describe("the worker image's toolchain smoke", () => {
     const args = toolchainStepArgs("agentx-worker:ci", steps[0]!);
     expect(args.slice(0, 5)).toEqual(["run", "--rm", "--entrypoint", "sh", "agentx-worker:ci"]);
     expect(args).not.toContain("--user");
-    expect(args.at(-1)).toContain("set -eu\ncd \"$(mktemp -d)\"\n");
+    expect(args.at(-1)).toContain("set -eu\nroot=\"$(mktemp -d)\"\ncd \"$root\"\n");
+  });
+
+  it("runs the worker's workspace link check on every step's folder after the step, so a toolchain link a prepare would refuse fails CI", () => {
+    for (const step of steps) {
+      const script = toolchainStepArgs("agentx-worker:ci", step).at(-1)!;
+      expect(script.indexOf(step.script), step.name).toBeGreaterThan(-1);
+      expect(script.indexOf(WORKSPACE_LINK_CHECK), step.name).toBeGreaterThan(script.indexOf(step.script));
+      expect(script, step.name).toContain("|| {");
+    }
+    expect(WORKSPACE_LINK_CHECK).toContain("assertContainedSymlinks");
+  });
+
+  it("makes the links real repositories make: uv and python3.12 virtual environments with downloads off, and an npm workspace with a bin", () => {
+    const python = steps.find((step) => step.name.startsWith("Python 3.12"))!.script;
+    for (const command of ["UV_PYTHON_DOWNLOADS=never uv sync --offline", "uv venv --offline --python 3.12", "python3.12 -m venv"]) expect(python).toContain(command);
+    const node = steps.find((step) => step.name.startsWith("Node 20"))!.script;
+    expect(node).toContain('"workspaces":["packages/*"]');
+    expect(node).toContain("test -L node_modules/.bin/smoke-cli");
   });
 
   it("names every failing language, with its output, and stays quiet when all pass", () => {
