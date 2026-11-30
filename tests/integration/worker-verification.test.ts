@@ -451,6 +451,106 @@ describe("verification-only retries", () => {
     expect(run.result?.checks).toMatchObject({ status: "not_verified", notVerifiedReason: "error" });
   });
 
+  // The beta shape (a four-repository project): repositories under repo/<name>, each check's cwd that folder, one repository that does not ignore reports/, one that does, one that is never checked or changed.
+  async function multiRepoWorkspaceRoot(prepared: ProjectCommand[]): Promise<{ rootPath: string; names: string[] }> {
+    const rootPath = await workspaceRoot(prepared);
+    const names = ["sample-api-node", "sample-agent-py", "sample-shared"];
+    const manifestPath = join(rootPath, ".agentx/preparation-manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+    manifest.repositories = [];
+    for (const name of names) {
+      const directory = join(rootPath, "repo", name);
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "README.md"), `${name}\n`);
+      // The shared repository is a dependency of the API repository (an edge), so the checks take the multi-repository check root.
+      if (name === "sample-shared") await writeFile(join(directory, "package.json"), JSON.stringify({ name: "sample-shared", version: "1.0.0" }));
+      if (name === "sample-api-node") await writeFile(join(directory, ".gitignore"), "node_modules/\n");
+      if (name === "sample-api-node") await writeFile(join(directory, "package.json"), JSON.stringify({ name: "sample-api-node", version: "1.0.0", dependencies: { "sample-shared": "1.0.0" } }));
+      if (name === "sample-agent-py") await writeFile(join(directory, ".gitignore"), "reports/\n");
+      execFileSync("git", ["init", "-q", directory]);
+      execFileSync("git", ["-C", directory, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", "add", "."]);
+      execFileSync("git", ["-C", directory, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]);
+      const resolvedCommit = execFileSync("git", ["-C", directory, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      (manifest.repositories as unknown[]).push({ name, path: `repo/${name}`, defaultBranch: "main", resolvedCommit, resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() });
+    }
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    return { rootPath, names };
+  }
+
+  it("a multi-repository IMPLEMENT run whose checks write reports/junit.xml (and a colon-named report) in each repository is verified, with no drift and nothing left to say", async () => {
+    const checks: ProjectCommand[] = [
+      { cwd: "repo/sample-api-node", executable: "npx", args: ["vitest", "run", "--reporter=junit", "--outputFile=reports/junit.xml"], timeoutSeconds: 60 },
+      { cwd: "repo/sample-api-node", executable: "uv", args: ["run", "pytest", "-q", "--junitxml=:colon-report.xml"], timeoutSeconds: 60 },
+      { cwd: "repo/sample-agent-py", executable: "uv", args: ["run", "pytest", "-q", "--junitxml=reports/junit.xml"], timeoutSeconds: 60 },
+    ];
+    const { rootPath, names } = await multiRepoWorkspaceRoot(checks);
+    let runs = 0;
+    const runners: CheckRunners = {
+      kind: "local",
+      async runAgentCommand() { return { exitCode: 0, timedOut: false, output: "ok\n" }; },
+      async runProjectCommand(command) {
+        runs += 1;
+        const directory = join(rootPath, command.cwd);
+        // Each check writes the report its own line names, in its own repository, with a fresh timestamp every run.
+        const report = command.args.find((arg) => /^--(?:outputFile|junitxml)=/.test(arg))!.split("=")[1]!;
+        await mkdir(join(directory, report, ".."), { recursive: true });
+        await writeFile(join(directory, report), `<testsuite timestamp="run-${String(runs)}"/>\n`);
+        return { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "" };
+      },
+    };
+    const run = await runTask({
+      steps: [write("repo/sample-api-node/notes.md", "note\n", "write-1"), fauxAssistantMessage(`Wrote a note.\n${DONE}`)],
+      workflowMode: "IMPLEMENT", readiness: checks, runners, rootPath,
+    });
+
+    expect(run.failure).toBeUndefined();
+    expect(runs).toBeGreaterThan(0);
+    expect(run.events.filter((event) => event.type === "progress").map((event) => JSON.stringify(event)).join("\n")).not.toContain("did not hide");
+    expect(run.result?.checks, JSON.stringify({ checks: run.result?.checks, events: run.events.filter((event) => event.type !== "progress" || JSON.stringify(event).includes("AgentX")).map((event) => JSON.stringify(event).slice(0, 600)) })).toMatchObject({ status: "verified", source: "project" });
+    expect(run.result?.workflowCheckCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
+    for (const name of names) {
+      expect(execFileSync("git", ["-C", join(rootPath, "repo", name), "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })).toBe("");
+    }
+    expect(execFileSync("git", ["-C", join(rootPath, "repo/sample-api-node"), "ls-tree", "-r", "--name-only", "HEAD"], { encoding: "utf8" }).trim().split("\n").sort()).toEqual([".gitignore", "README.md", "notes.md", "package.json"]);
+    // The checks run again on the same workspace (a CHECKS retry): the same candidate, and again nothing was refused.
+    const retry = await runTask({ steps: [], workflowMode: "CHECKS", readiness: checks, runners, rootPath });
+    expect(retry.failure).toBeUndefined();
+    expect(retry.events.map((event) => JSON.stringify(event)).join("\n")).not.toContain("did not hide");
+    expect(retry.result?.checks).toMatchObject({ status: "verified", source: "project" });
+    expect(retry.result?.workflowCheckCandidateRepositories).toEqual(retry.result?.workflowCandidateRepositories);
+    expect(retry.result?.workflowCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
+  });
+
+  it("a CHECKS retry in a fresh worker, after the agent committed the checks' report, keeps the candidate stable and says nothing was refused", async () => {
+    const checks: ProjectCommand[] = [{ cwd: "repo/sample-agent-py", executable: "uv", args: ["run", "pytest", "-q", "--junitxml=reports/junit.xml"], timeoutSeconds: 60 }];
+    const { rootPath } = await multiRepoWorkspaceRoot(checks);
+    const directory = join(rootPath, "repo/sample-agent-py");
+    // The agent ran the check and committed everything (git add -A), the report with it; the base is where the task started.
+    await rm(join(directory, ".gitignore"));
+    execFileSync("git", ["-C", directory, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "drop the ignore"]);
+    await mkdir(join(directory, "reports"), { recursive: true });
+    await writeFile(join(directory, "reports/junit.xml"), "<testsuite timestamp=\"agent\"/>\n");
+    await writeFile(join(directory, "fix.py"), "x = 1\n");
+    execFileSync("git", ["-C", directory, "add", "-A"]);
+    execFileSync("git", ["-C", directory, "-c", "user.name=AgentX Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "agent commit"]);
+    let runs = 0;
+    const runners: CheckRunners = {
+      async runAgentCommand() { return { exitCode: 0, timedOut: false, output: "ok\n" }; },
+      async runProjectCommand(command) {
+        runs += 1;
+        await writeFile(join(rootPath, command.cwd, "reports/junit.xml"), `<testsuite timestamp="run-${String(runs)}"/>\n`);
+        return { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "" };
+      },
+    };
+    const run = await runTask({ steps: [], workflowMode: "CHECKS", readiness: checks, runners, rootPath });
+
+    expect(run.failure).toBeUndefined();
+    expect(runs).toBeGreaterThan(0);
+    expect(run.events.map((event) => JSON.stringify(event)).join("\n")).not.toContain("did not hide");
+    expect(run.result?.checks).toMatchObject({ status: "verified", source: "project" });
+    expect(run.result?.workflowCheckCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
+  });
+
   it("refuses a partially staged worktree without changing its index, files, or HEAD", async () => {
     const rootPath = await gitWorkspaceRoot([lint]);
     const repository = join(rootPath, "app");

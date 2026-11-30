@@ -2565,8 +2565,9 @@ async function saveTestProof(sink: ArtifactSink, proof: NonNullable<Awaited<Retu
 
 /** Hides the report files the selected checks declare from every candidate snapshot (verification/check-report-paths.ts); a declared path outside the repositories is refused and noted, never hidden. */
 async function hideDeclaredCheckReports(readiness: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<CandidateRepositoryInput>, note: (message: string) => void): Promise<void> {
-  const { refused } = await hideCheckReports(readiness, root, repositories);
-  if (refused.length > 0) note(`Rovara did not hide ${refused.length === 1 ? "a check report path" : `${String(refused.length)} check report paths`} (${refused.slice(0, 3).join(", ")}): outside the project's repositories, or Git or Rovara state.`);
+  const reasons = new Set<string>();
+  const { refused } = await hideCheckReports(readiness, root, repositories, (_declared, why) => { reasons.add(why); });
+  if (refused.length > 0) note(`Rovara did not hide ${refused.length === 1 ? "a check report path" : `${String(refused.length)} check report paths`} (${refused.slice(0, 3).join(", ")}): ${[...reasons].join("; ")}.`);
 }
 
 /** The digest of the code in every prepared repository as it is now, or undefined when it cannot be read (the checks' own read then fails as it always did). */

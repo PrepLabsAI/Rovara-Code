@@ -2,8 +2,9 @@
 // candidate snapshot takes every file that is not ignored, so each check run would change the candidate (a fresh timestamp), the code would "change while its checks ran", and the report would reach the pull request. These
 // paths are therefore hidden from every candidate snapshot (`hideFromCandidate`, isolated-git.ts: the one existing mechanism, also used by eval-files.ts) before the agent starts and before a checks-only run reads the code.
 //   - Only literal paths the approved checks themselves declare, and only a TRUE report file inside one of the task's repositories. Refused, never hidden: a path outside every repository (an absolute path elsewhere, a `..` that leaves it), Git or Rovara
-//     state, a path the repository's HEAD or the task's base already holds (hiding it would drop the agent's edit to real code from what ships, while the checks ran on it), an existing path that is not a regular file (a folder, a link), and a path
-//     under a link (every later snapshot would fail).
+//     state, a path the task's base already holds (hiding it would drop the agent's edit to real code from what ships, while the checks ran on it), an existing path that is not a regular file (a folder, a link), and a path
+//     under a link (every later snapshot would fail). A path only HEAD holds, not the base, is the report the task itself committed (an agent's `git add -A`): a fresh worker, whose registry is empty, hides it too, so its entry stays as HEAD has
+//     it and the check run no longer changes the candidate (only when the base is known: without it nothing tells a committed report from committed code, and it is refused as before).
 //   - The hiding lives in worker memory only, and review, publication and a restarted worker read the work tree without it. So once a stage has read its reports, `discardCheckReports` deletes the untracked ones (as the multi-repository check root already does).
 import { lstat, realpath, rm } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -42,19 +43,16 @@ export interface CheckReportHiding {
 interface ReportRepository { repositoryId: string; directory: string; baseCommitSha?: string | undefined }
 interface AcceptedReport { repository: ReportRepository; directory: string; relative: string; absolute: string; label: string }
 
-/** A path in a commit's tree, a file or a folder. Git that cannot be read counts as "held": nothing is hidden or deleted on a guess. */
-async function heldByCommits(directory: string, path: string, base: string | undefined): Promise<boolean> {
+/** Which commit holds a path in its tree, a file or a folder: the task's base (real code of the repository), only HEAD (the task's own commit), or neither. Git that cannot be read counts as the base: nothing is hidden or deleted on a guess. */
+async function heldBy(directory: string, path: string, base: string | undefined): Promise<"base" | "head" | undefined> {
   try {
     return await withIsolatedGit(directory, "read", async (git) => {
-      for (const commit of [await git.headCommit(), base]) {
-        if (commit === undefined) continue;
-        const found = await git.text(["rev-parse", "--verify", "--quiet", `${commit}:${path}`], { index: "none" }).then(() => true, () => false);
-        if (found) return true;
-      }
-      return false;
+      const holds = (commit: string): Promise<boolean> => git.text(["rev-parse", "--verify", "--quiet", `${commit}:${path}`], { index: "none" }).then(() => true, () => false);
+      if (base !== undefined && await holds(base)) return "base";
+      return await holds(await git.headCommit()) ? "head" : undefined;
     });
   } catch {
-    return true;
+    return "base";
   }
 }
 
@@ -81,13 +79,28 @@ function locate(target: string, lexical: ReadonlyArray<{ repository: ReportRepos
   return { owner, relative: inside.split(sep).join("/") };
 }
 
-/** A located path that is a true report file: plain folders and file, and held by neither HEAD nor the base. */
-async function isTrueReport(found: { owner: { repository: ReportRepository; directory: string }; relative: string }): Promise<boolean> {
-  return await plainPath(found.owner.directory, found.relative) && !(await heldByCommits(found.owner.directory, found.relative, found.owner.repository.baseCommitSha));
+/** Why a declared path is not hidden, in words for the activity line. */
+const OUTSIDE = "outside the project's repositories, or Git or Rovara state";
+type Refusal = typeof OUTSIDE | "not a plain file" | "already in the repository's code";
+
+/**
+ * A located path that is a true report file: plain folders and file, and not held by the task's base. `committed` also takes a path only HEAD holds (the task committed its own report) when the base is known: hiding keeps HEAD's entry
+ * in every snapshot, so the file stays stable. Deleting a report never takes it (`discardCheckReports` would remove a committed file).
+ */
+async function refusalOf(found: { owner: { repository: ReportRepository; directory: string }; relative: string }, committed: boolean): Promise<Refusal | undefined> {
+  if (!(await plainPath(found.owner.directory, found.relative))) return "not a plain file";
+  const base = found.owner.repository.baseCommitSha;
+  const held = await heldBy(found.owner.directory, found.relative, base);
+  return held === undefined || (committed && held === "head" && base !== undefined) ? undefined : "already in the repository's code";
 }
 
-async function acceptedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>): Promise<{ accepted: AcceptedReport[]; refused: string[] }> {
-  const result = { accepted: [] as AcceptedReport[], refused: [] as string[] };
+/** Why a located path (or none located) is refused, or undefined when it is a report to hide. */
+async function refusalAt(found: Parameters<typeof refusalOf>[0] | undefined, committed: boolean): Promise<Refusal | undefined> {
+  return found === undefined ? OUTSIDE : refusalOf(found, committed);
+}
+
+async function acceptedReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>, committed: boolean): Promise<{ accepted: AcceptedReport[]; refused: string[]; why: Map<string, Refusal> }> {
+  const result = { accepted: [] as AcceptedReport[], refused: [] as string[], why: new Map<string, Refusal>() };
   if (commands === undefined || commands.length === 0 || repositories.length === 0) return result;
   const lexical = repositories.map((repository) => ({ repository, directory: resolve(repository.directory) })).sort((left, right) => right.directory.length - left.directory.length);
   const seen = new Set<string>();
@@ -95,7 +108,8 @@ async function acceptedReports(commands: ReadonlyArray<ProjectCommand> | undefin
     for (const declared of declaredReportPaths(command)) {
       const target = resolve(root, command.cwd, declared);
       const found = locate(target, lexical);
-      if (found === undefined || !(await isTrueReport(found))) { result.refused.push(declared); continue; }
+      const refusal = await refusalAt(found, committed);
+      if (found === undefined || refusal !== undefined) { result.refused.push(declared); result.why.set(declared, refusal ?? OUTSIDE); continue; }
       const label = `${found.owner.repository.repositoryId}/${found.relative}`;
       if (seen.has(label)) continue;
       seen.add(label);
@@ -108,8 +122,9 @@ async function acceptedReports(commands: ReadonlyArray<ProjectCommand> | undefin
 /**
  * Hides every true report file the commands declare, per repository. `root` is the workspace root the commands' `cwd` is relative to. Idempotent: running it again for the same commands changes nothing.
  */
-export async function hideCheckReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>): Promise<CheckReportHiding> {
-  const { accepted, refused } = await acceptedReports(commands, root, repositories);
+export async function hideCheckReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>, explain?: (declared: string, why: string) => void): Promise<CheckReportHiding> {
+  const { accepted, refused, why } = await acceptedReports(commands, root, repositories, true);
+  for (const [declared, reason] of why) explain?.(declared, reason);
   const result: CheckReportHiding = { hidden: [], refused };
   for (const report of accepted) {
     const workTree = await realpath(report.directory).catch(() => undefined);
@@ -125,7 +140,7 @@ export async function hideCheckReports(commands: ReadonlyArray<ProjectCommand> |
  * folder is never touched. Afterwards the work tree holds no report for a later stage, a restarted worker or a clean-status check to trip on. Returns the paths deleted.
  */
 export async function discardCheckReports(commands: ReadonlyArray<ProjectCommand> | undefined, root: string, repositories: ReadonlyArray<ReportRepository>): Promise<string[]> {
-  const { accepted } = await acceptedReports(commands, root, repositories);
+  const { accepted } = await acceptedReports(commands, root, repositories, false);
   const deleted: string[] = [];
   for (const report of accepted) {
     if ((await lstat(report.absolute).catch(() => undefined)) === undefined) continue;
