@@ -319,7 +319,7 @@
     "packages/broker/src/core/setup-agent/eval-spend.ts": 37,
     "packages/broker/src/core/setup-agent/eval-wrapper-card.ts": 40,
     "packages/broker/src/core/setup-agent/eval-wrapper.ts": 54,
-    "packages/broker/src/core/setup-agent/host-ask.ts": 20,
+    "packages/broker/src/core/setup-agent/host-ask.ts": 16,
     "packages/broker/src/core/setup-agent/host-refusal.ts": 12,
     "packages/broker/src/core/setup-agent/journal.ts": 1,
     "packages/broker/src/core/setup-agent/plan-update.ts": 27,
