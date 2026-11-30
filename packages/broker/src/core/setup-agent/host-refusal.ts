@@ -39,14 +39,16 @@ const SUFFIXES: ReadonlyArray<readonly [SuffixKind, readonly string[]]> = [
     "blob.core.windows.net", "storage.googleapis.com", "r2.cloudflarestorage.com", "r2.dev", "digitaloceanspaces.com", "backblazeb2.com", "wasabisys.com", "s3.amazonaws.com", "amazonaws.com.cn", "firebasestorage.googleapis.com",
     "web.app", "firebaseapp.com", "workers.dev", "pages.dev", "netlify.app", "vercel.app", "herokuapp.com", "glitch.me", "repl.co", "replit.dev",
     "cloudfront.net", "github.io", "azurewebsites.net", "fly.dev", "onrender.com", "surge.sh", "ipfs.io", "gitlab.io", "bitbucket.io", "appspot.com", "azurestaticapps.net",
+    // NETWORK-B: endpoints anyone can create in their own account (a container app, a Cloud Run service, a Cloud Function, a classic load balancer): the same class as a Lambda function URL.
+    "azurecontainerapps.io", "run.app", "cloudfunctions.net", "elb.amazonaws.com",
   ]],
   // A name that resolves to whatever address its first labels spell: a way to name any machine.
   ["ip_in_name", ["nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me", "vcap.me", "rbndr.us", "1u.ms"]],
 ];
 /** `raw.` and `gist.` of GitHub's user-content host: anyone's file (the host itself is a regex so the outbound inventory keeps its one owner for the name). */
 const GITHUB_USER_FILES = /^(?:raw|gist)\.githubusercontent\.com$/u;
-/** `<id>.lambda-url.<region>.on.aws`: a function URL anyone can create. */
-const LAMBDA_URL = /(?:^|\.)lambda-url\.[a-z0-9-]+\.on\.aws$/u;
+/** `<id>.lambda-url.<region>.on.aws`: a function URL anyone can create; `<id>.execute-api.<region>.amazonaws.com`: an API Gateway endpoint anyone can create. */
+const LAMBDA_URL = /(?:^|\.)(?:lambda-url\.[a-z0-9-]+\.on\.aws|execute-api\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?)$/u;
 /** Last labels that name no public website: they mean something only inside one network (or are reserved). */
 const PRIVATE_LAST_LABELS: ReadonlySet<string> = new Set(["localhost", "local", "internal", "lan", "arpa", "onion", "test", "example", "invalid", "corp", "localdomain", "intranet", "home", "svc"]);
 /** The cloud metadata name (the host itself and anything under it). */
@@ -56,6 +58,9 @@ const IP_IN_NAME = /(?:^|[.-])\d{1,3}([.-])\d{1,3}\1\d{1,3}\1\d{1,3}(?:$|[.-])/u
 const IPV4_ALL_DIGITS = /^[0-9.]+$/u;
 /** Plain host characters only, checked on the text AS GIVEN (before it is lower-cased: `K` with a Kelvin sign lower-cases to `k`). */
 const ASCII_HOST = /^[A-Za-z0-9.-]+$/u;
+
+/** Every suffix of the fixed never-allowed lists, flat (a wildcard over, or under, one of them covers a name that is never allowed). */
+export const NEVER_ALLOWED_SUFFIXES: readonly string[] = SUFFIXES.flatMap(([, suffixes]) => suffixes);
 
 const coveredBySuffix = (host: string, suffix: string): boolean => host === suffix || host.endsWith(`.${suffix}`);
 

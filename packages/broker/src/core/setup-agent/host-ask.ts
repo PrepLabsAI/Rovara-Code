@@ -270,14 +270,15 @@ async function openAskBySubject(store: Pick<DocumentStore, "query">, orgId: OrgI
 
 /**
  * What approving an ask writes besides the ask row. The host is checked against the refusal list AGAIN (the list or the deny list may have changed since the ask), then Allow WORKS: the host goes on the project's
- * list in the decision's own transaction (a lost race or a full list refuses the whole decision and the ask stays open).
+ * list in the decision's own transaction (a lost race or a full list refuses the whole decision and the ask stays open). `stageAllow` applies the same rules as the person's route: AI model hosts, the project's production deny
+ * list (read there when this subject was wired none, as hosted is), public suffixes and shared cloud names. An ask is always an exact name, never a pattern.
  */
 async function stageApproval(options: { store: DocumentStore; audit?: AuditSink | undefined; prodDeny?: ((project: string) => Promise<TestEnvProdDeny | undefined>) | undefined; sandboxDenied?: ((project: string) => readonly string[]) | undefined }, ask: SetupHostAsk, by: string, at: string): Promise<readonly TransactItem[]> {
   const prodDeny = options.prodDeny === undefined ? undefined : await options.prodDeny(ask.project);
   const refusal = refuseSetupHost(ask.host, prodDeny, options.sandboxDenied?.(ask.project));
   if (refusal !== undefined) throw new SubjectRefusal("invalid", SETUP_HOST_REFUSAL_WORDS[refusal]);
   try {
-    return (await stageAllow({ store: options.store, audit: options.audit }, { orgId: ask.orgId, project: ask.project, host: ask.host, via: "ask", by, at, prodDeny })).items;
+    return (await stageAllow({ store: options.store, audit: options.audit }, { orgId: ask.orgId, project: ask.project, host: ask.host, via: "ask", by, at, prodDeny, sandboxDenied: options.sandboxDenied?.(ask.project) })).items;
   } catch (error) {
     throw error instanceof AgentXError && error.code === "CONFIG_INVALID" ? new SubjectRefusal("invalid", error.message.replace(/^CONFIG_INVALID: /u, "")) : error;
   }

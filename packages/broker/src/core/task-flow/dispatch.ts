@@ -513,7 +513,7 @@ function unusableEnvironmentWords(spec: OperationRecord["dispatch"], environment
 }
 
 /** The project as a worker is sent it, with the registries its PREPARE carries (where, never a credential), or the sentence that ends the preparation. */
-async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object; addresses: readonly string[] }> {
+async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition, spec: OperationRecord["dispatch"], features: readonly string[], toWorker: (definition: ProjectDefinition) => object | string, rebuild: { operation: OperationRecord; workspace: WorkspaceRecord }): Promise<string | { forWorker: object; registries: Awaited<ReturnType<typeof registriesForPrepare>> & object; rebuildBuild: object }> {
   // What the worker runs is the workspace's Environment, never the project's own lists (ENVREC).
   const environment = await environmentFor(deps, rebuild.workspace, definition);
   const unusable = unusableEnvironmentWords(spec, environment);
@@ -522,9 +522,10 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   if (typeof forWorker === "string") return forWorker;
   // A Get ready session's clone-only preparation installs the company's private packages (its install lines then run offline from that cache); every other read-only preparation carries no registries.
   const installs = prepareInstallsCompanyPackages(spec);
-  // NETWORK-B: the project's whole list (its file's addresses plus the ones a company owner or admin allowed): the registry host check and the S3 lift read this, never the file alone.
-  const addresses = await readEffectiveAddresses(deps.store, deps.companyId, rebuild.workspace.projectName, definition.network?.allowedDomains);
-  const registries = await registriesForPrepare({ project: { ...definition, network: { allowedDomains: addresses } }, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true && !installs, companyOnly: installs, features,
+  // NETWORK-B: the registry host check reads the project's whole list (its file's addresses plus the exact hosts a person allowed; a PATTERN a person typed never satisfies it). The S3 lift reads the project's FILE only: no address
+  // typed or allowed here can be an S3 name (addresses refuse them), so a bucket host reaches a machine only through the project's own reviewed file.
+  const addresses = await readEffectiveAddresses(deps.store, deps.companyId, rebuild.workspace.projectName, definition.network?.allowedDomains, { exactOnly: true });
+  const registries = await registriesForPrepare({ project: { ...definition, network: { ...definition.network, allowedDomains: addresses } }, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true && !installs, companyOnly: installs, features,
     // A task's own start (best-effort setup, sent only to a worker that takes it) and a Get ready session go on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
     bestEffort: installs || (spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE)),
     onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });
@@ -532,7 +533,7 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   // Saved project images: a rebuild's preparation is sent with its job's lease token, taken now and put in THIS invocation only (never in what is stored; nothing here logs the payload). A refusal is a sentence and the
   // operation ends (fail closed); the registry's settle then ends the job. Any other preparation: nothing added.
   const build = await savedEnvBuildFields(deps, rebuild.operation, rebuild.workspace, features);
-  return typeof build === "string" ? build : { forWorker, registries, rebuildBuild: build, addresses };
+  return typeof build === "string" ? build : { forWorker, registries, rebuildBuild: build };
 }
 
 /** Builds the worker's invocation, or a sentence saying why this operation cannot be sent to this worker. */
@@ -611,11 +612,11 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
     // A pinned preparation reads exactly the repositories it pinned (see `onlyPinned`); the registries are the project's own.
     const prepared = await preparedProject(deps, project.definition, spec, features, (definition) => onlyPinned(toWorker(definition), spec.payload["pins"]), { operation, workspace });
     if (typeof prepared === "string") return prepared;
-    const { forWorker, registries, rebuildBuild, addresses } = prepared;
+    const { forWorker, registries, rebuildBuild } = prepared;
     // L4-NETG follow-up (DEC 254zzz90): the exact S3 hosts the project's allowed websites name, for a worker that lists the feature and only when there are some. The gateway-mode worker publishes them to its host's egress gateway; the allowed
     // websites themselves were approved through the existing audited flow (customer role and company checks), so this adds no route and no permission. Scope, said plainly (owner DEC 254zzz90, review M1/M2): there is NO Rovara staff step on this lift
     // (for the install's own region the VPC list already allows `*.s3.<region>`), and one lifted bucket host is region-wide S3 for that project's sandboxes (the gateway sees the TLS name; S3 routes by Host inside TLS).
-    const s3Hosts = features.includes(PREPARE_EGRESS_S3_FEATURE) ? projectAllowedS3Hosts(addresses) : [];
+    const s3Hosts = features.includes(PREPARE_EGRESS_S3_FEATURE) ? projectAllowedS3Hosts(project.definition.network?.allowedDomains) : [];
     payload = {
       ...payload,
       project: forWorker,

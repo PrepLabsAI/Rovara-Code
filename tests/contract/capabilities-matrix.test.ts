@@ -42,6 +42,7 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "project.setup.approve_high":          "YY. .... .... ... .",
   "project.setup.reject":                "YY. Y... .... ... .",
   "project.setup.website":               "YY. .... .... ... .",
+  "project.addresses.change":            "YY. Y... .... ... .",
   "project.test_env.approve_low":        "YY. Y... .... ... .",
   "project.test_env.approve_high":       "YY. .... .... ... .",
   // PR 2a, company, people and connections. Written from the inventory of the sites it replaces (ROLES-DESIGN Appendix A groups A to C and Appendix D), before the rows existed.

@@ -46,8 +46,8 @@ export function registryExchangeContext(input: {
     },
     async readProject(project, revision) {
       const found = await input.projects.revision(project, revision);
-      // NETWORK-B: the project's whole list, so a registry host a company owner or admin allowed is one the credential exchange accepts.
-      return found === undefined ? undefined : { registries: found.definition.registries ?? [], allowedDomains: await readEffectiveAddresses(store, companyId, project, found.definition.network?.allowedDomains) };
+      // NETWORK-B: the project's whole list, so a registry host a person allowed is one the credential exchange accepts (an exact host only: a pattern a person typed never approves a registry).
+      return found === undefined ? undefined : { registries: found.definition.registries ?? [], allowedDomains: await readEffectiveAddresses(store, companyId, project, found.definition.network?.allowedDomains, { exactOnly: true }) };
     },
     async countRequest(workspaceId, operationId) {
       const location = await locateWorkspace({ store, companyId }, workspaceId);

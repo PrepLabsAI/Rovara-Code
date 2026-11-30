@@ -36,7 +36,7 @@ describe("a project's allowed addresses: the route", () => {
     expect(w.staged.map((event) => [event.action, event.actor, event.details])).toEqual([["address.allowed", { type: "person", id: "person-1" }, { host: "packages.example.com", via: "person" }]]);
   });
 
-  it("only a company owner or admin changes the list; a refused person changes nothing and nothing is audited (reading is open)", async () => {
+  it("only someone who may change the list (`mayChange`: a company owner or admin, or the project's administrator, read live by the caller) does; a refused person changes nothing and nothing is audited (reading is open)", async () => {
     const w = await world();
     expect(await refusal(w.call("add", { host: "packages.example.com", expectedRevision: 0 }, { mayChange: false }))).toBe(`FORBIDDEN: ${PROJECT_ADDRESSES_WORDS.onlyAdmins}`);
     expect(await refusal(w.call("remove", { host: "packages.example.com", expectedRevision: 0 }, { mayChange: false }))).toMatch(/^FORBIDDEN: /u);
@@ -45,9 +45,9 @@ describe("a project's allowed addresses: the route", () => {
     expect((await view(w)).addresses).toEqual([]);
   });
 
-  it("an address that is never allowed is refused in fixed words, whoever asks, and a pattern or a port is refused too", async () => {
+  it("an address that is never allowed is refused in fixed words, whoever asks, and a port or a link is refused too", async () => {
     const w = await world();
-    for (const host of ["pastebin.com", "abc.ngrok.io", "10.0.0.5", "bucket.blob.core.windows.net", "webhook.site", "x.localhost", "*.example.com", "example.com:8080", "https://example.com/x"]) {
+    for (const host of ["pastebin.com", "abc.ngrok.io", "10.0.0.5", "bucket.blob.core.windows.net", "webhook.site", "x.localhost", "example.com:8080", "https://example.com/x"]) {
       expect(await refusal(w.call("add", { host, expectedRevision: 0 })), host).toMatch(/^CONFIG_INVALID: /u);
     }
     expect(await refusal(w.call("add", { host: "pastebin.com", expectedRevision: 0 }))).toBe("CONFIG_INVALID: A paste or file-drop address.");

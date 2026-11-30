@@ -2777,7 +2777,14 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
   }
 }
 
-/** NETWORK-B: `GET .../addresses` (any member who may use the project), `POST .../addresses` and `POST .../addresses/remove` (a live company owner or admin only). */
+/** The row `project.addresses.change` (its own row: NOT the website-approval row browser testing uses): a live owner or admin of THIS company, or this project's administrator, read now. */
+export async function mayChangeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, companyId: string | undefined, orgId: string, project: string): Promise<boolean> {
+  const membership = await deps.companies?.membershipOf?.(caller.developerId);
+  if (membership !== undefined && membership.companyId === companyId && roleMay(membership.role, "project.addresses.change")) return true;
+  return grantMay(undefined, "project.addresses.change", { name: project, role: (await projectGrant(memberActions(deps), project, caller.developerId, orgId))?.role });
+}
+
+/** NETWORK-B: `GET .../addresses` (any member who may use the project), `POST .../addresses` and `POST .../addresses/remove` (a live company owner or admin, or the project's administrator). */
 async function routeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, rawProject: string, action: "read" | "add" | "remove"): Promise<unknown> {
   try {
     const companyId = await resolveCompany(deps.companies, caller.developerId);
@@ -2791,7 +2798,7 @@ async function routeAddresses(deps: DeveloperRouteDependencies, caller: Develope
     const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
     return await addressesRoute({
       action, store, audit: new DocumentAuditSink({ store: () => store }), now: deps.now, orgId, project, fileDomains, personId: caller.developerId,
-      mayChange: async () => { const membership = await deps.companies?.membershipOf?.(caller.developerId); return membership !== undefined && membership.companyId === companyId && (membership.role === "owner" || membership.role === "admin"); },
+      mayChange: () => mayChangeAddresses(deps, caller, companyId, orgId, project),
       ...(action === "read" ? {} : { body: jsonBody(request) }),
     });
   } catch (error) {

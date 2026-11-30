@@ -1,8 +1,9 @@
 // `GET /v1/dev/projects/{project}/addresses`, `POST .../addresses` and `POST .../addresses/remove` (NETWORK-B). The caller's access (the project is the caller's company's and theirs to use, and whether they are a company owner
-// or admin) is decided by `developer-routes.ts`, which hands this file the project's own file addresses and a yes or no; this file reads and changes. Rows and rules: core/addresses/store.ts.
+// or admin, or the project's administrator) is decided by `developer-routes.ts`, which hands this file the project's own file addresses and a yes or no; this file reads and changes. Rows and rules: core/addresses/store.ts.
 import { agentXError, type AuditSink, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { PROJECT_ADDRESSES_WORDS, ProjectAddressChangeRequestSchema, type ProjectAddressChanged, type ProjectAddressesView } from "@preplabsai/rovara-code-api";
 import { addressesView, commitAddressChange, readAddresses, stageAllow, stageRemove } from "../core/addresses/store.js";
+import { normalAddress } from "../core/addresses/host-rules.js";
 
 export interface AddressesRouteInput {
   action: "read" | "add" | "remove";
@@ -14,7 +15,7 @@ export interface AddressesRouteInput {
   /** The addresses the project's own file names (its current revision), read tolerantly. */
   fileDomains: readonly string[];
   personId: string;
-  /** Whether this person may change the list (a live company owner or admin). Asked only for an add or a remove. */
+  /** Whether this person may change the list: the row `project.addresses.change` (a live company owner or admin, or this project's administrator), read live by the caller. Asked only for an add or a remove. */
   mayChange: () => Promise<boolean>;
   body?: unknown;
 }
@@ -30,6 +31,5 @@ export async function addressesRoute(input: AddressesRouteInput): Promise<Projec
   const staged = input.action === "add"
     ? await stageAllow(deps, { ...change, via: "person", alsoCovered: input.fileDomains })
     : await stageRemove(deps, { ...change, fileDomains: input.fileDomains });
-  const done = await commitAddressChange(deps, staged, body.data.host.trim().toLowerCase().replace(/\.$/u, ""));
-  return { host: done.host, revision: done.revision, changed: done.changed };
+  return commitAddressChange(deps, staged, normalAddress(body.data.host));
 }

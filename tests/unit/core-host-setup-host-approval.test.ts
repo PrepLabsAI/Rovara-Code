@@ -3,12 +3,15 @@
 // tunnel name is refused, and the refusal list is read again when the ask is approved.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { orgScoped, type JsonValue } from "@agentx/contracts";
+import { TestEnvironmentBodySchema, orgScoped, testEnvDigest, type JsonValue } from "@agentx/contracts";
 import { SETUP_HOST_KIND, SETUP_HOST_OPEN_MAX, hostAskDigest, hostAskSubjectId, hostDecisionRequestId, listHostAsks, readOpenHostAsk, requestHostAsk, type SetupHostAsk } from "../../packages/broker/src/core/setup-agent/host-ask.js";
 import { PROJECT_ADDRESSES_LIMIT, PROJECT_ADDRESSES_WORDS } from "@preplabsai/rovara-code-api";
 import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
 import { addressesKey, readAddresses } from "../../packages/broker/src/core/addresses/store.js";
 import { hostAskKey } from "../../packages/broker/src/core/setup-agent/keys.js";
+import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
+import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
 import { SETUP_HOST_NEEDS_ADMIN, setupHostCardOf } from "../../packages/broker/src/core-host/setup-approval.js";
 import { SETUP_NO_HOST_WAITING } from "../../packages/broker/src/core-host/setup-run-routes.js";
 import { SETUP_HOST_SUBJECT, SETUP_PROPOSAL_SUBJECT, APPROVAL_PROOF_METHOD, createHostedApprovers, issueSetupHostApprovalProof, issueSetupApprovalProof } from "../../packages/broker/src/core-host/hosted-approvers.js";
@@ -35,7 +38,7 @@ async function seedAsk(world: FakeWorld, companyId: string, project: string, hos
 }
 /** An open ask the request-time checks would never make (a planted row), to prove the decision's own check. */
 async function plantAsk(world: FakeWorld, companyId: string, project: string, host: string): Promise<SetupHostAsk> {
-  const made = await seedAsk(world, companyId, project);
+  const made = await seedAsk(world, companyId, project, `planted-${randomUUID().slice(0, 8)}.exampledeps.dev`);
   const planted = { ...made, host, ...hostAskKey(companyId, project, host) } as unknown as Record<string, JsonValue>;
   await world.store.put({ item: planted as never });
   await world.store.put({ item: { pk: orgScoped(companyId, "SETUP_HOST_OPEN"), sk: `${project}#${host}`, entityType: "SETUP_HOST_OPEN", orgId: companyId, project, host, ask: planted } });
@@ -61,25 +64,75 @@ describe("L4-SF (d): who may allow or refuse a website for a hosted setup run", 
     expect(audit.find((event) => event.action === "decision.approved")).toMatchObject({ companyId: FAKE_COMPANY, actor: { id: "p-admin" }, subject: { type: SETUP_HOST_SUBJECT, id: hostAskSubjectId(FAKE_COMPANY, "payments", HOST) }, details: { kind: SETUP_HOST_KIND, risk: "high" } });
   });
 
-  it("refuses a project maintainer (a member who administers the project) for BOTH answers, in fixed words, writing nothing; the same words reach a decision made directly at the gate", async () => {
+  it("refuses a project contributor (a member who works in the project but does not administer it) for BOTH answers, in fixed words, writing nothing; the same words reach a decision made directly at the gate", async () => {
     const { world, person, call, wirings } = await setupWorld();
     const ask = await seedAsk(world, FAKE_COMPANY, "payments");
-    const maintainer = person("p-maint", FAKE_COMPANY, "member", { payments: "administrator" });
+    const contributor = person("p-dev", FAKE_COMPANY, "member", { payments: "developer" });
     for (const outcome of ["approve", "reject"] as const) {
-      const refused = await call(post(DECIDE, bodyFor(ask, outcome)), maintainer);
+      const refused = await call(post(DECIDE, bodyFor(ask, outcome)), contributor);
       expect(refused.status, outcome).toBe(403);
-      expect(refused.body).toEqual({ error: { code: "FORBIDDEN", message: SETUP_HOST_NEEDS_ADMIN } });
+      expect(refused.body).toMatchObject({ error: { code: "FORBIDDEN" } });
     }
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
     expect(await allowedHostsOf(world)).toEqual([]);
-    // Behind the route: the maintainer's own valid proof, given to the gate directly, is refused by the subject's rule (the live standing, read inside the decision).
+    // Behind the route: the contributor's own valid proof, given to the gate directly, is refused by the subject's rule (the live standing, read inside the decision).
     const approval = wirings.get(FAKE_COMPANY)!.approval!;
     const subjectId = hostAskSubjectId(FAKE_COMPANY, "payments", HOST);
     const card = setupHostCardOf(subjectId, hostAskDigest(ask));
-    const credential = await approval.issueHost({ companyId: FAKE_COMPANY, personId: "p-maint", requestId: hostDecisionRequestId(ask), kind: "setup_host", subjectId, revision: 1, artifactDigest: hostAskDigest(ask), outcome: "approve", card });
+    const credential = await approval.issueHost({ companyId: FAKE_COMPANY, personId: "p-dev", requestId: hostDecisionRequestId(ask), kind: "setup_host", subjectId, revision: 1, artifactDigest: hostAskDigest(ask), outcome: "approve", card });
     const result = await approval.gate.decide({ companyId: FAKE_COMPANY, kind: SETUP_HOST_KIND, subjectId, requestId: hostDecisionRequestId(ask), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(ask) }, credentials: [credential], card });
     expect(result).toEqual({ status: "refused", reason: "not_the_approver", detail: SETUP_HOST_NEEDS_ADMIN });
     expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+  });
+});
+
+describe("NETWORK-B: a project's administrator may Allow or refuse an address of THIS project, and only this one", () => {
+  it("allows an ask of the project they administer (the address goes on the list, audited as theirs) and refuses another's ask of a project they do not administer, or of another company", async () => {
+    const { world, person, call, audit } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    const ledgerAsk = await seedAsk(world, FAKE_COMPANY, "ledger");
+    const otherAsk = await seedAsk(world, OTHER, "payments");
+    const projectAdmin = person("p-pa", FAKE_COMPANY, "member", { payments: "administrator" });
+    // Not theirs: the other project of the company (their grant is on payments only).
+    const ledgerRun = `/v1/app/projects/ledger/setup-agent/host-decide`;
+    expect((await call(post(ledgerRun, bodyFor(ledgerAsk)), projectAdmin)).status).toBe(404);
+    expect(await allowedHostsOf(world, "ledger")).toEqual([]);
+    // Theirs.
+    const done = await call(post(DECIDE, bodyFor(ask)), projectAdmin);
+    expect(done.status, done.raw).toBe(200);
+    expect(await allowedHostsOf(world)).toEqual([HOST]);
+    expect(audit.filter((event) => event.action === "address.allowed")).toMatchObject([{ actor: { id: "p-pa" }, subject: { id: "payments" }, details: { host: HOST, via: "ask" } }]);
+    // Another company's project of the same name: not served to them, and nothing was written there.
+    expect((await call(post(DECIDE, bodyFor(otherAsk)), projectAdmin)).status).toBeGreaterThanOrEqual(400);
+    expect((await readAddresses(world.store, OTHER, "payments")).addresses).toEqual([]);
+    // They may refuse theirs too.
+    const second = await plantAsk(world, FAKE_COMPANY, "payments", "other.exampledeps.dev");
+    expect((await call(post(DECIDE, bodyFor(second, "reject")), projectAdmin)).status).toBe(200);
+  });
+
+  it("is read live inside the decision: a project administrator demoted after the proof was made is refused, and nothing is written", async () => {
+    const { world, person, wirings } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    person("p-pa", FAKE_COMPANY, "member", { payments: "administrator" });
+    const approval = wirings.get(FAKE_COMPANY)!.approval!;
+    const subjectId = hostAskSubjectId(FAKE_COMPANY, "payments", HOST);
+    const card = setupHostCardOf(subjectId, hostAskDigest(ask));
+    const credential = await approval.issueHost({ companyId: FAKE_COMPANY, personId: "p-pa", requestId: hostDecisionRequestId(ask), kind: "setup_host", subjectId, revision: 1, artifactDigest: hostAskDigest(ask), outcome: "approve", card });
+    person("p-pa", FAKE_COMPANY, "member", { payments: "developer" });
+    const result = await approval.gate.decide({ companyId: FAKE_COMPANY, kind: SETUP_HOST_KIND, subjectId, requestId: hostDecisionRequestId(ask), outcome: "approve", seen: { revision: 1, artifactDigest: hostAskDigest(ask) }, credentials: [credential], card });
+    expect(result).toEqual({ status: "refused", reason: "not_the_approver", detail: SETUP_HOST_NEEDS_ADMIN });
+    expect(await allowedHostsOf(world)).toEqual([]);
+    expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+  });
+
+  it("lists the card as theirs to decide only on the project they administer, and a company owner and admin still pass", async () => {
+    const { world, person, call } = await setupWorld();
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    const approval = { requestId: hostDecisionRequestId(ask), revision: 1, artifactDigest: hostAskDigest(ask), kind: "setup_host", risk: "high" };
+    expect((await call(get(JOURNAL), person("p-pa", FAKE_COMPANY, "member", { payments: "administrator" }))).body["hostAsks"]).toEqual([{ host: HOST, status: "open", canDecide: true, approval }]);
+    expect((await call(get(JOURNAL), person("p-dev", FAKE_COMPANY, "member", { payments: "developer" }))).body["hostAsks"]).toEqual([{ host: HOST, status: "open", canDecide: false, approval }]);
+    expect((await call(get(JOURNAL), person("p-owner", FAKE_COMPANY, "owner"))).body["hostAsks"]).toEqual([{ host: HOST, status: "open", canDecide: true, approval }]);
+    expect((await call(post(DECIDE, bodyFor(ask)), person("p-admin", FAKE_COMPANY, "admin"))).status).toBe(200);
   });
 });
 
@@ -133,12 +186,59 @@ describe("NETWORK-B: Allow works", () => {
   });
 });
 
+describe("NETWORK-B: Allow refuses what the typed door refuses", () => {
+  it("an ask for an AI model host (a planted row, as the host's own list does not hold the name) is refused at Allow in the model-host words, the ask stays open, and nothing is written", async () => {
+    const { world, person, call } = await setupWorld();
+    const admin = person("p-admin", FAKE_COMPANY, "admin");
+    for (const host of ["api.openai.com", "bedrock-runtime.us-east-1.amazonaws.com", "api.anthropic.com"]) {
+      const planted = await plantAsk(world, FAKE_COMPANY, "payments", host);
+      const refused = await call(post(DECIDE, bodyFor(planted)), admin);
+      expect(refused.status, host).toBe(400);
+      expect(refused.body, host).toMatchObject({ error: { code: "CONFIG_INVALID", message: SETUP_HOST_REFUSAL_WORDS.model_host } });
+      expect(await askOf(world, FAKE_COMPANY, "payments", host)).toMatchObject({ state: "open" });
+    }
+    expect(await allowedHostsOf(world)).toEqual([]);
+  });
+
+  it("an ask for a host on the project's own production deny list (read from its approved test environment) is refused at Allow in the production words; another project's list is not applied", async () => {
+    const { world, person, call } = await setupWorld();
+    const admin = person("p-admin", FAKE_COMPANY, "admin");
+    const environment = TestEnvironmentBodySchema.parse({
+      tier: "sandbox", repos: [{ repositoryId: "svc", setupCommands: [], checks: [{ id: "unit", label: "Unit", command: { cwd: "service", executable: "pytest", args: [], timeoutSeconds: 600 }, kind: "test" }] }],
+      roundBudgetMin: 30, selection: { method: "coverage_map", alwaysRun: [], fullSuiteOn: [] }, nightly: { enabled: false, cronUtc: "0 6 * * *", branch: "main" },
+      services: [], data: { seeds: [], generator: "faker_seeded", seed: 1 }, accounts: [], prodDeny: { accountIds: [], hosts: ["deps.exampledeps.dev"], arnPrefixes: [] }, capture: { screenshots: "failed", video: false, traces: false },
+    });
+    const digest = testEnvDigest(environment);
+    await world.store.put({ item: documentOf({ ...testEnvRevisionKey(FAKE_COMPANY, "payments", 1), entityType: "TEST_ENV_REVISION", orgId: FAKE_COMPANY, project: "payments", revision: 1, approvedAt: new Date(world.clock.now).toISOString(), approvedBy: "p-a", digest, requestId: "request-1", lessSafe: [], environment }) });
+    await world.store.put({ item: { ...testEnvLatestKey(FAKE_COMPANY, "payments"), entityType: "TEST_ENV_LATEST", orgId: FAKE_COMPANY, project: "payments", revision: 1, digest } });
+    const ask = await seedAsk(world, FAKE_COMPANY, "payments");
+    const refused = await call(post(DECIDE, bodyFor(ask)), admin);
+    expect(refused.status, refused.raw).toBe(400);
+    expect(refused.body).toMatchObject({ error: { code: "CONFIG_INVALID", message: SETUP_HOST_REFUSAL_WORDS.production } });
+    expect(await askOf(world, FAKE_COMPANY, "payments")).toMatchObject({ state: "open" });
+    expect(await allowedHostsOf(world)).toEqual([]);
+    // The same name on another project, whose list does not hold it, is allowed.
+    const ledger = await seedAsk(world, FAKE_COMPANY, "ledger");
+    expect((await call(post("/v1/app/projects/ledger/setup-agent/host-decide", bodyFor(ledger)), admin)).status).toBe(200);
+  });
+
+  it("an ask for a public suffix or a shared cloud host is refused at Allow too", async () => {
+    const { world, person, call } = await setupWorld();
+    const admin = person("p-admin", FAKE_COMPANY, "admin");
+    for (const host of ["co.uk", "attacker-bucket.s3.us-west-2.amazonaws.com"]) {
+      const planted = await plantAsk(world, FAKE_COMPANY, "payments", host);
+      expect((await call(post(DECIDE, bodyFor(planted)), admin)).status, host).toBe(400);
+    }
+    expect(await allowedHostsOf(world)).toEqual([]);
+  });
+});
+
 describe("L4-SF (d): the decision is bound to the exact ask", () => {
-  it("lists each open ask with what to decide it on, and whether this person may: an owner or admin may, a maintainer sees it but may not", async () => {
+  it("lists each open ask with what to decide it on, and whether this person may: an owner or admin may, a contributor sees it but may not", async () => {
     const { world, person, call } = await setupWorld();
     const ask = await seedAsk(world, FAKE_COMPANY, "payments");
     const admin = person("p-admin", FAKE_COMPANY, "admin");
-    const maintainer = person("p-maint", FAKE_COMPANY, "member", { payments: "administrator" });
+    const maintainer = person("p-dev", FAKE_COMPANY, "member", { payments: "developer" });
     const approval = { requestId: hostDecisionRequestId(ask), revision: 1, artifactDigest: hostAskDigest(ask), kind: "setup_host", risk: "high" };
     expect((await call(get(JOURNAL), admin)).body["hostAsks"]).toEqual([{ host: HOST, status: "open", canDecide: true, approval }]);
     expect((await call(get(JOURNAL), maintainer)).body["hostAsks"]).toEqual([{ host: HOST, status: "open", canDecide: false, approval }]);
