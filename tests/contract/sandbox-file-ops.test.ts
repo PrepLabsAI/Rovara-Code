@@ -245,6 +245,18 @@ onLinux("sandbox-file-ops (Linux filesystem)", () => {
     expect((limited as { result: { paths: string[] } }).result.paths).toHaveLength(2);
   });
 
+  it("leaves the home caches' folder out of a search and a glob (gigabytes of downloads), though a shell ls still shows it", async () => {
+    await mkdir(join(root, ".agentx-cache", "go"), { recursive: true });
+    await writeFile(join(root, ".agentx-cache", "go", "mod.spec.ts"), "needle in a cache");
+    await writeFile(join(root, "real", "kept.spec.ts"), "needle in the code");
+    const grep = JSON.stringify(await op({ op: "grep", pattern: "needle", path: root, limit: 50 }));
+    expect(grep).toContain("kept.spec.ts");
+    expect(grep).not.toContain(".agentx-cache");
+    const glob = await op({ op: "glob", pattern: "**/*.spec.ts", cwd: root, ignore: [], limit: 50 });
+    expect(JSON.stringify(glob)).toContain("kept.spec.ts");
+    expect(JSON.stringify(glob)).not.toContain(".agentx-cache");
+  });
+
   it("searches file contents, with context, a glob filter and a limit", async () => {
     await writeFile(join(root, "real", "lines.txt"), "one\ntwo needle\nthree\nfour\nfive needle\n");
     const found = await op({ op: "grep", pattern: "needle", path: "real", glob: "*.txt", limit: 10, context: 1 });

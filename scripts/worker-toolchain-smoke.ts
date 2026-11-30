@@ -1,5 +1,6 @@
 #!/usr/bin/env tsx
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -134,14 +135,106 @@ export function toolchainStepArgs(image: string, step: ToolchainStep): string[] 
 }
 
 export interface StepResult { name: string; ok: boolean; output: string }
+type Run = (args: string[]) => { status: number | null; output: string };
 
-/** Runs every step in the built image; one result per step, none stops the others. */
-export function runToolchainSmoke(image: string, run: (args: string[]) => { status: number | null; output: string } = dockerRun): StepResult[] {
+// ---- the home caches (HOME-CACHES design, section 5): what one container downloads, a LATER container with no network must find.
+// A sandbox command's cache variables point every tool at `<workspace>/.agentx-cache` (packages/worker/src/home-cache.ts), and each operation of a task is a new container.
+// Here two containers share one Docker named volume at the same path, as two sandboxes share a workspace (a named volume, not a host folder: the local release builds on colima, which shares
+// only the home folder with its VM, so a bind mount of a /var/folders temp folder would arrive empty and root-owned): the first (network on) downloads and builds, the second (`--network none`, like a sealed
+// check round) must build and test again from the folder alone. The variables come from the IMAGE'S OWN built `homeCacheEnvironment` (the worker's dist is in the image), so what ships is what is proved.
+
+const CACHE_SMOKE_NAME = "Home caches survive between containers (uv 3.13, Go, cargo, Maven and .NET offline in a second container)";
+const POM = [
+  '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>smoke</groupId><artifactId>smoke</artifactId><version>1.0</version>',
+  "<properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>",
+  "<dependencies><dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency></dependencies></project>",
+].join("");
+const CSPROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>app</AssemblyName></PropertyGroup><ItemGroup><PackageReference Include="Newtonsoft.Json" Version="13.0.3" /></ItemGroup></Project>';
+const quoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** The shell lines that export the image's own cache variables for the shared folder `dir`. */
+const cachePrelude = (dir: string): string[] => [
+  "set -eu",
+  `dir=${quoted(dir)}`,
+  `cd /opt/agentx && eval "$(node --input-type=module -e 'import { homeCacheEnvironment } from "/opt/agentx/packages/worker/dist/home-cache.js"; for (const [name, value] of Object.entries(homeCacheEnvironment(process.argv[1]))) console.log("export " + name + "=\\"" + value + "\\"");' "$dir")"`,
+  'cd "$dir"',
+];
+
+/** The first container's script (network on): download and build one small project per tool, so every cache is filled. */
+export function cacheFillScript(dir: string): string {
+  return [
+    ...cachePrelude(dir),
+    "mkdir py && (cd py",
+    `printf '[project]\\nname = "smoke"\\nversion = "0.1.0"\\nrequires-python = ">=3.13"\\ndependencies = ["six==1.16.0"]\\n' > pyproject.toml`,
+    "uv python install 3.13 && uv sync --python 3.13 && .venv/bin/python -c 'import sys, six; assert sys.version_info[:2] == (3, 13)')",
+    "mkdir go && (cd go",
+    "printf 'module smoke\\n\\ngo 1.22\\n' > go.mod",
+    "printf 'package smoke\\n\\nimport \"github.com/google/uuid\"\\n\\nfunc New() string { return uuid.NewString() }\\n' > smoke.go",
+    "printf 'package smoke\\n\\nimport \"testing\"\\n\\nfunc TestNew(t *testing.T) {\\n\\tif len(New()) != 36 {\\n\\t\\tt.Fatal(\"bad\")\\n\\t}\\n}\\n' > smoke_test.go",
+    "export GOTOOLCHAIN=local && go get github.com/google/uuid@v1.6.0 && go mod download && go test ./...)",
+    "mkdir rs && (cd rs",
+    "printf '[package]\\nname = \"smoke\"\\nversion = \"0.1.0\"\\nedition = \"2021\"\\n\\n[dependencies]\\nitoa = \"1\"\\n' > Cargo.toml",
+    "mkdir src && printf 'pub fn show(n: u32) -> String { itoa::Buffer::new().format(n).to_string() }\\n#[cfg(test)]\\nmod tests { #[test] fn shows() { assert_eq!(super::show(7), \"7\"); } }\\n' > src/lib.rs",
+    "cargo fetch && cargo test)",
+    "mkdir mv && (cd mv",
+    `printf '%s' ${quoted(POM)} > pom.xml`,
+    "mkdir -p src/test/java && printf 'public class AddTest { @org.junit.Test public void adds() { org.junit.Assert.assertEquals(2, 1 + 1); } }\\n' > src/test/java/AddTest.java",
+    "mvn -B -q dependency:go-offline && mvn -B -q test)",
+    "mkdir dn && (cd dn",
+    `printf '%s' ${quoted(CSPROJ)} > app.csproj`,
+    "printf 'System.Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(new { ok = 1 }));\\n' > Program.cs",
+    "dotnet restore -nologo -v quiet && dotnet build --no-restore -nologo -v quiet)",
+    // What a later container must NOT find ready-made: the build outputs. It keeps what a preparation leaves in a workspace (the venv, Cargo.lock, go.sum, the .NET restore result) and rebuilds from the caches.
+    "rm -rf rs/target mv/target dn/bin dn/obj/Debug",
+  ].join("\n");
+}
+
+/** The second container's script (`--network none`): the same projects again, with every downloader told to stay off the network. */
+export function cacheReuseScript(dir: string): string {
+  return [
+    ...cachePrelude(dir),
+    "(cd py && .venv/bin/python -c 'import six' && UV_PYTHON_DOWNLOADS=never uv run --offline python -c 'import six')",
+    "(cd go && GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -count=1 ./...)",
+    "(cd rs && cargo test --offline)",
+    "(cd mv && mvn -B -o -q test)",
+    "(cd dn && dotnet build --no-restore -nologo -v quiet && dotnet bin/Debug/*/app.dll)",
+  ].join("\n");
+}
+
+/** Where both containers mount the volume. */
+export const CACHE_SMOKE_MOUNT = "/rovara-cache-smoke";
+
+/** `docker run` arguments for the named volume `volume` mounted at CACHE_SMOKE_MOUNT, as the user a task runs as (or root, once, to hand the volume to that user). `offline` adds `--network none`. */
+export function cacheContainerArgs(image: string, volume: string, script: string, options: { offline?: boolean; user?: string } = {}): string[] {
+  return ["run", "--rm", "--user", options.user ?? "1000:1000", ...(options.offline === true ? ["--network", "none"] : []), "--volume", `${volume}:${CACHE_SMOKE_MOUNT}`, "--entrypoint", "sh", image, "-c", script];
+}
+
+/** The cache reuse proof: the second container passes only if the first one's caches survived. The volume is made, handed to the task user by one root container, and removed at the end. */
+export function cacheReuseSmoke(image: string, run: Run = dockerRun): StepResult {
+  const volume = `rovara-cache-smoke-${String(process.pid)}-${randomBytes(4).toString("hex")}`;
+  const failure = (output: string): StepResult => ({ name: CACHE_SMOKE_NAME, ok: false, output });
+  try {
+    const made = run(["volume", "create", volume]);
+    if (made.status !== 0) return failure(`--- the cache volume could not be made\n${made.output}`);
+    const handed = run(cacheContainerArgs(image, volume, `chown 1000:1000 ${CACHE_SMOKE_MOUNT}`, { user: "0" }));
+    if (handed.status !== 0) return failure(`--- the cache volume could not be handed to the task user\n${handed.output}`);
+    const first = run(cacheContainerArgs(image, volume, cacheFillScript(CACHE_SMOKE_MOUNT)));
+    if (first.status !== 0) return failure(`--- the first container (network on) failed\n${first.output}`);
+    const second = run(cacheContainerArgs(image, volume, cacheReuseScript(CACHE_SMOKE_MOUNT), { offline: true }));
+    return { name: CACHE_SMOKE_NAME, ok: second.status === 0, output: second.status === 0 ? "" : `--- the second container (no network) could not use the first one's caches\n${second.output}` };
+  } finally {
+    run(["volume", "rm", "--force", volume]);
+  }
+}
+
+/** Runs every step in the built image, then the cache reuse proof; one result each, none stops the others. */
+export function runToolchainSmoke(image: string, run: Run = dockerRun): StepResult[] {
   const mise = miseVersions(readFileSync(fileURLToPath(new URL("../environments/base/mise.toml", import.meta.url)), "utf8"));
-  return toolchainSteps(mise).map((step) => {
+  const steps = toolchainSteps(mise).map((step) => {
     const result = run(toolchainStepArgs(image, step));
     return { name: step.name, ok: result.status === 0, output: result.output };
   });
+  return [...steps, cacheReuseSmoke(image, run)];
 }
 
 function dockerRun(args: string[]): { status: number | null; output: string } {

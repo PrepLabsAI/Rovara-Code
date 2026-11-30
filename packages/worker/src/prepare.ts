@@ -24,7 +24,7 @@ import {
   type SetupOutcomeFailure,
   type StoredProjectDefinition,
 } from "@agentx/contracts";
-import { defaultVenvLinkPolicy, isVenvInterpreterLink, type VenvLinkPolicy } from "./workspace-links.js";
+import { defaultVenvLinkPolicy, isVenvInterpreterLink, withWorkspaceCache, type VenvLinkPolicy } from "./workspace-links.js";
 import { materializeMetaKnowledge } from "./meta-checkout.js";
 import {
   createDevcontainerCli,
@@ -53,6 +53,7 @@ import type {
 } from "./repository-credentials.js";
 import { openRegistrySession, removeLeftoverRegistryConfigs, type RegistrySession } from "./registry-config.js";
 import { RegistryTokenLeakError, wipeWorkspaceForTaint } from "./registry-guard.js";
+import { pruneHomeCache } from "./home-cache-prune.js";
 import type { RegistryCredentialProvider } from "./registry-credentials.js";
 import { savedEnvMaterializer, type SavedEnvUseOptions } from "./saved-env/use.js";
 import { runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallOptions } from "./private-install.js";
@@ -414,6 +415,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     return manifest;
   }
 
+  // HOME-CACHES S-5: a preparation that is about to run its setup (online, so the cache refills) first drops an oversized cache, or any cache when the volume is nearly full. Never after a setup step ran: a venv may point into it.
+  if (manifest.completedSetupSteps.length === 0) await pruneHomeCache(canonicalRoot, { log: (event) => { (options.onDiagnostic ?? logPreparationDiagnostic)(`home cache dropped (${String(event["reason"])})`); } });
   try {
     // N9: the registries' tokens exist from here to the end of this preparation, for the setup and readiness commands only. They are asked for FIRST: the repository grant
     // that authorizes the request lives 15 minutes from the invocation, and a slow clone must not outlast it. No token reaches a clone, which runs none of the project's code.
@@ -1018,6 +1021,8 @@ export async function assertContainedSymlinks(
   runtimeBackingOwner?: Readonly<{ uid: number; gid: number }>,
   venvLinkPolicy?: VenvLinkPolicy,
 ): Promise<void> {
+  // The workspace's own uv-managed Pythons (`.agentx-cache/uv-python`) are an allowed interpreter folder: its cache starts empty in a seeded workspace, so a venv link into it dangles until setup runs.
+  const policy = withWorkspaceCache(venvLinkPolicy ?? defaultVenvLinkPolicy(), rootPath);
   let entries;
   try {
     entries = await readdir(directory, { withFileTypes: true });
@@ -1046,11 +1051,11 @@ export async function assertContainedSymlinks(
         target = await realpath(entryPath);
       } catch {
         // A virtual environment's interpreter link may point at an interpreter this process cannot see (the task sandbox's filesystem differs): judged by its text alone.
-        if (await isVenvInterpreterLink(entryPath, venvLinkPolicy ?? defaultVenvLinkPolicy())) continue;
+        if (await isVenvInterpreterLink(entryPath, policy)) continue;
         throw new Error(`broken symlink is not allowed in workspace: ${relative(rootPath, entryPath)}`);
       }
       // Likewise one that resolves outside the workspace, to /usr/bin/python3 for example. Nothing else may leave it.
-      if (!pathContains(rootPath, target) && await isVenvInterpreterLink(entryPath, venvLinkPolicy ?? defaultVenvLinkPolicy())) continue;
+      if (!pathContains(rootPath, target) && await isVenvInterpreterLink(entryPath, policy)) continue;
       containedPath(rootPath, relative(rootPath, target));
     } else if (metadata.isDirectory() && entry.name !== ".git") {
       await assertContainedSymlinks(rootPath, entryPath, runtimeBackingOwner, venvLinkPolicy);
