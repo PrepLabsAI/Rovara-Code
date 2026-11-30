@@ -3,8 +3,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, type OrgId } from "@agentx/contracts";
 import {
-  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelKey, companyEngineModelStartCheck, installEngineModel, offeredEngineModels, readCompanyEngineModel,
+  COMPANY_ENGINE_MODEL_UNREADABLE, companyEngineModelKey, companyEngineModelRoute, companyEngineModelStartCheck, installEngineModel, offeredEngineModels, readCompanyEngineModel,
 } from "../../packages/broker/src/core-host/company-engine-model.js";
+import { storedOfferedList } from "../../packages/broker/src/core-host/stored-agent-model-choice.js";
+import { modelSelectionPolicyKey } from "../../packages/broker/src/core/model-selection/policy-store.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { MemoryQueueService } from "../../packages/broker/src/ports/memory-queue.js";
 import { TASK_FLOW_INDEXES } from "../../packages/broker/src/core/task-flow/flow.js";
@@ -70,25 +72,60 @@ describe("the start check", () => {
     expect(refusal!.message).not.toMatch(/gateway\.internal|500|glm/u);
   });
 
-  describe("the install's model, when the company chose none", () => {
+  describe("the model in use when the company chose none (its route, as the start reads it)", () => {
     const installRoute = async () => ({ alias: "zai.glm-5", api: "anthropic-messages" as const, catalog: "zai.glm-5" });
     const install = { route: installRoute } as never;
-    it("is MODEL_NOT_ALLOWED (the company's words) when the company's list does not offer it, and goes on when it does", async () => {
+    const effective = (store: MemoryDocumentStore, offered: ReturnType<typeof reader> | undefined) => companyEngineModelRoute({ store, companyId: A, install, offered });
+    it("an explicit choice the sources do not offer is MODEL_NOT_ALLOWED (the company's words) and is never rewritten", async () => {
       const store = new MemoryDocumentStore();
-      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5", "gpt-5-mini"] }), install })()).toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining(ENGINE_MODEL_NOT_OFFERED) as string });
-      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5", "zai.glm-5"] }), install })()).toBeUndefined();
+      await store.put({ item: row(A, "zai.glm-5") });
+      const offered = reader({ [A]: ["gpt-5", "gpt-5-mini"] });
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered, effective: effective(store, offered) })()).toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining(ENGINE_MODEL_NOT_OFFERED) as string });
+      expect((await effective(store, offered).route())?.alias).toBe("zai.glm-5");
+      expect(await readCompanyEngineModel(store, A)).toBe("zai.glm-5");
     });
-    it("the company's own model wins over the install's (the install's is not even read)", async () => {
+    it("never chosen, default not offered: the best offered model (the gateway's first) is the route and the start goes on; nothing is stored", async () => {
       const store = new MemoryDocumentStore();
-      await store.put({ item: row(A, "gpt-5") });
-      const route = vi.fn(installRoute);
-      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5"] }), install: { route } })()).toBeUndefined();
-      expect(route).not.toHaveBeenCalled();
+      const before = store.size;
+      const offered = reader({ [A]: ["gpt-5", "gpt-5-mini"] });
+      const route = effective(store, offered);
+      expect((await route.route())?.alias).toBe("gpt-5");
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered, effective: route })()).toBeUndefined();
+      expect(store.size).toBe(before);
+      expect(await readCompanyEngineModel(store, A)).toBeUndefined();
     });
-    it("a list that cannot be read, or no list wired, does not stop a company on the install's model (the signed price read after it is the gateway's readiness check)", async () => {
+    it("never chosen, default offered: the install's route, unchanged", async () => {
       const store = new MemoryDocumentStore();
-      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({}), install })()).toBeUndefined();
-      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: undefined, install })()).toBeUndefined();
+      const offered = reader({ [A]: ["gpt-5", "zai.glm-5"] });
+      expect((await effective(store, offered).route())?.alias).toBe("zai.glm-5");
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered, effective: effective(store, offered) })()).toBeUndefined();
+    });
+    it("the list is remembered for a minute (a step asks for its route on every dispatch) and read again after", async () => {
+      const store = new MemoryDocumentStore();
+      const offered = reader({ [A]: ["gpt-5"] });
+      let now = 1_000;
+      const route = companyEngineModelRoute({ store, companyId: A, install, offered, now: () => now });
+      await route.route(); await route.route();
+      expect(offered).toHaveBeenCalledTimes(1);
+      now += 61_000;
+      await route.route();
+      expect(offered).toHaveBeenCalledTimes(2);
+    });
+    it("a list that cannot be read, or no list wired, leaves the install default and does not stop the start (the signed price read after it is the gateway's readiness check)", async () => {
+      const store = new MemoryDocumentStore();
+      for (const offered of [reader({}), undefined]) {
+        expect((await effective(store, offered).route())?.alias).toBe("zai.glm-5");
+        expect(await companyEngineModelStartCheck({ store, companyId: A, offered, effective: effective(store, offered) })()).toBeUndefined();
+      }
+    });
+    it("the dispatcher, which cannot ask the gateway, resolves the same default from the list the broker last validated (whatever its age)", async () => {
+      const store = new MemoryDocumentStore();
+      const policy = { ...modelSelectionPolicyKey(A), entityType: "MODEL_SELECTION_POLICY", orgId: A, agentModelValidation: { choice: { revision: 0, stepOverrides: {}, reviewDefault: "install-model", defaultModel: "gpt-5" }, offered: offeredAnswer(["gpt-5", "gpt-5-mini"]), validatedAt: 1, expiresAt: 2 } };
+      await store.put({ item: policy });
+      const route = companyEngineModelRoute({ store, companyId: A, install, defaultList: storedOfferedList({ store, companyId: A }) });
+      expect((await route.route())?.alias).toBe("gpt-5");
+      const empty = new MemoryDocumentStore();
+      expect((await companyEngineModelRoute({ store: empty, companyId: A, install, defaultList: storedOfferedList({ store: empty, companyId: A }) }).route())?.alias).toBe("zai.glm-5");
     });
   });
 

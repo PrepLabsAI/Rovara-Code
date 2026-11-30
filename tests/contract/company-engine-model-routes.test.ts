@@ -49,9 +49,15 @@ const viewOf = (body: Answer) => { const { requestId: _r, ...rest } = body; void
 
 describe("GET /v1/dev/company/engine-model", () => {
 
-  it("preselects the best offered (the gateway's first) when the default is not offered, or there is none", async () => {
+  it("a company that chose none, whose sources do not offer the install default, runs on the best offered (the gateway's first) and the view says what it replaced; nothing is saved", async () => {
     const w = world({ lists: { [A]: ["zai.glm-5", "claude-haiku-5-5"] } });
-    expect(viewOf((await w.call("GET")).body)).toMatchObject({ model: "claude-sonnet-5-5", source: "install", preselect: "zai.glm-5" });
+    expect(viewOf((await w.call("GET")).body)).toEqual({ model: "zai.glm-5", source: "install", defaultNotOffered: "claude-sonnet-5-5", offered: ["zai.glm-5", "claude-haiku-5-5"], preselect: "zai.glm-5" });
+    expect(await w.settingOf(A)).toBeUndefined();
+    expect(w.audits()).toEqual([]);
+    // The default offered: the view is exactly what it was (no new member).
+    const same = world({ lists: { [A]: ["zai.glm-5", "claude-sonnet-5-5"] } });
+    expect(viewOf((await same.call("GET")).body)).toEqual({ model: "claude-sonnet-5-5", source: "install", offered: ["zai.glm-5", "claude-sonnet-5-5"], preselect: "claude-sonnet-5-5" });
+    expect(Object.hasOwn((await same.call("GET")).body, "defaultNotOffered")).toBe(false);
     const none = world({ install: undefined, lists: { [A]: ["zai.glm-5"] } });
     expect(viewOf((await none.call("GET")).body)).toEqual({ model: null, source: "install", offered: ["zai.glm-5"], preselect: "zai.glm-5" });
   });

@@ -183,8 +183,8 @@ describe("root 2: the hosted broker (createBrokerCoreRoot): the input variants t
     const runtime = await built("model-gateway-model-choice", root);
     expect(offered.asked).toEqual([]);
     await runtime.flow.deps.outbox.relay({ companyId: A });
-    // The wrapped relay read the company's offered models before it relayed anything (hosted: core-engine-root.ts flow.deps.outbox wrap).
-    expect(offered.asked).toEqual([A]);
+    // The wrapped relay read the company's offered models before it relayed anything (hosted: core-engine-root.ts flow.deps.outbox wrap); the company's model route reads them once more to see that the install default is offered.
+    expect(offered.asked).toEqual([A, A]);
   });
   it("a throw while the second review feature is built refuses the company's runtime (never a silent 'feature off'), is not cached, and the next ask builds it", async () => {
     const logs: Array<Record<string, unknown>> = [];

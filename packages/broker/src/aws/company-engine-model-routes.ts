@@ -68,9 +68,10 @@ function bodyOf(request: AdaptedHttpRequest): unknown {
 }
 
 const viewOf = (own: string | undefined, install: string | undefined, offered: string[]): CompanyEngineModelView => {
-  const model = own ?? install ?? null;
-  // The best offered model is the gateway's first: the gateway lists the model it prefers first.
-  return { model, source: own === undefined ? "install" : "company", offered, preselect: model !== null && offered.includes(model) ? model : offered[0]! };
+  // A company that chose none runs on the install default when its sources offer it, else on the best offered model (the gateway's first: it lists the model it prefers first); the same rule the start and each step follow.
+  const replaced = own === undefined && install !== undefined && !offered.includes(install);
+  const model = own ?? (replaced ? offered[0]! : install) ?? null;
+  return { model, source: own === undefined ? "install" : "company", ...(replaced ? { defaultNotOffered: install } : {}), offered, preselect: model !== null && offered.includes(model) ? model : offered[0]! };
 };
 
 export async function routeCompanyEngineModel(ctx: CompanyEngineModelContext, caller: DeveloperCaller, companyId: string, request: AdaptedHttpRequest): Promise<unknown> {

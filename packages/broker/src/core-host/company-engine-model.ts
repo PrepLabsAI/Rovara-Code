@@ -3,7 +3,8 @@
 //
 //   The setting  `ORG#<company>#SETTINGS` / `ENGINE_MODEL`   { entityType: COMPANY_ENGINE_MODEL, orgId, version: 1, model, updatedAt, updatedBy }
 //                written only by the company route (aws/company-engine-model-routes.ts) after the gateway's live list for THAT company offered the model.
-//   The route    `companyEngineModelRoute`: the company's model on the gateway's agent route (the same route shape as the install's), else the install's route exactly as it was.
+//   The route    `companyEngineModelRoute`: the company's model on the gateway's agent route (the same route shape as the install's), else the install's route exactly as it was; except that a company which
+//                chose none and whose sources do not offer the install's model runs on the BEST offered model (the gateway's first), resolved on every read and saved nowhere. A model the company CHOSE is never replaced.
 //                The broker (task start, the task token's description) and the dispatcher (each step's route) both read it per company.
 //   The start    `companyEngineModelStartCheck`: before a task starts, the gateway's live list for that company must offer the model in use, the company's own or else the install's; otherwise the start is
 //                refused before anything is written (MODEL_NOT_ALLOWED with ENGINE_MODEL_NOT_OFFERED: the company's to fix, in its settings). A company's OWN model whose list cannot be read refuses too
@@ -15,6 +16,8 @@ import { ENGINE_MODEL_NOT_OFFERED, ENGINE_MODEL_UNCHECKED, OfferedAgentModelsSch
 import { gatewayRouteOf } from "./gateway-model-selection.js";
 import { readGatewayModelAccess } from "./gateway-model-access.js";
 
+/** How long the company's list is remembered while the default is resolved (a step asks for its route on every dispatch). */
+const DEFAULT_LIST_MEMO_MS = 60_000;
 export const COMPANY_ENGINE_MODEL_ENTITY = "COMPANY_ENGINE_MODEL";
 export const COMPANY_ENGINE_MODEL_UNREADABLE = "the company's engine model setting could not be read";
 
@@ -47,13 +50,28 @@ export async function readCompanyEngineModel(store: EngineModelRowReader, compan
  * The flow's `modelAccess` for one company: its own model on the gateway's agent route when it set one, else the install's route (the same answer, byte for byte). A setting that cannot
  * be read throws (the step is not dispatched on a guess).
  */
-export function companyEngineModelRoute(input: { store: EngineModelRowReader; companyId: OrgId; install: { route(): Promise<InvocationModelRoute | undefined> }; offered?: EngineModelOfferedReader | undefined }): { route(): Promise<InvocationModelRoute | undefined>; isCompanyModel(): Promise<boolean> } {
+export function companyEngineModelRoute(input: {
+  store: EngineModelRowReader; companyId: OrgId; install: { route(): Promise<InvocationModelRoute | undefined> }; offered?: EngineModelOfferedReader | undefined;
+  /** Where the company's list is read to resolve the install default (the gateway's live list; the dispatcher reads the broker's stored copy of it). Absent: `offered`. */
+  defaultList?: EngineModelOfferedReader | undefined; now?: (() => number) | undefined;
+}): { route(): Promise<InvocationModelRoute | undefined>; isCompanyModel(): Promise<boolean> } {
+  const clock = input.now ?? Date.now;
+  let held: { at: number; list: string[] } | undefined;
+  /** The install default as this company can run it: the default itself when its sources offer it (or the list cannot be read), else the best offered model (the gateway lists its preferred first). Read on every call, saved nowhere. */
+  const resolveDefault = async (route: InvocationModelRoute | undefined): Promise<InvocationModelRoute | undefined> => {
+    const reader = input.defaultList ?? input.offered;
+    if (route === undefined || reader === undefined) return route;
+    if (held === undefined || clock() - held.at >= DEFAULT_LIST_MEMO_MS) {
+      try { held = { at: clock(), list: await offeredEngineModels(reader, input.companyId) }; } catch { return route; }
+    }
+    return held.list.length === 0 || held.list.includes(route.alias) ? route : gatewayRouteOf(held.list[0]!);
+  };
   return {
     /** Whether the route is the company's own model (it set one), not the install's. Throws as `route` does when the setting cannot be read. */
     async isCompanyModel() { return (await readCompanyEngineModel(input.store, input.companyId)) !== undefined; },
     async route() {
       const own = await readCompanyEngineModel(input.store, input.companyId);
-      const route = own === undefined ? await input.install.route() : gatewayRouteOf(own);
+      const route = own === undefined ? await resolveDefault(await input.install.route()) : gatewayRouteOf(own);
       if (route === undefined || !route.alias.includes("/")) return route;
       try {
         const list = OfferedAgentModelsSchema.parse(await input.offered?.(input.companyId));
@@ -79,16 +97,17 @@ export async function offeredEngineModels(reader: EngineModelOfferedReader, comp
 }
 
 /**
- * The task start's check (TaskFlowDeps.startModelCheck): undefined when the start may go on, else the refusal. The model in use is the company's own, or else the install's (`install`); the gateway's live list for THIS
- * company must hold it, else MODEL_NOT_ALLOWED (a model no source in the company's saved order serves: the company changes it in its settings). The company's own model with no list to check against, or a list that
- * cannot be read, refuses (never a guess); the install's model then goes on to the signed price read, which is the gateway's readiness check.
+ * The task start's check (TaskFlowDeps.startModelCheck): undefined when the start may go on, else the refusal. The model in use is the company's own, or else the install's as the company can run it (`effective`: the
+ * company's route, which already swaps an install default its sources do not offer for the best offered model); the gateway's live list for THIS company must hold it, else MODEL_NOT_ALLOWED (a model the company
+ * chose that no source in its saved order serves: the company changes it in its settings; it is never rewritten). The company's own model with no list to check against, or a list that cannot be read, refuses (never a
+ * guess); the install's model then goes on to the signed price read, which is the gateway's readiness check.
  */
-export function companyEngineModelStartCheck(input: { store: EngineModelRowReader; companyId: OrgId; offered: EngineModelOfferedReader | undefined; install?: { route(): Promise<InvocationModelRoute | undefined> } | undefined }): () => Promise<AgentXError | undefined> {
+export function companyEngineModelStartCheck(input: { store: EngineModelRowReader; companyId: OrgId; offered: EngineModelOfferedReader | undefined; effective?: { route(): Promise<InvocationModelRoute | undefined> } | undefined }): () => Promise<AgentXError | undefined> {
   return async () => {
     let own: string | undefined;
     try { own = await readCompanyEngineModel(input.store, input.companyId); } catch { return agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_UNCHECKED); }
     const unchecked = own === undefined ? undefined : agentXError("RUNTIME_UNAVAILABLE", ENGINE_MODEL_UNCHECKED);
-    const model = own ?? (await input.install?.route().catch(() => undefined))?.alias;
+    const model = own ?? (await input.effective?.route().catch(() => undefined))?.alias;
     if (model === undefined) return unchecked;
     if (input.offered === undefined) return unchecked;
     let offered: string[];

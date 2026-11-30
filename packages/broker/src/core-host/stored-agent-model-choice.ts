@@ -65,6 +65,19 @@ export function storedAgentModelChoice(input: { store: Pick<DocumentStore, "get"
   } };
 }
 
+/**
+ * The company's list as the broker last validated it (the copy on the policy row, whatever its age): the dispatcher has no way to ask the gateway, and uses it only to say which model a company that chose none runs on
+ * when its sources do not offer the install default (`companyEngineModelRoute`'s `defaultList`), so both roots resolve the same default. Throws when there is no readable copy (the install default then stands).
+ */
+export function storedOfferedList(input: { store: Pick<DocumentStore, "get">; companyId: OrgId }): (companyId: OrgId) => Promise<unknown> {
+  return async (companyId) => {
+    const key = modelSelectionPolicyKey(input.companyId);
+    const row = await input.store.get(key);
+    if (companyId !== input.companyId || row === undefined || row["orgId"] !== input.companyId || row["entityType"] !== "MODEL_SELECTION_POLICY") throw new Error("no stored list");
+    return Validation.parse(row["agentModelValidation"]).offered;
+  };
+}
+
 /** Dispatcher policy: only absence or expiry uses the install's configured default; malformed and off-list state still refuses. */
 export function dispatcherStoredAgentModelChoice(input: { store: Pick<DocumentStore, "get">; companyId: OrgId; now: () => number; defaultRoute: () => Promise<InvocationModelRoute | undefined>; log: (entry: Record<string, unknown>) => void }): Pick<ModelSelectionService, "choose"> {
   const validated = storedAgentModelChoice(input);

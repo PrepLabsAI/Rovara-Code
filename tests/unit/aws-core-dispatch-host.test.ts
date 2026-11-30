@@ -519,7 +519,7 @@ describe("the core on the dispatcher", () => {
     // Without a configured route there is no default model to use.
     const reader = createFakeOfferedModels();
     reader.set(COMPANY_A, ["claude-sonnet-5-5", "qwen.qwen3-coder-480b-a35b-v1:0"]);
-    reader.set(COMPANY_B, ["claude-haiku-5-5"]);
+    reader.set(COMPANY_B, ["claude-haiku-5-5", "claude-sonnet-5-5"]);
     const noRoute = await createDispatcherCoreHost({ ...made.inputs, extraModules, flow: { ...flow, modelAccess: null }, env: { ...made.inputs.env } }).app.runtimeFor(COMPANY_A);
     expect(await noRoute.flow.deps.stepModels!.choose({ stage: "build" })).toMatchObject({ ok: false });
     // Fresh rows are company scoped. A's missing row uses the default, even when B has a fresh choice.
