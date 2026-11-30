@@ -45,12 +45,13 @@ describe("a pass that does not finish", () => {
     const files = REPOS["node"]!;
     // The guard's timers run in THIS thread, so they are faked: the limit fires exactly when the test says, and the second (shorter) pass gets its
     // full limit however long its real thread takes to start on a busy machine. Only the thread's own work is real.
+    // The tests share one worker thread (`isolate: false`), so another file's background timer (a 15 s tick, say) can arm in this window: only the guard's own timers are recorded (by the caller in the stack).
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const timeoutMs = 4_000;
       const delays: number[] = [];
       const realSetTimeout = globalThis.setTimeout;
-      vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: () => void, delay?: number, ...rest: unknown[]) => { if (typeof delay === "number") delays.push(delay); return (realSetTimeout as unknown as (...args: unknown[]) => unknown)(handler, delay, ...rest); }) as unknown as typeof setTimeout);
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: () => void, delay?: number, ...rest: unknown[]) => { if (typeof delay === "number" && (new Error().stack ?? "").includes("env-detect/guarded")) delays.push(delay); return (realSetTimeout as unknown as (...args: unknown[]) => unknown)(handler, delay, ...rest); }) as unknown as typeof setTimeout);
       const pending = runDetectorsGuarded(reader(files).reader, "svc", { timeoutMs, entry: entryOf("env-detect-slow-thread.ts") });
       const turns = async (count: number) => { for (let i = 0; i < count; i += 1) await new Promise<void>((done) => setImmediate(done)); };
       while (vi.getTimerCount() === 0) await turns(1); // the full pass's limit timer is armed
