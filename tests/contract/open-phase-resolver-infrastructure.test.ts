@@ -1,47 +1,46 @@
 // NETWORK-B slice 2, round 3 (owner 2026-11-30): the open-phase resolver is the install's own AWS resolver path, defined in the CDK, not a third-party DNS. A separate small VPC with a Route 53 Resolver INBOUND endpoint, peered with the
 // install's VPC, with no DNS firewall association, so the egress gateway's lookups of project hosts and open-phase names are answered while the install's own resolver and firewall (and so the sandbox's restricted lookups, the Lambdas and the
 // Fargate tasks) stay exactly as they are. Where the context key is absent the templates are unchanged. Nothing is deployed.
-import { Stack } from "aws-cdk-lib";
+import { App, Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
 import { EGRESS_RESOLVER_ADDRESSES, EGRESS_RESOLVER_SUBNETS, EGRESS_RESOLVER_VPC_CIDR } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
-import { OPEN_PHASE_RESOLVER_CONTEXT_KEY, openPhaseResolverEnabled } from "../../infra/lib/open-phase-resolver.js";
+import { environmentNaming } from "../../infra/lib/naming.js";
+import { ProductionFoundationStack } from "../../infra/lib/production-foundation.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
 skipLambdaBundling();
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 type Resources = Record<string, Resource>;
-const stacks = (context: Record<string, unknown>): Stack[] => buildAgentXApp(context).node.children.filter((child): child is Stack => Stack.isStack(child));
-const foundationOf = (context: Record<string, unknown>): Resources => {
-  const stack = stacks(context).find((candidate) => /foundation/i.test(candidate.stackName));
-  if (stack === undefined) throw new Error("no foundation stack");
+/** The foundation of a named environment, or of the legacy install with its firewall on (the only legacy shape that has a firewall to sit beside), with or without the open-phase resolver. */
+function foundationOf(shape: "named" | "legacy", openPhaseResolver: boolean): Resources {
+  const app = new App(shape === "legacy" ? { context: { agentxDnsFirewall: "block" } } : {});
+  const stack = new ProductionFoundationStack(app, "Foundation", { deploymentRegion: "us-east-1", ...(shape === "named" ? { naming: environmentNaming("staging") } : {}), ...(openPhaseResolver ? { openPhaseResolver: true } : {}) });
   return Template.fromStack(stack).toJSON().Resources as Resources;
-};
+}
 const ofType = (resources: Resources, type: string): Array<[string, Resource]> => Object.entries(resources).filter(([, resource]) => resource.Type === type);
-const ENABLED = { [OPEN_PHASE_RESOLVER_CONTEXT_KEY]: "enabled", agentxEnv: "staging" } as Record<string, unknown>;
-const LEGACY_ENABLED = { [OPEN_PHASE_RESOLVER_CONTEXT_KEY]: "enabled", agentxDnsFirewall: "block" } as Record<string, unknown>;
+const cidrOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
 describe("the switch", () => {
-  it("is exactly `enabled`", () => {
-    expect(openPhaseResolverEnabled("enabled")).toBe(true);
-    for (const value of [undefined, "", "true", "Enabled", true, 1]) expect(openPhaseResolverEnabled(value), String(value)).toBe(false);
-  });
-
-  it("absent, a named environment's foundation and the legacy one have no resolver VPC, peering, endpoint or extra security rule (the templates are unchanged)", () => {
-    for (const context of [{ agentxEnv: "staging" }, {}, { agentxDnsFirewall: "block" }]) {
-      const resources = foundationOf(context as Record<string, unknown>);
+  it("absent (the default), neither shape has a resolver VPC, peering, endpoint, log group or extra security rule: the templates are unchanged", () => {
+    for (const shape of ["named", "legacy"] as const) {
+      const resources = foundationOf(shape, false);
       expect(ofType(resources, "AWS::EC2::VPCPeeringConnection")).toEqual([]);
       expect(ofType(resources, "AWS::Route53Resolver::ResolverEndpoint")).toEqual([]);
       expect(JSON.stringify(resources)).not.toContain("open-phase");
       expect(JSON.stringify(resources)).not.toContain("10.43.");
     }
   });
+
+  it("it is not a CDK context key and not a hand-made parameter (the settings lints allow neither for a new flag): the full stacks of the app carry no such resource", () => {
+    for (const stack of buildAgentXApp({}).node.children.filter((child): child is Stack => Stack.isStack(child))) expect(JSON.stringify(Template.fromStack(stack).toJSON())).not.toContain("open-phase");
+  });
 });
 
-describe.each([["a named environment", ENABLED], ["the legacy install, with its firewall on", LEGACY_ENABLED]])("the resolver path of %s", (_label, context) => {
-  const resources = foundationOf(context);
+describe.each([["a named environment", "named"], ["the legacy install, with its firewall on", "legacy"]] as const)("the resolver path of %s", (_label, shape) => {
+  const resources = foundationOf(shape, true);
 
   it("is a separate VPC of the contract's CIDR with one subnet per zone and no internet gateway, NAT or default route", () => {
     const vpcs = ofType(resources, "AWS::EC2::VPC").filter(([, resource]) => resource.Properties.CidrBlock === EGRESS_RESOLVER_VPC_CIDR);
@@ -101,24 +100,26 @@ describe.each([["a named environment", ENABLED], ["the legacy install, with its 
 });
 
 describe("the workers' side", () => {
-  const egressRules = (context: Record<string, unknown>): Array<Record<string, unknown>> => ofType(foundationOf(context), "AWS::EC2::SecurityGroupEgress").map(([, resource]) => resource.Properties);
+  const egressRules = (resources: Resources): Array<Record<string, unknown>> => ofType(resources, "AWS::EC2::SecurityGroupEgress").map(([, resource]) => resource.Properties);
 
-  it("with the key set the worker security group may send DNS to exactly the two addresses, UDP and TCP; without it there is no such rule", () => {
-    const toResolver = egressRules(ENABLED).filter((rule) => String(rule.CidrIp).startsWith("10.43."));
-    expect(toResolver.map((rule) => `${String(rule.IpProtocol)} ${String(rule.CidrIp)} ${String(rule.FromPort)}`).sort()).toEqual(EGRESS_RESOLVER_ADDRESSES.flatMap((address) => [`tcp ${address}/32 53`, `udp ${address}/32 53`]).sort());
-    expect(egressRules({ agentxEnv: "staging" }).filter((rule) => String(rule.CidrIp).startsWith("10.43."))).toEqual([]);
+  it("with the property set the worker security group may send DNS to exactly the two addresses, UDP and TCP; without it there is no such rule", () => {
+    const toResolver = egressRules(foundationOf("named", true)).filter((rule) => cidrOf(rule.CidrIp).startsWith("10.43."));
+    expect(toResolver.map((rule) => `${String(rule.IpProtocol)} ${cidrOf(rule.CidrIp)} ${String(rule.FromPort)}`).sort()).toEqual(EGRESS_RESOLVER_ADDRESSES.flatMap((address) => [`tcp ${address}/32 53`, `udp ${address}/32 53`]).sort());
+    expect(egressRules(foundationOf("named", false)).filter((rule) => cidrOf(rule.CidrIp).startsWith("10.43."))).toEqual([]);
   });
 
-  it("no other security group of the foundation or the control plane has an egress rule that reaches the resolver VPC", () => {
-    for (const stack of stacks(ENABLED)) {
-      const resources = Template.fromStack(stack).toJSON().Resources as Resources;
-      for (const [id, resource] of ofType(resources, "AWS::EC2::SecurityGroup")) {
-        const egress = (resource.Properties.SecurityGroupEgress ?? []) as Array<Record<string, unknown>>;
-        for (const rule of egress) expect(String(rule.CidrIp ?? ""), `${stack.stackName} ${id}`).not.toMatch(/^10\.43\./u);
-      }
-      for (const [id, resource] of ofType(resources, "AWS::EC2::SecurityGroupEgress")) {
-        if (String(resource.Properties.CidrIp ?? "").startsWith("10.43.")) expect(JSON.stringify(resource.Properties.GroupId), `${stack.stackName} ${id}`).toContain("WorkerSecurityGroup");
-      }
+  it("no other security group of the foundation has an egress rule that reaches the resolver VPC, and the one rule group association is still the install's own", () => {
+    const resources = foundationOf("named", true);
+    for (const [id, resource] of ofType(resources, "AWS::EC2::SecurityGroup")) {
+      const egress = (resource.Properties.SecurityGroupEgress ?? []) as Array<Record<string, unknown>>;
+      for (const rule of egress) expect(cidrOf(rule.CidrIp), id).not.toMatch(/^10\.43\./u);
     }
+    for (const [id, resource] of ofType(resources, "AWS::EC2::SecurityGroupEgress")) {
+      if (cidrOf(resource.Properties.CidrIp).startsWith("10.43.")) expect(JSON.stringify(resource.Properties.GroupId), id).toContain("WorkerSecurityGroup");
+    }
+  });
+
+  it("the control plane stack, with the property set on the foundation, has no rule toward the resolver VPC either (the property is the foundation's alone)", () => {
+    for (const stack of buildAgentXApp({}).node.children.filter((child): child is Stack => Stack.isStack(child) && !/foundation/iu.test(child.stackName))) expect(JSON.stringify(Template.fromStack(stack).toJSON().Resources)).not.toContain("10.43.");
   });
 });

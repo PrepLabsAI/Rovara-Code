@@ -2,10 +2,6 @@ import { type CfnTag, RemovalPolicy, aws_ec2 as ec2, aws_logs as logs, aws_route
 import { Construct } from "constructs";
 import { EGRESS_RESOLVER_ADDRESSES, EGRESS_RESOLVER_SUBNETS, EGRESS_RESOLVER_VPC_CIDR } from "@agentx/contracts";
 
-/** The CDK context key that adds the open-phase resolver (`-c agentxOpenPhaseResolver=enabled`). Absent, no template changes: nothing here exists until the owner's infra go. */
-export const OPEN_PHASE_RESOLVER_CONTEXT_KEY = "agentxOpenPhaseResolver";
-export const openPhaseResolverEnabled = (value: unknown): boolean => value === "enabled";
-
 export interface OpenPhaseResolverProps {
   /** The named environment (or the legacy install's tag value), for the resource names and the query log group. */
   env: string;
@@ -25,7 +21,7 @@ export interface OpenPhaseResolverProps {
  * (and a list that is changed per project would widen every project, which the owner ruled out). A query that goes to an IP address instead of the VPC's Resolver is not seen by it. So:
  *   - a SEPARATE small VPC (10.43.0.0/24), peered with the install's VPC, with NO firewall rule group association: its Resolver answers any public name;
  *   - a Route 53 Resolver INBOUND endpoint in it, with two fixed addresses (one per zone) that the gateway container asks directly (contracts EGRESS_RESOLVER_ADDRESSES);
- *   - routes both ways over the peering, nothing else routed; the endpoint's security group takes DNS (53, UDP and TCP) only from the workers' subnets; the workers' security group gets the matching egress (ec2-workers.ts, same context key), and nothing
+ *   - routes both ways over the peering, nothing else routed; the endpoint's security group takes DNS (53, UDP and TCP) only from the workers' subnets; the workers' security group gets the matching egress (ec2-workers.ts, same stack property), and nothing
  *     else in the install's VPC has an egress rule to these addresses (a test pins that);
  *   - every query the endpoint answers is written to /agentx/<env>/open-phase-dns (30 days): the names a Get ready run asked for are in the logs.
  * The install's own Resolver and its firewall are NOT touched: the sandbox's restricted lookups, the Lambdas and the Fargate tasks resolve exactly as before. A sandbox cannot reach the endpoint at all (it only reaches the gateway).

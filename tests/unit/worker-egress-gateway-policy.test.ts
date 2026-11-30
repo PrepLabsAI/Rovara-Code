@@ -111,14 +111,14 @@ async function openResolver(table: Record<string, Doh>): Promise<Array<{ host: s
   await new Promise<void>((resolve) => { server.bind(0, "127.0.0.1", () => { resolve(); }); });
   server.on("message", (message, remote) => {
     const asked = questionOf(message).name;
-    calls.push({ host: remote.address === "127.0.0.1" ? "127.0.0.1" : remote.address, name: asked });
+    calls.push({ host: remote.address, name: asked });
     const answer = table[asked] ?? { nx: true };
     setTimeout(() => {
       const reply = answer.fail === true || answer.status !== undefined && answer.status !== 200 ? (() => { const refused = Buffer.from(message.subarray(0, questionOf(message).end)); refused.writeUInt16BE(0x8182, 2); return refused; })() : dnsReply(message, asked, answer, table);
       server.send(reply, remote.port, remote.address);
     }, answer.delay ?? 0);
   });
-  activeResolvers = [{ address: "127.0.0.1", port: (server.address() as AddressInfo).port }];
+  activeResolvers = [{ address: "127.0.0.1", port: server.address().port }];
   cleanup.push(() => { activeResolvers = []; server.close(); });
   return calls;
 }

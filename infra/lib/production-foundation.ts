@@ -16,7 +16,7 @@ import { NAT_EGRESS_ADDRESSES_OUTPUT } from "@agentx/contracts";
 import { declarePublicApiUrl, publicApiHostEntry } from "./public-api-url.js";
 import { AgentDnsFirewall, DNS_FIREWALL_CONTEXT_KEY, DNS_FIREWALL_MODE_OUTPUT, EGRESS_ALLOW_DOMAINS_CONTEXT_KEY, EGRESS_ALLOW_DOMAINS_OUTPUT, dnsFirewallMode, installAgentAllowDomains, parseExtraAllowDomains } from "./agent-dns-firewall.js";
 import { EgressAlarms, alertsTopicFromName } from "./egress-alarms.js";
-import { OPEN_PHASE_RESOLVER_CONTEXT_KEY, OpenPhaseResolver, openPhaseResolverEnabled } from "./open-phase-resolver.js";
+import { OpenPhaseResolver } from "./open-phase-resolver.js";
 import { Ec2WorkerFoundation } from "./ec2-workers.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 
@@ -47,6 +47,11 @@ export interface ProductionFoundationStackProps extends StackProps {
   deploymentRegion: string;
   configuration?: Partial<Omit<ProductionFoundationConfiguration, "region">>;
   naming?: AgentXNaming;
+  /**
+   * NETWORK-B slice 2 (round 3): add the open-phase resolver path (open-phase-resolver.ts) and the workers' DNS egress to it. Off (absent): the template is exactly what it was. It is a property, not a CDK context key or a hand-made parameter, because the
+   * settings lints allow neither for a new flag; switching it on for an environment is one line in app.ts together with its install row, which is the owner's infra go (nothing is deployed by this slice).
+   */
+  openPhaseResolver?: boolean;
 }
 
 export function defaultProductionAvailabilityZoneIds(
@@ -220,6 +225,7 @@ export class ProductionFoundationStack extends Stack {
       privateSubnets,
       workspaceKey,
       instanceType: configuration.instanceType,
+      openPhaseResolver: props.openPhaseResolver === true,
     });
 
     // The machines in the VPC resolve only an allowlist, and unusual egress raises an alarm. A named environment always has it (block by default). The legacy production install
@@ -246,8 +252,8 @@ export class ProductionFoundationStack extends Stack {
         if (extraAllowDomains.length > 0) new CfnOutput(this, EGRESS_ALLOW_DOMAINS_OUTPUT, { value: extraAllowDomains.join(",") });
       }
       // NETWORK-B slice 2 (round 3): the open-phase resolver, a separate VPC with a Resolver inbound endpoint that is NOT behind the firewall, peered with this VPC, for the egress gateway's lookups during Get ready and for a project's own
-      // hosts. Only where asked (`-c agentxOpenPhaseResolver=enabled`); absent, the template is unchanged. The install's own resolver and firewall are not touched.
-      if (openPhaseResolverEnabled(this.node.tryGetContext(OPEN_PHASE_RESOLVER_CONTEXT_KEY))) {
+      // hosts. Only where asked (`openPhaseResolver`); absent, the template is unchanged. The install's own resolver and firewall are not touched.
+      if (props.openPhaseResolver === true) {
         new OpenPhaseResolver(this, "OpenPhaseResolver", {
           env: firewallEnv,
           tags: (name) => resourceTags(name, naming),
