@@ -4,7 +4,7 @@
 // Tests named "KNOWN GAP" pin what Rovara does TODAY (G1, the Vertex-shaped client, was closed by L4-EVV: see the Vertex describe below) where a customer would expect more; each is listed in briefs/lead4/L4-VX-SCOPE.md. When a gap is closed, its test is changed on purpose.
 // vitest: fresh-modules (in some shuffled orders of the whole suite its check makes one extra eval run, 50 model calls and not 40, even in a process of its own; kept out of the shared workers until that is traced.)
 import { randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   EVAL_ROUND_ARTIFACT, EvalRoundArtifactSchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, evalResultFromArtifact, readEvidencePack, rovaraCheckOf,
@@ -17,10 +17,9 @@ import { buildEvidencePack, evidencePackV2Of, type EvidenceV2Writer } from "../.
 import { evalRequestFor, loadEvalRound } from "../../packages/broker/src/core/proof/eval-round-reader.js";
 import { rovaraPullRequestBody, rovaraStatusLines, type PullRequestBodyContext } from "../../packages/broker/src/core/proof/pull-request-body.js";
 import type { TestProofActions } from "../../packages/broker/src/developer/test-proof-lines.js";
-import { discoverEvals } from "../../packages/worker/src/verification/eval-discovery.js";
 import { runFinalCheckEval } from "../../packages/worker/src/verification/eval-final-check.js";
 import {
-  CASES_DIR, EVAL_COMMAND, EVAL_REPORT, SCORING_PATH, createStandInWorld, evalRun, git, pythonAvailable, teamGate, unitTests, type StandInWorld,
+  createStandInWorld, evalRun, git, pythonAvailable, teamGate, unitTests, type StandInWorld,
 } from "../support/ai-builder-standin.js";
 
 const GREEN = "01-friendlier-tone.patch";

@@ -84,6 +84,29 @@ function parseRecord(company: string, project: string, taskId: string, raw: Stor
 
 export interface EvalDiscoveryRecordDeps { store: DocumentStore; now: () => number; log?: Log }
 
+/** The commits the BROKER recorded for this run (its `preparedBase`), never the worker's or the caller's; refused when the run has none or a suite is in a repository the run did not read. */
+export async function commitsOfRun(deps: { store: DocumentStore; log?: Log }, run: RunScope, report: SetupEvalDiscoveryReport): Promise<z.infer<typeof CommitsSchema>> {
+  const task = await deps.store.get(taskKey(run.taskId));
+  const base = Array.isArray(task?.["preparedBase"]) ? task["preparedBase"] as unknown[] : [];
+  const commits = CommitsSchema.safeParse(base.map((entry) => ({ repository: (entry as { repositoryId?: unknown }).repositoryId, commit: (entry as { baseCommitSha?: unknown }).baseCommitSha })));
+  if (task === undefined || task["companyId"] !== run.orgId || task["project"] !== run.project || !commits.success) refuse(deps.log, "eval_discovery_refused", "no_commit", "CONFIG_INVALID", "the setup run has no recorded commit");
+  for (const suite of report.suites) {
+    if (commitFor(commits.data, suite.repository) === undefined) refuse(deps.log, "eval_discovery_refused", "repository", "CONFIG_INVALID", "the eval is in a repository this setup run did not read");
+  }
+  return commits.data;
+}
+
+/**
+ * Takes back a report THIS caller just kept, when the attempt that kept it was refused before anything was confirmed: only while the row is still `reported` and is still this digest, so a report another person
+ * kept, or one already confirmed, is never touched. Never throws.
+ */
+export async function forgetEvalDiscovery(deps: { store: DocumentStore }, run: RunScope, reportDigest: string): Promise<boolean> {
+  try {
+    const result = await deps.store.delete({ key: evalDiscoveryKey(run.orgId, run.project, run.taskId), condition: when.and(when.eq("state", "reported"), when.eq("reportDigest", reportDigest)) });
+    return result.applied;
+  } catch { return false; }
+}
+
 /**
  * The callback's `eval_discovery`: keeps the run's report once. `run` is the callback's own (`setupRunOfOperation`: a running setup run of this company). Answers `new` or `same`; refuses an
  * unreadable report, a run with no recorded commit, a suite whose repository the run did not read, and a second, different report for the run.
@@ -93,16 +116,9 @@ export async function recordEvalDiscovery(deps: EvalDiscoveryRecordDeps, run: Ru
   if (!parsed.success) refuse(deps.log, "eval_discovery_refused", "unreadable", "CONFIG_INVALID", "the eval discovery report is not readable");
   const report = parsed.data;
   if (Buffer.byteLength(canonicalJson(report), "utf8") > EVAL_DISCOVERY_REPORT_MAX_BYTES) refuse(deps.log, "eval_discovery_refused", "unreadable", "CONFIG_INVALID", "the eval discovery report is not readable");
-  // The commits the BROKER recorded for this run, never the worker's.
-  const task = await deps.store.get(taskKey(run.taskId));
-  const base = Array.isArray(task?.["preparedBase"]) ? task["preparedBase"] as unknown[] : [];
-  const commits = CommitsSchema.safeParse(base.map((entry) => ({ repository: (entry as { repositoryId?: unknown }).repositoryId, commit: (entry as { baseCommitSha?: unknown }).baseCommitSha })));
-  if (task === undefined || task["companyId"] !== run.orgId || task["project"] !== run.project || !commits.success) refuse(deps.log, "eval_discovery_refused", "no_commit", "CONFIG_INVALID", "the setup run has no recorded commit");
-  for (const suite of report.suites) {
-    if (commitFor(commits.data, suite.repository) === undefined) refuse(deps.log, "eval_discovery_refused", "repository", "CONFIG_INVALID", "the eval is in a repository this setup run did not read");
-  }
-  const row = { entityType: EVAL_DISCOVERY_ENTITY, schemaVersion: 1 as const, company: run.orgId, project: run.project, taskId: run.taskId, commits: commits.data, report, state: "reported" as const,
-    reportedAt: new Date(deps.now()).toISOString(), reportDigest: evalDiscoveryDigest({ company: run.orgId, project: run.project, taskId: run.taskId, commits: commits.data, report }) };
+  const commits = await commitsOfRun(deps, run, report);
+  const row = { entityType: EVAL_DISCOVERY_ENTITY, schemaVersion: 1 as const, company: run.orgId, project: run.project, taskId: run.taskId, commits, report, state: "reported" as const,
+    reportedAt: new Date(deps.now()).toISOString(), reportDigest: evalDiscoveryDigest({ company: run.orgId, project: run.project, taskId: run.taskId, commits, report }) };
   const key = evalDiscoveryKey(run.orgId, run.project, run.taskId);
   const written = await deps.store.put({ item: { ...key, ...row } as unknown as StoredDocument, condition: when.absent() });
   if (written.applied) { deps.log?.({ event: "eval_discovery_recorded" }); return { recorded: "new" }; }
@@ -200,35 +216,26 @@ async function readSelected(deps: EvalDiscoveryConfirmDeps, repository: SetupDef
   return files;
 }
 
-/**
- * Reached through `POST /v1/app/projects/{project}/setup-agent/eval-approve`: a maintainer or admin confirms a selection from the project's latest setup run's eval report. The broker builds the EVAL_PLAN from its
- * own reads and proposes the eval spend item with it. Answers the spend item as the setup page shows it (waiting for its own approval).
- */
-export async function confirmEvalDiscovery(deps: EvalDiscoveryConfirmDeps, project: string, rawBody: unknown, principal: Principal): Promise<{ planDigest: string; evalSpend: Awaited<ReturnType<typeof readEvalSpendItem>> }> {
-  const log = deps.log;
-  const parsed = EvalDiscoveryConfirmBodySchema.safeParse(rawBody);
-  if (!parsed.success) refuse(log, "eval_discovery_confirm_refused", "body", "CONFIG_INVALID", "That eval confirmation was not understood.");
-  const body = parsed.data;
+/** What the broker works out for one selection of a report, with no write and nothing taken from the caller but the report's own words: the questions' files read from the code host at the recorded commit, the plan, its digest and the dollars. */
+export interface PlannedEval {
+  suite: SetupEvalDiscoveryReport["suites"][number];
+  wrapped: { language: "python" | "node" } | undefined;
+  inputs: EvalPlanBody["inputs"];
+  plan: EvalPlanBody;
+  planDigest: string;
+  estimate: ReturnType<typeof evalEstimateOf>["estimate"];
+  budget: ReturnType<typeof evalEstimateOf>["budget"];
+  dollars: NonNullable<ReturnType<typeof evalProposalDollars>>;
+  latest: Awaited<ReturnType<EvalDiscoveryConfirmDeps["latest"]>>;
+  /** Every file the broker read (the selected questions and the scoring file), with the size and hash it computed. */
+  files: Array<{ path: string; bytes: number; sha256: string }>;
+  commit: { repository: string; commit: string };
+}
+
+export async function planEval(deps: EvalDiscoveryConfirmDeps, project: string, input: { report: SetupEvalDiscoveryReport; commits: z.infer<typeof CommitsSchema> }, body: { selection: string; paths: readonly string[] }, monthlyCapMicros: number): Promise<PlannedEval> {
   const company = deps.companyId;
-  // The caller's own company, and their LIVE role in it: a company owner or admin, or a maintainer of this project. A member, viewer, auditor or revoked person is refused.
-  if (principal?.companyId !== company) refuse(log, "eval_discovery_confirm_refused", "company", "FORBIDDEN", "Only a company owner, admin or project maintainer confirms the eval.");
-  const role = await roleFor(deps.members === undefined ? {} : { members: deps.members }, project, { companyId: company, developerId: developerIdOf(principal), principal });
-  if (role === undefined) refuse(log, "eval_discovery_confirm_refused", "role", "FORBIDDEN", "Only a company owner, admin or project maintainer confirms the eval.");
-  // DEC 253q(c): the monthly cap from the trusted host, read before anything else; none is a fixed refusal (a laptop has no eval budget).
-  const monthlyCapMicros = await capOf(deps, company, project);
-  if (monthlyCapMicros === undefined) refuse(log, "eval_discovery_confirm_refused", "no_cap", "CONFIG_INVALID", EVAL_NO_CAP_MESSAGE);
-  // Only the project's latest setup run's report (T1: this company's own setup partition).
-  const pointer = await deps.store.get(setupAgentKey(company, project));
-  if (pointer?.["taskId"] !== body.taskId) refuse(log, "eval_discovery_confirm_refused", "not_latest", "CHANGE_STALE", "That is not the project's latest setup run.");
-  const task = await deps.store.get(taskKey(body.taskId));
-  if (task === undefined || task["purpose"] !== "setup_agent" || task["companyId"] !== company || task["project"] !== project) refuse(log, "eval_discovery_confirm_refused", "run", "NOT_FOUND", "There is no eval report for that setup run.");
-  const key = evalDiscoveryKey(company, project, body.taskId);
-  const row = parseRecord(company, project, body.taskId, await deps.store.get(key), log);
-  if (row === undefined) refuse(log, "eval_discovery_confirm_refused", "no_report", "NOT_FOUND", "There is no eval report for that setup run.");
-  if (row.reportDigest !== body.reportDigest) refuse(log, "eval_discovery_confirm_refused", "digest", "CHANGE_STALE", "The eval report changed. Read it again.");
-  if (row.state !== "reported") refuse(log, "eval_discovery_confirm_refused", "confirmed", "CHANGE_STALE", "That eval report was already confirmed.");
-  const suite = row.report.suites.find((entry) => entry.selection === body.selection);
-  if (suite === undefined) refuse(log, "eval_discovery_confirm_refused", "selection", "CONFIG_INVALID", "That eval is not in the setup run's report.");
+  const suite = input.report.suites.find((entry) => entry.selection === body.selection);
+  if (suite === undefined) refuse(deps.log, "eval_discovery_confirm_refused", "selection", "CONFIG_INVALID", "That eval is not in the setup run's report.");
   // L4-EVW4 (DEC 254zzz43): an eval whose results Rovara cannot read as they are is not approved for spend until its wrapper file is on the project's DEFAULT branch (found by `detectEvalWrappers`, whoever put it there): it
   // would only ever read "Not run". From then on the eval runs THROUGH the file: the plan's command is the wrapper and its report is the wrapper's JUnit file, so the plan, its fingerprint and the dollars the person saw
   // are for exactly that run (the cost is the same eval spend approval, bound by `seen`).
@@ -236,18 +243,18 @@ export async function confirmEvalDiscovery(deps: EvalDiscoveryConfirmDeps, proje
   let run: Pick<typeof suite, "command" | "report"> = suite;
   if (evalOutputNeedsWrapper(suite.output)) {
     const wrapper = evalWrapperFor(suite);
-    const firstOfFile = needsOf(row.report).find((entry) => entry.selection === suite.selection)?.firstOfFile === true;
+    const firstOfFile = needsOf(input.report).find((entry) => entry.selection === suite.selection)?.firstOfFile === true;
     const file = wrapper === undefined ? undefined : wrapperFileFor(await listEvalWrapperFiles({ store: deps.store, companyId: company }, project), { ...(suite.repository === undefined ? {} : { repository: suite.repository }), selection: suite.selection, firstOfFile }, wrapper.language);
-    if (wrapper === undefined || file === undefined) refuse(log, "eval_discovery_confirm_refused", "unreadable_output", "CONFIG_INVALID", EVAL_OUTPUT_UNREADABLE_MESSAGE);
+    if (wrapper === undefined || file === undefined) refuse(deps.log, "eval_discovery_confirm_refused", "unreadable_output", "CONFIG_INVALID", EVAL_OUTPUT_UNREADABLE_MESSAGE);
     wrapped = { language: wrapper.language };
     run = { command: evalWrapperCommandOf(wrapper.language), report: { cwd: ".", argument: EVAL_WRAPPER_REPORT_PATH } };
   }
   const reported = new Set(suite.questions.map((question) => question.path));
-  if (body.paths.some((path) => !reported.has(path))) refuse(log, "eval_discovery_confirm_refused", "path", "CONFIG_INVALID", "A selected file is not in the setup run's report.");
-  const at = commitFor(row.commits, suite.repository);
+  if (body.paths.some((path) => !reported.has(path))) refuse(deps.log, "eval_discovery_confirm_refused", "path", "CONFIG_INVALID", "A selected file is not in the setup run's report.");
+  const at = commitFor(input.commits, suite.repository);
   const latest = await deps.latest(project);
   const record = latest?.definition.repositories.find((entry) => entry.name === at?.repository);
-  if (at === undefined || record === undefined) refuse(log, "eval_discovery_confirm_refused", "repository", "CONFIG_INVALID", "The eval's repository is not in the project.");
+  if (at === undefined || record === undefined) refuse(deps.log, "eval_discovery_confirm_refused", "repository", "CONFIG_INVALID", "The eval's repository is not in the project.");
 
   // The broker's own reads and hashes: the selected question files and the judge's scoring file, at the recorded commit, in one bounded read.
   const read = await readSelected(deps, record, at.commit, [...body.paths, suite.judge.scoringPath]);
@@ -276,7 +283,39 @@ export async function confirmEvalDiscovery(deps: EvalDiscoveryConfirmDeps, proje
   const { estimate, budget } = evalEstimateOf(questions.length, suite);
   // L4-EVC: the dollars the card says, from these same numbers and the host's monthly cap (never the request's). A body that approves must have been shown exactly them.
   const dollars = evalProposalDollars(questions.length, suite, monthlyCapMicros);
-  if (dollars === undefined) refuse(log, "eval_discovery_confirm_refused", "dollars", "CONFIG_INVALID", "The eval's cost could not be worked out, so it can't be approved here.");
+  if (dollars === undefined) refuse(deps.log, "eval_discovery_confirm_refused", "dollars", "CONFIG_INVALID", "The eval's cost could not be worked out, so it can't be approved here.");
+  return { suite, wrapped, inputs, plan, planDigest, estimate, budget, dollars, latest, files: [...read].map(([path, bytes]) => ({ path, bytes: bytes.byteLength, sha256: evalQuestionHash(bytes) })), commit: at };
+}
+
+/**
+ * Reached through `POST /v1/app/projects/{project}/setup-agent/eval-approve`: a maintainer or admin confirms a selection from the project's latest setup run's eval report. The broker builds the EVAL_PLAN from its
+ * own reads and proposes the eval spend item with it. Answers the spend item as the setup page shows it (waiting for its own approval).
+ */
+export async function confirmEvalDiscovery(deps: EvalDiscoveryConfirmDeps, project: string, rawBody: unknown, principal: Principal): Promise<{ planDigest: string; evalSpend: Awaited<ReturnType<typeof readEvalSpendItem>> }> {
+  const log = deps.log;
+  const parsed = EvalDiscoveryConfirmBodySchema.safeParse(rawBody);
+  if (!parsed.success) refuse(log, "eval_discovery_confirm_refused", "body", "CONFIG_INVALID", "That eval confirmation was not understood.");
+  const body = parsed.data;
+  const company = deps.companyId;
+  // The caller's own company, and their LIVE role in it: a company owner or admin, or a maintainer of this project. A member, viewer, auditor or revoked person is refused.
+  if (principal?.companyId !== company) refuse(log, "eval_discovery_confirm_refused", "company", "FORBIDDEN", "Only a company owner, admin or project maintainer confirms the eval.");
+  const role = await roleFor(deps.members === undefined ? {} : { members: deps.members }, project, { companyId: company, developerId: developerIdOf(principal), principal });
+  if (role === undefined) refuse(log, "eval_discovery_confirm_refused", "role", "FORBIDDEN", "Only a company owner, admin or project maintainer confirms the eval.");
+  // DEC 253q(c): the monthly cap from the trusted host, read before anything else; none is a fixed refusal (a laptop has no eval budget).
+  const monthlyCapMicros = await capOf(deps, company, project);
+  if (monthlyCapMicros === undefined) refuse(log, "eval_discovery_confirm_refused", "no_cap", "CONFIG_INVALID", EVAL_NO_CAP_MESSAGE);
+  // Only the project's latest setup run's report (T1: this company's own setup partition).
+  const pointer = await deps.store.get(setupAgentKey(company, project));
+  if (pointer?.["taskId"] !== body.taskId) refuse(log, "eval_discovery_confirm_refused", "not_latest", "CHANGE_STALE", "That is not the project's latest setup run.");
+  const task = await deps.store.get(taskKey(body.taskId));
+  if (task === undefined || task["purpose"] !== "setup_agent" || task["companyId"] !== company || task["project"] !== project) refuse(log, "eval_discovery_confirm_refused", "run", "NOT_FOUND", "There is no eval report for that setup run.");
+  const key = evalDiscoveryKey(company, project, body.taskId);
+  const row = parseRecord(company, project, body.taskId, await deps.store.get(key), log);
+  if (row === undefined) refuse(log, "eval_discovery_confirm_refused", "no_report", "NOT_FOUND", "There is no eval report for that setup run.");
+  if (row.reportDigest !== body.reportDigest) refuse(log, "eval_discovery_confirm_refused", "digest", "CHANGE_STALE", "The eval report changed. Read it again.");
+  if (row.state !== "reported") refuse(log, "eval_discovery_confirm_refused", "confirmed", "CHANGE_STALE", "That eval report was already confirmed.");
+  const planned = await planEval(deps, project, { report: row.report, commits: row.commits }, body, monthlyCapMicros);
+  const { suite, wrapped, inputs, plan, planDigest, estimate, budget, dollars, latest } = planned;
   if (body.approve === true) {
     if (deps.approve === undefined) refuse(log, "eval_discovery_confirm_refused", "no_approve", "CONFIG_INVALID", "Approving the eval's spend isn't available here. Confirm it, then approve its spend.");
     if (body.seen?.perCheckHighMicros !== dollars.perCheckHighMicros || body.seen.monthlyCapMicros !== dollars.monthlyCapMicros) refuse(log, "eval_discovery_confirm_refused", "seen", "CHANGE_STALE", "The eval's cost changed since you looked. Read it again.");

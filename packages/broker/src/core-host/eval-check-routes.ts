@@ -10,8 +10,8 @@
 //     the project's own, keyed by that company AND the project.
 //   - Anyone with no role on the project, another company's project, a missing one and a malformed name all answer the same 404 "project not found". A reader's change is 403 in fixed words.
 //   - The audit record (naming the person and why they were allowed) is written BEFORE the row: nothing changes when it cannot be written. Refusals are fixed words; nothing a caller sent is echoed.
-//   - Q1 (SETUP-AGENT-REMOVAL): `POST .../ci-eval-check/approve { requestId, report, selection, paths, seen }` is the one way left to approve an eval's spend (core/eval-plan/eval-check-approval.ts): the same manage standing, the audit record
-//     BEFORE anything is kept, then the existing confirm-and-approve act. It exists only where the install wires `eval` (the approvers point, the bound reservation adapter's cap, the company's code host); otherwise 404.
+//   - Q1 (SETUP-AGENT-REMOVAL): `POST .../ci-eval-check/approve` is the one way left to approve an eval's spend (core/eval-plan/eval-check-approval.ts), in two steps: `approve: false` answers what the broker read and the dollars (writes nothing),
+//     `approve: true` (echoing that digest and those dollars) is the audit record BEFORE anything is kept, then the existing confirm-and-approve act. Same manage standing for both. It exists only where the install wires `eval` (the approvers point, the bound reservation adapter's cap, the company's code host); otherwise 404.
 //   - Advisory: the check only decides which result Rovara SAYS on its pull requests. It is never a gate, a fix or a payer, so it needs nothing more than the role rule.
 import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import { createHash } from "node:crypto";
@@ -19,7 +19,7 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import type { CiDefinitionReader } from "@agentx/environment";
 import type { EvalDiscoveryConfirmDeps } from "../core/eval-plan/eval-discovery.js";
-import { approveEvalThroughCheck } from "../core/eval-plan/eval-check-approval.js";
+import { approveEvalThroughCheck, parseEvalCheckApprove, previewEvalThroughCheck } from "../core/eval-plan/eval-check-approval.js";
 import { approveEvalSpend, type HostedEvalApproval } from "./eval-approval.js";
 import { EVAL_CHECK_WORDS, evalCheckView, setEvalCheck, type EvalCheckCardDeps, type EvalCheckRepository } from "../core/ci-evidence/eval-check-card.js";
 import { EVAL_CHECK_PROJECT } from "../core/ci-evidence/eval-check-setting.js";
@@ -95,22 +95,31 @@ function projectOf(raw: string): string {
   return project;
 }
 
-/** Q1: confirm and approve an eval in one act. The audit record first; the confirm reads the person's live role again and the broker works the dollars out itself. */
+/**
+ * Q1: the eval's cost preview (`approve: false`, a read: nothing is kept, no audit row) and the approval (`approve: true`). The request is parsed FIRST, so the audit row is written from validated fields only (a uuid
+ * request id, the selection, how many files, the digest and dollars the person echoed, and a digest of the whole ask). The audit row is written before anything is kept; the confirm reads the person's live role again.
+ */
 async function approveEval(input: HostedEvalCheckInput, project: string, standing: SetupRunStanding): Promise<BrokerResponse> {
   const { flow, companyId, wiring } = input;
   const approval = wiring.eval;
   if (approval === undefined) throw agentXError("NOT_FOUND", EVAL_APPROVE_UNAVAILABLE);
   if (!isManage(standing)) throw agentXError("FORBIDDEN", EVAL_CHECK_WORDS.notAllowed);
-  const raw = bodyOf(input.request);
-  const personId = input.principal.personId;
-  const requestId = typeof (raw as { requestId?: unknown })?.requestId === "string" ? (raw as { requestId: string }).requestId : "";
-  await recordAudit(input, { action: "eval.approve_requested", eventId: `eval.approve:${companyId}:${project}:${personId}:${requestId || String(input.now())}`, project, details: { project, basis: standing.basis, requestId } });
-  const answer = await approveEvalThroughCheck({
+  if (input.request.method !== "POST") throw routeNotServed();
+  const body = parseEvalCheckApprove(bodyOf(input.request));
+  const deps: EvalDiscoveryConfirmDeps = {
     store: flow.store, companyId, now: input.now, members: approval.approval.evalMembers, monthlyCap: approval.monthlyCap, readFile: approval.readFile,
     latest: async (name) => await flow.projects.latest(name),
     approve: (offer, principal) => approveEvalSpend(approval.approval, companyId, project, offer, principal),
     ...(input.log === undefined ? {} : { log: (entry) => input.log?.({ ...entry }) }),
-  }, project, raw, input.principal);
+  };
+  if (!body.approve) return json(200, { project, preview: await previewEvalThroughCheck(deps, project, body, input.principal) });
+  const personId = input.principal.personId;
+  const ask = createHash("sha256").update(`${body.selection}\u0000${body.paths.join("\u0000")}\u0000${body.reportDigest}\u0000${String(body.seen.perCheckHighMicros)}\u0000${String(body.seen.monthlyCapMicros)}`, "utf8").digest("hex").slice(0, 16);
+  await recordAudit(input, {
+    action: "eval.approve_requested", eventId: `eval.approve:${companyId}:${project}:${personId}:${body.requestId}:${ask}`, project,
+    details: { project, basis: standing.basis, requestId: body.requestId, selection: body.selection.slice(0, 200), files: body.paths.length, reportDigest: body.reportDigest, perCheckHighMicros: body.seen.perCheckHighMicros, monthlyCapMicros: body.seen.monthlyCapMicros, ask },
+  });
+  const answer = await approveEvalThroughCheck(deps, project, body, input.principal);
   return json(200, { project, state: answer.evalSpend?.state, ...(answer.evalSpend?.card === undefined ? {} : { perPr: answer.evalSpend.card.perPr, monthly: answer.evalSpend.card.monthly, carried: answer.evalSpend.card.carried === true }) });
 }
 
