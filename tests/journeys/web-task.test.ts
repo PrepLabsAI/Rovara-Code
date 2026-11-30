@@ -38,7 +38,8 @@ describe("journey 1: the web task, start to close", () => {
     await world.runJobs(120);
     const afterMerge = await world.maya("GET", `/v1/dev/tasks/${taskId}`);
     const view = afterMerge.body.task as { status: string; pullRequests: Array<{ state: string }>; workflow: { stage: string; state: string } };
-    expect({ status: view.status, stage: view.workflow.stage, state: view.workflow.state }, "after merge").toEqual({ status: "SUCCEEDED", stage: "MERGED", state: "COMPLETE" });
+    expect({ status: view.status, stage: view.workflow.stage, state: view.workflow.state }, "after merge").toEqual({ status: "CLOSED", stage: "MERGED", state: "COMPLETE" });
+    // A task its merge completed closes itself (TASK-QUEUE-DESIGN.md section 5), so the person's Close afterwards is a harmless repeat: the same answer, nothing changed.
     const closed = await world.maya("POST", `/v1/dev/tasks/${taskId}/close`, { requestId: randomUUID() });
     expect(closed.status, JSON.stringify(closed.body).slice(0, 300)).toBe(200);
     const { closed: isClosed, message } = closed.body as { closed?: boolean; message?: string };
