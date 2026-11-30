@@ -2109,7 +2109,9 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
   await artifactSink({ name: "plan.md", mediaType: "text/markdown; charset=utf-8", content: plan });
   await publishEvidence();
   // PLANDRYRUN: the plan is saved; its proposed checks are tried on the unchanged code and only a fixed class per check is reported. It never fails the planning run.
-  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan") {
+  // START: not while the install is pending: the checks would run on a clone with no dependencies and read as broken or failing on the unchanged code (a false `check-broken-on-base`, a wrong auto-fix `checkOriginal`).
+  // No report is sent then, which every older worker's plan has always meant ("not tried").
+  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan" && manifest.installPending !== true) {
     const repositoryPaths = manifest.repositories.map((repository) => repository.path);
     const proposed = proposedChecksOfPlan(plan, repositoryPaths);
     const [repository] = manifest.repositories;
