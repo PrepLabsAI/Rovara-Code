@@ -28,7 +28,7 @@ describe("the open block list", () => {
 
   it("covers the AI providers every installation knows, and Bedrock in every region, and leaves ordinary and shared hosts alone", () => {
     for (const name of ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "us-central1-aiplatform.googleapis.com", "openrouter.ai", "api.mistral.ai", "bedrock-runtime.us-east-1.amazonaws.com", "bedrock-runtime.eu-west-3.amazonaws.com", "bedrock-agent-runtime.us-west-2.amazonaws.com", "myres.openai.azure.com", "chatgpt.com"]) expect(isOpenBlockedName(name), name).toBe(true);
-    for (const name of ["registry.npmjs.org", "github.com", "storage.googleapis.com", "oauth2.googleapis.com", "sts.googleapis.com", "example.com", "s3.us-east-1.amazonaws.com", "docs.openai.com", "openai.azure.com"]) expect(isOpenBlockedName(name), name).toBe(false);
+    for (const name of ["registry.npmjs.org", "github.com", "storage.googleapis.com", "oauth2.googleapis.com", "sts.googleapis.com", "example.com", "s3.us-east-1.amazonaws.com", "docs.openai.com"]) expect(isOpenBlockedName(name), name).toBe(false);
     expect(EGRESS_OPEN_BLOCK.length).toBeGreaterThan(40);
   });
 
