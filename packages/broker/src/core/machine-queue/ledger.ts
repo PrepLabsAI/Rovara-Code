@@ -55,6 +55,8 @@ export interface WaitRow {
   kind: string;
   /** The company's cap when the row was last judged: another company's pump uses it to share the install's room fairly. */
   companyCap: number;
+  /** Set (to the time of the claim) once a pass has claimed the row to end its run for waiting its whole time. Every reader treats such a row as already expired: it is not in line, and the counters no longer count it. */
+  expiring?: number;
 }
 
 const numberOf = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
@@ -75,8 +77,12 @@ export function waitRowOf(item: StoredDocument | undefined): WaitRow | undefined
   return {
     workspaceId: textOf(item["workspaceId"]), operationId: textOf(item["operationId"]), companyId: textOf(item["companyId"]), personId: textOf(item["personId"], "system"), class: item["class"] === "background" ? "background" : "interactive",
     enqueuedAt: numberOf(item["enqueuedAt"]), reason, vcpu: numberOf(item["vcpu"]) || MACHINE_VCPUS, kind: typeof item["kind"] === "string" ? item["kind"] : "task", companyCap: numberOf(item["companyCap"]),
+    ...(item["expiring"] === undefined || item["expiring"] === null ? {} : { expiring: numberOf(item["expiring"]) }),
   };
 }
+
+/** A wait row that is in line: present and not claimed for expiry (a claimed row counts as already expired for every reader). */
+export const inLine = (row: WaitRow | undefined): row is WaitRow => row !== undefined && row.expiring === undefined;
 
 /** Whether a reason is the install's (its rows sit in the install-wide index). */
 export const installBound = (reason: WaitReason): boolean => reason !== "COMPANY";
@@ -174,12 +180,28 @@ export const whileInLine = (row: Pick<WaitRow, "reason">): Condition => when.and
 /** What a grant's delete of the row needs: in its line, and not claimed by an expiry (the pump sets `expiring` before it ends a run, so a grant and an expiry of one row cannot both apply). */
 export const grantable = (row: Pick<WaitRow, "reason">): Condition => when.and(whileInLine(row), when.notExists("expiring"));
 
-/** The steps that take a run out of line without a grant (it was closed, or its time ran out): the row must still be there. */
+/** The counter steps of a run leaving line: the company's `waiting` and, for an install-bound row, the install's `blocked`, each down one. */
+const leaveCounters = (row: Pick<WaitRow, "companyId" | "reason">): TransactItem[] => [
+  { kind: "update", key: companySlotsKey(row.companyId), ops: [change.add("waiting", -1)] },
+  ...(installBound(row.reason) ? [{ kind: "update" as const, key: INSTALL_SLOTS_KEY, ops: [change.add("blocked", -1)] }] : []),
+];
+
+/**
+ * The steps that claim a row for expiry: it is marked `expiring` (still in its line, not already claimed) and leaves the counters in the same transaction, so a row that is being ended is not counted as waiting.
+ * The leave that follows (`leaveItems` of a claimed row) only deletes the row.
+ */
+export function claimItems(row: WaitRow, now: number): TransactItem[] {
+  return [
+    { kind: "update", key: waitRowKey(row.companyId, row.operationId), ops: [change.set("expiring", now)], condition: when.and(whileInLine(row), when.notExists("expiring")) },
+    ...leaveCounters(row),
+  ];
+}
+
+/** The steps that take a run out of line without a grant (it was closed, or its time ran out): the row must still be there. A claimed row already left the counters when it was claimed, so only its row goes. */
 export function leaveItems(row: WaitRow): TransactItem[] {
   return [
     { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: whileInLine(row) },
-    { kind: "update", key: companySlotsKey(row.companyId), ops: [change.add("waiting", -1)] },
-    ...(installBound(row.reason) ? [{ kind: "update" as const, key: INSTALL_SLOTS_KEY, ops: [change.add("blocked", -1)] }] : []),
+    ...(row.expiring === undefined ? leaveCounters(row) : []),
   ];
 }
 
@@ -188,7 +210,7 @@ export function moveItems(row: WaitRow, to: WaitReason): TransactItem[] {
   const moved = { ...row, reason: to };
   const blocked = installBound(row.reason) === installBound(to) ? 0 : installBound(to) ? 1 : -1;
   return [
-    { kind: "update", key: waitRowKey(row.companyId, row.operationId), ops: [change.set("reason", to), change.set("companyCap", row.companyCap), ...indexOps(moved)], condition: when.eq("reason", row.reason) },
+    { kind: "update", key: waitRowKey(row.companyId, row.operationId), ops: [change.set("reason", to), change.set("companyCap", row.companyCap), ...indexOps(moved)], condition: when.and(when.eq("reason", row.reason), when.notExists("expiring")) },
     ...(blocked === 0 ? [] : [{ kind: "update" as const, key: INSTALL_SLOTS_KEY, ops: [change.add("blocked", blocked)] }]),
   ];
 }
