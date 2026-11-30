@@ -35,6 +35,7 @@ import { withoutLinearWebhookRoute } from "../support/linear-webhook-route-templ
 import { withoutCanarySession } from "../support/canary-session-template.js";
 import { withoutDeveloperSignInTableOutput } from "../support/install-company-output-template.js";
 import { withoutInstallCompanyJoinGrant } from "../support/install-company-join-grant-template.js";
+import { withoutMachineQueueSchedule } from "../support/machine-queue-schedule-template.js";
 
 skipLambdaBundling();
 
@@ -657,7 +658,7 @@ describe("L1a broker environment derivation", () => {
     // WORKER-DELIVERY-IDENTITY (2026-11-25): the instance state-change handler, its rule and the dispatcher's one Describe statement are asserted and taken out first (withoutMachineGone, innermost), so every pin holds as recorded.
     // #1612 (Rule D): the DeveloperSignInTableName output is asserted and taken out first too (tests/support/install-company-output-template.ts), so every pin below holds as recorded.
     // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutInstallCompanyJoinGrant(structuredClone(legacy.toJSON()))));
+    const machineless = () => withoutMachineGone(withoutDeveloperSignInTableOutput(withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(structuredClone(legacy.toJSON())))));
     // CORE-RUN-STOP-RELAY (G1) + F1 L1a-1: every pin below except the full-template ones was recorded without the relay setting and with the two invitation switches, so each starts from the template with exactly the relay taken out and exactly the switches put back (Rule D).
     const relayless = () => withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(machineless())));
     const beforeFirstGateway = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(relayless())), { named: false }) as Json & { Outputs: Record<string, unknown> }), stuckStoppingInstall())))));
@@ -866,8 +867,8 @@ describe("the outbox stream relay setting (core run stop, rl)", () => {
       it("is declared only with the fallback and the delivery: the enabled 1-minute backstop schedule, the broker's send to the core queue and the dispatcher's mapping on it", () => {
         const brokerId = resources(template, "AWS::Lambda::Function").find(([id]) => /^Broker[0-9A-F]{8}$/u.test(id))![0];
         // The 1-minute schedules the stop leans on: the outbox backstop (a cancel the stream missed), run-watch (`spendStopOverdue`: a worker that never answers its cancel is ended CANCELLED, its hold kept) and
-        // dispatch-sweep (the recovery sweep over due dispatch rows). Deleting or disabling any one fails here.
-        for (const [prefix, job] of [["CoreEngineJobsJobOutboxRelayBackstop", "outbox-relay-backstop"], ["CoreEngineJobsJobRunWatch", "run-watch"], ["CoreEngineJobsJobDispatchSweep", "dispatch-sweep"]] as const) {
+        // dispatch-sweep (the recovery sweep over due dispatch rows) and machine-queue (the task queue's pump and reconcile: a run waiting for a machine is granted one only by it). Deleting or disabling any one fails here.
+        for (const [prefix, job] of [["CoreEngineJobsJobOutboxRelayBackstop", "outbox-relay-backstop"], ["CoreEngineJobsJobRunWatch", "run-watch"], ["CoreEngineJobsJobDispatchSweep", "dispatch-sweep"], ["CoreEngineJobsJobMachineQueue", "machine-queue"]] as const) {
           const schedule = byPrefix("AWS::Scheduler::Schedule", prefix);
           expect(schedule, job).toHaveLength(1);
           expect(schedule[0]![1].Properties, job).toMatchObject({ ScheduleExpression: "rate(1 minute)", State: "ENABLED", Target: { Arn: { "Fn::GetAtt": [brokerId, "Arn"] }, Input: JSON.stringify({ source: CORE_JOB_EVENT_SOURCE, job }) } });

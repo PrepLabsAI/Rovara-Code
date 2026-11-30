@@ -22,6 +22,7 @@ import type { OperationResult } from "./outcome.js";
 import { runDueDispatches } from "./stage-machine.js";
 import { sweepLostRuns } from "./run-watch.js";
 import { startTask } from "./start.js";
+import { runMachineQueue } from "../machine-queue/pump.js";
 import { WORKSPACE_PROJECT_INDEX } from "@agentx/contracts";
 
 /** The secondary indexes a document store must keep for the flow. The outbox and the dispatch rows need theirs; the by-project index lists workspaces. */
@@ -46,6 +47,8 @@ export interface TaskFlow {
   sweepOnce(options?: { limit?: number }): ReturnType<typeof runDueDispatches>;
   /** One pass of the run-lost watchdog: an operation whose worker machine is lost or unhealthy past the grace period ends INTERRUPTED. */
   sweepRunsOnce(options?: { limit?: number; graceSeconds?: number }): ReturnType<typeof sweepLostRuns>;
+  /** One pass of the task queue: slots whose machine is gone are given back, then the runs waiting for a machine are granted one in fair order (core/machine-queue). A flow with no capacity seam skips. */
+  machineQueueOnce(): ReturnType<typeof runMachineQueue>;
   /** Hands pending outbox messages to their queues (call from a timer; a start also relays its own). */
   relayOnce(options?: { limit?: number; eventLimit?: number }): ReturnType<TaskFlowDeps["outbox"]["relay"]>;
 }
@@ -72,6 +75,7 @@ export function createTaskFlow(deps: TaskFlowDeps): TaskFlow {
     dispatchOnce: (options) => runDispatchOnce(deps, options),
     sweepOnce: (options) => runDueDispatches(deps, options),
     sweepRunsOnce: (options) => sweepLostRuns(deps, options),
+    machineQueueOnce: () => runMachineQueue(deps),
     relayOnce: (options) => deps.outbox.relay({ companyId: deps.companyId, ...(options?.limit === undefined ? {} : { limit: options.limit }), ...(options?.eventLimit === undefined ? {} : { eventLimit: options.eventLimit }) }),
   };
 }

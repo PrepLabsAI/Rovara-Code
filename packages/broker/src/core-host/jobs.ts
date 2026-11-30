@@ -32,6 +32,8 @@ export const CORE_JOBS: readonly CoreJob[] = [
   { name: "dispatch-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.sweepOnce()) }) },
   // The run-lost watchdog: an operation whose worker machine is lost or unhealthy past the grace period ends INTERRUPTED (the laptop runs it with the sweep).
   { name: "run-watch", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.sweepRunsOnce()) }) },
+  // The task queue (core/machine-queue): slots whose machine stopped or whose task closed are given back, then the runs waiting for a machine are granted one in fair order and sent to their dispatch queue again.
+  { name: "machine-queue", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.machineQueueOnce()) }) },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
   { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(5 minutes)" }, run: service("session-sweep") },

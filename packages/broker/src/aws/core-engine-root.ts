@@ -65,6 +65,7 @@ import { resolveTaskPeopleAccess, type TaskPeopleDependencies, type CheckTaskPer
 import type { DeveloperTaskRecord } from "../developer/task-records.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import { listedStepVerdict } from "./hosted-step-owner.js";
+import { hostedMachineCapacity } from "../core-host/machine-capacity.js";
 import { isWholeLimit, MAX_PER_PERSON, MAX_PER_ORGANIZATION, readWorkspaceLimits } from "../developer/limits.js";
 import { costUsdOf } from "../core/cost/ledger.js";
 import { estimatePathOf, recordRunCost, runCostInputOf } from "../core/cost/estimate.js";
@@ -979,6 +980,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       startExtras: ticketSessionStartExtras(companyId, { chatThreads: inputs.chatThreads !== undefined }),
       // People is initialized lazily by its owner view. Starting work must not require the optional person-proof runtime.
       moneyStop: createHostedMoneyStop({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap, now }),
+      // The task queue (core/machine-queue): each company runs at most its cap of machines at once and waits in line past it; the install's own cap is the operator's number when one is set.
+      capacity: hostedMachineCapacity(registry.require("storage")),
       // REGISTRY-WIRE: the company's package token for a run's prepare: the exchange route (this broker) gives the worker the token once; the settings rows come from this company's own store. Where the install has no
       // company-secrets role nothing is wired, and a company's prepare carries no registries (as before). The dispatcher builds the prepare payload itself from the same rows (dispatcher-core.ts).
       ...(companySecrets === undefined ? {} : { projectRegistries: { company: companyRegistryStoreOf(companyId, companyRegistryStore({ env: companySecrets.env, store: registry.require("storage"), secrets: companySecrets.secrets, now: () => now().getTime() })) } }),

@@ -19,6 +19,8 @@ export const CORE_JOB_SCHEDULES: readonly CoreJobSchedule[] = [
   { job: "outbox-relay-backstop", rate: "rate(1 minute)" },
   { job: "dispatch-sweep", rate: "rate(1 minute)" },
   { job: "run-watch", rate: "rate(1 minute)" },
+  // The task queue's pump and reconcile (core-host/jobs.ts `machine-queue`).
+  { job: "machine-queue", rate: "rate(1 minute)" },
   { job: "merge-tracking", rate: "rate(1 minute)" },
   { job: "session-sweep", rate: "rate(5 minutes)" },
   { job: "notify-deliver", rate: "rate(5 minutes)" },

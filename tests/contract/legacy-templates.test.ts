@@ -21,6 +21,7 @@ import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-rela
 import { withoutMachineGone } from "../support/machine-gone-template.js";
 import { withTaskPeopleInvitationSwitches } from "../support/task-people-invitations-template.js";
 import { withoutCanarySession } from "../support/canary-session-template.js";
+import { withoutMachineQueueSchedule } from "../support/machine-queue-schedule-template.js";
 
 skipLambdaBundling();
 // CODE-PUBLIC-URL (2026-11-24): the legacy control plane's external URL bases that now go through the public address helper, counted so a URL that bypasses the helper moves it.
@@ -114,7 +115,7 @@ describe("legacy production templates", () => {
         // F1 L1a-1: the two deleted invitation switches are put back innermost (Rule D, tests/support/task-people-invitations-template.ts), so this older pin holds as recorded.
         // DEC 254zzz488: the Linear webhook route (asserted and taken out, outermost) is the only change to the pins below besides the public-URL, lessons and RETAIN additions.
         // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-        const beforeBatchF = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutBatchFAdditions(withoutLegacyRuntimeBoundary(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(withoutInstallCompanyOutput(stack.stackName, withoutInstallCompanyJoinGrant(normalizedTemplate(stack))))))))), { named: false, sites: PUBLIC_API_SITES })), LEGACY)))))));
+        const beforeBatchF = withoutLinearWebhookRoute(withoutWebhookSecretLane(withoutBatchFAdditions(withoutLegacyRuntimeBoundary(withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutApiAccessLog(withoutPublicApiUrl(withoutDispatcherLessonsPeople(withoutRetainPolicies(withoutMachineGone(withTaskPeopleInvitationSwitches(withoutCoreOutboxStreamRelay(withoutCanarySession(withoutInstallCompanyOutput(stack.stackName, withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(normalizedTemplate(stack)))))))))), { named: false, sites: PUBLIC_API_SITES })), LEGACY)))))));
         // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 2e4f4f9d...
         // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's SLACK_BINDING#* reads, the channel API's company channel-binding read and the Slack binding marker key; the old value was 2b28d909...
         // #1650 (re-pin): moved for exactly the removal of the Slack Lambda's and the channel API's PROJECT#* ReadProjectCompany query; the old value was 2f5f5949...
@@ -129,7 +130,7 @@ describe("legacy production templates", () => {
     it(`${stack.stackName} is unchanged`, () => {
       // DEC 254zzz432: the alarm is taken out first, so every pin below holds as recorded (checked to be exactly one resource). DEC 254zzz488: so is the Linear webhook route.
       // #1643 (Rule D): the sign-in role's condition check gains exactly the INSTALL_COMPANY key; it is asserted and taken out innermost (tests/support/install-company-join-grant-template.ts), so every pin below holds as recorded.
-      const withCanary = stack.stackName === "AgentXControlPlane" ? withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutInstallCompanyOutput(stack.stackName, withoutInstallCompanyJoinGrant(normalizedTemplate(stack))), LEGACY))) : withoutInstallCompanyOutput(stack.stackName, normalizedTemplate(stack));
+      const withCanary = stack.stackName === "AgentXControlPlane" ? withoutEventLog(withoutWorkerCallbackAlarm(withoutStuckStoppingAlarm(withoutInstallCompanyOutput(stack.stackName, withoutMachineQueueSchedule(withoutInstallCompanyJoinGrant(normalizedTemplate(stack)))), LEGACY))) : withoutInstallCompanyOutput(stack.stackName, normalizedTemplate(stack));
       // CANARY-SESSION (Rule D): the control plane's full pin with the canary session function in (its four empty placement parameters, condition, template rule, function, role policy, invoke permission, metric filters,
       // alarms, output and the token key's conditional deny list) is below; with exactly those taken out (withoutCanarySession, asserted field by field in tests/support/canary-session-template.ts) the machine-gone pin after it holds, and so does everything after that.
       // #1614 (re-pin): moved for exactly the removal of the company mode switches (CompanySignIn, CompanySelfServe, SlackCompanyWorkspaces: their parameters, conditions, variables and packed si/cw); the old value was 2ff78636...

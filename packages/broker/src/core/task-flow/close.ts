@@ -15,6 +15,7 @@ import type { OperationRecord, TaskRecord, WorkspaceRecord } from "./records.js"
 import { readWorkspace } from "./stage-machine.js";
 import { iso, log } from "./support.js";
 import { flushBeforeClose } from "./money-stop.js";
+import { closeSlotItems } from "../machine-queue/queue.js";
 import { announceTaskEnd } from "./task-end.js";
 import { DocumentStoreError } from "@agentx/contracts";
 
@@ -43,6 +44,8 @@ export async function closeParts(deps: TaskFlowDeps, task: TaskRecord, now: stri
   if (!holdsSlot && task.releasedAt === undefined) log(deps, { event: "task_flow.close_without_slot", taskId: task.taskId });
   const items: TransactItem[] = [
     ...(holdsSlot ? releaseItems(task.charge, task.taskId) : []),
+    // The machine queue: the workspace's machine slot goes back, and a run still in line leaves it, in the close's own transaction.
+    ...await closeSlotItems(deps, task.workspaceId, workspace?.activeOperationId),
     { kind: "update", key: location.taskPointerKey(), ops: [change.set("cancelledAt", now), change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")] },
     ...stageAudit(deps, { eventId: `task.closed:${task.taskId}`, actor, action: "task.closed", subject: { type: "task", id: task.taskId }, details: { project: task.project } }),
   ];
@@ -91,7 +94,7 @@ export async function closeTask(deps: TaskFlowDeps, caller: TaskCaller, taskId: 
  * Closes a task the flow itself is finished with (a setup run that ended: its workspace, its machine and its slot are given back). `actorId` is who the audit names; the task's own person is
  * the one the start named. It does the same as `closeTask`, with no caller to check: the flow has just read the task's own record.
  */
-export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, actorId: string): Promise<TaskView> {
+export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, actorId: string, actorType: CloseActor["type"] = "person"): Promise<TaskView> {
   assertLegacyClose(loaded);
   const taskId = loaded.taskId;
   let task = loaded;
@@ -99,7 +102,7 @@ export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, ac
   if (task.closedAt === undefined && deps.moneyStop !== undefined) await flushBeforeClose(deps, await readWorkspace(deps, task.workspaceId));
   for (let attempt = 1; task.closedAt === undefined && attempt <= CLOSE_ATTEMPTS; attempt += 1) {
     const now = iso(deps);
-    const parts = await closeParts(deps, task, now, { type: "person", id: actorId });
+    const parts = await closeParts(deps, task, now, { type: actorType, id: actorId });
     const items: TransactItem[] = [{ kind: "update", key: taskKey(task.taskId), ops: parts.taskOps, condition: when.and(when.notExists("closedAt"), when.notExists("closeOperationId")) }, ...parts.items];
     let applied;
     try {
@@ -117,6 +120,22 @@ export async function closeLoadedTask(deps: TaskFlowDeps, loaded: TaskRecord, ac
   if (task.closedAt === undefined) throw agentXError("WORKSPACE_BUSY", "Rovara could not close the task just now; try again");
   await syncTaskIndex(deps, task.workspaceId);
   return taskViewOf(deps, task);
+}
+
+/**
+ * A task a merged pull request completed closes itself (TASK-QUEUE-DESIGN.md section 5): its open-task slot, its machine slot, its machine and its volume go back in the same commit path as any close, and the audit names the
+ * system as who closed it. Called right after the merge is recorded and the host told. Never throws and never undoes the merge: a close that cannot be done now leaves the task open for a person's Close, as before.
+ */
+export async function closeAfterMerge(deps: TaskFlowDeps, taskId: string): Promise<boolean> {
+  try {
+    const task = await readTask(deps, taskId);
+    if (task === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined) return false;
+    await closeLoadedTask(deps, task, "merge-tracking", "system");
+    return true;
+  } catch (error) {
+    log(deps, { event: "task_flow.close_after_merge_failed", taskId, error: error instanceof Error ? error.name : "unknown" });
+    return false;
+  }
 }
 
 /**

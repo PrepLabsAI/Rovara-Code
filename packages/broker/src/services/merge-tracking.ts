@@ -50,6 +50,7 @@ import { growthOwedOf, owedLevelOf } from "../core/merge/grown-owed.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { announceTaskEnd, completedByMerge } from "../core/task-flow/task-end.js";
+import { closeAfterMerge } from "../core/task-flow/close.js";
 import { recordedHeadOf } from "../core/build-step/head-check.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import { flowWorkEventItems } from "../core/work-events/flow-events.js";
@@ -396,7 +397,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const written = await store.transact(items);
       if (written.applied) await milestones.deliver(taskId).catch(() => undefined);
       // The merge completed the task: the host is told it ended, right after the merge's own commit and once (a later close does not tell it again, and a merge seen twice commits once).
-      if (written.applied && completedByMerge(workflow, next)) await announceTaskEnd(flow, taskId, "merged");
+      if (written.applied && completedByMerge(workflow, next)) {
+        await announceTaskEnd(flow, taskId, "merged");
+        // A merged task closes itself, freeing its open-task slot, its machine slot and its volume (a person's Close after it is a repeat and changes nothing).
+        await closeAfterMerge(flow, taskId);
+      }
       // Every pull request merged: the task is over and its row goes. Otherwise the next pull request is seen on the next pass, from the workflow as it now is.
       return written.applied && next.stage === "MERGED" ? { kind: "TERMINAL", release: "confirmed" } : { kind: "OBSERVED" };
     }
