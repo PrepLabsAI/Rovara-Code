@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { expect } from "vitest";
 import { WORKER_INVOKE_AUTHORIZATION_SCHEME, WorkerInvocationSchema, workerInvokeToken, workerInvokeTokenPayload, type WorkerInvocation } from "@agentx/contracts";
 import { prepareWorkspace, preparedBaseResult, type PreparationManifest } from "../../../packages/worker/src/prepare.js";
+import { installPendingResult, preparePhaseOf } from "../../../packages/worker/src/install-pending.js";
 import { linkGithubAccount } from "../../../packages/broker/src/core/people/github-links.js";
 import { executeWorkerCancelInvocation } from "../../../packages/worker/src/cancel-invocation.js";
 import { WorkerCancellationController } from "../../../packages/worker/src/cancel.js";
@@ -174,34 +175,77 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
   const taskRow = (taskId: string) => harness.db.get(`DEVTASK#${taskId}`, "META") as { workspaceId: string; workflow?: { stage: string; state: string; blockReason?: string } } | undefined;
 
   /** The hosted machine reports the workspace ready: the one result a Mac's fake machine cannot produce, posted the way the real worker's preparation does. */
-  async function prepare(taskId: string, options: { runOnWorker?: boolean } = {}): Promise<{ manifest?: PreparationManifest; payload: Record<string, unknown> }> {
+  async function prepare(taskId: string, options: { runOnWorker?: boolean; /** START: the worker lists the two phases: the real worker's clone phase answers, and says its install is pending. */ phased?: boolean } = {}): Promise<{ manifest?: PreparationManifest; payload: Record<string, unknown> }> {
     workspaceId = String(taskRow(taskId)!.workspaceId);
     const preparation = await takeCoreInvocation(harness, workspaceId, "prepare");
+    consumed.add(preparation.invocation.operationId);
     handPosted.push("prepare result");
     const payload = (preparation.invocation as { payload: Record<string, unknown> }).payload;
     // W-PREP: with `runOnWorker` the project's own commands really run: the worker's real `prepareWorkspace` takes the invocation the core delivered (its mode and its project), in a workspace of its own, and what it reports
     // (the base it checked out and the setup outcome) is posted as the result, the way the worker's main.ts posts it.
     let reported: Record<string, unknown> = { preparedBase: [{ repositoryId: "demo", baseCommitSha: baseCommit }] };
     let manifest: PreparationManifest | undefined;
-    if (options.runOnWorker === true) {
+    if (options.runOnWorker === true || options.phased === true) {
       const invocation = WorkerInvocationSchema.parse(preparation.invocation);
       if (invocation.kind !== "prepare") throw new Error("the core did not deliver a preparation");
+      phasedRoot = await mkdtemp(join(root, "prepare-"));
       manifest = await prepareWorkspace({
-        rootPath: await mkdtemp(join(root, "prepare-")), project: invocation.payload.project, creationIdentity: invocation.workspaceId, taskShell: { kind: "local" },
+        rootPath: phasedRoot, project: invocation.payload.project, creationIdentity: invocation.workspaceId, taskShell: { kind: "local" },
         materializer: async (_repository, destination) => { git(root, "clone", "--quiet", repository, destination); },
         ...(invocation.payload.setupMode === "best_effort" ? { bestEffort: {} } : {}),
+        // START: only a worker that lists the phases is sent the field; the journey's worker passes it on as main.ts does.
+        ...(options.phased === true ? preparePhaseOf(invocation.payload) : {}),
       });
-      reported = { manifestPath: ".agentx/preparation-manifest.json", projectName: manifest.projectName, projectRevision: manifest.projectRevision, ...preparedBaseResult(manifest), ...(manifest.setupOutcome === undefined ? {} : { setupOutcome: manifest.setupOutcome }) };
+      reported = { manifestPath: ".agentx/preparation-manifest.json", projectName: manifest.projectName, projectRevision: manifest.projectRevision, ...preparedBaseResult(manifest), ...(manifest.setupOutcome === undefined ? {} : { setupOutcome: manifest.setupOutcome }), ...installPendingResult(manifest) };
     }
     const response = await call(handler, { method: "POST", path: `/v1/internal/workspaces/${workspaceId}/operations/${preparation.invocation.operationId}/result`,
       headers: { "x-agentx-callback-capability": preparation.invocation.callbackCapability }, body: { operationId: preparation.invocation.operationId, status: "SUCCEEDED", result: reported } });
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     harness.world.machines.finish(preparation.machineId, preparation.invocation.operationId);
+    await writeWorkerManifest(taskId, reported["installPending"] === true);
+    return { ...(manifest === undefined ? {} : { manifest }), payload };
+  }
+
+  /** The manifest the worker's own steps read in the journey's workspace (the real preparation ran in a workspace of its own): with the install pending or not, as the real manifest of that phase says. */
+  async function writeWorkerManifest(taskId: string, installPending: boolean): Promise<void> {
     await mkdir(join(workerWorkspace, ".agentx"), { recursive: true, mode: 0o700 });
     await writeFile(join(workerWorkspace, ".agentx", "preparation-manifest.json"), `${JSON.stringify({ schemaVersion: 2, projectName: "payments", projectRevision: 1,
       repositories: [{ name: "demo", path: "repo/demo", defaultBranch: "main", resolvedCommit: baseCommit, resolvedAt: new Date().toISOString(), completedAt: new Date().toISOString() }],
-      completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, arch: process.arch, complete: true, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
-    return { ...(manifest === undefined ? {} : { manifest }), payload };
+      completedSetupSteps: [], readinessResults: [], creationIdentity: `fixture-${taskId}`, arch: process.arch, complete: true, ...(installPending ? { installPending: true } : {}), updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  /** The workspace the real clone phase prepared (the install phase finishes the same one). */
+  let phasedRoot: string | undefined;
+  /**
+   * START: the install phase of a two-phase preparation has been delivered to the hosted machine. Returns what the machine was asked, and `complete`: the real worker's install phase finishes the clone the
+   * journey made (or, with `fail`, the machine reports the install failed), the result is posted to the real route as main.ts posts it, and the journey's worker manifest loses its pending mark.
+   */
+  async function startInstall(taskId: string) {
+    const next = await takeCoreInvocation(harness, workspaceId, "prepare", consumed);
+    consumed.add(next.invocation.operationId);
+    const { invocation } = next;
+    const post = (body: Json) => call(handler, { method: "POST", path: `/v1/internal/workspaces/${workspaceId}/operations/${invocation.operationId}/result`, headers: { "x-agentx-callback-capability": invocation.callbackCapability }, body: { operationId: invocation.operationId, ...body } });
+    async function complete(finish: { fail?: string } = {}): Promise<Reply> {
+      handPosted.push("install result");
+      if (finish.fail !== undefined) {
+        const failed = await post({ status: "FAILED", error: finish.fail });
+        harness.world.machines.finish(next.machineId, invocation.operationId);
+        return failed;
+      }
+      const parsed = WorkerInvocationSchema.parse(invocation);
+      if (parsed.kind !== "prepare" || phasedRoot === undefined) throw new Error("the core did not deliver an install phase for a clone the journey made");
+      const manifest = await prepareWorkspace({
+        rootPath: phasedRoot, project: parsed.payload.project, creationIdentity: parsed.workspaceId, taskShell: { kind: "local" },
+        materializer: async (_repository, destination) => { git(root, "clone", "--quiet", repository, destination); },
+        ...(parsed.payload.setupMode === "best_effort" ? { bestEffort: {} } : {}), ...preparePhaseOf(parsed.payload),
+      });
+      const reported = { manifestPath: ".agentx/preparation-manifest.json", projectName: manifest.projectName, projectRevision: manifest.projectRevision, ...preparedBaseResult(manifest), ...(manifest.setupOutcome === undefined ? {} : { setupOutcome: manifest.setupOutcome }), ...installPendingResult(manifest) };
+      const posted = await post({ status: "SUCCEEDED", result: reported });
+      harness.world.machines.finish(next.machineId, invocation.operationId);
+      await writeWorkerManifest(taskId, false);
+      return posted;
+    }
+    return { ...next, complete };
   }
 
   /** The hosted machine has been asked to prepare the workspace and nobody answers: the preparation is running when a person acts. Returns what the machine was asked (its grant and capability). */
@@ -429,7 +473,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
 
   return {
     harness, proof, linear, coreLogs, handler, as, addWebPerson, maya, priya, omar, omarAsk, root, repository, baseCommit, faux, handPosted, taskRow,
-    prepare, holdPrepare, runStep, startStep, stepEnd, approvePlan, publish, postWorkerCallback, exchangeGrant, refuseWrites, dispatchOnly, pumpDispatcher, tampered, tamperWithResults: (transform: ((body: Json) => Json) | undefined) => { resultTransform = transform; }, runJobs, linkGithubAsConnected, linkColleagueGithub, saveMergeRules,
+    prepare, startInstall, holdPrepare, runStep, startStep, stepEnd, approvePlan, publish, postWorkerCallback, exchangeGrant, refuseWrites, dispatchOnly, pumpDispatcher, tampered, tamperWithResults: (transform: ((body: Json) => Json) | undefined) => { resultTransform = transform; }, runJobs, linkGithubAsConnected, linkColleagueGithub, saveMergeRules,
     async close() { for (const step of cleanups.splice(0).reverse()) await step(); },
   };
 }

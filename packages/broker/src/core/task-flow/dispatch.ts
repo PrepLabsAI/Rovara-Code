@@ -27,6 +27,7 @@ import {
   projectUseRefusal,
   type ProjectDefinition,
   PREPARE_BEST_EFFORT_FEATURE,
+  PREPARE_PHASES_FEATURE,
   PREPARE_EGRESS_S3_FEATURE,
   browserRunnerMissingWords,
   projectAllowedS3Hosts,
@@ -53,7 +54,7 @@ import { ENVIRONMENT_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords } from "../test-env/seam.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, isSpendStopCode, queuedCancelOf, spendStopReason } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
-import { withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
+import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../setup-agent/outcome.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -521,7 +522,7 @@ async function preparedProject(deps: TaskFlowDeps, definition: ProjectDefinition
   if (typeof forWorker === "string") return forWorker;
   // A Get ready session's clone-only preparation installs the company's private packages (its install lines then run offline from that cache); every other read-only preparation carries no registries.
   const installs = prepareInstallsCompanyPackages(spec);
-  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: spec.payload["readOnly"] === true && !installs, companyOnly: installs, features,
+  const registries = await registriesForPrepare({ project: definition, companyId: deps.companyId, install: deps.projectRegistries, readOnly: (spec.payload["readOnly"] === true && !installs) || (spec.payload["phase"] === "clone" && features.includes(PREPARE_PHASES_FEATURE)), companyOnly: installs, features,
     // A task's own start (best-effort setup, sent only to a worker that takes it) and a Get ready session go on without the company's package entries when they cannot be offered; the strict setup check and every other preparation still refuse.
     bestEffort: installs || (spec.payload["setupMode"] !== undefined && features.includes(PREPARE_BEST_EFFORT_FEATURE)),
     onCompanyDropped: (reason) => log(deps, { event: "prepare.company_registries_dropped", reason }) });
@@ -561,6 +562,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   }
   // W-PREP: the task's own preparation in best effort goes only to a worker that lists the feature.
   withoutUnsupportedSetupMode(spec.kind, payload, features, (entry) => log(deps, entry));
+  // START: the clone phase goes only to a worker that lists the phases (an older one prepares in one pass).
+  withoutUnsupportedPhase(spec.kind, payload, features, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.
   if (spec.kind === "prepare" && payload["evalHealth"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // The lessons the step is given are chosen now, from the lessons as they are at this moment (a lesson retired since the step was queued is not sent). A worker that does not list the feature gets none.

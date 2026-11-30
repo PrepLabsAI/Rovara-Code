@@ -43,9 +43,9 @@ type InstalledCompany = NonNullable<ProjectRegistriesInstall["company"]>;
 /** What the broker offers for the one registry the worker named; everything but the request's name comes from the broker's own records. */
 interface OfferedRegistry { registry: string; kind: string; host: string; scope: string | undefined; mint: () => Promise<RegistryCredential> }
 
-/** Who may exchange: only this workspace's running preparation, at the workspace's own fence. */
+/** Who may exchange: only this workspace's running preparation (its first operation holds the workspace PREPARING, the install phase of a two-phase preparation holds it BUSY), at the workspace's own fence. */
 function requireRunningPrepare(operation: StoredOperation, operationId: string): void {
-  if (operation.kind !== "prepare" || operation.readOnly || !LIVE_STATUSES.has(operation.status) || operation.workspace.status !== "PREPARING" || operation.workspace.activeOperationId !== operationId
+  if (operation.kind !== "prepare" || operation.readOnly || !LIVE_STATUSES.has(operation.status) || !["PREPARING", "BUSY"].includes(operation.workspace.status) || operation.workspace.activeOperationId !== operationId
     || operation.fence === undefined || operation.fence !== operation.workspace.fence) {
     throw agentXError("FORBIDDEN", "registry credentials are given to a running preparation only");
   }

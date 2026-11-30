@@ -3,7 +3,9 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { INTENT_BLOCK_INFO_STRING, PLAN_CRITIQUE_INFO_STRING } from "../../../packages/contracts/src/index.js";
+import { INTENT_BLOCK_INFO_STRING, PLAN_CRITIQUE_INFO_STRING, projectMetaKey } from "../../../packages/contracts/src/index.js";
+import { saveEnvironment } from "../../../packages/broker/src/core/environment/save.js";
+import { environmentRepositoriesOf } from "../../../packages/broker/src/core/environment/store.js";
 import { planAnswer, planDocument } from "../../support/plan-documents.js";
 import type { JourneyWorld } from "./hosted-core.js";
 
@@ -22,6 +24,17 @@ export const FILE_CHECK_PLAN = planAnswer(
 );
 
 export const clean = (): ReturnType<typeof fauxAssistantMessage>[] => Array.from({ length: 4 }, () => fauxAssistantMessage('{"findings":[]}'));
+
+/** A person saves the project's Environment with one install line, so a task that starts has something to install (a task whose Environment has nothing to run has no install phase). Before the task starts. */
+export async function saveInstallLine(world: JourneyWorld): Promise<void> {
+  const flow = world.harness.runtime.flow.deps;
+  const project = await flow.projects.latest("payments");
+  await flow.store.put({ item: { ...projectMetaKey(flow.companyId, "payments"), entityType: "PROJECT_META", companyId: flow.companyId, project: "payments", incarnationRevision: 1, status: "active" } });
+  await saveEnvironment({ store: flow.store, now: () => Date.now() }, {
+    orgId: flow.companyId, project: "payments", repository: environmentRepositoriesOf(project!.definition.repositories)[0]!, by: "ada",
+    body: { expectedRevision: 0, install: [{ text: "true" }], checks: [] },
+  });
+}
 
 export async function startTask(world: JourneyWorld, options: { path?: "QUICK" | "FULL"; instructions?: string; as?: JourneyWorld["maya"] } = {}): Promise<string> {
   const as = options.as ?? world.maya;
@@ -73,17 +86,24 @@ export async function hostReady(world: JourneyWorld, pullRequest: Awaited<Return
  * The FULL path's planning, each document waiting for its owner on the decision card: requirements, then design (neither carries checks; evidence is checked against the repository, so the
  * claims cite none), then the implementation plan (named change, file, test and a proving check), checked by the critic. Ends with the implementation plan approved: the task is at IMPLEMENT.
  */
-export async function planFullToImplement(world: JourneyWorld, taskId: string): Promise<{ approvals: string[] }> {
+export async function planFullToImplement(world: JourneyWorld, taskId: string, options: { /** START: the worker lists the two phases: the install phase runs while the requirements wait for their owner, and the design plan waits behind it. */ phased?: boolean } = {}): Promise<{ approvals: string[] }> {
   const phase = () => (world.taskRow(taskId)!.workflow as unknown as { stage: string; reviewPhase?: string }).reviewPhase;
   const doc = (title: string) => planAnswer(planDocument({ title, claims: [{ id: "1", text: "The service answers /health." }] }));
-  await world.prepare(taskId);
+  await world.prepare(taskId, options.phased === true ? { phased: true } : {});
   const understood = await world.runStep("UNDERSTAND", [fauxAssistantMessage(fenced(INTENT_BLOCK_INFO_STRING, { kind: "ready", path: "FULL", restatement: "Add a health endpoint.", assumptions: [] }))]);
   expect(understood.operation.status, String(understood.operation.error)).toBe("SUCCEEDED");
   const approvals: string[] = [];
   for (const expected of ["REQUIREMENTS", "DESIGN"]) {
     expect(phase()).toBe(expected);
     expect((await world.runStep("PLAN", [fauxAssistantMessage(doc(expected))])).operation.status).toBe("SUCCEEDED");
+    // The first document is ready for its owner: the install phase starts (nothing else holds the workspace) and runs while they read it. The next planning step is due once they approve and waits behind it.
+    const install = options.phased === true && expected === "REQUIREMENTS" ? await world.startInstall(taskId) : undefined;
     await world.approvePlan(taskId);
+    if (install !== undefined) {
+      await world.runJobs();
+      expect(world.harness.db.find((row) => row.entityType === "OPERATION" && row.kind === "task" && row.workflowMode === "PLAN").length, "the design plan waits for the install").toBe(1);
+      expect((await install.complete()).status).toBe(200);
+    }
     approvals.push(expected);
   }
   expect(phase()).toBe("IMPLEMENTATION_PLAN");

@@ -8,6 +8,11 @@ export const PREPARE_BEST_EFFORT_FEATURE = "prepare.bestEffort.v1" as const;
 
 /** A worker that lists this takes `phase: "clone" | "install"` on a best-effort prepare invocation (START): the clone phase leaves the workspace readable with its install pending, the install phase finishes it. An older worker is sent no field and prepares in one pass. */
 export const PREPARE_PHASES_FEATURE = "prepare.phases.v1" as const;
+/**
+ * START: the steps that only read the workspace, so they may run on a clone whose install has not run yet (UNDERSTAND, PLAN, PLAN_CRITIQUE, and the reviews). The broker starts any other step (coding, a rerun of the
+ * checks, a publication, a push) only after the install phase finished; the worker refuses one while the install is pending (the same words, one list).
+ */
+export const INSTALL_PENDING_READING_MODES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "REVIEW", "FEEDBACK_REVIEW"]);
 
 /** The most time a best-effort preparation gives the project's setup steps in all (owner decision): a stuck install waits this long, then the task goes on and the outcome says it timed out. */
 export const BEST_EFFORT_SETUP_SECONDS = 600 as const;

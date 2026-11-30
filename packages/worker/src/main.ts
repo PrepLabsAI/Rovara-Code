@@ -5,7 +5,7 @@ import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type Conta
 import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
 import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
-import { preparePhaseOf } from "./install-pending.js";
+import { installPendingResult, preparePhaseOf } from "./install-pending.js";
 import { publishEgressS3Allow } from "./sandbox-egress-allow.js";
 import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
@@ -212,6 +212,8 @@ const state = createWorkerServerState(
           ...preparedBaseResult(manifest),
           // W-PREP: what a best-effort preparation did with the project's setup (absent for a strict one).
           ...setupOutcomeResult(manifest),
+          // START: the clone phase says its install is still to run (the broker then orders the install phase before any step that edits or checks).
+          ...installPendingResult(manifest),
           ...testServicesUsage.result(),
         };
       }

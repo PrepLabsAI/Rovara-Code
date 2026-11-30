@@ -1,9 +1,9 @@
 // START: the two-phase preparation's rules, in one place. The clone phase leaves a manifest `complete` with `installPending`; the install phase (or a one-pass preparation) finishes it. While it is pending only the
 // reading steps may run on the workspace: a step that edits files, runs a check or publishes is refused here, the worker's own check that the broker ordered the install first.
-import { agentXError } from "@agentx/contracts";
+import { INSTALL_PENDING_READING_MODES, agentXError } from "@agentx/contracts";
 
-/** The steps that only read the workspace, so they may run on a clone whose install has not run yet (the same words as the broker's step modes). */
-export const INSTALL_PENDING_STEP_MODES: ReadonlySet<string> = new Set(["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "REVIEW", "FEEDBACK_REVIEW"]);
+/** The steps that only read the workspace (the contracts list: the broker orders the install before every other step by the same words). */
+export const INSTALL_PENDING_STEP_MODES: ReadonlySet<string> = INSTALL_PENDING_READING_MODES;
 
 type Pending = { installPending?: true | undefined };
 
@@ -36,3 +36,6 @@ export const clonePhaseLeavesPending = (manifest: Pending & { setupOutcome?: unk
 
 /** A complete manifest is reused as it is, except that one the clone phase left pending is finished by every call but the clone phase again. */
 export const isPrepared = (manifest: Pending & { complete: boolean }, phase: "clone" | "install" | undefined): boolean => manifest.complete && (manifest.installPending !== true || phase === "clone");
+
+/** The result field that tells the broker the install is still to run: only the clone phase reports it (an older worker never does, and its one pass leaves nothing pending). */
+export const installPendingResult = (manifest: Pending): { installPending?: true } => (manifest.installPending === true ? { installPending: true } : {});
