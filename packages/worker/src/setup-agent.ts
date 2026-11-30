@@ -159,6 +159,15 @@ export function assertSetupSandboxRunArgs(args: readonly string[], options: { ro
 const REFUSED_EXEC = "AgentX refused to run a command in the setup sandbox: its options are not the sandbox's";
 const ENV_PAIR = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/u;
 
+/** The variables one flag of the exec gives: `--env NAME=value` (or `-e`), or `--env-file <one of the worker's own env files>` (exec-env-file.ts, S1: read, so the variables are judged by name like any other). Undefined: not a flag the sandbox allows. */
+function execEnvOf(token: string, value: string): Record<string, string> | undefined {
+  if (token === "--env" || token === "-e") {
+    const pair = ENV_PAIR.exec(value);
+    return pair === null ? undefined : { [pair[1]!]: pair[2]! };
+  }
+  return token === "--env-file" ? readExecEnvFile(value) : undefined;
+}
+
 /**
  * `docker exec` arguments of the setup sandbox: only `--env NAME=value` (or `-e`, as the file tools' environment reset writes it), `--env-file <one of the worker's own env files>` (exec-env-file.ts), `-i`, and `--user` equal to the sandbox user, then the sandbox's
  * container (named `agentx-task-...`) and the command. A bare `--env NAME` (which would copy the worker's own variable), `--env=NAME=value`, any other `--env-file`, `--privileged`, `--user 0` and every other
@@ -176,18 +185,9 @@ export function assertSetupSandboxExecArgs(args: readonly string[]): void {
     const value = args[index + 1];
     if (value === undefined) return refuse();
     if (token === "--user" && value === TASK_SANDBOX_USER) { index += 1; continue; }
-    if (token === "--env" || token === "-e") {
-      const pair = ENV_PAIR.exec(value);
-      if (pair === null) return refuse();
-      environment[pair[1]!] = pair[2]!;
-      index += 1;
-      continue;
-    }
-    // The command's variables as the worker's own 0600 env file (exec-env-file.ts): only a file that module wrote is read, and its variables are judged by name like any other (SECRETS round 2, S1).
-    if (token === "--env-file") {
-      const fromFile = readExecEnvFile(value);
-      if (fromFile === undefined) return refuse();
-      Object.assign(environment, fromFile);
+    const fromFlag = execEnvOf(token, value);
+    if (fromFlag !== undefined) {
+      Object.assign(environment, fromFlag);
       index += 1;
       continue;
     }
