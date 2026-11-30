@@ -256,6 +256,9 @@ describe("the health route's grants (A13)", () => {
       // SCAN: the remembered scan of one repository at one commit (ENVSCAN#<address hash>#<commit>#<scanner version> in the project's partition), written only by core/environment/scan.ts, kept 7 days, then
       // expired. Not a durable record: the same scan is made again from the repository's files on a miss.
       "packages/broker/src/core/environment/scan.ts",
+      // SESSION-2 (S2-2): the message a project administrator sends to a running Get ready run is one AGENT_SESSION_MESSAGE row in the run's own session partition (written once, condition: absent), kept 400 days
+      // like the session's other index rows, then expired. Not a durable record: the run's own journal and report are the record; the TTL deletes only this message row.
+      "packages/broker/src/core-host/environment-session-routes.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);
