@@ -66,7 +66,7 @@ describe("the worker image", () => {
   // included (they are not installed through mise: its core backends would take each checksum from the archive's own origin). Rust's components are checked by rustup
   // against the pinned release.
   it("checks every downloaded file against a pinned checksum before it is unpacked or installed", () => {
-    const downloads = [...toolsStage.matchAll(/curl -fsSL -o (\/tmp\/[\w.-]+) /g)].map((match) => match[1]!);
+    const downloads = [...toolsStage.matchAll(/curl -fsSL(?: --[\w-]+(?: \d+)?)* -o (\/tmp\/[\w.-]+) /g)].map((match) => match[1]!);
     expect(downloads.length).toBeGreaterThanOrEqual(10);
     for (const file of downloads) {
       const check = new RegExp(`echo "[0-9a-f]{64,128}  ${file.replace(/\./g, "\\.")}" \\| sha(256|512)sum -c -`);
@@ -77,6 +77,17 @@ describe("the worker image", () => {
       const use = toolsStage.search(new RegExp(`(tar -x[zJ]?f|unzip -q|install -[A-Za-z0-9 ]+|chmod \\+x|\\./)\\s*${file.replace(/\./g, "\\.")}`));
       if (use !== -1) expect(use, file).toBeGreaterThan(checked!.index);
     }
+  });
+
+  // archive.apache.org throttles cloud builders (a CodeBuild connect timeout failed a release): Maven comes from Maven Central, the same archive under the same SHA-512, and every
+  // download retries transient failures. Image builds run in CodeBuild or CI, not behind the task DNS firewall, so these hosts need no allow-list entry.
+  it("downloads Maven from Maven Central and retries every download", () => {
+    expect(toolsStage).not.toContain("archive.apache.org");
+    expect(toolsStage).toContain('"https://repo1.maven.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz"');
+    expect(toolsStage).toContain("831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6  /tmp/maven.tgz");
+    const curls = toolsStage.split("\n").filter((line) => /\bcurl -/.test(line) && !line.trimStart().startsWith("#") && !line.includes("apt-get"));
+    expect(curls.length).toBeGreaterThanOrEqual(10);
+    for (const line of curls) expect(line, line).toContain("--retry 5 --retry-all-errors --connect-timeout 20");
   });
 
   it("pins uv, Docker, Compose and buildx by version and SHA-256", () => {
