@@ -745,9 +745,9 @@ async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<Br
   if (ctx.caller.scriptToken !== undefined && scriptTokenRoute(ctx.request.method, ctx.path)?.permission !== "wiki") throw agentXError("FORBIDDEN", NOT_FOR_SCRIPT_TOKENS);
   // The pack is read through the company-bound store (the key must name a workspace of this company and its owner), not the shared bucket as it is.
   const pack = await loadEvidencePack(hostedEvidenceBlobs({ blobs: ctx.target.blobs, store: ctx.target.runtime.flow.deps.store, companyId: ctx.target.runtime.companyId }), { ownerKey: record.ownerKey, workspaceId: record.workspaceId, taskId: record.taskId }, record.workflow?.candidate?.digest);
-  // The plan's `proves` ties each check to criteria; a plan that is missing, old or cannot be verified ties none (the checks then show as "also checked").
-  const proves = (await readTaskPlanDocument(record, textReaderOf(ctx.target.blobs), { document: "plan" }).catch(() => undefined))?.content.checks?.proves;
-  return json(200, proofIndexOf(record.taskId, record.workflow, pack, proves));
+  // The APPROVED plan's `proves` ties each check to criteria; a plan that is missing, old, cannot be verified, or is a newer draft that is not approved ties none (the checks then show as "also checked").
+  const view = await readTaskPlanDocument(record, textReaderOf(ctx.target.blobs), { document: "plan" }).catch(() => undefined);
+  return json(200, proofIndexOf(record.taskId, record.workflow, pack, view?.approved === true ? view.content : undefined));
 }
 
 /**

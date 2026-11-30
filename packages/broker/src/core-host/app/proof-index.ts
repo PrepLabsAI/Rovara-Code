@@ -4,9 +4,9 @@
 // names (and their parent claims), and a pack that cannot be read leaves only what Rovara recorded itself.
 // Every text is the proof page's own plain words (`proofWords`: redacted, one line, made inert); ids are fixed shapes made here, never input. Bounded: at most `PROOF_INDEX_ITEMS_MAX` items and
 // `PROOF_INDEX_FAILURES_MAX` failing tests, the rest counted.
-import { FAILURE_CAUSES_LISTED_MAX, workflowSelectedChecks, type EvidencePack, type WorkflowSnapshot } from "@agentx/contracts";
+import { FAILURE_CAUSES_LISTED_MAX, workflowSelectedChecks, type EvidencePack, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { withAncestors } from "../../developer/plan-quality.js";
-import { checkIdOfProofItem } from "../../core/proof/proof-table.js";
+import { checkIdOfProofItem, flatClaims, leafIds, readinessIdsMatch } from "../../core/proof/proof-table.js";
 import { failuresOf, proofWords, reviewDidNotFinish } from "./proof-report.js";
 
 /** The most items one index answers (a pack has at most 64 checks; a candidate's results and two reviews come on top). */
@@ -45,18 +45,44 @@ const WORSE: Record<ProofIndexVerdict, number> = { pass: 0, unknown: 1, fail: 2 
 const worst = (left: ProofIndexVerdict, right: ProofIndexVerdict): ProofIndexVerdict => (WORSE[left] >= WORSE[right] ? left : right);
 
 /**
- * The proof index of one task. `pack` is the pack kept for the workflow's current candidate (the proof page's `packOf`), or undefined. `proves` is the approved plan's `checks.proves` (check id to the claim ids it proves):
- * it ties a check to criteria, and without it no item names one.
+ * What ties a check to criteria: the claims its `proves` names, and a parent claim only when every leaf under it has a check (a claim is no better than its weakest part, as in the proof table). Built from the
+ * APPROVED plan; without one no item names a criterion.
  */
-export function proofIndexOf(taskId: string, workflow: WorkflowSnapshot | undefined, pack: EvidencePack | undefined, proves: Readonly<Record<string, readonly string[]>> = {}): ProofIndexResponse {
+function criteriaResolver(plan: PlanDocument | undefined): (checkId: string) => string[] {
+  const proves = plan?.checks?.proves ?? {};
+  const proved = new Set(Object.values(proves).flat());
+  const claims = new Map(flatClaims(plan?.claims ?? []).map((claim) => [claim.id, claim]));
+  const wholly = (id: string): boolean => leafIds(claims.get(id)!).every((leaf) => proved.has(leaf));
+  return (checkId) => {
+    const own = proves[checkId] ?? [];
+    return [...new Set(own.flatMap(withAncestors).filter((id) => own.includes(id) || (claims.has(id) && wholly(id))))];
+  };
+}
+
+/**
+ * The recorded result a kept pack's check stands for. The worker numbers the pack's checks `readiness:<i>` in the order of the recorded results, so entry i is result i, whatever the check is called there (`required-1`,
+ * `proposed-2`), but only when the pack is of the same run (its ids are exactly `readiness:0` to `readiness:<n-1>`, the proof table's rule); otherwise a result stands in for the pack check only by the same id.
+ */
+function packResultResolver(kept: EvidencePack | undefined, recorded: ReadonlyArray<{ checkId: string; status: string }>): (packCheckId: string) => { checkId: string; status: string } | undefined {
+  const recordedIds = recorded.map((result) => result.checkId);
+  const sameRun = readinessIdsMatch((kept?.checks ?? []).map((check) => check.checkId), recordedIds);
+  return (packCheckId) => {
+    const id = sameRun ? checkIdOfProofItem(packCheckId, recordedIds) : packCheckId;
+    return recorded.find((result) => result.checkId === id);
+  };
+}
+
+/**
+ * The proof index of one task. `pack` is the pack kept for the workflow's current candidate (the proof page's `packOf`), or undefined. `plan` is the APPROVED coding plan (or undefined): its `checks.proves` ties each check to
+ * criteria.
+ */
+export function proofIndexOf(taskId: string, workflow: WorkflowSnapshot | undefined, pack: EvidencePack | undefined, plan?: PlanDocument): ProofIndexResponse {
   const items: ProofIndexItem[] = [];
   const current = workflow?.candidate?.digest;
-  const criteriaOf = (checkId: string | undefined): string[] => [...new Set((checkId === undefined ? [] : proves[checkId] ?? []).flatMap(withAncestors))];
+  const criteriaOf = criteriaResolver(plan);
   const kept = keptPackOf(pack, current);
   const recorded = recordedResultsOf(workflow, current);
-  // The worker numbers the checks of the kept pack `readiness:<i>`, in the order of the recorded results: pack entry i is the recorded result i, whatever the check is called there (`required-1`, `proposed-2`).
-  const recordedIds = recorded.map((result) => result.checkId);
-  const resultOfPackCheck = (packCheckId: string) => { const id = checkIdOfProofItem(packCheckId, recordedIds); return id === undefined ? undefined : recorded.find((result) => result.checkId === id); };
+  const resultOfPackCheck = packResultResolver(kept, recorded);
   const packStands = new Set((kept?.checks ?? []).flatMap((check) => resultOfPackCheck(check.checkId)?.checkId ?? check.checkId));
   if (workflow !== undefined && recorded.length > 0) {
     const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
