@@ -88,6 +88,8 @@ describe("the guard fails on every way of writing the VPC DNS firewall (review R
     "broker/src/core/addresses/zz-sdk-import.ts": 'const send = (c: unknown) => c; send(new ImportFirewallDomainsCommand({ FirewallDomainListId: "x", Operation: "REPLACE" }));\n',
     "broker/src/core/addresses/zz-global.ts": 'import { Route53GlobalResolverClient } from "@aws-sdk/client-route53globalresolver";\n',
     "broker/src/core/addresses/zz-shell.sh": "aws route53resolver update-firewall-domains --firewall-domain-list-id x --operation ADD --domains a.example.com\n",
+    "broker/src/core/addresses/zz-module.mts": 'await client.send(new UpdateFirewallDomainsCommand({ FirewallDomainListId: "x" }));\n',
+    "broker/src/core/addresses/zz-common.cts": 'module.exports = require("@aws-sdk/client-route53resolver");\n',
     "broker/src/core/addresses/zz-rule.ts": 'client.send(new CreateFirewallRuleCommand({}));\n',
   };
   it.each(Object.entries(mutations))("the product-source scan flags %s", (name, text) => {
@@ -108,13 +110,15 @@ describe("the guard fails on every way of writing the VPC DNS firewall (review R
     expect(grants({ Effect: "Allow", NotAction: ["route53resolver:UpdateFirewallDomains"] }).includes("route53resolver:ImportFirewallDomains")).toBe(true);
     for (const harmless of [{ Effect: "Allow", Action: ["route53resolver:ListFirewallDomains", "route53resolver:GetFirewallRuleGroup", "s3:*", "route53:ChangeResourceRecordSets"] }, { Effect: "Deny", Action: "route53resolver:*" }, { Effect: "Deny", NotAction: "s3:*" }]) expect(grants(harmless), JSON.stringify(harmless)).toEqual([]);
   });
-  it("the template reader sees a role's inline policy, a policy, a MANAGED policy, a user's and a group's policy, and an attached managed policy arn", () => {
+  it("the template reader sees a role's inline policy, a policy, a MANAGED policy, a user's and a group's policy, a standalone role, user and group policy, and an attached managed policy arn", () => {
     const allow = { Effect: "Allow", Action: "route53resolver:ImportFirewallDomains", Resource: "*" };
     const document = { Version: "2012-10-17", Statement: [allow] };
     const resources: TemplateResource[] = [
       { Type: "AWS::IAM::Role", Properties: { Policies: [{ PolicyName: "p", PolicyDocument: document }] } }, { Type: "AWS::IAM::Policy", Properties: { PolicyDocument: document } },
       { Type: "AWS::IAM::ManagedPolicy", Properties: { PolicyDocument: document } }, { Type: "AWS::IAM::User", Properties: { Policies: [{ PolicyName: "p", PolicyDocument: document }] } },
       { Type: "AWS::IAM::Group", Properties: { Policies: [{ PolicyName: "p", PolicyDocument: { Statement: allow } }] } },
+      { Type: "AWS::IAM::RolePolicy", Properties: { PolicyName: "p", RoleName: "r", PolicyDocument: document } }, { Type: "AWS::IAM::UserPolicy", Properties: { PolicyName: "p", UserName: "u", PolicyDocument: document } },
+      { Type: "AWS::IAM::GroupPolicy", Properties: { PolicyName: "p", GroupName: "g", PolicyDocument: document } },
     ];
     for (const resource of resources) expect(grantedFirewallWrites(iamStatementsOf(resource)), resource.Type).toContain("route53resolver:ImportFirewallDomains");
     expect(iamStatementsOf({ Type: "AWS::S3::Bucket", Properties: {} })).toEqual([]);

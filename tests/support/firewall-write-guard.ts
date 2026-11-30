@@ -16,7 +16,7 @@ export function findFirewallWriteFiles(roots: readonly string[], allowed: readon
       const path = join(dir, name);
       const stat = statSync(path);
       if (stat.isDirectory()) walk(root, path);
-      else if (/\.(?:ts|tsx|js|mjs|cjs|sh|py|json|ya?ml)$/u.test(name) && FIREWALL_WRITE_WORDS.test(readFileSync(path, "utf8"))) {
+      else if (/\.(?:ts|tsx|mts|cts|js|mjs|cjs|sh|py|json|ya?ml)$/u.test(name) && FIREWALL_WRITE_WORDS.test(readFileSync(path, "utf8"))) {
         const relative = path.slice(root.length + 1);
         if (!allowed.some((entry) => relative === entry || relative.endsWith(`/${entry}`))) hits.push(relative);
       }
@@ -60,7 +60,8 @@ const statementsOf = (document: unknown): PolicyStatement[] => [(document as { S
 /** The policy statements one CloudFormation resource carries: inline policies of a role, user or group, and the document of a policy or a managed policy. */
 export function iamStatementsOf(resource: TemplateResource): PolicyStatement[] {
   if (resource.Type === "AWS::IAM::Role" || resource.Type === "AWS::IAM::User" || resource.Type === "AWS::IAM::Group") return ((resource.Properties["Policies"] ?? []) as Array<{ PolicyDocument: unknown }>).flatMap((policy) => statementsOf(policy.PolicyDocument));
-  if (resource.Type === "AWS::IAM::Policy" || resource.Type === "AWS::IAM::ManagedPolicy") return statementsOf(resource.Properties["PolicyDocument"]);
+  // A standalone inline policy (CfnRolePolicy, CfnUserPolicy, CfnGroupPolicy) and a plain or managed policy all carry a `PolicyDocument`.
+  if (["AWS::IAM::Policy", "AWS::IAM::ManagedPolicy", "AWS::IAM::RolePolicy", "AWS::IAM::UserPolicy", "AWS::IAM::GroupPolicy"].includes(resource.Type)) return statementsOf(resource.Properties["PolicyDocument"]);
   return [];
 }
 
