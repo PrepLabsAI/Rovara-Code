@@ -2,7 +2,7 @@
 // code is, between markers that Rovara rewrites after every fix or sync, and it ends with the line that says a person approves and a person merges. The description is public to the repository's
 // readers: every line that a model, a file name or a branch name wrote goes through `inertLine` (redacted, one line, no mention, link, image, cross-reference or hidden comment), every list is bounded,
 // and the whole body stays under the byte cap with its markers, risk and closing line intact so it can always be regenerated in place.
-import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { EVAL_CI_LINE_PATTERN, attributionBodyLines, hideEmailAddresses, repositoriesNeedingPullRequest, reviewCleared, workflowReviewRoles, type ActingAttribution, type PrVerdict, type RiskAssessment, type TestingView, type VerdictSecondReview, type VerificationReport, type WorkflowSnapshot } from "@agentx/contracts";
 import { ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import { inertLine } from "./inert-text.js";
 import { reviewModelLines } from "./review-model-lines.js";
@@ -196,7 +196,7 @@ function testedCommitLine(workflow: WorkflowSnapshot, report: VerificationReport
   const candidate = workflow.candidate;
   if (candidate === undefined || report.passed.length + report.failed.length === 0) return undefined;
   const short = (sha: string) => sha.slice(0, SHORT_SHA);
-  const entries = [...candidate.repositories].sort((left, right) => left.repositoryId.localeCompare(right.repositoryId)).map((repository) => {
+  const entries = repositoriesNeedingPullRequest(candidate.repositories).sort((left, right) => left.repositoryId.localeCompare(right.repositoryId)).map((repository) => {
     const pushed = (workflow.pullRequests ?? []).find((pullRequest) => pullRequest.repositoryId === repository.repositoryId && pullRequest.candidateDigest === candidate.digest)?.headSha;
     return { repositoryId: repository.repositoryId, text: `${short(repository.commitSha)}${pushed === undefined || pushed === repository.commitSha ? "" : ` (pushed as ${short(pushed)})`}` };
   });

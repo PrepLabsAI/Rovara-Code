@@ -1,7 +1,7 @@
 // Collection reads the host, never event text, and starts no machine or model.
 import {
   ChangeRequestFeedbackSchema, WorkflowSnapshotSchema, WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX, workflowFeedbackReviewRounds, WorkflowFeedbackBundleCommentsSchema, WorkflowFeedbackBundleSchema,
-  collectWorkflowFeedbackBundles, hostRateLimitRetryAt, when,
+  collectWorkflowFeedbackBundles, hostRateLimitRetryAt, repositoriesNeedingPullRequest, when,
   type ChangeRequestFeedback, type ObjectStorage, type ReadBudget, type WorkflowFeedbackBundle, type WorkflowFeedbackThreadObservation, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { isCoreFeedbackTask } from "./ownership.js";
@@ -107,7 +107,7 @@ export async function readCurrentFeedback(deps: PrFeedbackCollectionDeps, task: 
     let reopened = false;
     const open = workflow.pullRequests?.filter(pr => pr.state === "OPEN" || pr.state === "UNKNOWN") ?? [];
 
-    if (workflow.candidate.repositories.some(repo => !open.some(pr => pr.required && pr.repositoryId === repo.repositoryId))) throw new Error("feedback evidence does not match the pinned candidate");
+    if (repositoriesNeedingPullRequest(workflow.candidate.repositories).some(repo => !open.some(pr => pr.required && pr.repositoryId === repo.repositoryId))) throw new Error("feedback evidence does not match the pinned candidate");
     for (const pr of open) {
       const home = await deps.repository(task.project, task.startingRevision, pr.repositoryId, task.companyId);
       if (home === undefined) throw new Error("feedback evidence does not match the pinned candidate");

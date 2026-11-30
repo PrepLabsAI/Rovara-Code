@@ -3,7 +3,7 @@
 // repository still waiting stays a draft until that repository merges (the same hold the change proof and the scope question use: `held` in `trackOne`). Nothing here runs without dependency facts: a task with no facts,
 // facts that cannot be read, a dependency cycle or no pull request merged out of order is tracked exactly as it always was.
 import { createHash } from "node:crypto";
-import type { CodeMilestone, OrgId, TransactItem, WorkflowSnapshot } from "@agentx/contracts";
+import { repositoriesNeedingPullRequest, type CodeMilestone, type OrgId, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { inertLine } from "../proof/inert-text.js";
 import { isHostRateLimit } from "./host-port.js";
 import { ciFailureWaitLine, heldDependents, mergeOrderOf, mergeOrderStateLines, perRepositoryCiLines, waitingProviders, MERGE_ORDER_NAME_MAX, MERGE_ORDER_WORDS, type MergeOrder } from "./merge-order.js";
@@ -108,7 +108,7 @@ export async function mergeOrderLinesOfTask(
 ): Promise<string[]> {
   if (deps.repositoryEdges === undefined) return [];
   const pullRequests = requiredOf(task.workflow);
-  const repositories = [...new Set([...(task.workflow.candidate?.repositories ?? []).map((entry) => entry.repositoryId), ...pullRequests.map((entry) => entry.repositoryId)])];
+  const repositories = [...new Set([...repositoriesNeedingPullRequest(task.workflow.candidate?.repositories ?? []).map((entry) => entry.repositoryId), ...pullRequests.map((entry) => entry.repositoryId)])];
   if (repositories.length < 2) return [];
   let order: MergeOrder;
   try {

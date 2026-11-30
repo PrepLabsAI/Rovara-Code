@@ -160,6 +160,23 @@ export const CandidateRepositorySchema = z.object({
   baseCommitSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
 }).strict();
 
+/**
+ * Whether the candidate holds code for this repository that differs from where the task started. A repository whose candidate commit IS its base commit was left as it was: it has nothing to
+ * publish and gets no pull request. A repository with no recorded base cannot be shown unchanged, so it counts as changed.
+ */
+export function candidateRepositoryChanged(repository: { commitSha: string; baseCommitSha?: string | undefined }): boolean {
+  return repository.baseCommitSha === undefined || repository.commitSha !== repository.baseCommitSha;
+}
+
+/**
+ * The candidate repositories that get a pull request: the changed ones. When none changed, all of them (nothing is dropped from a candidate that changed nothing, so that case behaves as it
+ * always did; the worker refuses such a run before it reaches publication).
+ */
+export function repositoriesNeedingPullRequest<T extends { commitSha: string; baseCommitSha?: string | undefined }>(repositories: readonly T[]): T[] {
+  const changed = repositories.filter(candidateRepositoryChanged);
+  return changed.length === 0 ? [...repositories] : changed;
+}
+
 export const CandidateManifestSchema = z.object({
   schemaVersion: z.literal(1),
   repositories: z.array(CandidateRepositorySchema).min(1).max(32),
@@ -1129,7 +1146,7 @@ export const WorkflowSnapshotShapeSchema = z.object({
     const earlierAllowed = workflow.stage === "MERGED" || (workflow.state === "BLOCKED" && (workflow.blockReason === WORKFLOW_BLOCK_REASONS.pullRequestUpdateFailed || workflow.blockReason === FEEDBACK_STOPPED_REASON || isStepNotRunReason(workflow.blockReason)));
     if (required.length === 0 || workflow.candidate === undefined
       || (!earlierAllowed && pullRequests.some((pullRequest) => pullRequest.candidateDigest !== workflow.candidate?.digest))
-      || workflow.candidate.repositories.some((repository) => !required.some((pullRequest) => pullRequest.repositoryId === repository.repositoryId))) {
+      || repositoriesNeedingPullRequest(workflow.candidate.repositories).some((repository) => !required.some((pullRequest) => pullRequest.repositoryId === repository.repositoryId))) {
       context.addIssue({ code: "custom", path: ["pullRequests"], message: "merge tracking requires candidate-bound required pull requests" });
     }
     if (workflow.stage === "MERGED" && (workflow.state !== "COMPLETE" || workflow.outcome !== "MERGED"
