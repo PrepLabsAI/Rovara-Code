@@ -945,7 +945,7 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     // L4-EVCI2: the company's own runtime, the caller's live standing on the project (read inside), the request's audit sink naming the caller.
     return await routeHostedEvalCheck({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.evalCheck),
-      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log,
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log, webApp: ctx.caller.webApp === true,
     });
   }
   if (isKnownFailingPath(ctx.path, ctx.request.method)) {

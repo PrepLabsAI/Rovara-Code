@@ -21,11 +21,13 @@ async function hosted(options: { evalWired?: boolean; auditFails?: boolean; proo
   if ("cap" in options) w.state.cap = options.cap;
   const ready = await w.getReady(filesOf(2));
   const audited: AuditEvent[] = [];
+  /** How many times the code host was asked for a file. */
+  const reads = { count: 0 };
   const approval: HostedEvalApproval = { gate: w.gate, evalMembers: w.members, issueEval: async () => { if (options.proofFails === true) throw new Error("proof point down"); return { method: "local-session", token: "t" }; } };
   const wiring: HostedEvalCheckWiring = {
     standing: async (personId) => (personId === OWNER || personId === "admin" || personId === "weak" ? { access: "manage", basis: "company-owner" } : personId === MEMBER ? { access: "view" } : { access: "none" }),
     readerFor: async () => undefined,
-    ...(options.evalWired === false ? {} : { eval: { approval, monthlyCap: async () => w.state.cap, readFile: gitReader(ready.repo.dir) } }),
+    ...(options.evalWired === false ? {} : { eval: { approval, monthlyCap: async () => w.state.cap, readFile: async (...args: Parameters<ReturnType<typeof gitReader>>) => { reads.count += 1; return gitReader(ready.repo.dir)(...args); } } }),
   };
   const flow = { store: w.store, projects: { latest: async (name: string) => (name === project ? { revision: 7, definition: { repositories: [{ name: "web", url: "https://github.com/acme/web", defaultBranch: "main" }] } } : undefined) } } as never;
   const audit = { stage: () => [], record: async (event: AuditEvent) => { if (options.auditFails === true) throw new Error("audit down"); audited.push(event); } };
@@ -37,15 +39,15 @@ async function hosted(options: { evalWired?: boolean; auditFails?: boolean; proo
     const seen = (await preview(OWNER, { report: over["report"] ?? reportOf(2) })).body["preview"] as { reportDigest: string; dollars: { perCheckHighMicros: number; monthlyCapMicros: number } };
     return { ...ask(), approve: true, reportDigest: seen.reportDigest, seen: { perCheckHighMicros: seen.dollars.perCheckHighMicros, monthlyCapMicros: seen.dollars.monthlyCapMicros }, ...over };
   };
-  const post = async (personId: string, payload: unknown, companyId: OrgId = A) => {
+  const post = async (personId: string, payload: unknown, companyId: OrgId = A, webApp = true) => {
     w.setDecider(person(companyId, personId));
     const answer = await routeHostedEvalCheck({
       request: { method: "POST", path: PATH, headers: {}, body: JSON.stringify(payload) }, path: PATH,
-      principal: person(companyId, personId), companyId, flow, wiring, audit, now: () => Date.parse("2026-11-30T12:00:00.000Z"),
+      principal: person(companyId, personId), companyId, flow, wiring, audit, now: () => Date.parse("2026-11-30T12:00:00.000Z"), webApp,
     });
     return { status: answer.statusCode, body: JSON.parse(answer.body) as Record<string, unknown> };
   };
-  return { w, ready, audited, post, body, preview, ask };
+  return { w, ready, audited, post, body, preview, ask, reads };
 }
 
 describe("the preview: what the person sees BEFORE approving", () => {
@@ -86,6 +88,39 @@ describe("the preview: what the person sees BEFORE approving", () => {
     const full = await h.preview();
     expect((filled.body["preview"] as { reportDigest: string }).reportDigest).toBe((full.body["preview"] as { reportDigest: string }).reportDigest);
     expect((await h.preview(OWNER, { report: { ...report, suites: [{ ...report.suites[0]!, commandFingerprint: "f".repeat(64) }] } })).status).toBe(400);
+  });
+});
+
+describe("the path list is bounded before any file is read (round 3 review F1)", () => {
+  it("5,000 copies of one reported file, 101 different files, an empty list and a path the plan refuses are 400 with ZERO code-host reads, for the preview and the approval", async () => {
+    const h = await hosted();
+    const same = Array.from({ length: 5_000 }, () => PATHS[0]!);
+    const many = Array.from({ length: 101 }, (_, i) => `evals/demo/q${String(i)}.txt`);
+    for (const paths of [same, [PATHS[0]!, PATHS[0]!], many, [], ["../escape.txt"], ["/abs.txt"]]) {
+      expect((await h.preview(OWNER, { paths })).status, JSON.stringify(paths).slice(0, 60)).toBe(400);
+      expect((await h.post(OWNER, { ...h.ask({ paths }), approve: true, reportDigest: "a".repeat(64), seen: { perCheckHighMicros: 1, monthlyCapMicros: 1 } })).status).toBe(400);
+    }
+    expect(h.reads.count).toBe(0);
+    expect(h.audited).toEqual([]);
+    // The honest list still reads: exactly its two question files and the scoring file.
+    expect((await h.preview()).status).toBe(200);
+    expect(h.reads.count).toBe(3);
+  });
+});
+
+describe("only the web app approves spend (round 3 review F3)", () => {
+  it("a full-access client that is not the web app is refused (403) on approve:true, before the audit row, and keeps nothing; the preview is still open to it", async () => {
+    const h = await hosted();
+    const sent = await h.body();
+    const refused = await h.post(OWNER, sent, A, false);
+    expect(refused.status).toBe(403);
+    expect(JSON.stringify(refused.body)).toContain("web");
+    expect(h.audited).toEqual([]);
+    expect(await readEvalDiscovery({ store: h.w.store, companyId: A }, project)).toBeUndefined();
+    expect(await h.w.store.get(evalSpendKey(A, project))).toBeUndefined();
+    expect((await h.post(OWNER, { ...h.ask(), approve: false }, A, false)).status).toBe(200);
+    // The web app's own client approves.
+    expect((await h.post(OWNER, sent, A, true)).status).toBe(200);
   });
 });
 

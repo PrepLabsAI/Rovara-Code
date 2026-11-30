@@ -9,7 +9,7 @@
 //   APPROVE  `{ requestId, approve: true, report, selection, paths, reportDigest, seen }`: `reportDigest` must be the one the broker derives now (what the preview showed) and `seen` must equal the dollars the broker works
 //            out now, or nothing happens (409). Only then is the report kept against the run and confirmed and approved in one act (`confirmEvalDiscovery`: live role, the install's bound cap, the approvers point's proof,
 //            the gate). An attempt that is refused after the report was kept takes it back, so a typo cannot pin the run's one report for everyone else.
-import { agentXError, evalCommandFingerprintOf, SetupEvalDiscoveryReportSchema, type OrgId, type Principal, type SetupEvalDiscoveryReport } from "@agentx/contracts";
+import { EVAL_DISCOVERY_FILES_MAX, EvalPlanQuestionSchema, agentXError, evalCommandFingerprintOf, SetupEvalDiscoveryReportSchema, type OrgId, type Principal, type SetupEvalDiscoveryReport } from "@agentx/contracts";
 import { z } from "zod";
 import { roleFor } from "./eval-spend.js";
 import { developerIdOf } from "../sessions/create.js";
@@ -26,7 +26,8 @@ export const EVAL_CHECK_APPROVE_WORDS = {
 } as const;
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
-const base = { requestId: z.string().uuid(), report: z.unknown(), selection: z.string().min(1).max(512), paths: z.array(z.string().min(1).max(512)).min(1).max(5_000) };
+const base = { requestId: z.string().uuid(), report: z.unknown(), selection: z.string().min(1).max(512), // The confirm body's own rules (contracts `EvalDiscoveryConfirmBodySchema`), applied HERE, before any file is read: the plan's path rule, each file once, at most the discovery limit.
+  paths: z.array(EvalPlanQuestionSchema.shape.path).min(1).max(EVAL_DISCOVERY_FILES_MAX).refine((paths) => new Set(paths).size === paths.length, "each file once") };
 export const EvalCheckApproveBodySchema = z.discriminatedUnion("approve", [
   z.object({ ...base, approve: z.literal(false) }).strict(),
   z.object({ ...base, approve: z.literal(true), reportDigest: hash, seen: z.object({ perCheckHighMicros: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), monthlyCapMicros: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER) }).strict() }).strict(),

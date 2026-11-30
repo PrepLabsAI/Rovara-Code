@@ -13,7 +13,7 @@
 //   - Q1 (SETUP-AGENT-REMOVAL): `POST .../ci-eval-check/approve` is the one way left to approve an eval's spend (core/eval-plan/eval-check-approval.ts), in two steps: `approve: false` answers what the broker read and the dollars (writes nothing),
 //     `approve: true` (echoing that digest and those dollars) is the audit record BEFORE anything is kept, then the existing confirm-and-approve act. Same manage standing for both. It exists only where the install wires `eval` (the approvers point, the bound reservation adapter's cap, the company's code host); otherwise 404.
 //   - Advisory: the check only decides which result Rovara SAYS on its pull requests. It is never a gate, a fix or a payer, so it needs nothing more than the role rule.
-import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
+import { ON_THE_WEBSITE_MESSAGE, routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
@@ -52,6 +52,8 @@ export interface HostedEvalCheckInput {
   audit: AuditSink;
   now: () => number;
   log?: ((entry: Record<string, unknown>) => void) | undefined;
+  /** The caller is the web app's own sign-in client (DEC 254zzz91): only it may approve an eval's spend. */
+  webApp?: boolean | undefined;
 }
 
 const EVAL_CHECK_PATH = /^\/v1\/app\/projects\/([^/]+)\/ci-eval-check(\/approve)?$/u;
@@ -112,6 +114,8 @@ async function approveEval(input: HostedEvalCheckInput, project: string, standin
     approve: (offer, principal) => approveEvalSpend(approval.approval, companyId, project, offer, principal),
     ...(input.log === undefined ? {} : { log: (entry) => input.log?.({ ...entry }) }),
   };
+  // F3 (round 3 review): the same caller writes the report AND approves it, so an approval of spend is for a person at the web app only (like the company limits and the nightly switch); a preview is a read and stays open.
+  if (body.approve && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);
   if (!body.approve) return json(200, { project, preview: await previewEvalThroughCheck(deps, project, body, input.principal) });
   const personId = input.principal.personId;
   const ask = createHash("sha256").update(`${body.selection}\u0000${body.paths.join("\u0000")}\u0000${body.reportDigest}\u0000${String(body.seen.perCheckHighMicros)}\u0000${String(body.seen.monthlyCapMicros)}`, "utf8").digest("hex").slice(0, 16);
