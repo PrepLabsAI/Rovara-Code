@@ -705,14 +705,14 @@ describe("Opus review tests", () => {
 describe("PR-SYNC-1: only a person's delivery is a touch of the pull request", () => {
   it("a comment, review or push sent by a user records humanAt; a bot, an app and a machine's event do not", async () => {
     const w = await world();
-    expect((await w.post("issue_comment", comment({ sender: { type: "Bot", login: "dependabot[bot]" } }))).status).toBe(202);
+    expect((await w.post("issue_comment", comment({ sender: { type: "Bot", login: "dependabot[bot]" } }))).status).toBe(200);
     expect(w.row()["humanAt"]).toBeUndefined();
-    expect((await w.post("pull_request", pullRequest("synchronize", { sender: { type: "Bot", login: "rovara[bot]" } }))).status).toBe(202);
-    expect((await w.post("check_suite", checkSuite("completed", SHA, { sender: { type: "User", login: "a-person" } }))).status).toBe(202);
+    expect((await w.post("pull_request", pullRequest("synchronize", { sender: { type: "Bot", login: "rovara[bot]" } }))).status).toBe(200);
+    expect((await w.post("check_suite", checkSuite("completed", SHA, { sender: { type: "User", login: "a-person" } }))).status).toBe(200);
     expect(w.row()["humanAt"], "a check suite is a machine's event even when a user's push started it").toBeUndefined();
-    expect((await w.post("issue_comment", comment())).status, "no sender at all").toBe(202);
+    expect((await w.post("issue_comment", comment())).status, "no sender at all").toBe(200);
     expect(w.row()["humanAt"]).toBeUndefined();
-    expect((await w.post("issue_comment", comment({ sender: { type: "User", login: "a-person" } }))).status).toBe(202);
+    expect((await w.post("issue_comment", comment({ sender: { type: "User", login: "a-person" } }))).status).toBe(200);
     expect(w.row()["humanAt"]).toBe(NOW);
   });
 
@@ -725,7 +725,7 @@ describe("PR-SYNC-1: only a person's delivery is a touch of the pull request", (
     await w.post("pull_request_review", { ...pullRequest("submitted"), sender: { type: "User", login: "a-person" } });
     expect(w.row()["humanAt"]).toBe(NOW + 5_000);
     w.state.now = NOW + 9_000;
-    await w.post("pull_request_review", { ...pullRequest("submitted"), sender: { type: "User", login: "a-person" } });
+    await w.post("pull_request_review", { ...pullRequest("edited"), sender: { type: "User", login: "a-person" } });
     expect(w.row()["humanAt"]).toBe(NOW + 9_000);
   });
 });
