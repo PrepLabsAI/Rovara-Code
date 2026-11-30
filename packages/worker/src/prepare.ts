@@ -1011,7 +1011,8 @@ async function assertTrustedRuntimeBacking(
   }
 }
 
-async function assertContainedSymlinks(
+/** Exported for the worker image's toolchain smoke (scripts/worker-toolchain-smoke.ts), which runs it on each step's folder inside the image. */
+export async function assertContainedSymlinks(
   rootPath: string,
   directory = rootPath,
   runtimeBackingOwner?: Readonly<{ uid: number; gid: number }>,
