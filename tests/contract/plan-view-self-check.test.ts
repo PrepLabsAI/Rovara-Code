@@ -147,6 +147,23 @@ describe("what the self-check found, on the card", () => {
 
 });
 
+describe("why Rovara sent the planner's first answer back (the findings stored with the revised plan)", () => {
+  it("is shown on the plan's summary and page when the record names them, and absent otherwise (an older record reads as before)", async () => {
+    const view = readPlanSelfCheck(json({ revisedFor: [lint, lint, uncovered] }), SHA);
+    expect(view.revisedFor).toEqual([lint.ownerSentence, uncovered.ownerSentence]);
+    expect(planCheckSummary(backwardsPlan(), { selfCheck: view }).revisedFor).toEqual([lint.ownerSentence, uncovered.ownerSentence]);
+    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan: backwardsPlan(), openWhatChanged: false, selfCheck: view });
+    expect(html).toContain("sent this plan back to the planner once before showing it");
+    expect(html).toContain(lint.ownerSentence.slice(0, 40));
+    for (const plain of [readPlanSelfCheck(json(), SHA), readPlanSelfCheck(json({ revisedFor: [] }), SHA)]) {
+      expect(plain).not.toHaveProperty("revisedFor");
+      expect(planCheckSummary(backwardsPlan(), { selfCheck: plain })).not.toHaveProperty("revisedFor");
+    }
+    // A record that is not checked shows no reason for a revision it never judged.
+    expect(readPlanSelfCheck(json({ status: "not-checked", reason: "rules-failed", revisedFor: [lint] }), SHA)).not.toHaveProperty("revisedFor");
+  });
+});
+
 describe("the loaded task page and the full-plan route read the record beside the stored document", () => {
 
   it("returns the same lines from the full-plan route, with the dry run's classes against the checks", async () => {
