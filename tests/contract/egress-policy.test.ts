@@ -33,10 +33,10 @@ describe("the open block list", () => {
   });
 
   it("the consumer and developer web apps of the AI vendors are blocked too, and so are the bare suffixes of the catalog (round 2, F4)", () => {
-    for (const name of ["claude.ai", "x.claude.ai", "platform.claude.com", "console.anthropic.com", "openai.com", "codex.openai.com", "platform.openai.com", "grok.com", "x.ai", "inference.api.cohere.com", "cloud.cerebras.ai", "gemini.google.com", "aistudio.google.com",
-      "ml.googleapis.com", "us-central1-ml.googleapis.com", "api.cursor.sh", "api2.cursor.sh", "copilot-proxy.githubusercontent.com", "api.openrouter.ai", "chat.mistral.ai", "chat.deepseek.com", "perplexity.ai", "openai.azure.com", "cognitiveservices.azure.com"]) expect(isOpenBlockedName(name), name).toBe(true);
+    for (const name of ["claude.ai", "platform.claude.com", "console.anthropic.com", "openai.com", "codex.openai.com", "platform.openai.com", "grok.com", "inference.api.cohere.com", "cloud.cerebras.ai", "gemini.google.com", "aistudio.google.com",
+      "ml.googleapis.com", "api.cursor.sh", "api2.cursor.sh", "api.openrouter.ai", "chat.mistral.ai", "chat.deepseek.com", "www.perplexity.ai", "openai.azure.com", "cognitiveservices.azure.com"]) expect(isOpenBlockedName(name), name).toBe(true);
     // Not AI: model weights and datasets, the google token hosts, ordinary sites.
-    for (const name of ["huggingface.co", "cdn-lfs.huggingface.co", "oauth2.googleapis.com", "storage.googleapis.com", "github.com", "docs.python.org"]) expect(isOpenBlockedName(name), name).toBe(false);
+    for (const name of ["huggingface.co", "cdn-lfs.huggingface.co", "oauth2.googleapis.com", "storage.googleapis.com", "github.com", "docs.python.org", "docs.deepseek.com", "docs.openai.com", "status.anthropic.com"]) expect(isOpenBlockedName(name), name).toBe(false);
   });
 
   it("the company's own gateway hosts are exact plain names, at most twenty, in the policy and its file", () => {

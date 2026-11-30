@@ -2,6 +2,7 @@
 // connections out are replaced here.
 import { createRequire } from "node:module";
 import dns from "node:dns";
+import http from "node:http";
 import https from "node:https";
 import net, { connect as netConnect, createServer as createNetServer, type Server } from "node:net";
 import { createSocket, type Socket as DgramSocket } from "node:dgram";
@@ -23,7 +24,7 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterAll(async () => { while (scratch.length > 0) await rm(scratch.pop()!, { recursive: true, force: true }); });
 afterEach(async () => { while (cleanup.length > 0) await cleanup.pop()!(); });
 
-type Verdict = { allowed: boolean; route?: string; kind?: string };
+type Verdict = { allowed: boolean; route?: string; kind?: string; reason?: string };
 interface Started { role: string; dns: { udp: DgramSocket; tcp: Server }; tls: Server; plain: Server }
 interface Gateway {
   hostAllowed(host: string, role?: string): boolean;
@@ -496,7 +497,6 @@ describe("a connection that is being set up while the policy changes is judged a
     hostResolver({});
     dohResolvers({ "slow.example.com": { a: ["93.184.216.34"], delay: 400 } });
     const requested: unknown[] = [];
-    const http = await import("node:http");
     const original = http.request;
     (http as { request: unknown }).request = (...args: unknown[]) => { requested.push(args[0]); return original(...(args as Parameters<typeof original>)); };
     cleanup.push(() => { (http as { request: unknown }).request = original; });

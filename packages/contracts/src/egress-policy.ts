@@ -87,11 +87,10 @@ export const AI_PROVIDER_PATTERNS: readonly string[] = [
   "runtime.sagemaker.*.amazonaws.com", "runtime-fips.sagemaker.*.amazonaws.com", "runtime.sagemaker.*.amazonaws.com.cn", "runtime.sagemaker.*.api.aws", "runtime-fips.sagemaker.*.api.aws",
   "*.openai.azure.com", "*.cognitiveservices.azure.com", "*.services.ai.azure.com", "*.models.ai.azure.com", "models.inference.ai.azure.com",
   "gateway.ai.cloudflare.com", "ai-gateway.vercel.sh", "api.portkey.ai",
-  // The consumer and developer web apps of the AI vendors (a script or an agent can spend a person's plan or a key through them): the vendor's own sites and every name under them.
-  "claude.ai", "*.claude.ai", "platform.claude.com", "console.anthropic.com", "openai.com", "*.openai.com", "*.chatgpt.com", "grok.com", "*.grok.com", "x.ai", "*.x.ai",
-  "gemini.google.com", "aistudio.google.com", "makersuite.google.com", "notebooklm.google.com", "ml.googleapis.com", "*.ml.googleapis.com", "*.cohere.com", "*.cohere.ai", "*.cerebras.ai", "*.mistral.ai", "perplexity.ai", "*.perplexity.ai",
-  "*.deepseek.com", "*.openrouter.ai", "*.cursor.sh", "*.cursor.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com", "*.groq.com", "*.together.ai", "*.together.xyz", "*.fireworks.ai",
-  "*.replicate.com", "*.stability.ai", "*.voyageai.com", "*.sambanova.ai", "*.moonshot.ai", "*.moonshot.cn", "*.inceptionlabs.ai", "*.llama.com",
+  // The consumer and developer web apps of the AI vendors (a script or an agent can spend a person's plan or a key through them). EXACT names only: a vendor's other hosts (its docs, its status page) are not model hosts, and host-rules.ts reads this same list.
+  "claude.ai", "www.claude.ai", "platform.claude.com", "console.anthropic.com", "openai.com", "www.openai.com", "platform.openai.com", "codex.openai.com", "www.chatgpt.com", "grok.com", "www.grok.com", "gemini.google.com", "aistudio.google.com",
+  "makersuite.google.com", "notebooklm.google.com", "ml.googleapis.com", "inference.api.cohere.com", "cloud.cerebras.ai", "chat.mistral.ai", "chat.deepseek.com", "www.perplexity.ai", "api.openrouter.ai", "api.cursor.sh", "api2.cursor.sh", "api3.cursor.sh",
+  "api.cursor.com", "api.githubcopilot.com",
 ];
 
 /** The AI provider hosts: every host and host suffix (as `*.suffix`) of the model catalog, then AI_PROVIDER_PATTERNS; sorted, no duplicates. */

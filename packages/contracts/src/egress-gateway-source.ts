@@ -150,10 +150,10 @@ function parsePolicy(text, now) {
   // The company's own model gateway hosts the open phase may not reach: plain, lower-case names only.
   const blocked = [];
   if (Array.isArray(parsed.blocked)) for (let i = 0; i < parsed.blocked.length && blocked.length < POLICY_MAX_BLOCKED; i++) if (typeof parsed.blocked[i] === "string" && parsed.blocked[i] === parsed.blocked[i].toLowerCase() && validName(parsed.blocked[i])) blocked.push(parsed.blocked[i]);
-  if (parsed.phase !== "open") return policyOf("restricted", hosts);
+  if (parsed.phase !== "open") return policyOf("restricted", hosts, blocked);
   // An open policy is good only until its notAfter, and never further away than the ceiling (a dead worker, a clock fault, a hand-written file cannot hold a machine open).
   const notAfter = parsed.notAfter;
-  return typeof notAfter === "number" && isFinite(notAfter) && notAfter > now && notAfter <= now + OPEN_MAX_MS + 60000 ? policyOf("open", hosts, blocked) : policyOf("restricted", hosts);
+  return typeof notAfter === "number" && isFinite(notAfter) && notAfter > now && notAfter <= now + OPEN_MAX_MS + 60000 ? policyOf("open", hosts, blocked) : policyOf("restricted", hosts, blocked);
 }
 function currentPolicy() {
   if (POLICY_FILE === "") return RESTRICTED;
