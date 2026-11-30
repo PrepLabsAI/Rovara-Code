@@ -41,6 +41,12 @@ const kindOf = (source: unknown): string => copySource(source)?.kind ?? "unknown
 type Line = { text: string; id?: string | undefined; source?: unknown };
 const same = (a: Line, b: Line): boolean => a.text === b.text && a.id === b.id;
 
+/** The saved lines keep their order (install order matters); lines the saved revision lacks are judged elsewhere. */
+const inOrder = (now: readonly Line[], before: readonly Line[]): boolean => {
+  const kept = now.filter((line) => before.some((old) => same(line, old)));
+  return before.every((old, index) => same(kept[index] ?? { text: "\0" }, old));
+};
+
 /** The row's own conditions, before any saved revision is looked at. */
 function rowIsClean(row: AutoSaveRow): boolean {
   return row.outcome === "ok" && row.reason === undefined && row.verified === true && row.asks.length === 0 && row.carriedFrom === undefined && (row.change === "new" || row.change === "differs_from_saved");
@@ -57,8 +63,10 @@ export function mayAutoSave(row: AutoSaveRow, parent: EnvironmentRevision | unde
   if (!rowIsClean(row) || row.noAutomatedTests !== undefined || (row.review?.items.length ?? 0) > 0 || (row.review?.more ?? 0) > 0) return false;
   if (row.install.length === 0 && row.checks.length === 0) return false;
   const lists: Array<[readonly Line[], readonly Line[]]> = [[row.install, parent?.install ?? []], [row.checks, parent?.checks ?? []]];
+  // With a saved revision, every line must already be in it: a line it lacks (a person may have taken it out) is an edit, even when the repository's own files bring it back. Only a first save takes lines straight from the files.
   const kept = lists.every(([now, before]) => before.every((old) => now.some((line) => same(line, old)))
-    && now.every((line) => OWN_FILES.has(kindOf(line.source)) || before.some((old) => same(line, old) && HELD_BEFORE.has(kindOf(old.source)))));
+    && now.every((line) => parent === undefined ? OWN_FILES.has(kindOf(line.source)) : before.some((old) => same(line, old) && HELD_BEFORE.has(kindOf(old.source)))))
+    && inOrder(row.install, parent?.install ?? []);
   return kept && row.checks.every((check) => { const old = parent?.checks.find((saved) => saved.id === check.id && saved.text === check.text); return old === undefined || sameCheckFields(old, check); });
 }
 

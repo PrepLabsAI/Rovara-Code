@@ -96,6 +96,9 @@ export type EnvironmentReview = z.infer<typeof EnvironmentReviewSchema>;
 /** The fixed words of a review item. */
 export const ENVIRONMENT_REVIEW_WORDS = {
   added: (area: string, text: string, why?: string): string => `Added by Rovara's AI: ${area === "check" ? "check " : ""}\`${text}\`${why === undefined ? "" : ` (${why})`}`,
+  /** A line or check the saved version does not hold, found in the repository's own files (a person may have taken it out on purpose). */
+  addedFrom: (area: string, text: string, from: string, why?: string): string => `Not in your saved version, added (${from}): ${area === "check" ? "check " : ""}\`${text}\`${why === undefined ? "" : ` (${why})`}`,
+  reordered: "Changed: the order of the install lines",
   removed: (area: string, text: string, from: string, why?: string): string => `Removed: ${area === "check" ? "check " : ""}\`${text}\` (${from})${why === undefined ? "" : ` (${why})`}`,
   changed: (text: string, before: string, from: string, why?: string): string => `Changed: check \`${before}\` (${from}) -> \`${text}\`${why === undefined ? "" : ` (${why})`}`,
   changedFields: (text: string, fields: string, from: string, why?: string): string => `Changed: check \`${text}\` (${from}): its ${fields} changed${why === undefined ? "" : ` (${why})`}`,

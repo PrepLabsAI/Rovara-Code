@@ -2,6 +2,7 @@
 // revision, in fixed words with the AI's one-line reason when it gave one, on the session's repository and on the Environment read; nothing for a run that changed nothing, and never a secret.
 import { describe, expect, it } from "vitest";
 import { ENVIRONMENT_REVIEW_MAX } from "@preplabsai/rovara-code-api";
+import { reviewOf } from "../../packages/broker/src/core/environment/review.js";
 import { environmentRoute } from "../../packages/broker/src/aws/environment-routes.js";
 import { readEnvironmentSession, startEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
 import { COMMIT_API, ORG, PROJECT, REQUEST, report, scanOf, world } from "../support/environment-session-world.js";
@@ -73,3 +74,29 @@ describe("what the AI changed, for a person to review", () => {
     expect(await readView(w)).toBeUndefined();
   });
 });
+
+// Review round 3: against a saved version ANY line it lacks is listed (a person may have removed it on purpose), a reorder is a change, and nothing shown can hold a value.
+describe("what a saved version lacks, a changed order, and the redactor", () => {
+  const e2eScan = scanOf(COMMIT_API, { checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "ci", file: ".github/workflows/ci.yml" } }, { id: "e2e", label: "E2E", text: "npm run e2e", kind: "test", source: { kind: "ci", file: ".github/workflows/ci.yml" } }] });
+  it("a check the person took out of the saved version, back from ci.yml: listed in words that say where it came from", async () => {
+    const { review } = await run({ saved: true, scan: e2eScan }, { checks: [{ id: "unit", label: "unit", text: "npm test" }, { id: "e2e", label: "E2E", text: "npm run e2e" }] });
+    expect(review?.items).toMatchObject([{ kind: "added", area: "check", text: "npm run e2e", from: { kind: "ci", file: ".github/workflows/ci.yml" }, words: "Not in your saved version, added (from .github/workflows/ci.yml): check `npm run e2e`" }]);
+  });
+  it("without a saved version, lines of the repository's files are the reference, not an addition", async () => {
+    const { review } = await run({ scan: e2eScan }, { checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }, { id: "e2e", label: "E2E", text: "npm run e2e", kind: "test" }] });
+    expect(review).toBeUndefined();
+  });
+  it("a reorder of the install lines is one `changed` item", async () => {
+    const scan = scanOf(COMMIT_API, { install: [{ text: "npm ci", source: { kind: "scan", file: "package-lock.json" } }, { text: "npm run build", source: { kind: "scan", file: "package.json" } }] });
+    const { review } = await run({ scan }, { install: [{ text: "npm run build" }, { text: "npm ci" }] });
+    expect(review?.items).toEqual([{ kind: "changed", area: "install", text: "npm run build ; npm ci", before: "npm ci ; npm run build", words: "Changed: the order of the install lines" }]);
+  });
+  it("text and before are redacted too: a stored line that holds a value is never shown", () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const base = { state: "ok" as const, lines: { install: [{ text: `echo ${token}`, source: { kind: "person" } }], checks: [] } };
+    const review = reviewOf({ scan: undefined, base, install: [], checks: [], noAutomatedTests: false, why: new Map() });
+    expect(review?.items).toHaveLength(1);
+    expect(JSON.stringify(review)).not.toContain("ghp_");
+  });
+});
+

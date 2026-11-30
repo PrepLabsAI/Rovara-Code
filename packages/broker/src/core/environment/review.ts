@@ -26,6 +26,14 @@ const fromWords = (from: NonNullable<EnvironmentReviewItem["from"]>): string => 
 const CHECK_FIELD_WORDS: Array<[string, string]> = [["id", "id"], ["label", "name"], ["kind", "kind"], ["reportPath", "report path"], ["coveragePath", "coverage path"], ["sarifPath", "SARIF path"], ["selectArgs", "test selection"]];
 const changedFields = (before: object, now: object): string => CHECK_FIELD_WORDS.filter(([field]) => JSON.stringify((before as Record<string, unknown>)[field] ?? null) !== JSON.stringify((now as Record<string, unknown>)[field] ?? null)).map(([, word]) => word).join(", ");
 
+/** The install lines both lists hold, when they stand in another order now (install order matters). */
+function reorderedInstall(before: ReadonlyArray<{ text: string }>, now: ReadonlyArray<{ text: string }>): { before: string; now: string } | undefined {
+  const kept = (list: ReadonlyArray<{ text: string }>, other: ReadonlyArray<{ text: string }>): string[] => list.filter((line) => other.some((o) => o.text === line.text)).map((line) => line.text);
+  const was = kept(before, now);
+  const is = kept(now, before);
+  return was.length === is.length && was.some((text, index) => text !== is[index]) ? { before: was.join(" ; "), now: is.join(" ; ") } : undefined;
+}
+
 export interface ReviewBasis {
   scan: ScanRepo | undefined;
   base: BaseRecord;
@@ -36,37 +44,58 @@ export interface ReviewBasis {
   why: ReadonlyMap<string, string>;
 }
 
-/** The edits of one repository's row, or undefined when the AI changed nothing. */
-export function reviewOf(basis: ReviewBasis): EnvironmentReview | undefined {
-  const { scan, base, install, checks } = basis;
-  const reference = (where: "install" | "checks"): ReadonlyArray<Sourced> => (base.state === "ok" ? base.lines[where] : (scan?.[where] as ReadonlyArray<Sourced> | undefined) ?? []);
-  const why = (text: string): string | undefined => basis.why.get(text);
-  const items: EnvironmentReviewItem[] = [];
-  const item = (kind: EnvironmentReviewItem["kind"], area: EnvironmentReviewItem["area"], text: string, words: string, extra: Partial<EnvironmentReviewItem> = {}): void => {
-    items.push({ kind, area, text: clip(text), ...extra, words: redactText(words) });
-  };
+type Push = (kind: EnvironmentReviewItem["kind"], area: EnvironmentReviewItem["area"], text: string, words: string, extra?: Partial<EnvironmentReviewItem>) => void;
+interface Context { basis: ReviewBasis; item: Push; reference: (where: "install" | "checks") => ReadonlyArray<Sourced>; why: (text: string) => string | undefined }
+const reasonOf = (reason: string | undefined): { why?: string } => (reason === undefined ? {} : { why: reason });
+
+/** Lines the saved version (else the scan) held that the run left out, and checks that changed; returns what it paired up. */
+function takenOut(ctx: Context, addedChecks: ReadonlyArray<Sourced>): Set<Sourced> {
+  const { basis, item, reference, why } = ctx;
   const gone = (where: "install" | "checks", kept: ReadonlyArray<Sourced>) => reference(where).filter((line) => !kept.some((now) => now.text === line.text));
-  const agentLines = (where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>) => where.filter((line) => copySource(line.source)?.kind === "agent" && !ref.some((old) => old.text === line.text));
-  const removedChecks = gone("checks", checks);
-  const addedChecks = agentLines(checks, reference("checks"));
+  const removedChecks = gone("checks", basis.checks);
   // A removed and an added check with the same id are ONE change of command.
   const pairs = removedChecks.flatMap((old) => { const now = addedChecks.find((candidate) => candidate.id === old.id && old.id !== undefined); return now === undefined ? [] : [{ old, now }]; });
-  const paired = new Set(pairs.flatMap((pair) => [pair.old, pair.now]));
+  const paired = new Set<Sourced>(pairs.flatMap((pair) => [pair.old, pair.now]));
   const reasonNoTests = basis.noAutomatedTests ? ENVIRONMENT_REVIEW_WORDS.noTests : undefined;
-  for (const old of removedChecks) if (!paired.has(old)) { const from = fromOf(old); const reason = why(old.text) ?? reasonNoTests; item("removed", "check", old.text, ENVIRONMENT_REVIEW_WORDS.removed("check", clip(old.text), fromWords(from), reason), { from, ...(reason === undefined ? {} : { why: reason }) }); }
-  for (const old of gone("install", install)) { const from = fromOf(old); const reason = why(old.text); item("removed", "install", old.text, ENVIRONMENT_REVIEW_WORDS.removed("install", clip(old.text), fromWords(from), reason), { from, ...(reason === undefined ? {} : { why: reason }) }); }
-  for (const { old, now } of pairs) { const from = fromOf(old); const reason = why(now.text); item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changed(clip(now.text), clip(old.text), fromWords(from), reason), { before: clip(old.text), from, ...(reason === undefined ? {} : { why: reason }) }); }
+  const removed = (area: "install" | "check", old: Sourced, reason: string | undefined): void => { const from = fromOf(old); item("removed", area, old.text, ENVIRONMENT_REVIEW_WORDS.removed(area, clip(old.text), fromWords(from), reason), { from, ...reasonOf(reason) }); };
+  for (const old of removedChecks) if (!paired.has(old)) removed("check", old, why(old.text) ?? reasonNoTests);
+  for (const old of gone("install", basis.install)) removed("install", old, why(old.text));
+  for (const { old, now } of pairs) { const from = fromOf(old); const reason = why(now.text); item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changed(clip(now.text), clip(old.text), fromWords(from), reason), { before: clip(old.text), from, ...reasonOf(reason) }); }
   // The same command with other fields than the saved revision's (else the scan's) check.
-  for (const now of checks) {
-    const kind = copySource(now.source)?.kind;
-    const old = reference("checks").find((line) => line.text === now.text) ?? (kind === "scan" || kind === "ci" ? (scan?.checks as ReadonlyArray<Sourced> | undefined)?.find((line) => line.text === now.text) : undefined);
+  for (const now of basis.checks) {
+    const old = reference("checks").find((line) => line.text === now.text);
     if (old === undefined || sameCheckFields(old, now)) continue;
     const from = fromOf(old); const reason = why(now.text);
-    item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changedFields(clip(now.text), changedFields(old, now) || "settings", fromWords(from), reason), { from, ...(reason === undefined ? {} : { why: reason }) });
+    item("changed", "check", now.text, ENVIRONMENT_REVIEW_WORDS.changedFields(clip(now.text), changedFields(old, now) || "settings", fromWords(from), reason), { from, ...reasonOf(reason) });
   }
-  for (const line of agentLines(install, reference("install"))) { const reason = why(line.text); item("added", "install", line.text, ENVIRONMENT_REVIEW_WORDS.added("install", clip(line.text), reason), reason === undefined ? {} : { why: reason }); }
-  for (const line of addedChecks) if (!paired.has(line)) { const reason = why(line.text); item("added", "check", line.text, ENVIRONMENT_REVIEW_WORDS.added("check", clip(line.text), reason), reason === undefined ? {} : { why: reason }); }
   if (basis.noAutomatedTests && removedChecks.length === 0) item("added", "claim", "", ENVIRONMENT_REVIEW_WORDS.claim);
+  return paired;
+}
+
+/** A line the AI wrote, or (against a saved version) ANY line that version does not hold: a person may have taken it out on purpose, so the repository's own files bringing it back is still an edit to review. */
+const newLines = (basis: ReviewBasis, where: ReadonlyArray<Sourced>, ref: ReadonlyArray<Sourced>): Sourced[] => where.filter((line) => (basis.base.state === "ok" || copySource(line.source)?.kind === "agent") && !ref.some((old) => old.text === line.text));
+
+function added(ctx: Context, area: "install" | "check", line: Sourced): void {
+  const reason = ctx.why(line.text);
+  if (copySource(line.source)?.kind === "agent") { ctx.item("added", area, line.text, ENVIRONMENT_REVIEW_WORDS.added(area, clip(line.text), reason), reasonOf(reason)); return; }
+  const from = fromOf(line);
+  ctx.item("added", area, line.text, ENVIRONMENT_REVIEW_WORDS.addedFrom(area, clip(line.text), fromWords(from), reason), { from, ...reasonOf(reason) });
+}
+
+/** The edits of one repository's row, or undefined when the AI changed nothing. */
+export function reviewOf(basis: ReviewBasis): EnvironmentReview | undefined {
+  const { scan, base } = basis;
+  const reference = (where: "install" | "checks"): ReadonlyArray<Sourced> => (base.state === "ok" ? base.lines[where] : (scan?.[where] as ReadonlyArray<Sourced> | undefined) ?? []);
+  const items: EnvironmentReviewItem[] = [];
+  // Everything shown goes through the redactor (a stored line cannot hold a value today; this is the second guard).
+  const item: Push = (kind, area, text, words, extra = {}) => { items.push({ kind, area, text: redactText(clip(text)), ...(extra.before === undefined ? extra : { ...extra, before: redactText(extra.before) }), words: redactText(words) }); };
+  const ctx: Context = { basis, item, reference, why: (text) => basis.why.get(text) };
+  const addedChecks = newLines(basis, basis.checks, reference("checks"));
+  const paired = takenOut(ctx, addedChecks);
+  for (const line of newLines(basis, basis.install, reference("install"))) added(ctx, "install", line);
+  for (const line of addedChecks) if (!paired.has(line)) added(ctx, "check", line);
+  const order = reorderedInstall(reference("install"), basis.install);
+  if (order !== undefined) item("changed", "install", order.now, ENVIRONMENT_REVIEW_WORDS.reordered, { before: order.before });
   if (items.length === 0) return undefined;
   return { items: items.slice(0, ENVIRONMENT_REVIEW_MAX), more: Math.max(0, items.length - ENVIRONMENT_REVIEW_MAX) };
 }
