@@ -9,7 +9,7 @@ import { isAllowedLogAddress, logTail, readLogEnd } from "../../../github-job-lo
 import { instrumentGithubFetch, markGithubFetchInstrumented } from "./request-context.js";
 import { checkAgentTokenPermissions, type GitHubAgentTokenPermissions } from "../../../agents/github-agent-tools.js";
 import {
-  mergeRequiredChecks, parseMergeableState, parseRepositoryPermission, parseReview, parseRollupContext, requestedReviewerCount, requestedReviewerIds, requiredChecksFromProtection, requiredChecksFromRules, statusRecord,
+  mergeRequiredChecks, parseMergeableState, parseRepositoryPermission, parseReview, parseRollupContext, requestedReviewerCount, requestedReviewerIds, requiredChecksFromProtection, requiredChecksFromRules, rulesetsNotOffered, statusRecord,
   type RequiredCheck,
   type PullRequestCheck, type PullRequestReview, type PullRequestStatus,
 } from "../../../github-pull-status.js";
@@ -1025,7 +1025,8 @@ export class GitHubAppCredentialProvider {
       } catch {
         checksUnavailable = true;
       }
-    } else {
+    } else if (!rulesetsNotOffered(rules)) {
+      // Not "this repository has no rulesets" (a 404, or the plan refusing the rules API): the required checks are unknown.
       checksUnavailable = true;
     }
     return {
