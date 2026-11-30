@@ -64,7 +64,16 @@ async function world(count: number, changed: number) {
     return { repository: repo.name };
   };
   const done = new Set<string>();
-  return { ...w, task: readyTask, repos, publications, publishNext, current: async () => (await readTask(w.h.deps, task.taskId))! };
+  /** Puts the task back at the publication step with a new candidate, as a fix round leaves it: `again` repositories have new code. */
+  const fixRound = async (again: ReadonlyArray<string>) => {
+    const current = (await readTask(w.h.deps, task.taskId))!;
+    for (const repo of repos) if (again.includes(repo.name)) { repo.commit = repo.model.commit(`fix-${repo.name}`, { "src/a.ts": "export const a = 99;\n" }); repo.tree = repo.model.revision(repo.commit).tree; }
+    const next = createCandidateManifest(repos.map((repo) => ({ repositoryId: repo.name, commitSha: repo.commit, treeSha: repo.tree, baseCommitSha: repo.base })));
+    const fixed: WorkflowSnapshot = { ...current.workflow!, revision: current.workflow!.revision + 1, stage: "PULL_REQUEST", state: "READY", candidate: next,
+      verification: { ...current.workflow!.verification!, candidateDigest: next.digest }, reviews: current.workflow!.reviews!.map((review) => ({ ...review, candidateDigest: next.digest })) };
+    await w.h.store.put({ item: toDocument({ ...current, workflow: fixed }) });
+  };
+  return { ...w, task: readyTask, repos, publications, publishNext, fixRound, current: async () => (await readTask(w.h.deps, task.taskId))! };
 }
 
 describe("a repository the task left as it was gets no pull request", () => {
@@ -95,5 +104,21 @@ describe("a repository the task left as it was gets no pull request", () => {
     const w = await world(2, 0);
     expect((await w.publishNext()).repository).toBe("repo0");
     expect((await w.current()).workflow).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+  });
+
+  it("a repository first changed in a fix round gets its pull request without blocking, and the task does not jump to waiting for the merge", async () => {
+    const w = await world(2, 1);
+    expect((await w.publishNext()).repository).toBe("repo0");
+    expect((await w.current()).workflow).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    // The fix round changes repo0 again and repo1 for the first time.
+    w.repos[1]!.commit = w.repos[1]!.base;
+    await w.fixRound(["repo0", "repo1"]);
+    expect((await w.publishNext()).repository).toBe("repo1");
+    const task = await w.current();
+    expect(task.workflow!.blockReason).toBeUndefined();
+    // The pull request of repo0 still holds the earlier code, so its update is pushed (the task is mid-publication, RUNNING) before the wait for the merge.
+    expect(task.workflow).toMatchObject({ stage: "PULL_REQUEST", state: "RUNNING" });
+    expect((await workspaceOperations(w.h.deps, task.workspaceId)).filter((operation) => operation.kind === "maintain")).toHaveLength(1);
+    expect(task.workflow!.pullRequests!.map((pullRequest) => pullRequest.repositoryId)).toEqual(["repo0", "repo1"]);
   });
 });

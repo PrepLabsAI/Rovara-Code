@@ -987,6 +987,22 @@ export function recordExpectedWorkflowPullRequests(currentInput: unknown, pullRe
   });
 }
 
+/**
+ * Every repository the task changed has a required pull request, and none still holds earlier code than the candidate (a repository first changed in a fix round gets its pull request before the
+ * fix reaches the pull requests already open).
+ */
+function pullRequestSetComplete(current: WorkflowSnapshot, pullRequests: WorkflowPullRequest[]): boolean {
+  return repositoriesNeedingPullRequest(current.candidate?.repositories ?? []).every((repository) => pullRequests.some((entry) => entry.required && entry.repositoryId === repository.repositoryId))
+    && stalePullRequests({ ...current, pullRequests }).length === 0;
+}
+
+/** Merged: every required pull request is, and every changed repository has one (a pull request still being opened for a repository first changed in a fix round is not merged yet). */
+function pullRequestsAllMerged(current: WorkflowSnapshot, pullRequests: WorkflowPullRequest[]): boolean {
+  const merged = (pullRequest: WorkflowPullRequest) => pullRequest.required && pullRequest.state === "MERGED";
+  return pullRequests.filter((pullRequest) => pullRequest.required).every(merged)
+    && repositoriesNeedingPullRequest(current.candidate?.repositories ?? []).every((repository) => pullRequests.some((pullRequest) => pullRequest.repositoryId === repository.repositoryId && merged(pullRequest)));
+}
+
 /** Adds each successfully created candidate PR; multi-repository workflows wait until the full candidate set exists. */
 export function registerWorkflowPullRequest(currentInput: unknown, pullRequestInput: Omit<WorkflowPullRequest, "state" | "observedAt" | "headSha"> & { headSha: string }, now: string): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
@@ -1003,7 +1019,7 @@ export function registerWorkflowPullRequest(currentInput: unknown, pullRequestIn
   }
   const pullRequests = [...existing, { ...parsed.data, state: "UNKNOWN" as const }];
   // Only the repositories the task changed get a pull request: one it left as it was has nothing to open.
-  const completeSet = repositoriesNeedingPullRequest(current.candidate.repositories).every((repository) => pullRequests.some((entry) => entry.required && entry.repositoryId === repository.repositoryId));
+  const completeSet = pullRequestSetComplete(current, pullRequests);
   return WorkflowSnapshotSchema.parse({
     ...current,
     revision: current.revision + 1,
@@ -1081,7 +1097,7 @@ export function workflowFollowsOnlyMerge(workflow: Pick<WorkflowSnapshot, "stage
  * is reopened), and one waiting for the merge waits on.
  */
 function withPullRequestsObserved(current: WorkflowSnapshot, pullRequests: WorkflowPullRequest[], now: string): WorkflowSnapshot {
-  const complete = pullRequests.filter((pullRequest) => pullRequest.required).every((pullRequest) => pullRequest.state === "MERGED");
+  const complete = pullRequestsAllMerged(current, pullRequests);
   const keep = !complete && workflowFollowsOnlyMerge(current);
   const closed = !complete && !keep && pullRequests.some((pullRequest) => pullRequest.required && pullRequest.state === "CLOSED");
   const { outcome: _priorOutcome, ...withoutPriorOutcome } = current;

@@ -428,6 +428,60 @@ describe("native task workflow contracts", () => {
       expect(merged).toMatchObject({ stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
     });
 
+    describe("a repository first changed in a later fix round", () => {
+      const sha = (c: string) => c.repeat(40);
+      const reviewsOf = (digest: string) => ["CRITIC" as const, "SECURITY" as const].map((role, index) => ({ operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: digest, role, provider: "scripted", version: "1", status: "PASS" as const, findings: [], readOnly: true as const, recordedAt: `2026-10-05T12:1${String(index)}:00.000Z` }));
+      /** Round 1 changed repo-a only and its pull request is open; the fix round then changed repo-a again and repo-b for the first time. The new candidate is ready to publish. */
+      function fixRound() {
+        const first = createCandidateManifest([
+          { repositoryId: "repo-a", commitSha: sha("c"), treeSha: sha("1"), baseCommitSha: sha("a") },
+          { repositoryId: "repo-b", commitSha: sha("b"), treeSha: sha("2"), baseCommitSha: sha("b") },
+        ]);
+        const round1 = {
+          ...createWorkflowSnapshot({ taskId, ownerId, now: "2026-10-05T12:00:00.000Z" }),
+          stage: "WAIT_FOR_MERGE" as const, state: "WAITING" as const, candidate: first,
+          verification: { candidateDigest: first.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: "2026-10-05T12:01:00.000Z", results: [{ checkId: "unit", status: "PASS" as const }] },
+          reviews: reviewsOf(first.digest),
+          pullRequests: [{ repositoryId: "repo-a", number: 7, url: "https://github.com/acme/repo-a/pull/7", headSha: sha("c"), headTreeSha: sha("1"), candidateDigest: first.digest, required: true, state: "OPEN" as const, observedAt: "2026-10-05T12:04:00.000Z" }],
+        };
+        const next = createCandidateManifest([
+          { repositoryId: "repo-a", commitSha: sha("d"), treeSha: sha("3"), baseCommitSha: sha("a") },
+          { repositoryId: "repo-b", commitSha: sha("e"), treeSha: sha("4"), baseCommitSha: sha("b") },
+        ]);
+        const ready = WorkflowSnapshotSchema.parse({
+          ...round1, stage: "PULL_REQUEST", state: "READY", candidate: next,
+          verification: { ...round1.verification, candidateDigest: next.digest }, reviews: reviewsOf(next.digest),
+        });
+        const openB = () => registerWorkflowPullRequest(ready, { repositoryId: "repo-b", number: 7, url: "https://github.com/acme/repo-b/pull/7", headSha: sha("e"), candidateDigest: next.digest, required: true }, "2026-10-05T12:20:00.000Z");
+        return { ready, next, openB };
+      }
+
+      it("opens the pull request for the new repository, then updates the one already open, then waits for the merge", () => {
+        const { ready, next, openB } = fixRound();
+        const afterB = openB();
+        // Pull request A still holds the earlier code: the task is not waiting for the merge yet.
+        expect(afterB).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+        expect(afterB.pullRequests!.map((pullRequest) => pullRequest.repositoryId)).toEqual(["repo-a", "repo-b"]);
+        const running = workflowContracts.startWorkflowPullRequestUpdate(afterB, "2026-10-05T12:21:00.000Z");
+        const done = workflowContracts.recordWorkflowPullRequestUpdate(running, { updates: [{ repositoryId: "repo-a", number: 7, headSha: sha("d"), headTreeSha: sha("3") }], now: "2026-10-05T12:22:00.000Z" });
+        expect(done).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+        expect(done.pullRequests!.every((pullRequest) => pullRequest.candidateDigest === next.digest)).toBe(true);
+        expect(ready.pullRequests).toHaveLength(1);
+      });
+
+      it("does not move to MERGED while the new repository's pull request is still being opened", () => {
+        const { ready, next, openB } = fixRound();
+        const merge = (current: typeof ready, repositoryId: string, number: number) => observeWorkflowPullRequest(current, { repositoryId, number, candidateDigest: current.pullRequests!.find((pullRequest) => pullRequest.repositoryId === repositoryId)!.candidateDigest, state: "MERGED", source: "GITHUB_API", observedAt: "2026-10-05T12:30:00.000Z" }, "2026-10-05T12:30:00.000Z");
+        // A merged before B has any pull request.
+        const onlyA = merge(ready, "repo-a", 7);
+        expect(onlyA).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+        // A merged while B's pull request is recorded but not yet merged.
+        const bOpen = merge(openB(), "repo-a", 7);
+        expect(bOpen.stage).not.toBe("MERGED");
+        expect(next.repositories).toHaveLength(2);
+      });
+    });
+
     it("handles a candidate that changed nothing as before: every repository wants its pull request", () => {
       const { workflow, open, candidate } = readyWorkflow(2, 0);
       expect(repositoriesNeedingPullRequest(candidate.repositories)).toHaveLength(2);
