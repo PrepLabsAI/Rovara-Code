@@ -133,7 +133,8 @@ export function fitRoundEstimateUsd(estimateUsd: number, spentUsd: number, capUs
 type DayRoom = "room" | "full" | "unreadable";
 
 /** The policy only knows "no room"; when the allowance could not be read the owner is told that instead of "the day is full". */
-function recordedAskReason(reason: AutoFixAskReason, dayRoom: DayRoom): AutoFixRecordedAskReason {
+function recordedAskReason(reason: AutoFixAskReason, dayRoom: DayRoom, spendUnreadable: boolean): AutoFixRecordedAskReason {
+  if (reason === "inputs-missing" && spendUnreadable) return "spend-unreadable";
   return reason === "day-budget" && dayRoom === "unreadable" ? "day-budget-unreadable" : reason;
 }
 
@@ -158,17 +159,18 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
   if (task === undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== row.workflowRevision || workflow.state !== "BLOCKED" || (workflow.stage !== "VERIFY" && workflow.stage !== "REVIEW")) return done("STALE");
   const stage: "VERIFY" | "REVIEW" = workflow.stage;
   // The whole task's spend, when it can be told; nothing priced counts as nothing spent, and the count limits alone then bound the rounds.
-  let spent: number | undefined;
-  try { spent = deps.taskSpendUsd === undefined ? 0 : (await deps.taskSpendUsd(task.taskId)) ?? 0; } catch { spent = undefined; }
+  const spent = await readSpend(deps, task.taskId);
+  // How the block came about when no finished run wrote it (the row says so): a lost run is the infrastructure's, one automatic retry, never a send back to coding; a merged base is rechecked at once.
+  const row_ = fromDocument<DispatchRowRecord>(await deps.store.get(dispatchRowKey(deps.companyId, row.taskId, row.workflowRevision)));
+  // A spend that cannot be read a moment after a run ended is "not known yet" (its usage is still being booked), not "unknown": the row waits and the next look decides (the same wait as a merged base's allowance), a few minutes at most.
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  if (spent === undefined && await spendNotYetKnown(deps, task, workflow, nowMs, row_)) return "STARTED";
   const capUsd = await autofixCapUsd(deps, task, config.capUsd);
   const spentUsd = wholeTaskSpendUsd(spent ?? Number.NaN);
   // L4-TA6b: the round is estimated at what fits under the cap (at most the usual estimate), so a small cap still gets one bounded round instead of always asking.
   const spend: WorkflowAutoSpend = { spentUsd, roundEstimateUsd: fitRoundEstimateUsd(config.roundEstimateUsd ?? AUTOFIX_ROUND_ESTIMATE_USD, spentUsd, capUsd), capUsd };
   const dayRoom = await autofixDayRoom(deps, task, spend.roundEstimateUsd);
   const dayBudgetHasRoom = dayRoom === "room";
-  const nowMs = (deps.now?.() ?? new Date()).getTime();
-  // How the block came about when no finished run wrote it (the row says so): a lost run is the infrastructure's, one automatic retry, never a send back to coding; a merged base is rechecked at once.
-  const row_ = fromDocument<DispatchRowRecord>(await deps.store.get(dispatchRowKey(deps.companyId, row.taskId, row.workflowRevision)));
   const cause = row_?.cause;
   // W-PREP: a task whose own setup did not finish reads its unrunnable checks as the environment's (the signal `setup-failed-in-task`), never as the agent's failure.
   const facts: AutoFixFacts = { ...(cause === undefined ? {} : { blockCause: cause }), ...setupOutcomeFacts(task) };
@@ -210,7 +212,7 @@ export async function runAutofix(deps: TaskFlowDeps, row: { taskId: string; work
     }
     switch (decision.action) {
       case "NONE": return await done("NONE");
-      case "ASK": return await ask(recordedAskReason(decision.reason, dayRoom), decision.codes);
+      case "ASK": return await ask(recordedAskReason(decision.reason, dayRoom, spent === undefined), decision.codes);
       case "SEND_BACK": {
         const next = returnWorkflowToImplementationAutomatically(workflow, { expectedRevision: workflow.revision, reason: autoFixSendBackReason(decision.codes), spend, now: at });
         // The send back and the coding that follows it are one commit; the row of the block goes with it.
@@ -278,11 +280,33 @@ async function baseMergedStartAdmitted(deps: TaskFlowDeps, task: TaskRecord, wor
     return "ask";
   }
   const delayMs = decision.retryAfterSeconds === undefined ? deferralMs() : Math.min(Math.max(decision.retryAfterSeconds, 30), 3_600) * 1_000;
+  await deferRow(deps, task, workflow, nowMs, row, delayMs, "company-allowance", "deferredSince");
+  return "deferred";
+}
+
+/** How long a row waits before the spend is read again (the sweep looks about every minute). */
+const SPEND_WAIT_MS = 30_000;
+/** A task's spend that still cannot be read this long after the first look asks the owner instead of waiting on (a run's usage is booked in seconds; longer is a real fault). */
+export const AUTOFIX_SPEND_WAIT_MAX_MS = 300_000;
+
+/** The whole task's spend, when it can be told; nothing priced counts as nothing spent, and the count limits alone then bound the rounds. Undefined when the read is refused (a run that has just ended is not booked yet). */
+async function readSpend(deps: TaskFlowDeps, taskId: string): Promise<number | undefined> {
+  try { return deps.taskSpendUsd === undefined ? 0 : (await deps.taskSpendUsd(taskId)) ?? 0; } catch { return undefined; }
+}
+
+/** True when the row now waits for the spend to become readable (a run ended moments ago and its usage is not booked yet); false when the wait is over (or no row can hold it), and the policy asks with the reason `spend-unreadable`. */
+async function spendNotYetKnown(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, nowMs: number, row: DispatchRowRecord | undefined): Promise<boolean> {
+  if (row === undefined || (row.spendDeferredSince !== undefined && nowMs - Date.parse(row.spendDeferredSince) > AUTOFIX_SPEND_WAIT_MAX_MS)) return false;
+  await deferRow(deps, task, workflow, nowMs, row, SPEND_WAIT_MS, "spend-not-yet-known", "spendDeferredSince");
+  return true;
+}
+
+/** The one wait of an AUTOFIX row: its next look is pushed out, `since` keeps when the wait began (so it is bounded), and the look is logged as DEFERRED. */
+async function deferRow(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, nowMs: number, row: DispatchRowRecord, delayMs: number, reason: string, since: "deferredSince" | "spendDeferredSince"): Promise<void> {
   const next = new Date(nowMs + delayMs).toISOString();
   const moved = rescheduleRowItem(row, next, row.attempts);
-  if (moved.kind !== "update") return "deferred";
-  await deps.store.transact([{ ...moved, ops: [...moved.ops, change.set("deferredSince", row.deferredSince ?? new Date(nowMs).toISOString())] }])
+  if (moved.kind !== "update") return;
+  await deps.store.transact([{ ...moved, ops: [...moved.ops, change.set(since, row[since] ?? new Date(nowMs).toISOString())] }])
     .catch((error: unknown) => log(deps, { event: "autofix.defer_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
-  log(deps, { event: "autofix.decided", taskId: task.taskId, revision: workflow.revision, outcome: "DEFERRED", reason: "company-allowance" });
-  return "deferred";
+  log(deps, { event: "autofix.decided", taskId: task.taskId, revision: workflow.revision, outcome: "DEFERRED", reason });
 }

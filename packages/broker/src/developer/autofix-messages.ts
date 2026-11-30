@@ -21,8 +21,8 @@ export const AUTOFIX_CARD_HOLD_MS = 10 * 60_000;
  * Why Rovara asked instead of acting, kept on the task beside the blocked revision it is for so the Slack card and the page can say it. `capUsd` is the cap that was hit (spend-cap).
  * `groups` is EVERY UNKNOWN group of the round (not only the first) with its own result on the original code, when the fault was unclear.
  */
-/** The policy's reasons plus the one the broker alone knows: the company-day allowance could not be read, so Rovara asks instead of fixing (the policy only ever sees "no room"). */
-export const AUTOFIX_RECORDED_ASK_REASONS = [...AUTO_FIX_ASK_REASONS, "day-budget-unreadable"] as const;
+/** The policy's reasons plus the two the broker alone knows: the company-day allowance could not be read, or the task's spend could not be read after a short wait, so Rovara asks instead of fixing (the policy only ever sees "no room" / `inputs-missing`). */
+export const AUTOFIX_RECORDED_ASK_REASONS = [...AUTO_FIX_ASK_REASONS, "day-budget-unreadable", "spend-unreadable"] as const;
 export type AutoFixRecordedAskReason = (typeof AUTOFIX_RECORDED_ASK_REASONS)[number];
 
 export const AutoFixAskSchema = z.object({
@@ -124,6 +124,7 @@ export function autoFixAskReasonSentence(reason: AutoFixRecordedAskReason, _capU
     case "day-budget": return "The company's daily AI allowance has no room for another automatic round today.";
     case "day-budget-unreadable": return "Couldn't check today's AI budget, so Rovara is asking instead of fixing automatically.";
     case "history-full": return "This task's decision history is full.";
+    case "spend-unreadable": return "Rovara couldn't read this task's spend, so it didn't fix this automatically.";
     case "inputs-missing": return "I could not read what this task has spent so far, or its spending limit, so I did not act.";
   }
 }

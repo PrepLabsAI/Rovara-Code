@@ -159,7 +159,7 @@
     "packages/broker/src/core/automatic-runs/cap.ts": 1,
     "packages/broker/src/core/automation/run-seam.ts": 19,
     "packages/broker/src/core/branch-sync/branch-sync.ts": 16,
-    "packages/broker/src/core/build-step/autofix.ts": 43,
+    "packages/broker/src/core/build-step/autofix.ts": 42,
     "packages/broker/src/core/build-step/changed-files.ts": 27,
     "packages/broker/src/core/build-step/head-check.ts": 7,
     "packages/broker/src/core/build-step/maintain.ts": 89,
