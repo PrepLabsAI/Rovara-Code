@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { type ProjectDefinition } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
-import { INSTALL_PENDING_STEP_MODES, assertInstalled, prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
+import { INSTALL_PENDING_STEP_MODES, assertInstalled, assertStepMayRun } from "../../packages/worker/src/install-pending.js";
+import { prepareWorkspace, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 
 const run = promisify(execFile);
 const ok = { exitCode: 0, stdout: "", stderr: "" };
@@ -101,5 +102,8 @@ describe("the two-phase preparation (START)", () => {
     expect([...INSTALL_PENDING_STEP_MODES].sort()).toEqual(["FEEDBACK_REVIEW", "PLAN", "PLAN_CRITIQUE", "REVIEW", "UNDERSTAND"]);
     expect(() => assertInstalled({ installPending: true }, "this step")).toThrow(/install has not run/u);
     expect(() => assertInstalled({}, "this step")).not.toThrow();
+    for (const mode of ["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "REVIEW", "FEEDBACK_REVIEW"]) expect(() => assertStepMayRun({ installPending: true }, mode)).not.toThrow();
+    for (const mode of [undefined, "IMPLEMENT", "CHECKS", "SETUP_AGENT"]) expect(() => assertStepMayRun({ installPending: true }, mode)).toThrow(/install has not run/u);
+    expect(() => assertStepMayRun({}, "IMPLEMENT")).not.toThrow();
   });
 });
