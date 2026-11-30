@@ -5,9 +5,10 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema } from "@agentx/contracts";
+import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema, redactText } from "@agentx/contracts";
+import { RepoResultBodySchema } from "../../packages/broker/src/core/environment/session.js";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
-import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
+import { ROW_REFUSED_NOTE, runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
 import { PACKAGE_TOKEN_REFUSED_WORDS, PACKAGE_TOKEN_WORDS } from "../../packages/worker/src/environment-run-repo.js";
 import { trustPackageCache } from "../../packages/worker/src/environment-run-git.js";
@@ -53,6 +54,8 @@ interface Options {
   journalAnswer?: (entries: Array<{ repo?: string }>) => Record<string, unknown>;
   /** Whether the model session is streaming a prompt (default: always). */
   streaming?: () => boolean;
+  /** The broker refuses (throws on) every `repo_result` for which this says true. */
+  refuseRow?: (body: Record<string, unknown>) => boolean;
   /** The manifest's record of the preparation's private install step. */
   privateInstall?: Array<{ repo: string; outcome?: string }>;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
@@ -114,6 +117,7 @@ async function world(options: Options = {}) {
       callbacks.push(body as Record<string, unknown>);
       const asked = body as { kind?: string; repo?: string };
       if (asked.kind === "journal") return options.journalAnswer?.((body as { entries: Array<{ repo?: string }> }).entries) ?? {};
+      if (asked.kind === "repo_result" && options.refuseRow?.(body as Record<string, unknown>) === true) throw new Error("the repository result is not one of its shapes");
       if (asked.kind !== "lines") return {};
       const lines = options.saved?.[asked.repo ?? ""];
       if (lines === undefined) throw new Error("no lines");
@@ -352,6 +356,24 @@ describe("a private package and the company's package token", () => {
       expect(w.sessionsOpened()).toBe(0);
       expect(w.prompts()).toBe(0);
     }
+  });
+  it("the words a repository says for a missing or a refused package token pass the redactor and the broker's strict row schema (a row with redacted words was refused whole, and the repository read \"not started\")", async () => {
+    for (const words of [PACKAGE_TOKEN_WORDS, PACKAGE_TOKEN_REFUSED_WORDS, ROW_REFUSED_NOTE]) expect(redactText(words)).toBe(words);
+    // The very row the run sends (same body shape), parsed by the broker's schema.
+    const w = await world({ exit: failing });
+    await withNpmrc(w);
+    await runEnvironmentSession(w.input);
+    const parsed = RepoResultBodySchema.safeParse(w.rows()[0]);
+    expect(parsed.error?.issues).toBeUndefined();
+    expect(parsed.success).toBe(true);
+  });
+  it("a row the broker refuses is never dropped: a fixed fallback row is sent in its place, so the repository reads `needs you` and the others carry on", async () => {
+    const w = await world({ repos: ["web", "api"], refuseRow: (body) => body["repo"] === "web" && body["reason"] !== "needs_choice" });
+    await runEnvironmentSession(w.input);
+    const rows = w.rows();
+    expect(rows.map((row) => [row["repo"], row["outcome"], row["reason"]])).toEqual([["web", "ok", undefined], ["web", "needs_you", "needs_choice"], ["api", "ok", undefined]]);
+    expect(rows[1]).toMatchObject({ notes: [ROW_REFUSED_NOTE], install: [], checks: [], asks: [], verified: false });
+    expect(RepoResultBodySchema.safeParse(rows[1]).error?.issues).toBeUndefined();
   });
   it("with a token stored (the install step recorded the repository), a failing install is a real failure: the AI may try as before", async () => {
     const w = await world({ withAi: true, exit: failing, privateInstall: [{ repo: "web" }], prompt: async () => undefined });
