@@ -198,6 +198,8 @@ export * from "./default-allow-domains.js";
 // L4-NETG: the sandbox-side registry deny list and the worker sandbox egress setting. Additive.
 export * from "./sandbox-deny-domains.js";
 export * from "./worker-sandbox-egress.js";
+// NETWORK-B slice 2: the per-invocation egress policy (open while getting ready, restricted otherwise) and its block list. Additive.
+export * from "./egress-policy.js";
 export * from "./refusal-words.js";
 export * from "./agent-sessions-node.js";
 export * from "./chains.js";

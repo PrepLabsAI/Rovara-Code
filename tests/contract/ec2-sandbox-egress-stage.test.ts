@@ -177,7 +177,7 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     expect(create).toContain("--pids-limit 512 --memory 512m");
     expect(create).not.toMatch(/--network host|--privileged|--cap-add|docker\.sock|--publish|-p /u);
     const config = JSON.parse(/ROVARA_GW_CONFIG=(\{.*?\}\}) --entrypoint/u.exec(create)![1]!) as { mode: string; sandboxDenied: string[]; nets: Record<string, string> };
-    expect(config).toEqual({ mode: "host", sandboxDenied: [...SANDBOX_REGISTRY_DENY], sandboxDeniedS3: [...SANDBOX_S3_DENY], projectAllowFile: join(h.dir, "egress-allow", "project-allow.json"), proxy: { port: 3128, peer: "172.28.251.1/32" }, nets: { sandbox: "172.28.250.0/24", external: "172.28.251.0/24" } });
+    expect(config).toEqual({ mode: "host", sandboxDenied: [...SANDBOX_REGISTRY_DENY], sandboxDeniedS3: [...SANDBOX_S3_DENY], policyFile: join(h.dir, "egress-allow", "egress-policy.json"), proxy: { port: 3128, peer: "172.28.251.1/32" }, nets: { sandbox: "172.28.250.0/24", external: "172.28.251.0/24" } });
     expect(create).toContain(`--entrypoint /usr/local/bin/node ${WORKER_IMAGE} -e "use strict";`);
     const connect = log.indexOf("docker network connect --ip 172.28.250.2 rovara-snet rovara-egw");
     expect(connect).toBeGreaterThan(log.findIndex((line) => line.startsWith("docker create")));

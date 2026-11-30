@@ -294,7 +294,7 @@ describe("host mode: S3 denied to sandboxes, lifted host by host", () => {
     "mybucket--usw2-az1--x-s3.s3express-usw2-az1.us-west-2.amazonaws.com", "s3express-control.us-west-2.amazonaws.com", "s3tables.us-west-2.amazonaws.com", "s3.dualstack.us-west-2.api.aws", "mybucket.s3.dualstack.us-west-2.api.aws", "s3vectors.us-west-2.api.aws",
   ];
   const NOT_S3 = ["dynamodb.us-west-2.amazonaws.com", "sts.us-west-2.amazonaws.com", "bedrock-runtime.us-east-1.amazonaws.com", "sqs.us-west-2.amazonaws.com", "registry.npmjs.org", "github.com", "mys3.example.com", "s3.example.com", "amazonaws.com", "s3x.amazonaws.com", "files.pythonhosted.org", "ecs.us-west-2.amazonaws.com"];
-  const config = (file?: string) => ({ ...HOST_CONFIG, sandboxDeniedS3: SANDBOX_S3_DENY, ...(file === undefined ? {} : { projectAllowFile: file }) });
+  const config = (file?: string) => ({ ...HOST_CONFIG, sandboxDeniedS3: SANDBOX_S3_DENY, ...(file === undefined ? {} : { policyFile: file }) });
   const folder = async () => { const d = await mkdtemp(join(tmpdir(), "gw-allow-")); scratch.push(d); return d; };
 
   it("denies every S3 name form to a sandbox, keeps non-S3 AWS names, and never denies the worker role (the host)", async () => {
@@ -312,8 +312,8 @@ describe("host mode: S3 denied to sandboxes, lifted host by host", () => {
 
   it("lifts exactly the hosts in the project file: a lifted host passes, its neighbours and every other S3 name stay denied, a registry is never lifted", async () => {
     const dir = await folder();
-    const file = join(dir, "project-allow.json");
-    writeFileSync(file, JSON.stringify({ hosts: ["mybucket.s3.us-west-2.amazonaws.com", "ghcr.io", "registry-1.docker.io", "*.s3.us-west-2.amazonaws.com", "UPPER.s3.us-west-2.amazonaws.com", "1.2.3.4", "s3.us-west-2.amazonaws.com"] }));
+    const file = join(dir, "egress-policy.json");
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "restricted", hosts: ["mybucket.s3.us-west-2.amazonaws.com", "ghcr.io", "registry-1.docker.io", "*.s3.us-west-2.amazonaws.com", "UPPER.s3.us-west-2.amazonaws.com", "1.2.3.4", "s3.us-west-2.amazonaws.com"] }));
     const gateway = await load(config(file));
     expect(gateway.hostAllowed("mybucket.s3.us-west-2.amazonaws.com", "sandbox")).toBe(true);
     expect(gateway.hostAllowed("s3.us-west-2.amazonaws.com", "sandbox")).toBe(true);
@@ -328,9 +328,10 @@ describe("host mode: S3 denied to sandboxes, lifted host by host", () => {
     const attempts: Array<[string, (file: string) => void]> = [
       ["missing", () => undefined],
       ["not json", (file) => writeFileSync(file, "{nope")],
-      ["wrong shape", (file) => writeFileSync(file, JSON.stringify({ hosts: "mybucket.s3.us-west-2.amazonaws.com" }))],
-      ["too large", (file) => writeFileSync(file, JSON.stringify({ hosts: ["mybucket.s3.us-west-2.amazonaws.com"], pad: "x".repeat(20000) }))],
-      ["a link", (file) => { writeFileSync(`${file}.real`, JSON.stringify({ hosts: ["mybucket.s3.us-west-2.amazonaws.com"] })); symlinkSync(`${file}.real`, file); }],
+      ["wrong shape", (file) => writeFileSync(file, JSON.stringify({ version: 1, phase: "restricted", hosts: "mybucket.s3.us-west-2.amazonaws.com" }))],
+      ["too large", (file) => writeFileSync(file, JSON.stringify({ version: 1, phase: "restricted", hosts: ["mybucket.s3.us-west-2.amazonaws.com"], pad: "x".repeat(20000) }))],
+      ["the old file shape (no version)", (file) => writeFileSync(file, JSON.stringify({ hosts: ["mybucket.s3.us-west-2.amazonaws.com"] }))],
+      ["a link", (file) => { writeFileSync(`${file}.real`, JSON.stringify({ version: 1, phase: "restricted", hosts: ["mybucket.s3.us-west-2.amazonaws.com"] })); symlinkSync(`${file}.real`, file); }],
     ];
     let n = 0;
     for (const [label, make] of attempts) {
@@ -343,16 +344,15 @@ describe("host mode: S3 denied to sandboxes, lifted host by host", () => {
     expect(asDirectory.hostAllowed("mybucket.s3.us-west-2.amazonaws.com", "sandbox")).toBe(false);
   });
 
-  it("a host removed from the file is denied again once the gateway rereads it (at most a second later), and the name server follows", async () => {
+  it("a host removed from the file is denied again on the very next decision (the file is read every time), and the name server follows", async () => {
     const dir = await folder();
-    const file = join(dir, "project-allow.json");
-    writeFileSync(file, JSON.stringify({ hosts: ["mybucket.s3.us-west-2.amazonaws.com"] }));
+    const file = join(dir, "egress-policy.json");
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "restricted", hosts: ["mybucket.s3.us-west-2.amazonaws.com"] }));
     hostResolver({ "mybucket.s3.us-west-2.amazonaws.com": ["52.92.0.1"] });
     const { udp } = await startHost(config(file));
     expect(rcode((await ask(udp, query("mybucket.s3.us-west-2.amazonaws.com")))!)).toBe(0);
     expect(rcode((await ask(udp, query("other.s3.us-west-2.amazonaws.com")))!)).toBe(3);
-    writeFileSync(file, JSON.stringify({ hosts: [] }));
-    await settle(1200);
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "restricted", hosts: [] }));
     expect(rcode((await ask(udp, query("mybucket.s3.us-west-2.amazonaws.com")))!)).toBe(3);
   });
 });

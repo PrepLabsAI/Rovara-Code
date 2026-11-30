@@ -36,7 +36,7 @@ import { EVAL_FILES_FEATURE, EvalFilesPayloadSchema } from "./eval-files.js";
 import { SETUP_RECIPES_FEATURE, SETUP_RECIPE_OFFERS_MAX, SetupRecipeOfferSchema } from "./setup-recipe.js";
 import { PrepareMetaSchema } from "./meta-project.js";
 import { PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PrepareRegistriesSchema } from "./project-registries.js";
-import { PREPARE_EGRESS_S3_FEATURE } from "./worker-sandbox-egress.js";
+import { EGRESS_POLICY_FEATURE, EgressPolicySchema } from "./egress-policy.js";
 import { PREPARE_SAVED_ENV_FEATURE, PrepareSavedEnvSchema } from "./saved-env-image.js";
 import { PREPARE_SAVED_ENV_BUILD_FEATURE, PrepareSavedEnvBuildSchema } from "./saved-env-build.js";
 import { WORKER_CREDENTIAL_KINDS_FEATURE } from "./plugins/code-host.js";
@@ -90,7 +90,7 @@ export const EvalGatewayOriginSchema = z.string().max(512).refine((raw) => {
   return url.protocol === "https:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && raw === url.origin;
 }, "the eval gateway address must be an https origin");
 
-export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PREPARE_EGRESS_S3_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
+export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, EGRESS_POLICY_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
   NIGHTLY_RUN_FEATURE, STANDING_INSTRUCTIONS_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, ROVARA_SKILLS_FEATURE, CANCEL_REASON_FEATURE] as const;
 export type WorkerInvocationFeature = (typeof WORKER_INVOCATION_FEATURES)[number] | "project.setupSmoke";
 /** An agent step's payload (`agentStep`) goes only to a worker that lists this; the agent kind also needs AGENT_RUN_FEATURE. */
@@ -356,6 +356,9 @@ const InvocationBaseSchema = z.object({
   callbackCapability: z.string().min(32).max(8_192),
 });
 
+/** NETWORK-B slice 2: what this machine's egress gate lets a sandbox reach while this invocation runs (phase and the project's own addresses), written by the worker before any agent command and withdrawn when it ends. Sent on every invocation that runs code, only to a worker that lists `invocation.egressPolicy.v1`; absent = closed, no project addresses. */
+const EGRESS_POLICY_SCHEMA_FIELD = EgressPolicySchema.optional();
+
 export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
   InvocationBaseSchema.extend({
     kind: z.literal("project-setup-smoke"),
@@ -393,8 +396,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
       registries: PrepareRegistriesSchema.optional(),
       /** REGISTRY-WIRE: set on a task's own best-effort start when the broker could not read the company's package token settings and so sent no company registries. The worker then says that, not "no package token". Sent only to a worker that lists `prepare.registries.withheld.v1`. */
       registriesWithheld: z.literal(true).optional(),
-      /** L4-NETG follow-up (DEC 254zzz90): the exact S3 hosts of the project's allowed websites, published for the worker host's egress gateway (only on a gateway-mode worker). Sent only to a worker that lists `prepare.egressS3.v1`, and only when not empty. */
-      egressS3Allow: z.array(z.string().max(253)).max(50).optional(),
+      egressPolicy: EGRESS_POLICY_SCHEMA_FIELD,
       /** Saved environments (SH25, switch `sv`): the project's saved image to start from (digest, a one-repository pull login, the revision the task is pinned to). Informational: a worker that does not list `prepare.savedEnv.v1` is sent no field and sets up fresh. */
       savedEnv: PrepareSavedEnvSchema.optional(),
       /** P1: the default-branch head the broker read for each repository of a setup run; the worker refuses the preparation if its own resolution differs. Sent only to a worker that lists `prepare.pins.v1`. */
@@ -638,6 +640,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
          * deployed install refuses the step to an older worker at dispatch).
          */
         usageCheckpoints: z.literal(true).optional(),
+        egressPolicy: EGRESS_POLICY_SCHEMA_FIELD,
         /**
          * TE-H1 browser evidence (DEC 241): this verification run also starts the project's app in its sandbox and photographs the changed pages before and after (the recipe is the owner's, kept in Rovara's settings, never in the
          * repository). Verification mode only, with `evidenceCapture`. Sent only to a worker whose /ping lists "task.browserEvidence.v1" (and "task.browserEvidenceVideo.v1" when the recipe has `video`); NEVER dropped: an older worker is refused the step cleanly, because its strict parse would refuse the field.
@@ -824,6 +827,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
         publicationMode: z.enum(["COMMITTED_HEAD", "CHECKED_TREE"]).optional(),
         /** Digest of the immutable workflow publication context, copied into the signed worker claims. */
         publicationContextDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+        egressPolicy: EGRESS_POLICY_SCHEMA_FIELD,
         /** The exact committed HEAD whose tree was checked and reviewed. */
         candidateCommitSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
         /**
@@ -881,6 +885,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
     payload: z
       .object({
         action: z.enum(["append", "sync"]),
+        egressPolicy: EGRESS_POLICY_SCHEMA_FIELD,
         project: StoredProjectDefinitionSchema,
         repository: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
         pullRequestNumber: z.number().int().positive(),

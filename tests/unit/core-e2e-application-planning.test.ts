@@ -280,7 +280,7 @@ describe("the core's planning runs negotiate the application plan", () => {
   it("a project without an e2e policy: the PLAN run is exactly what it was (structured, no version, no extra feature)", async () => {
     const p = await planning({ policy: false });
     const invocation = p.last();
-    expect(Object.keys(read(invocation)).sort()).toEqual(["conversationId", "planFormat", "prompt", "workflowMode"]);
+    expect(Object.keys(read(invocation)).sort()).toEqual(["conversationId", "egressPolicy", "planFormat", "prompt", "workflowMode"]); // egressPolicy: every invocation that runs code carries its machine's network policy (NETWORK-B), nothing e2e
     const operation = (await p.operations()).find((entry) => entry.id === invocation.operationId)!;
     expect(operation.dispatch.requires).toEqual(["task.workflowMode", "task.structuredPlans"]);
     // Nothing offered the version, so the broker still refuses a v2 plan from this run.

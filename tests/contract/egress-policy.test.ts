@@ -1,0 +1,115 @@
+// NETWORK-B slice 2: the per-invocation egress policy as pure data: the block list (cloud metadata and AI providers), the project's hosts as the broker computes them, what the worker and the gateway make of a file they cannot trust,
+// and the typed reference of the gateway's name judgement.
+import { describe, expect, it } from "vitest";
+import {
+  EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, RESTRICTED_NO_HOSTS, aiProviderBlock, effectiveEgress, effectiveHosts, egressJudge, isBlockedAddress, isOpenBlockedName,
+  normalizeEgressPolicy, parsePolicyFile, policyFileOf, projectCovers, type EgressPolicy,
+} from "../../packages/contracts/src/egress-policy.js";
+import { builtinModelCatalog } from "../../packages/contracts/src/model-catalog-rows.js";
+
+const NOW = 1_800_000_000_000;
+const OPEN: EgressPolicy = { phase: "open", hosts: [] };
+
+describe("the open block list", () => {
+  it("covers cloud metadata by name and every metadata address in any spelling", () => {
+    for (const name of ["metadata.google.internal", "metadata.goog", "x.metadata.goog", "instance-data.ec2.internal", "metadata.tencentyun.com"]) expect(isOpenBlockedName(name), name).toBe(true);
+    for (const address of ["169.254.169.254", "169.254.170.2", "169.254.170.23", "fd00:ec2::254", "FD00:EC2::254", "::ffff:169.254.169.254", "100.100.100.200", "192.0.0.192"]) expect(isBlockedAddress(address), address).toBe(true);
+    for (const address of ["10.0.0.1", "127.0.0.1", "172.16.0.1", "192.168.1.1", "0.0.0.0", "224.0.0.1", "::1", "2001:db8::1", "not an address", "1.2.3", "256.1.1.1"]) expect(isBlockedAddress(address), address).toBe(true);
+    for (const address of ["8.8.8.8", "140.82.112.3", "151.101.1.1"]) expect(isBlockedAddress(address), address).toBe(false);
+  });
+
+  it("covers every host of every row of the model catalog, and the suffixes, so a catalog row cannot exist without a block entry", () => {
+    for (const row of builtinModelCatalog().rows) {
+      for (const host of row.hosts) expect(isOpenBlockedName(host), host).toBe(true);
+      for (const suffix of row.hostSuffixes) expect(isOpenBlockedName(`resource.${suffix}`), suffix).toBe(true);
+    }
+    expect(aiProviderBlock()).toEqual([...new Set(aiProviderBlock())].sort());
+  });
+
+  it("covers the AI providers every installation knows, and Bedrock in every region, and leaves ordinary and shared hosts alone", () => {
+    for (const name of ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "us-central1-aiplatform.googleapis.com", "openrouter.ai", "api.mistral.ai", "bedrock-runtime.us-east-1.amazonaws.com", "bedrock-runtime.eu-west-3.amazonaws.com", "bedrock-agent-runtime.us-west-2.amazonaws.com", "myres.openai.azure.com", "chatgpt.com"]) expect(isOpenBlockedName(name), name).toBe(true);
+    for (const name of ["registry.npmjs.org", "github.com", "storage.googleapis.com", "oauth2.googleapis.com", "sts.googleapis.com", "example.com", "s3.us-east-1.amazonaws.com", "docs.openai.com", "openai.azure.com"]) expect(isOpenBlockedName(name), name).toBe(false);
+    expect(EGRESS_OPEN_BLOCK.length).toBeGreaterThan(40);
+  });
+
+  it("the resolvers are two fixed public addresses with the name their certificate carries, on the standard path", () => {
+    expect(EGRESS_DOH_UPSTREAMS).toEqual([{ address: "1.1.1.1", name: "cloudflare-dns.com", path: "/dns-query" }, { address: "9.9.9.9", name: "dns.quad9.net", path: "/dns-query" }]);
+    for (const upstream of EGRESS_DOH_UPSTREAMS) expect(isBlockedAddress(upstream.address)).toBe(false);
+    expect(METADATA_ADDRESS_BLOCK).toContain("169.254.169.254");
+  });
+});
+
+describe("the project's hosts as the broker puts them in a policy", () => {
+  it("keeps exact hosts and `*.base` entries, lower-cased, sorted, without duplicates", () => {
+    expect(effectiveHosts(["B.Example.com", "a.example.org", "*.cdn.example.net", "a.example.org"])).toEqual(["*.cdn.example.net", "a.example.org", "b.example.com"]);
+    expect(effectiveHosts(undefined)).toEqual([]);
+  });
+
+  it("drops what is not a host, a public suffix, a wildcard over one, an address, a model host, a metadata name", () => {
+    const dropped = ["*", "*.*", "*.com", "com", "co.uk", "*.co.uk", "a*.example.com", "x.*.example.com", "10.0.0.1", "169.254.169.254", "localhost", "https://example.com", "example.com:443", "api.openai.com", "*.openai.azure.com", "openrouter.ai", "metadata.google.internal", "*.metadata.goog", "bedrock-runtime.us-east-1.amazonaws.com", ""];
+    expect(effectiveHosts(dropped)).toEqual([]);
+  });
+
+  it("keeps an S3 name only as an exact BUCKET host: a bare S3 service host and every wildcard over S3 are dropped", () => {
+    expect(effectiveHosts(["assets.s3.us-east-2.amazonaws.com", "s3.us-east-2.amazonaws.com", "*.s3.us-east-2.amazonaws.com", "*.s3.amazonaws.com", "s3.amazonaws.com"])).toEqual(["assets.s3.us-east-2.amazonaws.com"]);
+  });
+
+  it("holds at most EGRESS_POLICY_HOSTS_MAX", () => {
+    expect(effectiveHosts(Array.from({ length: 300 }, (_, index) => `host${String(index)}.example.com`)).length).toBe(EGRESS_POLICY_HOSTS_MAX);
+  });
+
+  it("effectiveEgress is the phase and those hosts", () => {
+    expect(effectiveEgress({ phase: "restricted", projectHosts: ["a.example.org", "api.openai.com"] })).toEqual({ phase: "restricted", hosts: ["a.example.org"] });
+    expect(effectiveEgress({ phase: "open", projectHosts: undefined })).toEqual({ phase: "open", hosts: [] });
+  });
+});
+
+describe("what a worker and a gateway make of a policy they cannot trust", () => {
+  it("normalizes anything unreadable to closed with no project hosts", () => {
+    for (const value of [undefined, null, 7, "open", [], {}, { phase: "open" }, { phase: "wide open", hosts: [] }, { phase: "open", hosts: "a.example.org" }]) expect(normalizeEgressPolicy(value), String(JSON.stringify(value))).toEqual(RESTRICTED_NO_HOSTS);
+    expect(normalizeEgressPolicy({ phase: "restricted", hosts: ["a.example.org", "api.openai.com", 5] })).toEqual({ phase: "restricted", hosts: ["a.example.org"] });
+  });
+
+  it("an open policy file carries its own end; anything else about the file reads as closed", () => {
+    expect(policyFileOf(OPEN, NOW)).toEqual({ version: 1, phase: "open", hosts: [], notAfter: NOW + EGRESS_OPEN_MAX_MS });
+    expect(policyFileOf({ phase: "restricted", hosts: ["a.example.org"] }, NOW)).toEqual({ version: 1, phase: "restricted", hosts: ["a.example.org"] });
+    const text = (value: unknown): string => JSON.stringify(value);
+    expect(parsePolicyFile(text(policyFileOf(OPEN, NOW)), NOW + 1000)).toEqual(OPEN);
+    expect(parsePolicyFile(text(policyFileOf(OPEN, NOW)), NOW + EGRESS_OPEN_MAX_MS + 1)).toEqual(RESTRICTED_NO_HOSTS);
+    for (const bad of ["", "{nope", "[]", "null", text({ phase: "open", hosts: [], notAfter: NOW + 1000 }), text({ version: 2, phase: "open", hosts: [], notAfter: NOW + 1000 }), text({ version: 1, phase: "open", hosts: [] }),
+      text({ version: 1, phase: "open", hosts: [], notAfter: NOW + 10 * EGRESS_OPEN_MAX_MS }), text({ version: 1, phase: "open", hosts: [], notAfter: "soon" }), "x".repeat(20_000)]) expect(parsePolicyFile(bad, NOW), bad.slice(0, 30)).toEqual(RESTRICTED_NO_HOSTS);
+    // An open policy past its end keeps the project's hosts: it falls back to restricted, not to nothing.
+    expect(parsePolicyFile(text({ version: 1, phase: "open", hosts: ["a.example.org"], notAfter: NOW - 1 }), NOW)).toEqual({ phase: "restricted", hosts: ["a.example.org"] });
+  });
+});
+
+describe("the typed reference of the gateway's judgement (a sandbox's name, before any lookup)", () => {
+  const restricted: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org", "*.corp-cdn.example.net", "assets.s3.us-east-2.amazonaws.com"] };
+
+  it("open: every plain public name except the block list; looked up by the gateway itself", () => {
+    expect(egressJudge(OPEN, "anything.example.com")).toEqual({ allowed: true, route: "doh", kind: "open" });
+    expect(egressJudge(OPEN, "ghcr.io")).toMatchObject({ allowed: true });
+    expect(egressJudge(OPEN, "bucket.s3.us-east-2.amazonaws.com")).toMatchObject({ allowed: true });
+    for (const host of ["api.openai.com", "metadata.google.internal", "bedrock-runtime.us-east-1.amazonaws.com", "127.0.0.1", "169.254.169.254", "localhost", "a_b.example.com"]) expect(egressJudge(OPEN, host).allowed, host).toBe(false);
+  });
+
+  it("restricted: the base list is left to the host's resolver, the project's hosts go to the gateway's own, the registries and S3 stay denied", () => {
+    expect(egressJudge(restricted, "registry.npmjs.org")).toEqual({ allowed: true, route: "host", kind: "base" });
+    expect(egressJudge(restricted, "tools.example.org")).toEqual({ allowed: true, route: "doh", kind: "project" });
+    expect(egressJudge(restricted, "a.corp-cdn.example.net")).toEqual({ allowed: true, route: "doh", kind: "project" });
+    expect(egressJudge(restricted, "a.b.corp-cdn.example.net")).toMatchObject({ kind: "project" });
+    // A wildcard is subdomains only, never the bare domain (which is then just a name for the host's resolver).
+    expect(egressJudge(restricted, "corp-cdn.example.net")).toEqual({ allowed: true, route: "host", kind: "base" });
+    expect(egressJudge(restricted, "assets.s3.us-east-2.amazonaws.com")).toMatchObject({ allowed: true, kind: "project" });
+    for (const host of ["other.s3.us-east-2.amazonaws.com", "s3.us-east-2.amazonaws.com", "ghcr.io", "registry-1.docker.io", "api.ecr.us-east-1.amazonaws.com", "123456789012.dkr.ecr.us-west-2.amazonaws.com", "10.0.0.1"]) expect(egressJudge(restricted, host).allowed, host).toBe(false);
+    // The registries are never lifted by a project list.
+    expect(egressJudge({ phase: "restricted", hosts: ["ghcr.io"] }, "ghcr.io").allowed).toBe(false);
+  });
+
+  it("projectCovers is subdomains only for a wildcard and exact otherwise", () => {
+    expect(projectCovers(["*.example.org"], "a.example.org")).toBe(true);
+    expect(projectCovers(["*.example.org"], "example.org")).toBe(false);
+    expect(projectCovers(["*.example.org"], "notexample.org")).toBe(false);
+    expect(projectCovers(["example.org"], "a.example.org")).toBe(false);
+  });
+});

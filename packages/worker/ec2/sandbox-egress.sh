@@ -34,10 +34,10 @@ readonly SE_OUTER_BRIDGE=rvx0
 readonly SE_OUTER_SUBNET=172.28.251.0/24
 readonly SE_OUTER_IP=172.28.251.2
 readonly SE_NODE=/usr/local/bin/node
-# Where the worker (never a sandbox: no sandbox mounts this folder, and it is not under the workspace) publishes the exact S3 hosts the project's allowed websites lifted from the sandbox S3 deny, at every prepare. Owned by the worker's user,
-# read-only in the gateway. On the root volume, so a stop and start keeps it; the restore unit makes the folder again before the gateway starts. A missing or unreadable file means no lift (the S3 stays denied).
+# Where the worker (never a sandbox: no sandbox mounts this folder, and it is not under the workspace) publishes the machine's egress policy (NETWORK-B slice 2: phase open or restricted, and the project's own addresses, which include the exact S3 hosts lifted from the sandbox S3 deny) at the start of every invocation that runs code and withdraws it at the end. Owned by the worker's user,
+# read-only in the gateway. On the root volume, so a stop and start keeps it; the restore unit makes the folder again before the gateway starts. A missing or unreadable file means restricted with no project addresses (the S3 stays denied).
 readonly SE_ALLOW_DIR=/var/lib/rovara-egress
-readonly SE_ALLOW_FILE=/var/lib/rovara-egress/project-allow.json
+readonly SE_ALLOW_FILE=/var/lib/rovara-egress/egress-policy.json
 readonly SE_PROGRAM_BYTES_MIN=20000
 
 readonly SE_FIREWALL=/usr/local/libexec/rovara-container-firewall
@@ -342,12 +342,12 @@ se_name_list() {
   ((count >= min)) || return 1
   printf '%s' "$list"
 }
-# The gateway's configuration: host mode, its two networks, the hard deny list (registries), the S3 deny list (lifted host by host from the project file) and where that file is.
+# The gateway's configuration: host mode, its two networks, the hard deny list (registries), the S3 deny list (lifted host by host from the policy file) and where that file is. The open block list and the DoH resolvers are in the program text itself.
 se_config() {
   local hard soft
   hard=$(se_denied_names | se_name_list 10) || return 1
   soft=$(se_denied_s3_names | se_name_list 10) || return 1
-  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"projectAllowFile":"%s","proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
+  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"policyFile":"%s","proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
 }
 # The folder for the project file: the worker's user owns it (the worker container writes it), nothing else can.
 se_allow_dir() { install -d -o 1000 -g 1000 -m 0700 "$SE_ALLOW_DIR"; }

@@ -1,0 +1,424 @@
+// NETWORK-B slice 2: the egress gateway's per-invocation policy, on the real program (loaded as a library, the same text the container runs). Nothing leaves this machine: the host resolver, the DNS-over-HTTPS requests and the
+// connections out are replaced here.
+import { createRequire } from "node:module";
+import dns from "node:dns";
+import https from "node:https";
+import net, { connect as netConnect, createServer as createNetServer, type Server } from "node:net";
+import { createSocket, type Socket as DgramSocket } from "node:dgram";
+import type { AddressInfo } from "node:net";
+import { connect as tlsConnect } from "node:tls";
+import { Duplex, Readable } from "node:stream";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { EGRESS_GATEWAY_SOURCE } from "../../packages/contracts/src/egress-gateway-source.js";
+import { SANDBOX_REGISTRY_DENY, SANDBOX_S3_DENY } from "../../packages/contracts/src/sandbox-deny-domains.js";
+import { EGRESS_DOH_UPSTREAMS, EGRESS_OPEN_MAX_MS, egressJudge, policyFileOf, type EgressPolicy } from "../../packages/contracts/src/egress-policy.js";
+
+const scratch: string[] = [];
+const cleanup: Array<() => Promise<void> | void> = [];
+afterAll(async () => { while (scratch.length > 0) await rm(scratch.pop()!, { recursive: true, force: true }); });
+afterEach(async () => { while (cleanup.length > 0) await cleanup.pop()!(); });
+
+type Verdict = { allowed: boolean; route?: string; kind?: string };
+interface Started { role: string; dns: { udp: DgramSocket; tcp: Server }; tls: Server; plain: Server }
+interface Gateway {
+  hostAllowed(host: string, role?: string): boolean;
+  judge(host: string): Verdict;
+  currentPolicy(): { phase: string; hosts: string[] };
+  parseDnsAnswer(message: Buffer, id: Buffer, host: string): { addresses: string[]; names: string[] };
+  resolvePublic(host: string, route: string): Promise<string[]>;
+  blockedAddress(address: string): boolean;
+  sweep(): void;
+  main(): Started[];
+}
+const NOW = Date.now();
+const baseConfig = (file: string, extra: Record<string, unknown> = {}) => ({ mode: "host", sandboxDenied: SANDBOX_REGISTRY_DENY, sandboxDeniedS3: SANDBOX_S3_DENY, policyFile: file, nets: { sandbox: "127.0.0.0/8", external: "10.9.9.0/24" }, ...extra });
+
+async function load(config: Record<string, unknown>, environment: Record<string, string> = {}): Promise<Gateway> {
+  const directory = await mkdtemp(join(tmpdir(), "gw-policy-"));
+  scratch.push(directory);
+  const file = join(directory, "program.cjs");
+  await writeFile(file, EGRESS_GATEWAY_SOURCE);
+  const saved = { ...process.env };
+  const keys = ["ROVARA_GW_CONFIG", "ROVARA_GW_LIBRARY", "ROVARA_GW_TLS_PORT", "ROVARA_GW_PLAIN_PORT", "ROVARA_GW_DNS_PORT", "ROVARA_GW_TEST_ADDRESSES", ...Object.keys(environment)];
+  Object.assign(process.env, { ROVARA_GW_CONFIG: JSON.stringify(config), ROVARA_GW_LIBRARY: "1", ROVARA_GW_TLS_PORT: "0", ROVARA_GW_PLAIN_PORT: "0", ROVARA_GW_DNS_PORT: "0", ...environment });
+  try {
+    return createRequire(import.meta.url)(file) as Gateway;
+  } finally {
+    for (const key of keys) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
+}
+const folder = async (): Promise<string> => { const d = await mkdtemp(join(tmpdir(), "gw-policy-file-")); scratch.push(d); return d; };
+const writePolicy = (file: string, policy: EgressPolicy, now = Date.now()): void => writeFileSync(file, JSON.stringify(policyFileOf(policy, now)));
+
+/** The host resolver, replaced: `answers` maps a name to its addresses, any other name is NXDOMAIN. Returns every name asked. */
+function hostResolver(answers: Record<string, string[]>): string[] {
+  const asked: string[] = [];
+  const original = dns.promises.lookup;
+  (dns.promises as { lookup: unknown }).lookup = async (name: string) => {
+    asked.push(String(name).toLowerCase());
+    const found = answers[String(name).toLowerCase()];
+    if (found === undefined) throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
+    return found.map((address) => ({ address, family: 4 }));
+  };
+  cleanup.push(() => { (dns.promises as { lookup: unknown }).lookup = original; });
+  return asked;
+}
+
+// ---- the DoH resolvers, replaced
+interface Doh { a?: string[]; cname?: string; nx?: boolean; fail?: boolean; wrongId?: boolean; status?: number }
+const labelsOf = (name: string): Buffer => Buffer.concat([...name.split(".").map((label) => Buffer.concat([Buffer.from([label.length]), Buffer.from(label)])), Buffer.from([0])]);
+function questionOf(message: Buffer): { name: string; end: number } {
+  const labels: string[] = [];
+  let offset = 12;
+  while (message[offset] !== 0) { labels.push(message.toString("latin1", offset + 1, offset + 1 + message[offset]!)); offset += 1 + message[offset]!; }
+  return { name: labels.join("."), end: offset + 5 };
+}
+function dnsReply(request: Buffer, host: string, answer: Doh, table: Record<string, Doh>): Buffer {
+  const { end } = questionOf(request);
+  const records: Buffer[] = [];
+  const rr = (owner: Buffer, type: number, data: Buffer): Buffer => { const head = Buffer.alloc(10); head.writeUInt16BE(type, 0); head.writeUInt16BE(1, 2); head.writeUInt32BE(60, 4); head.writeUInt16BE(data.length, 8); return Buffer.concat([owner, head, data]); };
+  let owner: Buffer = Buffer.from([0xc0, 0x0c]); // the first owner is the question's own name, by pointer
+  let current = answer;
+  for (let hop = 0; hop < 4 && current.cname !== undefined; hop += 1) {
+    records.push(rr(owner, 5, labelsOf(current.cname)));
+    owner = labelsOf(current.cname);
+    current = table[current.cname] ?? {};
+  }
+  for (const address of current.a ?? []) records.push(rr(owner, 1, Buffer.from(address.split(".").map(Number))));
+  const header = Buffer.from(request.subarray(0, 12));
+  header.writeUInt16BE(0x8180 | (answer.nx === true ? 3 : 0), 2);
+  header.writeUInt16BE(records.length, 6);
+  const reply = Buffer.concat([header, request.subarray(12, end), ...(answer.nx === true ? [] : records)]);
+  if (answer.wrongId === true) reply[0] = reply[0]! ^ 0xff;
+  return reply;
+}
+function dohResolvers(table: Record<string, Doh>): Array<{ host: string; servername: string; path: string; name: string }> {
+  const calls: Array<{ host: string; servername: string; path: string; name: string }> = [];
+  const original = https.request;
+  (https as { request: unknown }).request = (options: { host: string; servername: string; path: string }, callback: (response: Readable & { statusCode: number }) => void) => {
+    const request = new EventEmitter() as EventEmitter & { end(message: Buffer): void; destroy(error?: Error): void };
+    request.destroy = (error?: Error) => { if (error) request.emit("error", error); };
+    request.end = (message: Buffer) => {
+      const asked = questionOf(message).name;
+      calls.push({ host: options.host, servername: options.servername, path: options.path, name: asked });
+      const answer = table[asked] ?? { nx: true };
+      setImmediate(() => {
+        if (answer.fail === true) { request.emit("error", new Error("no route")); return; }
+        const response = Readable.from([dnsReply(message, asked, answer, table)]) as Readable & { statusCode: number };
+        response.statusCode = answer.status ?? 200;
+        callback(response);
+      });
+    };
+    return request;
+  };
+  cleanup.push(() => { (https as { request: unknown }).request = original; });
+  return calls;
+}
+
+function query(name: string, type = 1): Buffer {
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0x4321, 0);
+  header.writeUInt16BE(0x0100, 2);
+  header.writeUInt16BE(1, 4);
+  const tail = Buffer.alloc(4);
+  tail.writeUInt16BE(type, 0);
+  tail.writeUInt16BE(1, 2);
+  return Buffer.concat([header, labelsOf(name), tail]);
+}
+const rcode = (reply: Buffer): number => reply.readUInt16BE(2) & 0xf;
+const answers = (reply: Buffer): number => reply.readUInt16BE(6);
+
+async function startHost(config: Record<string, unknown>) {
+  const gateway = await load(config, { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }) });
+  const started = gateway.main();
+  const one = started[0]!;
+  cleanup.push(async () => {
+    one.dns.udp.close();
+    one.dns.tcp.close();
+    one.tls.close();
+    one.plain.close();
+    (one.plain as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+  });
+  const listening = (server: Server): Promise<number> => new Promise((resolve) => { const done = (): void => resolve((server.address() as AddressInfo).port); if (server.listening) done(); else server.once("listening", done); });
+  const bound = (socket: DgramSocket): Promise<number> => new Promise((resolve) => { try { resolve(socket.address().port); } catch { socket.once("listening", () => resolve(socket.address().port)); } });
+  return { gateway, udp: await bound(one.dns.udp), tls: await listening(one.tls), plain: await listening(one.plain) };
+}
+function ask(port: number, message: Buffer): Promise<Buffer | undefined> {
+  return new Promise((resolve) => {
+    const socket = createSocket("udp4");
+    const timer = setTimeout(() => { socket.close(); resolve(undefined); }, 1500);
+    socket.on("message", (reply) => { clearTimeout(timer); socket.close(); resolve(reply); });
+    socket.send(message, port, "127.0.0.1");
+  });
+}
+const rcodeOf = async (port: number, name: string): Promise<number> => rcode((await ask(port, query(name)))!);
+const settle = (ms = 80): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+const RESTRICTED: EgressPolicy = { phase: "restricted", hosts: ["tools.example.org", "*.corp-cdn.example.net", "assets.s3.us-east-2.amazonaws.com"] };
+const OPEN: EgressPolicy = { phase: "open", hosts: [] };
+
+describe("the gateway's judgement mirrors the typed reference", () => {
+  const corpus = [
+    "registry.npmjs.org", "github.com", "tools.example.org", "x.tools.example.org", "a.corp-cdn.example.net", "a.b.corp-cdn.example.net", "corp-cdn.example.net", "assets.s3.us-east-2.amazonaws.com", "other.s3.us-east-2.amazonaws.com",
+    "s3.us-east-2.amazonaws.com", "x.s3.amazonaws.com", "ghcr.io", "registry-1.docker.io", "123456789012.dkr.ecr.us-west-2.amazonaws.com", "api.openai.com", "api.anthropic.com", "bedrock-runtime.us-west-2.amazonaws.com", "us-east5-aiplatform.googleapis.com",
+    "resource.openai.azure.com", "metadata.google.internal", "x.metadata.goog", "instance-data.ec2.internal", "unlisted.example.com", "storage.googleapis.com", "oauth2.googleapis.com", "1.1.1.1", "localhost", "a_b.example.com", "", "2130706433", "openai.azure.com",
+  ];
+  it.each<[string, EgressPolicy]>([
+    ["restricted with project hosts", RESTRICTED], ["restricted with none", { phase: "restricted", hosts: [] }], ["open", OPEN],
+  ])("%s: every name of the corpus gets the same verdict from the program and from egressJudge", async (_label, policy) => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, policy);
+    const gateway = await load(baseConfig(file));
+    for (const host of corpus) {
+      const typed = egressJudge(policy, host);
+      const live = gateway.judge(host);
+      expect(live.allowed, `${host} allowed`).toBe(typed.allowed);
+      if (typed.allowed) expect([live.route, live.kind], `${host} route`).toEqual([typed.route, typed.kind]);
+    }
+  });
+});
+
+describe("a file the gateway cannot trust is closed, with no project hosts", () => {
+  const OPEN_TEXT = (now: number) => JSON.stringify(policyFileOf(OPEN, now));
+  it.each<[string, (file: string) => void]>([
+    ["missing", () => undefined],
+    ["not JSON", (file) => writeFileSync(file, "{nope")],
+    ["wrong version", (file) => writeFileSync(file, JSON.stringify({ version: 2, phase: "open", hosts: [], notAfter: NOW + 60_000 }))],
+    ["open without an end", (file) => writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [] }))],
+    ["open past its end", (file) => writeFileSync(file, OPEN_TEXT(NOW - EGRESS_OPEN_MAX_MS - 1000))],
+    ["open with an end beyond the ceiling", (file) => writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [], notAfter: NOW + 10 * EGRESS_OPEN_MAX_MS }))],
+    ["an unknown phase", (file) => writeFileSync(file, JSON.stringify({ version: 1, phase: "wide-open", hosts: [] }))],
+    ["too large", (file) => writeFileSync(file, JSON.stringify({ version: 1, phase: "open", hosts: [], notAfter: NOW + 60_000, pad: "x".repeat(20_000) }))],
+    ["a link", (file) => { writeFileSync(`${file}.real`, OPEN_TEXT(NOW)); symlinkSync(`${file}.real`, file); }],
+  ])("%s", async (_label, make) => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    make(file);
+    const gateway = await load(baseConfig(file));
+    expect(gateway.currentPolicy()).toMatchObject({ phase: "restricted" });
+    expect(gateway.judge("anything.example.com")).toMatchObject({ allowed: true, route: "host", kind: "base" });
+    expect(gateway.hostAllowed("tools.example.org", "sandbox")).toBe(true); // a base name still goes to the host's resolver, which says no
+    expect(gateway.judge("tools.example.org").kind).toBe("base");
+    expect(gateway.judge("api.openai.com").allowed).toBe(true); // the base list is the host resolver's; the open block applies only in the open phase
+  });
+
+  it("a folder where the file should be, and a gateway with no policy file configured, are closed too", async () => {
+    const directory = await folder();
+    expect((await load(baseConfig(directory))).currentPolicy().phase).toBe("restricted");
+    expect((await load({ mode: "host", sandboxDenied: SANDBOX_REGISTRY_DENY, nets: { sandbox: "127.0.0.0/8", external: "10.9.9.0/24" } })).judge("tools.example.org")).toMatchObject({ kind: "base" });
+  });
+
+  it("the hosts of a file are only plain, lower-case names or `*.` and a plain name: the rest of the list is ignored, not the file", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writeFileSync(file, JSON.stringify({ version: 1, phase: "restricted", hosts: ["tools.example.org", "UPPER.example.org", "*", "*.*", "a*.example.org", "1.2.3.4", "*.example.com", 7, "x.*.example.org", "*.localhost"] }));
+    const gateway = await load(baseConfig(file));
+    expect(gateway.currentPolicy().hosts).toEqual(["tools.example.org", "*.example.com"]);
+  });
+
+  it("the worker role is not touched by the policy", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const gateway = await load(baseConfig(file));
+    expect(gateway.hostAllowed("ghcr.io", "worker")).toBe(true);
+    expect(gateway.hostAllowed("api.openai.com", "worker")).toBe(true);
+    expect(gateway.hostAllowed("ghcr.io", "sandbox")).toBe(true); // open: the registry deny does not apply to a sandbox
+    writePolicy(file, RESTRICTED);
+    expect(gateway.hostAllowed("ghcr.io", "sandbox")).toBe(false);
+    expect(gateway.hostAllowed("ghcr.io", "worker")).toBe(true);
+  });
+});
+
+describe("the name server follows the policy on the very next question", () => {
+  it("open: an unlisted name is answered through the gateway's own resolver while the host resolver would refuse it; metadata, AI providers and bad answers are NXDOMAIN", async () => {
+    const asked = hostResolver({});
+    const calls = dohResolvers({
+      "download.example.com": { a: ["93.184.216.34"] },
+      "to-metadata.example.com": { a: ["169.254.169.254"] },
+      "to-private.example.com": { a: ["10.1.2.3"] },
+      "mixed.example.com": { a: ["93.184.216.35", "10.1.2.3"] },
+      "alias.example.com": { cname: "api.openai.com" },
+      "api.openai.com": { a: ["104.18.1.1"] },
+      "nowhere.example.com": { nx: true },
+    });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const { udp } = await startHost(baseConfig(file));
+    const reply = (await ask(udp, query("download.example.com")))!;
+    expect(rcode(reply)).toBe(0);
+    expect(answers(reply)).toBe(1);
+    expect([...reply.subarray(reply.length - 4)]).toEqual([127, 0, 0, 1]);
+    for (const name of ["to-metadata.example.com", "to-private.example.com", "mixed.example.com", "alias.example.com", "nowhere.example.com"]) expect(await rcodeOf(udp, name), name).toBe(3);
+    for (const name of ["api.openai.com", "bedrock-runtime.us-east-1.amazonaws.com", "metadata.google.internal", "x.metadata.goog", "resource.openai.azure.com"]) expect(await rcodeOf(udp, name), name).toBe(3);
+    // The blocked names were never looked up anywhere: the policy refuses them first.
+    expect(calls.map((call) => call.name)).not.toContain("metadata.google.internal");
+    expect(calls.map((call) => call.name)).not.toContain("bedrock-runtime.us-east-1.amazonaws.com");
+    // Only the two fixed resolvers, by address, with the TLS name the certificate must carry.
+    expect(new Set(calls.map((call) => `${call.host}|${call.servername}|${call.path}`))).toEqual(new Set([`${EGRESS_DOH_UPSTREAMS[0]!.address}|${EGRESS_DOH_UPSTREAMS[0]!.name}|/dns-query`]));
+    expect(asked.filter((name) => name === "metadata.google.internal")).toEqual([]);
+  });
+
+  it("restricted: a project host and a wildcard subdomain go through the gateway's resolver, an unlisted name does not, and the base names are the host resolver's alone", async () => {
+    const asked = hostResolver({ "registry.npmjs.org": ["104.16.1.1"] });
+    const calls = dohResolvers({ "tools.example.org": { a: ["198.51.101.7"] }, "a.corp-cdn.example.net": { a: ["198.51.101.8"] }, "unlisted.example.com": { a: ["93.184.216.34"] }, "corp-cdn.example.net": { a: ["198.51.101.9"] } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, RESTRICTED);
+    const { udp } = await startHost(baseConfig(file));
+    expect(await rcodeOf(udp, "tools.example.org")).toBe(0);
+    expect(await rcodeOf(udp, "a.corp-cdn.example.net")).toBe(0);
+    expect(await rcodeOf(udp, "registry.npmjs.org")).toBe(0);
+    // Not on the list, not on the base list: the host resolver says no, and the gateway's own resolver is never asked (no way round the VPC firewall for an unlisted name).
+    expect(await rcodeOf(udp, "unlisted.example.com")).toBe(3);
+    // The bare domain of a wildcard is not covered.
+    expect(await rcodeOf(udp, "corp-cdn.example.net")).toBe(3);
+    expect(calls.map((call) => call.name).sort()).toEqual(["a.corp-cdn.example.net", "tools.example.org"]);
+    expect(asked).toContain("registry.npmjs.org");
+    expect(asked).not.toContain("tools.example.org");
+    // The registries stay refused whatever a project lists.
+    writePolicy(file, { phase: "restricted", hosts: ["ghcr.io"] });
+    expect(await rcodeOf(udp, "ghcr.io")).toBe(3);
+  });
+
+  it("the switch is immediate: the next question after the file changes is judged under the new policy, both ways", async () => {
+    hostResolver({});
+    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] }, "tools.example.org": { a: ["198.51.101.7"] } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const { udp } = await startHost(baseConfig(file));
+    expect(await rcodeOf(udp, "download.example.com")).toBe(0);
+    writePolicy(file, RESTRICTED);
+    expect(await rcodeOf(udp, "download.example.com")).toBe(3);
+    expect(await rcodeOf(udp, "tools.example.org")).toBe(0);
+    writePolicy(file, OPEN);
+    expect(await rcodeOf(udp, "download.example.com")).toBe(0);
+    writeFileSync(file, "garbage");
+    expect(await rcodeOf(udp, "download.example.com")).toBe(3);
+  });
+
+  it("a resolver that cannot be reached falls back to the host's resolver, which can only be stricter; a lying reply is refused", async () => {
+    const asked = hostResolver({ "base.example.com": ["93.184.216.40"] });
+    dohResolvers({ "base.example.com": { fail: true }, "wrong.example.com": { wrongId: true, a: ["93.184.216.41"] }, "bad.example.com": { status: 503 } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const { udp } = await startHost(baseConfig(file));
+    expect(await rcodeOf(udp, "base.example.com")).toBe(0);
+    expect(asked).toContain("base.example.com");
+    expect(await rcodeOf(udp, "wrong.example.com")).toBe(3);
+    expect(await rcodeOf(udp, "bad.example.com")).toBe(3);
+  });
+
+  it("without any resolver configured of its own the open phase still never opens metadata", async () => {
+    hostResolver({ "tricky.example.com": ["169.254.169.254"], "ok.example.com": ["93.184.216.34"] });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const { udp } = await startHost(baseConfig(file, { doh: [] }));
+    expect(await rcodeOf(udp, "tricky.example.com")).toBe(3);
+    expect(await rcodeOf(udp, "ok.example.com")).toBe(0);
+  });
+});
+
+describe("the DNS answer reader", () => {
+  it("follows only the alias chain that starts at the name asked, and names every step", async () => {
+    const gateway = await load(baseConfig("/nonexistent"));
+    const request = query("a.example.com");
+    const table: Record<string, Doh> = { "a.example.com": { cname: "b.example.net" }, "b.example.net": { a: ["93.184.216.34", "93.184.216.35"] } };
+    const reply = dnsReply(request, "a.example.com", table["a.example.com"]!, table);
+    expect(gateway.parseDnsAnswer(reply, request.subarray(0, 2), "a.example.com")).toEqual({ addresses: ["93.184.216.34", "93.184.216.35"], names: ["a.example.com", "b.example.net"] });
+    expect(() => gateway.parseDnsAnswer(reply, Buffer.from([0, 0]), "a.example.com")).toThrow("bad_answer");
+    expect(() => gateway.parseDnsAnswer(Buffer.from([1, 2, 3]), request.subarray(0, 2), "a.example.com")).toThrow("bad_answer");
+    const loop = Buffer.from(reply);
+    loop[loop.length - 1] = 0xff;
+    expect(() => gateway.parseDnsAnswer(loop.subarray(0, loop.length - 3), request.subarray(0, 2), "a.example.com")).toThrow();
+  });
+
+  it("refuses every metadata address in any spelling, and an address that is not public", async () => {
+    const gateway = await load(baseConfig("/nonexistent"));
+    for (const address of ["169.254.169.254", "169.254.170.2", "fd00:ec2::254", "::ffff:169.254.169.254", "100.100.100.200", "10.0.0.1", "127.0.0.1", "::1", "garbage"]) expect(gateway.blockedAddress(address), address).toBe(true);
+    for (const address of ["93.184.216.34", "8.8.8.8"]) expect(gateway.blockedAddress(address), address).toBe(false);
+  });
+});
+
+describe("a tunnel opened under the open phase does not outlive it", () => {
+  /** A TLS ClientHello for this server name. */
+  function helloFor(servername: string): Promise<Buffer> {
+    return new Promise((resolve) => {
+      const server = createNetServer((socket) => { socket.once("data", (data) => { resolve(data); socket.destroy(); server.close(); }); }).listen(0, "127.0.0.1", () => {
+        const client = tlsConnect({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, rejectUnauthorized: false, servername });
+        client.on("error", () => undefined);
+      });
+    });
+  }
+  /** Connections out are replaced by a socket that stays open and records where the gateway dialled. */
+  function fakeUpstream(): Array<{ host: string; port: number }> {
+    const dialed: Array<{ host: string; port: number }> = [];
+    const original = net.connect;
+    (net as { connect: unknown }).connect = (options: { host: string; port: number }, ...rest: unknown[]) => {
+      if (options.host === "127.0.0.1") return (original as (...args: unknown[]) => net.Socket)(options, ...rest);
+      dialed.push({ host: options.host, port: options.port });
+      class Fake extends Duplex { setTimeout(): this { return this; } override _read(): void { /* nothing to read */ } override _write(_chunk: unknown, _encoding: unknown, done: () => void): void { done(); } }
+      const fake = new Fake();
+      setImmediate(() => fake.emit("connect"));
+      return fake;
+    };
+    cleanup.push(() => { (net as { connect: unknown }).connect = original; });
+    return dialed;
+  }
+  const open = (port: number, hello: Buffer): Promise<{ socket: net.Socket; closed: Promise<number> }> => new Promise((resolve) => {
+    const started = Date.now();
+    const socket = netConnect({ host: "127.0.0.1", port }, () => socket.write(hello));
+    // The close is listened for from the start: a refusal closes the connection at once.
+    const closed = new Promise<number>((done) => { socket.on("close", () => { done(Date.now() - started); }); });
+    socket.on("error", () => undefined);
+    setTimeout(() => resolve({ socket, closed }), 200);
+  });
+
+  it("an open tunnel is cut within a second of the policy closing, a project host's tunnel survives it until it is no longer listed, a base name's is never judged", async () => {
+    hostResolver({ "registry.npmjs.org": ["104.16.1.1"] });
+    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] }, "tools.example.org": { a: ["198.51.101.7"] } });
+    const dialed = fakeUpstream();
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "open", hosts: ["tools.example.org"] });
+    const { tls } = await startHost(baseConfig(file));
+    const download = await open(tls, await helloFor("download.example.com"));
+    const tools = await open(tls, await helloFor("tools.example.org"));
+    expect(dialed.map((entry) => entry.host).sort()).toEqual(["198.51.101.7", "93.184.216.34"]);
+    expect([download.socket.destroyed, tools.socket.destroyed]).toEqual([false, false]);
+    writePolicy(file, { phase: "restricted", hosts: ["tools.example.org"] });
+    expect(await Promise.race([download.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
+    expect(download.socket.destroyed).toBe(true);
+    expect(tools.socket.destroyed).toBe(false);
+    // A base name opened under the restricted policy is the host resolver's alone: the policy never cuts it.
+    const base = await open(tls, await helloFor("registry.npmjs.org"));
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    expect(await Promise.race([tools.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
+    expect(base.socket.destroyed).toBe(false);
+    base.socket.destroy();
+  });
+
+  it("a new connection after the switch is refused at the hello, with nothing dialled", async () => {
+    hostResolver({});
+    dohResolvers({ "download.example.com": { a: ["93.184.216.34"] } });
+    const dialed = fakeUpstream();
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, RESTRICTED);
+    const { tls } = await startHost(baseConfig(file));
+    const refused = await open(tls, await helloFor("download.example.com"));
+    expect(await Promise.race([refused.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
+    expect(dialed).toEqual([]);
+  });
+});

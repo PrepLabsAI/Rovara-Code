@@ -5,7 +5,7 @@ import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type Conta
 import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
 import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
-import { publishEgressS3Allow } from "./sandbox-egress-allow.js";
+import { EgressPolicyKeeper, withEgressPolicy } from "./sandbox-egress-policy.js";
 import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
 import { createRegistryCredentialProvider } from "./registry-credentials.js";
@@ -111,6 +111,9 @@ if (taskShellSelection().kind === "sandbox") {
 }
 // TF12 (M3): worker scratch (throwaway Git, the credential folder) must be made outside the workspace volume. Found out once, here: the answer is on /ping, and a worker that cannot refuses every
 // task with the reason, instead of failing in the middle of the first Git operation.
+// NETWORK-B slice 2: the machine's egress gate starts closed whatever an earlier worker left in its policy file (a gateway-mode EC2 worker only; nothing runs yet).
+const egressPolicy = new EgressPolicyKeeper({ onDiagnostic: (event) => { console.log(JSON.stringify({ component: "worker", event })); } });
+console.log(JSON.stringify({ component: "worker", event: "egress.policy.boot", result: await egressPolicy.reset() }));
 const workerScratch = await checkWorkerScratch();
 console.log(JSON.stringify({ component: "worker", event: "worker.scratch.checked", ...workerScratch }));
 const containedRuntimeReadiness: ContainedRuntimeReadiness = await inspectContainedRuntimeReadiness().catch((): ContainedRuntimeReadiness => ({ status: "unavailable", reason: "private-runtime-paths-unavailable" }));
@@ -140,6 +143,8 @@ const state = createWorkerServerState(
     // FIX-RUNNER-ABORT-JOIN: every kind of invocation (preparation, publication, maintenance, a task) runs inside the workspace-safety latch, so a command that could not be confirmed stopped is recorded and quarantined wherever it ran.
     execute: (invocation: WorkerInvocation): Promise<unknown> => withWorkspaceGuard(rootPath, async () => {
       assertWorkerScratchReady(workerScratch);
+      // NETWORK-B slice 2: this invocation's egress policy is in place (written and read back) before any command of it can run, and taken back when it ends; a machine that cannot set it does not run the step.
+      return withEgressPolicy(egressPolicy, invocation, async () => {
       if (invocation.kind === "project-setup-smoke") {
         return projectSetupRuntime.execute(invocation);
       }
@@ -151,8 +156,6 @@ const state = createWorkerServerState(
         const registryTokens = rememberRegistryTokens(createRegistryCredentialProvider({ controlPlaneUrl, invocation }));
         // Test services (Prove): a candidate check that carries a dependency plan reports its usage record in the result, under the contract's key `testServicesUsage`.
         const testServicesUsage = collectTestServicesUsage();
-        // L4-NETG follow-up: the project's exact S3 hosts for the host's egress gateway (gateway-mode workers only), before any setup command runs in a sandbox.
-        await publishEgressS3Allow(invocation.payload.egressS3Allow);
         const manifest = await prepareWorkspace({
           rootPath,
           project: invocation.payload.project,
@@ -300,6 +303,7 @@ const state = createWorkerServerState(
         return closeInvocationResult(rootPath, () => anotherOperationActive(state, invocation.operationId));
       }
       throw new Error(`worker operation ${invocation.kind} is not implemented in this delivery slice`);
+      });
     }),
   },
   {
