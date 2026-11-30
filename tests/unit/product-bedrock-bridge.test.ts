@@ -1,5 +1,4 @@
 // Offline Bedrock product boundary: only the injected gateway transport is used.
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { type ModelCatalogRow, type ModelEgressEvent, type ModelEgressFrame } from "@agentx/contracts";
@@ -7,7 +6,7 @@ import { createProductGatewayEgress } from "../../packages/worker/src/product-ga
 import { bedrockSandboxVariables, buildModelSandboxEnvironment, MODEL_BEDROCK_PLACEHOLDER_REGION, MODEL_DUMMY_KEY, ModelSandboxEnvError } from "../../packages/worker/src/model-sandbox-env.js";
 import { headersForBackend, parseModelTarget } from "../../packages/worker/src/model-helper-http.js";
 
-const CONTRACT = new URL("../../contracts/shared/model-gateway-product-bedrock.v2.json", import.meta.url);
+const CONTRACT = new URL("../../packages/model-gateway/contracts/model-gateway-product-bedrock.v2.json", import.meta.url);
 const TOKEN = "worker-task-token-abcdefghijklmnop";
 const DUMMY = "dummy-aws-credential";
 const enc = new TextEncoder();
@@ -34,8 +33,8 @@ function rig(answer: () => Response | Promise<Response> = () => new Response('{"
 const bedrock = (answer?: () => Response | Promise<Response>) => rig(answer, "bedrock");
 
 describe("Bedrock product contract and request boundary", () => {
-  it("pins the byte-identical Cloud v2 contract", () => {
-    expect(createHash("sha256").update(readFileSync(CONTRACT)).digest("hex")).toBe("56de3ce598616737dd4bec9fe74dd3ab01ef6b14d2171487c35c280117bc04ca");
+  it("reads the v2 contract from the gateway's folder (its SHA-256 is pinned in bridge-contracts-pins.test.ts)", () => {
+    expect((JSON.parse(readFileSync(CONTRACT, "utf8")) as { version: number }).version).toBe(2);
   });
   it.each(["converse", "converse-stream", "invoke", "invoke-with-response-stream"])("forwards only the product %s path, body intact, with the worker token", async operation => {
     const r = bedrock();

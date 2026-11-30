@@ -1,5 +1,5 @@
 // The engine bridge (Code's worker -> the gateway's product route). Mirrored byte-for-byte by
-// contracts/shared/model-gateway-product-ai.v1.json, which Code's worker copies (a test pins its SHA-256 in both repos).
+// packages/model-gateway/contracts/model-gateway-product-ai.v1.json, which Code's worker reads in its tests (the gateway and the worker are both in this repository, and Cloud holds no copy; tests/unit/bridge-contracts-pins.test.ts pins the SHA-256 of all five).
 //
 // How a product call travels: the customer's test in the sandbox calls the worker's local port with a DUMMY Google key (it
 // never holds the real one, nor the task token). The worker's trusted part removes the dummy key headers and any `key=`
@@ -44,7 +44,7 @@ export const PRODUCT_BRIDGE = {
 
 /**
  * The Vertex half of the bridge (DEC 229b), its own file so the Gemini contract above (and Code's pinned copy) stays as it is:
- * contracts/shared/model-gateway-product-vertex.v1.json. The sandbox's Vertex SDK calls the worker's local port with a dummy
+ * packages/model-gateway/contracts/model-gateway-product-vertex.v1.json. The sandbox's Vertex SDK calls the worker's local port with a dummy
  * Google bearer token; the worker removes Google credential headers (the Authorization bearer, x-goog-user-project, x-goog-iam-*)
  * and any `key=` query, adds the task token as `x-api-key`, and forwards to `<baseUrl>/v1/product/vertex/...`. The project and
  * location in the path must be the ones connected in Settings: another one is refused (`not_allowed`). The gateway mints the
@@ -71,7 +71,7 @@ export const PRODUCT_VERTEX_BRIDGE = {
 
 /**
  * The Bedrock half of the bridge (DEC 238 slice 2, bridge contract v2), its own file so the Gemini contract (and Code's pinned copy)
- * stays as it is: contracts/shared/model-gateway-product-bedrock.v2.json. The sandbox's AWS SDK has AWS_ENDPOINT_URL_BEDROCK_RUNTIME
+ * stays as it is: packages/model-gateway/contracts/model-gateway-product-bedrock.v2.json. The sandbox's AWS SDK has AWS_ENDPOINT_URL_BEDROCK_RUNTIME
  * set to the worker's local port and dummy AWS credentials; its request is SigV4-signed with them. The worker removes every
  * credential header (the dummy signature, session token, date and payload hash) and adds the task token as `x-api-key`, then forwards
  * to `<baseUrl>/v1/product/bedrock/model/{id}/{operation}`, streaming the answer back unbuffered (a ConverseStream answer is AWS's
@@ -148,7 +148,7 @@ function plainProvider(wireIds: readonly string[], provider: "openai" | "openrou
 }
 
 /**
- * PRODUCT-AI S3: the OpenAI half of the bridge (contracts/shared/model-gateway-product-openai.v1.json), its own file so the Gemini, Vertex and Bedrock contracts stay as they are. The sandbox's OpenAI SDK has OPENAI_BASE_URL set to the helper (the row, the
+ * PRODUCT-AI S3: the OpenAI half of the bridge (packages/model-gateway/contracts/model-gateway-product-openai.v1.json), its own file so the Gemini, Vertex and Bedrock contracts stay as they are. The sandbox's OpenAI SDK has OPENAI_BASE_URL set to the helper (the row, the
  * exec's token) and a dummy key; the worker removes every credential header, adds the task token as `x-api-key`, and forwards to `<baseUrl>/v1/product/openai/v1/{chat/completions,responses}` (and OpenRouter's `.../openrouter/api/v1/chat/completions`:
  * the same OpenAI wire on the project's own OpenRouter key). No scope header ever (an eval stage's scope is refused on these wires); one call at a time; one attempt; no redirect.
  */
@@ -162,7 +162,7 @@ export const PRODUCT_OPENAI_BRIDGE = {
   refusals: PLAIN_REFUSALS,
 } as const;
 
-/** PRODUCT-AI S3: the Anthropic half (contracts/shared/model-gateway-product-anthropic.v1.json): ANTHROPIC_BASE_URL and a dummy key in the sandbox; `<baseUrl>/v1/product/anthropic/v1/messages[?beta=true]` at the gateway. The same rules as the OpenAI half. */
+/** PRODUCT-AI S3: the Anthropic half (packages/model-gateway/contracts/model-gateway-product-anthropic.v1.json): ANTHROPIC_BASE_URL and a dummy key in the sandbox; `<baseUrl>/v1/product/anthropic/v1/messages[?beta=true]` at the gateway. The same rules as the OpenAI half. */
 export const PRODUCT_ANTHROPIC_BRIDGE = {
   version: 1,
   bridge: "model-gateway-product-ai.v1.json",

@@ -253,15 +253,12 @@ describe("Vertex transport", () => {
 });
 
 describe("Vertex engine bridge contract", () => {
-  it("the shared JSON equals the module and its SHA-256 is pinned (Code's worker copies it); the Gemini contract is unchanged", async () => {
+  it("the contract JSON equals the module (its SHA-256 is pinned in bridge-contracts-pins.test.ts)", async () => {
     const { readFileSync } = await import("node:fs");
-    const { createHash } = await import("node:crypto");
     const { PRODUCT_VERTEX_BRIDGE } = await import("../../packages/model-gateway/src/product-bridge.js");
-    const bytes = readFileSync("contracts/shared/model-gateway-product-vertex.v1.json");
+    const bytes = readFileSync("packages/model-gateway/contracts/model-gateway-product-vertex.v1.json");
     expect(JSON.parse(bytes.toString())).toEqual(JSON.parse(JSON.stringify(PRODUCT_VERTEX_BRIDGE)));
     expect(bytes.toString().endsWith("}\n")).toBe(true); expect(bytes.toString()).not.toContain("\r");
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("3fa5dd5f7f5b7f074e10c6e3312ee3c32c89a5eb77f6cb2230b4f5dd62828610");
-    expect(createHash("sha256").update(readFileSync("contracts/shared/model-gateway-product-ai.v1.json")).digest("hex")).toBe("edf5eab5748e1e8f4ba204cbede6b0c2140424cd9fc5ef7ef2b487213bf871c8");
   });
 });
 

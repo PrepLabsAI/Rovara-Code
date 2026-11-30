@@ -401,19 +401,17 @@ describe("the model limits the product route reads", () => {
 });
 
 describe("the engine bridge contract v2", () => {
-  it("the shared JSON equals the module and its SHA-256 is pinned (Code's worker copies it); the Gemini and Vertex contracts are unchanged", async () => {
+  it("the contract JSON equals the module (its SHA-256 is pinned in bridge-contracts-pins.test.ts); the Vertex contract equals its module", async () => {
     const { readFileSync } = await import("node:fs");
-    const { createHash } = await import("node:crypto");
     const { PRODUCT_BEDROCK_BRIDGE, PRODUCT_VERTEX_BRIDGE } = await import("../../packages/model-gateway/src/product-bridge.js");
-    const bytes = readFileSync("contracts/shared/model-gateway-product-bedrock.v2.json");
+    const bytes = readFileSync("packages/model-gateway/contracts/model-gateway-product-bedrock.v2.json");
     expect(JSON.parse(bytes.toString())).toEqual(JSON.parse(JSON.stringify(PRODUCT_BEDROCK_BRIDGE)));
     expect(bytes.toString().endsWith("}\n")).toBe(true); expect(bytes.toString()).not.toContain("\r");
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("56de3ce598616737dd4bec9fe74dd3ab01ef6b14d2171487c35c280117bc04ca");
     expect(PRODUCT_BEDROCK_BRIDGE.version).toBe(2);
     // The worker removes every credential the sandbox's SDK signed with; the gateway refuses what is left (the same names).
     for (const name of PRODUCT_BEDROCK_BRIDGE.provider.workerRemovesHeaders) expect(PRODUCT_BEDROCK_BRIDGE.provider.workerRemovesHeaders).toContain(name);
     expect(PRODUCT_BEDROCK_BRIDGE.provider.gatewayRefusesHeaders).toEqual(expect.arrayContaining(["authorization", "x-amz-security-token", "x-amzn-bedrock-*"]));
     expect(PRODUCT_BEDROCK_BRIDGE.bridge).toBe("model-gateway-product-ai.v1.json");
-    expect(readFileSync("contracts/shared/model-gateway-product-vertex.v1.json").toString()).toEqual(JSON.stringify(PRODUCT_VERTEX_BRIDGE, null, 2) + "\n");
+    expect(readFileSync("packages/model-gateway/contracts/model-gateway-product-vertex.v1.json").toString()).toEqual(JSON.stringify(PRODUCT_VERTEX_BRIDGE, null, 2) + "\n");
   });
 });

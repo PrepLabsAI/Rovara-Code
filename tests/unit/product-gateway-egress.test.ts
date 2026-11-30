@@ -1,12 +1,11 @@
 // The worker's side of the product bridge: a ModelEgress that forwards a checked Gemini frame to the gateway's product route
 // with the task token, and nothing of the sandbox's own credentials. No network: an injected fetch records every request.
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ModelEgressEvent, ModelEgressFrame, ModelEgressScope } from "@agentx/contracts";
 import { createProductGatewayEgress, productQuery, PRODUCT_BRIDGE_CONTRACT } from "../../packages/worker/src/product-gateway-egress.js";
 
-const CONTRACT = new URL("../../contracts/shared/model-gateway-product-ai.v1.json", import.meta.url);
+const CONTRACT = new URL("../../packages/model-gateway/contracts/model-gateway-product-ai.v1.json", import.meta.url);
 const GATEWAY = "https://gateway.example.test";
 const TOKEN = "task-token-abcdefghijklmnop";
 const DUMMY = "dummy-google-key-123456";
@@ -41,8 +40,8 @@ const text = (list: ModelEgressEvent[]) => new TextDecoder().decode(Buffer.conca
 const errorAnswer = (status: number, type: string, message = "x", headers: Record<string, string> = {}) => () => new Response(JSON.stringify({ error: { type, message } }), { status, headers: { "content-type": "application/json", ...headers } });
 
 describe("the contract copy", () => {
-  it("is byte for byte the gateway's (SHA-256 pinned)", () => {
-    expect(createHash("sha256").update(readFileSync(CONTRACT)).digest("hex")).toBe("edf5eab5748e1e8f4ba204cbede6b0c2140424cd9fc5ef7ef2b487213bf871c8");
+  it("is the gateway's contract file (its SHA-256 is pinned in bridge-contracts-pins.test.ts)", () => {
+    expect((JSON.parse(readFileSync(CONTRACT, "utf8")) as { version: number }).version).toBe(1);
   });
   it("says what this egress does", () => {
     const c = JSON.parse(readFileSync(CONTRACT, "utf8")) as { version: number; routePrefix: string; token: { headers: string[] }; providers: Array<{ name: string; versions: string[]; model: string; workerRemovesHeaders: string[]; workerRemovesQuery: string[] }>; refusals: Array<{ type: string }> };
@@ -205,7 +204,7 @@ describe("answers", () => {
     expect(text(out)).not.toContain("secret-words");
   });
   it("every refusal the contract lists is a fixed refusal answer here, never a provider error", async () => {
-    const contract = JSON.parse(readFileSync(new URL("../../contracts/shared/model-gateway-product-ai.v1.json", import.meta.url), "utf8")) as { refusals: Array<{ status: number; type: string; message?: string; messagePrefix?: string }> };
+    const contract = JSON.parse(readFileSync(new URL("../../packages/model-gateway/contracts/model-gateway-product-ai.v1.json", import.meta.url), "utf8")) as { refusals: Array<{ status: number; type: string; message?: string; messagePrefix?: string }> };
     for (const refusal of contract.refusals) {
       const out = await run(gateway(errorAnswer(refusal.status, refusal.type, refusal.message ?? `${refusal.messagePrefix ?? ""}x`)));
       expect(settle(out), refusal.type).not.toMatchObject({ class: "provider_error" });
