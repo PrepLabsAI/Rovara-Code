@@ -1,6 +1,7 @@
 import { lstat, readlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { posix } from "node:path";
+import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 
 /**
  * The one symlink a prepared workspace may hold that points outside it: a Python virtual environment's interpreter link (`.venv/bin/python3 -> /usr/bin/python3`).
@@ -38,8 +39,8 @@ function absolutePaths(values: readonly string[]): string[] {
 }
 
 /**
- * The default policy: /usr/bin and /usr/local/bin, and uv's managed Pythons under the worker user's home (the sandbox runs as the same user in the base image,
- * so its home is the worker's) and under `UV_PYTHON_INSTALL_DIR` when that is set. Configurable: AGENTX_VENV_INTERPRETER_DIRS and AGENTX_VENV_MANAGED_PYTHON_ROOTS,
+ * The default policy: /usr/bin and /usr/local/bin, and uv's managed Pythons under the worker process's own data home and `UV_PYTHON_INSTALL_DIR` when that is set. The workspace volume's own `.agentx-cache/uv-python` (home-cache.ts) is added from AGENTX_WORKSPACE_ROOT,
+ * and `withWorkspaceCache` adds it for a given root: a venv whose uv-downloaded Python is in the cache dangles until the cache is rebuilt, and is accepted by its text. Configurable: AGENTX_VENV_INTERPRETER_DIRS and AGENTX_VENV_MANAGED_PYTHON_ROOTS,
  * each a colon-separated list of absolute folders, replace the default of their own part.
  */
 export function defaultVenvLinkPolicy(env: Readonly<Record<string, string | undefined>> = process.env, home: string = safeHome()): VenvLinkPolicy {
@@ -52,8 +53,16 @@ export function defaultVenvLinkPolicy(env: Readonly<Record<string, string | unde
       // The universal x86 worker image (environments/base/Dockerfile) unpacks its default Python into mise's folder, and uv links a venv straight to it.
       MISE_PYTHON_ROOT,
       ...(env.UV_PYTHON_INSTALL_DIR === undefined ? [] : [env.UV_PYTHON_INSTALL_DIR]),
+      // The workspace volume's own cache: a sandbox's uv downloads its Pythons there (home-cache.ts), and the worker's volume is AGENTX_WORKSPACE_ROOT.
+      ...(env.AGENTX_WORKSPACE_ROOT === undefined ? [] : [posix.join(env.AGENTX_WORKSPACE_ROOT, SANDBOX_CACHE_DIRECTORY, "uv-python")]),
     ]),
   };
+}
+
+/** The policy with the uv-managed-Python folder of the workspace `root` added (`<root>/.agentx-cache/uv-python`): a venv made in that workspace may point into its own cache, and the link is judged by its text. */
+export function withWorkspaceCache<T extends VenvLinkPolicy>(policy: T, root: string): T {
+  const folder = posix.join(root, SANDBOX_CACHE_DIRECTORY, "uv-python");
+  return policy.managedPythonRoots.includes(folder) ? policy : { ...policy, managedPythonRoots: [...policy.managedPythonRoots, folder] };
 }
 
 function safeHome(): string {

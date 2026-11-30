@@ -1,9 +1,9 @@
 // Cloud's Proof tab on a core task: `GET /v1/dev/tasks/{id}/evidence` through the core host's dev routes. Exactly the task read's rule (the flow's owned read: the member company, then the company's
 // access rule); another company's task, a person who may not read the task and a missing task all get the same "not found". The answer is the proof index of the current code (proof-index.ts) and its
 // failing tests, at most ten, as plain text.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { orgProjectCatalogKey, projectRevisionKey, type EvidencePack, type JsonValue, type ProjectDefinition } from "@agentx/contracts";
+import { canonicalPlanJson, orgProjectCatalogKey, projectRevisionKey, type EvidencePack, type JsonValue, type PlanDocument, type ProjectDefinition } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
@@ -14,6 +14,7 @@ import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/c
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
 import { DIGEST, v1Pack } from "../support/evidence-v2-fixtures.js";
+import { planDocument } from "../support/plan-documents.js";
 import { readsAsRow } from "../support/code-api-row-read.js";
 
 const HONEST_CI = { honest: true as const, ciMode: () => "their_ci_fix" as const };
@@ -80,14 +81,20 @@ async function world() {
   const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
   const blobs = (await app.registry()).require("object-storage");
   /** A task of `companyId` started by `owner`, with a checked candidate (the fixture's digest), its recorded results and reviews, and (optionally) a kept pack. */
-  const taskOf = async (owner: DeployedCaller, companyId: string, pack?: EvidencePack) => {
+  const taskOf = async (owner: DeployedCaller, companyId: string, pack?: EvidencePack, plan?: PlanDocument, ids: readonly [string, string] = ["readiness:0", "readiness:7"], approved = true) => {
     const runtime = await app.runtimeFor(companyId);
     const { task } = await runtime.flow.start({ principal: owner.principal, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true });
     const record = (await readTask(runtime.flow.deps, task.taskId))!;
+    // The approved plan, stored the way the plan read finds it: its `proves` ties checks to criteria.
+    const planText = plan === undefined ? undefined : canonicalPlanJson(plan);
+    const planObjectKey = `private/${record.ownerKey}/${record.workspaceId}/plan-v1.json`;
+    if (planText !== undefined) await blobs.put(planObjectKey, Buffer.from(planText), { contentType: "application/json", metadata: {}, retention: "evidence-std" }, { overwrite: true });
+    const artifacts = planText === undefined ? record.workflow!.artifacts : [{ id: "plan-v1", type: "plan", version: 1, sha256: createHash("sha256").update(planText, "utf8").digest("hex"), producer: "agentx-planner", objectKey: planObjectKey, createdAt: new Date().toISOString(), format: "structured" }];
+    const decisions = planText === undefined || !approved ? record.workflow!.decisions : [{ requestId: randomUUID(), workflowRevision: 1, decision: "APPROVE", actorId: record.ownerKey, actorRole: "TASK_OWNER", reason: "Approved", artifactDigest: (artifacts[0] as { sha256: string }).sha256, at: new Date().toISOString() }];
     const workflow = {
-      ...record.workflow!, candidate: { digest: DIGEST, repositories: [] },
-      checkPolicy: { required: [CHECK("readiness:0", "pytest -q"), CHECK("readiness:7", "npm run build")], optional: [], selectedOptionalIds: [], proposed: [] },
-      verification: { candidateDigest: DIGEST, results: [{ checkId: "readiness:0", status: "PASS" }, { checkId: "readiness:7", status: "FAILED" }] },
+      ...record.workflow!, artifacts, decisions, candidate: { digest: DIGEST, repositories: [] },
+      checkPolicy: { required: [CHECK(ids[0], "pytest -q"), CHECK(ids[1], "npm run build")], optional: [], selectedOptionalIds: [], proposed: [] },
+      verification: { candidateDigest: DIGEST, results: [{ checkId: ids[0], status: "PASS" }, { checkId: ids[1], status: "FAILED" }] },
       reviews: [{ role: "CRITIC", candidateDigest: DIGEST, status: "PASS", findings: [] }, { role: "SECURITY", candidateDigest: DIGEST, status: "FINDINGS", findings: [{ text: "x" }] }],
     };
     await fake.store.put({ item: { ...(await fake.store.get(taskKey(task.taskId)))!, workflow } as never });
@@ -125,6 +132,20 @@ describe("GET /v1/dev/tasks/{id}/evidence on a core task", () => {
     const answer = body(await w.read(owner, taskId));
     expect(Object.keys(answer)).not.toContain("failures");
     expect((answer["items"] as Array<{ id: string }>).map((item) => item.id)).toEqual(["check:0", "check:1", "review:code", "review:security"]);
+  });
+
+  it("ties a check to the criteria the approved plan says it proves (the plan's `proves`), and a project check to none", async () => {
+    const w = await world();
+    const owner = w.person(OWNER_ID, FAKE_COMPANY);
+    const plan = planDocument({ checks: { proposed: [CHECK("proposed-1", "npm run build")], proves: { "proposed-1": ["1.1"] } } });
+    const taskId = await w.taskOf(owner, FAKE_COMPANY, undefined, plan, ["required-1", "proposed-1"]);
+    const items = body(await w.read(owner, taskId))["items"] as Array<{ id: string; criterionIds: string[] }>;
+    expect(items.map((item) => [item.id, item.criterionIds])).toEqual([["check:0", []], ["check:1", ["1", "1.1"]], ["review:code", []], ["review:security", []]]);
+    // A plan nobody approved (a newer draft after a replan) ties nothing: its `proves` may name other checks than the ones that ran.
+    const draft = await w.taskOf(owner, FAKE_COMPANY, undefined, plan, ["required-1", "proposed-1"], false);
+    expect((body(await w.read(owner, draft))["items"] as Array<{ criterionIds: string[] }>).every((item) => item.criterionIds.length === 0)).toBe(true);
+    // No plan to read: nothing is tied, and the answer is the same as before.
+    expect(((body(await w.read(owner, await w.taskOf(owner, FAKE_COMPANY)))["items"]) as Array<{ criterionIds: string[] }>).every((item) => item.criterionIds.length === 0)).toBe(true);
   });
 
   it("keeps two companies apart: each reads only its own task's index; the other company's task answers as a missing one", async () => {

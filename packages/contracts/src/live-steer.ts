@@ -54,8 +54,11 @@ export const LiveSteerPayloadSchema = z.object({
 }).strict();
 export type LiveSteerPayload = z.infer<typeof LiveSteerPayloadSchema>;
 
-/** What the worker answers on the same request: it took the message, nothing runs that step now, or the step has not opened its session yet (the broker asks again, a few times). */
-export const LIVE_STEER_OUTCOMES = ["steered", "not_running", "not_ready"] as const;
+/**
+ * What the worker answers on the same request: it took the message, nothing runs that step now, or the step has not opened its session yet (the broker asks again, a few times). SESSION-2: a Get ready run answers `held` when
+ * it kept the message for its next AI prompt (the AI was not working just then), and `full` when it already holds as many as it keeps (the message is dropped whole). Only that run's worker answers either.
+ */
+export const LIVE_STEER_OUTCOMES = ["steered", "not_running", "not_ready", "held", "full"] as const;
 export type LiveSteerOutcome = (typeof LIVE_STEER_OUTCOMES)[number];
 export const LiveSteerAnswerSchema = z.object({ accepted: z.literal(true), outcome: z.enum(LIVE_STEER_OUTCOMES) }).passthrough();
 
@@ -67,3 +70,20 @@ export function liveSteerOperationId(messageId: string): string {
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
+
+/**
+ * The words a person's message to a getting-ready run is answered in (SESSION-2): fixed sentences, never a model's or a worker's. A delivery reason has no final full stop (the session adds its own); `unusedLine` is a whole
+ * sentence the session shows when the run ended and no repository needed a message that was kept.
+ */
+export const RUN_MESSAGE_WORDS = {
+  manage: "only a project administrator can message a getting-ready run",
+  preparing: "Rovara is still copying the repositories; send it again in a moment",
+  notTaking: "Rovara is not taking messages on this run right now",
+  full: "Rovara is already holding as many messages as it can",
+  heldForFix: "kept for the next fix",
+  /** What the typed note says on its row: true whatever the run does with it (it may never need the AI). */
+  withFirstPrompt: "given to Rovara with the press",
+  /** The worker did not answer in time: the message may still have been taken. */
+  unconfirmed: "Rovara did not confirm in time, so it may still get your message; look at the run before you send it again",
+  unusedLine: "Your message was not needed by any repository.",
+} as const;

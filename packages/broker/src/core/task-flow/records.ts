@@ -24,6 +24,23 @@ import type { OperationModelChoice } from "./step-model.js";
 import type { EnvironmentPinRow } from "../environment/derive.js";
 
 /** The task record: Cloud's `DEVTASK#<id>/META` item. `provider` is the identity adapter's name (a string), not Cloud's closed sign-in list. */
+/**
+ * SESSION-1/2: what a Get ready session covers. `repos` are the repositories the worker RUNS (each pinned at a commit; `base` is the saved Environment revision it was made against, `draftFrom` the earlier run whose row
+ * the lines start from). Lines are NEVER stored here: the worker pulls them through the `lines` callback from the pinned revision or row. `carried` are repositories a Continue kept from the earlier run (the worker never sees them).
+ */
+export interface EnvironmentRunDescriptor {
+  reason: "first" | "again";
+  repos: Array<{ repo: string; commit: string; startedFrom: "record" | "draft" | "scan" | "none"; base?: { revision: number; digest: string }; draftFrom?: string }>;
+  /** Set when the company's model check refused at the start: the run finishes the repositories that need no AI and uses none. */
+  ai?: "off";
+  /** The run this one continued, the repositories it kept (`from` is the run each row was first made in), and the AI the earlier runs of the chain spent. */
+  continueOf?: string;
+  carried?: Array<{ repo: string; commit: string; from: string }>;
+  earlierAiCents?: number;
+  /** What the person typed with the press, with the fixed label the AI knows them by. */
+  note?: { text: string; sender: string };
+}
+
 export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** Server-written on new tasks; absent on records made before task-token support. */
   origin?: WorkOrigin;
@@ -74,8 +91,10 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** A setup run: what re-reading the proposal's citations from the code host found, kept once every verdict was final. */
   setupAgentVerification?: { at: string; items: Record<string, SetupVerification>; unmatched?: Record<string, string> };
   /** SESSION-1: a Get ready session's descriptor (which repositories, the commit each was pinned at, where each started from). Set once at the start. */
-  environmentRun?: { reason: "first" | "again"; repos: Array<{ repo: string; commit: string; startedFrom: "record" | "scan" | "none" }>; /** Set when the company's model check refused at the start: the run finishes the repositories that need no AI and uses none. */ ai?: "off" };
+  environmentRun?: EnvironmentRunDescriptor;
   /** SESSION-1: how a Get ready session ended (the fixed sentence for a failure). Written once with `agentRunEnd`. */
+  /** SESSION-2: the image of the machine that ran this Get ready run, as the worker said at its start (`image` callback). Each row copies it; a Continue keeps a row only on the image workers use now. */
+  environmentRunImage?: string;
   environmentRunEnd?: { status: "done" | "stopped" | "failed"; stop?: string; failure?: string; at: string };
   /** The end of a setup run, written once with its result. */
   agentRunEnd?: { state: string; at: string };
@@ -173,6 +192,8 @@ export interface OperationRecord extends Operation {
   stopReason?: string;
   /** W-STOP: the spending limit that stopped the run (`stop.limit` of its result, or the cap the broker stopped it at), kept beside `stopReason`. The handlers of the end read this, never the error's words. */
   stopLimit?: string;
+  /** By how much a call on the customer's own key passed that limit (micro-dollars), when the gateway said so: the words say "went $X over". */
+  stopOverMicros?: number;
   stopRequestedAt?: string;
   /** The run ended without its usage reaching the broker (its worker did not answer a stop in time, or was lost): it owes a figure, settled from the model gateway's record of its calls on the next read of the task's spend. */
   usageUnflushed?: true;

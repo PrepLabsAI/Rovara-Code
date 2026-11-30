@@ -286,7 +286,7 @@ export const SessionMessageSchema = z
       .strict()
       .optional(),
     /** Reader-first: independent of the original receipt. Unknown observations are absent; Applied needs separately approved evidence. Producers omit this until reader rollout. */
-    deliveryObservation: z.object({ state: z.enum(["checking", "outside_plan"]) }).strict().optional().catch(undefined),
+    deliveryObservation: z.object({ state: z.enum(["checking", "outside_plan", "not_used"]) }).strict().optional().catch(undefined),
     /** Task 10b, comments only: the part of the session the comment is pinned to. A reply holds its thread's anchor (without the excerpt). A reader who can't see the part reads only `{ target }` (`anchorState: "gone"`). */
     anchor: z.union([SessionAnchorSchema, SessionGoneAnchorSchema]).optional(),
     /** Task 10b, on a read only (never stored): what the part is now, for the reader. */

@@ -92,6 +92,17 @@ const answer = (status: WorkflowReviewReport["status"], findings: WorkflowReview
 
 describe("the REVIEW start", () => {
 
+  // OPENROUTER-LIVE PR3b: the second reviewer's admission says whether its model runs on the company's OWN credential, when the seam knows (the gateway's reviewer row says so).
+  it.each([[true, true], [false, false], [undefined, false]] as const)("asks admission %s -> ownKey %s for the reviewer's model", async (seam, expected) => {
+    const asked: Array<Record<string, unknown>> = [];
+    const admission = { enforcesCost: false, async admit(request: { action: string }) { if (request.action === "model.call") asked.push({ ...request }); return { allowed: true as const }; }, async stage() { return { decision: { allowed: true as const }, items: [] }; }, async settle() { /* none */ }, async release() { /* none */ } };
+    const { h, world } = await seeded("on", { world: { sources: [SONNET, GPT], admission } });
+    if (seam !== undefined) world.seams.ownKey = () => seam;
+    await started(h);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!["ownKey"] === true).toBe(expected);
+  });
+
   it("with no model of another company the review starts and, in shadow, says nothing; `on` flags it", async () => {
     const shadow = await seeded("shadow", { world: { sources: [SONNET, GPT] } });
     shadow.world.seams.sources = async () => [SONNET];

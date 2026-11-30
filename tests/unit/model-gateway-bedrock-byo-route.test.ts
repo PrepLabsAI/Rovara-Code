@@ -248,7 +248,7 @@ describe("agent route: the company's own Bedrock (DEC 238)", () => {
   });
 
   it("the one combined company cap applies", async () => {
-    const g = gateway({ overrides: { caps: new FixedCapsSource({ ...caps, companyMonth: 1 }) } });
+    const g = gateway({ overrides: { caps: new FixedCapsSource({ ...caps, companyMonth: 0 }) } });
     g.choices.saved.set(cidA, "bedrock_byo");
     const sink = await call(g.deps);
     expect(sink.status).toBe(422);
@@ -299,7 +299,7 @@ describe.each(AGENT_ENVS)("agent route on the company's own Bedrock with %s's so
   });
 
   it("the one combined company cap holds before any role session or send", async () => {
-    const g = own({ overrides: { caps: new FixedCapsSource({ ...caps, companyMonth: 1 }) } });
+    const g = own({ overrides: { caps: new FixedCapsSource({ ...caps, companyMonth: 0 }) } });
     const sink = await call(g.deps);
     expect(sink.status).toBe(422);
     expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Budget has been exceeded! Team=company", limit: "company" });

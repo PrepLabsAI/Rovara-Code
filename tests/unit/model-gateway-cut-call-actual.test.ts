@@ -2,6 +2,7 @@
 // deadline passed, the task ended: cause "aborted") on the company's OWN provider key settles at the ACTUAL usage when the provider reported it,
 // else at an ESTIMATE OF USE (failed-call.ts, the rule Rovara's own Bedrock uses), marked estimated; NEVER the whole hold unless the estimate itself
 // reaches it. The hold is closed once. A stream the PROVIDER broke on a company key, and Rovara's own Bedrock, are unchanged.
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { call, claims, MemorySink, mint, now, requestBody, scope, setup, sse } from "./model-gateway-fixture.js";
@@ -76,15 +77,16 @@ async function world(family: Family, durable = false, reasoning = false, modelOv
     const catalogModel = family === "endpoint" ? (reasoning ? "gpt-5-mini" : "gpt-4.1-mini") : model;
     const source = { kind: "company_key" as const, id: `saved_${family}`, name: "Company AI", provider, connectionRevision: "r1" };
     const tariff = { model, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0", request: "0", input_cache_read: "0", input_cache_write: "0" }, max_completion_tokens: 2048, reasoning: reasoning ? { mode: "bounded" as const, max_tokens: 1_024 } : { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "offline fixture, not a production tariff" };
-    const prices = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: { litellm: { fetchedAt: now - 100, count: 1, entries: [{ provider, model: catalogModel, kind: "chat", inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 }] } } }), save: async () => false }, { now: () => now, overrides: [], openRouterTariffs: [tariff] });
+    const rows = await rowsFromTariff(tariff, now);
+    const prices = new SnapshotPriceSource({ load: async () => ({ version: 9, sources: { litellm: { fetchedAt: now - 100, count: 1, entries: [{ provider, model: catalogModel, kind: "chat", inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 }] } } }), save: async () => false }, { now: () => now, overrides: [], openRouter: rows });
     await prices.reload();
     const endpoint = { scheme: "openai_compatible" as const, baseUrl: "https://llm.example.com/v1", key: "fixture-endpoint-key-123456789", models: [{ name: model, catalog: { provider, modelId: catalogModel } }] };
     const key = family === "endpoint" ? serializeEndpointConnection(endpoint) : "fixture-key";
     const keys = { connected: async () => true, keyFor: async () => key, resolveForCharge: async () => ({ source, key: async () => key }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }), endpointMetadata: async () => ({ sourceId: source.id, versionId: source.connectionRevision, models: endpoint.models }) };
     const sources = { sourceFor: async () => family === "endpoint" ? "custom_endpoint" as const : "openrouter_key" as const };
-    const quoted = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set([family === "endpoint" ? "endpoint" : "openrouter"]), offeredProviders: new Set([family === "endpoint" ? "endpoint" : "openrouter"]), openRouterTariffs: [tariff], verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+    const quoted = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set([family === "endpoint" ? "endpoint" : "openrouter"]), offeredProviders: new Set([family === "endpoint" ? "endpoint" : "openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
     expect(quoted.status).toBe(200);
-    w = setup({ prices, agentKeys: keys, openRouterTariffs: [tariff], chargeReceipts: { source: (_c, _m, resolved) => resolved }, agentAi: { sources, switchedOn: new Set([family === "endpoint" ? "endpoint" : "openrouter"]), ...(family === "endpoint" ? { endpoint: { transport: () => transport } } : { openrouter: { transport } }) } });
+    w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved }, agentAi: { sources, switchedOn: new Set([family === "endpoint" ? "endpoint" : "openrouter"]), ...(family === "endpoint" ? { endpoint: { transport: () => transport } } : { openrouter: { transport } }) } });
     token = mint({ mdl: [model], runPrice: (quoted.body as { runPrice: RunPrice }).runPrice });
   }
   if (durable) {
@@ -131,6 +133,8 @@ describe.each(FAMILIES)("a cut call on the company's own key (%s)", (family) => 
   });
 
   it("no usage reported yet: an ESTIMATE OF USE (input sent + output streamed so far), marked estimated, never the whole hold", async () => {
+    // OpenRouter is sent no reasoning switch now (the model's own default): a cut call may hide billed reasoning, so it settles at the hold (the test below).
+    if (family === "openrouter") return;
     const w = await world(family);
     const out = await w.cut({ kind: "text", text: TEXT });
     expect(out.reasons).toEqual(["aborted_after_output"]);
@@ -156,6 +160,7 @@ describe.each(FAMILIES)("a cut call on the company's own key (%s)", (family) => 
   });
 
   it("cut before the provider sent anything: the input estimate only (a call WE cut may already be billed its input), never the hold", async () => {
+    if (family === "openrouter") return; // see above: hidden reasoning is possible, so the hold stands
     const w = await world(family);
     const out = await w.cut({ kind: "nothing" });
     const [micros] = spent(out.rows) as [number];
@@ -163,6 +168,13 @@ describe.each(FAMILIES)("a cut call on the company's own key (%s)", (family) => 
     expect(micros).toBeLessThan(out.held);
     expect(estimatedOf(out.rows)[0]).toBe(micros);
     expect(out.reasons).toEqual(["aborted_before_output"]);
+  });
+
+  it.runIf(family === "openrouter")("OpenRouter, no usage read: the model may reason without showing it, so a cut call stands at its hold, marked estimated (no reasoning switch is sent)", async () => {
+    const w = await world(family);
+    const out = await w.cut({ kind: "text", text: TEXT });
+    expect(spent(out.rows).every((s) => s === out.held)).toBe(true);
+    expect(estimatedOf(out.rows).every((s) => s === out.held)).toBe(true);
   });
 
   it("an estimate that itself reaches the hold settles at the hold, never above it, and is still marked estimated", async () => {

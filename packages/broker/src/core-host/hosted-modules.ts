@@ -160,6 +160,8 @@ export function createHostedLedger(deps: { store: DocumentStore; metering: Meter
  * more than the task cap or the day cap; for a model call of unknown cost, `UNKNOWN_CALL_HOLD_MICROS`. Anything else (a machine start) holds nothing and is a gate: it needs the day below its cap.
  */
 function holdMicrosOf(request: AdmissionRequest, estimate: Cost | undefined, settings: HostedAdmissionSettings, taskCapMicros: number): number {
+  // A call on the customer's own credential is checked after it runs: it holds one micro, so only a day or task already at its limit refuses it.
+  if (request.action === "model.call" && request.ownKey === true) return 1;
   if (estimate !== undefined) return estimate.micros;
   if (request.action === "task.start") return Math.min(DEFAULT_PLANNING_LIMIT_USD[request.taskStart?.path === "QUICK" ? "QUICK" : "FULL"] * 1_000_000, taskCapMicros, settings.companyDayCapMicros);
   if (request.action === "model.call") return Math.min(UNKNOWN_CALL_HOLD_MICROS, settings.companyDayCapMicros);

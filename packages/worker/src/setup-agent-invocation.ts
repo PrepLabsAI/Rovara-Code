@@ -9,6 +9,7 @@ import type { PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import { runSetupAgent, type SetupRunResult } from "./setup-agent-run.js";
 import { ENVIRONMENT_RUN_LIMITS, runEnvironmentSession, scanClone } from "./environment-run.js";
+import { findPromptLocations } from "./environment-run-locations.js";
 import { cloneAtCommit, makeTrustedRoot, restoreTracked, trustGit, trustPackageCache, removeFolder } from "./environment-run-git.js";
 import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
 import { createSetupSandbox } from "./setup-agent.js";
@@ -158,7 +159,7 @@ export async function runEnvironmentInvocation(
   const price = metered && environmentRun.ai !== "off" ? await invocationModelPrice(dependencies.model, invocation.payload.modelRoute, dependencies.meteredProxy).catch(() => undefined) : undefined;
   const result = await runEnvironmentSession({
     rootPath: canonicalRoot, operationId: invocation.operationId, limits: ENVIRONMENT_RUN_LIMITS(Math.min(setup.limits.budgetCents, SESSION_BUDGET_CENTS.run)), price, repositories: manifest.repositories, commits,
-    environmentRun, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall,
+    environmentRun, image, cacheRetention: dependencies.model.cacheRetention, privateInstall: manifest.privateInstall,
     ports: {
       startNetwork: async () => (sharedNetwork !== undefined ? sharedRunNetwork(sharedNetwork) : startRunNetwork(docker, { taskId: invocation.operationId, image, workspace: await setupWorkspaceKey(canonicalRoot) })),
       createSandbox: (network, spec) => (sharedNetwork !== undefined
@@ -166,7 +167,7 @@ export async function runEnvironmentInvocation(
         : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
       ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
       callback: dependencies.setupAgent!,
-      scanRepo: scanClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
+      locations: (repositories) => findPromptLocations(canonicalRoot, repositories), scanRepo: scanClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
       progress: async (message) => { await events.append("progress", { message }); },
       reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },
       register: (control) => dependencies.cancellationController?.register(invocation.operationId, { abort: () => control.abort(), steer: (text: string) => control.steer(text), streaming: () => control.streaming() }) ?? (() => undefined),

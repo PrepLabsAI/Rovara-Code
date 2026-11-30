@@ -1,3 +1,4 @@
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { claims, now, setup, call, mint, requestBody, scope, sse, caps } from "./model-gateway-fixture.js";
@@ -15,12 +16,13 @@ it.each([
 ])("retains max(hold, incomplete money $floor, valid token cost for $output output tokens)", async ({ floor, output }) => {
  const model = "vendor/model";
  const tariff = { model, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000002", request: "0.01", input_cache_read: "0", input_cache_write: "0.000001" }, max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture" };
- const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: [tariff] }); await prices.reload();
+ const rows = await rowsFromTariff(tariff, now);
+ const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
  const source = { kind: "company_key" as const, id: "src_router", name: "Fixture", provider: "openrouter", connectionRevision: "r1" };
  const keys = { connected: async () => true, keyFor: async () => "fixture", resolveForCharge: async () => ({ source, key: async () => "fixture" }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
  const sources = { sourceFor: async () => "openrouter_key" as const };
- const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: [tariff], verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
- const w = setup({ prices, agentKeys: keys, openRouterTariffs: [tariff], chargeReceipts: { source: (_c, _m, resolved) => resolved }, agentAi: { sources, switchedOn: new Set(["openrouter"]), openrouter: { transport: async () => ({ status: 200, body: (async function* () { yield sse("message_start", { message: { usage: { input_tokens: 2, output_tokens: 0, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 } } }); yield sse("message_delta", { usage: { output_tokens: output } }); yield sse("message_stop"); })(), ...(floor === undefined ? {} : { reportedCostMicros: () => floor, reportedCostComplete: () => false }) }) } } });
+ const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+ const w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved }, agentAi: { sources, switchedOn: new Set(["openrouter"]), openrouter: { transport: async () => ({ status: 200, body: (async function* () { yield sse("message_start", { message: { usage: { input_tokens: 2, output_tokens: 0, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 } } }); yield sse("message_delta", { usage: { output_tokens: output } }); yield sse("message_stop"); })(), ...(floor === undefined ? {} : { reportedCostMicros: () => floor, reportedCostComplete: () => false }) }) } } });
  const reserve = vi.spyOn(w.meter, "reserve"); const settle = vi.spyOn(w.meter, "settleV2");
  await call(w.deps, { ...requestBody, model }, mint({ mdl: [model], runPrice: (quote.body as { runPrice: RunPrice }).runPrice }));
  const held = reserve.mock.calls[0]![0].estimateMicros; const tokenCost = 2 + 4 + 2 * output; const expected = Math.max(held, floor ?? 0, tokenCost);
@@ -54,16 +56,16 @@ it("distinguishes an upstream-only floor from complete total money on the real t
 it.each([false, true].flatMap(stream => [false, true].flatMap(durable => [0.02, 0.000001].map(debit => ({ stream, durable, debit })))))("refuses unexpected cache writes and retains the debit (stream=$stream durable=$durable debit=$debit)", async ({ stream, durable, debit }) => {
  const model = "openai/gpt-5-mini";
  const tariff = { model, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0", request: "0", input_cache_read: "0", input_cache_write: "0" }, cacheWriteBasis: "never_requested_enforced" as const, cacheWriteEnforcementVersion: "openrouter-no-cache-write-v1", max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture" };
+ const rows = await rowsFromTariff(tariff, now);
  // Qualification normalizes the sparse catalog and retains its enforcement proof.
- const tariffs = [tariff];
- const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: tariffs }); await prices.reload();
+ const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
  const source = { kind: "company_key" as const, id: "src_router", name: "Fixture", provider: "openrouter", connectionRevision: "r1" };
  const open = vi.fn(async () => "fixture-key");
  const keys = { connected: async () => true, keyFor: open, resolveForCharge: async () => ({ source, key: open }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
  const sources = { sourceFor: async () => "openrouter_key" as const };
- const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: tariffs, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+ const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
  expect(quote.status).toBe(200); expect(quote.body).toHaveProperty("runPrice");
- const w = setup({ prices, agentKeys: keys, openRouterTariffs: tariffs, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+ const w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
  let meter: typeof w.meter | DynamoMeter = w.meter;
  if (durable) {
   const tables = { meter: "meter", ledger: "ledger", markers: "markers" }; const wire = new WireDynamo(Object.values(tables));
@@ -101,13 +103,14 @@ it.each([false, true].flatMap(stream => [false, true].flatMap(durable => [
 ].map(money => ({ stream, durable, ...money })))))('LIVE6 settles max(reported, cheapest token cost) stream=$stream durable=$durable debit=$debit', async ({ stream, durable, debit, expected }) => {
  const model = 'vendor/model';
  const tariff = { model, route: 'fixture', pricing: { prompt: '0.000001', completion: '0.000002', internal_reasoning: '0.000003', request: '0.000004', input_cache_read: '0', input_cache_write: '0' }, max_completion_tokens: 2048, reasoning: { mode: 'bounded' as const, max_tokens: 1024 }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: 'fixture' };
- const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: [tariff] }); await prices.reload();
+ const rows = await rowsFromTariff(tariff, now);
+ const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
  const source = { kind: 'company_key' as const, id: 'src_router', name: 'Fixture', provider: 'openrouter', connectionRevision: 'r1' };
  const keys = { connected: async () => true, keyFor: async () => 'fixture', resolveForCharge: async () => ({ source, key: async () => 'fixture' }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
  const sources = { sourceFor: async () => 'openrouter_key' as const };
- const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: 'us-west-2', switchedOn: new Set(['openrouter']), offeredProviders: new Set(['openrouter']), openRouterTariffs: [tariff], verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: 'GET', url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: 'Bearer fixture' } });
+ const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: 'us-west-2', switchedOn: new Set(['openrouter']), offeredProviders: new Set(['openrouter']), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: 'GET', url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: 'Bearer fixture' } });
  expect(quote.status).toBe(200);
- const w = setup({ prices, agentKeys: keys, openRouterTariffs: [tariff], chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+ const w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
  let meter: typeof w.meter | DynamoMeter = w.meter;
  if (durable) {
   const tables = { meter: 'meter', ledger: 'ledger', markers: 'markers' }; const wire = new WireDynamo(Object.values(tables));

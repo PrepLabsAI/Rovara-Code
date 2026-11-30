@@ -97,3 +97,20 @@ describe("a model the gateway does not offer (DEC 254g: the gateway is the autho
       JSON.stringify({ error: { message: "this model is not offered on rovara's ai." } })]) expect(gatewayModelNotOfferedBody(body), body).toBe(false);
   });
 });
+
+describe("a routed model no catalog knows takes the limits the gateway published for it (OpenRouter's live list)", () => {
+  async function registered(route: Record<string, unknown>) {
+    const runtime = await createConfiguredModelRuntime({ provider: "anthropic", modelId: "acme/unlisted-9" }, { fetch: (async () => answer("acme/unlisted-9")) as unknown as typeof fetch, onUsage: () => undefined, proxy: { baseUrl: "https://gateway.example", apiKey: "task-key", route: { alias: "acme/unlisted-9", api: "anthropic-messages", catalog: "acme/unlisted-9", ...route } as never } });
+    return runtime.getModel("rovara-route", "acme/unlisted-9")!;
+  }
+  it("its window and longest answer are the gateway's, not the 128,000 / 16,384 guess", async () => {
+    const model = await registered({ limits: { contextWindow: 1_000_000, maxOutputTokens: 32_768 } });
+    expect(model.contextWindow).toBe(1_000_000);
+    expect(model.maxTokens).toBe(GATEWAY_CONVERSE_MAX_OUTPUT_TOKENS < 32_768 ? GATEWAY_CONVERSE_MAX_OUTPUT_TOKENS : 32_768);
+  });
+  it("with no limits published it keeps the guess (an older gateway, an older broker)", async () => {
+    const model = await registered({});
+    expect(model.contextWindow).toBe(128_000);
+    expect(model.maxTokens).toBe(16_384);
+  });
+});

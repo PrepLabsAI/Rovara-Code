@@ -40,6 +40,7 @@ import {
 import { assertCredentialFreeRemote, runGitWithCredential, type GitCredential } from "../git-auth.js";
 import { createDockerCli, type DockerCli } from "../docker-cli.js";
 import { DEFAULT_LINK_POLICY, inspectLink, type LinkPolicy } from "./links.js";
+import { withWorkspaceCache } from "../workspace-links.js";
 import { countNonStandardFlags, minimalGitConfig, unsafeGitEntries } from "./tree-check.js";
 import { runIsolatedGit } from "../isolated-repository.js";
 
@@ -91,6 +92,11 @@ const defaultFolder = async () => {
 const defaultFetch: NonNullable<SavedEnvUseOptions["fetch"]> = async ({ directory, branch, credential }) => {
   await runGitWithCredential({ directory, args: ["fetch", "--no-tags", "--", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], credential, timeout: 300_000, maxBuffer: 1_048_576 });
 };
+
+/** The link policy for a seed: a venv interpreter the build's sandbox downloaded into its own uv cache is judged by its text, under the mount the image says it was built at. */
+function linksForSeed(links: LinkPolicy = DEFAULT_LINK_POLICY, builtAt?: string): LinkPolicy {
+  return builtAt === undefined ? links : withWorkspaceCache(links, builtAt);
+}
 
 /**
  * Walks the extracted seed: only files, folders and links that `links.ts` accepts, checked on the real tree; no device file or socket; no set-user-id or set-group-id file; no link at all under a `.git`.
@@ -178,7 +184,7 @@ async function extractImage(options: SavedEnvUseOptions, repositories: readonly 
     for (const repository of repositories) {
       try { if (!(await lstat(path.join(seed, repository.path))).isDirectory()) throw new Fallback("layout"); } catch (error) { throw error instanceof Fallback ? error : new Fallback("layout"); }
     }
-    const checked = await checkSeedTree(seed, options.links ?? DEFAULT_LINK_POLICY).catch(() => "special_file" as const);
+    const checked = await checkSeedTree(seed, linksForSeed(options.links, manifest.workspaceRoot)).catch(() => "special_file" as const);
     if (checked !== "ok") throw new Fallback("links");
     return { seed, manifest, remove: cleanup };
   } catch (error) {

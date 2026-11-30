@@ -54,6 +54,7 @@ import { SnapshotPriceSource } from "./price-index.js";
 import { PriceRefresher } from "./price-refresh.js";
 import { fetchAWS, fetchLiteLLM, fetchOpenRouterCatalog, fetchTransport } from "./price-sources.js";
 import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource, refreshOpenRouterCatalog } from "./openrouter-catalog.js";
+import type { OpenRouterRows } from "./openrouter-policy.js";
 import { CALL_HARD_CEILING_MS, createAnthropicTransport, type ProviderKeys, type ProviderTransport } from "./provider.js";
 import { companyRoomMicros, DynamoReviewerGrants } from "./reviewer-grants.js";
 import { createSecretsManagerKeys, createStandaloneKeySource, ProviderKeyUnavailable, SECRET_ARN } from "./secrets.js";
@@ -347,8 +348,8 @@ export const MAINTENANCE_MS = 5 * 60_000;
 export const HOLD_SWEEP_PER_PASS = 50;
 
 export interface ServeDependencies {
-  /** OPENROUTER-LIVE PR2: OpenRouter's public model list as the gateway holds it (default: read from the prices table). Loaded at start and every maintenance pass; nothing reads it for a price yet. */
-  openRouterCatalog?: Pick<OpenRouterCatalogSource, "reload">;
+  /** OpenRouter's public model list as the gateway holds it (default: read from the prices table). Loaded at start and every maintenance pass; OpenRouter models are priced, held, admitted and offered from it. */
+  openRouterCatalog?: Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows;
   /** The KMS client the deployed product key store opens keys with (default: aws-kms.ts with the task's credentials). */
   kms?: KmsLike & Partial<MacVerifier> & Partial<MacGenerator>;
   /** The HTTP the Bedrock broker and customer AssumeRole calls use (default: product-vertex-token.ts createTokenHttp, AWS STS hosts only). */
@@ -557,7 +558,7 @@ function buildAgentAiDependencies(input: {
 }
 
 /** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
-const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });
+const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });
 
 export async function startServe(config: ServeConfig, deps: ServeDependencies = {}): Promise<RunningGateway> {
   const log = deps.log ?? jsonLog();
@@ -567,10 +568,10 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // Given meters are checked before anything is read; the deployed ones, built from the configured tables, again after.
   checkMeters(config, deps);
   const priceStore = new DynamoPriceSnapshotStore(db, config.tables.prices);
-  const prices = new SnapshotPriceSource(priceStore, { now });
-  await prices.reload();
   const openRouterCatalog = openRouterCatalogOf(deps, new DynamoOpenRouterCatalogStore(db, config.tables.prices), now);
-  // A list that cannot be read never stops the gateway: nothing depends on it yet, and the last good list stays.
+  const prices = new SnapshotPriceSource(priceStore, { now, openRouter: openRouterCatalog });
+  await prices.reload();
+  // A list that cannot be read never stops the gateway: OpenRouter models are simply not served until one reads, and the last good list stays.
   await openRouterCatalog.reload().catch(() => undefined);
   const runSeedIfEmpty = () => maybeSeedPrices({
     enabled: config.seedPricesOnStart === true, prices, priceStore, fetchFn: deps.fetch ?? fetch, now, log,
@@ -623,7 +624,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     // without that evidence keep legacy provisional settlement; nothing is inferred from a token.
     chargeReceipts: { source: (_claims, _model, resolved) => resolved },
     verifyToken: createTaskTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }),
-    ended: endedTasks, meter, caps, prices, now,
+    ended: endedTasks, meter, caps, prices, now, openRouter: openRouterCatalog,
     // The busy answer is counted from its log line (overrun_busy); the process needs no metrics permission.
     metrics: { overrunBusy: () => undefined },
     modelLimits,
@@ -652,7 +653,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     keys: companyKeys,
     ...(config.rovaraAi === undefined ? {} : { rovara: { models: config.rovaraAi.models, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }) } }),
     ...(config.bedrockByo === undefined || deps.byoBedrock === undefined ? {} : { byo: deps.byoBedrock }), now,
-    switchedOn, chat: { openai: true, openrouter: true },
+    switchedOn, chat: { openai: true, openrouter: true }, openRouter: openRouterCatalog, log: (event) => log({ ...event }),
     // DEC 254zzz96 (2): list prices on the offered list, only when switched on (display only).
     ...(config.offeredPrices === true ? { priceOf: (model: string, source: AgentAiSource | undefined) => offeredModelPrice(prices, model, source, config.rovaraAi?.models) } : {}),
     // DEC 254zzz41: what reviews may use, from the company's real connections and the room left in its one company cap (the agent meter's company row).
@@ -689,7 +690,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   });
   const rateQuote = companyKeys === undefined ? undefined : createRateQuoteHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, RATE_QUOTE_TOKEN_KIND),
-    sources: agentAiSources, keys: companyKeys, prices, region: config.region, now, disabled: rovaraDisabled, switchedOn,
+    sources: agentAiSources, keys: companyKeys, prices, region: config.region, now, disabled: rovaraDisabled, switchedOn, openRouter: openRouterCatalog,
     offeredProviders: new Set(["anthropic", ...(companyKeys === undefined ? [] : ["openai", "openrouter"]), ...(config.rovaraAi === undefined && (config.bedrockByo === undefined || handlerDeps.agentAi?.byo === undefined) ? [] : ["bedrock"])]),
     ...(config.rovaraAi === undefined ? {} : { rovara: { models: config.rovaraAi.models, exempt: config.rovaraAi.exempt, ...(config.rovaraAi.sourceId === undefined ? {} : { sourceId: config.rovaraAi.sourceId }) } }),
     ...(handlerDeps.agentAi?.byo === undefined ? {} : { byo: handlerDeps.agentAi.byo }),

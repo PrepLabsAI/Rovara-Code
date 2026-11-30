@@ -433,4 +433,29 @@ describe("the Python user site's .gitignore is rewritten on every start (C67)", 
     expect(found.isFile()).toBe(true);
     expect(await readFile(join(root, ".agentx-python", ".gitignore"), "utf8")).toBe("*\n");
   });
+
+  it("makes the home caches' folder a real directory with a .gitignore of * on every start, and keeps what the tools put there", async () => {
+    const root = await workspace();
+    await start(root);
+    expect((await lstat(join(root, ".agentx-cache"))).isDirectory()).toBe(true);
+    expect(await readFile(join(root, ".agentx-cache", ".gitignore"), "utf8")).toBe("*\n");
+    await mkdir(join(root, ".agentx-cache", "go"));
+    await writeFile(join(root, ".agentx-cache", "go", "module.zip"), "downloaded");
+    await rm(join(root, ".agentx-cache", ".gitignore"));
+    await start(root);
+    expect(await readFile(join(root, ".agentx-cache", ".gitignore"), "utf8")).toBe("*\n");
+    expect(await readFile(join(root, ".agentx-cache", "go", "module.zip"), "utf8")).toBe("downloaded");
+  });
+
+  it("replaces a link a task left at the cache folder's name, and never touches its target", async () => {
+    const root = await workspace();
+    const outside = await workspace();
+    await writeFile(join(outside, "keep.txt"), "keep me\n");
+    await symlink(outside, join(root, ".agentx-cache"));
+    await start(root);
+    expect((await lstat(join(root, ".agentx-cache"))).isDirectory()).toBe(true);
+    expect(await readFile(join(root, ".agentx-cache", ".gitignore"), "utf8")).toBe("*\n");
+    expect(await readdir(outside)).toEqual(["keep.txt"]);
+    expect(await readFile(join(outside, "keep.txt"), "utf8")).toBe("keep me\n");
+  });
 });

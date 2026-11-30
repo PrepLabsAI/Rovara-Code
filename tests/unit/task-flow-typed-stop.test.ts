@@ -26,6 +26,13 @@ describe("the typed stop as a pure reading", () => {
     expect(spendStopOf("spend_unknown")).toBeUndefined();
   });
 
+  it("keeps the figure by which a call on the customer's own key passed the limit, and reads it back with the limit", () => {
+    expect(stopOfBody({ stop: { limit: "task", overMicros: 4_200_000 } })).toEqual({ stop: { limit: "task", overMicros: 4_200_000 } });
+    expect(stopOfBody({ stop: { limit: "task", overMicros: -3 } })).toEqual({ stop: { limit: "task" } });
+    expect(recordedStopOf({ stopLimit: "task", stopOverMicros: 4_200_000 })).toEqual({ stop: { limit: "task", overMicros: 4_200_000 } });
+    expect(recordedStopOf({ stopOverMicros: 4_200_000 })).toEqual({});
+  });
+
   it("is read back from what was recorded, never from words", () => {
     expect(recordedStopOf({ stopLimit: "member" })).toEqual({ stop: { limit: "member" } });
     expect(recordedStopOf({})).toEqual({});
@@ -49,6 +56,12 @@ describe("the stop on a recorded result", () => {
     const w = await world();
     await w.h.flow.recordResult({ workspaceId: w.workspaceId, operationId: w.operation.id, fence: w.workspace.fence, status: "FAILED", error: "the company's month is used up", stop: { limit: "org" } });
     expect(await stored(w)).toMatchObject({ status: "FAILED", error: "the company's month is used up", stopLimit: "org" });
+  });
+
+  it("keeps the over-limit figure beside the limit", async () => {
+    const w = await world();
+    await w.h.flow.recordResult({ workspaceId: w.workspaceId, operationId: w.operation.id, fence: w.workspace.fence, status: "FAILED", error: "this task went $4.20 over its limit", stop: { limit: "task", overMicros: 4_200_000 } });
+    expect(await stored(w)).toMatchObject({ status: "FAILED", stopLimit: "task", stopOverMicros: 4_200_000 });
   });
 
   it("a failure with no stop records none, whatever its words say", async () => {

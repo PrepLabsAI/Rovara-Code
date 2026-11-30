@@ -440,7 +440,8 @@ function planSelfCheckHtml(context: Context): string {
   const body = view === undefined || !view.checked ? `<p class="plan-check-not-checked">${t(NOT_CHECKED_SENTENCE.replaceAll("AgentX", "Rovara"))}</p>`
     : view.sentences.length === 0 ? `<p class="plan-check-clear">${product()}'s plan check found no problems.</p>`
     : `<ul class="plan-check-findings">${view.sentences.map((sentence) => `<li>${t(sentence)}</li>`).join("")}</ul>`;
-  return `<section id="${escapeHtml(`${context.input.anchor}-v${context.input.version}-plan-check`)}" class="plan-check"><h3>${product()}'s plan check</h3>${body}</section>`;
+  const revised = view?.revisedFor === undefined ? "" : `<p class="plan-check-revised">${product()} sent this plan back to the planner once before showing it, because:</p><ul class="plan-check-revised-for">${view.revisedFor.map((sentence) => `<li>${t(sentence)}</li>`).join("")}</ul>`;
+  return `<section id="${escapeHtml(`${context.input.anchor}-v${context.input.version}-plan-check`)}" class="plan-check"><h3>${product()}'s plan check</h3>${body}${revised}</section>`;
 }
 
 function planChecksAddedHtml(context: Context): string {

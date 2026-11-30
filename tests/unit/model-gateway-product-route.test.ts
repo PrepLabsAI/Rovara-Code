@@ -50,11 +50,11 @@ describe("product route: the Gemini journey", () => {
     await productCall(g.deps);
     expect((await g.productMeter.read({ ...productScope, per: "a".repeat(64) })).find((r) => r.item === "person")!.spentMicros).toBe(0);
   });
-  it("uses the project's product caps, refuses the next call over the task cap without sending", async () => {
+  it("uses the project's product caps: a call runs on the project's own account, the next one over the task cap is refused without sending", async () => {
     const g = await productGateway();
-    await g.kit.store.setCaps({ ...change(pid, 1, maintainer), caps: { taskMicros: 300, projectMonthMicros: 1_000_000 } });
+    await g.kit.store.setCaps({ ...change(pid, 1, maintainer), caps: { taskMicros: 1, projectMonthMicros: 1_000_000 } });
     expect((await productCall(g.deps)).status).toBe(200);
-    const refused = await productCall(g.deps, streamPath, { ...geminiBody, generationConfig: { maxOutputTokens: 200 } });
+    const refused = await productCall(g.deps);
     expect(refused.status).toBe(422); expect(refused.text()).toContain("Product AI budget has been exceeded! Key=task");
     expect(g.productCalls).toHaveLength(1);
   });
@@ -134,9 +134,9 @@ describe("product route: the Gemini journey", () => {
     }
   });
   it("#53: the company backend's monthly cap bounds the product meter's company row, together with the product ceiling", async () => {
-    const g = await productGateway({ companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 300 }) });
+    const g = await productGateway({ companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1 }) });
     expect((await productCall(g.deps)).status).toBe(200);
-    const refused = await productCall(g.deps, streamPath, { ...geminiBody, generationConfig: { maxOutputTokens: 200 } });
+    const refused = await productCall(g.deps);
     expect(refused.status).toBe(422); expect(refused.text()).toContain("Team=company");
     const companyCaps = await createProductCaps(g.kit.store, new FixedCapsSource({ task: 9, projectMonth: 9, companyMonth: 500 })).capsFor(productScope);
     expect(companyCaps.companyMonth).toBe(500);

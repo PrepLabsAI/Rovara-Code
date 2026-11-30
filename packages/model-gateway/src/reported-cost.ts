@@ -44,13 +44,29 @@ export function validUsage(value: unknown): value is TokenUsage {
   return whole(u.cacheWrite5m) && whole(u.cacheWrite1h) && u.cacheWrite5m + u.cacheWrite1h === u.cacheWrite;
 }
 export function hasUsage(usage: TokenUsage): boolean { return usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0; }
-export function settleChargeAmount(input: { reportedCostMicros?: number; retainMissingUsage?: boolean; failedWithReportedCost?: boolean; usage?: TokenUsage; price: ResolvedPrice; reservationMicros: number }): { actualMicros: number; estimated: boolean; status: "final" | "estimated" | "awaiting_usage"; reason: "rated_usage" | "reported_cost" | "derived_rate" | "missing_usage"; usage?: TokenUsage } {
-  // A FAILED call (a broken stream) that RECEIVED the provider's complete, final reported cost (OpenRouter's usage chunk) AT OR BELOW the hold settles at that cost;
-  // nothing reconciles a failed call later, so the hold must not be kept when the money is known. Above the hold it falls through to the rule below (the known
-  // debit, estimated, above the hold), so the customer's caps count the whole known spend and the over-reservation alarm and source stop still fire.
-  if (input.failedWithReportedCost === true && whole(input.reportedCostMicros) && input.reportedCostMicros > 0 && input.reportedCostMicros <= input.reservationMicros) {
-    return { actualMicros: input.reportedCostMicros, estimated: false, status: "final", reason: "reported_cost" };
-  }
+/**
+ * A model with no worst case to hold (OPENROUTER-LIVE PR3): a free model, or one whose price is not known (a router, an unreadable price). It settles at what OpenRouter reports, whatever the hold, the
+ * usage or the token rates say: a reported cost above zero is final; with nothing reported a free model costs $0 (final) and an unknown-price one is recorded as $0 and flagged (never kept at its hold,
+ * never awaiting usage, never a derived rate: the hold was one micro, so none of those would mean anything). Free: a reported charge is recorded, never forced to $0.
+ */
+function settleUnpriced(kind: "free" | "unknown", reported: number | undefined): ReturnType<typeof settleChargeAmount> {
+  if (whole(reported) && reported > 0) return { actualMicros: reported, estimated: false, status: "final", reason: "reported_cost", ...(kind === "unknown" ? { priceUnknown: true as const } : {}) };
+  return kind === "free" ? { actualMicros: 0, estimated: false, status: "final", reason: "reported_cost", reportedZero: true } : { actualMicros: 0, estimated: true, status: "estimated", reason: "missing_usage", priceUnknown: true };
+}
+type Settled = ReturnType<typeof settleChargeAmount>;
+/**
+ * The two cases that settle before any usage is read. A model with no worst case (settleUnpriced). A FAILED call (a broken stream) that RECEIVED the provider's complete, final reported cost (OpenRouter's usage chunk) AT OR BELOW
+ * the hold settles at that cost; nothing reconciles a failed call later, so the hold must not be kept when the money is known. Above the hold it falls through to the rule in settleChargeAmount (the known debit, estimated, above
+ * the hold), so the customer's caps count the whole known spend and the over-reservation alarm and source stop still fire.
+ */
+function settleEarly(input: { reportedCostMicros?: number; failedWithReportedCost?: boolean; reservationMicros: number; unpriced?: "free" | "unknown" }): Settled | undefined {
+  if (input.unpriced !== undefined) return settleUnpriced(input.unpriced, input.reportedCostMicros);
+  const reported = input.reportedCostMicros;
+  return input.failedWithReportedCost === true && whole(reported) && reported > 0 && reported <= input.reservationMicros ? { actualMicros: reported, estimated: false, status: "final", reason: "reported_cost" } : undefined;
+}
+export function settleChargeAmount(input: { reportedCostMicros?: number; retainMissingUsage?: boolean; failedWithReportedCost?: boolean; usage?: TokenUsage; price: ResolvedPrice; reservationMicros: number; unpriced?: "free" | "unknown" }): { actualMicros: number; estimated: boolean; status: "final" | "estimated" | "awaiting_usage"; reason: "rated_usage" | "reported_cost" | "derived_rate" | "missing_usage"; usage?: TokenUsage; priceUnknown?: true; reportedZero?: true } {
+  const early = settleEarly(input);
+  if (early !== undefined) return early;
   if (input.retainMissingUsage) {
     // Incomplete billing evidence keeps the fee-inclusive hold AND every known debit.
     // Valid tokens remain a lower bound even when the provider omits its total cost.
