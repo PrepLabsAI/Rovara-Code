@@ -13,7 +13,8 @@
 // Nothing here follows a link, runs a command or reads a file's content.
 import { lstat, readlink, readdir, rm, symlink } from "node:fs/promises";
 import path from "node:path";
-import { defaultVenvLinkPolicy, isVenvInterpreterLink, type VenvLinkPolicy } from "../workspace-links.js";
+import { SANDBOX_CACHE_DIRECTORY } from "../home-cache.js";
+import { defaultVenvLinkPolicy, isVenvInterpreterLink, withWorkspaceCache, type VenvLinkPolicy } from "../workspace-links.js";
 
 /** The shared virtual environment rule (`../workspace-links.ts`: interpreter folders and uv's managed-Python roots) plus, at build, where the sandbox had the workspace mounted. */
 export type LinkPolicy = VenvLinkPolicy & {
@@ -24,9 +25,29 @@ export type LinkPolicy = VenvLinkPolicy & {
 /** The worker's default policy (`defaultVenvLinkPolicy`): /usr/bin, /usr/local/bin and uv's managed Pythons. */
 export const DEFAULT_LINK_POLICY: LinkPolicy = defaultVenvLinkPolicy();
 
+/**
+ * A venv interpreter in the Prove sandbox's own uv cache (`<mount>/.agentx-cache/uv-python/...`) stays ABSOLUTE: the cache is not in the seed, so a relative link would dangle for good, while the absolute
+ * one resolves once the new workspace's setup downloads that Python again (the use checks the mount the image was built at). Judged by the one venv rule, before any rewrite.
+ */
+async function isCachedInterpreterLink(linkPath: string, target: string, mount: string, policy: LinkPolicy): Promise<boolean> {
+  const folder = `${mount.endsWith("/") ? mount : `${mount}/`}${SANDBOX_CACHE_DIRECTORY}/uv-python/`;
+  return target.startsWith(folder) && isVenvInterpreterLink(linkPath, withWorkspaceCache(policy, mount));
+}
+
 export type LinkVerdict = { ok: true; rewriteTo?: string } | { ok: false };
 
 const exists = (file: string) => lstat(file).then((info) => info, () => undefined);
+
+/** An absolute target: a venv interpreter in the sandbox's own uv cache or a base-image interpreter is accepted as it is; a target inside the workspace mount becomes the relative path to walk; anything else is refused. */
+async function judgeAbsolute(root: string, relative: string, target: string, policy: LinkPolicy): Promise<{ verdict: LinkVerdict } | { relative: string }> {
+  const mount = policy.workspaceRoot;
+  const normalized = path.posix.normalize(target);
+  if (mount !== undefined && await isCachedInterpreterLink(path.join(root, relative), normalized, mount, policy)) return { verdict: { ok: true } };
+  if (mount !== undefined && (normalized === mount || normalized.startsWith(mount.endsWith("/") ? mount : `${mount}/`))) {
+    return { relative: path.posix.relative(path.posix.dirname(path.posix.join(mount, relative)), normalized) || "." };
+  }
+  return { verdict: (await isVenvInterpreterLink(path.join(root, relative), policy)) ? { ok: true } : { ok: false } };
+}
 
 /**
  * Whether the link at `relative` (POSIX, inside `root`) with the text `target` is acceptable. The caller read `target` from the link and never follows it. For a link that is an absolute target inside the
@@ -39,14 +60,10 @@ export async function inspectLink(root: string, relative: string, target: string
   let rewriteTo: string | undefined;
   let relativeTarget = target;
   if (path.posix.isAbsolute(target)) {
-    const mount = policy.workspaceRoot;
-    const normalized = path.posix.normalize(target);
-    if (mount !== undefined && (normalized === mount || normalized.startsWith(mount.endsWith("/") ? mount : `${mount}/`))) {
-      relativeTarget = path.posix.relative(path.posix.dirname(path.posix.join(mount, relative)), normalized) || ".";
-      rewriteTo = relativeTarget;
-    } else {
-      return (await isVenvInterpreterLink(path.join(root, relative), policy)) ? { ok: true } : { ok: false };
-    }
+    const judged = await judgeAbsolute(root, relative, target, policy);
+    if ("verdict" in judged) return judged.verdict;
+    relativeTarget = judged.relative;
+    rewriteTo = relativeTarget;
   }
   // Walk the target from the link's own folder, on the real tree. Below a component that does not exist (or is not a folder) nothing can be a link, but the rest of the path is still normalised: a broken link
   // whose target climbs out of the root after the missing part is refused (`missing/../../..`).

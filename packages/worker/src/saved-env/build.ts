@@ -64,6 +64,7 @@ import { runIsolatedGit } from "../isolated-repository.js";
 import type { DockerCli } from "../docker-cli.js";
 import { blobKeyHash, environmentKeyFromRepositories, hashWorkspaceFile, isRegularBlobMode, type KeyRepository } from "./key.js";
 import { DEFAULT_LINK_POLICY, rewriteWorkspaceLinks, type LinkPolicy } from "./links.js";
+import { withWorkspaceCache } from "../workspace-links.js";
 import { compareTrackedFiles, countNonStandardFlags, minimalGitConfig, originUrlIsSafe, originUrlOf, parseLsTree, readGitConfig, unsafeGitEntries, type TreeEntry } from "./tree-check.js";
 import { scanTreeForSecrets, type SecretScanResult } from "./secret-scan.js";
 
@@ -288,7 +289,7 @@ export async function proveAndBuildSavedImage(input: SavedEnvBuildInput, ports: 
     await mkdir(seedRoot, { recursive: true });
     const keyRepositories: KeyRepository[] = [];
     const workspaceRoot = await defaultRealPath(fresh.rootPath);
-    const linkPolicy: LinkPolicy = { interpreterDirectories: input.links?.interpreterDirectories ?? DEFAULT_LINK_POLICY.interpreterDirectories, managedPythonRoots: input.links?.managedPythonRoots ?? DEFAULT_LINK_POLICY.managedPythonRoots };
+    const linkPolicy: LinkPolicy = withWorkspaceCache({ interpreterDirectories: input.links?.interpreterDirectories ?? DEFAULT_LINK_POLICY.interpreterDirectories, managedPythonRoots: input.links?.managedPythonRoots ?? DEFAULT_LINK_POLICY.managedPythonRoots }, workspaceRoot);
     const trackedLinks = new Set<string>();
     for (const repository of input.repositories) {
       const target = path.join(seedRoot, repository.directory);

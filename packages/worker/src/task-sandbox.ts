@@ -20,6 +20,7 @@ import { isolateSandboxPort } from "./sandbox-port-isolation.js";
 import { modelHostAddHostArgs, type ModelHostBlock } from "./model-helper-block.js";
 import { assertNoInstallSecrets } from "./install-secrets.js";
 import { packageCacheEnvironment } from "./package-cache.js";
+import { SANDBOX_CACHE_DIRECTORY, homeCacheEnvironment } from "./home-cache.js";
 
 /**
  * Ruling R56: on an EC2 worker, code the task controls (the agent's shell, project setup and readiness commands, project
@@ -101,8 +102,8 @@ export const SANDBOX_PYTHON_USER_BASE_DIRECTORY = ".agentx-python";
 export function sandboxCommandOptions(rootPath: string): ContainerCommandOptions {
   const base = join(resolve(rootPath), SANDBOX_PYTHON_USER_BASE_DIRECTORY);
   // Lane E: a repository whose own files ask for Node 24 gets it first on PATH (node-runtime.ts); every other command is unchanged.
-  // Private packages P2a: and the package caches' environment (package-cache.ts).
-  return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], pathPrefixFor: (cwd) => nodePathPrefixFor(rootPath, cwd) };
+  // Private packages P2a: and the package caches' environment (package-cache.ts). HOME-CACHES: and every other tool's download cache under `.agentx-cache` (home-cache.ts); a project's own `env` wins over all of them.
+  return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { ...homeCacheEnvironment(rootPath), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], pathPrefixFor: (cwd) => nodePathPrefixFor(rootPath, cwd) };
 }
 /**
  * The environment variable that names a network the sandboxes join, made and walled by whoever starts the worker (`rovara up`, lane
@@ -561,7 +562,8 @@ export class TaskSandbox {
       }
     }
     await this.isolatePort();
-    await this.prepareUserBase(root);
+    await this.prepareUserBase(root, SANDBOX_PYTHON_USER_BASE_DIRECTORY);
+    await this.prepareUserBase(root, SANDBOX_CACHE_DIRECTORY);
     // A write the file tools' helper was killed in leaves a `.agentx-file-ops-*` file; an earlier task's must not reach this one's snapshots.
     await fileOpsExec(this.fileOpsTarget(), { root, op: "sweep", path: root }).catch(() => undefined);
   }
@@ -574,11 +576,11 @@ export class TaskSandbox {
   }
 
   /**
-   * The Python user site's folder, made before the first command: a real directory with a `.gitignore` of `*` (rewritten at every start). A link or file a task left at its name is removed (the link
+   * A user folder of the sandbox (the Python user site, the home caches), made before the first command: a real directory with a `.gitignore` of `*` (rewritten at every start). A link or file a task left at its name is removed (the link
    * itself, never its target), as the worker's state directories are (workspace-state.ts). A folder that cannot be made is logged, not fatal: pip makes it, without the `.gitignore`.
    */
-  private async prepareUserBase(root: string): Promise<void> {
-    const path = join(root, SANDBOX_PYTHON_USER_BASE_DIRECTORY);
+  private async prepareUserBase(root: string, folder: string): Promise<void> {
+    const path = join(root, folder);
     try {
       const found = await lstat(path).catch((error: unknown) => {
         if ((error as { code?: unknown }).code === "ENOENT") return undefined;
@@ -589,7 +591,7 @@ export class TaskSandbox {
       // Rewritten on every start (C67): a task may have emptied, replaced or linked it. The folder is opened once, without following a link (a swap for a link after the check above
       // fails the open), and the new file is made exclusively under a name of its own in that folder and renamed over `.gitignore`: a rename replaces a link or file at the name and never
       // writes through it, and only the held folder is touched (L1).
-      const held = await openDirectory(join(await realpath(root), SANDBOX_PYTHON_USER_BASE_DIRECTORY));
+      const held = await openDirectory(join(await realpath(root), folder));
       try {
         const temporary = held.entry(`.gitignore.${randomUUID()}.tmp`);
         await writeFile(temporary, "*\n", { flag: "wx" });
@@ -606,7 +608,7 @@ export class TaskSandbox {
         await held.close();
       }
     } catch (error) {
-      (this.options.log ?? logEvent)({ event: "task-sandbox.python-user-base.failed", taskId: this.options.taskId, reason: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) });
+      (this.options.log ?? logEvent)({ event: "task-sandbox.python-user-base.failed", folder, taskId: this.options.taskId, reason: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) });
     }
   }
 

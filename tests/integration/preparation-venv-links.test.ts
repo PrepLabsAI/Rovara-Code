@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, symlink, writeFile, readdir, readlink, lstat } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink, writeFile, readdir, readlink, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -72,6 +72,34 @@ describe("workspace preparation: virtual environment interpreter links", () => {
       await expect(prepareWorkspace(options)).resolves.toMatchObject({ complete: true, completedSetupSteps: [0] });
       // Resumed: the manifest is complete and the check at :287 runs again over the tree with the venv in it.
       await expect(prepareWorkspace({ ...options, commandRunner: async () => { throw new Error("must not run again"); } })).resolves.toMatchObject({ complete: true });
+    }
+  });
+
+  it("accepts a venv whose uv-downloaded Python is in the workspace's own .agentx-cache, whether or not the cache is there (a seeded workspace starts with an empty one)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agentx-venv-cache-"));
+    const source = await fixture("cachevenv");
+    const interpreter = join(await realpath(root), ".agentx-cache", "uv-python", "cpython-3.13.1-linux-x86_64-gnu", "bin", "python3.13");
+    const options = {
+      rootPath: root,
+      project: project("cachevenv", source.commit, [step("repo/cachevenv")]),
+      materializer: clone(source.directory),
+      commandRunner: async () => {
+        await layOutVenv(join(root, "repo/cachevenv/.venv"), { "bin/python": interpreter, "bin/python3": "python", "bin/python3.13": "python" });
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      venvLinkPolicy: policy,
+    };
+    // The interpreter is not there (the cache was not seeded): the link is judged by its text.
+    await expect(prepareWorkspace(options)).resolves.toMatchObject({ complete: true });
+    await expect(prepareWorkspace({ ...options, commandRunner: async () => { throw new Error("must not run again"); } })).resolves.toMatchObject({ complete: true });
+    // A link into the cache that is not an interpreter name is still refused, and so is one into another workspace's cache.
+    for (const target of ["BAD_BASH", "/elsewhere/.agentx-cache/uv-python/cpython-3.13.1-linux-x86_64-gnu/bin/python3.13"]) {
+      const planted = await mkdtemp(join(tmpdir(), "agentx-venv-cache-bad-"));
+      const link = target === "BAD_BASH" ? join(await realpath(planted), ".agentx-cache", "uv-python", "x", "bin", "bash") : target;
+      await expect(prepareWorkspace({
+        ...options, rootPath: planted,
+        commandRunner: async () => { await layOutVenv(join(planted, "repo/cachevenv/.venv"), { "bin/python": link, "bin/python3": "python" }); return { exitCode: 0, stdout: "", stderr: "" }; },
+      })).rejects.toThrow(REFUSED);
     }
   });
 

@@ -185,13 +185,13 @@ describe("the outputs the workflow reads", () => {
 
 // X86 PR-2: building the universal worker image takes minutes and about a gigabyte of downloads, so only a change to what shapes it (or a run with no changed-file list) pays for it.
 describe("when the worker image is built and smoke-tested", () => {
-  it("runs for a change to its Dockerfile, mise file or smoke script, and for a run with no changed-file list", () => {
-    for (const changed of [["environments/base/Dockerfile"], ["environments/base/mise.toml"], ["scripts/worker-toolchain-smoke.ts"], [".github/ci-images.json"], []]) {
+  it("runs for a change to its Dockerfile, mise file, smoke script or home-cache.ts (the cache variables the smoke proves offline), and for a run with no changed-file list", () => {
+    for (const changed of [["environments/base/Dockerfile"], ["environments/base/mise.toml"], ["scripts/worker-toolchain-smoke.ts"], ["packages/worker/src/home-cache.ts"], [".github/ci-images.json"], []]) {
       expect(planCi(input({ changed })).workerImage, JSON.stringify(changed)).toBe(true);
     }
   });
   it("does not run for a change to the worker's own code, another image, or a Markdown-only change", () => {
-    for (const changed of [["packages/worker/src/x.ts"], ["environments/slack/Dockerfile"], ["environments/e2e-executor/Dockerfile"], ["docs/sample/guide.md"]]) {
+    for (const changed of [["packages/worker/src/x.ts"], ["packages/worker/src/package-cache.ts"], ["environments/slack/Dockerfile"], ["environments/e2e-executor/Dockerfile"], ["docs/sample/guide.md"]]) {
       expect(planCi(input({ changed })).workerImage, JSON.stringify(changed)).toBe(false);
     }
   });

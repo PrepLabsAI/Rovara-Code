@@ -15,7 +15,8 @@ import { quotedContextJson } from "./context-text.js";
 import type { NotedAsk } from "./environment-tools.js";
 import { AI_NOT_ALLOWED_NOTE, gatewayWords, limitWords, type AiOff, type RunContext } from "./environment-run-context.js";
 import type { SessionRow } from "./environment-run.js";
-import { defaultCopyRoot, removeFolder, seedPackageCache } from "./environment-run-git.js";
+import { defaultCopyRoot, seedPackageCache } from "./environment-run-git.js";
+import { removeTree } from "./registry-guard.js";
 import { GITHUB_PACKAGES_HOST } from "./private-install-plan.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
@@ -325,7 +326,7 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
     return failNote(work, "Rovara could not check the install lines on a clean copy.");
   } finally {
     await fresh?.sandbox.dispose().catch(() => undefined);
-    await (ports.removeCopyRoot ?? removeFolder)(copyRoot).catch(() => undefined);
+    await (ports.removeCopyRoot ?? removeTree)(copyRoot).catch(() => undefined);
   }
 }
 

@@ -3,7 +3,7 @@
 // What is mirrored: every git-ignored entry of each repository (installed dependencies such as node_modules and virtual environments, and also build output
 // such as dist/, generated code, in-place built extensions and env files), listed by Git itself against the candidate snapshot's own index
 // (`ls-files --others --ignored --exclude-standard --directory`); and every entry at the workspace root that is neither a repository, nor holds one, nor is
-// worker state. Go and Maven keep their caches in the user's home (GOMODCACHE, ~/.m2), outside the workspace, where the host runner already reads them.
+// worker state. Go, Maven and the other tools' download caches are in `<workspace root>/.agentx-cache` (home-cache.ts), which is worker state too and is not mirrored. The check root's commands run through the workspace's own runners (only their cwd changes), so they carry the workspace's absolute cache variables and use the workspace's cache.
 //
 // How: every file is a copy-on-write clone where the file system can (APFS clonefile, Linux FICLONE), else a plain copy (COPYFILE_FICLONE falls back by
 // itself). Hard links are never used: a check writing a cache file into a hard-linked package would write the workspace's own copy. The sources are only

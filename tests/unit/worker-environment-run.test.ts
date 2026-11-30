@@ -1,7 +1,7 @@
 // SESSION-1, the worker's Get ready run, with every outside thing a fake (no Docker, no model, no AWS, no money). What a person relies on: a repository whose scan is clean and whose lines pass costs nothing and opens no model
 // session, and finishes when the AI is not set up; the AI starts only for an install line that fails or a check that is not found; the final install lines are proved on a NEW sandbox and copy after the agent's own is
 // removed (residue is not "ready"); a tracked file an install line changed is put back and only that repository stops; a slow check never blocks; an ask names a thing, never a value.
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,6 +13,8 @@ import { PACKAGE_TOKEN_REFUSED_WORDS, PACKAGE_TOKEN_WORDS } from "../../packages
 import { trustPackageCache } from "../../packages/worker/src/environment-run-git.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER } from "../../packages/worker/src/package-cache.js";
 import { createRunNotes } from "../../packages/worker/src/environment-run-notes.js";
+import { SANDBOX_CACHE_DIRECTORY } from "../../packages/worker/src/home-cache.js";
+import { sandboxCommandOptions } from "../../packages/worker/src/task-sandbox.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 
 /** Calls a typed tool the way the model's session does. */
@@ -55,6 +57,8 @@ interface Options {
   privateInstall?: Array<{ repo: string; outcome?: string }>;
   /** The places the repositories' files name for every task's prompt (default: none looked for). */
   locations?: Array<{ repo: string; kind: "rule" | "skill" | "spec" | "runbook" | "keyDoc" | "mcp_server"; path?: string; name?: string }>;
+  /** Leave the port `removeCopyRoot` out, so the default removal runs; and put a read-only folder (as Go leaves in its module cache) in the clean copy. */
+  defaultRemoval?: true;
 }
 
 async function world(options: Options = {}) {
@@ -65,6 +69,7 @@ async function world(options: Options = {}) {
   const order: string[] = [];
   const copyRoots: string[] = [];
   const cacheSeen: Array<string | false> = [];
+  const homeCacheSeen: Array<string | false> = [];
   const callbacks: Array<Record<string, unknown>> = [];
   const sandboxes: Array<{ id: string; rootPath: string }> = [];
   const calls = new Map<string, number>();
@@ -119,11 +124,11 @@ async function world(options: Options = {}) {
     ...(options.locations === undefined ? {} : { locations: async () => { order.push("locations"); return options.locations!; } }),
     scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
     trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, cache: async (root) => { const dir = await mkdtemp(join(tmpdir(), "env-trusted-cache-")); roots.push(dir); return trustPackageCache(root, dir); }, dispose: async () => { order.push("trusted.dispose"); } },
-    copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); cacheSeen.push(await readFile(join(destination, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8").then((text) => text, () => false)); return join(destination, repo); },
+    copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); cacheSeen.push(await readFile(join(destination, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8").then((text) => text, () => false)); homeCacheSeen.push(await readFile(join(destination, SANDBOX_CACHE_DIRECTORY, "planted.txt"), "utf8").then((text) => text, () => false)); if (options.defaultRemoval === true) { await mkdir(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg"), { recursive: true }); await writeFile(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg", "mod.go"), "x"); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg", "mod.go"), 0o444); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg"), 0o555); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go"), 0o555); } return join(destination, repo); },
     restore: async (directory) => { restored.push(directory); },
     checkFiles: async (list) => (options.files?.(list[0]!.name) ?? { ok: true }) as never,
     makeCopyRoot: async () => { const path = await mkdtemp(join(tmpdir(), "env-verify-")); copyRoots.push(path); return path; },
-    removeCopyRoot: async (path) => { await rm(path, { recursive: true, force: true }); },
+    ...(options.defaultRemoval === true ? {} : { removeCopyRoot: async (path: string) => { await rm(path, { recursive: true, force: true }); } }),
     tickMs: 5,
   };
   const input: EnvironmentRunInput = {
@@ -135,7 +140,7 @@ async function world(options: Options = {}) {
     ...(options.privateInstall === undefined ? {} : { privateInstall: options.privateInstall }),
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
-  return { input, order, callbacks, rows, steeredLive, control: () => control!, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen };
+  return { input, order, callbacks, rows, steeredLive, control: () => control!, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen, homeCacheSeen };
 }
 
 describe("a repository whose scan is clean", () => {
@@ -382,6 +387,27 @@ describe("a private package and the company's package token", () => {
     await new Promise((done) => { setTimeout(done, 20); });
     expect(await readFile(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8")).toBe("planted");
     expect(w.cacheSeen).toEqual(["original"]);
+  });
+  it("the home caches are the agent's own: a file a command planted in <workspace>/.agentx-cache never reaches the clean copy, whose sandbox starts with an empty cache of its own root", async () => {
+    const w = await world({ exit: ({ sandbox, command }) => { if (sandbox === `${OPERATION}-web` && command === "npm ci") void mkdir(join(w.rootPath, SANDBOX_CACHE_DIRECTORY), { recursive: true }).then(() => writeFile(join(w.rootPath, SANDBOX_CACHE_DIRECTORY, "planted.txt"), "planted")); return 0; } });
+    await plantCache(w);
+    await runEnvironmentSession(w.input);
+    await new Promise((done) => { setTimeout(done, 20); });
+    expect(await readFile(join(w.rootPath, SANDBOX_CACHE_DIRECTORY, "planted.txt"), "utf8")).toBe("planted");
+    expect(w.homeCacheSeen).toEqual([false]);
+    // The proof's sandbox is made on the copy root, so every cache variable it gets names that root (the real sandbox builds them with sandboxCommandOptions).
+    const verify = w.sandboxes.find((sandbox) => sandbox.id === `${OPERATION}-verify-web`)!;
+    expect(verify.rootPath).toBe(w.copyRoots[0]);
+    expect(verify.rootPath).not.toBe(w.rootPath);
+    const env = sandboxCommandOptions(verify.rootPath).defaultEnvironment!;
+    expect(env["GOPATH"]).toBe(join(verify.rootPath, SANDBOX_CACHE_DIRECTORY, "go"));
+    expect(Object.values(env).filter((value) => value.includes(w.rootPath))).toEqual([]);
+  });
+  it("the clean copy is removed whole even when a tool made part of it read-only (Go's module cache): the default removal is removeTree", async () => {
+    const w = await world({ defaultRemoval: true });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true });
+    expect(await lstat(w.copyRoots[0]!).then(() => true, () => false)).toBe(false);
   });
   it("a cache whose marker or folder is a link is no cache at all", async () => {
     const w = await world();
