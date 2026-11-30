@@ -36,6 +36,7 @@ import { guardVertex, parseVertexPath, type VertexTarget } from "./product-verte
 import type { GatewayRoute, RouteCall, RouteRefusal } from "./server.js";
 import { randomUUID } from "node:crypto";
 import { UsageCollector } from "./usage.js";
+import { GOOGLE_KEY_INVALID } from "./provider-key-check.js";
 
 /** The `stp` claim of a learning token. Code mints learning tokens with this step; no other step is a learning token. */
 export const LEARNING_STEP = "rovara-lessons-learning-call";
@@ -156,8 +157,6 @@ export function parseLearningPath(path: string, query: string, prefix: string = 
   }
   return undefined;
 }
-/** Google's words for an invalid API key (AI Studio answers 400, not 401). Read only to classify, never echoed. */
-const GOOGLE_KEY_INVALID = /API_KEY_INVALID|API key not valid|API key expired/iu;
 const unavailableGuard = { ok: false as const, status: 503, code: "unavailable", message: "model access unavailable" };
 const notAllowed = { ok: false as const, status: 400, code: "invalid_request", message: "request not allowed" };
 

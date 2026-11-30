@@ -5,8 +5,9 @@
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { KEY_CHECKS, providerKeyCheck, type KeyCheckProvider, type ProviderKeyCheck } from "../../packages/model-gateway/src/provider-key-check.js";
-import { LEARNING_OWNER, ProductKeyError } from "../../packages/model-gateway/src/product-keys.js";
+import { LEARNING_OWNER, PRODUCT_COMPANY_OWNER, ProductKeyError } from "../../packages/model-gateway/src/product-keys.js";
 import { change, geminiKey, pid, storeKit } from "./model-gateway-product-fixture.js";
+import { audienceOf } from "./model-gateway-vertex-fake.js";
 beforeAll(denyNetwork);
 
 const KEY = `sk-proj-${"A1b2".repeat(12)}`;
@@ -121,6 +122,20 @@ describe("the key store's test, in general", () => {
     expect(await failure(attempt())).toBe("refused");
     expect(keyCheck).toHaveBeenCalledWith("gemini", expect.any(String));
     expect([...kit.table.rows.keys()].filter((k) => k.includes("#key#"))).toEqual([]);
+  });
+
+  it("never runs it for a provider that has its own test or none: Vertex, Bedrock and an endpoint connect without it", async () => {
+    const keyCheck = vi.fn<ProviderKeyCheck>(async () => "refused");
+    const kit = storeKit({ keyCheck, vertexCheck: async () => "ok", bedrockCheck: async () => ({ result: "ok" }) });
+    const vertex = JSON.stringify({ scheme: "federation", projectId: "acme-tests", location: "us-central1", audience: audienceOf("pool-a") });
+    const bedrock = JSON.stringify({ scheme: "assume_role", roleArn: "arn:aws:iam::111111111111:role/RovaraBedrockInvoke-org_aaaaaaaaaaaaaaaaaaaa", region: "us-west-2", models: { "claude-sonnet-5-5": "us.anthropic.claude-sonnet-5-5" }, allowGlobal: false });
+    const endpoint = JSON.stringify({ scheme: "openai_compatible", baseUrl: "https://llm.example.com/v1", key: "k".repeat(16), models: [{ name: "gpt-oss", catalog: { provider: "openai", modelId: "gpt-oss" } }] });
+    const connects: Array<[string, string, string]> = [[pid, "vertex", vertex], [PRODUCT_COMPANY_OWNER, "bedrock", bedrock], [LEARNING_OWNER, "endpoint", endpoint]];
+    for (const [owner, provider, key] of connects) {
+      // Each connect SUCCEEDS (a payload the store refused would never reach a check, and the test would prove nothing).
+      expect(await failure(kit.store.connect({ ...change(owner, 0), sourceId: `src_${provider}`, provider: provider as never, key })), provider).toBe("ok");
+    }
+    expect(keyCheck).not.toHaveBeenCalled();
   });
 
   it("saves a key untested where no test is configured (as before)", async () => {

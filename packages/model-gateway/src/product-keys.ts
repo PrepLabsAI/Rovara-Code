@@ -255,7 +255,7 @@ function parseDoc(value: unknown): OwnerDoc {
   return doc;
 }
 /** Gemini (AI Studio), Anthropic, OpenAI and OpenRouter keys are each one printable token. Vertex credentials are JSON (product-vertex-credential.ts). */
-const validTokenKey = (key: unknown): key is string => typeof key === "string" && /^[\x21-\x7e]{8,512}$/u.test(key);
+export const validTokenKey = (key: unknown): key is string => typeof key === "string" && /^[\x21-\x7e]{8,512}$/u.test(key);
 
 /**
  * The Vertex connection test (VertexTokens.probe, bound to the deployment), run for the change's company before a Vertex
