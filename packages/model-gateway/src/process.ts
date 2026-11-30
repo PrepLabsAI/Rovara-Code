@@ -10,7 +10,7 @@ import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
 import { createChatTransport } from "./agent-openai.js";
 import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
-import { createEndpointTransport, parseEndpointConnect } from "./endpoint-source.js";
+import { createEndpointTransport, createProductEndpointTransport, parseEndpointConnect } from "./endpoint-source.js";
 import { createGeminiTransport } from "./product-gemini.js";
 import { createVertexTransport } from "./product-vertex.js";
 import { runCorrections, runExpirySweep } from "./correction.js";
@@ -401,7 +401,7 @@ export interface ServeDependencies {
   /** DEC 254t (A3): the endpoint transport per checked target (default: endpoint-source.ts createEndpointTransport). */
   endpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string) => ProviderTransport;
   /** AI-STORES V3-3: the same for a PROJECT's own OpenAI-compatible address (default: createEndpointTransport with the answer passed through). Never the agent route's. */
-  productEndpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string) => ProviderTransport;
+  productEndpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string) => ProviderTransport;
   now?: () => number; host?: string; port?: number; /** false: no listener (tests drive the server's request event). */ listen?: boolean; drainMs?: number; maintenanceMs?: number;
 }
 export interface RunningGateway { server: Server; port: number; draining(): boolean; drain(): Promise<void>; maintain(): Promise<void> }
@@ -576,7 +576,7 @@ function productChatTransports(given: ServeDependencies["productChatTransports"]
 }
 /** AI-STORES V3-3: a project's own OpenAI-compatible address: the endpoint transport with the answer passed through, unless a test gives its own. Never the agent route's (that one translates). */
 function productEndpointTransport(given: ServeDependencies["productEndpointTransport"]): NonNullable<ServeDependencies["productEndpointTransport"]> {
-  return given ?? ((target, onRefused, company) => createEndpointTransport(target, { onRefused, company, translate: false }));
+  return given ?? ((target, onRefused, company, project) => createProductEndpointTransport(target, { onRefused, company, project }));
 }
 /** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
 const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });

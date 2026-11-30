@@ -245,6 +245,21 @@ describe("AI-STORES V3-3: a project's OpenAI-compatible address (endpoint)", () 
     expect(await code(k.store.rotate({ ...change(WEB, 1, admin), sourceId: sourceId("endpoint"), key: endpointText() }))).toBe("ok");
     expect(await code(k.store.remove({ ...change(WEB, 2, maintainer), sourceId: sourceId("endpoint") }))).toBe("ok");
   });
+  it("recover of a removed address needs a company admin too (a maintainer cannot bring back what an admin took off)", async () => {
+    const k = kit();
+    await connectEndpoint(k, endpointText());
+    await k.store.remove({ ...change(WEB, 1, admin), sourceId: sourceId("endpoint") });
+    expect(await code(k.store.recover({ ...change(WEB, 2, maintainer), sourceId: sourceId("endpoint") }))).toBe("forbidden");
+    expect(await k.store.resolve(iss, cid, WEB, "endpoint")).toBeUndefined();
+    expect(await code(k.store.recover({ ...change(WEB, 2, admin), sourceId: sourceId("endpoint") }))).toBe("ok");
+    expect(await k.store.resolve(iss, cid, WEB, "endpoint")).toMatchObject({ owner: WEB, provider: "endpoint" });
+  });
+  it("a catalog model of Bedrock or OpenRouter is refused for a project (type a price): its receipts, slot and stop would be that source's; the other catalogs stay", async () => {
+    for (const provider of ["bedrock", "openrouter"]) expect(await code(connectEndpoint(kit(), endpointText([{ name: "twin", catalog: { provider, modelId: "anthropic.claude-sonnet-4-5-20250929-v1:0" } }])))).toBe("invalid");
+    for (const provider of ["openai", "anthropic", "gemini"]) expect(await code(connectEndpoint(kit(), endpointText([{ name: "twin", catalog: { provider, modelId: "some-model" } }])))).toBe("ok");
+    // The Coding AI endpoint keeps what it had (its agent route prices by catalog and has its own source rows).
+    expect(await code(connect(kit(), LEARNING_OWNER, 0, "endpoint", endpointText([{ name: "twin", catalog: { provider: "bedrock", modelId: "x.y" } }]), admin))).toBe("ok");
+  });
   for (const [why, baseUrl] of [["http", "http://llm.example.com/v1"], ["port 4000", "https://llm.example.com:4000/v1"], ["a private IPv4 address", "https://10.0.0.5/v1"], ["the metadata address", "https://169.254.169.254/v1"], ["loopback", "https://127.0.0.1/v1"], ["a local name", "https://litellm.internal/v1"], ["a name with no dot", "https://litellm/v1"], ["a user and password", "https://u:p@llm.example.com/v1"], ["a query", "https://llm.example.com/v1?x=1"], ["a dot segment", "https://llm.example.com/v1/../x"]] as const) {
     it(`refuses an address with ${why}`, async () => {
       expect(await code(connectEndpoint(kit(), endpointText([CATALOG_MODEL], baseUrl)))).toBe("invalid");

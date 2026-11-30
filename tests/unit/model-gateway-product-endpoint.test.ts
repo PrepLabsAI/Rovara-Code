@@ -8,7 +8,7 @@ import { PRODUCT_ENDPOINT_PATH, PRODUCT_ENDPOINT_MODEL } from "../../packages/mo
 import { PRODUCT_NOT_SET_UP, PRODUCT_KEY_REFUSED, type ProductRouteOptions } from "../../packages/model-gateway/src/product-route.js";
 import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
 import { ENDPOINT_ADDRESS_REFUSED } from "../../packages/model-gateway/src/endpoint-guard.js";
-import { createEndpointTransport } from "../../packages/model-gateway/src/endpoint-source.js";
+import { createEndpointTransport, createProductEndpointTransport, EndpointResolveLimiter, processResolveLimiter, productResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
 beforeAll(denyNetwork);
 
@@ -29,9 +29,9 @@ const body = (model: string, extra: Record<string, unknown> = {}) => ({ model, m
 const spent = async (meter: InMemoryMeter) => (await meter.read(productScope)).map((r) => [r.item, r.spentMicros]);
 const untouched = async (meter: InMemoryMeter) => (await meter.read(productScope)).every((r) => r.spentMicros === 0 && r.reservedMicros === 0 && r.committed === 0 && !r.overrun);
 
-interface Seen { calls: ProviderRequest[]; targets: Array<{ hostname: string; path: string }>; transport: NonNullable<ProductRouteOptions["endpoint"]>["transport"] }
+interface Seen { calls: ProviderRequest[]; targets: Array<{ hostname: string; path: string }>; keys: string[][]; transport: NonNullable<ProductRouteOptions["endpoint"]>["transport"] }
 function wire(reply: (r: ProviderRequest) => { status: number; body: AsyncIterable<Uint8Array> } = () => ({ status: 200, body: answer() }), refuse?: "address" | "busy"): Seen {
-  const seen: Seen = { calls: [], targets: [], transport: (target, onRefused) => { seen.targets.push({ hostname: target.hostname, path: target.path }); return async (request) => { if (refuse !== undefined) { onRefused(refuse); throw new NotSentError(); } seen.calls.push(request); return reply(request); }; } };
+  const seen: Seen = { calls: [], targets: [], keys: [], transport: (target, onRefused, company, project) => { seen.keys.push([company, project]); seen.targets.push({ hostname: target.hostname, path: target.path }); return async (request) => { if (refuse !== undefined) { onRefused(refuse); throw new NotSentError(); } seen.calls.push(request); return reply(request); }; } };
   return seen;
 }
 async function gateway(seen: Seen, options: { models?: unknown[]; baseUrl?: string; connect?: boolean; modelLimits?: (provider: string, model: string) => unknown } = {}) {
@@ -48,6 +48,8 @@ describe("the endpoint wire: Chat Completions to the project's own address", () 
     const sink = await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x"));
     expect(sink.status, sink.text()).toBe(200);
     expect(seen.targets).toEqual([{ hostname: HOST, path: "/v1/chat/completions" }]);
+    // The route names the company AND the project, so the app limiter is per project.
+    expect(seen.keys).toEqual([[cid, pid]]);
     expect(seen.calls).toHaveLength(1);
     expect(seen.calls[0]).toMatchObject({ key: KEY, path: "/v1/chat/completions" });
     expect(Object.keys(seen.calls[0]!.headers)).toEqual(["content-type"]);
@@ -190,5 +192,37 @@ describe("failures never leak and never charge a refused key", () => {
       expect((await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x", extra))).status, JSON.stringify(extra)).toBe(400);
     }
     expect(seen.calls).toHaveLength(0);
+  });
+});
+
+describe("name resolutions are limited per project for app calls, apart from the Coding AI endpoint", () => {
+  const target = { hostname: HOST, path: "/v1/chat/completions", literal: false };
+  const request = (): ProviderRequest => ({ body: Buffer.from(JSON.stringify({ model: "m", messages: [] })), headers: {}, key: KEY, signal: new AbortController().signal, path: target.path });
+  /** A resolver that never answers until released: the call holds its resolve slot meanwhile. */
+  const slow = () => { let release: () => void = () => undefined; const gate = new Promise<void>((resolve) => { release = resolve; }); return { release: () => release(), resolve: async () => { await gate; return []; } }; };
+  it("the app limiter is its own object; one project filling its slots makes only that project busy, not another project, another company or the coding endpoint", async () => {
+    expect(productResolveLimiter).not.toBe(processResolveLimiter);
+    const limiter = new EndpointResolveLimiter(2, 16); const busy: string[] = [];
+    const held = slow();
+    const make = (company: string, project: string) => createProductEndpointTransport(target, { company, project, limiter, resolve: held.resolve, onRefused: (r) => busy.push(`${company}/${project}:${r}`) });
+    const first = [make(cid, "web")(request()), make(cid, "web")(request())];
+    await new Promise((r) => setImmediate(r));
+    await expect(make(cid, "web")(request())).rejects.toBeInstanceOf(NotSentError);
+    expect(busy).toEqual([`${cid}/web:busy`]);
+    // Another project of the same company, and another company's project of the same name, still resolve (they wait on the slow DNS, not refused).
+    const others = [make(cid, "api")(request()), make("org_" + "b".repeat(20), "web")(request())];
+    await new Promise((r) => setImmediate(r));
+    expect(busy).toEqual([`${cid}/web:busy`]);
+    // The coding endpoint's limiter is untouched by all of it.
+    const release = processResolveLimiter.take(cid); expect(release).toBeDefined(); release?.();
+    held.release();
+    await Promise.allSettled([...first, ...others]);
+  });
+  it("the app calls' process cap is its own: filling it leaves the coding endpoint's slots free", () => {
+    const taken = Array.from({ length: 32 }, (_, i) => productResolveLimiter.take(JSON.stringify([cid, `p${i}`])));
+    expect(taken.every((t) => t !== undefined)).toBe(true);
+    expect(productResolveLimiter.take(JSON.stringify([cid, "extra"]))).toBeUndefined();
+    const coding = processResolveLimiter.take(cid); expect(coding).toBeDefined();
+    coding?.(); for (const t of taken) t?.();
   });
 });

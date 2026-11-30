@@ -38,7 +38,9 @@ const typedPriceOf = (value: unknown): EndpointTypedPrice | undefined => {
   if (p === undefined || Object.keys(p).length !== 2 || !validRate(p.inputMicrosPerMTok) || !validRate(p.outputMicrosPerMTok)) return undefined;
   return { inputMicrosPerMTok: p.inputMicrosPerMTok, outputMicrosPerMTok: p.outputMicrosPerMTok };
 };
-/** One registered model: its name and exactly one of a catalog model or (project only) a typed price. A project's catalog model is never OpenRouter's. */
+/** Catalog providers whose receipts, meter slot and overrun stop belong to the project's own Bedrock or OpenRouter source (source-stop.ts receiptCustomerSource). */
+const CUSTOMER_SOURCE_CATALOGS: ReadonlySet<string> = new Set(["bedrock", "openrouter"]);
+/** One registered model: its name and exactly one of a catalog model or (project only) a typed price. A project's catalog model is never Bedrock's or OpenRouter's. */
 function modelOf(each: unknown, project: boolean): EndpointModel | undefined {
   const m = record(each);
   if (m === undefined || Object.keys(m).length !== 2 || typeof m.name !== "string" || !OPENAI_AGENT_MODEL.test(m.name)) return undefined;
@@ -49,14 +51,14 @@ function modelOf(each: unknown, project: boolean): EndpointModel | undefined {
   const catalog = record(m.catalog);
   if (catalog === undefined || Object.keys(catalog).length !== 2) return undefined;
   if (typeof catalog.provider !== "string" || !CATALOG_PROVIDER.test(catalog.provider) || typeof catalog.modelId !== "string" || !CATALOG_MODEL.test(catalog.modelId)) return undefined;
-  // OpenRouter's own calls count as OpenRouter's spend and share its source stop: a project types a price instead.
-  if (project && catalog.provider === "openrouter") return undefined;
+  // A catalog provider that names a customer source (Bedrock, OpenRouter) would put the call on that source's receipts, in-flight slot and stop: a project types a price instead.
+  if (project && CUSTOMER_SOURCE_CATALOGS.has(catalog.provider)) return undefined;
   return { name: m.name, catalog: { provider: catalog.provider, modelId: catalog.modelId } };
 }
 /**
  * The sealed text of a connection, or undefined when it is not exactly that shape (the store refuses it as invalid). `project` false (the Coding AI
  * endpoint: its agent route prices by catalog only) refuses a model that carries a typed price. `project` true (a project's own address) refuses a
- * catalog model of OpenRouter (its calls would count as OpenRouter's own spend and share its source stop: type a price instead).
+ * catalog model of Bedrock or OpenRouter (their calls would count on that source's receipts, slot and stop: type a price instead).
  */
 export function parseEndpointConnect(text: unknown, options: { project: false }): CatalogEndpointConnection | undefined;
 export function parseEndpointConnect(text: unknown, options?: { project?: boolean }): EndpointConnection | undefined;
@@ -149,8 +151,15 @@ export class EndpointResolveLimiter {
     };
   }
 }
-/** The serving process's one limiter. */
+/** The serving process's one limiter (the Coding AI endpoint's: the agent route). */
 export const processResolveLimiter = new EndpointResolveLimiter();
+/**
+ * AI-STORES V3-3 round 2: the APP calls' own limiter, keyed by company and project: one project's parallel app calls (normal for a LiteLLM client) can make
+ * only that project "busy", never another project or the Coding AI endpoint, and its process cap is its own.
+ */
+export const ENDPOINT_RESOLVES_PER_PROJECT = 4;
+export const ENDPOINT_RESOLVES_PER_PROCESS_APP = 32;
+export const productResolveLimiter = new EndpointResolveLimiter(ENDPOINT_RESOLVES_PER_PROJECT, ENDPOINT_RESOLVES_PER_PROCESS_APP);
 
 export type EndpointRefusal = "address" | "busy";
 export interface EndpointTransportOptions {
@@ -208,4 +217,10 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
       else { try { call.end(input.body); } catch { call.destroy(); fail(); } }
     });
   };
+}
+
+/** The transport for a PROJECT's own address: answer passed through, name resolutions limited per project on the app limiter (never the coding one). */
+export function createProductEndpointTransport(target: EndpointTarget, options: Omit<EndpointTransportOptions, "company" | "translate"> & { company: string; project: string }): ProviderTransport {
+  const { company, project, ...rest } = options;
+  return createEndpointTransport(target, { limiter: productResolveLimiter, ...rest, company: JSON.stringify([company, project]), translate: false });
 }

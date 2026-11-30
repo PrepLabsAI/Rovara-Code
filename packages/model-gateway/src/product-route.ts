@@ -85,7 +85,7 @@ export interface ProductRouteOptions {
    * checked target (endpoint-source.ts createEndpointTransport with the answer passed through): DNS checked on every call, pinned, no redirect.
    * Without it `/v1/product/endpoint/...` is 404.
    */
-  endpoint?: { transport(target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string): ProviderTransport };
+  endpoint?: { transport(target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string): ProviderTransport };
 }
 /**
  * Every provider's own row of max output tokens from the price snapshot (the provider passes through: openai, openrouter, anthropic, gemini,
@@ -440,7 +440,7 @@ async function admitEndpoint(options: ProductRouteOptions, mounted: NonNullable<
   const target = endpointTarget(connection.baseUrl);
   if (target === undefined) return ENDPOINT_REFUSED;
   const state = { connection, target } as EndpointState;
-  state.transport = mounted.transport(target, (reason) => { state.refused = reason; }, claims.cid);
+  state.transport = mounted.transport(target, (reason) => { state.refused = reason; }, claims.cid, claims.pid);
   return state;
 }
 /**

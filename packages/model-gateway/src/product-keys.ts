@@ -489,6 +489,8 @@ export class ProductKeyStore {
     return this.#mutate(change, "recover", { sourceId: change.sourceId }, async (doc, now) => {
       const at = doc.removed.findIndex((r) => r.source.sourceId === change.sourceId && r.recoverUntil > now);
       if (at < 0) throw new ProductKeyError("not_found");
+      // An address a company admin took off comes back only by a company admin (a maintainer may not connect, rotate or restore one).
+      if (doc.removed[at]!.source.provider === "endpoint" && change.owner !== LEARNING_OWNER && change.actor.role !== "company_admin") throw new ProductKeyError("forbidden");
       const [removed] = doc.removed.splice(at, 1) as [RemovedRecord];
       if (doc.sources.length >= PRODUCT_MAX_SOURCES || ((change.owner !== PRODUCT_COMPANY_OWNER || ONE_PER_COMPANY.has(removed.source.provider)) && doc.sources.some((s) => s.provider === removed.source.provider))) throw new ProductKeyError("invalid");
       doc.sources.push({ ...removed.source, updatedAt: now });
