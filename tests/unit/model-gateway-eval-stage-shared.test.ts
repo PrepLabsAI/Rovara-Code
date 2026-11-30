@@ -12,7 +12,7 @@ import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { EVAL_DEAD_CALL_MS, EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_STAGE_MS, ProductEvalStages, type EvalApproval } from "../../packages/model-gateway/src/product-eval.js";
 import type { ProviderTransport } from "../../packages/model-gateway/src/provider.js";
 import { handleGateway, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
-import { MemorySink, mint, now, scope as agentScope } from "./model-gateway-fixture.js";
+import { MemorySink, mint, now } from "./model-gateway-fixture.js";
 import { change, cid, geminiAnswer, geminiBody, geminiKey, maintainer, pid, productCall, productGateway, productScope, storeKit, streamPath } from "./model-gateway-product-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 
@@ -34,7 +34,7 @@ async function twoTasks(options: { transport?: ProviderTransport; companyMonth?:
   const task = async () => {
     const db = new Dynamo({ region: "us-west-2", credentials: creds, transport: wire.transport, now: () => clock.at });
     const meter = new DynamoMeter({ db, tables: { meter: "gw-meter", ledger: "gw-ledger", markers: "gw-markers" }, now: () => clock.at });
-    const productMeter = new DynamoMeter({ db, tables: { meter: "gw-pmeter", ledger: "gw-pledger", markers: "gw-pmarkers" }, now: () => clock.at, combinedCompany: { meter: "gw-meter", markers: "gw-markers" } });
+    const productMeter = new DynamoMeter({ db, tables: { meter: "gw-pmeter", ledger: "gw-pledger", markers: "gw-pmarkers" }, now: () => clock.at, combinedCompany: { meter: "gw-meter", markers: "gw-markers" }, combinedCompanyRow: false });
     const store = new DynamoEvalStageStore(db, "gw-stages");
     const stages = new ProductEvalStages({ approvals: { current: async () => approval, roleOf: async () => "maintainer" }, now: () => clock.at, store, waitMs: 3_000 });
     const g = await productGateway({ kit, connect: false, evalStages: stages, productMeter, overrides: { meter }, ...(options.transport === undefined ? {} : { transport: options.transport }),
@@ -57,7 +57,8 @@ async function stageCall(deps: GatewayDependencies, scope: string, body: unknown
   return { sink, events, settle: events.at(-1) as { class: string; costMicros: number; overrun?: boolean } };
 }
 const projectRow = async (meter: DynamoMeter, company = cid) => (await meter.read({ ...productScope, cid: company })).find((r) => r.item === "project")!;
-const combinedRow = async (meter: DynamoMeter) => (await meter.read(agentScope)).find((r) => r.item === "company")!;
+// PRODUCT-AI S2: the product meter's own company row (the agent meter's company row is never touched by product spend).
+const combinedRow = async (meter: DynamoMeter) => (await meter.read(productScope)).find((r) => r.item === "company")!;
 const scopeOf = (r: { json: Record<string, unknown> }) => r.json.scope as string;
 
 describe("eval stages shared by two gateway tasks (B8)", () => {
@@ -75,7 +76,7 @@ describe("eval stages shared by two gateway tasks (B8)", () => {
     const r = await release(t.b.g.deps, scope, { calls: 1, costMicros: spent, unknown: false });
     expect(r.json).toEqual({ released: 100_000 - spent });
     expect(await projectRow(t.a.productMeter)).toMatchObject({ reservedMicros: 0, spentMicros: spent });
-    expect(await combinedRow(t.a.meter)).toMatchObject({ reservedMicros: 0, spentMicros: spent });
+    expect(await combinedRow(t.a.productMeter)).toMatchObject({ reservedMicros: 0, spentMicros: spent });
     // Release once, on either task.
     expect((await release(t.a.g.deps, scope)).sink.status).toBe(409);
     expect((await release(t.b.g.deps, scope)).sink.status).toBe(409);

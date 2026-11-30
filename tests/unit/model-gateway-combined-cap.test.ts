@@ -1,4 +1,4 @@
-// DEC 228c: ONE company monthly cap over the agent route and the product route together. The product meter takes the agent
+// DEC 228c (now for learning and answers; the product route is its own cap since PRODUCT-AI S2): ONE company monthly cap over the agent route and a combined route together. A combined meter takes the agent
 // meter's company row (and its one-overrun-call-in-flight marker) in the same conditional transaction as its own rows, so
 // parallel calls on both routes can never hold or spend past the cap by more than one call (DEC 165). Fail closed throughout.
 import { denyNetwork } from "./model-gateway-no-network.js";
@@ -17,16 +17,16 @@ import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 const AGENT = { meter: "gw-meter", ledger: "gw-ledger", markers: "gw-markers" };
 const PRODUCT = { meter: "gwp-meter", ledger: "gwp-ledger", markers: "gwp-markers" };
 const credentials = async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "test-secret-not-real", sessionToken: "test-session" });
-function dynamoPair(clock: () => number = () => now) {
+function dynamoPair(rowless = false, clock: () => number = () => now) {
   const wire = new WireDynamo([...Object.values(AGENT), ...Object.values(PRODUCT)], { namespaceTables: true });
   const db = new Dynamo({ region: "us-west-2", credentials, transport: wire.transport });
   const agent = new DynamoMeter({ db, tables: AGENT, now: clock });
-  const product = new DynamoMeter({ db, tables: PRODUCT, now: clock, combinedCompany: { meter: AGENT.meter, markers: AGENT.markers } });
+  const product = new DynamoMeter({ db, tables: PRODUCT, now: clock, combinedCompany: { meter: AGENT.meter, markers: AGENT.markers }, ...(rowless ? { combinedCompanyRow: false as const } : {}) });
   return { wire, db, agent, product };
 }
-function memoryPair() {
+function memoryPair(rowless = false) {
   const agent = new InMemoryMeter(() => now);
-  return { agent, product: new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent }) };
+  return { agent, product: new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent, ...(rowless ? { combinedCompanyRow: false as const } : {}) }) };
 }
 const company = async (meter: Meter, scope: MeterScope = agentScope) => (await meter.read(scope)).find((row) => row.item === "company")!;
 const big = 1_000_000;
@@ -92,15 +92,18 @@ for (const [name, make] of [["InMemoryMeter", memoryPair], ["DynamoMeter at the 
 }
 
 describe("combined company cap: wiring", () => {
-  it("the product caps carry the company backend's monthly cap as the combined cap; no monthly cap is no product call", async () => {
+  it("the product caps carry NO combined cap (app-test AI is its own cap, PRODUCT-AI S2): the product company row is the smaller of the company month and the ceiling; no monthly cap is no product call", async () => {
     const keys = { capsFor: async () => ({ caps: { taskMicros: 5, projectMonthMicros: 6 }, companyMonthMicros: 7 }) } as unknown as Parameters<typeof createProductCaps>[0];
-    expect(await createProductCaps(keys, new FixedCapsSource({ task: 1, projectMonth: 1, companyMonth: 100 })).capsFor(productScope)).toEqual({ task: 5, projectMonth: 6, companyMonth: 7, combinedCompanyMonth: 100 });
+    expect(await createProductCaps(keys, new FixedCapsSource({ task: 1, projectMonth: 1, companyMonth: 100 })).capsFor(productScope)).toEqual({ task: 5, projectMonth: 6, companyMonth: 7 });
     expect(await createProductCaps(keys, new FixedCapsSource({ task: 1, projectMonth: 1 })).capsFor(productScope)).toEqual({});
   });
-  it("a product route whose meter is not combined answers 503 and sends nothing", async () => {
-    const g = await productGateway({ productMeter: new InMemoryMeter(() => now) });
-    const sink = await productCall(g.deps);
-    expect(sink.status).toBe(503); expect(g.productCalls).toHaveLength(0);
+  it("a product route whose meter is not combined, or takes the agent meter's company row, answers 503 and sends nothing", async () => {
+    const agent = new InMemoryMeter(() => now);
+    for (const productMeter of [new InMemoryMeter(() => now), new InMemoryMeter(() => now, undefined, undefined, { combineCompanyWith: agent })]) {
+      const g = await productGateway({ productMeter, overrides: { meter: agent } });
+      const sink = await productCall(g.deps);
+      expect(sink.status).toBe(503); expect(g.productCalls).toHaveLength(0);
+    }
   });
   it("a DynamoMeter refuses to combine with its own meter table", () => {
     const { db } = dynamoPair();
@@ -113,53 +116,66 @@ describe("combined company cap: wiring", () => {
 });
 
 /** Every call of both routes is held open at the transport until all of them have been admitted or refused. */
-async function race(meters: { agent: Meter; product: Meter }, cap: number, perRoute: number, productFirst: boolean) {
+async function race(meters: { agent: Meter; product: Meter }, caps: { agent: number; product: number }, perRoute: number) {
   let open!: () => void; const opened = new Promise<void>((resolve) => { open = resolve; });
-  let peak = 0;
-  const sample = async () => { peak = Math.max(peak, (await company(meters.agent)).committed); };
+  let peak = { agent: 0, product: 0 };
+  const sample = async () => { peak = { agent: Math.max(peak.agent, (await company(meters.agent)).committed), product: Math.max(peak.product, (await company(meters.product, productScope)).committed) }; };
   const agentTransport: ProviderTransport = async () => { await sample(); await opened; return { status: 200, body: answer() }; };
   const productTransport: ProviderTransport = async () => { await sample(); await opened; return { status: 200, body: geminiAnswer() }; };
   const g = await productGateway({
-    productMeter: meters.product, transport: productTransport, companyCaps: new FixedCapsSource({ task: big * 1000, projectMonth: big * 1000, companyMonth: cap }),
-    overrides: { meter: meters.agent, caps: new FixedCapsSource(agentCapsOf(cap)), transport: agentTransport },
+    productMeter: meters.product, transport: productTransport, companyCaps: new FixedCapsSource({ task: big * 1000, projectMonth: big * 1000, companyMonth: caps.product }),
+    overrides: { meter: meters.agent, caps: new FixedCapsSource(agentCapsOf(caps.agent)), transport: agentTransport },
   });
-  // All started at once (the product route's admission reads more first, so it is started first when asked); the admitted
-  // ones wait at the transport until every call has been decided.
-  const products = productFirst ? Array.from({ length: perRoute }, () => productCall(g.deps)) : [];
-  // The product route's admission reads the key store first: give it a head start of one timer turn so both routes are
-  // deciding against the company row at the same time.
-  if (productFirst) await new Promise((resolve) => setTimeout(resolve, 1));
+  const products = Array.from({ length: perRoute }, () => productCall(g.deps));
+  await new Promise((resolve) => setTimeout(resolve, 1));
   const agents = Array.from({ length: perRoute }, () => call(g.deps));
-  if (!productFirst) products.push(...Array.from({ length: perRoute }, () => productCall(g.deps)));
   for (let i = 0; i < 50; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   open();
   const [agentSinks, productSinks] = [await Promise.all(agents), await Promise.all(products)];
-  const sinks = [...agentSinks, ...productSinks];
-  return { sinks, peak, final: await company(meters.agent), agentOk: agentSinks.filter((s) => s.status === 200).length, productOk: productSinks.filter((s) => s.status === 200).length };
+  return { agentSinks, productSinks, peak, agentRow: await company(meters.agent), productRow: await company(meters.product, productScope), agentOk: agentSinks.filter((s) => s.status === 200).length, productOk: productSinks.filter((s) => s.status === 200).length };
 }
-describe("combined company cap: two routes racing", () => {
+describe("two routes racing: the product route is its own cap (PRODUCT-AI S2)", () => {
   for (const [name, make] of [["InMemoryMeter", memoryPair], ["DynamoMeter at the wire", dynamoPair]] as const) {
-    it(`${name}: parallel agent and product calls pass the one company cap by less than one hold (the product route runs on the project's own account and is checked after the call)`, async () => {
-      // One call of each route held at once shows the two holds together; the cap then fits about two of each.
-      const probe = await race(make(), big * 1000, 1, true);
+    it(`${name}: parallel agent and product calls are each held under their OWN company cap; one route's spend never takes the other's room`, async () => {
+      const probe = await race(make(true), { agent: big * 1000, product: big * 1000 }, 1);
       expect(probe.agentOk + probe.productOk).toBe(2);
-      const cap = probe.peak * 2;
-      let agentOk = 0; let productOk = 0;
-      for (const productFirst of [true, false]) {
-        const result = await race(make(), cap, 8, productFirst);
-        agentOk += result.agentOk; productOk += result.productOk;
-        // Refused at the company row: held by the other calls' holds (429) while spend is still under the cap.
-        expect(result.sinks.some((s) => s.status === 429 && s.text().includes("budget_held"))).toBe(true);
-        expect(result.sinks.every((s) => s.status === 200 || s.status === 429 || s.status === 503)).toBe(true);
-        // Calls on the customer's own account are admitted while the row is under its cap, so the last one admitted can pass it: by less than that call's own hold (probe.peak holds one of each).
-        expect(result.peak).toBeLessThan(cap + probe.peak);
-        expect(result.final.spentMicros).toBeLessThan(cap + probe.peak);
-        expect(result.final).toMatchObject({ reservedMicros: 0, overrun: false });
-        expect(result.final.committed).toBe(result.final.spentMicros);
-      }
-      // Both routes were admitted against the one row.
-      expect(agentOk).toBeGreaterThan(0);
-      expect(productOk).toBeGreaterThan(0);
+      // The agent row saw only the agent's hold, the product row only the product's.
+      expect(probe.peak.agent).toBeGreaterThan(0); expect(probe.peak.product).toBeGreaterThan(0);
+      const result = await race(make(true), { agent: probe.peak.agent * 2, product: probe.peak.product * 2 }, 8);
+      // Each route is stopped by its own row (429 held), neither by the other's.
+      expect(result.agentSinks.some((s) => s.status === 429 && s.text().includes("budget_held"))).toBe(true);
+      expect(result.productSinks.some((s) => s.status === 429 && s.text().includes("budget_held"))).toBe(true);
+      expect(result.agentOk).toBeGreaterThan(0); expect(result.productOk).toBeGreaterThan(0);
+      // Each row's spend is its own route's alone, and never past its cap by more than one call's hold.
+      expect(result.agentRow.spentMicros).toBeLessThan(probe.peak.agent * 2 + probe.peak.agent);
+      expect(result.productRow.spentMicros).toBeLessThan(probe.peak.product * 2 + probe.peak.product);
+      expect(result.agentRow).toMatchObject({ reservedMicros: 0, overrun: false });
+      expect(result.productRow).toMatchObject({ reservedMicros: 0, overrun: false });
+    });
+  }
+});
+
+describe("a combined meter without the company row (the product meter)", () => {
+  for (const [name, make] of [["InMemoryMeter", memoryPair], ["DynamoMeter at the wire", dynamoPair]] as const) {
+    it(`${name}: holds and settles on its own rows, takes no row of the agent meter, still shares the one overrun-call marker`, async () => {
+      const { agent, product } = make(true);
+      expect(product.combinedCompany).toBe(true); expect(product.combinedCompanyRow).toBe(false);
+      const plain = { task: big, projectMonth: big, companyMonth: 100 };
+      const p = await product.reserve({ scope: productScope, caps: plain, estimateMicros: 60 }); if (!p.ok) throw new Error("reserve");
+      expect((await agent.read(agentScope)).every((r) => r.spentMicros === 0 && r.reservedMicros === 0 && r.committed === 0)).toBe(true);
+      expect(await company(product, productScope)).toMatchObject({ reservedMicros: 60 });
+      // Its own company row is its cap: 41 more does not fit, while the coding company month is untouched.
+      expect(await product.reserve({ scope: productScope, caps: plain, estimateMicros: 41 })).toMatchObject({ ok: false, reason: "cap", item: "company" });
+      expect((await agent.reserve({ scope: agentScope, caps: agentCapsOf(100), estimateMicros: 100 })).ok).toBe(true);
+      await product.settle(p.reservation, 60);
+      expect(await company(product, productScope)).toMatchObject({ spentMicros: 60, reservedMicros: 0 });
+      expect(await company(agent)).toMatchObject({ spentMicros: 0, reservedMicros: 100 });
+      // A caps with a combined cap is simply not read by it.
+      expect((await product.reserve({ scope: { ...productScope, tid: "task_2" }, caps: { ...plain, combinedCompanyMonth: 1 }, estimateMicros: 10 })).ok).toBe(true);
+      expect(await company(agent)).toMatchObject({ reservedMicros: 100 });
+      const marker = { deadlineSeconds: now / 1000 + 60, tokenExpiresSeconds: now / 1000 + 900 };
+      const o = await product.reserve({ scope: { ...productScope, tid: "task_3" }, caps: plain, estimateMicros: 10, overrun: marker }); expect(o.ok).toBe(true);
+      expect(await agent.reserve({ scope: { ...agentScope, tid: "task_9" }, caps: agentCaps, estimateMicros: 10, overrun: marker })).toEqual({ ok: false, reason: "busy", overrunInFlight: true });
     });
   }
 });

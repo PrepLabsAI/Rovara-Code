@@ -89,6 +89,12 @@ export interface Meter {
    * partner and leaves it unset.
    */
   readonly combinedCompany?: boolean;
+  /**
+   * PRODUCT-AI S2 (owner 2026-11-29): false on a meter that combines (shares the overrun marker and the source-stop rows) but does NOT take the
+   * agent meter's company ROW, so its spend never counts toward the coding company month. The product meter. Absent or true on a combined meter:
+   * the row is taken (learning, answers).
+   */
+  readonly combinedCompanyRow?: boolean;
   reserve(input: ReserveInput): Promise<ReserveResult>;
   /** Optional negotiated receipt capability; legacy adapters retain settle. */
   settleV2?(input: SettleV2): Promise<void>;
@@ -170,6 +176,8 @@ export interface InMemoryMeterOptions {
   runIndexSince?: number;
   /** DEC 228c: the agent meter whose company row and overrun marker this (product) meter's holds also take. */
   combineCompanyWith?: InMemoryMeter;
+  /** PRODUCT-AI S2: false = combine (overrun marker, source stops) but take no company ROW of the partner (Meter.combinedCompanyRow). Default true. */
+  combinedCompanyRow?: false;
 }
 /** The shape checks both meters make before taking a hold (the clock-dependent `sweepAfter` and the receipt cross-checks stay with each meter). */
 export function validReserveShape(input: ReserveInput): boolean {
@@ -208,6 +216,7 @@ export class InMemoryMeter implements Meter {
   readonly #expiryOrder: string[] = [];
   readonly #ownInFlight = new Map<string, { owner: string; expiresSeconds: number }>();
   readonly #partner: InMemoryMeter | undefined;
+  readonly #takesPartnerRow: boolean;
   readonly #receipts = new Map<string, { fit?: Fit; routeClass?: RouteClass; receipt: ChargeReceiptV1; kind: PriceKind; targets: Target[]; amount: number; held: boolean; cutoffAt?: number; provisional?: ProvisionalEstimate; neverConfirmed?: true }>();
   readonly #adjustments = new Map<string, { receipt: ChargeReceiptV1; deltaMicros: number }>();
   readonly #billed = new Map<string, BilledCall>();
@@ -217,9 +226,11 @@ export class InMemoryMeter implements Meter {
   constructor(private readonly now: () => number = Date.now, private readonly conflict: () => boolean = () => false, private readonly beforeWrite: (operation: "settle" | "correct" | "expire", rows?: MeterRow[]) => void | Promise<void> = () => undefined, options: InMemoryMeterOptions = {}) {
     if (options.combineCompanyWith !== undefined && (options.combineCompanyWith === this || options.combineCompanyWith.#partner !== undefined)) throw new Error("meter unavailable");
     this.#partner = options.combineCompanyWith;
+    this.#takesPartnerRow = options.combinedCompanyRow !== false;
     this.#runIndexSince = options.runIndexSince ?? this.now();
   }
   get combinedCompany(): boolean { return this.#partner !== undefined; }
+  get combinedCompanyRow(): boolean { return this.#partner !== undefined && this.#takesPartnerRow; }
   /** One overrun-capable call in flight per company across BOTH meters when combined. */
   get #inFlight(): Map<string, { owner: string; expiresSeconds: number }> { return this.#partner === undefined ? this.#ownInFlight : this.#partner.#ownInFlight; }
   #month(): string { return new Date(this.now()).toISOString().slice(0, 7); }
@@ -232,7 +243,7 @@ export class InMemoryMeter implements Meter {
     if (customerSource !== undefined && (!validRouteClass(input.routeClass) || !validCustomerSource(customerSource) || (input.charge !== undefined && receiptCustomerSource(input.charge.receipt) !== customerSource))) return { ok: false, reason: "busy" };
     if (input.sweepAfter !== undefined && (!whole(input.sweepAfter) || input.sweepAfter > this.now() + SWEEP_AFTER_MAX_MS)) return { ok: false, reason: "busy" };
     // Fail closed: a combined meter without the combined company cap holds nothing.
-    if (this.#partner !== undefined && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
+    if (this.combinedCompanyRow && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
     const clock = Math.floor(this.now() / 1000);
     let expiresSeconds: number | undefined;
     if (input.overrun !== undefined) {
@@ -246,7 +257,7 @@ export class InMemoryMeter implements Meter {
     if (input.charge !== undefined) {
       try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, r.callId, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(r.callId) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint) || this.#open.has(r.callId)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
     }
-    const items = targets(scope, caps, month, this.#partner !== undefined);
+    const items = targets(scope, caps, month, this.combinedCompanyRow);
     // Existing spend-row kind, reserved non-task key: source quarantine survives month/task changes.
     // Review clears this row's sticky overrun explicitly; key rotation does not clear it.
     if (input.charge?.receipt.model.provider === "openrouter") items.push({ key: JSON.stringify([scope.iss, scope.cid, "task", "", "openrouter", input.charge.receipt.source.id]), item: "task", cap: undefined });

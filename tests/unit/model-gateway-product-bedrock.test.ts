@@ -388,15 +388,15 @@ describe("the passthrough transport", () => {
 });
 
 describe("the model limits the product route reads", () => {
-  it("are the price snapshot's rows for Gemini and Bedrock only (other providers have none here)", async () => {
+  it("are the price snapshot's rows, whatever the provider (the OpenAI, OpenRouter and Anthropic wires read theirs too)", async () => {
     const { productModelLimitsFrom } = await import("../../packages/model-gateway/src/product-route.js");
     const asked: string[] = [];
     const limits = productModelLimitsFrom({ maxOutputTokens: (provider, model) => { asked.push(`${provider}/${model}`); return 123; } });
     expect(limits.maxOutputTokens("bedrock", CLAUDE)).toBe(123);
     expect(limits.maxOutputTokens("gemini", "gemini-2.5-flash")).toBe(123);
-    expect(limits.maxOutputTokens("anthropic", "claude")).toBeUndefined();
-    expect(limits.maxOutputTokens("vertex", "x")).toBeUndefined();
-    expect(asked).toEqual([`bedrock/${CLAUDE}`, "gemini/gemini-2.5-flash"]);
+    expect(limits.maxOutputTokens("anthropic", "claude")).toBe(123);
+    expect(limits.maxOutputTokens("openai", "gpt")).toBe(123);
+    expect(asked).toEqual([`bedrock/${CLAUDE}`, "gemini/gemini-2.5-flash", "anthropic/claude", "openai/gpt"]);
   });
 });
 

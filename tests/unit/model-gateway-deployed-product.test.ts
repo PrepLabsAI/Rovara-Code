@@ -1,6 +1,6 @@
 // The deployed gateway process with the product route configured (B5, B6, B8, #57, #58): settings all-or-none, and a started
 // process that serves a product call on the project's own key from the DynamoDB key table (sealed with the configured KMS key),
-// holds and settles it on the product meter's own tables AND the agent meter's company row (one combined cap), and serves an eval
+// holds and settles it on the product meter's own tables only (its own cap: none of the agent meter's company row, PRODUCT-AI S2), and serves an eval
 // stage from the shared stage table. Off unless configured: without the settings every product path is 404.
 import { denyNetwork } from "./model-gateway-no-network.js";
 beforeAll(denyNetwork);
@@ -114,7 +114,7 @@ describe("deployed product route (started process)", () => {
     return { wire, db, kms, key, sent, gateway };
   }
 
-  it("serves a product call on the project's own key, held and settled on the product tables and the one combined company row", async () => {
+  it("serves a product call on the project's own key, held and settled on the product tables, and never on the agent meter's company row", async () => {
     const t = await started({ product: true });
     const res = await request(t.gateway.server, streamPath, geminiBody);
     expect(res.statusCode).toBe(200);
@@ -123,14 +123,16 @@ describe("deployed product route (started process)", () => {
     expect(t.kms.keyIds.every((id) => id === KEY_ARN)).toBe(true);
     // The settle runs in the call's finally, after the answer ended: a drain waits for it.
     await t.gateway.drain();
-    const product = new DynamoMeter({ db: t.db, tables: { meter: PRODUCT.meter, ledger: PRODUCT.ledger, markers: PRODUCT.markers }, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers } });
+    const product = new DynamoMeter({ db: t.db, tables: { meter: PRODUCT.meter, ledger: PRODUCT.ledger, markers: PRODUCT.markers }, now: () => now, combinedCompany: { meter: TABLES.meter, markers: TABLES.markers }, combinedCompanyRow: false });
     const projectRow = (await product.read(productScope)).find((r) => r.item === "project")!;
     expect(projectRow.reservedMicros).toBe(0); expect(projectRow.spentMicros).toBeGreaterThan(0);
     const agent = new DynamoMeter({ db: t.db, tables: TABLES, now: () => now });
-    expect((await agent.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ reservedMicros: 0, spentMicros: projectRow.spentMicros });
-    // The product rows are on the product tables only; the agent meter table holds just the combined company row.
+    // The product's own company row has the spend; the coding company row does not exist.
+    expect((await product.read(productScope)).find((r) => r.item === "company")).toMatchObject({ reservedMicros: 0, spentMicros: projectRow.spentMicros });
+    expect((await agent.read(agentScope)).every((r) => r.spentMicros === 0 && r.reservedMicros === 0 && r.committed === 0)).toBe(true);
+    // The product rows are on the product tables only; the agent meter table holds no spend row (only the shared overrun marker and source-stop rows, none of them a ROW#).
     expect(t.wire.items(PRODUCT.meter).length).toBeGreaterThan(0);
-    expect(t.wire.items(TABLES.meter).filter((row) => String(row.sk).startsWith("ROW#")).map((row) => row.sk)).toEqual([`ROW#${JSON.stringify(["company", new Date(now).toISOString().slice(0, 7)])}`]);
+    expect(t.wire.items(TABLES.meter).filter((row) => String(row.sk).startsWith("ROW#"))).toEqual([]);
   });
 
   it("is off without the settings: every product path is 404 and nothing is read from the key table", async () => {
