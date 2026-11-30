@@ -12,7 +12,7 @@
 //   - the AI spends at most the run's total and at most a per-repository cap (a cap, not a floor); a repository the run budget cannot reach ends `needs_you: run_budget_used`;
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
 import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { SETUP_AGENT_LIMITS_MAX, agentXError, type SetupAgentLimits } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { boundedReader, scanGuarded } from "@agentx/environment";
@@ -24,6 +24,8 @@ import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
 import { inspectRepository } from "./private-install-plan.js";
+import type { PromptLocationItem } from "./environment-run-locations.js";
+import type { SetupJournalEntry } from "@agentx/contracts";
 import type { PiSessionHandle } from "./pi-session.js";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
@@ -41,7 +43,9 @@ export interface EnvironmentRunPorts {
   callback(body: unknown): Promise<unknown>;
   progress(message: string): Promise<void>;
   reportUsage?(payload: Record<string, unknown>): Promise<void>;
-  register(control: { abort(): Promise<void>; steer(text: string): Promise<boolean>; streaming(): boolean }): () => void;
+  register(control: { abort(): Promise<void>; steer(text: string): Promise<boolean | "held" | "full">; streaming(): boolean }): () => void;
+  /** The knowledge, rules and tool-server places the repositories' own files name (plain code, no AI). Absent: none are looked for. */
+  locations?: (repositories: ReadonlyArray<{ name: string; path: string }>) => Promise<ReadonlyArray<PromptLocationItem>>;
   /** The free scan of one repository's clone (`scanRepository` over its tracked files). */
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
   /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
@@ -70,21 +74,23 @@ export interface EnvironmentRunInput {
   price: ModelPrice | undefined;
   repositories: readonly SetupManifestRepository[];
   commits: SetupCommits;
-  environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "scan" | "none" }> };
+  /** The image this machine runs on (the worker image it was launched with). Told to the broker at the start so each row says which image proved it; absent: not told. */
+  image?: string | undefined;
+  environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "draft" | "scan" | "none" }>; note?: { text: string; sender: string } | undefined };
   /** What the clone-only preparation's private install step recorded for each repository (the manifest's `privateInstall`): a repository naming GitHub Packages with no entry there was offered no package token. */
   privateInstall?: ReadonlyArray<{ repo: string; outcome?: string | undefined }> | undefined;
   cacheRetention?: PiCacheRetention | undefined;
   ports: EnvironmentRunPorts;
 }
 
-export interface EnvironmentRunResult { workflowMode: "SETUP_AGENT"; environmentRunSummary: { stop: "done" | "budget_used" | "time_used" | "infrastructure" | "changed_repository_files"; cannot?: string } }
+export interface EnvironmentRunResult { workflowMode: "SETUP_AGENT"; environmentRunSummary: { stop: "done" | "budget_used" | "time_used" | "infrastructure" | "changed_repository_files"; cannot?: string; /** Messages kept for the AI that no repository needed (only when there were any). */ heldUnused?: number } }
 
 /** One repository's row as the worker reports it (the broker adds the sources and reads it again strictly). */
 export interface SessionRow {
   outcome: "ok" | "limits" | "needs_you" | "failed"; reason?: string | undefined;
   install: Array<{ text: string }>;
   checks: Array<{ id: string; label: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } }>;
-  asks: NotedAsk[]; verified: boolean; aiCents: number; notes: string[]; startedFrom: "scan" | "none";
+  asks: NotedAsk[]; verified: boolean; aiCents: number; notes: string[]; startedFrom: "record" | "draft" | "scan" | "none";
   noAutomatedTests?: { looked: string[] };
 }
 
@@ -97,13 +103,16 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
   const heartbeat = startHeartbeat(ctx);
   try {
     await input.ports.progress("Getting ready started.");
+    // Best effort: an older broker does not know the kind and refuses it, and the run goes on (its rows then carry no image, so a Continue runs them again).
+    if (input.image !== undefined) await input.ports.callback({ kind: "image", image: input.image }).catch(() => undefined);
     await readBeforeAnyCommand(ctx, planned);
     const reported = await runPlanned(ctx, planned);
     if (!ctx.state.cancelled) await reportUnreached(ctx, planned.filter((repository) => !reported.has(repository.name)));
   } finally {
     await teardown(ctx, heartbeat);
   }
-  return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endWord(ctx) } };
+  const heldUnused = ctx.notes.unused();
+  return { workflowMode: "SETUP_AGENT", environmentRunSummary: { stop: endWord(ctx), ...(heldUnused === 0 ? {} : { heldUnused }) } };
 }
 
 /**
@@ -118,6 +127,13 @@ async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgen
     ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }
+  await reportLocations(ctx, planned);
+}
+
+/** What the repositories' files name for every task's prompt, sent once and best effort, before any command ran. The run only FINDS them: nothing here writes them anywhere. */
+async function reportLocations(ctx: RunContext, planned: readonly SetupAgentRepository[]): Promise<void> {
+  const items = await ctx.input.ports.locations?.(planned.map((repository) => ({ name: repository.name, path: relative(ctx.input.rootPath, repository.directory) }))).catch(() => undefined);
+  if (items !== undefined && items.length > 0) await ctx.input.ports.callback({ kind: "locations", items }).catch(() => undefined);
 }
 
 /** Every repository in order, one row each, sent as it finishes (so a stopped run keeps the finished ones). */
@@ -128,6 +144,7 @@ async function runPlanned(ctx: RunContext, planned: readonly SetupAgentRepositor
     if (ctx.over()) break;
     await ctx.input.ports.progress(`Looking at ${repository.name}.`).catch(() => undefined);
     ctx.hostsOfRepo.length = 0;
+    ctx.state.repo = repository.name;
     const row = await runRepo(ctx, repository);
     // A repository that was running when a person pressed Stop is not finished: no row (it reads as not started).
     if (ctx.state.cancelled) break;
@@ -144,7 +161,7 @@ async function reportUnreached(ctx: RunContext, unreached: readonly SetupAgentRe
   for (const repository of unreached) {
     await ctx.input.ports.callback({
       kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, startedFrom: "none", outcome: "needs_you", reason: "run_budget_used", install: [], checks: [], verified: false, asks: [], aiCents: 0,
-      notes: ["The run used up its AI budget or its time before it reached this repository. Run Get ready again to continue."],
+      notes: ["The run used up its AI budget or its time before it reached this repository. Press Continue."],
     }).catch(() => undefined);
   }
 }
@@ -163,9 +180,19 @@ function startHeartbeat(ctx: RunContext): ReturnType<typeof setInterval> {
   timer.unref?.();
   ctx.unregister = ctx.input.ports.register({
     abort: async () => { ctx.state.cancelled = true; ctx.governor.stop("infrastructure"); await ctx.state.session?.abort().catch(() => undefined); },
-    steer: async () => false, streaming: () => ctx.state.session?.isStreaming?.() === true,
+    steer: (text) => giveToRun(ctx, text), streaming: () => !ctx.state.cancelled,
   });
   return timer;
+}
+
+/**
+ * A person's message to the run (already framed: who sent it and what it can and cannot do). While the AI works on a repository it goes to that session, which delivers it before its next model call. Any other time
+ * (the free steps, between repositories, no AI needed so far) it is HELD, whole, for the next AI prompt, so a message never starts the AI on a repository that passes by itself; `full` when the run already holds all it keeps.
+ */
+async function giveToRun(ctx: RunContext, framed: string): Promise<boolean | "held" | "full"> {
+  const session = ctx.state.session;
+  if (session?.isStreaming?.() === true && session.steer !== undefined) { await session.steer(framed); return true; }
+  return ctx.notes.hold(framed);
 }
 
 const talking = new WeakSet<RunContext>();
@@ -182,7 +209,7 @@ async function sendJournal(ctx: RunContext): Promise<void> {
   const seen = ctx.seenHosts;
   while (ctx.pending.length > 0) {
     const batch = ctx.pending.slice(0, 20);
-    await ctx.input.ports.callback({ kind: "journal", entries: batch });
+    await sendBatch(ctx, batch);
     ctx.pending.splice(0, batch.length);
     for (const host of batch.flatMap((entry) => entry.blockedHosts.map((name) => ({ name, n: entry.n })))) {
       if (seen.has(host.name)) continue;
@@ -190,6 +217,20 @@ async function sendJournal(ctx: RunContext): Promise<void> {
       if (ctx.governor.requestHost(host.name) === "new") await ctx.input.ports.callback({ kind: "host", host: host.name, journalN: host.n }).catch(() => undefined);
     }
   }
+}
+
+const withoutRepo = (entries: readonly SetupJournalEntry[]): SetupJournalEntry[] => entries.map((entry) => { const { repo, ...rest } = entry; void repo; return rest; });
+
+/**
+ * One batch of the journal. Each command says which repository it ran in (`repo`). A broker one release older reads an entry strictly and refuses one that carries it, and says how many it refused: then the entries it refused
+ * are sent again without `repo`, and the rest of this run's commands leave it out, so the Terminal still has every command (only ungrouped).
+ */
+async function sendBatch(ctx: RunContext, batch: readonly SetupJournalEntry[]): Promise<void> {
+  const call = async (entries: readonly SetupJournalEntry[]) => (await ctx.input.ports.callback({ kind: "journal", entries })) as { refused?: unknown } | undefined;
+  const first = await call(ctx.state.plainJournal === true ? withoutRepo(batch) : batch);
+  if (ctx.state.plainJournal === true || typeof first?.refused !== "number" || first.refused <= 0 || !batch.some((entry) => entry.repo !== undefined)) return;
+  ctx.state.plainJournal = true;
+  await call(withoutRepo(batch));
 }
 
 async function teardown(ctx: RunContext, heartbeat: ReturnType<typeof setInterval>): Promise<void> {

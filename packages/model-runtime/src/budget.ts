@@ -1,6 +1,6 @@
 // A spent AI budget, as the model proxy reports it (docs/learnings/model-proxy-spike.md, question 3) and as the task
 // ends because of it. Pi's own error drops the proxy's body, so the body is read once, classified and discarded here.
-import { GATEWAY_STOPS, GATEWAY_STOP_CODES, ROVARA_AI_PAUSED_MESSAGE, budgetExhaustedWords, stopLimitOfScope, type Stop } from "@agentx/contracts";
+import { GATEWAY_STOPS, GATEWAY_STOP_CODES, ROVARA_AI_PAUSED_MESSAGE, STOP_OVER_MAX_MICROS, budgetExhaustedWords, readStop, stopLimitOfScope, stopWords, type Stop } from "@agentx/contracts";
 import { RUN_PRICE_REFUSED_MESSAGE } from "./provider-failure.js";
 
 /**
@@ -15,10 +15,15 @@ const MODEL_BUDGET_SCOPES: readonly ModelBudgetScope[] = ["org", "member", "task
 export class ModelBudgetExhaustedError extends Error {
   /** The typed stop this error stands for (W-STOP): the worker sends it to the broker beside the error's words, so nothing downstream reads the words to learn the limit. */
   readonly stop: Stop;
-  constructor(readonly scope: ModelBudgetScope) {
-    super(budgetExhaustedWords(scope));
+  /**
+   * `overMicros`: the call that was refused was checked AFTER it ran (the customer's own key), and the limit was passed by this much. The words then say so ("went $X over"); the stop carries the figure to the broker.
+   * Absent: the limit's own words, exactly as before.
+   */
+  constructor(readonly scope: ModelBudgetScope, overMicros?: number) {
+    const stop: Stop = readStop({ limit: stopLimitOfScope(scope), overMicros }) ?? { limit: stopLimitOfScope(scope) };
+    super(stop.overMicros === undefined ? budgetExhaustedWords(scope) : stopWords(stop));
     this.name = "ModelBudgetExhaustedError";
-    this.stop = { limit: stopLimitOfScope(scope) };
+    this.stop = stop;
   }
 }
 
@@ -48,16 +53,29 @@ export function budgetScopeOfProxyBody(status: number, body: string): ModelBudge
   return undefined;
 }
 
+/**
+ * By how much the gateway says the limit was passed (`error.overMicros`, with `error.afterSpend: true`), or undefined: not after spend, no figure, or one that is not a believable whole number of micro-dollars.
+ * Read from the same 422 body as the scope; nothing of the body is kept.
+ */
+export function budgetOverOfProxyBody(status: number, body: string): number | undefined {
+  if (status !== 422) return undefined;
+  let error: unknown;
+  try { error = (JSON.parse(body) as { error?: unknown }).error; } catch { return undefined; }
+  if (error === null || typeof error !== "object") return undefined;
+  const { afterSpend, overMicros } = error as { afterSpend?: unknown; overMicros?: unknown };
+  return afterSpend === true && typeof overMicros === "number" && Number.isSafeInteger(overMicros) && overMicros >= 0 && overMicros <= STOP_OVER_MAX_MICROS ? overMicros : undefined;
+}
+
 // The one place a budget stop is written into a stream's error text and read back out of it (Pi carries only text, so the scope travels in it). Versioned: a reader takes `v1` and the unversioned form an earlier worker wrote.
-const MARKER = new RegExp(`^AI budget exhausted(?: v1)? \\((${MODEL_BUDGET_SCOPES.join("|")})\\)$`, "u");
+const MARKER = new RegExp(`^AI budget exhausted(?: v1)? \\((${MODEL_BUDGET_SCOPES.join("|")})\\)(?: over ([0-9]{1,13}))?$`, "u");
 
 /** What a stream's error message says when the budget ran out. */
-export const budgetExhaustedMarker = (scope: ModelBudgetScope): string => `AI budget exhausted v1 (${scope})`;
+export const budgetExhaustedMarker = (scope: ModelBudgetScope, overMicros?: number): string => `AI budget exhausted v1 (${scope})${overMicros === undefined ? "" : ` over ${String(overMicros)}`}`;
 
 /** The error a stream message stands for, when it is a budget one (see {@link budgetExhaustedMarker}). */
 export function budgetExhaustedFromMarker(message: string | undefined): ModelBudgetExhaustedError | undefined {
-  const scope = message === undefined ? undefined : MARKER.exec(message)?.[1];
-  return scope === undefined ? undefined : new ModelBudgetExhaustedError(scope as ModelBudgetScope);
+  const found = message === undefined ? undefined : MARKER.exec(message);
+  return found?.[1] === undefined ? undefined : new ModelBudgetExhaustedError(found[1] as ModelBudgetScope, found[2] === undefined ? undefined : Number(found[2]));
 }
 
 // ---- a model no source serves (Plan 3 Task 26)

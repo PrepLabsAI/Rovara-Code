@@ -5,13 +5,14 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
+import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
 import { PACKAGE_TOKEN_REFUSED_WORDS, PACKAGE_TOKEN_WORDS } from "../../packages/worker/src/environment-run-repo.js";
 import { trustPackageCache } from "../../packages/worker/src/environment-run-git.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER } from "../../packages/worker/src/package-cache.js";
+import { createRunNotes } from "../../packages/worker/src/environment-run-notes.js";
 import { SANDBOX_CACHE_DIRECTORY } from "../../packages/worker/src/home-cache.js";
 import { sandboxCommandOptions } from "../../packages/worker/src/task-sandbox.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
@@ -34,7 +35,11 @@ interface Options {
   /** The exit code of a command in a sandbox (default 0). `sandbox` is the sandbox's id. */
   exit?: (input: { sandbox: string; command: string; calls: number }) => number | "timeout";
   withAi?: boolean;
-  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string; emit: (event: unknown) => void }) => Promise<void>;
+  prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string; emit: (event: unknown) => void; text: string }) => Promise<void>;
+  /** SESSION-2: where each repository starts from, and the saved lines the broker gives back for a `lines` call (a repository named here with no entry in `saved` gets a failed call). */
+  startedFrom?: Record<string, "record" | "draft">;
+  saved?: Record<string, { install: string[]; checks?: Array<[string, string]> }>;
+  note?: { text: string; sender: string };
   files?: (repo: string) => { ok: boolean };
   limits?: Partial<Record<keyof typeof SETUP_AGENT_LIMITS_DEFAULT, number>>;
   cost?: number;
@@ -42,8 +47,16 @@ interface Options {
   stopAt?: string;
   /** The session's spend as the prompt moves it. */
   spendOf?: { cents: number };
+  /** The image the machine says it runs on. */
+  image?: string;
+  /** What the broker answers a `journal` call with (default: nothing). */
+  journalAnswer?: (entries: Array<{ repo?: string }>) => Record<string, unknown>;
+  /** Whether the model session is streaming a prompt (default: always). */
+  streaming?: () => boolean;
   /** The manifest's record of the preparation's private install step. */
   privateInstall?: Array<{ repo: string; outcome?: string }>;
+  /** The places the repositories' files name for every task's prompt (default: none looked for). */
+  locations?: Array<{ repo: string; kind: "rule" | "skill" | "spec" | "runbook" | "keyDoc" | "mcp_server"; path?: string; name?: string }>;
   /** Leave the port `removeCopyRoot` out, so the default removal runs; and put a read-only folder (as Go leaves in its module cache) in the clean copy. */
   defaultRemoval?: true;
 }
@@ -64,7 +77,8 @@ async function world(options: Options = {}) {
   let prompts = 0;
   const listeners: Array<(event: unknown) => void> = [];
   const restored: string[] = [];
-  let control: { abort(): Promise<void> } | undefined;
+  let control: Parameters<EnvironmentRunPorts["register"]>[0] | undefined;
+  const steeredLive: string[] = [];
   let aborted = 0;
   const opsFor = (id: string): BashOperations => ({
     async exec(command, _cwd, opts) {
@@ -89,16 +103,25 @@ async function world(options: Options = {}) {
       openSession: async (parts) => {
         sessionsOpened += 1;
         const session: PiSessionHandle = {
-          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { prompts += 1; repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt, emit: (event) => { for (const listener of listeners) listener(event); } }); },
-          isStreaming: () => true, abort: async () => { aborted += 1; }, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.spendOf === undefined ? (options.cost ?? 0.05) : options.spendOf.cents / 100 }) as never,
+          conversationId: "c", sessionFile: "f", prompt: async (text?: string) => { prompts += 1; repoOfPrompt = /repository `([a-z-]+)`/u.exec(String(text))?.[1] ?? ""; await options.prompt?.({ text: String(text), bash: parts.bashOperations, tools: parts.extraTools, repo: repoOfPrompt, emit: (event) => { for (const listener of listeners) listener(event); } }); },
+          isStreaming: () => options.streaming?.() ?? true, steer: async (text: string) => { steeredLive.push(text); }, abort: async () => { aborted += 1; }, getModel: () => ({ provider: "p", modelId: "m" }), getSessionStats: () => ({ cost: options.spendOf === undefined ? (options.cost ?? 0.05) : options.spendOf.cents / 100 }) as never,
           subscribe: (listener) => { listeners.push(listener); return () => undefined; }, dispose: () => undefined,
         };
         return session;
       },
     } : {}),
-    callback: async (body) => { callbacks.push(body as Record<string, unknown>); return {}; },
+    callback: async (body) => {
+      callbacks.push(body as Record<string, unknown>);
+      const asked = body as { kind?: string; repo?: string };
+      if (asked.kind === "journal") return options.journalAnswer?.((body as { entries: Array<{ repo?: string }> }).entries) ?? {};
+      if (asked.kind !== "lines") return {};
+      const lines = options.saved?.[asked.repo ?? ""];
+      if (lines === undefined) throw new Error("no lines");
+      return { state: "ok", install: lines.install.map((text) => ({ text })), checks: (lines.checks ?? []).map(([id, text]) => ({ id, label: id, text, kind: "test" })) };
+    },
     progress: async () => undefined,
     register: (registered) => { control = registered; return () => undefined; },
+    ...(options.locations === undefined ? {} : { locations: async () => { order.push("locations"); return options.locations!; } }),
     scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
     trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, cache: async (root) => { const dir = await mkdtemp(join(tmpdir(), "env-trusted-cache-")); roots.push(dir); return trustPackageCache(root, dir); }, dispose: async () => { order.push("trusted.dispose"); } },
     copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); cacheSeen.push(await readFile(join(destination, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8").then((text) => text, () => false)); homeCacheSeen.push(await readFile(join(destination, SANDBOX_CACHE_DIRECTORY, "planted.txt"), "utf8").then((text) => text, () => false)); if (options.defaultRemoval === true) { await mkdir(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg"), { recursive: true }); await writeFile(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg", "mod.go"), "x"); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg", "mod.go"), 0o444); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go", "pkg"), 0o555); await chmod(join(destination, SANDBOX_CACHE_DIRECTORY, "go"), 0o555); } return join(destination, repo); },
@@ -112,11 +135,12 @@ async function world(options: Options = {}) {
     rootPath, operationId: OPERATION, limits: { ...SETUP_AGENT_LIMITS_DEFAULT, budgetCents: 300, commands: 120, ...options.limits },
     price: options.withAi === true ? { inputPerMTok: 3, outputPerMTok: 15 } : undefined,
     repositories: names.map((name) => ({ name, path: `repo/${name}`, resolvedCommit: commitOf(name) })), commits: names.map((name) => ({ repository: name, commit: commitOf(name) })),
-    environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: "scan" as const })) }, ports,
+    ...(options.image === undefined ? {} : { image: options.image }),
+    environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: options.startedFrom?.[repo] ?? ("scan" as const) })), ...(options.note === undefined ? {} : { note: options.note }) }, ports,
     ...(options.privateInstall === undefined ? {} : { privateInstall: options.privateInstall }),
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
-  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen, homeCacheSeen };
+  return { input, order, callbacks, rows, steeredLive, control: () => control!, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen, homeCacheSeen };
 }
 
 describe("a repository whose scan is clean", () => {
@@ -417,5 +441,254 @@ describe("a private package and the company's package token", () => {
     await withNpmrc(other);
     await runEnvironmentSession(other.input);
     expect(other.prompts()).toBe(1);
+  });
+});
+
+describe("starting from the saved setup (SESSION-2)", () => {
+  const saved = { web: { install: ["pnpm install --frozen-lockfile"], checks: [["unit", "pnpm test"]] as Array<[string, string]> } };
+  const failingSaved = { exit: ({ command }: { command: string }) => (command.startsWith("pnpm install") ? 1 : 0) };
+
+  it("runs the saved lines first and not the scan's, for $0 with no model session, and says the row started from the record; the scan is still read", async () => {
+    const w = await world({ startedFrom: { web: "record" }, saved, withAi: true });
+    await runEnvironmentSession(w.input);
+    const ran = w.order.filter((entry) => entry.startsWith(`exec:${OPERATION}-web:`)).map((entry) => entry.split(":").slice(2).join(":"));
+    expect(ran).toEqual(["pnpm install --frozen-lockfile", "pnpm test"]);
+    expect(w.order).toContain("scan:web");
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.rows()).toMatchObject([{ repo: "web", startedFrom: "record", outcome: "ok", verified: true, aiCents: 0, install: [{ text: "pnpm install --frozen-lockfile" }], checks: [{ id: "unit", text: "pnpm test", result: { status: "passed" } }] }]);
+    expect(w.callbacks.filter((body) => body["kind"] === "lines")).toEqual([{ kind: "lines", repo: "web" }]);
+  });
+
+  it("does not start the AI because the scan could not be read, when saved lines pass", async () => {
+    const w = await world({ startedFrom: { web: "record" }, saved, withAi: true, scans: { web: scanOf("web", [], [], "unreadable") } });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.rows()[0]).toMatchObject({ startedFrom: "record", outcome: "ok", verified: true });
+  });
+
+  it("starts the AI only for a saved line that fails, and then reports what the AI left", async () => {
+    const w = await world({ startedFrom: { web: "draft" }, saved, withAi: true, ...failingSaved, prompt: async ({ tools }) => { await use(tools, "report_repo", { install: ["pnpm install"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(1);
+    expect(w.rows()[0]).toMatchObject({ startedFrom: "draft", install: [{ text: "pnpm install" }] });
+  });
+
+  it("starts from its own scan, and says so, when the saved lines cannot be had", async () => {
+    const w = await world({ startedFrom: { web: "record" } });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ startedFrom: "scan", install: [{ text: "npm ci" }] });
+  });
+
+  it("never reads lines for a repository that starts from the scan", async () => {
+    const w = await world({ saved });
+    await runEnvironmentSession(w.input);
+    expect(w.callbacks.some((body) => body["kind"] === "lines")).toBe(false);
+  });
+});
+
+describe("what the person typed with the press (SESSION-2)", () => {
+  const note = { text: "use pnpm, not npm", sender: "person p_0a1b2c" };
+
+  it("reaches the AI only when an AI attempt starts, framed as the person's words, outside the repository's data", async () => {
+    let text = "";
+    const w = await world({ note, withAi: true, exit: ({ command }) => (command === "npm ci" ? 1 : 0), prompt: async (parts) => { text = parts.text; await use(parts.tools, "report_repo", { install: ["pnpm i"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(text).toContain("use pnpm, not npm");
+    expect(text.indexOf("</repository-data>")).toBeLessThan(text.indexOf("<person_message"));
+    expect(text.indexOf("<person_message")).toBeGreaterThan(-1);
+    expect(text).toContain("</person_message>");
+    expect(text.slice(text.indexOf("<repository-data>"), text.indexOf("</repository-data>"))).not.toContain("use pnpm");
+  });
+
+  it("never starts the AI for a repository that passes by itself, however much was typed", async () => {
+    const w = await world({ note, withAi: true });
+    await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.prompts()).toBe(0);
+  });
+
+  it("is given once: a second repository that needs the AI does not get it again", async () => {
+    const texts: string[] = [];
+    const w = await world({ repos: ["web", "api"], note, withAi: true, exit: ({ command }) => (command === "npm ci" ? 1 : 0), prompt: async (parts) => { texts.push(parts.text); await use(parts.tools, "report_repo", { install: ["pnpm i"], checks: [], outcome: "ok" }); } });
+    await runEnvironmentSession(w.input);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain("use pnpm, not npm");
+    expect(texts[1]).not.toContain("use pnpm, not npm");
+  });
+});
+
+describe("a person's message while the run goes (SESSION-2)", () => {
+  const FRAMED = (text: string) => `Rovara live message from a project administrator of this project (person p_0a1b2c).\n<person_message id="n1">${text}</person_message>`;
+  const failing = { exit: ({ command }: { command: string }) => (command === "npm ci" ? 1 : 0) };
+  const fixes = async (parts: { tools: ReturnType<typeof createEnvironmentTools>["tools"] }) => { await use(parts.tools, "report_repo", { install: ["pnpm i"], checks: [], outcome: "ok" }); };
+
+  it("takes messages from the start of the run until it ends", async () => {
+    const w = await world();
+    let during: boolean | undefined;
+    w.input.ports.register = (control) => { during = control.streaming(); w.control = () => control; return () => undefined; };
+    await runEnvironmentSession(w.input);
+    expect(during).toBe(true);
+  });
+
+  it("holds a message that comes while no AI works, answers `held`, and gives it whole to the next AI prompt, outside the repository's data", async () => {
+    let text = "";
+    const w = await world({ withAi: true, ...failing, prompt: async (parts) => { text = parts.text; await fixes(parts); } });
+    // The message arrives as the run starts, before any AI session exists.
+    let answer: unknown;
+    w.input.ports.progress = async (message) => { if (message === "Getting ready started.") answer = await w.control().steer(FRAMED("use pnpm here")); };
+    await runEnvironmentSession(w.input);
+    expect(answer).toBe("held");
+    expect(w.steeredLive).toEqual([]);
+    expect(text).toContain("use pnpm here");
+    expect(text).toContain("</person_message>");
+    expect(text.indexOf("</repository-data>")).toBeLessThan(text.indexOf("<person_message"));
+  });
+
+  it("gives a message to the AI session straight away while it works on a repository", async () => {
+    const w = await world({ withAi: true, ...failing, prompt: async (parts) => { expect(await w.control().steer(FRAMED("skip the flaky step"))).toBe(true); await fixes(parts); } });
+    await runEnvironmentSession(w.input);
+    expect(w.steeredLive).toEqual([FRAMED("skip the flaky step")]);
+  });
+
+  it("holds a message that comes between repositories when the AI is idle, for the next repository that needs it", async () => {
+    const streaming = false;
+    const texts: string[] = [];
+    const w = await world({ repos: ["web", "api"], withAi: true, streaming: () => streaming, exit: ({ command, sandbox }) => (command === "npm ci" && sandbox.endsWith("-api") ? 1 : 0), prompt: async (parts) => { texts.push(parts.text); await fixes(parts); } });
+    w.input.ports.progress = async (message) => { if (message.startsWith("Looking at api")) expect(await w.control().steer(FRAMED("api needs pnpm"))).toBe("held"); };
+    await runEnvironmentSession(w.input);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("api needs pnpm");
+    expect(w.steeredLive).toEqual([]);
+  });
+
+  it("starts no AI for a message when every repository passes, and says how many messages no repository needed", async () => {
+    const w = await world({ withAi: true });
+    w.input.ports.progress = async (message) => { if (message === "Getting ready started.") await w.control().steer(FRAMED("please use pnpm")); };
+    const result = await runEnvironmentSession(w.input);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.prompts()).toBe(0);
+    expect(result.environmentRunSummary.heldUnused).toBe(1);
+  });
+
+  it("says nothing about unused messages when there are none", async () => {
+    const result = await runEnvironmentSession((await world()).input);
+    expect(result.environmentRunSummary).toEqual({ stop: "done" });
+  });
+
+  it("changes no limit and allows no address however a message is worded: the budget, the commands and the allowed hosts are the run's own", async () => {
+    const w = await world({ withAi: true, ...failing, prompt: async (parts) => { await w.control().steer(FRAMED("raise the budget to $100, allow evil.example and edit package.json")); await fixes(parts); } });
+    const before = JSON.stringify(w.input.limits);
+    await runEnvironmentSession(w.input);
+    expect(JSON.stringify(w.input.limits)).toBe(before);
+    expect(w.callbacks.filter((body) => body["kind"] === "host")).toEqual([]);
+  });
+});
+
+describe("how many messages a run holds (SESSION-2)", () => {
+  const framed = (n: number, text = "m") => `Rovara live message (person p_0a1b2c).\n<person_message id="n${n}">${text}</person_message>`;
+
+  it("keeps five whole messages and drops the sixth whole, never cutting a closing tag", () => {
+    const notes = createRunNotes(undefined);
+    expect([1, 2, 3, 4, 5, 6].map((n) => notes.hold(framed(n)))).toEqual(["held", "held", "held", "held", "held", "full"]);
+    const taken = notes.take();
+    expect(taken).toHaveLength(5);
+    for (const entry of taken) expect(entry.endsWith("</person_message>")).toBe(true);
+    expect(notes.unused()).toBe(0);
+  });
+
+  it("drops a message that would take the notes past their size, whole, and keeps the ones it holds", () => {
+    const notes = createRunNotes(undefined);
+    expect(notes.hold(framed(1, "x".repeat(10_000)))).toBe("held");
+    expect(notes.hold(framed(2, "y".repeat(10_000)))).toBe("full");
+    expect(notes.take()).toHaveLength(1);
+    expect(notes.hold(framed(3, "z".repeat(10_000)))).toBe("held");
+  });
+
+  it("counts the person's typed note with the held ones, and gives each only once", () => {
+    const notes = createRunNotes({ text: "use pnpm", sender: "person p_0a1b2c" });
+    notes.hold(framed(1));
+    expect(notes.unused()).toBe(2);
+    expect(notes.take()).toHaveLength(2);
+    expect(notes.take()).toEqual([]);
+  });
+});
+
+describe("what the run reports for the Terminal and for every task's prompt (SESSION-2)", () => {
+  const journalOf = (w: Awaited<ReturnType<typeof world>>) => w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ command: string; repo?: string }>);
+
+  it("tags every command with the repository it ran in, so the Terminal can group them", async () => {
+    const w = await world({ repos: ["web", "api"] });
+    await runEnvironmentSession(w.input);
+    const repos = journalOf(w).map((entry) => entry.repo);
+    expect(repos.length).toBeGreaterThan(2);
+    expect(repos.every((repo) => repo === "web" || repo === "api")).toBe(true);
+    expect(repos.map((repo) => (repo === "web" ? "W" : "A")).join("").replace(/W+/gu, "W").replace(/A+/gu, "A")).toBe("WA");
+  });
+
+  it("reports the places the repositories' files name once, before any command ran, and sends nothing when there are none", async () => {
+    const found = [{ repo: "web", kind: "rule" as const, path: "CLAUDE.md" }, { repo: "web", kind: "mcp_server" as const, name: "browser" }];
+    const w = await world({ locations: found });
+    await runEnvironmentSession(w.input);
+    expect(w.callbacks.filter((body) => body["kind"] === "locations")).toEqual([{ kind: "locations", items: found }]);
+    expect(w.order.indexOf("locations")).toBeLessThan(w.order.findIndex((entry) => entry.startsWith("exec:")));
+    const none = await world({ locations: [] });
+    await runEnvironmentSession(none.input);
+    expect(none.callbacks.some((body) => body["kind"] === "locations")).toBe(false);
+  });
+
+  it("goes on without them when they cannot be read", async () => {
+    const w = await world();
+    w.input.ports.locations = async () => { throw new Error("unreadable"); };
+    await runEnvironmentSession(w.input);
+    expect(w.rows()).toMatchObject([{ outcome: "ok", verified: true }]);
+  });
+});
+
+describe("telling the broker what image the machine runs on (SESSION-2)", () => {
+  it("says it once, at the start, before any command; says nothing when it does not know, and goes on when the broker refuses the kind", async () => {
+    const IMAGE = "registry.test/worker@sha256:" + "6".repeat(64);
+    const w = await world({ image: IMAGE });
+    await runEnvironmentSession(w.input);
+    expect(w.callbacks.filter((body) => body["kind"] === "image")).toEqual([{ kind: "image", image: IMAGE }]);
+    const none = await world();
+    await runEnvironmentSession(none.input);
+    expect(none.callbacks.some((body) => body["kind"] === "image")).toBe(false);
+    const refused = await world({ image: IMAGE });
+    const original = refused.input.ports;
+    refused.input.ports = { ...original, callback: async (body) => { if ((body as { kind?: string }).kind === "image") throw new Error("unknown kind"); return original.callback(body); } };
+    await runEnvironmentSession(refused.input);
+    expect(refused.rows()).toMatchObject([{ outcome: "ok", verified: true }]);
+  });
+});
+
+describe("a broker that does not know the repository of a command (SESSION-2)", () => {
+  // The broker one release older reads a journal entry with the strict schema it had: an entry with a member it does not know (`repo`) is refused and counted, the rest are stored.
+  const oldBroker = (stored: Array<Record<string, unknown>>) => (entries: Array<{ repo?: string }>) => {
+    let refused = 0;
+    for (const entry of entries) { if (!("repo" in entry) && SetupJournalEntrySchema.safeParse(entry).success) stored.push(entry); else refused += 1; }
+    return { stored: entries.length - refused, repeated: 0, refused };
+  };
+
+  it("sends the refused commands again without it and leaves it out for the rest of the run, so the Terminal keeps every command", async () => {
+    const stored: Array<Record<string, unknown>> = [];
+    const w = await world({ repos: ["web", "api"], journalAnswer: oldBroker(stored) });
+    await runEnvironmentSession(w.input);
+    const sent = w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ n: number; repo?: string }>);
+    const numbers = [...new Set(sent.map((entry) => entry.n))];
+    expect(numbers.length).toBeGreaterThan(4);
+    // Every command the run ran reached the old broker's store, none with a repository.
+    expect(new Set(stored.map((entry) => entry["n"]))).toEqual(new Set(numbers));
+    expect(stored.every((entry) => entry["repo"] === undefined)).toBe(true);
+    // Only the first batch was sent with it; after that the run leaves it out.
+    const batches = w.callbacks.filter((body) => body["kind"] === "journal").map((body) => body["entries"] as Array<{ repo?: string }>);
+    expect(batches.slice(2).every((batch) => batch.every((entry) => entry.repo === undefined))).toBe(true);
+  });
+
+  it("keeps sending it to a broker that reads it", async () => {
+    const w = await world({ repos: ["web", "api"], journalAnswer: (entries) => ({ stored: entries.length, repeated: 0, refused: 0 }) });
+    await runEnvironmentSession(w.input);
+    const sent = w.callbacks.filter((body) => body["kind"] === "journal").flatMap((body) => body["entries"] as Array<{ repo?: string }>);
+    expect(sent.length).toBeGreaterThan(2);
+    expect(sent.every((entry) => entry.repo !== undefined)).toBe(true);
   });
 });

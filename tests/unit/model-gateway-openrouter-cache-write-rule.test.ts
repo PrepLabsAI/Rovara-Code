@@ -1,7 +1,6 @@
 // Owner rule (2026-11-23), gateway side: a route whose catalogue write price is ABSENT carries the versioned no-write basis (ANY reviewed model). At runtime a
 // reported cache write (write tokens, or a cost part named for a write) STOPS the call, SETTLES at max(hold, reported cost, token cost with the write rated at the
-// highest listed price) and latches the source stop, so the route is refused afterwards. A priced-write route keeps its behaviour. The harness side is
-// openrouter-qualify-cache-write-rule.test.ts; the two share the one name pattern (cacheWriteCostReported / CACHE_WRITE_NAME) and the align test pins them together.
+// highest listed price) and latches the source stop, so the route is refused afterwards. A priced-write route keeps its behaviour. 
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { claims, now, setup, call, mint, requestBody, scope, caps } from "./model-gateway-fixture.js";
@@ -12,37 +11,32 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { cacheWriteCostReported, translatedAnswer } from "../../packages/model-gateway/src/agent-openai.js";
-import { openRouterPolicy, openRouterRates, OPENROUTER_CACHE_WRITE_ENFORCEMENT_VERSION } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { openRouterPolicyOf, openRouterRates } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { settleChargeAmount } from "../../packages/model-gateway/src/reported-cost.js";
 beforeAll(denyNetwork);
 
-const MODEL = "vendor/no-write-model"; // NOT on the relaxed list
-const base = { model: MODEL, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000003", request: "0", input_cache_read: "0.0000005", input_cache_write: "0" }, max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture" };
-const noWrite = { ...base, cacheWriteBasis: "never_requested_enforced" as const, cacheWriteEnforcementVersion: OPENROUTER_CACHE_WRITE_ENFORCEMENT_VERSION };
-// The version key is OMITTED (not set to undefined: exactOptionalPropertyTypes), with the basis still claimed.
-const withoutVersion = Object.fromEntries(Object.entries(noWrite).filter(([key]) => key !== "cacheWriteEnforcementVersion")) as typeof base & { cacheWriteBasis: "never_requested_enforced" };
-const priced = { ...base, pricing: { ...base.pricing, input_cache_write: "0.000004" } };
+const MODEL = "vendor/no-write-model"; 
+// A row that lists no cache-write price carries the no-write promise (the gateway never requests a write); a row that lists one is held at it.
+const noWrite = { model: MODEL, pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000003", request: "0", input_cache_read: "0.0000005", input_cache_write: "0" }, max_completion_tokens: 2048 };
+const priced = { ...noWrite, pricing: { ...noWrite.pricing, input_cache_write: "0.000004" } };
+const policyOf = async (tariff: typeof noWrite) => openRouterPolicyOf(await rowsFromTariff(tariff, now), MODEL)!;
 
-it("G1: the validator accepts the no-write basis for ANY model with an explicit zero write price, and refuses it with a priced write or a stale version", () => {
- expect(openRouterPolicy(MODEL, now, [noWrite])).toMatchObject({ cacheWriteBasis: "never_requested_enforced", cacheWriteEnforcementVersion: OPENROUTER_CACHE_WRITE_ENFORCEMENT_VERSION, pricing: { input_cache_write: "0" } });
- expect(openRouterPolicy(MODEL, now, [{ ...noWrite, pricing: { ...noWrite.pricing, input_cache_write: "0.000004" } }])).toBeUndefined();
- expect(openRouterPolicy(MODEL, now, [{ ...noWrite, cacheWriteEnforcementVersion: "openrouter-no-cache-write-v0" }])).toBeUndefined();
- expect(openRouterPolicy(MODEL, now, [withoutVersion])).toBeUndefined();
- expect(openRouterPolicy(MODEL, now, [{ ...base, cacheWriteBasis: "assumed" as never }])).toBeUndefined();
- // A priced row has no basis and is unchanged; the basis is part of the hash.
- expect(openRouterPolicy(MODEL, now, [priced])).toBeDefined();
- expect(openRouterPolicy(MODEL, now, [noWrite])!.hash).not.toBe(openRouterPolicy(MODEL, now, [base])!.hash);
+it("G1: a row with no write price carries the no-write basis, a row with one does not, and the basis is part of what the policy is", async () => {
+ expect(await policyOf(noWrite)).toMatchObject({ cacheWriteBasis: "never_requested_enforced", pricing: { input_cache_write: "0" } });
+ expect((await policyOf(priced)).cacheWriteBasis).toBeUndefined();
+ expect((await policyOf(priced)).hash).not.toBe((await policyOf(noWrite)).hash);
 });
 
-it("G2: a no-write row rates a reported write at the HIGHEST listed per-token price; a priced row keeps max(prompt, write)", () => {
- const rates = openRouterRates(openRouterPolicy(MODEL, now, [noWrite])!);
+it("G2: a no-write row rates a reported write at the HIGHEST listed per-token price; a priced row keeps max(prompt, write)", async () => {
+ const rates = openRouterRates(await policyOf(noWrite));
  expect(rates).toMatchObject({ inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 3_000_000, cacheReadMicrosPerMTok: 500_000, cacheWrite5mMicrosPerMTok: 3_000_000, cacheWrite1hMicrosPerMTok: 3_000_000 });
- expect(openRouterRates(openRouterPolicy(MODEL, now, [priced])!)).toMatchObject({ cacheWrite5mMicrosPerMTok: 4_000_000, cacheWrite1hMicrosPerMTok: 4_000_000 });
- expect(openRouterRates(openRouterPolicy(MODEL, now, [{ ...base, pricing: { ...base.pricing, input_cache_write: "0.0000001" } }])!)).toMatchObject({ cacheWrite5mMicrosPerMTok: 1_000_000 });
+ expect(openRouterRates(await policyOf(priced))).toMatchObject({ cacheWrite5mMicrosPerMTok: 4_000_000, cacheWrite1hMicrosPerMTok: 4_000_000 });
+ expect(openRouterRates(await policyOf({ ...noWrite, pricing: { ...noWrite.pricing, input_cache_write: "0.0000001" } }))).toMatchObject({ cacheWrite5mMicrosPerMTok: 1_000_000 });
 });
 
-it("G3: the settle floor for a reported write is max(hold, reported cost, token cost with the write at the highest price): never below it", () => {
- const policy = openRouterPolicy(MODEL, now, [noWrite])!;
+it("G3: the settle floor for a reported write is max(hold, reported cost, token cost with the write at the highest price): never below it", async () => {
+ const policy = await policyOf(noWrite);
  const price = openRouterRates(policy) as never;
  // 100,000 write tokens: at the stored zero write price that would be free; at the highest listed price (3 micro-USD/token) it is 300,000.
  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 100_000 };
@@ -75,15 +69,15 @@ const variants = (debit: number): Variant[] => [
 it.each(
  [false, true].flatMap(stream => [false, true].flatMap(durable => [0.02, 0.000001].flatMap(debit => variants(debit).map(v => ({ stream, durable, debit, v }))))),
 )("G5 $v.name (stream=$stream durable=$durable debit=$debit)", async ({ stream, durable, debit, v }) => {
- const tariffs = [v.tariff];
- const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: tariffs }); await prices.reload();
+ const rows = await rowsFromTariff(v.tariff, now);
+ const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
  const source = { kind: "company_key" as const, id: "src_router", name: "Fixture", provider: "openrouter", connectionRevision: "r1" };
  const open = vi.fn(async () => "fixture-key");
  const keys = { connected: async () => true, keyFor: open, resolveForCharge: async () => ({ source, key: open }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
  const sources = { sourceFor: async () => "openrouter_key" as const };
- const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: tariffs, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${MODEL}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+ const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${MODEL}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
  expect(quote.status).toBe(200);
- const w = setup({ prices, agentKeys: keys, openRouterTariffs: tariffs, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+ const w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
  let meter: typeof w.meter | DynamoMeter = w.meter;
  if (durable) {
   const tables = { meter: "meter", ledger: "ledger", markers: "markers" }; const wire = new WireDynamo(Object.values(tables));

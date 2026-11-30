@@ -6,12 +6,16 @@ import { z } from "zod";
 import { taskKey } from "../task-flow/keys.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { SETUP_AGENT_FAILURES, refusalOf } from "../setup-agent/agent.js";
+import { heldUnusedOf, settleUnusedMessages } from "./session-held.js";
+import { writeEndLine } from "./session-report.js";
 
 /** What the worker says when it finishes by itself (read strictly; anything else is "unreadable"). */
 export const EnvironmentRunSummarySchema = z.object({
   stop: z.enum(["done", "budget_used", "time_used", "infrastructure", "changed_repository_files"]),
   /** The company's gateway stop the run met (company has no monthly AI limit): the shared words. */
   cannot: z.string().max(80).optional(),
+  /** SESSION-2: messages the run kept for the AI that no repository needed. */
+  heldUnused: z.number().int().min(0).max(10).optional(),
 }).strict();
 
 export interface EnvironmentRunEndOutcome { status: string; result: unknown; error: string | undefined; stop?: Stop | undefined }
@@ -51,7 +55,7 @@ function endOfAnswer(result: unknown, at: string): End {
 
 /** Keeps the end once on the task (`setIfAbsent`: a repeat of the worker's result changes nothing). A task that is not an environment run, or an operation that is not the run's own, writes nothing. */
 export async function recordEnvironmentRunEnd(
-  deps: { store: Pick<DocumentStore, "update"> }, task: TaskRecord, operation: Pick<OperationRecord, "kind"> & { workflowMode?: string | undefined }, outcome: EnvironmentRunEndOutcome, now: string,
+  deps: { store: DocumentStore; now?: (() => Date) | undefined }, task: TaskRecord, operation: Pick<OperationRecord, "kind"> & { workflowMode?: string | undefined }, outcome: EnvironmentRunEndOutcome, now: string,
 ): Promise<boolean> {
   if (task.purpose !== "setup_agent" || task.environmentRun === undefined) return false;
   const own = operation.kind === "task" && operation.workflowMode === "SETUP_AGENT";
@@ -63,5 +67,11 @@ export async function recordEnvironmentRunEnd(
     ops: [change.setIfAbsent("agentRunEnd", { state: end.status === "done" ? "COMPLETE" : end.status === "stopped" ? "CANCELLED" : "FAILED", at: now }), change.setIfAbsent("environmentRunEnd", JSON.parse(JSON.stringify(end)) as never), change.set("updatedAt", now)],
     condition: when.present(),
   });
+  // Messages the run kept for the AI that no repository needed are told so, once, with the run's first end.
+  if (written.applied) {
+    const settle = { store: deps.store, now: deps.now ?? (() => new Date()) };
+    await writeEndLine(settle, task);
+    await settleUnusedMessages(settle, task, heldUnusedOf(outcome.result));
+  }
   return written.applied;
 }

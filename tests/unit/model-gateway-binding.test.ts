@@ -109,7 +109,7 @@ describe("raising a cap never turns a pass into a stop (property, in-memory mete
 
 describe("the tie order is written down, not an accident of row order", () => {
   const rows = ["task", "person", "project", "upkeep", "company"] as const;
-  const tie = (item: (typeof rows)[number], held = false) => ({ item, held, headroomMicros: -2 });
+  const tie = (item: (typeof rows)[number], held = false) => ({ item, held, headroomMicros: -2, spentMicros: 0, capMicros: 0 });
   it("at equal headroom the narrower row is named, for every pair of rows, in either input order", () => {
     rows.forEach((narrower, i) => rows.slice(i + 1).forEach((broader) => {
       expect(binding([tie(narrower), tie(broader)])?.item, `${narrower} before ${broader}`).toBe(narrower);

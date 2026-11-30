@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BUDGET_EXHAUSTED_FAILURE_MESSAGE } from "@agentx/contracts";
-import { ModelBudgetExhaustedError, budgetExhaustedFromMarker, budgetExhaustedMarker, budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
+import { ModelBudgetExhaustedError, budgetExhaustedFromMarker, budgetExhaustedMarker, budgetOverOfProxyBody, budgetScopeOfProxyBody } from "../../packages/model-runtime/src/budget.js";
 describe("model gateway budget refusal", () => {
   it.each([
     [422, '{"error":{"type":"budget_exceeded","message":"Budget has been exceeded! Team=x"}}', "org"],
@@ -57,3 +57,25 @@ describe("the marker a stream carries a budget stop in (one versioned codec)", (
   });
 });
 
+
+// OPENROUTER-LIVE PR3b: the gateway says a refusal came after spend, and by how much; the figure travels in the marker to the worker and on to the broker, and the task ends with the "went $X over" words.
+describe("a refusal after spend", () => {
+  const after = (extra: Record<string, unknown>) => JSON.stringify({ error: { type: "budget_exceeded", message: "Budget has been exceeded! Key=task", limit: "task", ...extra } });
+  it("reads the figure only with afterSpend true and a believable whole number (nothing else of the body is kept)", () => {
+    expect(budgetOverOfProxyBody(422, after({ afterSpend: true, overMicros: 4_200_000 }))).toBe(4_200_000);
+    for (const extra of [{ overMicros: 5 }, { afterSpend: false, overMicros: 5 }, { afterSpend: true }, { afterSpend: true, overMicros: -1 }, { afterSpend: true, overMicros: 1.5 }, { afterSpend: true, overMicros: "5" }, { afterSpend: true, overMicros: 2e12 }]) expect(budgetOverOfProxyBody(422, after(extra))).toBeUndefined();
+    expect(budgetOverOfProxyBody(400, after({ afterSpend: true, overMicros: 5 }))).toBeUndefined();
+    expect(budgetOverOfProxyBody(422, "{")).toBeUndefined();
+    // The scope is read exactly as before, with or without the extra fields (an older Code ignores them).
+    expect(budgetScopeOfProxyBody(422, after({ afterSpend: true, overMicros: 5 }))).toBe("task");
+  });
+  it("the marker carries the figure and reads back the same error; a marker without one is unchanged", () => {
+    const marker = budgetExhaustedMarker("task", 4_200_000);
+    expect(marker).toBe("AI budget exhausted v1 (task) over 4200000");
+    expect(budgetExhaustedFromMarker(marker)?.stop).toEqual({ limit: "task", overMicros: 4_200_000 });
+    expect(budgetExhaustedFromMarker(marker)?.message).toContain("went $4.20 over");
+    expect(budgetExhaustedMarker("task")).toBe("AI budget exhausted v1 (task)");
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) over -5")).toBeUndefined();
+    expect(budgetExhaustedFromMarker("AI budget exhausted v1 (task) over 12345678901234")).toBeUndefined();
+  });
+});

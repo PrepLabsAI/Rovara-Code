@@ -93,7 +93,7 @@ function messagesOf(m: Json): Json[] | undefined {
  * `thinking: {type:"enabled", ...}` for OpenRouter reasoning models and cannot be told to stop.
  */
 export function toChatCompletions(body: Json, model: string, maxTokens: number, provider: ChatDialect, policy?: OpenRouterPolicy): Json | undefined {
-  if ((provider === "openrouter" && model.includes(":")) || !OPENAI_AGENT_MODEL.test(model) || !whole(maxTokens) || maxTokens < 1) return undefined;
+  if (!OPENAI_AGENT_MODEL.test(model) || !whole(maxTokens) || maxTokens < 1) return undefined;
   const allowed = new Set(["model", "messages", "max_tokens", "stream", "system", "temperature", "top_p", "stop_sequences", "metadata", "tools", "tool_choice", "thinking"]);
   if (Object.keys(body).some((k) => !allowed.has(k))) return undefined;
   if (body.thinking !== undefined && record(body.thinking)?.type !== "disabled" && provider !== "openrouter") return undefined;

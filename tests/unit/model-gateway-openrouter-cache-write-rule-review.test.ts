@@ -12,11 +12,11 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { DynamoMeter } from "../../packages/model-gateway/src/dynamo-meter.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
 import { translatedAnswer } from "../../packages/model-gateway/src/agent-openai.js";
-import { OPENROUTER_CACHE_WRITE_ENFORCEMENT_VERSION } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 beforeAll(denyNetwork);
 
-const MODEL = "vendor/no-write-review"; // NOT on the relaxed list
-const tariff = { model: MODEL, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000003", request: "0", input_cache_read: "0.0000005", input_cache_write: "0" }, max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture", cacheWriteBasis: "never_requested_enforced" as const, cacheWriteEnforcementVersion: OPENROUTER_CACHE_WRITE_ENFORCEMENT_VERSION };
+const MODEL = "vendor/no-write-review"; 
+const tariff = { model: MODEL, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000003", request: "0", input_cache_read: "0.0000005", input_cache_write: "0" }, max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture" };
 const head = { id: "gen-review-1", provider: "Fixture", model: MODEL, object: "chat.completion.chunk", created: 1_763_900_000 };
 const sse = (chunk: unknown) => Buffer.from(`data: ${JSON.stringify({ ...head, ...(chunk as object) })}\n\n`);
 const realUsage = (extra: { write?: number; part?: boolean; cost: number }) => ({ prompt_tokens: 10, completion_tokens: 1, total_tokens: 11, cost: extra.cost, is_byok: false,
@@ -24,15 +24,15 @@ const realUsage = (extra: { write?: number; part?: boolean; cost: number }) => (
  cost_details: { upstream_inference_cost: extra.cost, upstream_inference_prompt_cost: extra.cost / 2, upstream_inference_completions_cost: extra.cost / 2, ...(extra.part ? { upstream_inference_cache_write_cost: 0.0000005 } : {}) } });
 
 async function world(meterFor?: () => DynamoMeter) {
- const tariffs = [tariff];
- const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: tariffs }); await prices.reload();
+ const rows = await rowsFromTariff(tariff, now);
+ const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
  const source = { kind: "company_key" as const, id: "src_router", name: "Fixture", provider: "openrouter", connectionRevision: "r1" };
  const open = vi.fn(async () => "fixture-key");
  const keys = { connected: async () => true, keyFor: open, resolveForCharge: async () => ({ source, key: open }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
  const sources = { sourceFor: async () => "openrouter_key" as const };
- const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: tariffs, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${MODEL}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+ const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${MODEL}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
  expect(quote.status).toBe(200);
- const w = setup({ prices, agentKeys: keys, openRouterTariffs: tariffs, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+ const w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
  if (meterFor) w.deps.meter = meterFor();
  const token = mint({ mdl: [MODEL], runPrice: (quote.body as { runPrice: RunPrice }).runPrice });
  const use = (chunks: Buffer[], stream = true) => {

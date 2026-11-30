@@ -16,6 +16,8 @@ export const setupAgentKey = (orgId: OrgId, project: string): DocumentKey => ({ 
 export const journalKey = (scope: RunScope, n: number): DocumentKey => ({ pk: setupPartition(scope.orgId, scope.project), sk: `JOURNAL#${scope.taskId}#${String(n).padStart(4, "0")}` });
 /** SESSION-1: one repository's row of a Get ready session. Sort key `REPO#<task>#<repo>`, in the project's setup partition. */
 export const environmentRepoRowKey = (scope: RunScope, repo: string): DocumentKey => ({ pk: setupPartition(scope.orgId, scope.project), sk: `REPO#${scope.taskId}#${repo}` });
+/** SESSION-2: the places a Get ready run found that a person may want in every task's prompt (found, not saved). Sort key `LOC#<task>`, in the project's setup partition. */
+export const environmentLocationsKey = (scope: RunScope): DocumentKey => ({ pk: setupPartition(scope.orgId, scope.project), sk: `LOC#${scope.taskId}` });
 export const environmentRepoRowPrefix = (taskId: string): string => `REPO#${taskId}#`;
 export const hostAskKey = (orgId: OrgId, project: string, host: string): DocumentKey => ({ pk: projectPk(orgId, project), sk: `SETUP_HOST_ASK#${host}` });
 export const HOST_ASK_SK_PREFIX = "SETUP_HOST_ASK#";

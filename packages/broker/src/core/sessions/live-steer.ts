@@ -30,9 +30,15 @@ export const LIVE_STEER_RETRY_MS = 1_000;
 /** The whole send is given this long (a tell waits for it): a worker that is slow to answer leaves the message a note. */
 export const LIVE_STEER_BUDGET_MS = 10_000;
 
+/** The worker's answers that end the send: it took the message (live, or kept for the next AI prompt), or says it holds all it keeps. */
+const TAKEN_ANSWERS: ReadonlySet<string> = new Set(["steered", "held", "full"]);
+
 export type LiveSteerResult =
   /** The worker's session took the message. */
   | "steered"
+  /** A Get ready run kept it for its next AI prompt (the AI was not working just then), or already holds all it keeps and dropped it whole. */
+  | "held"
+  | "full"
   /** There is no running step that takes a message, or its worker is not up: it is a note. */
   | "no_step"
   /** The worker does not list the feature (an older worker): it is a note. */
@@ -113,7 +119,7 @@ export async function sendLiveSteer(deps: LiveSteerDeps, input: LiveSteerInput):
       let timer: ReturnType<typeof setTimeout> | undefined;
       const outcome = await Promise.race([deliverOnce(deps, running.machineId, invocation.data), new Promise<"out_of_time">((resolve) => { timer = setTimeout(() => resolve("out_of_time"), left); })]);
       clearTimeout(timer);
-      if (outcome === "steered") return "steered";
+      if (TAKEN_ANSWERS.has(outcome)) return outcome as LiveSteerResult;
       if (outcome === "not_running") return "no_step";
       if (outcome === "failed") return "failed";
       // The budget ran out while the worker was being asked: this is the end of the send. The clock is not asked again, because a timer may fire a millisecond before `Date.now()` says the time is up, and a
@@ -134,11 +140,11 @@ export async function sendLiveSteer(deps: LiveSteerDeps, input: LiveSteerInput):
   }
 }
 
-async function deliverOnce(deps: Pick<LiveSteerDeps, "machines">, machineId: string, invocation: WorkerInvocation): Promise<"steered" | "not_running" | "not_ready" | "failed"> {
+async function deliverOnce(deps: Pick<LiveSteerDeps, "machines">, machineId: string, invocation: WorkerInvocation): Promise<"steered" | "held" | "full" | "not_running" | "not_ready" | "failed"> {
   try {
     const receipt = await deps.machines.deliver(machineId, invocation);
     const answer = LiveSteerAnswerSchema.safeParse(receipt.answer);
-    return answer.success ? (answer.data.outcome === "steered" ? "steered" : answer.data.outcome) : "failed";
+    return answer.success ? answer.data.outcome : "failed";
   } catch (error) {
     // A machine that is not ready (yet or any more) is asked again; one that is gone, or that refuses the message, is a note.
     return error instanceof MachineError && error.code === "not_ready" ? "not_ready" : "failed";

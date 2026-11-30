@@ -119,7 +119,8 @@ describe("AUTOFIX policy: checks", () => {
 
   it("decides a failed check by how it behaved on the original code", () => {
     expect(failedCheck({ checkOriginal: { "proposed-1": "passed" } })).toEqual({ action: "SEND_BACK", codes: ["check-failed"] });
-    expect(failedCheck({ checkExpectsPass: ["proposed-1"] })).toEqual({ action: "SEND_BACK", codes: ["check-failed"] });
+    // A planner's prediction (`expectOnBase: pass`) is not evidence of a code fault: with no original-code result the cause is unknown, whatever else the caller passes.
+    expect(failedCheck({ checkExpectsPass: ["proposed-1"] } as unknown as AutoFixFacts)).toEqual({ action: "ASK", reason: "unclear-fault", codes: ["check-failed-cause-unknown"] });
     expect(failedCheck({})).toEqual({ action: "ASK", reason: "unclear-fault", codes: ["check-failed-cause-unknown"] });
     expect(failedCheck({ checkOriginal: { "proposed-1": "failed" } })).toEqual({ action: "ASK", reason: "original-code-also-fails", codes: ["fails-on-original-code"] });
     expect(failedCheck({ checkOriginal: { "proposed-1": "cannot-run" } })).toEqual({ action: "ASK", reason: "original-code-also-fails", codes: ["fails-on-original-code"] });

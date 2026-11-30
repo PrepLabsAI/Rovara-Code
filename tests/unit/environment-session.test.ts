@@ -2,66 +2,13 @@
 // a repository's row is kept once and a stopped run keeps the repositories that finished; the SOURCES of a row's lines are the broker's word, not the worker's (a worker cannot label a line `scan`); a line that
 // could harm is left out and the row is not "verified"; an ask carries a name, never a value; the read shows the to-dos and how each repository stands, and a Stop is a person's.
 import { describe, expect, it } from "vitest";
-import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { projectMetaKey } from "@agentx/contracts";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { setupAgentKey } from "../../packages/broker/src/core/setup-agent/keys.js";
-import { readEnvironmentSession, recordRepoResult, startEnvironmentSession, stopEnvironmentSession, type EnvironmentSessionDeps } from "../../packages/broker/src/core/environment/session.js";
+import { readEnvironmentSession, recordRepoResult, startEnvironmentSession, stopEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
 import { setupAgentWireOf } from "../../packages/broker/src/core/setup-agent/agent.js";
 import { SetupAgentWireSchema } from "@agentx/contracts";
 import { SESSION_LIMITS } from "../../packages/broker/src/core/environment/session.js";
 import { environmentRunEndOf } from "../../packages/broker/src/core/environment/session-end.js";
-import { TEST_COMPANY } from "../support/test-owner.js";
-
-const ORG = TEST_COMPANY;
-const PROJECT = "shop";
-const COMMIT_API = "a".repeat(40);
-const COMMIT_WEB = "b".repeat(40);
-const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
-const REQUEST = "6f1f3a52-3d0e-4c1b-9a53-0f0a7c1d2e11";
-
-const scanOf = (commit: string, extra: Record<string, unknown> = {}) => ({
-  repo: "api", commit, state: "read", scannerVersion: "1", digest: "d", ecosystems: [], versions: [], browserDownloads: [], registries: [], notes: [],
-  install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json", quote: "package-lock.json" } }],
-  checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "ci", file: ".github/workflows/ci.yml", quote: "run: npm test" } }], ...extra,
-});
-
-async function world(options: { scan?: unknown; starts?: string[] } = {}) {
-  const store = new MemoryDocumentStore();
-  await store.put({ item: { ...projectMetaKey(ORG, PROJECT), entityType: "PROJECT_META", companyId: ORG, project: PROJECT, incarnationRevision: 1, status: "active" } });
-  const cancelled: string[] = [];
-  const started: Array<{ requestId: string }> = [];
-  const heads = new Map([["api", COMMIT_API], ["web", COMMIT_WEB]]);
-  let scans = 0;
-  const byRequest = new Map<string, string>();
-  const deps: EnvironmentSessionDeps = {
-    store, companyId: ORG, now: () => NOW,
-    latest: async () => ({ revision: 3, definition: { revision: 3, repositories: [{ name: "api", url: "https://github.com/acme/api", path: "repo/api" }, { name: "web", url: "https://github.com/acme/web", path: "repo/web" }] } as never }),
-    heads: async () => heads,
-    earlier: async (requestId) => byRequest.get(requestId),
-    scan: async () => { scans += 1; return options.scan === undefined ? scanOf(COMMIT_API) as never : options.scan as never; },
-    starter: {
-      async start(request) {
-        started.push({ requestId: request.requestId });
-        const known = byRequest.get(request.requestId);
-        if (known !== undefined) return { taskId: known, duplicate: true };
-        const existing = await store.get(setupAgentKey(ORG, PROJECT));
-        if (existing?.["requestId"] === request.requestId) return { taskId: existing["taskId"] as string, duplicate: true };
-        const taskId = `task-${started.length}`;
-        await store.put({ item: { ...taskKey(taskId), entityType: "DEVELOPER_TASK", companyId: ORG, taskId, project: PROJECT, purpose: "setup_agent", workspaceId: `w-${taskId}`, environmentRun: request.environment, createdAt: new Date(NOW).toISOString() } });
-        await store.put({ item: { ...setupAgentKey(ORG, PROJECT), entityType: "SETUP_AGENT", orgId: ORG, project: PROJECT, taskId, requestId: request.requestId, requestedBy: "p1", basedOnRevision: 3, startedAt: new Date(NOW).toISOString(), limits: {} } });
-        byRequest.set(request.requestId, taskId);
-        return { taskId, duplicate: false };
-      },
-      async cancel(request) { cancelled.push(request.taskId); },
-    },
-  };
-  return { store, deps, started, cancelled, scans: () => scans };
-}
-const report = (repo: string, commit: string, extra: Record<string, unknown> = {}) => ({
-  kind: "repo_result", repo, commit, startedFrom: "scan", outcome: "ok", install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test" }],
-  verified: true, asks: [], aiCents: 0, notes: [], ...extra,
-});
+import { COMMIT_API, COMMIT_WEB, NOW, ORG, PROJECT, REQUEST, report, scanOf, world } from "../support/environment-session-world.js";
 
 describe("pressing Get ready", () => {
   it("answers 202 with the pinned repositories and scans nothing in the request", async () => {

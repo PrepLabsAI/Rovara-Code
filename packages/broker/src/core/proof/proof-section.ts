@@ -4,6 +4,7 @@
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
 import { TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
+import { isDocsOnlyTier } from "../../developer/plan-quality.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import { buildProofTable, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTableInput } from "./proof-table.js";
 
@@ -44,6 +45,12 @@ export const PROOF_LEVEL_LAST = 4;
 
 const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: "✅ passed", failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
+
+/** The plan's proposed checks the task's owner removed (a retry that kept only some of them): the proposed checks the task no longer selects. */
+const droppedCheckIdsOf = (workflow: WorkflowSnapshot): string[] => {
+  const policy = workflow.checkPolicy;
+  return policy?.selectedProposedIds === undefined ? [] : policy.proposed.filter((check) => !policy.selectedProposedIds!.includes(check.id)).map((check) => check.id);
+};
 
 /** The check ids recorded with the workflow's check results for its current code, in the order the worker numbers its checks `readiness:<index>` (see `checkIdOfProofItem`); none when the results are for other code or there are none. */
 export const recordedCheckIdsOf = (workflow: WorkflowSnapshot): string[] => proofCheckResults(workflow).map((result) => result.checkId);
@@ -121,7 +128,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, docsOnly: isDocsOnlyTier(workflow), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
@@ -188,7 +195,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = buildProofTable({
-    plan, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
+    plan, docsOnly: isDocsOnlyTier(workflow), droppedCheckIds: droppedCheckIdsOf(workflow), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun,
     ...(designLinks === undefined ? {} : { designLinks }),
   });

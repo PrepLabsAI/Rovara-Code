@@ -19,7 +19,7 @@
 // source row's own companyId is checked again by CompanyAgentAiSource.
 //
 // Every failure is a fixed answer: nothing from the request, a token or the store is echoed or logged.
-import { openRouterCapOrder, openRouterRates, openRouterPolicy, REVIEWED_OPENROUTER_POLICIES, type OpenRouterPolicy, type OpenRouterTariff } from "./openrouter-policy.js";
+import { openRouterAdmittedPolicy, openRouterCapOrder, openRouterRates, OPENROUTER_TESTED_MODELS, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
@@ -36,7 +36,12 @@ export const SERVICE_TOKEN_CLAIMS = ["iss", "aud", "jti", "iat", "nbf", "exp", "
 export const OFFERED_MODELS_PATH = /^\/v1\/service\/companies\/(org_[0-9a-z]{20})\/offered-models$/u;
 /** Code's AGENT_MODEL_NAME (packages/contracts/src/agent-model-choice.ts). The gateway still sends at most 64 until it publishes the live OpenRouter list; Cloud and Code take 512 (OFFERED_AGENT_MODELS_MAX). */
 export const OFFERED_MODEL_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62}(?::[a-z0-9][a-z0-9._-]{0,31})?)$/u;
+/** The most names one non-OpenRouter source offers (Rovara AI, own keys, own Bedrock, own endpoint). */
 export const OFFERED_MODELS_MAX = 64;
+/** The most names one company's whole list holds, and the most OpenRouter's live list may add (Code and Cloud take 512: OFFERED_AGENT_MODELS_MAX). */
+export const OFFERED_LIST_MAX = 512;
+/** The most bytes the answer's JSON may take: Code's reader refuses more (OFFERED_AGENT_MODELS_BODY_MAX_BYTES, computed there from the schema's worst case; a test holds the two equal). Rows go from the END until it fits. */
+export const OFFERED_BODY_MAX_BYTES = 512 * 2_048 + 64 * 512 + 4_096;
 /** At most this many checks at once and started per minute, per serving task, before any key fetch (the path is on the public load balancer). */
 export const OFFERED_MODELS_OPEN = 8;
 export const OFFERED_MODELS_PER_MINUTE = 600;
@@ -90,11 +95,6 @@ export const OFFERED_EMPTY = refusal(503, "unavailable", "No models are availabl
 export const OFFERED_SWITCHED_OFF = refusal(403, "no_ai_key", "Choose AI for your agents: the AI source your company chose is not switched on for this install.");
 export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your agents: the AI source your company chose is not available on this install.");
 /**
- * DEC 254t (A2): OpenRouter names its models `vendor/model`, and Code's offered-models contract (OFFERED_MODEL_NAME, Code's
- * AGENT_MODEL_NAME) has no "/" yet, so no OpenRouter model can be offered until Code accepts that shape. Fixed words, never a guessed rename.
- */
-export const OFFERED_OPENROUTER_PENDING = refusal(503, "unavailable", "Your agents can't pick OpenRouter models on this Rovara Code yet.");
-/**
  * DEC 254t (A2): the OpenAI models a company on its own OpenAI key may use (OpenAI's API names). Owner to confirm the list before the kind
  * is switched on; each must have passed the real-key check's tool call.
  */
@@ -110,7 +110,8 @@ export function offeredModelsFor(source: AgentAiSource | undefined, rovara: { mo
   let names: string[];
   // bedrock_byo is answered from the company's own connection (offeredByoModels), never here.
   if (source === "bedrock_byo") return OFFERED_BYO_OFF;
-  if (source === "openrouter_key") return OFFERED_OPENROUTER_PENDING;
+  // OpenRouter's models come from its live list (offeredOpenRouterModels), never from here.
+  if (source === "openrouter_key") return OFFERED_CHAT_OFF;
   if (source === "custom_endpoint") return OFFERED_CHAT_OFF;
   if (source === "rovara") {
     if (rovara === undefined) return OFFERED_ROVARA_OFF;
@@ -196,7 +197,12 @@ export async function reviewerAccessFor(options: ReviewerAccessOptions, source: 
 }
 
 export interface OfferedModelsHandlerOptions {
-  openRouterTariffs?: readonly OpenRouterTariff[];
+  /** OpenRouter's live model list: what an OpenRouter-key company is offered, with each model's price and facts (openrouter-policy.ts). Absent: none is offered. */
+  openRouter?: OpenRouterRows;
+  /** The most bytes the answer may take (default OFFERED_BODY_MAX_BYTES, Code's reader limit); a test may give a smaller one. */
+  bodyMaxBytes?: number;
+  /** A fixed-word log line (the answer was cut to fit its size limit). */
+  log?: (event: { event: "offered_models_trimmed"; dropped: number }) => void;
   /** createSignedTokenVerifier(..., SERVICE_TOKEN_KIND) over this gateway's one install. */
   verify: (token: unknown) => Promise<ServiceClaims | undefined>;
   sources: AgentAiSourceReader;
@@ -234,6 +240,28 @@ const ANSWERS = {
   unavailable: { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } },
 } as const;
 
+/** One offered row as the answer carries it: a name, and for an OpenRouter model its connected identity, its price (or the plain fact that there is none), its free/tested marks and its own limits. Throws when the connection or the row is not readable. */
+type OfferedEntry = { model: string } & Record<string, unknown>;
+async function openRouterEntry(options: OfferedModelsHandlerOptions, iss: string, cid: string, entry: { model: string }): Promise<OfferedEntry> {
+    const identity = await options.keys?.identityFor?.(iss, cid, "openrouter");
+    if (identity === undefined || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(identity.sourceId) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(identity.versionId)) throw new Error("connection unavailable");
+    const policy = openRouterAdmittedPolicy(options.openRouter, entry.model), row = options.openRouter?.entry(entry.model);
+    if (policy === undefined || row === undefined) throw new Error("price unavailable");
+    const rates = openRouterRates(policy);
+    // A price, or the plain fact that there is none; a free model says so; "Tested" is the old proof list; limits are the model's own (the clamped longest answer is what a call may ask for).
+    const price = policy.class === "unknown" ? { priceKnown: false as const } : { price: { inputUsdPerMillion: rates.inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: rates.outputMicrosPerMTok / 1_000_000 } };
+    return { model: entry.model, identity: { provider: "openrouter", sourceId: identity.sourceId, connectionRevision: identity.versionId, modelId: entry.model }, ...price, ...(policy.class === "free" ? { free: true as const } : {}), ...(OPENROUTER_TESTED_MODELS.has(entry.model) ? { tested: true as const } : {}),
+      limits: { contextWindow: Math.min(row.contextLength, 10_000_000), maxOutputTokens: policy.max_completion_tokens } };
+}
+/** The answer's body under the reader's size limit (OFFERED_BODY_MAX_BYTES): rows go from the END until the whole answer fits, with a log line, never a refusal. */
+function fitToLimit(options: OfferedModelsHandlerOptions, models: readonly OfferedEntry[], reviewerAccess: ReviewerAccess | undefined): { version: 1; models: readonly OfferedEntry[]; reviewerAccess?: ReviewerAccess } {
+  const encode = (list: readonly OfferedEntry[]) => ({ version: 1 as const, models: list, ...(reviewerAccess === undefined ? {} : { reviewerAccess }) });
+  const limit = options.bodyMaxBytes ?? OFFERED_BODY_MAX_BYTES;
+  let kept = models;
+  while (kept.length > 1 && Buffer.byteLength(JSON.stringify(encode(kept))) > limit) kept = kept.slice(0, Math.max(1, kept.length - Math.max(1, Math.ceil(kept.length / 20))));
+  if (kept.length < models.length) { try { options.log?.({ event: "offered_models_trimmed", dropped: models.length - kept.length }); } catch { /* A log never changes the answer. */ } }
+  return encode(kept);
+}
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
 export async function answerOfferedModels(options: OfferedModelsHandlerOptions, request: { method: string; url: string; headers: Readonly<Record<string, string | string[] | undefined>> }): Promise<{ status: number; body: unknown }> {
   const target = OFFERED_MODELS_PATH.exec(request.url);
@@ -271,7 +299,7 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
   const seen = new Set<string>();
   const access: ReviewerAccess[] = [];
   for (const { source, models: names } of served) {
-    const added = names.filter((name) => { if (seen.has(name) || seen.size >= OFFERED_MODELS_MAX) return false; seen.add(name); return true; });
+    const added = names.filter((name) => { if (seen.has(name) || seen.size >= OFFERED_LIST_MAX) return false; seen.add(name); return true; });
     models.push(...added);
     if (options.reviewer !== undefined && added.length > 0) { const one = await reviewerAccessFor(options.reviewer, source, claims.iss, claims.cid, added); if (one !== undefined) access.push(one); }
   }
@@ -284,16 +312,9 @@ export async function answerOfferedModels(options: OfferedModelsHandlerOptions, 
     try { price = await options.priceOf!(model, servedBy.get(model)); } catch { price = undefined; }
     return price === undefined || !offeredPrice(price) ? { model } : { model, price: { inputUsdPerMillion: price.inputUsdPerMillion, outputUsdPerMillion: price.outputUsdPerMillion } };
   }));
-  const identities = await Promise.all(entries.map(async entry => {
-    if (servedBy.get(entry.model) !== "openrouter_key") return entry;
-    const identity = await options.keys?.identityFor?.(claims.iss, claims.cid, "openrouter");
-    if (identity === undefined || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(identity.sourceId) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(identity.versionId)) throw new Error("connection unavailable");
-    const policy = openRouterPolicy(entry.model, (options.now ?? Date.now)(), options.openRouterTariffs);
-    if (policy === undefined) throw new Error("price unavailable");
-    return { ...entry, identity: { provider: "openrouter", sourceId: identity.sourceId, connectionRevision: identity.versionId, modelId: entry.model }, price: { inputUsdPerMillion: openRouterRates(policy).inputMicrosPerMTok / 1_000_000, outputUsdPerMillion: openRouterRates(policy).outputMicrosPerMTok / 1_000_000 } };
-  })).catch(() => undefined);
+  const identities = await Promise.all(entries.map(async (entry) => servedBy.get(entry.model) === "openrouter_key" ? await openRouterEntry(options, claims.iss, claims.cid, entry) : entry)).catch(() => undefined);
   if (identities === undefined) return ANSWERS.unavailable;
-  return { status: 200, body: { version: 1, models: identities, ...(reviewerAccess === undefined ? {} : { reviewerAccess }) } };
+  return { status: 200, body: fitToLimit(options, identities, reviewerAccess) };
 }
 
 /** A model's list price in US dollars per million tokens (Code's OfferedModelPriceSchema: each 0 to OFFERED_PRICE_USD_MAX). */
@@ -329,11 +350,13 @@ async function ownKeyConnected(options: OfferedModelsHandlerOptions, source: Age
   return keys !== undefined && (await keys.connected(iss, cid, provider)) === true;
 }
 
-/** The OpenRouter models offered now: the rows the gateway's validator accepts now, never more than OFFERED_MODELS_MAX. Over it (DEC 254zzz419) the best-known families
- * first, then the cheapest hold (openRouterCapOrder, the order the harness' install selection uses); at or under it the tariff's own order, unchanged. */
-export function offeredOpenRouterModels(rows: readonly OpenRouterTariff[], now: number, tariffs?: readonly OpenRouterTariff[]): string[] {
-  const policies = rows.map((row) => openRouterPolicy(row.model, now, tariffs)).filter((policy): policy is OpenRouterPolicy => policy !== undefined);
-  return openRouterCapOrder(policies, OFFERED_MODELS_MAX).kept.map((policy) => policy.model);
+/**
+ * The OpenRouter models offered now: every model of the live list the gateway admits (a listed price; free and unknown-price ones only when OPENROUTER_UNPRICED_ADMITTED), never more than
+ * OFFERED_LIST_MAX. Over it the best-known families come first, then the cheapest hold (openRouterCapOrder); at or under it the list's own order, unchanged.
+ */
+export function offeredOpenRouterModels(rows: OpenRouterRows | undefined): string[] {
+  const policies = (rows?.entries() ?? []).map((row) => openRouterAdmittedPolicy(rows, row.id)).filter((policy): policy is OpenRouterPolicy => policy !== undefined);
+  return openRouterCapOrder(policies, OFFERED_LIST_MAX).kept.map((policy) => policy.model);
 }
 
 /** What one source offers the company now (the agent route's order of checks: the switch first, then whether this gateway serves the source at all). Throws on a failed read. */
@@ -341,7 +364,7 @@ async function offeredForSource(options: OfferedModelsHandlerOptions, source: Ag
   if (source !== undefined && !agentSourceSwitchedOn(source, options.switchedOn ?? new Set())) return OFFERED_SWITCHED_OFF;
   if ((source === "openai_key" && options.chat?.openai !== true) || (source === "openrouter_key" && options.chat?.openrouter !== true)) return OFFERED_CHAT_OFF;
   if (source === "openrouter_key") {
-    const models = offeredOpenRouterModels(options.openRouterTariffs ?? REVIEWED_OPENROUTER_POLICIES, (options.now ?? Date.now)(), options.openRouterTariffs);
+    const models = offeredOpenRouterModels(options.openRouter);
     return models.length === 0 ? OFFERED_EMPTY : { ok: true, models };
   }
   if (source === "custom_endpoint") return offeredEndpointModels(options.endpointModels, iss, cid);

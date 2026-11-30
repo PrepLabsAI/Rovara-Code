@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import type { EvidencePack, WorkflowSnapshot } from "@agentx/contracts";
+import type { EvidencePack, PlanDocument, WorkflowSnapshot } from "@agentx/contracts";
+import { planDocument } from "../support/plan-documents.js";
 import type { DeveloperCaller } from "../../packages/broker/src/aws/developer-routes.js";
 import { routeDeveloperTaskRequest } from "../../packages/broker/src/aws/developer-tasks.js";
 import { PROOF_INDEX_FAILURES_MAX, PROOF_INDEX_ITEMS_MAX, proofIndexOf } from "../../packages/broker/src/core-host/app/proof-index.js";
@@ -13,7 +14,7 @@ import { DIGEST, v1Pack } from "../support/evidence-v2-fixtures.js";
 
 const Item = z.object({
   id: z.string().regex(/^(?:check:\d+|evidence:\d+|review:(?:code|security))$/u), sha256: z.string().regex(/^[a-f0-9]{64}$/u).optional(), title: z.string().min(1).max(200),
-  kind: z.enum(["check_result", "test_report", "review"]), verdict: z.enum(["pass", "fail", "unknown"]), criterionIds: z.array(z.string()).max(0),
+  kind: z.enum(["check_result", "test_report", "review"]), verdict: z.enum(["pass", "fail", "unknown"]), criterionIds: z.array(z.string()).max(50),
 }).strict();
 const Index = z.object({
   taskId: z.string(), items: z.array(Item).max(PROOF_INDEX_ITEMS_MAX),
@@ -45,8 +46,15 @@ function packWith(failingPerCheck: string[][]): EvidencePack {
 }
 const ids = (count: number, prefix: string) => Array.from({ length: count }, (_, index) => `tests/${prefix}.test.ts::case ${String(index)}`);
 
+/** The prod shape: claim 1 > 1.1 > 1.1.1, one Not changing item; the checks prove the leaf and nc1. */
+const planOf = (proves: Record<string, string[]>, claims?: PlanDocument["claims"]): PlanDocument => planDocument({
+  claims: claims ?? [{ id: "1", text: "README ends with the line.", children: [{ id: "1.1", text: "Add the line.", children: [{ id: "1.1.1", text: "Append it at line 292." }] }] }],
+  notChanging: ["The rest of the README stays."], checks: { proposed: [CHECK("proposed-1", "New line present"), CHECK("proposed-2", "Old line stays")], proves },
+});
+const PLAN = planOf({ "proposed-1": ["1.1.1"], "proposed-2": ["nc1"] });
+
 describe("proofIndexOf", () => {
-  it("one item per recorded result, review and kept check, in the contract's shape; a kept check stands for the recorded result of the same check", () => {
+  it("one item per recorded result, review and kept check, in the contract's shape; a kept check stands for the recorded result of the same check (a pack of another run, with more checks than results, is matched by id only)", () => {
     const pack = clone(v1Pack()) as unknown as { checks: Array<Record<string, unknown>> };
     pack.checks[1]!["outputTailRef"] = { kind: "log", sha256: TAIL, bytes: 10, retentionClass: "evidence-std" };
     const index = Index.parse(proofIndexOf("t1", workflowWith(), pack as unknown as EvidencePack));
@@ -60,6 +68,45 @@ describe("proofIndexOf", () => {
         { id: "evidence:2", title: "semgrep", kind: "check_result", verdict: "pass", criterionIds: [] },
       ],
     });
+  });
+
+  it("a check is listed once, the way the worker and the recorded results name it (`readiness:<i>` and `proposed-<n>`), and is tied to the criteria the plan says it proves", () => {
+    const workflow = workflowWith({
+      checkPolicy: { required: [CHECK("required-1", "pytest -q")], optional: [], selectedOptionalIds: [], proposed: [CHECK("proposed-1", "New line present"), CHECK("proposed-2", "Old line stays")] },
+      verification: { candidateDigest: DIGEST, results: [{ checkId: "required-1", status: "PASS" }, { checkId: "proposed-1", status: "PASS" }, { checkId: "proposed-2", status: "FAILED" }] },
+    });
+    const pack = clone(v1Pack()) as unknown as { checks: Array<Record<string, unknown>> };
+    pack.checks = pack.checks.slice(0, 3).map((check, position) => ({ ...check, checkId: `readiness:${String(position)}`, after: "passed" }));
+    const index = Index.parse(proofIndexOf("t", workflow, pack as unknown as EvidencePack, PLAN));
+    expect(index.items.filter((item) => item.kind !== "review").map((item) => item.id)).toEqual(["evidence:0", "evidence:1", "evidence:2"]);
+    // The recorded result is what Rovara decided on: a pack entry never makes a failed check look passed.
+    expect(index.items.map((item) => [item.id, item.verdict])).toEqual([["review:code", "pass"], ["evidence:0", "pass"], ["evidence:1", "pass"], ["evidence:2", "fail"]]);
+    // A claim's check is listed under the claim and its parents, so a criterion that is a child of claim 1 sees it; a project check proves nothing of the plan.
+    expect(index.items.map((item) => item.criterionIds)).toEqual([[], [], ["1", "1.1", "1.1.1"], ["nc1"]]);
+    // With no pack, the recorded results carry the same ties.
+    expect(Index.parse(proofIndexOf("t", workflow, undefined, planOf({ "proposed-1": ["1.1.1"] }))).items.map((item) => [item.id, item.criterionIds])).toEqual([["check:0", []], ["check:1", ["1", "1.1", "1.1.1"]], ["check:2", []], ["review:code", []]]);
+  });
+
+  it("a parent claim is tagged only when every leaf under it has a check: one unproved sibling leaf leaves the parent out", () => {
+    const claims = [{ id: "1", text: "Parent.", children: [{ id: "1.1", text: "Two leaves.", children: [{ id: "1.1.1", text: "Checked." }, { id: "1.1.2", text: "Not checked." }] }] }];
+    const workflow = workflowWith({ checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [CHECK("proposed-1", "A")] }, verification: { candidateDigest: DIGEST, results: [{ checkId: "proposed-1", status: "PASS" }] } });
+    const tagged = (proves: Record<string, string[]>) => Index.parse(proofIndexOf("t", workflow, undefined, planOf(proves, claims))).items.find((item) => item.id === "check:0")!.criterionIds;
+    expect(tagged({ "proposed-1": ["1.1.1"] })).toEqual(["1.1.1"]);
+    // Once the other leaf has a check (this one or another), the parents are whole.
+    expect(tagged({ "proposed-1": ["1.1.1"], "proposed-2": ["1.1.2"] })).toEqual(["1", "1.1", "1.1.1"]);
+  });
+
+  it("a pack of another run (its ids are not exactly readiness:0..n-1) is never matched to results by position", () => {
+    const workflow = workflowWith({
+      checkPolicy: { required: [CHECK("required-1", "pytest -q")], optional: [], selectedOptionalIds: [], proposed: [CHECK("proposed-1", "A"), CHECK("proposed-2", "B")] },
+      verification: { candidateDigest: DIGEST, results: [{ checkId: "required-1", status: "PASS" }, { checkId: "proposed-2", status: "PASS" }] },
+    });
+    const pack = clone(v1Pack()) as unknown as { checks: Array<Record<string, unknown>> };
+    pack.checks = pack.checks.slice(0, 3).map((check, position) => ({ ...check, checkId: `readiness:${String(position)}`, after: "passed" }));
+    const index = Index.parse(proofIndexOf("t", workflow, pack as unknown as EvidencePack, PLAN));
+    // Two results, three pack entries: both lists are kept, and no pack entry takes a project or plan check's ties.
+    expect(index.items.filter((item) => item.id.startsWith("check:")).map((item) => item.id)).toEqual(["check:0", "check:1"]);
+    expect(index.items.filter((item) => item.id.startsWith("evidence:")).every((item) => item.criterionIds.length === 0)).toBe(true);
   });
 
   it.each(["PASS"])("a failure-marked %s review is unknown in the shared index", (status) => {

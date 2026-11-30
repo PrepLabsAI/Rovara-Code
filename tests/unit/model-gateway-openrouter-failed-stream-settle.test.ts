@@ -1,6 +1,7 @@
 // OpenRouter cloud gateway: (1) its stream repeats the finish reason on the final usage chunk and the call now settles FINAL at its reported cost;
 // (2) a FAILED stream that already received OpenRouter's complete reported cost settles at that cost, never above the hold; no usage keeps the hold.
 // Billing stays external_provider with billableMicros 0 (Rovara never charges).
+import { rowsFromTariff } from "./model-gateway-openrouter-rows.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { claims, now, setup, call, mint, requestBody, scope } from "./model-gateway-fixture.js";
@@ -21,13 +22,14 @@ const usageChunk = (finish: string, cost: number, d: Json = { role: "assistant",
 
 async function run(chunks: Buffer[]) {
   const tariff = { model, route: "fixture", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000002", request: "0.000004", input_cache_read: "0", input_cache_write: "0" }, max_completion_tokens: 2048, reasoning: { mode: "disabled" as const }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture" };
-  const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouterTariffs: [tariff] }); await prices.reload();
+  const rows = await rowsFromTariff(tariff, now);
+  const prices = new SnapshotPriceSource({ load: async () => undefined, save: async () => false }, { now: () => now, openRouter: rows }); await prices.reload();
   const source = { kind: "company_key" as const, id: "src_router", name: "Fixture", provider: "openrouter", connectionRevision: "r1" };
   const keys = { connected: async () => true, keyFor: async () => "fixture", resolveForCharge: async () => ({ source, key: async () => "fixture" }), identityFor: async () => ({ sourceId: source.id, versionId: source.connectionRevision }) };
   const sources = { sourceFor: async () => "openrouter_key" as const };
-  const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouterTariffs: [tariff], verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
+  const quote = await answerRateQuote({ prices, keys, sources, now: () => now, region: "us-west-2", switchedOn: new Set(["openrouter"]), offeredProviders: new Set(["openrouter"]), openRouter: rows, verify: async () => ({ ...claims, aud: RATE_QUOTE_AUDIENCE }) }, { method: "GET", url: `/v1/service/companies/${claims.cid}/rate-quote?model=${model}&runPrice=1`, headers: { authorization: "Bearer fixture" } });
   expect(quote.status).toBe(200);
-  const w = setup({ prices, agentKeys: keys, openRouterTariffs: [tariff], chargeReceipts: { source: (_c, _m, resolved) => resolved } });
+  const w = setup({ prices, agentKeys: keys, openRouter: rows, chargeReceipts: { source: (_c, _m, resolved) => resolved } });
   w.deps.agentAi = { sources, switchedOn: new Set(["openrouter"]), openrouter: { transport: async () => translatedAnswer("openrouter", { model, streaming: true }, 200, (async function* () { for (const c of chunks) yield c; })(), () => undefined) } };
   const reserve = vi.spyOn(w.meter, "reserve"); const settle = vi.spyOn(w.meter, "settleV2");
   const result = await call(w.deps, { ...requestBody, model, stream: true }, mint({ mdl: [model], runPrice: (quote.body as { runPrice: RunPrice }).runPrice }));

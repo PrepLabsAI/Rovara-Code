@@ -45,6 +45,11 @@ export interface ReviewerGrantStore {
   open(session: NewReviewSession, signal?: AbortSignal): Promise<boolean>;
   /** One more call's worst case, taken only while the session is open, inside its end time, for exactly this binding and while the ceiling has room. */
   debit(iss: string, cid: string, jti: string, bind: string, micros: number, nowSeconds: number, signal?: AbortSignal): Promise<boolean>;
+  /**
+   * A finished customer-billed (own Bedrock) call's REAL cost, added to the session after the call ran (spend-first: the ceiling is checked before a call only as "is any room left", so the last
+   * call may pass it). Room never goes below zero; `debitedMicros` may pass the ceiling. Never throws; false when the call could not be counted (the meter's own caps still count it, so this only loosens the session's own ceiling).
+   */
+  charge(iss: string, cid: string, jti: string, micros: number): Promise<boolean>;
   /** Gives back what a finished call did not use (the debit less its real cost). Never throws; a failure leaves the call counted at its worst case. */
   giveBack(iss: string, cid: string, jti: string, micros: number): Promise<void>;
   /** Marks the session closed exactly once: its hold id and total debited the first time, undefined afterwards or when none. */
@@ -54,7 +59,7 @@ export interface ReviewerGrantStore {
 const readSession = (item: Record<string, unknown> | undefined): ReviewSession | undefined => {
   if (item === undefined) return undefined;
   const { bind, holdId, ceilingMicros, roomMicros, debitedMicros, endsAt, status } = item;
-  if (typeof bind !== "string" || typeof holdId !== "string" || !whole(ceilingMicros) || !whole(roomMicros) || !whole(debitedMicros) || !whole(endsAt) || (status !== "open" && status !== "closed") || roomMicros + debitedMicros !== ceilingMicros) throw new Error("review session unreadable");
+  if (typeof bind !== "string" || typeof holdId !== "string" || !whole(ceilingMicros) || !whole(roomMicros) || !whole(debitedMicros) || !whole(endsAt) || (status !== "open" && status !== "closed") || roomMicros !== Math.max(0, ceilingMicros - debitedMicros)) throw new Error("review session unreadable");
   return { bind, holdId, ceilingMicros, roomMicros, debitedMicros, endsAt, status };
 };
 
@@ -86,6 +91,23 @@ export class DynamoReviewerGrants implements ReviewerGrantStore {
       (e) => `SET ${e.name("roomMicros")} = ${e.name("roomMicros")} - ${e.value(micros)}, ${e.name("debitedMicros")} = ${e.name("debitedMicros")} + ${e.value(micros)}`,
       (e) => `${e.name("status")} = ${e.value("open")} AND ${e.name("bind")} = ${e.value(bind)} AND ${e.name("endsAt")} > ${e.value(nowSeconds)} AND ${e.name("roomMicros")} >= ${e.value(micros)}`,
       signal === undefined ? {} : { signal });
+  }
+  async charge(iss: string, cid: string, jti: string, micros: number): Promise<boolean> {
+    try {
+      if (!whole(micros) || micros < 1) return true;
+      const key = this.#key(iss, cid, jti);
+      // Another call's charge between the read and the write changes debitedMicros: read again, a few times.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const seen = readSession(await this.db.get(this.table, key, { consistent: true }));
+        if (seen === undefined || seen.status !== "open") return true;
+        const debited = seen.debitedMicros + micros;
+        if (!whole(debited)) return false;
+        if (await this.db.update(this.table, key,
+          (e) => `SET ${e.name("roomMicros")} = ${e.value(Math.max(0, seen.ceilingMicros - debited))}, ${e.name("debitedMicros")} = ${e.value(debited)}`,
+          (e) => `${e.name("status")} = ${e.value("open")} AND ${e.name("debitedMicros")} = ${e.value(seen.debitedMicros)}`)) return true;
+      }
+      return false;
+    } catch { return false; }
   }
   async giveBack(iss: string, cid: string, jti: string, micros: number): Promise<void> {
     try {
@@ -123,6 +145,12 @@ export class InMemoryReviewerGrants implements ReviewerGrantStore {
     const s = this.sessions.get(this.#key(iss, cid, jti));
     if (s === undefined || s.status !== "open" || s.bind !== bind || s.endsAt <= nowSeconds || s.roomMicros < micros) return false;
     s.roomMicros -= micros; s.debitedMicros += micros;
+    return true;
+  }
+  async charge(iss: string, cid: string, jti: string, micros: number): Promise<boolean> {
+    const s = this.sessions.get(this.#key(iss, cid, jti));
+    if (s === undefined || s.status !== "open" || !whole(micros) || micros < 1) return true;
+    s.debitedMicros += micros; s.roomMicros = Math.max(0, s.ceilingMicros - s.debitedMicros);
     return true;
   }
   async giveBack(iss: string, cid: string, jti: string, micros: number): Promise<void> {

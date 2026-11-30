@@ -1,185 +1,157 @@
-import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { toChatCompletions } from "../../packages/model-gateway/src/agent-openai.js";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { openRouterPolicy, openRouterRequest, openRouterHold, perMillionPrice, REVIEWED_OPENROUTER_POLICIES, CANDIDATE_OPENROUTER_POLICIES } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { OPENROUTER_MAX_OUTPUT_TOKENS, OPENROUTER_TESTED_MODELS, openRouterAdmittedPolicy, openRouterHold, openRouterPolicyOf, openRouterRates, openRouterRequest, perMillionPrice } from "../../packages/model-gateway/src/openrouter-policy.js";
+import { openRouterRows, type ApiModel } from "./model-gateway-openrouter-rows.js";
+import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
+import { STALE_ALARM_MS } from "../../packages/model-gateway/src/price-constants.js";
 beforeAll(denyNetwork);
-const now = Date.UTC(2026, 10, 20);
-const row = { model: "openai/gpt-5-mini", route: "fixture-provider", pricing: { prompt: "0.000001", completion: "0.000002", internal_reasoning: "0.000003", request: "0.000004", input_cache_read: "0.0000005", input_cache_write: "0.000001" }, max_completion_tokens: 2048, reasoning: { mode: "bounded" as const, max_tokens: 1024 }, verifiedAt: now - 1, expiresAt: now + 60_000, evidence: "fixture only; not a vendor tariff" };
-it("has only the reviewed v3 run 2 production rows (see model-gateway-openrouter-reviewed-v3r2.test.ts); exact reviewed routes expire and hash all restrictions", () => {
- expect(REVIEWED_OPENROUTER_POLICIES.length).toBeGreaterThan(0);
- expect(REVIEWED_OPENROUTER_POLICIES.every(r => r.evidence.includes(`TARIFFS PASS ${REVIEWED_OPENROUTER_POLICIES.length} (OpenRouter v3 owner paid run 2`))).toBe(true);
- expect(openRouterPolicy(row.model, now, [row])?.model).toBe(row.model);
- expect(openRouterPolicy(row.model, now, [row])?.hash).toMatch(/^[a-f0-9]{64}$/u);
- for (const patch of [{ expiresAt: now }, { verifiedAt: now + 1 }, { pricing: { ...row.pricing, prompt: "-1" } }, { route: "" }]) expect(openRouterPolicy(row.model, now, [{ ...row, ...patch }])).toBeUndefined();
- expect(openRouterPolicy("openai/gpt-5-mini:free", now, [row])).toBeUndefined();
- expect(openRouterPolicy(row.model, now, [row])?.hash).not.toBe(openRouterPolicy(row.model, now, [{ ...row, route: "other" }])?.hash);
-});
-it("pins route, maximum USD per million token rates and no fallback; caller overrides and unbounded features refuse", () => {
- const policy = openRouterPolicy(row.model, now, [row])!;
- const body = { model: row.model, messages: [{ role: "user", content: "hello" }], max_tokens: 2048, stream: true };
- expect(openRouterRequest(body, policy)).toMatchObject({ provider: { only: [row.route], allow_fallbacks: false, require_parameters: true, max_price: { prompt: 1, completion: 3, request: 0.000004 } }, reasoning: { enabled: true, max_tokens: 1024 }, usage: { include: true } });
- for (const patch of [{ provider: {} }, { plugins: [] }, { models: ["other"] }, { reasoning: {} }, { model: "openrouter/auto" }, { max_tokens: 0 }, { messages: [{ role: "user", content: [{ type: "image_url" }] }] }]) expect(openRouterRequest({ ...body, ...patch }, policy)).toBeUndefined();
+const now = Date.UTC(2026, 10, 29);
+const ID = "vendor/model";
+const policyOf = async (model: ApiModel, unpriced = false) => { const rows = await openRouterRows([model], { now, unpriced }); return { rows, policy: openRouterPolicyOf(rows, model.id) }; };
+const body = (model = ID, max = 1280) => ({ model, messages: [{ role: "user", content: "hello" }], max_tokens: max });
+
+describe("a listed price is held at its dearest price and sent with a price cap, with no route pinned", () => {
+  it("holds prompt, dearer reasoning/output, request and every possible cache write, rounded up, and caps the wire price at the same numbers", async () => {
+    const { policy } = await policyOf({ id: ID, prompt: "0.000001", completion: "0.000002", extra: { internal_reasoning: "0.000003", request: "0.000004", input_cache_read: "0.0000005", input_cache_write: "0.000001" }, maxCompletion: 2048 });
+    expect(policy).toMatchObject({ class: "priced", model: ID, max_completion_tokens: 2048 });
+    expect(openRouterHold(policy!, 3, 2048)).toBe(6154);
+    const request = openRouterRequest(body(ID, 2048), policy!)!;
+    expect(request).toMatchObject({ usage: { include: true }, provider: { allow_fallbacks: false, require_parameters: true, data_collection: "deny", max_price: { prompt: 1, completion: 3, request: 0.000004 } } });
+    // No route pin and no reasoning object: the model's own defaults, inside max_tokens.
+    expect(request.provider).not.toHaveProperty("order"); expect(request.provider).not.toHaveProperty("only"); expect(request).not.toHaveProperty("reasoning");
+  });
+
+  it("a price that depends on the prompt size is held and capped at the dearest one", async () => {
+    const { policy } = await policyOf({ id: ID, prompt: "0.000001", completion: "0.000002", overrides: [{ min_prompt_tokens: "200000", prompt: "0.000004", completion: "0.000008" }] });
+    expect(openRouterRates(policy!)).toMatchObject({ inputMicrosPerMTok: 4_000_000, outputMicrosPerMTok: 8_000_000 });
+    expect(openRouterRequest(body(), policy!)).toMatchObject({ provider: { max_price: { prompt: 4, completion: 8 } } });
+  });
+
+  it("converts per-token decimal prices to per-million caps exactly, including nanodollars", () => {
+    expect(perMillionPrice("0.000000001")).toBe("0.001");
+    expect(perMillionPrice("0.00003")).toBe("30");
+    expect(perMillionPrice("1e-9")).toBe("0.001");
+    expect(perMillionPrice("0.000001234567")).toBe("1.234567");
+  });
+
+  it("a very dear listed model has no price ceiling: it is admitted, held and capped at its own price (a price over $1,000 per million is not in the list at all)", async () => {
+    const dear = await policyOf({ id: ID, prompt: "0.0001", completion: "0.0006" });
+    expect(openRouterAdmittedPolicy(dear.rows, ID)).toMatchObject({ class: "priced" });
+    expect(openRouterRequest(body(), dear.policy!)).toMatchObject({ provider: { max_price: { prompt: 100, completion: 600 } } });
+    const absurd = await openRouterRows([{ id: ID }, { id: "vendor/dearer", prompt: "0.002", completion: "0.002" }], { now });
+    expect(absurd.entry("vendor/dearer")).toBeUndefined();
+  });
 });
 
-it("converts per-token decimal prices to per-million caps exactly, including nanodollars", () => {
- expect(perMillionPrice("0.000000001")).toBe("0.001");
- expect(perMillionPrice("0.00003")).toBe("30");
- expect(perMillionPrice("1e-9")).toBe("0.001");
- expect(perMillionPrice("0.000001234567")).toBe("1.234567");
-});
-it("holds prompt, dearer reasoning/output, request and all possible cache writes rounded up", () => {
- const policy = openRouterPolicy(row.model, now, [row])!;
- expect(openRouterHold(policy, 3, 2048)).toBe(6154);
- const nano = openRouterPolicy(row.model, now, [{ ...row, pricing: { ...row.pricing, prompt: "1e-9", completion: "1e-9", internal_reasoning: "1e-9", request: "0", input_cache_read: "0", input_cache_write: "0" } }])!;
- expect(openRouterHold(nano, 1, 2048)).toBe(3);
- expect(openRouterRequest({ model: row.model, messages: [{ role: "user", content: "x" }], max_tokens: 2048 }, nano)).toMatchObject({ provider: { max_price: { prompt: 0.001, completion: 0.001 } } });
-});
-it("refuses unbounded fees, conditional tariffs, aliases and output/reasoning limits", () => {
- for (const extra of [{ web_search: "0.01" }, { image: "0.01" }, { audio: "0.01" }, { overrides: [{}] }, { discount: "0.1" }, { input_cache_write_1h: "0.01" }, { unknown_fee: "0.01" }]) {
-  expect(openRouterPolicy(row.model, now, [{ ...row, pricing: { ...row.pricing, ...extra } }])).toBeUndefined();
- }
- for (const patch of [{ max_completion_tokens: 0 }, { reasoning: { mode: "bounded", max_tokens: 2048 } }, { model: "openrouter/auto" }, { model: "vendor/model:free" }]) expect(openRouterPolicy(String(patch.model ?? row.model), now, [{ ...row, ...patch } as typeof row])).toBeUndefined();
- const policy = openRouterPolicy(row.model, now, [row])!;
- const body = { model: row.model, messages: [{ role: "user", content: "x" }], max_tokens: 2048 };
- expect(openRouterRequest({ ...body, max_tokens: 2049 }, policy)).toBeUndefined();
- expect(openRouterRequest({ ...body, max_tokens: 1024 }, policy)).toBeUndefined();
+describe("how long an answer may be", () => {
+  it("is the model's own longest answer, at most 32,768; a model that does not say gets 16,384; a larger request is clamped, never refused", async () => {
+    expect((await policyOf({ id: ID, maxCompletion: 65_536 })).policy?.max_completion_tokens).toBe(OPENROUTER_MAX_OUTPUT_TOKENS);
+    expect(OPENROUTER_MAX_OUTPUT_TOKENS).toBe(32_768);
+    expect((await policyOf({ id: ID, maxCompletion: null })).policy?.max_completion_tokens).toBe(16_384);
+    expect((await policyOf({ id: ID, maxCompletion: 1000 })).policy?.max_completion_tokens).toBe(1000);
+    const { policy } = await policyOf({ id: ID, maxCompletion: 4096 });
+    expect(openRouterRequest(body(ID, 4097), policy!)).toBeUndefined(); // the gateway clamps first (server.ts); the request builder never sends more than the row allows
+  });
 });
 
-it("normalizes only absent optional prices to zero and holds reasoning at the output rate", () => {
- const pricing = { ...row.pricing, input_cache_write: "0" };
- for (const key of ["internal_reasoning", "request", "input_cache_read"]) Reflect.deleteProperty(pricing, key);
- const policy = openRouterPolicy(row.model, now, [{ ...row, pricing }])!;
- expect(policy?.pricing).toEqual({ prompt: row.pricing.prompt, completion: row.pricing.completion, internal_reasoning: "0", request: "0", input_cache_read: "0", input_cache_write: "0" });
- expect(openRouterHold(policy, 10, 1280)).toBe(2570);
- expect(openRouterPolicy(row.model, now, [{ ...row, pricing: { ...policy.pricing } }])?.hash).toBe(policy.hash);
- expect(pricing).not.toHaveProperty("request");
- for (const key of ["prompt", "completion"]) {
-  const missing = { ...pricing }; Reflect.deleteProperty(missing, key);
-  expect(openRouterPolicy(row.model, now, [{ ...row, pricing: missing }])).toBeUndefined();
-  expect(openRouterPolicy(row.model, now, [{ ...row, pricing: { ...pricing, [key]: "0" } }])).toBeUndefined();
- }
- for (const key of ["internal_reasoning", "request", "input_cache_read", "input_cache_write"]) {
-  for (const value of [undefined, null, 0, "-1", "bad"]) expect(openRouterPolicy(row.model, now, [{ ...row, pricing: { ...pricing, [key]: value } }])).toBeUndefined();
- }
-});
-it("refuses server search tools, search controls and every variant before OpenRouter transport", () => {
- const policy = openRouterPolicy(row.model, now, [row])!;
- const body = { model: row.model, messages: [{ role: "user", content: "hello" }], max_tokens: 1280 };
- const patches = [{ plugins: [{ id: "web" }] }, { web_search_options: {} },
-  ...["web_search", "web_search_preview", "web_search_20250305", "unknown"].map(type => ({ tools: [{ type }] }))];
- for (const patch of patches) {
-  expect(openRouterRequest({ ...body, ...patch }, policy)).toBeUndefined();
-  expect(toChatCompletions({ ...body, ...patch }, row.model, 1280, "openrouter", policy)).toBeUndefined();
- }
- expect(openRouterRequest({ ...body, tools: [{ type: "function", function: { name: "search_local", parameters: {} } }] }, policy)).toHaveProperty("tools");
- for (const suffix of [":online", ":free", ":nitro", ":other"]) {
-  const model = row.model + suffix;
-  expect(openRouterRequest({ ...body, model }, { ...policy, model })).toBeUndefined();
-  expect(toChatCompletions({ ...body, model }, model, 1280, "openrouter")).toBeUndefined();
- }
+describe("free and unknown-price models have no worst case", () => {
+  it("a free model is held at one micro, capped at zero, and asks for no privacy setting (it cannot be given one)", async () => {
+    const { policy } = await policyOf({ id: "vendor/model:free", prompt: "0", completion: "0" });
+    expect(policy).toMatchObject({ class: "free" });
+    expect(openRouterHold(policy!, 100_000, 1280)).toBe(1);
+    const request = openRouterRequest(body("vendor/model:free"), policy!)!;
+    expect(request.provider).toMatchObject({ max_price: { prompt: 0, completion: 0, request: 0 } });
+    expect(request.provider).not.toHaveProperty("data_collection");
+  });
+
+  it("a model listed at $0 that is NOT a :free variant is free to hold but still asks for no data collection (only :free cannot be given the setting)", async () => {
+    const { policy } = await policyOf({ id: "vendor/promo", prompt: "0", completion: "0" });
+    expect(policy).toMatchObject({ class: "free" });
+    expect(openRouterRequest(body("vendor/promo"), policy!)!.provider).toMatchObject({ data_collection: "deny", max_price: { prompt: 0, completion: 0, request: 0 } });
+  });
+
+  it("a model whose price is not known (a router) is held at one micro and sent with no price cap at all", async () => {
+    const { policy } = await policyOf({ id: "openrouter/auto", prompt: "-1", completion: "-1" });
+    expect(policy).toMatchObject({ class: "unknown" });
+    expect(openRouterHold(policy!, 100_000, 1280)).toBe(1);
+    const request = openRouterRequest(body("openrouter/auto"), policy!)!;
+    expect(request.provider).not.toHaveProperty("max_price");
+    expect(request.provider).toMatchObject({ data_collection: "deny", require_parameters: true });
+  });
+
+  it("neither class is offered or admitted while the one constant says so (and both are once it does)", async () => {
+    const models = [{ id: ID }, { id: "vendor/model:free", prompt: "0", completion: "0" }, { id: "openrouter/auto", prompt: "-1", completion: "-1" }];
+    const off = await openRouterRows(models, { now });
+    expect([ID, "vendor/model:free", "openrouter/auto"].map((id) => openRouterAdmittedPolicy(off, id)?.class)).toEqual(["priced", undefined, undefined]);
+    const on = await openRouterRows(models, { now, unpriced: true });
+    expect([ID, "vendor/model:free", "openrouter/auto"].map((id) => openRouterAdmittedPolicy(on, id)?.class)).toEqual(["priced", "free", "unknown"]);
+  });
 });
 
-it.each(["vendor/model", "openai/gpt-5", "openai/gpt-5-mini-other", "perplexity/sonar-deep-research"])("requires every price for non-allowlisted %s at runtime", model => {
- for (const field of ["internal_reasoning", "request", "input_cache_read", "input_cache_write"]) {
-  const pricing = { ...row.pricing }; Reflect.deleteProperty(pricing, field);
-  expect(openRouterPolicy(model, now, [{ ...row, model, pricing }])).toBeUndefined();
- }
- // Strict models still work with a complete, bounded six-field tariff.
- expect(openRouterPolicy(model, now, [{ ...row, model }])).toBeDefined();
-});
-it.each(["openai/gpt-5-mini", "openai/gpt-5-nano"])("holds %s at the higher cache-read price with an explicit zero write price", model => {
- const pricing = { ...row.pricing, input_cache_read: "0.000004", input_cache_write: "0", request: "0" };
- const policy = openRouterPolicy(model, now, [{ ...row, model, pricing }])!;
- expect(policy?.pricing.input_cache_write).toBe("0");
- // 10 * 4 micro-USD + 1280 * 3 micro-USD = 3880, independent of cheaper prompt rate.
- expect(openRouterHold(policy, 10, 1280)).toBe(3880);
-});
-it.each([false, true])("refuses direct caching hints and strips translated Anthropic cache markers (stream=%s)", stream => {
- const policy = openRouterPolicy(row.model, now, [row])!;
- const body = { model: row.model, messages: [{ role: "user", content: "hello" }], max_tokens: 1280, stream };
- for (const key of ["cache_control", "caching", "cache", "prompt_cache_key", "prompt_cache_retention", "prompt_caching"]) {
-  expect(openRouterRequest({ ...body, [key]: {} }, policy)).toBeUndefined();
-  expect(openRouterRequest({ ...body, messages: [{ ...body.messages[0], [key]: {} }] }, policy)).toBeUndefined();
-  expect(openRouterRequest({ ...body, tools: [{ type: "function", function: { name: "read", parameters: {} }, [key]: {} }] }, policy)).toBeUndefined();
-  expect(toChatCompletions({ ...body, [key]: {} }, row.model, 1280, "openrouter", policy)).toBeUndefined();
- }
- const translated = toChatCompletions({ ...body,
-  system: [{ type: "text", text: "system", cache_control: { type: "ephemeral" } }],
-  messages: [
-   { role: "user", content: [{ type: "text", text: "hello", cache_control: { type: "ephemeral" } }] },
-   { role: "assistant", content: [{ type: "tool_use", id: "call", name: "read", input: {}, cache_control: { type: "ephemeral" } }] },
-   { role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: [{ type: "text", text: "result", cache_control: { type: "ephemeral" } }], cache_control: { type: "ephemeral" } }] },
-  ], tools: [{ name: "read", input_schema: { type: "object" }, cache_control: { type: "ephemeral" } }],
- }, row.model, 1280, "openrouter", policy);
- expect(translated).toMatchObject({ messages: [{ role: "system", content: "system" }, { role: "user", content: "hello" }, { role: "assistant", content: null }, { role: "tool", content: "result" }] });
- expect(JSON.stringify(translated)).not.toMatch(/cache_control|caching|prompt_cache/u);
+describe("names the hold does not cover are refused; the rest of a name is the list's", () => {
+  it("refuses :online and :batch, lets other variants through, and refuses a name that is not on the list", async () => {
+    const rows = await openRouterRows([{ id: ID }, { id: `${ID}:online` }, { id: `${ID}:batch` }, { id: `${ID}:nitro` }], { now });
+    expect(openRouterPolicyOf(rows, `${ID}:online`)).toBeUndefined();
+    expect(openRouterPolicyOf(rows, `${ID}:batch`)).toBeUndefined();
+    expect(openRouterPolicyOf(rows, `${ID}:nitro`)).toMatchObject({ class: "priced" });
+    expect(openRouterPolicyOf(rows, "vendor/other")).toBeUndefined();
+    expect(openRouterPolicyOf(undefined, ID)).toBeUndefined();
+  });
+
+  it("a row's hash is the list row's own: a refresh that did not change this model leaves it alone", async () => {
+    const a = (await policyOf({ id: ID, prompt: "0.000001" })).policy!;
+    const same = (await policyOf({ id: ID, prompt: "0.000001" })).policy!;
+    const moved = (await policyOf({ id: ID, prompt: "0.000002" })).policy!;
+    expect(a.hash).toBe(same.hash);
+    expect(a.hash).not.toBe(moved.hash);
+  });
 });
 
-it.each(["openai/gpt-5-mini", "openai/gpt-5-nano"])("bounds absent cache-write for %s only with current enforced proof", model => {
- const pricing = { ...row.pricing }; Reflect.deleteProperty(pricing, "input_cache_write");
- const proof = { cacheWriteBasis: "never_requested_enforced" as const, cacheWriteEnforcementVersion: "openrouter-no-cache-write-v1" };
- const policy = openRouterPolicy(model, now, [{ ...row, model, pricing, ...proof }])!;
- expect(policy).toMatchObject({ ...proof, pricing: { input_cache_write: "0" } });
- expect(openRouterHold(policy, 10, 1280)).toBe(3854);
- expect(openRouterPolicy(model, now, [policy])?.hash).toBe(policy.hash);
- for (const patch of [{}, { ...proof, cacheWriteEnforcementVersion: "old" }, { ...proof, cacheWriteBasis: "assumed" }]) {
-  expect(openRouterPolicy(model, now, [{ ...row, model, pricing, ...patch }])).toBeUndefined();
- }
- expect(openRouterPolicy("vendor/model", now, [{ ...row, model: "vendor/model", pricing, ...proof }])).toBeUndefined();
- expect(openRouterPolicy(model, now, [{ ...row, model, ...proof }])).toBeUndefined();
- const explicit = openRouterPolicy(model, now, [{ ...row, model, pricing: { ...pricing, input_cache_write: "0" } }])!;
- expect(explicit.hash).not.toBe(policy.hash);
+describe("what may be sent", () => {
+  it("refuses server search tools, search controls, cache hints, caller overrides and a model other than the policy's", async () => {
+    const { policy } = await policyOf({ id: ID });
+    const base = body();
+    const searchAndTools = [{ plugins: [{ id: "web" }] }, { web_search_options: {} }, ...["web_search", "web_search_preview", "web_search_20250305", "unknown"].map((type) => ({ tools: [{ type }] }))];
+    for (const patch of searchAndTools) {
+      expect(openRouterRequest({ ...base, ...patch }, policy!)).toBeUndefined();
+      expect(toChatCompletions({ ...base, ...patch }, ID, 1280, "openrouter", policy)).toBeUndefined();
+    }
+    const overrides = [{ provider: {} }, { reasoning: {} }, { models: ["other"] }, { max_tokens: 0 }, { model: "vendor/other" }, { messages: [{ role: "user", content: [{ type: "image_url" }] }] }, { messages: [{ role: "user", content: "x", cache_control: { type: "ephemeral" } }] }];
+    for (const patch of overrides) expect(openRouterRequest({ ...base, ...patch }, policy!)).toBeUndefined();
+    expect(openRouterRequest({ ...base, tools: [{ type: "function", function: { name: "search_local", parameters: {} } }] }, policy!)).toHaveProperty("tools");
+  });
+
+  it("a row that lists no cache-write price is held with none and says the gateway never requests a write; a row that lists one is held at it", async () => {
+    const none = (await policyOf({ id: ID })).policy!;
+    expect(none.cacheWriteBasis).toBe("never_requested_enforced");
+    const priced = (await policyOf({ id: ID, extra: { input_cache_write: "0.000003" } })).policy!;
+    expect(priced.cacheWriteBasis).toBeUndefined();
+    expect(openRouterHold(priced, 10, 100)).toBeGreaterThan(openRouterHold(none, 10, 100));
+  });
 });
 
-it("refuses CANDIDATE tariff rows even when explicitly supplied as reviewed pricing", () => {
- const candidate = { ...row, status: "CANDIDATE" };
- expect(openRouterPolicy(row.model, now, [candidate])).toBeUndefined();
- // Existing explicitly reviewed rows still work; promotion requires removing the candidate label.
- expect(openRouterPolicy(row.model, now, [row])).toBeDefined();
+it("'Tested' is the 64 models Rovara proved by hand, and nothing else reads that list", () => {
+  expect(OPENROUTER_TESTED_MODELS.size).toBe(64);
+  expect(OPENROUTER_TESTED_MODELS.has("openai/gpt-5.4-mini")).toBe(true);
 });
 
-it("keeps both run-8 candidates out of default and explicitly supplied pricing until reviewed promotion", async () => {
- expect(CANDIDATE_OPENROUTER_POLICIES).toHaveLength(2);
- expect(CANDIDATE_OPENROUTER_POLICIES.map(r => r.model)).toEqual(["openai/gpt-5-mini", "openai/gpt-5-nano"]);
- for (const [index, candidate] of CANDIDATE_OPENROUTER_POLICIES.entries()) {
-  expect(candidate.status).toBe("CANDIDATE");
-  expect(candidate.evidence).toContain("briefs/codex/providers-fast/M2-LIVE-REPORT-run8.json");
-  const clock = () => candidate.verifiedAt + 1; // Test while fresh: expiry must not hide candidate activation.
-  expect(openRouterPolicy(candidate.model, clock())).toBeUndefined();
-  const store = { load: async () => undefined, save: async () => false };
-  for (const options of [{}, { openRouterTariffs: CANDIDATE_OPENROUTER_POLICIES }]) {
-   const prices = new SnapshotPriceSource(store, { now: clock, ...options }); await prices.reload();
-   expect(prices.priceFor("openrouter", candidate.model)).toBeUndefined();
-   expect(prices.quoteBasis("openrouter", candidate.model)).toBeUndefined();
-   expect(prices.effectiveFor("openrouter", candidate.model, "chat")).toMatchObject({ estimated: true, operatorReview: true });
-   expect(prices.runPriceSnapshotVersion()).toBeUndefined();
-  }
-  // Simulate the existing reviewed source edit; no runtime promotion or installation occurs.
-  const promoted = { ...candidate }; Reflect.deleteProperty(promoted, "status");
-  const reviewed = new SnapshotPriceSource(store, { now: clock, openRouterTariffs: [promoted] }); await reviewed.reload();
-  expect(reviewed.priceFor("openrouter", candidate.model)).toMatchObject(index === 0
-   ? { inputMicrosPerMTok: 250000, outputMicrosPerMTok: 2000000, estimated: false }
-   : { inputMicrosPerMTok: 50000, outputMicrosPerMTok: 400000, estimated: false });
-  expect(reviewed.quoteBasis("openrouter", candidate.model)?.hash).toMatch(/^[a-f0-9]{64}$/u);
-  expect(openRouterPolicy(candidate.model, candidate.expiresAt, [promoted])).toBeUndefined();
- }
-});
-
-it("A7: the validator's bounded-reasoning floor is unchanged (reasoning >= 1024 and strictly below the ceiling; request above the reasoning)", () => {
- const bounded = (max_tokens: number, ceiling: number) => ({ ...row, max_completion_tokens: ceiling, reasoning: { mode: "bounded" as const, max_tokens } });
- expect(openRouterPolicy(row.model, now, [bounded(1023, 2048)])).toBeUndefined();
- expect(openRouterPolicy(row.model, now, [bounded(256, 2048)])).toBeUndefined();
- expect(openRouterPolicy(row.model, now, [bounded(1024, 1024)])).toBeUndefined();
- expect(openRouterPolicy(row.model, now, [bounded(1024, 1025)])).toBeDefined();
- const policy = openRouterPolicy(row.model, now, [bounded(1024, 1025)])!;
- const body = { model: row.model, messages: [{ role: "user", content: "x" }] };
- expect(openRouterRequest({ ...body, max_tokens: 1025 }, policy)).toBeDefined();
- expect(openRouterRequest({ ...body, max_tokens: 1024 }, policy)).toBeUndefined();
- expect(openRouterRequest({ ...body, max_tokens: 1026 }, policy)).toBeUndefined();
-});
-it("Q4: the outgoing provider object pins the proven endpoint in order AND only with no fallback (exact shape)", () => {
- const policy = openRouterPolicy(row.model, now, [row])!;
- const sent = openRouterRequest({ model: row.model, messages: [{ role: "user", content: "x" }], max_tokens: 2048 }, policy)!;
- expect(sent.provider).toEqual({ order: [row.route], only: [row.route], allow_fallbacks: false, require_parameters: true, max_price: { prompt: 1, completion: 3, request: 0.000004 } });
+describe("the health signal the release checks read (/healthz runPrice) is the snapshot's, not the live list's (review F4)", () => {
+  const snapshot = (fetchedAt: number) => ({ version: 9, sources: { litellm: { fetchedAt, count: 1, entries: [{ provider: "anthropic", model: "claude-haiku-4-5", kind: "chat" as const, inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000 }] } } });
+  const source = async (loaded: ReturnType<typeof snapshot> | undefined, withRows: boolean) => {
+    const prices = new SnapshotPriceSource({ load: async () => loaded, save: async () => false }, { now: () => now, overrides: [], ...(withRows ? { openRouter: await openRouterRows([{ id: ID }], { now }) } : {}) });
+    await prices.reload();
+    return prices;
+  };
+  it("a stale AWS/LiteLLM snapshot is NOT ready even though the OpenRouter list (which never ages) has rows", async () => {
+    expect((await source(snapshot(now - STALE_ALARM_MS - 1), true)).runPriceSnapshotVersion()).toBeUndefined();
+  });
+  it("a fresh snapshot is ready with or without OpenRouter rows", async () => {
+    expect((await source(snapshot(now - 1000), true)).runPriceSnapshotVersion()).toBe(9);
+    expect((await source(snapshot(now - 1000), false)).runPriceSnapshotVersion()).toBe(9);
+  });
+  it("an install with no snapshot at all is ready only through its OpenRouter rows", async () => {
+    expect((await source(undefined, true)).runPriceSnapshotVersion()).toBe(1);
+    expect((await source(undefined, false)).runPriceSnapshotVersion()).toBeUndefined();
+  });
 });

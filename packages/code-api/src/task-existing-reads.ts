@@ -83,7 +83,7 @@ export type TaskPeopleRead = z.infer<typeof TaskPeopleReadSchema>;
 
 /**
  * `GET /v1/dev/tasks/{taskId}/evidence`: the proof index of the task's current code (Cloud's `tasks.evidence.list`): one item per check result, kept-pack check and review, and the failing tests. `kind` is check_result, test_report or
- * review; `verdict` is pass, fail or unknown. `criterionIds` is always empty today (Code does not tie a check to a claim here: the checks read does).
+ * review; `verdict` is pass, fail or unknown. `criterionIds` names the claims the approved plan says a check proves, each with its parent claims (and `nc<N>` for a Not changing entry); empty for a project check, a review, or a plan with no `proves`.
  */
 export const TaskEvidenceListSchema = loose({
   taskId: z.string().optional(),

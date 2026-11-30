@@ -22,7 +22,7 @@ export const SESSION_ENDED_REASON = "the session has ended";
 export const WAITING_FOR_ANSWERS_REASON = (sessionId: string): string => `it is waiting for your answers to its questions; answer them on the task's page, with rovara session answer ${sessionId}, or with the answer tool`;
 
 /** Where a message goes now: a note for the task's next step, or the reason it cannot be delivered. */
-export type SteerRoute = { kind: "note" } | { kind: "not_delivered"; reason: string } | { kind: "ended" };
+export type SteerRoute = { kind: "note" } | { kind: "run" } | { kind: "not_delivered"; reason: string } | { kind: "ended" };
 
 /** Whether the task is waiting for the owner's answers to Understand's questions (nothing reads a note until they are given). */
 export const waitingForAnswers = (workflow: TaskRecord["workflow"]): boolean => {
@@ -30,12 +30,16 @@ export const waitingForAnswers = (workflow: TaskRecord["workflow"]): boolean => 
   return workflow?.definitionVersion === "1.1.0" && workflow.stage === "UNDERSTAND" && workflow.state === "WAITING" && asked?.kind === "questions";
 };
 
-/** Where a message to this task's session goes (before anything is written). */
-export function routeOfTask(session: Pick<AgentSessionRecord, "sessionId">, task: Pick<TaskRecord, "closedAt" | "workflow"> | undefined): SteerRoute {
+/**
+ * Where a message to this task's session goes (before anything is written). A workflow task keeps it as a note; a Get ready run (an open `setup_agent` task with its descriptor and no workflow) takes it live only, with no
+ * note and no note count (`run`); any other task takes instructions only from its owner's next request.
+ */
+export function routeOfTask(session: Pick<AgentSessionRecord, "sessionId">, task: Pick<TaskRecord, "closedAt" | "workflow" | "purpose" | "environmentRun"> | undefined): SteerRoute {
   const ended = task === undefined || task.closedAt !== undefined || task.workflow?.stage === "MERGED" || task.workflow?.stage === "CLOSED";
   if (ended) return { kind: "ended" };
   if (waitingForAnswers(task.workflow)) return { kind: "not_delivered", reason: WAITING_FOR_ANSWERS_REASON(session.sessionId) };
   if (task.workflow !== undefined) return { kind: "note" };
+  if (task.purpose === "setup_agent" && task.environmentRun !== undefined) return { kind: "run" };
   return { kind: "not_delivered", reason: PLAIN_TASK_REASON };
 }
 
@@ -55,8 +59,14 @@ export function messageOf(item: Record<string, unknown> | undefined, session: { 
 // ---- the queue's count and the answers
 
 /** What a delivery answer says: the session's own words, one per answer. */
-const answerText = (session: AgentSessionRecord, author: string, answer: { state: "delivered" } | { state: "not_delivered"; reason: string }): string =>
-  answer.state === "delivered" ? `${session.agent?.name ?? THE_AGENT} got ${author}'s message.` : `${session.agent?.name ?? THE_AGENT} can't take messages right now: ${answer.reason}.`;
+const answerText = (session: AgentSessionRecord, author: string, answer: SteerAnswer): string => {
+  const agent = session.agent?.name ?? THE_AGENT;
+  if (answer.state === "not_delivered") return `${agent} can't take messages right now: ${answer.reason}.`;
+  return answer.reason === undefined ? `${agent} got ${author}'s message.` : `${agent} got ${author}'s message (${answer.reason}).`;
+};
+
+/** What a queued message is answered: taken (a delivery may say how, in fixed words: "kept for the next fix") or not taken, with the reason. */
+export type SteerAnswer = { state: "delivered"; reason?: string } | { state: "not_delivered"; reason: string };
 
 /**
  * The session's count of queued messages to the agent going up (`1`, in the transaction that writes a queued message) or down (`-1`, in the one that answers it). Never conditional: the message's own condition
@@ -89,7 +99,7 @@ export interface SteerDeps {
  * answered already: the answer is the message as it is stored (`wrote` false). The event is only written if it is not told yet (it is its own conditional put, so a repeat is refused alone).
  */
 export async function answerMessage(
-  deps: SteerDeps, session: AgentSessionRecord, message: SessionMessage, answer: { state: "delivered" } | { state: "not_delivered"; reason: string }, extra: readonly TransactItem[] = [],
+  deps: SteerDeps, session: AgentSessionRecord, message: SessionMessage, answer: SteerAnswer, extra: readonly TransactItem[] = [],
 ): Promise<{ message: SessionMessage | undefined; wrote: boolean }> {
   const nowMs = (deps.now ?? (() => new Date()))().getTime();
   const at = isoOf(nowMs);
@@ -98,7 +108,7 @@ export async function answerMessage(
     ...extra,
     {
       kind: "update", key: messageKey(session, message.messageId),
-      ops: [change.set("delivery", { state: answer.state, at, ...(answer.state === "not_delivered" ? { reason: answer.reason } : {}) })],
+      ops: [change.set("delivery", { state: answer.state, at, ...(answer.reason === undefined ? {} : { reason: answer.reason }) })],
       condition: when.and(when.present(), when.eq(["delivery", "state"], "queued")),
     },
     queuedSteersItem(session, -1, nowMs),

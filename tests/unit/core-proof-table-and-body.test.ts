@@ -143,6 +143,23 @@ describe("buildProofTable", () => {
     expect(rowOf(table, "1.1").result).toBe("passed");
   });
 
+  it("a documentation-only task's claim proved by a text check is proven, not 'static only' (the plan self-check's docs rule, asked the same way)", () => {
+    const reader = { id: "grep", label: "Grep for the flag", command: { cwd: "repo/payments", executable: "grep", args: ["-q", "retry", "src/charge.ts"], timeoutSeconds: 30 } };
+    const input = { plan: plan({ checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["2"], unit: ["1.1"] } } }), checkResults: passing("grep", "unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
+    expect(rowOf(buildProofTable({ ...input, docsOnly: true }), "2").result).toBe("passed");
+  });
+
+  it("a check the owner dropped is listed as removed by the owner, not as one that could not run; a claim it proved is partly tested", () => {
+    const reader = { id: "grep", label: "Grep for the flag", command: { cwd: "repo/payments", executable: "grep", args: ["-q", "retry", "src/charge.ts"], timeoutSeconds: 30 } };
+    const input = { plan: plan({ checks: { proposed: [reader, check("unit", "Unit tests")], proves: { grep: ["1.1"], unit: ["1.1"] } } }), checkResults: passing("unit"), scenarioRows: [], testProof: undefined, candidateDigest: CODE.digest };
+    const reasonOf = (table: ReturnType<typeof buildProofTable>) => table.notTested.find((item) => item.kind === "check" && item.id === "grep")?.reason;
+    expect(reasonOf(buildProofTable(input))).toMatch(/could not run/);
+    const dropped = buildProofTable({ ...input, droppedCheckIds: ["grep"] });
+    // Nothing records why the owner dropped it (the same selection is accepted after another check failed, or when every check passed), so the line says only what is known.
+    expect(reasonOf(dropped)).toBe("it was removed by the task owner");
+    expect(rowOf(dropped, "1.1").result).toBe("partly_tested");
+  });
+
   it("scenarios count through scenarioProves: a passed row proves the claim, a failed one fails it, a missing or unknown one is listed as not exercised", () => {
     const withScenarios = plan({
       checks: { proposed: [], proves: {}, noneReason: "no unit tests apply" },
@@ -160,6 +177,17 @@ describe("buildProofTable", () => {
     expect(rowOf(table, "2").result).toBe("not_tested");
     const skipped = table.notTested.filter((item) => item.kind === "scenario").map((item) => item.id).sort();
     expect(skipped).toEqual(["never-ran", "refund-flow"]);
+  });
+});
+
+describe("a check the owner dropped is said to be removed in the pull request", () => {
+  it("lists a proposed check the task no longer selects as removed by the task owner", () => {
+    const proposed = [check("unit", "Unit tests"), check("lint", "Lint")];
+    const workflow = workflowWith({ checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed, selectedProposedIds: ["unit"] },
+      verification: { candidateDigest: CODE.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: [{ checkId: "unit", status: "PASS" }] } });
+    const text = proofSection(workflow, { plan: plan() })!(0).join("\n");
+    expect(text).toMatch(/Lint[^\n]*removed by the task owner/u);
+    expect(text).not.toMatch(/Unit tests[^\n]*removed by the task owner/u);
   });
 });
 

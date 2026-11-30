@@ -148,6 +148,8 @@ export const SetupJournalEntrySchema = z
     /** Plain text, no control characters other than newline and tab. */
     tail: z.string().max(SETUP_JOURNAL_TAIL_BYTES).regex(/^[\P{Cc}\n\t]*$/u, "plain text"),
     startedAt: z.string().datetime(),
+    /** SESSION-2: the repository of a Get ready run this command ran in, so the Terminal can group by it. */
+    repo: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u).optional(),
   })
   .strict()
   .refine((entry) => utf8ByteLength(entry.tail) <= SETUP_JOURNAL_TAIL_BYTES, { message: "the tail is at most 4 KiB", path: ["tail"] });
@@ -289,6 +291,14 @@ export function isPinMovedError(error: unknown): boolean {
 export const SETUP_AGENT_FEATURE = "task.setupAgent.v1" as const;
 /** A worker that lists this runs the Get ready SESSION (`setupAgent.environmentRun`: per-repository install lines and checks, proved on a clean copy). The broker sends one only to such a worker; any other worker is never sent the step. */
 export const ENVIRONMENT_RUN_FEATURE = "task.environmentRun.v1" as const;
+/**
+ * SESSION-2: a worker that lists this also reads the saved lines a run starts from (the `lines` callback), the run's own `note`, and takes a person's message while it runs (held for the next AI prompt when the AI is not working
+ * now). The broker sends a Continue, a start from a saved record or draft, or a run with a note only to such a worker; a plain first run keeps `ENVIRONMENT_RUN_FEATURE` alone.
+ */
+export const ENVIRONMENT_RUN_V2_FEATURE = "task.environmentRun.v2" as const;
+/** The features a worker must list to be sent a Get ready run: version 1 always; version 2 too for a Continue, a note, or a repository that starts from a saved record or an earlier draft. A plain first run from the scan keeps v1, so a worker started before the release still runs it. */
+export const environmentRunFeatures = (run: { continueOf?: string | undefined; note?: unknown; repos: ReadonlyArray<Readonly<Record<string, unknown> & { startedFrom: string }>> }): string[] =>
+  run.continueOf !== undefined || run.note !== undefined || run.repos.some((entry) => entry.startedFrom === "record" || entry.startedFrom === "draft") ? [ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE] : [ENVIRONMENT_RUN_FEATURE];
 
 // ---- the carry-over of a re-run (DEC 254zzz431)
 
@@ -352,7 +362,9 @@ export const SetupAgentWireSchema = z.object({
     reason: z.enum(["first", "again"]),
     /** `off`: the company's model check refused when the run started, so the run uses no AI (a repository that needs it ends `needs you`). */
     ai: z.literal("off").optional(),
-    repos: z.array(z.object({ repo: z.string().min(1).max(200), startedFrom: z.enum(["record", "scan", "none"]) }).strict()).min(1).max(32),
+    repos: z.array(z.object({ repo: z.string().min(1).max(200), startedFrom: z.enum(["record", "draft", "scan", "none"]) }).strict()).min(1).max(32),
+    /** SESSION-2: what the person who pressed typed with the press. DATA to the model, framed like a live message from a project administrator (`sender` is the same fixed label a live message has). */
+    note: z.object({ text: z.string().min(1).max(500), sender: z.string().regex(/^person p_[0-9a-f]{6}$/u) }).strict().optional(),
   }).strict().optional(),
 }).strict();
 export type SetupAgentWire = z.infer<typeof SetupAgentWireSchema>;

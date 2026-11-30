@@ -50,6 +50,7 @@ export function createHostedReviewers(options: HostedReviewerOptions) {
     store: flow.store, companyId, audit: registry.require("audit-sink"), approvers: registry.require("approvers"), admission: flow.admission,
     now: () => (flow.now?.() ?? new Date()).getTime(), ...(flow.log === undefined ? {} : { log: flow.log }),
     seams: {
+      ownKey: (model) => access?.models.some((entry) => entry.model === agentModelName(model) && entry.ownKey === true) === true,
       sources: async () => (access?.models ?? []).map((entry) => agentModelIdentity(entry.model)).filter((model) => price(model) !== undefined), taskModels, price: (model) => { const rates = price(model); return rates === undefined ? undefined : { inputUsdPerMTok: rates.input, outputUsdPerMTok: rates.output, cacheReadUsdPerMTok: rates.cacheRead, cacheWriteUsdPerMTok: rates.cacheWrite }; },
       route: async (model) => {
         const name = agentModelName(model);

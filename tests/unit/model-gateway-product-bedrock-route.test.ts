@@ -229,8 +229,8 @@ describe("Bedrock product route: refusals come first, free, with nothing held, a
     expect((await call(g, url(CLAUDE, "converse"), converseBody, mint(), { "x-amz-security-token": "dummy" })).status).toBe(400);
     await nothing(g);
   });
-  it("a request over the output ceiling, and one the hold cannot cover (the company's month used up), is refused before the call", async () => {
-    const g = await gateway({ companyMonth: 5 });
+  it("a request over the output ceiling, and a call when the company's month is $0 (no AI), is refused before the call", async () => {
+    const g = await gateway({ companyMonth: 0 });
     const over = await call(g, url(CLAUDE, "converse"));
     expect(over.status).toBe(422); expect(err(over).error.type).toBe("budget_exceeded");
     await nothing(g);
@@ -371,14 +371,13 @@ describe("Bedrock product route: two companies never meet", () => {
 });
 
 describe("Bedrock product route: the one combined company cap", () => {
-  it("counts product spend on the same company row the agents use, and refuses the call that would pass it", async () => {
-    const g = await gateway({ companyMonth: 2_000 });
+  it("counts product spend on the same company row the agents use: a call on the project's own account runs, and the next one is refused once the month is passed", async () => {
+    const g = await gateway({ companyMonth: 500 });
     expect((await call(g, url(CLAUDE, "converse"))).status).toBe(200);
-    expect((await g.meter.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550 });
-    // The next hold (the request's bytes and 50 output tokens at $15/M plus its input) passes what is left: refused, nothing sent.
-    const big = { messages: [{ role: "user", content: [{ text: "x".repeat(2_000) }] }], inferenceConfig: { maxTokens: 50 } };
-    const second = await call(g, url(CLAUDE, "converse"), big);
-    expect(second.status).toBe(422); expect(err(second).error.type).toBe("budget_exceeded");
+    expect((await g.meter.read(agentScope)).find((r) => r.item === "company")).toMatchObject({ spentMicros: 550, overrun: false });
+    // Checked after the call (the customer's own account): the row is over its month, so the next call is refused with by how much, nothing sent.
+    const second = await call(g, url(CLAUDE, "converse"));
+    expect(second.status).toBe(422); expect(err(second).error).toMatchObject({ type: "budget_exceeded", afterSpend: true, overMicros: 50 });
     expect(g.sent).toHaveLength(1);
     void now;
   });

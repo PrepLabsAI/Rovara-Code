@@ -84,8 +84,6 @@ export type AutoFixBlockCause = (typeof AUTO_FIX_BLOCK_CAUSES)[number];
 export interface AutoFixFacts {
   /** The original-code result of a check, by check ID (a proposed check's dry-run class, or a project check's baseline). */
   checkOriginal?: Readonly<Record<string, OriginalCodeResult>> | undefined;
-  /** Proposed checks that declared `expectOnBase: pass`: with no original-code result yet they are still expected to pass on the original code. */
-  checkExpectsPass?: readonly string[] | undefined;
   /**
    * The groups of the blocked round that ended UNKNOWN (their plan-derived group IDs), each with that group's OWN result on the original code: `passed`/`failed`/`cannot-run` from the
    * original-code round, `skipped` when the original-code round did not run that group (an AI-navigated group is skipped there), `pending` while the round is requested and not
@@ -181,7 +179,7 @@ function failedCheckSignal(checkId: string, facts: AutoFixFacts): Signal {
   const original = facts.checkOriginal?.[checkId];
   if (original === "passed") return code("check-failed");
   if (original === "failed" || original === "cannot-run") return person("fails-on-original-code");
-  return facts.checkExpectsPass?.includes(checkId) === true ? code("check-failed") : unclear("check-failed-cause-unknown");
+  return unclear("check-failed-cause-unknown");
 }
 
 function verifySignals(workflow: WorkflowSnapshot, facts: AutoFixFacts): Signal[] {

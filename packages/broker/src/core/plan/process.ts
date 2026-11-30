@@ -7,7 +7,7 @@ import { PLAN_DRY_RUN_FEATURE, WORKFLOW_PLAN_MAX_BYTES, type PlanDryRunClass, ty
 import { planUnreadableCategory } from "../../developer/plan-check-summary.js";
 import { planCitesCode } from "../../developer/plan-evidence-keys.js";
 import { planDryRunFindings, readPlanDryRunOutcome } from "../../developer/plan-dry-run-results.js";
-import { planQualityFindings } from "../../developer/plan-quality.js";
+import { isDocsOnlyTier, planQualityFindings } from "../../developer/plan-quality.js";
 import {
   PLAN_AUTO_REVISIONS_MAX, PlanSelfCheckRecordSchema, autoRevisableFindings, planRevisionPrompt, planRevisionsUsed, planSelfCheckKey, selfCheckNotes,
   type PlanSelfCheckNote, type PlanSelfCheckSkipReason, type PlanSelfCheckState,
@@ -90,7 +90,7 @@ export async function processPlanAnswer(
       const outcome = readPlanDryRunOutcome({
         events: proposed.length === 0 ? [] : await operationEvents(deps, input.operation), planText: answer.content, proposed, workerFeatures: [PLAN_DRY_RUN_FEATURE],
       });
-      findings = [...planQualityFindings(read.plan, { kind: "plan" }), ...planDryRunFindings({ outcome, expectOnBase: read.plan.checks?.expectOnBase })];
+      findings = [...planQualityFindings(read.plan, { kind: "plan", needs: { docsOnly: isDocsOnlyTier(workflow) } }), ...planDryRunFindings({ outcome, expectOnBase: read.plan.checks?.expectOnBase })];
       notes = selfCheckNotes(outcome);
       tried = outcome.status === "TRIED" ? outcome.results.map((result) => ({ checkId: result.checkId, class: result.class })) : [];
     } catch (error) {

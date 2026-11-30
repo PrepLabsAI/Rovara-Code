@@ -1,4 +1,4 @@
-import { openRouterPolicy, openRouterRates, REVIEWED_OPENROUTER_POLICIES, type OpenRouterTariff } from "./openrouter-policy.js";
+import { openRouterAdmitted, openRouterPolicyOf, openRouterRates, type OpenRouterRows } from "./openrouter-policy.js";
 import { createHash } from "node:crypto";
 import { copyRates } from "./price-tiers.js";
 import { STALE_ALARM_MS } from "./price-constants.js";
@@ -18,7 +18,7 @@ export class SnapshotPriceSource implements PriceSource {
   #limits = new Map<string, number>();
   #media = new Map<string, MediaRates[]>();
   #snapshotHash: string | undefined;
-  constructor(private readonly store: PriceSnapshotStore, private readonly options: { now?: () => number; overrides?: readonly unknown[]; openRouterTariffs?: readonly OpenRouterTariff[] } = {}) {}
+  constructor(private readonly store: PriceSnapshotStore, private readonly options: { now?: () => number; overrides?: readonly unknown[]; /** OpenRouter's live model list: its prices and run-price basis (openrouter-policy.ts). Absent: no OpenRouter model is priced. */ openRouter?: OpenRouterRows } = {}) {}
   #now(): number { return (this.options.now ?? Date.now)(); }
   async reload(): Promise<void> {
     let snapshot: PriceSnapshot | undefined;
@@ -43,7 +43,8 @@ export class SnapshotPriceSource implements PriceSource {
   /** Identity of exactly the in-memory snapshot used for admission, never a second store read. */
   quoteBasis(provider: string, model: string): { version: number; hash: string; fetchedAt: number; model: string } | undefined {
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
-    if (provider === "openrouter") { const p = openRouterPolicy(model, this.#now(), this.options.openRouterTariffs); return p === undefined ? undefined : { version: 1, hash: p.hash, fetchedAt: p.verifiedAt, model: p.model }; }
+    // The live list has no age limit (owner 2026-11-29): the basis is the list as last fetched, and its hash is THIS model's row, so a daily refresh moves a run's price only when the model's own row changed.
+    if (provider === "openrouter") { const p = openRouterPolicyOf(this.options.openRouter, model); const at = this.options.openRouter?.fetchedAt(); return p === undefined || at === undefined ? undefined : { version: 1, hash: p.hash, fetchedAt: at, model: p.model }; }
     const identity = this.#book.index.get(identityKey(provider, model));
     if (this.#snapshot === undefined || identity === undefined) return undefined;
     return { version: this.#snapshot.version, hash: this.#snapshotHash!, fetchedAt: identity.origin.fetchedAt, model: identity.model };
@@ -51,8 +52,9 @@ export class SnapshotPriceSource implements PriceSource {
   effectiveFor(provider: string, model: string, kind: PriceKind): ResolvedPrice {
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
     if (provider === "openrouter") {
-      const p = openRouterPolicy(model, this.#now(), this.options.openRouterTariffs);
-      if (p !== undefined && kind === "chat") return openRouterRates(p);
+      const p = openRouterPolicyOf(this.options.openRouter, model);
+      // A free or unknown-price model has no price to hold: the smallest rate (a price must be above zero to be a price), an estimate that no operator waits on. The server holds it at one micro and settles at what OpenRouter reports.
+      if (p !== undefined && kind === "chat") return p.class === "priced" ? openRouterRates(p) : { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1, cacheReadMicrosPerMTok: 1, cacheWrite5mMicrosPerMTok: 1, cacheWrite1hMicrosPerMTok: 1, estimated: true, priceVersion: 1 };
       // Preserve observed token floors for settlement; quoteBasis still requires a reviewed tariff for admission.
       const observed = lookupPrice(this.#book, provider, model, kind);
       if (kind === "chat" && observed.knownTokenPrice) return { ...observed, priceVersion: this.#snapshot?.version ?? 0 };
@@ -61,7 +63,7 @@ export class SnapshotPriceSource implements PriceSource {
     return { ...lookupPrice(this.#book, provider, model, kind), priceVersion: this.#snapshot?.version ?? 0 };
   }
   priceFor(provider: string, model: string): (Price & { origin: PriceOrigin }) | undefined {
-    if (provider === "openrouter") { const p = openRouterPolicy(model, this.#now(), this.options.openRouterTariffs); return p === undefined ? undefined : { ...openRouterRates(p), origin: { source: "override", fetchedAt: p.verifiedAt } }; }
+    if (provider === "openrouter") { const p = openRouterPolicyOf(this.options.openRouter, model); const at = this.options.openRouter?.fetchedAt(); return p === undefined || p.class !== "priced" || at === undefined ? undefined : { ...openRouterRates(p), origin: { source: "override", fetchedAt: at } }; }
     if (this.#now() >= this.#expiresAt) this.#build(this.#snapshot);
     const p = this.#book.index.get(identityKey(provider, model));
     if (p === undefined || p.estimated) return undefined;
@@ -102,9 +104,15 @@ export class SnapshotPriceSource implements PriceSource {
     keys.delete(identityKey(provider, model));
     return dearestMediaRates([...own, ...[...keys].flatMap((key) => this.#media.get(key) ?? [])]);
   }
+  /** Whether the live OpenRouter list holds a model the gateway admits (run prices can be signed for it). */
+  #openRouterReady(): boolean {
+    const rows = this.options.openRouter;
+    return rows?.entries().some((entry) => openRouterAdmitted(openRouterPolicyOf(rows, entry.id), rows.unpricedAdmitted)) === true;
+  }
   runPriceSnapshotVersion(): number | undefined {
-    if ((this.options.openRouterTariffs ?? REVIEWED_OPENROUTER_POLICIES).some(row => openRouterPolicy(row.model, this.#now(), this.options.openRouterTariffs) !== undefined)) return this.#snapshot?.version ?? 1;
-    if (this.#snapshot === undefined) return undefined;
+    // The signal the release checks read: ready only while the AWS/LiteLLM snapshot is fresh. The live OpenRouter list never ages, so it must NOT make a stale snapshot look ready; it only makes an install that has
+    // no snapshot at all (OpenRouter alone) ready.
+    if (this.#snapshot === undefined) return this.#openRouterReady() ? 1 : undefined;
     const now = this.#now();
     const sources = [this.#snapshot.sources.aws, this.#snapshot.sources.litellm];
     return sources.some(s => s !== undefined && s.count > 0 && s.fetchedAt <= now && now - s.fetchedAt < STALE_ALARM_MS) ? this.#snapshot.version : undefined;
