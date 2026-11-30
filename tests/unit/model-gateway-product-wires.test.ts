@@ -8,7 +8,8 @@ import { PRODUCT_KEY_REFUSED, PRODUCT_NOT_SET_UP, PRODUCT_PROVIDER_QUOTA, PRODUC
 import { createProductCaps } from "../../packages/model-gateway/src/product-route.js";
 import type { CapsSource } from "../../packages/model-gateway/src/caps.js";
 import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
-import { PRODUCT_RESPONSES_REFUSED } from "../../packages/model-gateway/src/product-openai.js";
+import { guardOpenAiResponses, PRODUCT_RESPONSES_REFUSED } from "../../packages/model-gateway/src/product-openai.js";
+import { guardOpenAi, OPENAI_IMAGE_HOLD_TOKENS } from "../../packages/model-gateway/src/learning-openai.js";
 import { LEARNING_OWNER, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider } from "../../packages/model-gateway/src/product-keys.js";
 import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { passthroughAnswer } from "../../packages/model-gateway/src/chat-passthrough.js";
@@ -127,6 +128,21 @@ describe("openai Chat Completions entry", () => {
     ];
     for (const body of refused) { const sink = await productCall(g.deps, OPENAI_CHAT, body); expect(sink.status, JSON.stringify(body).slice(0, 80)).toBe(400); }
     expect(reserve).not.toHaveBeenCalled(); expect(w.calls).toHaveLength(1);
+  });
+  it("holds each image at OpenAI's dearest per-image cost (not the Claude formula): when usage cannot be read the call settles at least that", async () => {
+    const withImages = (n: number, detail: string) => ({ ...chat, messages: [{ role: "user", content: Array.from({ length: n }, () => ({ type: "image_url", image_url: { url: dataUrl, detail } })) }] });
+    for (const detail of ["low", "high", "auto"]) {
+      const g1 = guardOpenAi(Buffer.from(JSON.stringify(withImages(2, detail))), { "content-type": "application/json" }, { maxOutputTokens: () => 8192 }, { provider: "openai", product: {} });
+      if (!g1.ok) throw new Error("refused"); expect(g1.images?.tokens).toBe(2 * OPENAI_IMAGE_HOLD_TOKENS);
+    }
+    // No usage in the answer: the call falls back to its hold, which includes the images (one image alone is 32,768 tokens x $1/M = 32,768 micros).
+    const w = world(() => ({ status: 200, body: (async function* () { yield Buffer.from(JSON.stringify({ choices: [{ message: { content: "hi" }, finish_reason: "stop" }] })); })() }));
+    const g = await gateway({ openai: {} }, w);
+    expect((await productCall(g.deps, OPENAI_CHAT, withImages(1, "low"))).status).toBe(200);
+    expect((await rowsOf(g.productMeter))[0]!.spentMicros).toBeGreaterThanOrEqual(OPENAI_IMAGE_HOLD_TOKENS);
+    // The same on the Responses entry.
+    const g2 = guardOpenAiResponses(Buffer.from(JSON.stringify({ model: "gpt-5-mini", input: [{ role: "user", content: [{ type: "input_image", image_url: dataUrl }] }] })), { "content-type": "application/json" }, { maxOutputTokens: () => 8192 });
+    if (!g2.ok) throw new Error("refused"); expect(g2.images?.tokens).toBe(OPENAI_IMAGE_HOLD_TOKENS);
   });
   it("refuses fields the guard does not know (hosted tools, a priority tier, several answers, a custom endpoint override) and a model with no price row, before any hold or send", async () => {
     const w = world(() => ({ status: 200, body: chatAnswer() }));

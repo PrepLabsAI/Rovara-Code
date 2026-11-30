@@ -33,6 +33,8 @@ export function headersOk(headers: Readonly<Record<string, string | undefined>>)
 export function jsonBody(bytes: Buffer): Record<string, unknown> | undefined {
   try { return record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown); } catch { return undefined; }
 }
+/** What one OpenAI image part is held at when the call's real usage cannot be read: above the dearest documented per-image bill (about 25,500 tokens), for every `detail`. */
+export const OPENAI_IMAGE_HOLD_TOKENS = 32_768;
 const IMAGE_URL = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/u;
 /** A data-URL image part's bound, or undefined (a remote URL, another type, an unreadable or oversized image): header inspection only (inline-image.ts). */
 export function dataUrlImageBound(url: unknown): InlineImageBound | undefined {
@@ -45,7 +47,9 @@ export class ImageTally {
   add(url: unknown): boolean {
     const bound = dataUrlImageBound(url);
     if (bound === undefined || ++this.count > MAX_INLINE_IMAGES) return false;
-    this.tokens += bound.tokens; this.dataBytes += bound.dataBytes;
+    // The image is checked by its header (inline-image.ts) but HELD at OpenAI's dearest documented per-image cost, not the Claude patch formula: OpenAI bills an image
+    // at a base plus tiles that no header-derived count bounds (gpt-4o-mini: 2,833 + 5,667 per 512px tile, up to ~25,500; patch models cap lower), whatever `detail` says.
+    this.tokens += OPENAI_IMAGE_HOLD_TOKENS; this.dataBytes += bound.dataBytes;
     return true;
   }
   get bound(): InlineImageBound | undefined { return this.count === 0 ? undefined : { tokens: this.tokens, dataBytes: this.dataBytes }; }
