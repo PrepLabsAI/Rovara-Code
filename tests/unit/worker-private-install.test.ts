@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { e2eSecretSpellings, prepareRegistriesOfCompany, type PrepareRegistry } from "../../packages/contracts/src/index.js";
 import { assertNoInstallSecrets } from "../../packages/worker/src/install-secrets.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER, packageCacheEnvironment } from "../../packages/worker/src/package-cache.js";
-import { privateInstallApplies, runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallInput, type PrivateInstallOptions } from "../../packages/worker/src/private-install.js";
+import { getReadyInstallOf, privateInstallApplies, runPrivateInstallStep, splitRegistries, type PrivateInstallEntry, type PrivateInstallInput, type PrivateInstallOptions } from "../../packages/worker/src/private-install.js";
 import { RegistryTokenLeakError } from "../../packages/worker/src/registry-guard.js";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 
@@ -132,6 +132,31 @@ describe("when the step does nothing", () => {
     expect(privateInstallApplies(true, { savedEnvBuild: true } as PrivateInstallOptions)).toBe(true);
     const rebuilt = await h.run({ readOnly: true, options: { savedEnvBuild: true } });
     expect(rebuilt.privateInstall?.[0]?.outcome).toBe("installed");
+  });
+
+  it("a Get ready session's pinned read-only preparation installs the company's packages (the same step, the token on the tmpfs file only while it runs); a pull request head's, a wiki build's and one with no company registry never do", async () => {
+    const company = registries();
+    const pins = [{ repository: "web", commit: "a".repeat(40) }];
+    expect(privateInstallApplies(true, { readOnlyInstall: true } as PrivateInstallOptions)).toBe(true);
+    expect(privateInstallApplies(true, {} as PrivateInstallOptions)).toBe(false);
+    expect(getReadyInstallOf({ readOnly: true, pins, registries: company })).toBe(true);
+    expect(getReadyInstallOf({ readOnly: true, pins, registriesWithheld: true })).toBe(true);
+    expect(getReadyInstallOf({ readOnly: true, pins })).toBe(false);
+    expect(getReadyInstallOf({ readOnly: true, pins, registries: company, checkout: [{ repository: "web", pullRequest: 1, headSha: "b".repeat(40) }] })).toBe(false);
+    expect(getReadyInstallOf({ readOnly: true, registries: company })).toBe(false);
+    expect(getReadyInstallOf({ pins, registries: company })).toBe(false);
+    expect(getReadyInstallOf({ readOnly: true, pins, registries: [{ name: "internal", kind: "codeartifact", format: "npm", url: "https://x-123456789012.d.codeartifact.us-west-2.amazonaws.com/npm/shared/" }] })).toBe(false);
+    const { root } = await workspace({ "package-lock.json": LOCK_WITH_HOST });
+    let during: string | undefined;
+    const h = await harness(root, { async onRun(context) { during = await readFile(join(context.secretsDirectory, "npmrc"), "utf8"); return ok; } });
+    const result = await h.run({ readOnly: true, options: { readOnlyInstall: true } });
+    const token = during!.trim().split("=").at(-1)!;
+    expect(token).toMatch(/^ghp_/u);
+    expect(result.privateInstall?.[0]?.outcome).toBe("installed");
+    expect(await readdir(h.secretsRoot)).toEqual([]);
+    expect(await readFile(join(root, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER), "utf8")).toBe("installed\n");
+    expect(await filesCarrying(root, token)).toEqual([]);
+    expect(JSON.stringify([result, h.logs, h.diagnostics, h.calls])).not.toContain(token);
   });
 
   it("a repository that needs a token the company has not set is 'untested: missing' at once: nothing is fetched or run", async () => {
@@ -492,6 +517,7 @@ describe("the worker says it has the install step only when the step is wired", 
   it("the feature is backed by wiring: main.ts hands every prepare the install options, and prepare runs the step before any devcontainer, test service or project command", async () => {
     const main = await source("main.ts");
     expect(main).toContain("privateInstall: privateInstallOptionsFor(");
+    expect(main).toContain("readOnlyInstall: getReadyInstallOf(invocation.payload)");
     const prepare = await source("prepare.ts");
     const step = prepare.indexOf("await runPrivateInstallStep(");
     expect(step).toBeGreaterThan(0);

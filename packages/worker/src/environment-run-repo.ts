@@ -14,7 +14,8 @@ import { quotedContextJson } from "./context-text.js";
 import type { NotedAsk } from "./environment-tools.js";
 import { AI_NOT_ALLOWED_NOTE, gatewayWords, limitWords, type AiOff, type RunContext } from "./environment-run-context.js";
 import type { SessionRow } from "./environment-run.js";
-import { defaultCopyRoot, removeFolder } from "./environment-run-git.js";
+import { defaultCopyRoot, removeFolder, seedPackageCache } from "./environment-run-git.js";
+import { GITHUB_PACKAGES_HOST } from "./private-install-plan.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
 export const CHECK_SECONDS = 600;
@@ -23,6 +24,10 @@ export const INSTALL_SECONDS = 1_800;
 const NOT_FOUND_EXITS: ReadonlySet<number | null> = new Set([126, 127]);
 /** AI commands one repository may use (the run's own command limit is the governor's). */
 const AI_COMMANDS_PER_REPO = 25;
+/** What a repository that installs from GitHub Packages says when the company has stored no package token (Admin, Connections, Private packages). Plain words; used as the row's note and the ask's reason. */
+export const PACKAGE_TOKEN_WORDS = "Needs a package token: add one at Admin, Connections, Private packages, then run Get ready again.";
+/** A package token is stored, but the registry did not accept it for this repository's packages (its scopes do not cover them). */
+export const PACKAGE_TOKEN_REFUSED_WORDS = "The company's package token was not accepted for this repository's packages. Check its scopes at Admin, Connections, Private packages, then run Get ready again.";
 const CODE_CHANGED_NOTE = "A command changed a file of the repository; Rovara put it back. The setup needs a change in the code.";
 
 interface Failed { text: string; exitCode: number | null; tail: string }
@@ -47,7 +52,10 @@ export async function runRepo(ctx: RunContext, repository: SetupAgentRepository)
   const aiStart = ctx.runSpendCents();
   await openSandbox(ctx, repository);
   await runDeterministic(ctx, repository, work);
-  if (!work.trackedChanged && needsAi(work)) await aiStep(ctx, repository, work, aiStart);
+  if (!work.trackedChanged && needsAi(work)) {
+    const words = packageTokenWords(ctx, repository, work);
+    if (words !== undefined) needsPackageToken(work, words); else await aiStep(ctx, repository, work, aiStart);
+  }
   if (work.trackedChanged) return closedForCodeChange(ctx, repository, work, aiStart);
   addressAsk(ctx, work);
   await closeSandbox(ctx);
@@ -137,6 +145,24 @@ async function closedForCodeChange(ctx: RunContext, repository: SetupAgentReposi
 
 const spentSince = (ctx: RunContext, aiStart: number): number => Math.max(0, ctx.runSpendCents() - aiStart);
 const startedFrom = (work: Work): "scan" | "none" => (work.scan.state === "read" ? "scan" : "none");
+
+// ---- a private package the company has no token for: said plainly, no AI
+
+/**
+ * An install line failed in a repository that installs from GitHub Packages (read before any command ran): when the preparation's install step recorded nothing for it the company stored no package token; when it
+ * recorded that the registry refused the token, the token's scopes do not cover it. Neither is the AI's to fix. Undefined: the AI may try.
+ */
+function packageTokenWords(ctx: RunContext, repository: SetupAgentRepository, work: Work): string | undefined {
+  if (work.failed.length === 0 || ctx.namesPackagesHost.get(repository.name) !== true) return undefined;
+  const recorded = ctx.input.privateInstall?.find((entry) => entry.repo === repository.name);
+  if (recorded === undefined) return PACKAGE_TOKEN_WORDS;
+  return recorded.outcome === "untested_refused" ? PACKAGE_TOKEN_REFUSED_WORDS : undefined;
+}
+
+function needsPackageToken(work: Work, words: string): void {
+  work.outcome = "needs_you"; work.reason = "needs_token"; work.notes.push(words);
+  work.asks = [{ kind: "token", host: GITHUB_PACKAGES_HOST, why: words }];
+}
 
 // ---- the AI, only when needed and available
 
@@ -267,6 +293,7 @@ async function verifyOnCleanCopy(ctx: RunContext, repository: SetupAgentReposito
   let fresh: Awaited<ReturnType<typeof freshSandbox>> | undefined;
   try {
     if (await sharesWorkspace(copyRoot, agentRoot, defaultRealPath)) return failNote(work, "Rovara could not make a clean copy to check on.");
+    if (ctx.cacheSnapshot.path !== undefined) await seedPackageCache(ctx.cacheSnapshot.path, copyRoot);
     const directory = await ports.copyRepo(trusted, commitOf(repository), copyRoot, repository.name);
     fresh = freshSandbox(ctx, repository, copyRoot, directory);
     for (const line of work.install) if (await runLine(fresh, line.text, directory) !== 0) return failNote(work, "The install lines did not pass again on a clean copy of the code.");

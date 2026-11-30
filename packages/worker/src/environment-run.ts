@@ -5,7 +5,9 @@
 //   - a repository whose scan is clean and whose lines pass costs $0 and opens no model session; a run with no AI set up still finishes every such repository;
 //   - the AI starts only when an install line exits non-zero or a check exits 126 or 127 (not found); any other failing check is a recorded result, not a setup problem; a check over 600 s is recorded `slow`;
 //   - an install line that changes a tracked file is undone (`git checkout`), that repository ends `limits: needs_code_change`, the others carry on;
-//   - NO credential reaches any getting-ready container (the setup sandbox has no secret; the clone-only preparation applied no registry credential): a repository that needs one ends `needs_you` with an ask;
+//   - NO credential reaches any getting-ready container (the setup sandbox has no secret). The company's package token is used only by the clone-only preparation's own install step (private-install.ts, the same one a task's
+//     preparation runs: an isolated container, the token on a short-lived tmpfs file, removed after), which leaves the private packages in the workspace's cache; the install lines then run offline from it. A repository that
+//     needs a token the company has not stored ends `needs_you` with an ask, and the AI is not used for it;
 //   - `verified` is true only when the final install lines, run in a NEW sandbox on a NEW copy cloned at the pinned commit (the agent's sandbox removed first, a "fresh" one that shares its id or workspace refused), all exit 0;
 //   - the AI spends at most the run's total and at most a per-repository cap (a cap, not a floor); a repository the run budget cannot reach ends `needs_you: run_budget_used`;
 //   - sources are the BROKER's word (it re-reads the scan); this module reports lines as text only.
@@ -21,6 +23,7 @@ import { assertCommitsMatch, setupRepositoriesOf, type SetupCommits, type SetupM
 import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
+import { inspectRepository } from "./private-install-plan.js";
 import type { PiSessionHandle } from "./pi-session.js";
 import type { RunNetwork } from "./setup-network.js";
 import type { TaskSandbox } from "./task-sandbox.js";
@@ -42,7 +45,7 @@ export interface EnvironmentRunPorts {
   /** The free scan of one repository's clone (`scanRepository` over its tracked files). */
   scanRepo(directory: string, repo: string, commit: string): Promise<ScanRepo>;
   /** The trusted copies of each repository's `.git`, taken before the first command ran (the sandbox can write the repositories' own `.git`, so the clean copy is never made from them). `dispose` removes them. */
-  trustedCopy: { make(directory: string, name: string): Promise<string>; dispose(): Promise<void> };
+  trustedCopy: { make(directory: string, name: string): Promise<string>; /** The preparation's package cache, copied before the first command ran; undefined when there is none. */ cache?(root: string): Promise<string | undefined>; dispose(): Promise<void> };
   /** A new clone of `repo` at `commit`, made from the TRUSTED git directory into `destination` (a folder that did not exist). Returns the new repository's directory. */
   copyRepo(trustedGitDir: string, commit: string, destination: string, repo: string): Promise<string>;
   /** Puts a repository's tracked files back to the commit (after an install line changed one). */
@@ -68,6 +71,8 @@ export interface EnvironmentRunInput {
   repositories: readonly SetupManifestRepository[];
   commits: SetupCommits;
   environmentRun: { reason: "first" | "again"; repos: ReadonlyArray<{ repo: string; startedFrom: "record" | "scan" | "none" }> };
+  /** What the clone-only preparation's private install step recorded for each repository (the manifest's `privateInstall`): a repository naming GitHub Packages with no entry there was offered no package token. */
+  privateInstall?: ReadonlyArray<{ repo: string; outcome?: string | undefined }> | undefined;
   cacheRetention?: PiCacheRetention | undefined;
   ports: EnvironmentRunPorts;
 }
@@ -102,11 +107,14 @@ export async function runEnvironmentSession(input: EnvironmentRunInput): Promise
 }
 
 /**
- * Before the FIRST command of the run: the free scan of every repository and a trusted copy of each one's `.git`. After a command ran, any repository's files and `.git` may have been changed by customer code
- * (the sandbox mounts the whole workspace), so nothing is read from them again: the scans are these, and the clean copy is made from the trusted copies.
+ * Before the FIRST command of the run: the free scan of every repository, whether it names GitHub Packages, a trusted copy of each one's `.git`, and a trusted copy of the preparation's package cache. After a command
+ * ran, any repository's files and `.git` and the cache may have been changed by customer code (the sandbox mounts the whole workspace), so nothing is read from them again: the scans are these, and the clean copy is
+ * made from the trusted copies.
  */
 async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgentRepository[]): Promise<void> {
+  ctx.cacheSnapshot.path = await ctx.input.ports.trustedCopy.cache?.(ctx.input.rootPath).catch(() => undefined);
   for (const repository of planned) {
+    ctx.namesPackagesHost.set(repository.name, (await inspectRepository(repository.directory).catch(() => undefined))?.namesHost === true);
     ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }

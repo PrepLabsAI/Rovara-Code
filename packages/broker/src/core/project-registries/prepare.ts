@@ -1,7 +1,7 @@
 // The registries a PREPARE invocation carries (where they are, never a credential). Built where the invocation is built, so an install that cannot serve them refuses the start with a fixed sentence
 // rather than letting setup run without the registry and fail on a 401 (and never falling back to a public mirror).
 //   - only a PREPARE carries them: it is the run of the project's approved setup and readiness commands. A task, an agent step, a publication and a push never do (this function is not called for them);
-//   - a preparation that only reads (`readOnly`: a wiki build, a saved-image build) runs none of the project's code, so it carries none;
+//   - a preparation that only reads (`readOnly`: a wiki build, a saved-image build) runs none of the project's code, so it carries none; the one exception is a Get ready session's (`prepareInstallsCompanyPackages`), which carries the company's entries only;
 //   - the registries are the project's CodeArtifact entries, and EVERY entry the project's COMPANY set (owner decision 254zzz434): each host's token covers the company's projects alike, so there is no
 //     per-project choice to miss. The company's entries come from the company store, for the company of the run's own records.
 import { AgentXError, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, isPrivateRegistryHost, REGISTRY_PROBLEM_MESSAGES, agentXError, prepareRegistriesOf, prepareRegistriesOfCompany, registryProblems, REGISTRIES_MAX, type BoundRegistryDomain, type Edition, type PrepareRegistries, type ProjectRegistry } from "@agentx/contracts";
@@ -27,6 +27,13 @@ export interface ProjectRegistriesInstall {
   boundDomains?: readonly BoundRegistryDomain[] | undefined;
 }
 
+/**
+ * Whether a preparation is a Get ready session's clone-only one: read-only and pinned like a wiki build's, but its install lines run next in the setup sandbox, so it installs the company's private packages first
+ * (the step a worker lists as `prepare.registries.companyInstallStep.v1`; a Get ready start requires it of its worker). Nothing else that only reads asks for it, and never one that looks at a pull request's head.
+ */
+export const prepareInstallsCompanyPackages = (dispatch: { payload?: { readOnly?: unknown; pins?: unknown; checkout?: unknown } | undefined; requires?: readonly string[] | undefined }): boolean =>
+  dispatch.payload?.readOnly === true && dispatch.payload.pins !== undefined && dispatch.payload.checkout === undefined && dispatch.requires?.includes(PREPARE_COMPANY_REGISTRIES_FEATURE) === true;
+
 export interface RegistriesAnswer { registries?: PrepareRegistries; registriesWithheld?: true }
 
 /** The company's registries for a prepare. Settings that cannot be read end a strict preparation; a task's own start leaves them out and says so (`withheld`). */
@@ -41,17 +48,22 @@ async function companyEntriesFor(input: Pick<Parameters<typeof registriesPrepare
   }
 }
 
+/** The project's own registries a preparation carries: none for a Get ready session's (it runs none of the project's own registries' commands). */
+const ownRegistriesOf = (input: { project: { registries?: readonly ProjectRegistry[] | undefined }; companyOnly?: boolean | undefined }): readonly ProjectRegistry[] => (input.companyOnly === true ? [] : input.project.registries ?? []);
+
 export async function registriesPrepareFor(input: {
   project: { registries?: readonly ProjectRegistry[] | undefined; network?: { allowedDomains: readonly string[] } | undefined };
   companyId: string;
   install: ProjectRegistriesInstall | undefined;
   readOnly?: boolean | undefined;
+  /** A Get ready session's preparation: only the company's entries (it runs none of the project's own registries' commands). */
+  companyOnly?: boolean | undefined;
   /** A task's own start (best-effort setup): a company's package settings that cannot be read are left out and the start goes on. A strict preparation (the setup check, a saved-image build) still refuses. */
   bestEffort?: boolean | undefined;
   onCompanyDropped?: ((reason: "unreadable" | "worker_feature_missing") => void) | undefined;
 }): Promise<RegistriesAnswer> {
   if (input.readOnly === true) return {};
-  const own = input.project.registries ?? [];
+  const own = ownRegistriesOf(input);
   if (own.length > 0) {
     if (input.install?.codeArtifact === undefined) throw agentXError("RUNTIME_UNAVAILABLE", `${REGISTRIES_NOT_AVAILABLE} (registry: ${own[0]!.name})`);
     const problem = registryProblems({ edition: input.install.edition, registries: own, allowedDomains: input.project.network?.allowedDomains ?? [], orgId: input.companyId, boundDomains: input.install.boundDomains ?? [] })[0];

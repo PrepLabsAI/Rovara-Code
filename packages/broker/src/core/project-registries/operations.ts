@@ -6,12 +6,13 @@ import type { BrokerRequest, BrokerResponse } from "../../handler.js";
 import type { ProjectSource, TaskFlowDeps } from "../task-flow/deps.js";
 import { locateWorkspace } from "../task-flow/workspace-location.js";
 import { REGISTRY_REQUESTS_MAX_PER_OPERATION, exchangeRegistryCredentialCore, type RegistryExchangeContext } from "./exchange.js";
-import type { ProjectRegistriesInstall } from "./prepare.js";
+import { prepareInstallsCompanyPackages, type ProjectRegistriesInstall } from "./prepare.js";
 
 const word = (value: unknown): string => (typeof value === "string" ? value : "");
+/** A preparation that only reads is given no registry credential, except a Get ready session's, which installs the company's packages (`prepareInstallsCompanyPackages`). */
 const readOnlyOf = (dispatch: unknown): boolean => {
-  const payload = typeof dispatch === "object" && dispatch !== null ? (dispatch as { payload?: unknown }).payload : undefined;
-  return typeof payload === "object" && payload !== null && (payload as { readOnly?: unknown }).readOnly === true;
+  const spec = typeof dispatch === "object" && dispatch !== null ? dispatch as Parameters<typeof prepareInstallsCompanyPackages>[0] : {};
+  return typeof spec.payload === "object" && spec.payload !== null && spec.payload.readOnly === true && !prepareInstallsCompanyPackages(spec);
 };
 const number = (value: unknown): number | undefined => (typeof value === "number" && Number.isInteger(value) ? value : undefined);
 

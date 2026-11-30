@@ -49,7 +49,7 @@ import { setupAgentPointerItem } from "../setup-agent/agent.js";
 import { developerIdOf } from "../sessions/create.js";
 import type { PinnedStanding } from "../instructions/pinned.js";
 import { setupDriftAtStart } from "../setup-agent/recheck.js";
-import { PREPARE_PINS_FEATURE, type SetupAgentLimits, type SetupCarryOver, type WikiBuildWire } from "@agentx/contracts";
+import { PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_PINS_FEATURE, type SetupAgentLimits, type SetupCarryOver, type WikiBuildWire } from "@agentx/contracts";
 import { reportOriginOf, startIsReported } from "../report/task-row.js";
 import { startWorkEventItems } from "../work-events/flow-events.js";
 
@@ -80,10 +80,14 @@ export interface SetupAgentStart { limits: SetupAgentLimits; seenTaskId: string 
  * What a preparation that only CLONES (a wiki build, a Get ready session: SESSION-1) adds to the prepare payload, pinned to the commits the broker read; anything else runs in best effort (W-PREP: a task never
  * fails because the project's setup or tests fail; only a task's start sets this, the setup check stays strict).
  */
-function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined): { requires: boolean; payload: Record<string, JsonValue> } {
+function clonePrepareOf(run: { setupAgent?: SetupAgentStart; wikiBuild?: WikiBuildStart } | undefined): { requires: boolean; installs: boolean; payload: Record<string, JsonValue> } {
   const pins = run?.wikiBuild?.wire.pins.map((pin) => ({ repository: pin.repo, commit: pin.commit })) ?? run?.setupAgent?.environment?.repos.map((pin) => ({ repository: pin.repo, commit: pin.commit }));
-  return pins === undefined ? { requires: false, payload: { setupMode: "best_effort" } } : { requires: true, payload: { readOnly: true, pins } };
+  // A Get ready session's install lines run in the setup sandbox right after, so its preparation also installs the company's private packages (and so needs a worker that can: `prepareInstallsCompanyPackages`).
+  return pins === undefined ? { requires: false, installs: false, payload: { setupMode: "best_effort" } } : { requires: true, installs: run?.setupAgent?.environment !== undefined, payload: { readOnly: true, pins } };
 }
+
+/** The worker features a clone-only preparation needs: pinned and read-only, and for a Get ready session also the company's install step. */
+const clonePrepareFeatures = (clone: { requires: boolean; installs: boolean }): string[] => (!clone.requires ? [] : ["task.agentRun", PREPARE_PINS_FEATURE, ...(clone.installs ? [PREPARE_COMPANY_REGISTRIES_FEATURE] : [])]);
 
 /**
  * The company's model check at the start. An ordinary task is refused by it. A Get ready session (SESSION-1) needs the AI only for a repository whose lines fail, so a company whose model is not ready (a refusal, or a
@@ -258,7 +262,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
         ...(meta.meta === undefined ? {} : { meta: JSON.parse(JSON.stringify(meta.meta)) as JsonValue }),
         ...clone.payload,
       },
-      ...(meta.meta === undefined && !clone.requires ? {} : { requires: [...(meta.meta === undefined ? [] : [META_PREPARE_FEATURE]), ...(clone.requires ? ["task.agentRun", PREPARE_PINS_FEATURE] : [])] }),
+      ...(meta.meta === undefined && !clone.requires ? {} : { requires: [...(meta.meta === undefined ? [] : [META_PREPARE_FEATURE]), ...clonePrepareFeatures(clone)] }),
     },
     requester: { personId: developerId, provider: principal.provider },
   });

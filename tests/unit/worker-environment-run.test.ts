@@ -1,7 +1,7 @@
 // SESSION-1, the worker's Get ready run, with every outside thing a fake (no Docker, no model, no AWS, no money). What a person relies on: a repository whose scan is clean and whose lines pass costs nothing and opens no model
 // session, and finishes when the AI is not set up; the AI starts only for an install line that fails or a check that is not found; the final install lines are proved on a NEW sandbox and copy after the agent's own is
 // removed (residue is not "ready"); a tracked file an install line changed is put back and only that repository stops; a slow check never blocks; an ask names a thing, never a value.
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,9 @@ import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT } from "@agen
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { runEnvironmentSession, type EnvironmentRunInput, type EnvironmentRunPorts } from "../../packages/worker/src/environment-run.js";
 import { createEnvironmentTools } from "../../packages/worker/src/environment-tools.js";
+import { PACKAGE_TOKEN_REFUSED_WORDS, PACKAGE_TOKEN_WORDS } from "../../packages/worker/src/environment-run-repo.js";
+import { trustPackageCache } from "../../packages/worker/src/environment-run-git.js";
+import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER } from "../../packages/worker/src/package-cache.js";
 import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 
 /** Calls a typed tool the way the model's session does. */
@@ -37,6 +40,8 @@ interface Options {
   stopAt?: string;
   /** The session's spend as the prompt moves it. */
   spendOf?: { cents: number };
+  /** The manifest's record of the preparation's private install step. */
+  privateInstall?: Array<{ repo: string; outcome?: string }>;
 }
 
 async function world(options: Options = {}) {
@@ -46,6 +51,7 @@ async function world(options: Options = {}) {
   for (const name of names) await mkdir(join(rootPath, "repo", name), { recursive: true });
   const order: string[] = [];
   const copyRoots: string[] = [];
+  const cacheSeen: Array<string | false> = [];
   const callbacks: Array<Record<string, unknown>> = [];
   const sandboxes: Array<{ id: string; rootPath: string }> = [];
   const calls = new Map<string, number>();
@@ -89,8 +95,8 @@ async function world(options: Options = {}) {
     progress: async () => undefined,
     register: (registered) => { control = registered; return () => undefined; },
     scanRepo: async (_directory, repo) => { order.push(`scan:${repo}`); return (options.scans?.[repo] ?? scanOf(repo, ["npm ci"])) as never; },
-    trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, dispose: async () => { order.push("trusted.dispose"); } },
-    copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); return join(destination, repo); },
+    trustedCopy: { make: async (_directory, name) => { order.push(`trust:${name}`); return `/trusted/${name}.git`; }, cache: async (root) => { const dir = await mkdtemp(join(tmpdir(), "env-trusted-cache-")); roots.push(dir); return trustPackageCache(root, dir); }, dispose: async () => { order.push("trusted.dispose"); } },
+    copyRepo: async (source, _commit, destination, repo) => { order.push(`copy:${repo}:${source}`); cacheSeen.push(await readFile(join(destination, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8").then((text) => text, () => false)); return join(destination, repo); },
     restore: async (directory) => { restored.push(directory); },
     checkFiles: async (list) => (options.files?.(list[0]!.name) ?? { ok: true }) as never,
     makeCopyRoot: async () => { const path = await mkdtemp(join(tmpdir(), "env-verify-")); copyRoots.push(path); return path; },
@@ -102,9 +108,10 @@ async function world(options: Options = {}) {
     price: options.withAi === true ? { inputPerMTok: 3, outputPerMTok: 15 } : undefined,
     repositories: names.map((name) => ({ name, path: `repo/${name}`, resolvedCommit: commitOf(name) })), commits: names.map((name) => ({ repository: name, commit: commitOf(name) })),
     environmentRun: { reason: "first", repos: names.map((repo) => ({ repo, startedFrom: "scan" as const })) }, ports,
+    ...(options.privateInstall === undefined ? {} : { privateInstall: options.privateInstall }),
   };
   const rows = () => callbacks.filter((body) => body["kind"] === "repo_result");
-  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots };
+  return { input, order, callbacks, rows, sandboxes, restored: () => restored, sessionsOpened: () => sessionsOpened, prompts: () => prompts, aborted: () => aborted, rootPath, copyRoots: copyRoots, cacheSeen };
 }
 
 describe("a repository whose scan is clean", () => {
@@ -297,5 +304,92 @@ describe("the typed tools", () => {
     expect([tools.asks().length, tools.report()]).toEqual([0, undefined]);
     for (let i = 0; i < 7; i += 1) await call("ask", { kind: "choice", why: "pick one" });
     expect(tools.asks().length).toBe(5);
+  });
+});
+
+// PILOT-FIXES (B): the company's package token reaches an install only through the preparation's own step (private-install.ts); Get ready's lines then run offline from its cache. A repository that installs from GitHub
+// Packages when the company stored no token says so in plain words and the AI is not used for it.
+describe("a private package and the company's package token", () => {
+  const withNpmrc = async (w: Awaited<ReturnType<typeof world>>) => { await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n"); };
+  const failing = ({ command }: { command: string }) => (command === "npm ci" ? 1 : 0);
+  it("with no token stored, a failing install of a GitHub Packages repository ends `needs you` with the plain words, no AI attempt (even where the AI is set up)", async () => {
+    for (const withAi of [true, false]) {
+      const w = await world({ withAi, exit: failing });
+      await withNpmrc(w);
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "needs_you", reason: "needs_token", aiCents: 0, verified: false, asks: [{ kind: "token", host: "npm.pkg.github.com", why: PACKAGE_TOKEN_WORDS }] });
+      expect(w.rows()[0]!["notes"]).toContain(PACKAGE_TOKEN_WORDS);
+      expect(PACKAGE_TOKEN_WORDS).toContain("Admin, Connections, Private packages");
+      expect(w.sessionsOpened()).toBe(0);
+      expect(w.prompts()).toBe(0);
+    }
+  });
+  it("with a token stored (the install step recorded the repository), a failing install is a real failure: the AI may try as before", async () => {
+    const w = await world({ withAi: true, exit: failing, privateInstall: [{ repo: "web" }], prompt: async () => undefined });
+    await withNpmrc(w);
+    await runEnvironmentSession(w.input);
+    expect(w.prompts()).toBe(1);
+    expect(w.rows()[0]!["reason"]).not.toBe("needs_token");
+  });
+  it("a failing install of a repository that does not name GitHub Packages is not a token matter", async () => {
+    const w = await world({ withAi: false, exit: failing });
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "ai_not_set_up" });
+  });
+  const plantCache = async (w: Awaited<ReturnType<typeof world>>, text = "original") => {
+    await mkdir(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, "npm"), { recursive: true });
+    await writeFile(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), text);
+    await writeFile(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER), "installed\n");
+  };
+  it("the install step's cache goes with the proof on a clean copy, so its install lines run offline from it too (no cache, nothing copied)", async () => {
+    const withCache = await world();
+    await plantCache(withCache);
+    await runEnvironmentSession(withCache.input);
+    expect(withCache.cacheSeen).toEqual(["original"]);
+    expect(withCache.rows()[0]).toMatchObject({ outcome: "ok", verified: true });
+    const without = await world();
+    await runEnvironmentSession(without.input);
+    expect(without.cacheSeen).toEqual([false]);
+  });
+  it("the cache is copied BEFORE the first command: a command that rewrites or removes it changes nothing the clean copy gets", async () => {
+    const w = await world({ exit: ({ sandbox, command }) => { if (sandbox === `${OPERATION}-web` && command === "npm ci") { void writeFile(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "planted"); void rm(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER), { force: true }); } return 0; } });
+    await plantCache(w);
+    await runEnvironmentSession(w.input);
+    await new Promise((done) => { setTimeout(done, 20); });
+    expect(await readFile(join(w.rootPath, PACKAGE_CACHE_DIRECTORY, "npm", "pkg.tgz"), "utf8")).toBe("planted");
+    expect(w.cacheSeen).toEqual(["original"]);
+  });
+  it("a cache whose marker or folder is a link is no cache at all", async () => {
+    const w = await world();
+    const elsewhere = await mkdtemp(join(tmpdir(), "env-cache-elsewhere-"));
+    roots.push(elsewhere);
+    await writeFile(join(elsewhere, "marker"), "installed\n");
+    await mkdir(join(w.rootPath, PACKAGE_CACHE_DIRECTORY), { recursive: true });
+    await symlink(join(elsewhere, "marker"), join(w.rootPath, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER));
+    const trusted = await mkdtemp(join(tmpdir(), "env-trusted-"));
+    roots.push(trusted);
+    expect(await trustPackageCache(w.rootPath, trusted)).toBeUndefined();
+    await rm(join(w.rootPath, PACKAGE_CACHE_DIRECTORY), { recursive: true, force: true });
+    await symlink(elsewhere, join(w.rootPath, PACKAGE_CACHE_DIRECTORY));
+    expect(await trustPackageCache(w.rootPath, trusted)).toBeUndefined();
+  });
+  it("whether a repository names GitHub Packages is read before any command: one that only names it after a command ran is not a token matter", async () => {
+    const w = await world({ withAi: true, prompt: async () => undefined, exit: ({ command, calls }) => { if (command === "npm ci" && calls === 1) void writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n"); return command === "npm ci" ? 1 : 0; } });
+    await runEnvironmentSession(w.input);
+    expect(w.prompts()).toBe(1);
+    expect(w.rows()[0]!["reason"]).not.toBe("needs_token");
+  });
+  it("a stored token the registry refused for this repository's packages says so (its scopes), with no AI attempt; any other recorded failure may still go to the AI", async () => {
+    const refused = await world({ withAi: true, exit: failing, privateInstall: [{ repo: "web", outcome: "untested_refused" }] });
+    await withNpmrc(refused);
+    await runEnvironmentSession(refused.input);
+    expect(refused.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", aiCents: 0, asks: [{ kind: "token", host: "npm.pkg.github.com", why: PACKAGE_TOKEN_REFUSED_WORDS }] });
+    expect(refused.rows()[0]!["notes"]).toContain(PACKAGE_TOKEN_REFUSED_WORDS);
+    expect(PACKAGE_TOKEN_REFUSED_WORDS).not.toBe(PACKAGE_TOKEN_WORDS);
+    expect(refused.prompts()).toBe(0);
+    const other = await world({ withAi: true, exit: failing, prompt: async () => undefined, privateInstall: [{ repo: "web", outcome: "failed_unknown" }] });
+    await withNpmrc(other);
+    await runEnvironmentSession(other.input);
+    expect(other.prompts()).toBe(1);
   });
 });

@@ -70,6 +70,28 @@ describe("the start check", () => {
     expect(refusal!.message).not.toMatch(/gateway\.internal|500|glm/u);
   });
 
+  describe("the install's model, when the company chose none", () => {
+    const installRoute = async () => ({ alias: "zai.glm-5", api: "anthropic-messages" as const, catalog: "zai.glm-5" });
+    const install = { route: installRoute } as never;
+    it("is MODEL_NOT_ALLOWED (the company's words) when the company's list does not offer it, and goes on when it does", async () => {
+      const store = new MemoryDocumentStore();
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5", "gpt-5-mini"] }), install })()).toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining(ENGINE_MODEL_NOT_OFFERED) as string });
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5", "zai.glm-5"] }), install })()).toBeUndefined();
+    });
+    it("the company's own model wins over the install's (the install's is not even read)", async () => {
+      const store = new MemoryDocumentStore();
+      await store.put({ item: row(A, "gpt-5") });
+      const route = vi.fn(installRoute);
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({ [A]: ["gpt-5"] }), install: { route } })()).toBeUndefined();
+      expect(route).not.toHaveBeenCalled();
+    });
+    it("a list that cannot be read, or no list wired, does not stop a company on the install's model (the signed price read after it is the gateway's readiness check)", async () => {
+      const store = new MemoryDocumentStore();
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: reader({}), install })()).toBeUndefined();
+      expect(await companyEngineModelStartCheck({ store, companyId: A, offered: undefined, install })()).toBeUndefined();
+    });
+  });
+
   it("an unreadable setting refuses too", async () => {
     const store = new MemoryDocumentStore();
     await store.put({ item: row(A, "zai.glm-5", { orgId: B }) });
@@ -106,7 +128,7 @@ describe("a task start (the core's startTask with the check wired)", () => {
     await b.registerProject();
     await store.put({ item: row(A, "zai.glm-5") });
     const before = store.size;
-    await expect(start(a)).rejects.toMatchObject({ code: "CONFIG_INVALID", message: expect.stringContaining(ENGINE_MODEL_NOT_OFFERED) as string });
+    await expect(start(a)).rejects.toMatchObject({ code: "MODEL_NOT_ALLOWED", message: expect.stringContaining(ENGINE_MODEL_NOT_OFFERED) as string });
     // Nothing was written (no task, workspace, charge or idempotency record) and nothing was queued for a machine.
     expect(store.size).toBe(before);
     expect(await a.flow.dispatchOnce({ maxMessages: 10 })).toMatchObject({ received: 0 });

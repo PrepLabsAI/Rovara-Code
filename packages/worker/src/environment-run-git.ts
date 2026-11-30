@@ -4,13 +4,14 @@
 //   - the clean copy is made from a TRUSTED copy of the repository's `.git`, taken right after the clone-only preparation and BEFORE the first command ran, kept in worker scratch (off the workspace volume, in no
 //     container's mount);
 //   - the clean copy lives where the worker and Docker see the same path and the agent's mount does not reach: the runtime root on an EC2 worker (`TMPDIR=/mnt/agentx-runtime/tmp`).
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { runIsolatedGit } from "./isolated-repository.js";
 import { ec2WorkerRuntime, makeWorkerScratch } from "./worker-scratch.js";
+import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER } from "./package-cache.js";
 
 const exec = promisify(execFile);
 /** The runtime root of an EC2 worker: bind-mounted at this same path into the worker container, visible to the host's Docker daemon, hidden from every sandbox. */
@@ -56,3 +57,20 @@ export async function defaultCopyRoot(environment: NodeJS.ProcessEnv = process.e
 }
 
 export const removeFolder = (path: string): Promise<void> => rm(path, { recursive: true, force: true });
+
+/**
+ * The private packages the preparation's install step cached (tarballs; no authentication is in them), copied into the trusted scratch folder BEFORE the first command ran (the sandbox can write the whole workspace,
+ * so the cache is never read from it afterwards). Nothing when there is no cache: no marker, a marker or folder that is not a plain file or folder, or a copy that fails.
+ */
+export async function trustPackageCache(agentRoot: string, trustedRoot: string): Promise<string | undefined> {
+  const from = join(agentRoot, PACKAGE_CACHE_DIRECTORY);
+  const plain = async (path: string, kind: "file" | "directory"): Promise<boolean> => lstat(path).then((info) => (kind === "file" ? info.isFile() : info.isDirectory()), () => false);
+  if (!await plain(from, "directory") || !await plain(join(from, PACKAGE_CACHE_MARKER), "file")) return undefined;
+  const target = join(trustedRoot, "pkgcache");
+  return cp(from, target, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false }).then(() => target, () => undefined);
+}
+
+/** The trusted snapshot of the cache, placed beside the clean copy so its install lines run offline from it as the agent's did. */
+export async function seedPackageCache(snapshot: string, copyRoot: string): Promise<void> {
+  await cp(snapshot, join(copyRoot, PACKAGE_CACHE_DIRECTORY), { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+}

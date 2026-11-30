@@ -843,12 +843,14 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const gatewayUrl = gatewayModelAccessFromEnvironment(env)!.gatewayUrl;
     const store = registry.require("storage");
     const modelAccess = companyEngineModelRoute({ store, companyId, offered: engineOffered, install: gateway.modelAccess });
-    const modelCheck = companyEngineModelStartCheck({ store, companyId, offered: engineOffered });
+    const modelCheck = companyEngineModelStartCheck({ store, companyId, offered: engineOffered, install: gateway.modelAccess });
     // A task's end reaches the gateway, which then refuses (and cuts) the task's calls: sent at once and sent again by the notify-deliver pass (`withTaskEndReconcile`) when it did not get through.
     const taskEnded = taskEndedSender({ gatewayUrl, tokens: () => inputs.taskTokens?.(), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId }) });
     return { ...modelChoices.flowOptionsFor(registry, companyId, { ...gateway, modelAccess }), taskEnded, startModelCheck: async () => {
-      // Read THIS company's effective model and signed price on every start. A
-      // readiness fault throws before the start can mark in-use or audit a refusal.
+      // First: the model in use (the company's own or the install's) must be one this company's sources offer; that refusal is the company's to fix. Then read THIS company's effective model and signed price on every start:
+      // what fails there is the gateway's. A readiness fault throws before the start can mark in-use or audit a refusal.
+      const refusal = await modelCheck();
+      if (refusal !== undefined) return refusal;
       try {
         const route = await modelAccess.route();
         const tokens = inputs.taskTokens?.();
@@ -857,7 +859,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       } catch {
         throw agentXError("RUNTIME_UNAVAILABLE", "The signed-price model gateway is not ready. Restore the gateway's signed run prices for this company's engine model, then retry.");
       }
-      return modelCheck();
+      return undefined;
     } };
   };
   // PRIVATE-PACKAGES P1b: the company secret store (one session per company, company-tagged), or none where the install has no company-secrets role.

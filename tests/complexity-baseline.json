@@ -342,7 +342,7 @@
     "packages/broker/src/core/task-flow/run-watch.ts": 3,
     "packages/broker/src/core/task-flow/send-back.ts": 8,
     "packages/broker/src/core/task-flow/stage-selection.ts": 3,
-    "packages/broker/src/core/task-flow/start.ts": 100,
+    "packages/broker/src/core/task-flow/start.ts": 98,
     "packages/broker/src/core/task-flow/step-model.ts": 5,
     "packages/broker/src/core/task-flow/step-prompts.ts": 2,
     "packages/broker/src/core/task-log/milestones.ts": 4,
