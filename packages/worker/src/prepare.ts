@@ -33,6 +33,7 @@ import {
   runDevcontainerCommand,
   type DevcontainerCli,
 } from "./devcontainer.js";
+import { assertPhaseAllowed, clonePhaseLeavesPending, isPrepared } from "./install-pending.js";
 import { assertWorkspaceReset } from "./workspace-quarantine.js";
 import { RunnerKillUnconfirmedError, runCollected, type CollectedProcess } from "./collected-process.js";
 import { describeCommandFailure } from "./command-failure.js";
@@ -134,6 +135,11 @@ export interface PreparationManifest {
    * package-manager output. A resumed preparation installs again only the repositories without an `installed` entry at the same lockfile digest.
    */
   privateInstall?: PrivateInstallEntry[];
+  /**
+   * START (two-phase prepare): the clone phase finished and the install phase (devcontainer-free setup steps and readiness commands) has not. The manifest is `complete` so the reading steps (understand, plan,
+   * plan check, review) can run on the clone; a step that edits or runs a check must not (`assertInstalled`). Absent = the install finished or was never split off: every manifest written before this reads that way.
+   */
+  installPending?: true;
 }
 
 export type RepositoryMaterializer = (
@@ -207,6 +213,12 @@ export interface PrepareWorkspaceOptions {
    * workspace stay fatal. Absent = strict (the setup check). Ignored for a read-only preparation, which runs none of the project's commands. `now` is for tests.
    */
   bestEffort?: BestEffortOptions;
+  /**
+   * START: split the preparation in two. `clone` clones (and the meta repository) and stops, leaving the manifest complete with `installPending` so the reading steps can start at once; `install` finishes it
+   * (private install step, setup steps, readiness commands) on that manifest. Absent = one pass, which also finishes a manifest left `installPending`. Best effort only, and never with a dev container (it must exist
+   * before any step runs): either combination throws.
+   */
+  phase?: "clone" | "install";
   /**
    * Meta repo lane A3: the project's meta repository, which the project's own repositories no longer list. It is cloned like the others (same credential exchange and retries), then only
    * the listed knowledge paths are materialized, read-only, at the default branch's head. The preparation fails if it cannot: a task never runs without the team's rules.
@@ -311,6 +323,8 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
   await assertWorkspaceReset(options.rootPath);
   // W-PREP: one setup budget for the whole prepare, so a saved-environment fallback does not get a second 600 s.
   if (options.bestEffort !== undefined && options.bestEffort.budget === undefined) options = { ...options, bestEffort: { ...options.bestEffort, budget: new SetupBudget(options.bestEffort) } };
+  assertPhaseAllowed(options.phase, { bestEffort: options.bestEffort !== undefined, readOnly: options.readOnly === true, devcontainer: StoredProjectDefinitionSchema.parse(options.project).devcontainer !== undefined, savedEnv: options.savedEnv !== undefined });
+  if (options.phase === "clone") return prepareClonePhase(options);
   if (options.savedEnv === undefined) return prepareWorkspaceOnce(options);
   try {
     return await prepareWorkspaceOnce(options);
@@ -332,6 +346,18 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
     options.savedEnv.onFallback?.(error.step);
     return manifest;
   }
+}
+
+/**
+ * START: the clone phase is the read-only preparation (clone and meta repository, no dev container, no setup step, no readiness command, no sandbox), marked `installPending` unless the install already ran
+ * (a best-effort install always leaves a `setupOutcome`), so the reading steps can start at once and the install phase finishes the same manifest.
+ */
+async function prepareClonePhase(options: PrepareWorkspaceOptions): Promise<PreparationManifest> {
+  // The clone phase is only a clone: no registry token is fetched or written, no private install, no test service (the install phase has its own grant and runs them).
+  const { phase: _phase, registries: _registries, registryCredentialProvider: _provider, privateInstall: _privateInstall, testServices: _testServices, ...rest } = options;
+  void _phase; void _registries; void _provider; void _privateInstall; void _testServices;
+  const manifest = await prepareWorkspaceOnce({ ...rest, readOnly: true });
+  return clonePhaseLeavesPending(manifest) ? writeManifest(resolve(options.rootPath), { ...manifest, installPending: true }) : manifest;
 }
 
 /** A preparation that failed after the saved environment had been used: the caller starts over without it. */
@@ -410,7 +436,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (manifest.complete && options.bestEffort === undefined && manifest.setupOutcome !== undefined && manifest.setupOutcome.setup !== "ok") {
     throw new Error("this workspace was prepared in best effort and the project's setup did not finish; a strict preparation will not reuse it");
   }
-  if (manifest.complete) {
+  // START: a manifest the clone phase left `installPending` is finished here, unless this call is the clone phase again (then it is already done).
+  if (isPrepared(manifest, options.phase)) {
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     return manifest;
   }
@@ -564,7 +591,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     };
     manifest = await writeManifest(
       canonicalRoot,
-      strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest,
+      withoutInstallPending(strictReadiness.ready ? withoutFailure(readinessManifest) : readinessManifest),
     );
     if (readinessFailure !== undefined) throw new Error(readinessFailure);
     return manifest;
@@ -712,13 +739,13 @@ async function completeBestEffort(input: {
 }): Promise<PreparationManifest> {
   const passing = passingReadiness(input.project.readiness, input.readiness?.results);
   if (input.readiness !== undefined) await resetCheckHistory(input.canonicalRoot, passing, input.onDiagnostic);
-  return writeManifest(input.canonicalRoot, withoutFailure({
+  return writeManifest(input.canonicalRoot, withoutInstallPending(withoutFailure({
     ...input.manifest,
     readinessResults: input.readiness?.results ?? [],
     readinessCommandKeys: passingKeys(passing),
     setupOutcome: setupOutcomeOf({ setupFailure: input.setupFailure, commands: input.project.readiness, results: input.readiness?.results, savedImageFailed: input.savedImageFailed }),
     complete: true,
-  }));
+  })));
 }
 
 /** #154: the first failed readiness check, and how many more failed. */
@@ -1075,6 +1102,12 @@ async function pathKind(path: string): Promise<"missing" | "directory" | "other"
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
+}
+
+function withoutInstallPending(manifest: PreparationManifest): PreparationManifest {
+  const next = { ...manifest };
+  delete next.installPending;
+  return next;
 }
 
 function withoutFailure(manifest: PreparationManifest): PreparationManifest {

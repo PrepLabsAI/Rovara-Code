@@ -85,6 +85,7 @@ import { assistantText, checksArtifactContent, compactCheckReport, finalCheckRep
 import { currentWorkspaceSafety } from "./workspace-safety.js";
 import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
+import { assertStepMayRun } from "./install-pending.js";
 import { isWorkspaceUnsafe, gitOriginalCode, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { collectBrowserEvidence} from "./browser-evidence-run.js";
 import { saveBrowserEvidence } from "./browser-evidence-run.js";
@@ -352,6 +353,8 @@ async function runTask(
   if (!manifest.complete || manifest.projectRevision !== invocation.projectRevision) {
     throw agentXError("WORKSPACE_NOT_READY", "workspace manifest is incomplete or revision-mismatched");
   }
+  // START: a clone whose install has not run yet reads (understand, plan, plan check, review); a step that edits or runs a check waits for the install (the broker orders it; this is the worker's own check).
+  assertStepMayRun(manifest, mode);
   // A workspace another kind of machine prepared holds native modules that do not run here: no step runs on it until it is prepared again.
   assertWorkspaceArchitecture(manifest);
   // SH14 (the broker sends this mode only while `su` is on, and only to a worker that lists "task.setupAgent.v1"): the setup run that runs commands has its own module; nothing below applies to it.
@@ -2106,7 +2109,9 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
   await artifactSink({ name: "plan.md", mediaType: "text/markdown; charset=utf-8", content: plan });
   await publishEvidence();
   // PLANDRYRUN: the plan is saved; its proposed checks are tried on the unchanged code and only a fixed class per check is reported. It never fails the planning run.
-  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan") {
+  // START: not while the install is pending: the checks would run on a clone with no dependencies and read as broken or failing on the unchanged code (a false `check-broken-on-base`, a wrong auto-fix `checkOriginal`).
+  // No report is sent then, which every older worker's plan has always meant ("not tried").
+  if (invocation.payload.planFormat === "structured" && planDocumentKind(invocation.payload.workflowPhase) === "plan" && manifest.installPending !== true) {
     const repositoryPaths = manifest.repositories.map((repository) => repository.path);
     const proposed = proposedChecksOfPlan(plan, repositoryPaths);
     const [repository] = manifest.repositories;

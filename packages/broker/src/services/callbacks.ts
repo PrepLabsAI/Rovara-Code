@@ -37,7 +37,7 @@ import { acceptedCloseForRun } from "../core/task-flow/close-recovery-state.js";
 import { isSpendStopCode, requestSpendStop } from "../core/task-flow/money-stop.js";
 import { iso } from "../core/task-flow/support.js";
 import { parseKnowledgeCommit } from "../core/meta-repo/prepare-meta.js";
-import { setupOfResult } from "../core/setup-agent/outcome.js";
+import { installPendingOfResult, setupOfResult } from "../core/setup-agent/outcome.js";
 import { stopOfBody } from "../core/task-flow/typed-stop.js";
 import { PLAN_RETENTION } from "../core/plan/store.js";
 import { processPlanAnswer } from "../core/plan/process.js";
@@ -291,7 +291,7 @@ export async function readOutcome(deps: CallbackDeps, operation: OperationRecord
   if (operation.kind === "prepare") {
     const base = WorkflowReviewBaseSchema.safeParse((result as { preparedBase?: unknown } | undefined)?.preparedBase);
     const knowledgeCommit = parseKnowledgeCommit(result);
-    return { kind: "prepared", ...(base.success ? { base: base.data } : {}), ...(knowledgeCommit === undefined ? {} : { knowledgeCommit }), ...setupOfResult(result) };
+    return { kind: "prepared", ...(base.success ? { base: base.data } : {}), ...(knowledgeCommit === undefined ? {} : { knowledgeCommit }), ...setupOfResult(result), ...installPendingOfResult(result) };
   }
   if (operation.workflowMode === "SETUP_AGENT") return { kind: "setup-run", result: result ?? {} };
   // A wiki build's result carries nothing the broker reads: how the run ended is the build pointer's own word, written by the page loop (or by the task's end).

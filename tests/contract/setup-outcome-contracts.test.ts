@@ -1,7 +1,7 @@
 // W-PREP: the typed best-effort mode on the prepare payload (absent = strict), its feature, and the typed `setupOutcome` the worker reports and the broker keeps.
 import { describe, expect, it } from "vitest";
 import {
-  BEST_EFFORT_SETUP_SECONDS, PREPARE_BEST_EFFORT_FEATURE, SETUP_OUTCOME_FAILURES_MAX, SETUP_UNFINISHED_NOTICE, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, readSetupOutcome, setupFailedIn, setupOutcomePullRequestLine,
+  BEST_EFFORT_SETUP_SECONDS, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, SETUP_OUTCOME_FAILURES_MAX, SETUP_UNFINISHED_NOTICE, WORKER_INVOCATION_FEATURES, WorkerInvocationSchema, readSetupOutcome, setupFailedIn, setupOutcomePullRequestLine,
 } from "../../packages/contracts/src/index.js";
 import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
 
@@ -34,6 +34,27 @@ describe("the prepare payload's setup mode", () => {
 
   it("a stuck install waits at most 10 minutes (owner decision)", () => {
     expect(BEST_EFFORT_SETUP_SECONDS).toBe(600);
+  });
+});
+
+describe("the prepare payload's phase (START: clone first, install after)", () => {
+  it("is optional, takes clone or install, and only goes with the best-effort start", () => {
+    expect(parses({ setupMode: "best_effort", phase: "clone" })).toBe(true);
+    expect(parses({ setupMode: "best_effort", phase: "install" })).toBe(true);
+    expect(parses({ setupMode: "best_effort", phase: "both" })).toBe(false);
+    expect(parses({ phase: "clone" }), "a strict preparation (the setup check) is never split").toBe(false);
+    expect(parses({ setupMode: "best_effort", phase: "clone", readOnly: true })).toBe(false);
+  });
+
+  it("never goes with a saved environment (the saved image is used in one pass)", () => {
+    const savedEnv = { digest: `sha256:${"a".repeat(64)}`, login: { username: "u", password: "p", endpoint: "https://x.dkr.ecr.us-east-1.amazonaws.com" }, testEnvRevision: 1 };
+    expect(parses({ setupMode: "best_effort", phase: "install", savedEnv })).toBe(false);
+  });
+
+  it("is a feature the schema knows and this worker lists (an older worker is sent no field)", () => {
+    expect(PREPARE_PHASES_FEATURE).toBe("prepare.phases.v1");
+    expect(WORKER_INVOCATION_FEATURES).toContain(PREPARE_PHASES_FEATURE);
+    expect(WORKER_IMPLEMENTED_FEATURES).toContain(PREPARE_PHASES_FEATURE);
   });
 });
 

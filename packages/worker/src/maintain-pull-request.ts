@@ -457,7 +457,7 @@ async function loadManifest(rootPath: string, invocation: MaintainInvocation): P
   try {
     const manifest = JSON.parse(await readFile(resolve(rootPath, ".agentx/preparation-manifest.json"), "utf8")) as PreparationManifest;
     if (
-      manifest.schemaVersion !== 2 || !manifest.complete ||
+      manifest.schemaVersion !== 2 || !manifest.complete || manifest.installPending === true ||
       manifest.projectName !== invocation.payload.project.name ||
       manifest.projectRevision !== invocation.projectRevision
     ) throw new Error("stale");

@@ -4,9 +4,11 @@ import type { OrgId, Stop } from "@agentx/contracts";
 // reviewers (their packets and keys are the broker's), the planner's answer to their findings, a second round, and ends at the owner's approval card: nothing here approves anything, the approval gate does that.
 // The worker is simulated by recording results directly; what the broker keeps (packets, slot budgets, key rows) is checked in the store.
 import { createHash } from "node:crypto";
+import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
+import { environmentRepositoriesOf } from "../../packages/broker/src/core/environment/store.js";
 import { expect } from "vitest";
 import {
-  DESIGN_REVIEW_INFO_STRING, DesignReviewBindingSchema, DesignReviewWorkerResultSchema, WORKER_INVOCATION_FEATURES, canonicalPlanJson, decideWorkflow, type Admission, type PlanDocument, type WorkflowSnapshot, type WorkerInvocation,
+  DESIGN_REVIEW_INFO_STRING, DesignReviewBindingSchema, projectMetaKey, DesignReviewWorkerResultSchema, WORKER_INVOCATION_FEATURES, canonicalPlanJson, decideWorkflow, type Admission, type PlanDocument, type WorkflowSnapshot, type WorkerInvocation,
 } from "@agentx/contracts";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -22,7 +24,7 @@ import { createDecisionGate } from "../../packages/broker/src/core/decisions/app
 import { createWorkflowDocumentSubject } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { DESIGN_CHOICE_KIND, createDesignChoiceSubject, designChoiceDigest } from "../../packages/broker/src/core/design-review/choice-subject.js";
 import { checkDesignApproval, designApprovalRecordItems, designRiskOf } from "../../packages/broker/src/core/design-review/decision.js";
-import { COMPANY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
+import { COMPANY, createHarness, definition, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
 export const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 export const SECTIONS = ["§1 Problem and goal", "§2 Current system", "§3 Proposed design", "§4 Alternatives", "§5 Risks", "§6 Areas touched", "§7 Assumptions", "§8 Sources"];
@@ -33,11 +35,20 @@ export const SESSION = ["local", "session", "design", "review"].join("-");
 export const BASE = "b".repeat(40);
 export const NOW = "2026-11-09T10:00:00.000Z";
 
+/** The project's saved Environment installs with one line, so a task that starts has something to install (ENVREC). */
+export async function saveInstallLine(h: Harness, company: OrgId, project: string): Promise<void> {
+  await h.store.put({ item: { ...projectMetaKey(company, project), entityType: "PROJECT_META", companyId: company, project, incarnationRevision: 1, status: "active" } });
+  await saveEnvironment({ store: h.store, now: () => h.clock.now }, {
+    orgId: company, project, by: "ada", body: { expectedRevision: 0, install: [{ text: "true" }], checks: [] },
+    repository: environmentRepositoriesOf(definition.repositories)[0]!,
+  });
+}
+
 export interface World { runtime: DesignReviewRuntime; h: Harness; company: OrgId; blobs: Map<string, string>; spend: Map<string, number>; results: Map<string, string>; taskId: string; workspaceId: string; seen: Set<string> }
 
-export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[] } = {}): Promise<World> {
+export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[]; /** The features the worker lists (default: all the contracts know). */ features?: readonly string[]; /** The project has a saved install line (START: a task whose Environment has nothing to run has no install phase). */ install?: boolean } = {}): Promise<World> {
   const company = options.companyId ?? COMPANY;
-  const h = createHarness({ companyId: company, understandFirst: true, machines: { features: [...WORKER_INVOCATION_FEATURES] }, ...(options.admission === undefined ? {} : { admission: options.admission }) });
+  const h = createHarness({ companyId: company, understandFirst: true, machines: { features: [...(options.features ?? WORKER_INVOCATION_FEATURES)] }, ...(options.admission === undefined ? {} : { admission: options.admission }) });
   const blobs = new Map<string, string>();
   const results = new Map<string, string>();
   const spend = new Map<string, number>();
@@ -59,6 +70,7 @@ export async function world(options: { companyId?: OrgId; price?: boolean; mode?
   };
   h.deps.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), designFirst: (text) => designFirstOf(runtime, company, text) };
   await h.registerProject();
+  if (options.install === true) await saveInstallLine(h, company, "payments");
   // The project asks for design review, always (the owner's own setting, held to a company lock that is not there).
   await writeDesignReviewSetting({ get: (key) => h.store.get(key), transact: (items) => h.store.transact(items), now: () => h.clock.now },
     { orgId: company, project: "payments", actorId: "local-owner", expectedRevision: 0, designReview: { mode: options.mode ?? "always", tier: options.tier ?? "light", allowSkip: options.allowSkip ?? true, capUsdPerTask: options.capUsd ?? 10, highRiskApprover: { kind: "maintainers" } } });

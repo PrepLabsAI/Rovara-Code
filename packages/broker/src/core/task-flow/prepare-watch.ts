@@ -5,6 +5,7 @@ import { readWorkspace } from "./stage-machine.js";
 import { readOperation, recordOperationResult, isTerminalStatus } from "./results.js";
 import { iso } from "./support.js";
 import { workspaceKeys } from "./workspace-location.js";
+import { isInstallPhase } from "./install-phase.js";
 
 /** The longest a preparation may run, task or setup check: the same 50 minutes the check's own status reads as failed at (`SETUP_CHECK_STUCK_MS`, setup-agent/check.ts), so the page and the watch agree. */
 export const PREPARATION_TIMEOUT_MS = 50 * 60_000;
@@ -76,7 +77,9 @@ export async function expireStalledCheck(deps: TaskFlowDeps, workspaceId: string
 async function failPreparation(deps: TaskFlowDeps, workspaceId: string, operationId: string, error: string): Promise<boolean> {
   const workspace = await readWorkspace(deps, workspaceId);
   const operation = await readOperation(deps, workspaceId, operationId);
-  if (workspace?.status === "PREPARING" && workspace.activeOperationId === operationId && operation?.kind === "prepare" && operation.fence === workspace.fence && !isTerminalStatus(operation.status)) {
+  // The install phase of a two-phase preparation holds the workspace BUSY (the task is already past its start), the first operation holds it PREPARING.
+  const holding = workspace?.status === "PREPARING" || (workspace?.status === "BUSY" && operation !== undefined && isInstallPhase(operation));
+  if (holding && workspace?.activeOperationId === operationId && operation?.kind === "prepare" && operation.fence === workspace.fence && !isTerminalStatus(operation.status)) {
     await recordOperationResult(deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error });
     return true;
   }

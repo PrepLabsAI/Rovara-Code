@@ -5,6 +5,7 @@ import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type Conta
 import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
 import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
+import { installPendingResult, preparePhaseOf } from "./install-pending.js";
 import { publishEgressS3Allow } from "./sandbox-egress-allow.js";
 import { createWorkerCallbackSinks } from "./callback-client.js";
 import { createRepositoryCredentialProvider } from "./repository-credentials.js";
@@ -165,6 +166,8 @@ const state = createWorkerServerState(
           ...(invocation.payload.readOnly === true ? { readOnly: true } : {}),
           // W-PREP: a task's own start (never the setup check) runs in best effort: a failed setup step or test command is recorded in `setupOutcome`, not thrown.
           ...bestEffortOf(invocation.payload),
+          // START: the clone phase, then the install phase, of a task's own best-effort start (absent = one pass).
+          ...preparePhaseOf(invocation.payload),
           // Meta repo lane A3: the project's meta repository, read-only and sparse.
           ...(invocation.payload.meta === undefined ? {} : { meta: invocation.payload.meta }),
           // P1: the heads the broker pinned for a setup run.
@@ -209,6 +212,8 @@ const state = createWorkerServerState(
           ...preparedBaseResult(manifest),
           // W-PREP: what a best-effort preparation did with the project's setup (absent for a strict one).
           ...setupOutcomeResult(manifest),
+          // START: the clone phase says its install is still to run (the broker then orders the install phase before any step that edits or checks).
+          ...installPendingResult(manifest),
           ...testServicesUsage.result(),
         };
       }
