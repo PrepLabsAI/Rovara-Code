@@ -20,6 +20,8 @@ const LINK_NAME = /^(?:python(?:w|3(?:\.\d{1,2}t?)?)?|\u{1D70B}thon)$/u;
 const TARGET_NAME = /^(?:python(?:3(?:\.\d{1,2}t?)?)?|\u{1D70B}thon)$/u;
 /** One folder of uv's managed Pythons, for example cpython-3.12.3-linux-x86_64-gnu. */
 const MANAGED_FOLDER = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+/** Where the worker image keeps the Pythons it ships (/opt/mise/installs/python/<version>). */
+export const MISE_PYTHON_ROOT = "/opt/mise/installs/python";
 const MAX_CHAIN = 8;
 
 export type VenvLinkPolicy = Readonly<{
@@ -47,6 +49,8 @@ export function defaultVenvLinkPolicy(env: Readonly<Record<string, string | unde
     interpreterDirectories: list(env.AGENTX_VENV_INTERPRETER_DIRS) ?? ["/usr/bin", "/usr/local/bin"],
     managedPythonRoots: list(env.AGENTX_VENV_MANAGED_PYTHON_ROOTS) ?? absolutePaths([
       posix.join(dataHome, "uv", "python"),
+      // The universal x86 worker image (environments/base/Dockerfile) unpacks its default Python into mise's folder, and uv links a venv straight to it.
+      MISE_PYTHON_ROOT,
       ...(env.UV_PYTHON_INSTALL_DIR === undefined ? [] : [env.UV_PYTHON_INSTALL_DIR]),
     ]),
   };
