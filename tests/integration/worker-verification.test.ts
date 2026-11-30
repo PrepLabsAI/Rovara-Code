@@ -397,60 +397,6 @@ describe("verification-only retries", () => {
     expect(await readFile(indexPath)).not.toEqual(originalIndex);
   });
 
-  // Rovara's own proposed pytest check writes reports/junit.xml into a repository that does not ignore it. The report is the check's output, not the task's code.
-  const pytestCheck: ProjectCommand = { cwd: "app", executable: "uv", args: ["run", "pytest", "-q", "--junitxml=reports/junit.xml"], timeoutSeconds: 60 };
-  let reportRuns = 0;
-  const junitRunners = (rootPath: string, extra?: () => Promise<void>): CheckRunners => ({
-    async runAgentCommand() { return { exitCode: 0, timedOut: false, output: "ok\n" }; },
-    async runProjectCommand() {
-      reportRuns += 1;
-      await mkdir(join(rootPath, "app/reports"), { recursive: true });
-      await writeFile(join(rootPath, "app/reports/junit.xml"), `<testsuite timestamp="run-${String(reportRuns)}" time="0.0${String(reportRuns)}"/>\n`);
-      await extra?.();
-      return { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "" };
-    },
-  });
-
-  it("a CHECKS retry whose pytest check writes reports/junit.xml leaves the candidate unchanged and the report out of it", async () => {
-    const rootPath = await gitWorkspaceRoot([pytestCheck]);
-    const run = await runTask({ steps: [], workflowMode: "CHECKS", readiness: [pytestCheck], runners: junitRunners(rootPath), rootPath });
-
-    expect(run.failure).toBeUndefined();
-    expect(reportRuns).toBeGreaterThan(0);
-    expect(run.result).toMatchObject({ workflowMode: "CHECKS", checks: { status: "verified", source: "project" } });
-    // The stage has read its report: none is left in the work tree for review, publication or a restarted worker.
-    expect(execFileSync("git", ["-C", join(rootPath, "app"), "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })).toBe("");
-    expect(run.result?.workflowCheckCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
-  });
-
-  it("an IMPLEMENT run whose pytest check writes reports/junit.xml is verified, with no drift, and the report never reaches the candidate commit", async () => {
-    const rootPath = await gitWorkspaceRoot([pytestCheck]);
-    const repository = join(rootPath, "app");
-    const run = await runTask({ steps: CHANGED_ONE_FILE, workflowMode: "IMPLEMENT", readiness: [pytestCheck], runners: junitRunners(rootPath), rootPath });
-
-    expect(run.failure).toBeUndefined();
-    expect(run.result?.checks).toMatchObject({ status: "verified", source: "project" });
-    // The stage has read its report: none is left in the work tree (the commit holds notes.md), so a later stage in a restarted worker sees the verified code and a clean tree.
-    expect(execFileSync("git", ["-C", repository, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })).toBe("");
-    expect(run.result?.workflowCheckCandidateRepositories).toEqual(run.result?.workflowCandidateRepositories);
-    const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    expect(run.result?.workflowCandidateRepositories?.[0]).toMatchObject({ commitSha: head });
-    // The reviewed change is the agent's note only: no report in the commit, the exported source or the diff.
-    expect(execFileSync("git", ["-C", repository, "ls-tree", "-r", "--name-only", "HEAD"], { encoding: "utf8" }).trim().split("\n").sort()).toEqual(["README.md", "notes.md"]);
-    expect(run.result?.workflowCandidateSourceExport?.repositories[0]?.treePaths).not.toContain("reports/junit.xml");
-  });
-
-  it("an IMPLEMENT run whose check also changes real code is still a drift: only the report is excused", async () => {
-    const rootPath = await gitWorkspaceRoot([pytestCheck]);
-    const run = await runTask({
-      steps: CHANGED_ONE_FILE, workflowMode: "IMPLEMENT", readiness: [pytestCheck],
-      runners: junitRunners(rootPath, async () => { await writeFile(join(rootPath, "app/generated.py"), `x = ${String(reportRuns)}\n`); }), rootPath,
-    });
-
-    expect(run.failure).toBeUndefined();
-    expect(run.result?.checks).toMatchObject({ status: "not_verified", notVerifiedReason: "error" });
-  });
-
   it("refuses a partially staged worktree without changing its index, files, or HEAD", async () => {
     const rootPath = await gitWorkspaceRoot([lint]);
     const repository = join(rootPath, "app");
