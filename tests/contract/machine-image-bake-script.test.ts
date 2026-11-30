@@ -10,7 +10,7 @@ const WORKER = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-produ
 const EXECUTOR = `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-executor@sha256:${"c".repeat(64)}`;
 const VERIFIER = `node@sha256:${"b".repeat(64)}`;
 
-function machine(settings: Record<string, string>, options: { missing?: string[]; leftLogin?: boolean } = {}) {
+function machine(settings: Record<string, string>, options: { missing?: string[]; leftLogin?: boolean; tokenBytes?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), "machine-image-"));
   const bin = join(root, "bin");
   const home = join(root, "home");
@@ -22,7 +22,7 @@ function machine(settings: Record<string, string>, options: { missing?: string[]
   fake("aws", `echo "aws $*" >>${log}
 case "$*" in
   *"ssm get-parameter"*) set -- "$@"; while [ "$1" != --name ]; do shift; done; name=$2; v=$(grep "^$name=" ${join(root, "settings")} | cut -d= -f2-); [ -n "$v" ] || exit 254; echo "$v" ;;
-  *"ecr get-login-password"*) echo token ;;
+  *"ecr get-login-password"*) if [ -n "${options.tokenBytes ?? ""}" ]; then head -c ${options.tokenBytes ?? 0} /dev/zero | tr '\\0' 't'; echo; else echo token; fi ;;
 esac`);
   fake("docker", `echo "docker $*" >>${log}
 case "$1" in info) exit 0 ;; image) grep -q "^pulled $3$" ${log} || grep -q "docker pull $3" ${log} ;; esac`);
@@ -62,6 +62,15 @@ describe("machine-image.sh bake", () => {
     const m = machine({});
     expect(m.run("bake").status).not.toBe(0);
     expect(existsSync(join(m.seed, ".complete"))).toBe(false);
+  });
+});
+
+describe("machine-image.sh bake and a login that stops reading early", () => {
+  it("is not failed by SIGPIPE (141) when docker login exits without draining a long token (the fake docker never reads stdin)", () => {
+    const m = machine({ "/agentx/production/worker-image": WORKER, "/agentx/production/worker-executor-image": "none" }, { tokenBytes: 1_000_000 });
+    const ran = m.run("bake");
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(existsSync(join(m.seed, ".complete"))).toBe(true);
   });
 });
 

@@ -47,7 +47,7 @@ leave_docker_stopped() {
 scrub_credentials() { rm -rf /root/.docker /home/*/.docker /root/.aws /home/*/.aws /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; }
 
 bake() {
-  local ref registry logged=""
+  local ref registry token logged=""
   REFS=$(image_refs)
   pin_kernel
   command -v docker >/dev/null || dnf install -y docker
@@ -57,7 +57,9 @@ bake() {
   while read -r ref; do
     registry=${ref%%/*}
     if [[ $ref == *.dkr.ecr.*.amazonaws.com/* && $logged != *"|$registry|"* ]]; then
-      aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$registry" >/dev/null
+      # Not `aws ... | docker login`: under pipefail a login that stops reading early (or fails) turns the writer's SIGPIPE into a bare 141. Read the token first, then hand it over on stdin.
+      token=$(aws ecr get-login-password --region "$REGION") || die "cannot get an ECR login for $registry"
+      docker login --username AWS --password-stdin "$registry" >/dev/null <<<"$token" || die "docker login to $registry failed"
       logged="$logged|$registry|"
     fi
     log "pulling $ref"
