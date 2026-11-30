@@ -130,7 +130,7 @@ export async function closeAfterMerge(deps: TaskFlowDeps, taskId: string): Promi
   try {
     const task = await readTask(deps, taskId);
     if (task === undefined || task.companyId !== deps.companyId || task.closedAt !== undefined || task.closeOperationId !== undefined) return false;
-    await closeLoadedTask(deps, task, task.developerId, "system");
+    await closeLoadedTask(deps, task, "merge-tracking", "system");
     return true;
   } catch (error) {
     log(deps, { event: "task_flow.close_after_merge_failed", taskId, error: error instanceof Error ? error.name : "unknown" });

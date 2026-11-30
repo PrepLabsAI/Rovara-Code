@@ -44,7 +44,7 @@ describe("a task completed by merge", () => {
     const { w } = await holdingSlot();
     merge(w);
     await w.tracking.sweep();
-    expect(w.h.audit.find((event) => event.action === "task.closed")).toMatchObject({ actor: { type: "system" }, subject: { id: TASK_ID } });
+    expect(w.h.audit.find((event) => event.action === "task.closed")).toMatchObject({ actor: { type: "system", id: "merge-tracking" }, subject: { id: TASK_ID } });
   });
 
   it("a person's Close afterwards, or a merge seen twice, changes nothing", async () => {
