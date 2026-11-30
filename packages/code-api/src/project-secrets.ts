@@ -75,6 +75,7 @@ export const PROJECT_SECRET_WORDS = {
   standIn: "That is a stand-in value Rovara made up, not a real one. Enter the real value or skip this setting.",
   tooMany: `A project holds at most ${PROJECT_SECRETS_MAX} secrets.`,
   stale: "This secret changed since you loaded it. Reload and try again.",
+  devcontainer: "Project secrets are not available yet for a project with its own dev container, so nothing ran. Remove the secret from the setup line, or set the project up without a dev container.",
   workerTooOld: "This project's setup uses project secrets, and the machine that would run it is not up to date enough to hand them over. Nothing ran. Try again once the machines are updated.",
   beingRemoved: "This secret is being removed. Save a value for it again to bring it back.",
   notSet: "No secret is set under that name.",

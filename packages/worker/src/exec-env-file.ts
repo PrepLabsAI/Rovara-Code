@@ -12,11 +12,12 @@ import { isAbsolute, join } from "node:path";
 
 /** The run directory's parent the host mounts as a tmpfs (test-services-run.ts TEST_SERVICES_RUN_DIR_ENVIRONMENT); the same variable, read here so this file imports nothing heavy. */
 const RUN_DIRECTORY_ENVIRONMENT = "AGENTX_TEST_SERVICES_RUN_DIR";
+const envParent = (): string => process.env[RUN_DIRECTORY_ENVIRONMENT] ?? tmpdir();
 const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const PLAIN_VALUE = /^[^\n\r\0]*$/u;
 
 /** The arguments (`--env-file <path>` and, for what a file cannot hold, `--env K=V`) for `env`, given to `use` while the file exists. No variables: `use([])`. */
-export async function withExecEnvFile<T>(env: Readonly<Record<string, string>> | undefined, use: (args: string[]) => Promise<T>, parent: string = process.env[RUN_DIRECTORY_ENVIRONMENT] ?? tmpdir()): Promise<T> {
+export async function withExecEnvFile<T>(env: Readonly<Record<string, string>> | undefined, use: (args: string[]) => Promise<T>, parent: string = envParent()): Promise<T> {
   const entries = Object.entries(env ?? {});
   if (entries.length === 0) return use([]);
   const inFile = entries.filter(([name, value]) => PLAIN_NAME.test(name) && PLAIN_VALUE.test(value));
@@ -39,19 +40,20 @@ export async function withExecEnvFile<T>(env: Readonly<Record<string, string>> |
   }
 }
 
-const ENV_FILE_PATH = /\/agentx-exec-env-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/exec\.env$/u;
+const ENV_FILE_NAME = /^agentx-exec-env-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/exec\.env$/u;
 const ENV_FILE_MAX_BYTES = 1024 * 1024;
 
 /**
  * The variables of an env file THIS module wrote (`withExecEnvFile`), for a guard that must still judge a command's variables by name (setup-agent.ts `assertSetupSandboxExecArgs`: a credential-shaped variable is refused
- * to the setup sandbox). Undefined for any other file: a path that is not exactly one of ours (absolute, no `..`, under a folder named like ours), a file that is not a plain file, that anyone but the owner can
+ * to the setup sandbox). Undefined for any other file: a path that is not exactly one of ours (absolute, no `..`, directly under the folder this module writes to (the run directory or the machine's temporary folder), named like ours), a file that is not a plain file, that anyone but the owner can
  * touch, that is large, or that does not read. The guard then refuses the exec, so `--env-file` can never be a way to read some other file of the worker.
  */
-export function readExecEnvFile(path: string): Record<string, string> | undefined {
-  if (!isAbsolute(path) || path.split("/").includes("..") || !ENV_FILE_PATH.test(path)) return undefined;
+export function readExecEnvFile(path: string, parent: string = envParent()): Record<string, string> | undefined {
+  if (!isAbsolute(path) || path.split("/").includes("..") || !path.startsWith(`${parent}/`) || !ENV_FILE_NAME.test(path.slice(parent.length + 1))) return undefined;
   try {
     const info = lstatSync(path);
-    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > ENV_FILE_MAX_BYTES) return undefined;
+    const owner = process.getuid?.();
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > ENV_FILE_MAX_BYTES || (owner !== undefined && info.uid !== owner)) return undefined;
     const variables: Record<string, string> = {};
     for (const line of readFileSync(path, "utf8").split("\n")) {
       if (line === "") continue;

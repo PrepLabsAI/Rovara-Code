@@ -67,6 +67,8 @@ export interface ProjectSecretsInjection {
   values(): readonly string[];
   /** The leak a command's scan found, if one did (later commands do not run once it is set); the caller rethrows it, as for a registry token. */
   leak(): ProjectSecretLeakError | undefined;
+  /** One last search of the whole workspace (every file, not only the changed ones) once the sandbox is gone; throws the leak. Nothing to do when no value was fetched. */
+  finalCheck(rootPath: string): Promise<void>;
 }
 
 /** The injection a preparation was given, or one that serves nothing (a command that names secrets then does not run). */
@@ -104,17 +106,17 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
     return message === error.message ? error : new Error(message);
   };
   /** After a command: the git history, then every file the command changed, for every value held (all spellings). A scan that cannot finish is a leak, as for a registry token. */
-  const scan = async (rootPath: string): Promise<void> => {
+  const scan = async (rootPath: string, sinceMs: number = changedSince): Promise<void> => {
     const root = resolve(rootPath);
     const started = Date.now();
     try {
       if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.history);
-      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: changedSince, minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
+      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: sinceMs, minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
     } catch (error) {
       leaked ??= error instanceof ProjectSecretLeakError ? error : new ProjectSecretLeakError(SECRET_LEAK_WORDS.unfinished);
       throw leaked;
     }
-    changedSince = started - 2_000;
+    if (sinceMs === changedSince) changedSince = started - 2_000;
   };
   /** The values the command names, or the refusal that stops it before anything runs. */
   const valuesFor = async (wanted: readonly string[]): Promise<{ given: Record<string, string> } | { stop: CommandResult }> => {
@@ -157,5 +159,6 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
     scrub: (text) => redactor.text(text),
     values: () => [...seen],
     leak: () => leaked,
+    finalCheck: async (rootPath) => { if (seen.size > 0) await scan(rootPath, 0); },
   };
 }

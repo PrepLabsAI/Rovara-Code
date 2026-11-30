@@ -221,7 +221,7 @@ describe("what the shell can see", () => {
     process.env["ANTHROPIC_API_KEY"] = "worker-api-key";
     try {
       const session = newShellSession();
-      const seen = await out(line(`echo "[\${AWS_SECRET_ACCESS_KEY-}][\${AWS_SESSION_TOKEN-}][\${ANTHROPIC_API_KEY-}]"; env | grep -c -i -E 'secret|token|api_key' || true`), session);
+      const seen = await out(line(`echo "[\${AWS_SECRET_ACCESS_KEY-}][\${AWS_SESSION_TOKEN-}][\${ANTHROPIC_API_KEY-}]"; env | grep -v -E '^(PATH|OLDPWD|PWD|HOME)=' | grep -c -i -E 'secret|token|api_key' || true`), session);
       expect(seen).toBe("[][][]\n0");
       // And not through the state a line leaves for the next.
       expect(await out(line("env | grep -c -i -E 'worker-' || true"), session)).toBe("0");

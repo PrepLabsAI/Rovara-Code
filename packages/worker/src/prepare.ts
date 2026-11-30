@@ -39,6 +39,7 @@ import { describeCommandFailure } from "./command-failure.js";
 import { FRESH_RUN_FLOOR_SECONDS, SetupBudget, outcomeFailureOf, passingKeys, passingReadiness, setupOutcomeOf, type BestEffortOptions } from "./prepare-best-effort.js";
 import { projectSecretsOrNone, type ProjectSecretsInjection } from "./project-secrets.js";
 import { SECRET_LEAK_WORDS, ProjectSecretLeakError } from "./secret-line-guard.js";
+import { PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { closeShellSession, groupLimitSeconds, newShellSession, type ShellSession } from "./shell-session.js";
 import { DOCKER_DATA_DIRECTORY, RUNTIME_BACKING_DIRECTORY } from "./devcontainer-policy.js";
 import { evaluateReadiness, type CommandResult } from "./readiness.js";
@@ -365,6 +366,7 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
   if (projectRegistries.length > 0 && target !== undefined) {
     throw new Error("a project with a devcontainer cannot use private package registries yet");
   }
+  assertNoSecretsWithDevcontainer(target !== undefined, project.setup);
   if (projectRegistries.length > 0 && options.registryCredentialProvider === undefined) {
     throw new Error("package registries need the broker's credential exchange");
   }
@@ -553,6 +555,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     await services?.finish();
     // A sandbox that could not be removed may still run a readiness command's background process, so the check below would prove nothing: the preparation is not complete (the manifest says so).
     if (await sandbox?.dispose() === false) throw new Error("the task sandbox could not be removed after the readiness commands, so the workspace was not checked for links and is not complete");
+    // SECRETS (round 3, R2): a process that shed the sweep's marker could still write the value after the last command's search; the sandbox is gone now, so one last search of the workspace closes that.
+    await secrets.finalCheck(canonicalRoot);
     await assertContainedSymlinks(canonicalRoot, canonicalRoot, options.trustedRuntimeBackingOwner, options.venvLinkPolicy);
     if (budget !== undefined) {
       // After the saved environment was used, a failure may be the image's: the preparation is reported to start over fresh (`prepareWorkspace`), and only that fresh run's outcome is recorded.
@@ -609,6 +613,14 @@ function assertSetupLeftNoSecret(secrets: ProjectSecretsInjection, stateRemoved:
   if (!stateRemoved && secrets.values().length > 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.state);
   const leak = secrets.leak();
   if (leak !== undefined) throw leak;
+}
+
+/**
+ * SECRETS (round 3, N1): a project with its own dev container runs setup in the container the agent's shell uses later, whose home, /tmp and private folders persist and are not scanned, so a value a line left there
+ * would reach the agent. Like a private package registry, project secrets refuse such a project, before anything runs, in words a person can read.
+ */
+function assertNoSecretsWithDevcontainer(hasDevcontainer: boolean, setup: ReadonlyArray<Pick<ProjectCommand, "secretNames">>): void {
+  if (hasDevcontainer && setup.some((command) => (command.secretNames?.length ?? 0) > 0)) throw new Error(PROJECT_SECRET_WORDS.devcontainer);
 }
 
 /** The leak a registry session or the project secrets' guard found, the registry's first. */

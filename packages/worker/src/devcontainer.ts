@@ -596,19 +596,23 @@ export async function runContainerCommand(
   const lineTimeoutMs = command.timeoutSeconds * 1_000;
   const timeoutMs = left === undefined ? lineTimeoutMs : Math.min(lineTimeoutMs, left);
   const plan = shellPlan(command, session);
-  const run = await runInContainerGroup(exec, {
-    groupFilePrefix: "agentx-command",
-    body: plan.body,
-    cwd,
-    args: plan.args,
-    timeoutMs,
-    ...commandEnvironmentOptions(command, options, pathPrefix),
-    ...(signal !== undefined ? { signal } : {}),
-  });
+  let run: Awaited<ReturnType<typeof runInContainerGroup>>;
+  try {
+    run = await runInContainerGroup(exec, {
+      groupFilePrefix: "agentx-command",
+      body: plan.body,
+      cwd,
+      args: plan.args,
+      timeoutMs,
+      ...commandEnvironmentOptions(command, options, pathPrefix),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  } finally {
+    // SECRETS (M2): a command that ran while project secrets were held (it carries the marker) leaves no process behind that holds them, whatever its own end was: a finished command, a stopped one, an exec that failed.
+    await sweepMarkedProcesses(exec, command.env?.[SECRET_LINE_MARKER]);
+  }
   // A shell line has run (or tried to): from now on every line of the session runs in its shell, and the state file is the session's to remove.
   if (plan.line !== undefined && session !== undefined) { session.stateful = true; session.exec = exec; }
-  // SECRETS (M2): a command that ran while project secrets were held (it carries the marker) leaves no process behind that holds them, whatever the command's own end was.
-  await sweepMarkedProcesses(exec, command.env?.[SECRET_LINE_MARKER]);
   const { result } = run;
   // An abort whose stop could not be confirmed: the command may still be running in the container, which mounts the workspace.
   if (run.killUnconfirmed) throw new RunnerKillUnconfirmedError({ kind: options.target ?? "devcontainer" });

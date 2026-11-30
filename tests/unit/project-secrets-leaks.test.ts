@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { StoredProjectDefinitionSchema, parseCommandLine, type ProjectCommand, type ProjectSecretsAnswer } from "@agentx/contracts";
 import { RunnerKillUnconfirmedError } from "../../packages/worker/src/collected-process.js";
 import { runContainerCommand, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
@@ -374,8 +375,57 @@ describe("S1: the variables of a docker exec go in an env file, never an argumen
     await mkdir(folder);
     await writeFile(join(folder, "exec.env"), "NODE_ENV=test\n", { mode: 0o644 });
     await chmod(join(folder, "exec.env"), 0o644);
-    expect(readExecEnvFile(join(folder, "exec.env"))).toBeUndefined();
+    expect(readExecEnvFile(join(folder, "exec.env"), root)).toBeUndefined();
     await chmod(join(folder, "exec.env"), 0o600);
-    expect(readExecEnvFile(join(folder, "exec.env"))).toEqual({ NODE_ENV: "test" });
+    expect(readExecEnvFile(join(folder, "exec.env"), root)).toEqual({ NODE_ENV: "test" });
+    // The right name in the wrong place (inside the workspace, say) is not ours: the folder must sit directly under the one this module writes to.
+    expect(readExecEnvFile(join(folder, "exec.env"))).toBeUndefined();
+  });
+});
+
+describe("round 3", () => {
+  // MUTANT N1: a project with its own dev container runs a secret line in the container the agent's shell uses later (home, /tmp and private folders persist, unscanned). Like a private registry token, it is refused first.
+  it("N1: a project with a dev container whose setup names a secret is refused before anything runs, in words a person can read; one without a dev container, or naming none, is not", async () => {
+    const source = join(root, "src");
+    await mkdir(source, { recursive: true });
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+    await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", source], { env: gitEnv });
+    await writeFile(join(source, "a"), "x");
+    await execFileAsync("git", ["-C", source, "add", "-A"], { env: gitEnv });
+    await execFileAsync("git", ["-C", source, "commit", "--quiet", "-m", "i"], { env: gitEnv });
+    const { pathToFileURL } = await import("node:url");
+    const materializer: RepositoryMaterializer = async (_repo, target) => { await execFileAsync("git", ["clone", "--quiet", pathToFileURL(source).href, target], { env: gitEnv }); };
+    const projectWith = (secretNames: string[] | undefined, devcontainer: boolean) => StoredProjectDefinitionSchema.parse({
+      name: "payments", revision: 1, repositories: [{ name: "api", url: "https://github.com/acme/api.git", path: "repo/api", defaultBranch: "main", credentialRef: "github-app" }],
+      setup: [{ cwd: "repo/api", executable: "sh", args: ["-c", "true"], timeoutSeconds: 60, ...(secretNames === undefined ? {} : { secretNames }) }], readiness: [], orchestratorInstructions: "x",
+      ...(devcontainer ? { devcontainer: { repository: "api" } } : {}),
+    });
+    let ran = 0;
+    const commandRunner: PreparationCommandRunner = async () => { ran += 1; return done; };
+    const refused = await prepareWorkspace({ rootPath: await mkdtemp(join(root, "ws-")), project: projectWith(["NPM_TOKEN"], true), materializer, projectSecrets: injectionFor(), commandRunner }).catch((caught: Error) => caught);
+    expect((refused as Error).message).toBe(PROJECT_SECRET_WORDS.devcontainer);
+    expect(ran).toBe(0);
+    for (const [names, devcontainer] of [[["NPM_TOKEN"], false], [undefined, false]] as const) {
+      const manifest = await prepareWorkspace({ rootPath: await mkdtemp(join(root, "ws-")), project: projectWith(names === undefined ? undefined : [...names], devcontainer), materializer, projectSecrets: injectionFor(), commandRunner });
+      expect(manifest.complete).toBe(true);
+    }
+  });
+
+  // MUTANT R1: the sweep runs only after the exec returned (an exec that rejects leaves the process).
+  it("R1: the sweep runs when the exec itself rejects", async () => {
+    const calls: string[][] = [];
+    const exec: ContainerExec = async (argv) => { calls.push([...argv]); if (calls.length === 1) throw new Error("exec client failed"); return { exitCode: 0, stdout: "", stderr: "" }; };
+    await expect(runContainerCommand(exec, root, { ...parseCommandLine("true", ".", 30), env: { [SECRET_LINE_MARKER]: "line-id-r1" } })).rejects.toThrow("exec client failed");
+    expect(calls.filter((call) => call[2] === SWEEP_SCRIPT)).toHaveLength(1);
+  });
+
+  // MUTANT R2: only the files a command changed are searched, and only up to the last command (a process that shed the marker writes the value afterwards).
+  it("R2: a last search of the whole workspace, unchanged files included, finds a value written after the last command", async () => {
+    const injection = injectionFor();
+    await injection.wrap(async () => done)(named(), 0, root);
+    await expect(injection.finalCheck(root)).resolves.toBeUndefined();
+    await writeFile(join(root, "late.txt"), VALUE);
+    await expect(injection.finalCheck(root)).rejects.toBeInstanceOf(ProjectSecretLeakError);
+    await expect(createProjectSecretsInjection({ names: [], provider: undefined }).finalCheck(root)).resolves.toBeUndefined();
   });
 });
