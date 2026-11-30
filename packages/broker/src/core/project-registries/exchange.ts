@@ -24,7 +24,7 @@ export interface RegistryExchangeContext {
   /** Verifies the grant's signature and expiry and returns what it is bound to. Throws FORBIDDEN. */
   inspectGrant(grant: string): { workspaceId: string; operationId: string; projectName?: string };
   /** The operation and its workspace, as stored (undefined fields: not there). Throws NOT_FOUND for a workspace or operation of another company. */
-  readOperation(workspaceId: string, operationId: string): Promise<{ kind: string; status: string; readOnly: boolean; fence: number | undefined; projectName: string; projectRevision: number | undefined; requesterId?: string | undefined; workspace: { status: string; activeOperationId: string | null | undefined; fence: number | undefined } }>;
+  readOperation(workspaceId: string, operationId: string): Promise<{ kind: string; status: string; readOnly: boolean; fence: number | undefined; projectName: string; projectRevision: number | undefined; requesterId?: string | undefined; /** START: the operation is the install phase of a two-phase preparation (it holds the workspace BUSY). */ installPhase?: boolean | undefined; workspace: { status: string; activeOperationId: string | null | undefined; fence: number | undefined } }>;
   /** The CodeArtifact registries and approved websites of that project revision (this company's). */
   readProject(project: string, revision: number): Promise<{ registries: readonly ProjectRegistry[]; allowedDomains: readonly string[] } | undefined>;
   /** Counts one request against the operation, atomically: false once it has had REGISTRY_REQUESTS_MAX_PER_OPERATION. */
@@ -45,7 +45,7 @@ interface OfferedRegistry { registry: string; kind: string; host: string; scope:
 
 /** Who may exchange: only this workspace's running preparation (its first operation holds the workspace PREPARING, the install phase of a two-phase preparation holds it BUSY), at the workspace's own fence. */
 function requireRunningPrepare(operation: StoredOperation, operationId: string): void {
-  if (operation.kind !== "prepare" || operation.readOnly || !LIVE_STATUSES.has(operation.status) || !["PREPARING", "BUSY"].includes(operation.workspace.status) || operation.workspace.activeOperationId !== operationId
+  if (operation.kind !== "prepare" || operation.readOnly || !LIVE_STATUSES.has(operation.status) || !(operation.workspace.status === "PREPARING" || (operation.workspace.status === "BUSY" && operation.installPhase === true)) || operation.workspace.activeOperationId !== operationId
     || operation.fence === undefined || operation.fence !== operation.workspace.fence) {
     throw agentXError("FORBIDDEN", "registry credentials are given to a running preparation only");
   }

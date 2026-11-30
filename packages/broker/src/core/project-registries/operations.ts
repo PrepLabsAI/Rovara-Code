@@ -14,6 +14,8 @@ const readOnlyOf = (dispatch: unknown): boolean => {
   const spec = typeof dispatch === "object" && dispatch !== null ? dispatch as Parameters<typeof prepareInstallsCompanyPackages>[0] : {};
   return typeof spec.payload === "object" && spec.payload !== null && spec.payload.readOnly === true && !prepareInstallsCompanyPackages(spec);
 };
+/** START: the operation is the install phase of a two-phase preparation. */
+const installPhaseOf = (dispatch: unknown): boolean => (dispatch as { payload?: { phase?: unknown } } | null | undefined)?.payload?.phase === "install";
 const number = (value: unknown): number | undefined => (typeof value === "number" && Number.isInteger(value) ? value : undefined);
 
 export function registryExchangeContext(input: {
@@ -39,7 +41,7 @@ export function registryExchangeContext(input: {
         ...(requesterId === undefined ? {} : { requesterId }),
         // A preparation that only reads was offered no registry (prepare.ts), so it is given none here either.
         kind: word(operation["kind"]), status: word(operation["status"]), readOnly: readOnlyOf(operation["dispatch"]), fence: number(operation["fence"]),
-        projectName: word(workspace["projectName"]), projectRevision: number(workspace["projectRevision"]),
+        projectName: word(workspace["projectName"]), projectRevision: number(workspace["projectRevision"]), installPhase: installPhaseOf(operation["dispatch"]),
         workspace: { status: word(workspace["status"]), activeOperationId: typeof active === "string" ? active : null, fence: number(workspace["fence"]) },
       };
     },

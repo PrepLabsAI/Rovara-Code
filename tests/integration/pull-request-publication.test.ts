@@ -53,7 +53,7 @@ describe("pull request publication", () => {
     await writeFile(manifestPath, JSON.stringify({ ...manifest, installPending: true }), "utf8");
     const before = (await git(fixture.bare, ["rev-parse", "main"])).trim();
     const credentials = vi.fn(async () => ({}));
-    const sink = vi.fn(async () => ({ number: 1, url: "https://github.com/example/demo/pull/1" }));
+    const sink = vi.fn(async () => ({ number: 1, url: "https://github.com/example/demo/pull/1", reconciled: false }));
     await expect(publishWorkspace({ rootPath: fixture.root, invocation: fixture.invocation, credentialProvider: credentials, pullRequestSink: sink })).rejects.toThrow("WORKSPACE_NOT_READY: workspace preparation manifest is incomplete or stale");
     expect(credentials).not.toHaveBeenCalled();
     expect(sink).not.toHaveBeenCalled();

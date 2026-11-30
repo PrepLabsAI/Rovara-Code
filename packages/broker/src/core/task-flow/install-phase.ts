@@ -38,7 +38,7 @@ export const isInstallPhase = (operation: Pick<OperationRecord, "kind" | "dispat
 export const stepNeedsInstall = (kind: "prepare" | "task" | "publish" | "maintain", mode: string | undefined): boolean => kind !== "task" || mode === undefined || !INSTALL_PENDING_READING_MODES.has(mode);
 
 /** What an ended preparation does to the workspace record: the status it is released to, and the install mark (set by a clone phase that says so, removed by an install that succeeded). */
-export function workspaceAfterPrepare(operation: Pick<OperationRecord, "kind" | "dispatch">, status: string, outcome: StepOutcome | undefined): { status: "READY" | "PREPARATION_FAILED"; ops: Array<ReturnType<typeof change.set> | ReturnType<typeof change.remove>> } {
+export function workspaceAfterPrepare(operation: Pick<OperationRecord, "kind" | "dispatch">, status: string, outcome: StepOutcome | undefined): { status: "READY" | "PREPARATION_FAILED"; ops: Array<ReturnType<typeof change.set>> } {
   const install = isInstallPhase(operation);
   const released = status === "SUCCEEDED" || (install && status === "CANCELLED");
   const ops = status !== "SUCCEEDED" ? [] : install ? [change.remove("installPending")] : outcome?.kind === "prepared" && outcome.installPending === true ? [change.set("installPending", true)] : [];

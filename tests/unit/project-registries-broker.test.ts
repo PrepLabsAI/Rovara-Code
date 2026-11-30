@@ -321,6 +321,15 @@ describe("the registry credential route", () => {
     expect(w.log).not.toHaveBeenCalled();
   });
 
+  it("START: gives the company's token to the install phase of a two-phase preparation (it holds the workspace BUSY), and to no other BUSY workspace", async () => {
+    const install = world({ workspace: { status: "BUSY" }, operation: { dispatch: { kind: "prepare", projectRevision: 1, payload: { setupMode: "best_effort", phase: "install" } } } });
+    expect((await install.ask()).statusCode).toBe(200);
+    expect(install.company.tokenReads.length).toBe(1);
+    const other = world({ workspace: { status: "BUSY" } });
+    expect((await other.ask()).statusCode).toBeGreaterThanOrEqual(400);
+    expect(other.company.tokenReads).toEqual([]);
+  });
+
   it("still gives a project's CodeArtifact token, minted for an hour, beside the company's", async () => {
     const withCodeArtifact = project("payments", { registries: [CODEARTIFACT], network: { allowedDomains: ["acme-123456789012.d.codeartifact.us-west-2.amazonaws.com"] } });
     const w = world({ projectOverride: withCodeArtifact, codeArtifact: true });
