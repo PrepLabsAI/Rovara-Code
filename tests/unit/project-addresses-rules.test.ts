@@ -7,9 +7,10 @@ import { PROJECT_ADDRESSES_WORDS, PROJECT_WILDCARDS_LIMIT } from "@preplabsai/ro
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { addressesRoute } from "../../packages/broker/src/aws/addresses-routes.js";
 import { effectiveProjectAddresses, readAddresses, readEffectiveAddresses } from "../../packages/broker/src/core/addresses/store.js";
-import { checkAddress } from "../../packages/broker/src/core/addresses/host-rules.js";
+import { EXTRA_MODEL_API_HOSTS, checkAddress } from "../../packages/broker/src/core/addresses/host-rules.js";
 import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
-import { isProjectAllowableS3Host, projectAllowedS3Hosts } from "@agentx/contracts";
+import { PUBLIC_SUFFIX_LIST_COMMIT, getPublicSuffixRules, isProjectAllowableS3Host, projectAllowedS3Hosts } from "@agentx/contracts";
+import { readFileSync } from "node:fs";
 import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
 import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
 import { TEST_COMPANY } from "../support/test-owner.js";
@@ -95,6 +96,79 @@ describe("checkAddress: what is refused, in fixed words", () => {
     expect(checkAddress("packages.example.org", deny).ok).toBe(true);
     expect(checkAddress("*.example.org", deny).ok).toBe(true);
     expect(checkAddress("models.exampledeps.dev", undefined, ["models.exampledeps.dev"])).toEqual({ ok: false, words: SETUP_HOST_REFUSAL_WORDS.model_host });
+  });
+});
+
+// NETWORK-B round 3 (review R1): matching covers every depth, so a wildcard over a base with a public suffix ANYWHERE beneath it covers every tenant of that suffix. The list is the vendored, versioned one in the contracts
+// package (no network at run time), and the rule is read from it: any entry, ICANN or PRIVATE, that equals the base or ends with `.<base>` refuses the wildcard.
+describe("round 3 R1: a wildcard over a base that has a public suffix beneath it", () => {
+  it("pins the vendored list: one commit, named in the file's own header, with no fetch in it", () => {
+    expect(PUBLIC_SUFFIX_LIST_COMMIT).toBe("4018bd98001399ebff682f401664d469787ed7eb");
+    const source = readFileSync(new URL("../../packages/contracts/src/public-suffix-rules.ts", import.meta.url), "utf8");
+    expect(source).toContain(`Commit: ${PUBLIC_SUFFIX_LIST_COMMIT}`);
+    expect(source).toContain(`blob/${PUBLIC_SUFFIX_LIST_COMMIT}/public_suffix_list.dat`);
+    expect(source).not.toMatch(/\bfetch\(|https?:\/\/[^\s]*\.dat["'`]\s*\)/u);
+    expect(getPublicSuffixRules().size).toBe(10360);
+  });
+
+  const reviewProbes = ["railway.app", "fastly.net", "amazoncognito.com", "scw.cloud", "platform.sh", "ovh.net", "databricksapps.com", "usgovcloudapi.net", "sagemaker.aws", "fedoraproject.org", "crm.dev", "reclaim.cloud", "ply.gg", "webaccel.jp"];
+  it.each(reviewProbes)("refuses *.%s (a list entry sits under it) with the public-suffix or provider words, and the list really has one", (base) => {
+    expect([...getPublicSuffixRules()].some((rule) => rule === base || rule.replace(/^\*\./u, "").endsWith(`.${base}`)), `${base} has a rule beneath it`).toBe(true);
+    const checked = checkAddress(`*.${base}`);
+    expect(checked.ok, base).toBe(false);
+    if (!checked.ok) expect([W.publicSuffix, W.provider, SETUP_HOST_REFUSAL_WORDS.raw_storage, SETUP_HOST_REFUSAL_WORDS.tunnel, SETUP_HOST_REFUSAL_WORDS.not_a_host]).toContain(checked.words);
+  });
+
+  it("refuses a wildcard over EVERY name that has a list entry at or beneath it (the whole list, both sections), unless another rule gave a refusal first", () => {
+    const rules = [...getPublicSuffixRules()].filter((rule) => !rule.startsWith("!"));
+    const bases = new Set<string>();
+    for (const rule of rules) { const labels = rule.replace(/^\*\./u, "").split("."); for (let start = 0; start < labels.length; start += 1) bases.add(labels.slice(start).join(".")); }
+    const accepted = [...bases].filter((base) => /^[a-z0-9.-]+$/u.test(base) && !base.includes("..") && checkAddress(`*.${base}`).ok);
+    expect(accepted).toEqual([]);
+    expect(bases.size).toBeGreaterThan(5000);
+  });
+
+  it("still accepts a wildcard over a base nothing is beneath, and the same names as exact hosts", () => {
+    for (const host of ["*.example.com", "*.a.example.com", "*.example.co.uk", "*.acme.dev", "*.shop.example.org"]) expect(checkAddress(host), host).toMatchObject({ ok: true, pattern: true });
+    for (const host of ["railway.app", "api.railway.app", "x.fastly.net"]) expect(checkAddress(host).ok === (host !== "railway.app"), host).toBe(true);
+  });
+});
+
+describe("round 3 should-fix: model APIs, shared names, service endpoints", () => {
+  it("refuses every AI model API on the one list (and the review's two), as an exact host and as a wildcard over its parent, in the model-host words", () => {
+    expect(EXTRA_MODEL_API_HOSTS).toEqual(expect.arrayContaining(["api.deepseek.com", "api.x.ai", "api.perplexity.ai", "api.fireworks.ai", "api.moonshot.ai", "dashscope.aliyuncs.com"]));
+    expect(new Set(EXTRA_MODEL_API_HOSTS).size).toBe(EXTRA_MODEL_API_HOSTS.length);
+    for (const host of EXTRA_MODEL_API_HOSTS) {
+      expect(host, "lower case, plain").toMatch(/^[a-z0-9.-]+$/u);
+      expect(checkAddress(host), host).toEqual({ ok: false, words: SETUP_HOST_REFUSAL_WORDS.model_host });
+      expect(checkAddress(host.toUpperCase() + "."), host).toEqual({ ok: false, words: SETUP_HOST_REFUSAL_WORDS.model_host });
+      const parent = host.split(".").slice(1).join(".");
+      const wildcard = checkAddress(`*.${parent}`);
+      expect(wildcard.ok, `*.${parent}`).toBe(false);
+    }
+    expect(checkAddress("*.deepseek.com")).toEqual({ ok: false, words: SETUP_HOST_REFUSAL_WORDS.model_host });
+    expect(checkAddress("*.x.ai")).toEqual({ ok: false, words: SETUP_HOST_REFUSAL_WORDS.model_host });
+    expect(checkAddress("docs.deepseek.com").ok, "a vendor's other hosts are not model hosts").toBe(true);
+  });
+
+  const sharedNames: Array<[string, string]> = [
+    ["*.wordpress.com", W.provider], ["*.firebaseio.com", SETUP_HOST_REFUSAL_WORDS.raw_storage], ["myapp.firebaseio.com", SETUP_HOST_REFUSAL_WORDS.raw_storage], ["firebaseio.com", SETUP_HOST_REFUSAL_WORDS.raw_storage],
+    ["*.github.dev", SETUP_HOST_REFUSAL_WORDS.tunnel], ["*.app.github.dev", SETUP_HOST_REFUSAL_WORDS.tunnel], ["x-1234.app.github.dev", SETUP_HOST_REFUSAL_WORDS.tunnel], ["*.gitpod.io", SETUP_HOST_REFUSAL_WORDS.tunnel],
+    ["*.stackblitz.io", SETUP_HOST_REFUSAL_WORDS.tunnel], ["*.cloudapp.azure.com", SETUP_HOST_REFUSAL_WORDS.raw_storage], ["vm1.eastus.cloudapp.azure.com", SETUP_HOST_REFUSAL_WORDS.raw_storage],
+  ];
+  it.each(sharedNames)("refuses %s", (host, words) => { expect(checkAddress(host)).toEqual({ ok: false, words }); });
+
+  it("refuses an exact AWS service endpoint (the credential picks the account, not the host), in any region, partition or form", () => {
+    const hosts = ["sqs.us-east-1.amazonaws.com", "sns.eu-west-1.amazonaws.com", "logs.us-east-1.amazonaws.com", "dynamodb.us-west-2.amazonaws.com", "sts.amazonaws.com", "sts.us-east-1.amazonaws.com", "iot.us-east-1.amazonaws.com",
+      "abc123.appsync-api.us-east-1.amazonaws.com", "x.awsapprunner.com", "branch.d1abc.amplifyapp.com", "myenv.us-east-1.elasticbeanstalk.com", "ssm.cn-north-1.amazonaws.com.cn", "ecr.us-east-1.amazonaws.com", "codeartifact.us-east-1.amazonaws.com",
+      "x.us-east-1.sagemaker.aws", "ssm.us-gov-west-1.amazonaws.com", "foo.on.aws"];
+    for (const host of hosts) { const checked = checkAddress(host); expect(checked.ok, host).toBe(false); }
+    for (const host of hosts.filter((h) => h.endsWith(".amazonaws.com") && !h.includes(".sagemaker."))) expect(checkAddress(host), host).toMatchObject({ ok: false });
+  });
+
+  it("still allows the registry hosts a build pulls from: CodeArtifact and ECR (but never a wildcard over them)", () => {
+    for (const host of ["acme-123456789012.d.codeartifact.us-east-1.amazonaws.com", "123456789012.dkr.ecr.us-east-1.amazonaws.com", "api.ecr.us-east-1.amazonaws.com"] ) expect(checkAddress(host), host).toMatchObject({ ok: true, pattern: false });
+    for (const host of ["*.d.codeartifact.us-east-1.amazonaws.com", "*.dkr.ecr.us-east-1.amazonaws.com", "*.ecr.us-east-1.amazonaws.com"]) expect(checkAddress(host).ok, host).toBe(false);
   });
 });
 

@@ -33,7 +33,8 @@ type SuffixKind = "paste_site" | "link_shortener" | "tunnel" | "webhook_sink" | 
 const SUFFIXES: ReadonlyArray<readonly [SuffixKind, readonly string[]]> = [
   ["paste_site", ["pastebin.com", "paste.ee", "hastebin.com", "dpaste.org", "dpaste.com", "0bin.net", "rentry.co", "ix.io", "termbin.com", "transfer.sh", "file.io", "anonfiles.com", "gofile.io", "catbox.moe", "temp.sh", "wetransfer.com", "ntfy.sh"]],
   ["link_shortener", ["bit.ly", "t.co", "tinyurl.com", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "shorturl.at", "t.ly", "tiny.cc", "s.id", "rb.gy", "v.gd"]],
-  ["tunnel", ["ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev", "ngrok.dev", "trycloudflare.com", "loca.lt", "localtunnel.me", "serveo.net", "pagekite.me", "tunnelmole.net", "lhr.life", "localhost.run", "playit.gg", "portmap.io", "devtunnels.ms", "bore.pub", "zrok.io", "ts.net", "pinggy.io", "ngrok.com", "duckdns.org", "ddns.net", "no-ip.org", "no-ip.biz", "no-ip.com", "hopto.org", "zapto.org", "sytes.net", "myftp.org"]],
+  // NETWORK-B round 3: `github.dev` (Codespaces port forwards), `gitpod.io` and `stackblitz.io` run anyone's code and forward its ports to a public name: the same class as a tunnel.
+  ["tunnel", ["github.dev", "gitpod.io", "stackblitz.io", "ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev", "ngrok.dev", "trycloudflare.com", "loca.lt", "localtunnel.me", "serveo.net", "pagekite.me", "tunnelmole.net", "lhr.life", "localhost.run", "playit.gg", "portmap.io", "devtunnels.ms", "bore.pub", "zrok.io", "ts.net", "pinggy.io", "ngrok.com", "duckdns.org", "ddns.net", "no-ip.org", "no-ip.biz", "no-ip.com", "hopto.org", "zapto.org", "sytes.net", "myftp.org"]],
   ["webhook_sink", ["webhook.site", "requestbin.com", "requestbin.net", "pipedream.net", "interact.sh", "oast.fun", "oast.live", "oast.me", "oast.online", "oast.pro", "oast.site", "oastify.com", "burpcollaborator.net", "canarytokens.com", "beeceptor.com", "hookbin.com", "mockbin.org", "requestcatcher.com", "dnslog.cn", "ceye.io", "requestrepo.com"]],
   ["raw_storage", [
     "blob.core.windows.net", "storage.googleapis.com", "r2.cloudflarestorage.com", "r2.dev", "digitaloceanspaces.com", "backblazeb2.com", "wasabisys.com", "s3.amazonaws.com", "amazonaws.com.cn", "firebasestorage.googleapis.com",
@@ -41,6 +42,8 @@ const SUFFIXES: ReadonlyArray<readonly [SuffixKind, readonly string[]]> = [
     "cloudfront.net", "github.io", "azurewebsites.net", "fly.dev", "onrender.com", "surge.sh", "ipfs.io", "gitlab.io", "bitbucket.io", "appspot.com", "azurestaticapps.net",
     // NETWORK-B: endpoints anyone can create in their own account (a container app, a Cloud Run service, a Cloud Function, a classic load balancer): the same class as a Lambda function URL.
     "azurecontainerapps.io", "run.app", "cloudfunctions.net", "elb.amazonaws.com",
+    // NETWORK-B round 3: a Firebase realtime database anyone can write to, and a virtual machine anyone makes in Azure.
+    "firebaseio.com", "cloudapp.azure.com",
   ]],
   // A name that resolves to whatever address its first labels spell: a way to name any machine.
   ["ip_in_name", ["nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me", "vcap.me", "rbndr.us", "1u.ms"]],
