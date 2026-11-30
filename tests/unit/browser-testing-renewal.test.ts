@@ -37,7 +37,7 @@ async function approvedWorld() {
   const w = { world, objects };
   const approvedAt = world.clock.now;
   const seeded = await seedApprovedBrowserTesting({ store: world.store, objects, companyId: FAKE_COMPANY, project: "payments", snapshot: ACCOUNTS, approvedAt });
-  const approval = seeded.approval as { proposalRef: string; proposalSha256: string; candidateDigest: string };
+  const approval = seeded.approval;
   const row = (await world.store.get(projectRevisionKey(FAKE_COMPANY, "payments", 2)))!;
   const approved = (await readApproved(objects, approval, BROWSER_REPOSITORY, row["registeredBy"] as string))!;
   /** The renewal's dependencies at `days` after the approval. */

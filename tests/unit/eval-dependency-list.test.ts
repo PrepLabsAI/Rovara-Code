@@ -35,7 +35,7 @@ async function world(companyId: string, store = new MemoryDocumentStore()) {
   const operation = { kind: "task", workflowMode: "SETUP_AGENT", status: "RUNNING", workspaceId, companyId };
   const logs: Array<{ event: string; reason?: string }> = [];
   // SETUP-AGENT-REMOVAL: the worker's `eval_dry_run` callback kind is gone with the old run; the writer is what is tested, called as the callback used to call it.
-  const callback = (body: { kind: string; list?: unknown }, _op: object = operation, as: string = companyId) => recordEvalDependencyList({ store, now: () => NOW, log: (e) => logs.push(e) }, { orgId: as, project, taskId }, body.list);
+  const callback = (body: { kind: string; list?: unknown }, as: string = companyId) => recordEvalDependencyList({ store, now: () => NOW, log: (e) => logs.push(e) }, { orgId: as, project, taskId }, body.list);
   return { store, taskId, workspaceId, operation, logs, callback };
 }
 

@@ -13,7 +13,7 @@
 //   - Q1 (SETUP-AGENT-REMOVAL): `POST .../ci-eval-check/approve { requestId, report, selection, paths, seen }` is the one way left to approve an eval's spend (core/eval-plan/eval-check-approval.ts): the same manage standing, the audit record
 //     BEFORE anything is kept, then the existing confirm-and-approve act. It exists only where the install wires `eval` (the approvers point, the bound reservation adapter's cap, the company's code host); otherwise 404.
 //   - Advisory: the check only decides which result Rovara SAYS on its pull requests. It is never a gate, a fix or a payer, so it needs nothing more than the role rule.
-import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId, type Principal } from "@agentx/contracts";
+import { routeNotServed, errorBody, AgentXError, agentXError, type AuditEvent, type AuditSink, type OrgId } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
@@ -110,7 +110,7 @@ async function approveEval(input: HostedEvalCheckInput, project: string, standin
     latest: async (name) => await flow.projects.latest(name),
     approve: (offer, principal) => approveEvalSpend(approval.approval, companyId, project, offer, principal),
     ...(input.log === undefined ? {} : { log: (entry) => input.log?.({ ...entry }) }),
-  }, project, raw, input.principal as Principal);
+  }, project, raw, input.principal);
   return json(200, { project, state: answer.evalSpend?.state, ...(answer.evalSpend?.card === undefined ? {} : { perPr: answer.evalSpend.card.perPr, monthly: answer.evalSpend.card.monthly, carried: answer.evalSpend.card.carried === true }) });
 }
 

@@ -5,11 +5,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SANDBOX_EGRESS_PROBE_IDS } from "../../packages/contracts/src/index.js";
 import { e2eRegisteredRuntimeKey, readProjectAdmittedE2ERuntimes, readProjectReadyE2ERuntimes, readReadyE2ERuntimeProfiles } from "../../packages/broker/src/aws/e2e-runtime-readiness.js";
-import { BROWSER_TESTING_WORDS } from "../../packages/broker/src/core/browser-testing/state.js";
-import { FAKE_COMPANY } from "../support/core-host-fakes.js";
-import { NOW, PROFILE, binding, inferredSnapshot, registeredProbeIds, shaCanonical, webApiRow } from "../support/e2e-application-plan-fixtures.js";
-
-const uuid = () => crypto.randomUUID();
+import { NOW, PROFILE, binding, registeredProbeIds, shaCanonical, webApiRow } from "../support/e2e-application-plan-fixtures.js";
 
 /** A READY row of this kind listing exactly these probes (split into positive and negative; the digest recomputed so the row still parses whole). */
 function rowListing(kind: "web" | "api", probeIds: readonly string[]) {

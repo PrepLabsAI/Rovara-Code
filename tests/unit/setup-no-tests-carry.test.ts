@@ -1,6 +1,6 @@
 // DEC 254zzz495 (N3), rollback-safe design: the nightly exemption (the candidate half of this file went with the setup candidate) holds only while the night's approved environment has no test-kind check, and reads the repositories' saved Environment (ENVREC).
 import { describe, expect, it } from "vitest";
-import { IMPLICIT_COMPANY_ID, change, projectMetaKey, projectRevisionKey, type ProjectDefinition } from "@agentx/contracts";
+import { IMPLICIT_COMPANY_ID, projectMetaKey, projectRevisionKey, type ProjectDefinition } from "@agentx/contracts";
 import { saveEnvironment } from "../../packages/broker/src/core/environment/save.js";
 import { hasTestCheck, projectHasNoAutomatedTests } from "../../packages/broker/src/core/test-env/nightly.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";

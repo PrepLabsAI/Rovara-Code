@@ -54,7 +54,7 @@ export async function seedApprovedBrowserTesting(input: { store: DocumentStore; 
   const at = new Date(input.approvedAt).toISOString();
   const definition = { ...projectDefinition(project), revision: 2, e2e: policy };
   await store.put({ item: { ...projectRevisionKey(companyId, project, 2), entityType: "PROJECT", candidate: true, definition: JSON.parse(JSON.stringify(definition)) as JsonValue, setupApproval: { ...approval, decision: "approve" },
-    runtimeBinding: binding as unknown as JsonValue, registeredBy: REGISTRANT, registeredAt: at } });
+    runtimeBinding: binding, registeredBy: REGISTRANT, registeredAt: at } });
   await store.put({ item: { ...orgProjectCatalogKey(companyId, project), entityType: "PROJECT_CATALOG", latestRevision: 2 } });
   const accounts = await planSetupAccountWrites({ store }, { orgId: companyId, projectId: project, snapshot, setup: { approvedAt: at, proposalSha256: proposal.sha256 }, now: input.approvedAt });
   const written = await store.transact(accounts.items);

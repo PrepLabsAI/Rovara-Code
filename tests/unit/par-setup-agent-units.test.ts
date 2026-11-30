@@ -4,8 +4,7 @@ import { workspacePartition } from "../../packages/broker/src/core/task-flow/key
 // The setup agent's stores and rules, on the in-memory document store: the person's commands, the websites a run asks for, the journal, what a proposal's commands become, and the status of a setup check.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { SETUP_JOURNAL_TAIL_BYTES, SetupProposalSchema, sanitizeSetupProposal, setupItemsOf, type ProjectCommand, type SetupProposal } from "@agentx/contracts";
-import { projectRevisionKey } from "@agentx/contracts";
+import { SETUP_JOURNAL_TAIL_BYTES, SetupProposalSchema, sanitizeSetupProposal, type ProjectCommand, type SetupProposal } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { SETUP_HOST_OPEN_MAX, listHostAsks, refusedCountsOf, requestHostAsk } from "../../packages/broker/src/core/environment/host-ask.js";
 import { refuseSetupHost } from "../../packages/broker/src/core/environment/host-refusal.js";
@@ -16,7 +15,6 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { setupAgentWireOf } from "../../packages/broker/src/core/environment/run-state.js";
 
 const orgId = TEST_COMPANY;
-const scope = (taskId = randomUUID()) => ({ orgId, project: "payments", taskId });
 const clock = (start = Date.parse("2026-11-10T12:00:00Z")) => { let now = start; return { now: () => now, advance: (ms: number) => { now += ms; } }; };
 const OWNER = developerIdOf(testOwnerPrincipal());
 
@@ -114,7 +112,6 @@ const proposalOf = (answer: unknown): SetupProposal => {
 };
 const COMMIT = "a".repeat(40);
 const from = (quote = "some quote that is long enough") => [{ kind: "file", repo: "web", path: "package.json", commit: COMMIT, line: 1, quote }];
-const definition = { repositories: [{ name: "web", path: "repo/web" }, { name: "api", path: "repo/api" }] };
 
 describe("a command item's recorded time limit (lane F)", () => {
   const timeoutOf = (proposal: SetupProposal, kind: "setup" | "tests") => proposal[kind].map((item) => (item.value as { timeoutSeconds?: number }).timeoutSeconds);

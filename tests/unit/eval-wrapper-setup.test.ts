@@ -1,7 +1,6 @@
 // L4-EVW4 (DEC 254zzz43): the wrapper inside the setup flow. The setup run's eval report is only RECORDED (it opens nothing); an eval whose results Rovara cannot read is not approved for spend until its file is on the
 // project's DEFAULT branch (found by a read, whoever put it there); from then on the eval runs THROUGH the file, and the approval of the test run is the eval spend approval, in dollars, bound to what the person saw.
 // Fakes only: the fake code host, the company's own store, the real approval gate.
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { EVAL_OUTPUT_UNREADABLE_MESSAGE, EVAL_WRAPPER_PYTHON_PATH, evalWrapperFor } from "@agentx/contracts";
 import { FakeCodeHost, FakeHostModel } from "@agentx/broker/fakes";

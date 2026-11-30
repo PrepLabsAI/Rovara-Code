@@ -50,3 +50,23 @@ describe("tables: the repository's own SQL, names and kinds only", () => {
     expect(seams.map((table) => table.name)).toEqual(["creators"]);
   });
 });
+
+describe("operations: the OpenAPI description's operations, by the host its servers name, with the shape of the example answer", () => {
+});
+
+describe("operations: the OpenAPI description's operations, by the host its servers name", () => {
+  it("reads the host and the operations of a tracked description; an operation id is the one the pools are joined by", async () => {
+    expect(openApiHostOf(OPENAPI)).toBe("api.tiktok.com");
+    expect(openApiHostOf({ servers: [{ url: "http://insecure.example.test" }, { url: "https://localhost" }, { url: "https://10.0.0.1" }] })).toBeUndefined();
+    const r = await repo({ "api/openapi.json": JSON.stringify(OPENAPI) });
+    const operations = await readOperationSeams([r.repository], r.tracked);
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({ host: "api.tiktok.com", method: "GET", path: "/user/info", id: standInOperationId("GET", "api.tiktok.com", "/user/info") });
+    // The same name joins the writer's answers to the stand-in's operation.
+    const fake = buildOpenApiFake(OPENAPI, "openapi.json");
+    if (fake.status !== "built") throw new Error("fixture");
+    const set: StandInWriterSet = { schemaVersion: 1, writer: "rovara-standin-writer/1", requestDigest: "a".repeat(64), tables: {}, answers: { [operations[0]!.id]: [{ data: { display_name: "Maya", followers: 3 } }] } };
+    expect(standInPoolRoutes("api.tiktok.com", fake, set)).toEqual([{ method: "GET", template: "/user/info", answers: [{ data: { display_name: "Maya", followers: 3 } }] }]);
+    expect(standInPoolRoutes("api.other.test", fake, set)).toEqual([]);
+  });
+});
