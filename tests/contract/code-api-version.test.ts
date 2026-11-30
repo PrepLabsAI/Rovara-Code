@@ -31,8 +31,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.11": "00a4dec7c7256479861c4f85bbb7212189f836c247a41c2973a740ee2489cca3",
   // 1.12 (SESSION-2, then WRONG-CHECK readers in the same batch: the task reads and the proof index carry the self-check revisions and per-check criteria, all optional and tolerant; one bump for the whole batch, its line recomputed before release): `environment.session.start` takes `continueOf` and `note` and answers `carried`; the run's read adds `continue`, `cost.earlierAiCents` and, per repository, `baseRevision`, `change` and `carriedFrom`; `startedFrom` gains `draft`. All additive and read tolerantly; an older Code refuses the new request members (the request is strict), so a client never starts a full run it calls Continue.
   "1.12": "9699735c9979c149b70fa7733744b6c7c1af22795a4466158092c7a912ae90f5",
-  // 1.13 (SECRETS): the rows `secrets.read`, `secrets.save` and `secrets.delete` (a project's secrets: names and status, never a value), the optional install-line member `secrets` (the names a person-written line may be given), the capability row `project.secrets.write` and the audit actions `project_secret.*`, appended. Code first: an older client never calls the rows.
-  "1.13": "PLACEHOLDER",
+  // 1.13 (SECRETS, one bump after SESSION-2's 1.12): the rows `secrets.read`, `secrets.save` and `secrets.delete` (a project's secrets: names and status, never a value), the optional install-line member `secrets` (the names a person-written line may be given), the capability row `project.secrets.write` and the audit actions `project_secret.*`, appended. Code first: an older client never calls the rows.
+  "1.13": "16903784de7395fa22c211af274239d971368b4c12358d93fc7191f3583d3457",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
