@@ -332,6 +332,7 @@ describe("the open phase refuses to open while a container that is not the Get r
     const listed = await listSandboxNetworkMembers(docker, "rovara-snet");
     expect(calls[0]).toEqual(expect.arrayContaining(["--filter", "network=rovara-snet"]));
     expect(listed.map((entry) => [entry.name, entry.task, entry.createdMs])).toEqual([["rovara-egw", "", Date.parse("2026-11-30T10:00:00Z")], ["devcontainer-x", "", Date.parse("2026-11-30T11:00:00Z")], ["agentx-task-y", "abc", undefined]]);
-    await expect(listSandboxNetworkMembers({ async run() { return { exitCode: 1, stdout: "", stderr: "no" }; } } as never, "rovara-snet")).rejects.toThrow();
+    const failing = { async run() { return { exitCode: 1, stdout: "", stderr: "no" }; } };
+    await expect(listSandboxNetworkMembers(failing as never, "rovara-snet")).rejects.toThrow();
   });
 });

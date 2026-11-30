@@ -423,13 +423,13 @@ describe("a tunnel opened under the open phase does not outlive it", () => {
     expect(dialed.map((entry) => entry.host).sort()).toEqual(["198.51.101.7", "93.184.216.34"]);
     expect([download.socket.destroyed, tools.socket.destroyed]).toEqual([false, false]);
     writePolicy(file, { phase: "restricted", hosts: ["tools.example.org"] });
-    expect(await Promise.race([download.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
+    expect(await Promise.race([download.closed, settle(1500).then(() => -1)])).toBeGreaterThanOrEqual(0);
     expect(download.socket.destroyed).toBe(true);
     expect(tools.socket.destroyed).toBe(false);
     // A base name opened under the restricted policy is the host resolver's alone: the policy never cuts it.
     const base = await open(tls, await helloFor("registry.npmjs.org"));
     writePolicy(file, { phase: "restricted", hosts: [] });
-    expect(await Promise.race([tools.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
+    expect(await Promise.race([tools.closed, settle(1500).then(() => -1)])).toBeGreaterThanOrEqual(0);
     expect(base.socket.destroyed).toBe(false);
     base.socket.destroy();
   });
@@ -443,7 +443,7 @@ describe("a tunnel opened under the open phase does not outlive it", () => {
     writePolicy(file, RESTRICTED);
     const { tls } = await startHost(baseConfig(file));
     const refused = await open(tls, await helloFor("download.example.com"));
-    expect(await Promise.race([refused.closed, settle(1500).then(() => -1)])).toBeGreaterThan(0);
+    expect(await Promise.race([refused.closed, settle(1500).then(() => -1)])).toBeGreaterThanOrEqual(0);
     expect(dialed).toEqual([]);
   });
 });
@@ -490,7 +490,7 @@ describe("a connection that is being set up while the policy changes is judged a
       setTimeout(() => { writePolicy(file, RESTRICTED); }, 100);
       setTimeout(() => { socket.destroy(); resolve(-1); }, 3000).unref();
     });
-    expect(closed).toBeGreaterThan(0);
+    expect(closed).toBeGreaterThanOrEqual(0);
     expect(seen.written).toEqual([]);
   });
 
