@@ -22,6 +22,7 @@ const ROWS: Array<[string, string, string]> = [
   ["POST", `${P}/environment/session`, "start"],
   ["GET", `${P}/environment/session?task=t1`, "read"],
   ["POST", `${P}/environment/session/stop`, "stop"],
+  ["POST", `${P}/environment/session/skip`, "skip"],
   ["GET", `${P}/environment/session/journal?task=t1&after=7`, "journal"],
 ];
 

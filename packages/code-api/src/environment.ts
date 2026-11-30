@@ -7,6 +7,7 @@
 // Readers are tolerant (unknown members pass through, an unknown source reads as `unknown`, an unknown check kind is dropped, no length cap is enforced on read); the save request is strict about what it accepts.
 // This package imports nothing of Code's: the fixed words below are the ones Code and a client both say.
 import { z } from "zod";
+import { PendingSchema } from "./package-key-words.js";
 
 /** The most lines and checks one repository's record holds, and the longest line (a save above them is refused; a stored record is read whatever its size). */
 export const ENVIRONMENT_LIMITS = { install: 64, checks: 32, lineChars: 1024, labelChars: 80 } as const;
@@ -106,6 +107,8 @@ export const EnvironmentRepoViewSchema = z.object({
   state: z.enum(ENVIRONMENT_STATES).catch("unreadable"),
   words: z.string().optional(),
   current: EnvironmentRevisionSchema.optional(),
+  /** What the repository waits for, from the project's last Get ready run (a package token), with the person's skip. Absent when nothing is pending or on an older Code. */
+  pending: z.array(PendingSchema).optional().catch(undefined),
 }).passthrough();
 export const EnvironmentViewSchema = z.object({ repos: z.array(EnvironmentRepoViewSchema) }).passthrough();
 export type EnvironmentView = z.infer<typeof EnvironmentViewSchema>;

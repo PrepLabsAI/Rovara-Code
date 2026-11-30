@@ -183,11 +183,11 @@ describe("the knowledge routes at the developer router", () => {
     const taskShareMode = "POST /v1/dev/tasks/{taskId}/share-mode full";
     expect(all.filter((row) => row === taskShareMode)).toEqual([taskShareMode]);
     // ENVREC + SCAN + SESSION-1 (rule D): the seven Environment rows (read, the free scan, the four Get ready session rows and save) are additive, full access only; removing exactly those rows gives back the pins below.
-    const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full", "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "GET /v1/dev/projects/{project}/environment/session/journal full", "PUT /v1/dev/projects/{project}/environment/{repo} full"];
+    const environmentRows = ["GET /v1/dev/projects/{project}/environment full", "GET /v1/dev/projects/{project}/environment/scan full", "POST /v1/dev/projects/{project}/environment/session full", "GET /v1/dev/projects/{project}/environment/session full", "POST /v1/dev/projects/{project}/environment/session/stop full", "POST /v1/dev/projects/{project}/environment/session/skip full", "GET /v1/dev/projects/{project}/environment/session/journal full", "PUT /v1/dev/projects/{project}/environment/{repo} full"];
     expect(all.filter((row) => environmentRows.includes(row))).toEqual(environmentRows);
     const withPreview = all.filter((row) => !added.includes(row) && !environmentRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 31);
+    expect(others).toHaveLength(DEV_ROUTES.length - 32);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);

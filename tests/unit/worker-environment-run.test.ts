@@ -348,7 +348,16 @@ describe("the typed tools", () => {
 // PILOT-FIXES (B): the company's package token reaches an install only through the preparation's own step (private-install.ts); Get ready's lines then run offline from its cache. A repository that installs from GitHub
 // Packages when the company stored no token says so in plain words and the AI is not used for it.
 describe("a private package and the company's package token", () => {
-  const withNpmrc = async (w: Awaited<ReturnType<typeof world>>) => { await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n"); };
+  // The shape that decides before any install: the scope is routed in .npmrc AND the lockfile resolves a package from GitHub Packages.
+  const withNpmrc = async (w: Awaited<ReturnType<typeof world>>) => {
+    await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n");
+    await writeFile(join(w.rootPath, "repo", "web", "package-lock.json"), JSON.stringify({ packages: { "node_modules/@acme/lib": { resolved: "https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc" } } }));
+  };
+  // A repository that only PUBLISHES to GitHub Packages: the scope is in .npmrc, every locked package is public.
+  const withPublishOnlyNpmrc = async (w: Awaited<ReturnType<typeof world>>) => {
+    await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n");
+    await writeFile(join(w.rootPath, "repo", "web", "package-lock.json"), JSON.stringify({ packages: { "node_modules/left-pad": { resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz" } } }));
+  };
   const failing = ({ command }: { command: string }) => (command === "npm ci" ? 1 : 0);
   const MISSING_WORDS = packageKeyWords("missing", "GitHub Packages", ["@acme"]);
   const REFUSED_WORDS = packageKeyWords("refused", "GitHub Packages", ["@acme"]);
@@ -375,6 +384,32 @@ describe("a private package and the company's package token", () => {
     await runEnvironmentSession(w.input);
     expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", asks: [{ kind: "token", detail: "missing" }] });
     expect(execs(w)).toEqual([]);
+  });
+  it("a repository that only PUBLISHES to GitHub Packages (scope in .npmrc, a lockfile of public packages) installs normally, with no token: it is never marked untested", async () => {
+    const w = await world({ repos: ["web"] });
+    await withPublishOnlyNpmrc(w);
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "ok", verified: true });
+    expect(w.rows()[0]!["reason"]).not.toBe("needs_token");
+    expect(execs(w).some((entry) => entry.includes("npm ci"))).toBe(true);
+  });
+  it("a repository whose only sign is .npmrc still goes through ONE install: a 401 there is the token answer, from the output", async () => {
+    const w = await world({ withAi: true, exit: failing, tail: "npm ERR! code E401\nnpm ERR! 401 Unauthorized - GET https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc" });
+    await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n");
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", aiCents: 0, asks: [{ kind: "token", host: "npm.pkg.github.com", detail: "missing" }] });
+    expect(execs(w).filter((entry) => entry.includes("npm ci"))).toHaveLength(1);
+    expect(w.prompts()).toBe(0);
+  });
+  it("a stored token that was never TRIED here (the install step refused the repository, e.g. pnpm) is never called refused: the words say it could not be used", async () => {
+    const w = await world({ withAi: true, exit: failing, tail: "ERR_PNPM_FETCH_401 GET https://npm.pkg.github.com/@acme%2flib: Unauthorized - 401", privateInstall: [{ repo: "web", outcome: "refused_manager_not_in_image" }] });
+    await writeFile(join(w.rootPath, "repo", "web", ".npmrc"), "@acme:registry=https://npm.pkg.github.com/\n");
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "needs_you", reason: "needs_token", aiCents: 0, asks: [{ kind: "token", host: "npm.pkg.github.com", detail: "unused" }] });
+    const why = (w.rows()[0]!["asks"] as Array<{ why: string }>)[0]!.why;
+    expect(why).not.toContain("not accepted");
+    expect(why).toContain("could not use the stored package token");
+    expect(RepoResultBodySchema.safeParse(w.rows()[0]).success).toBe(true);
   });
   it("one repository waiting for a token does not stop the others: they finish, the run ends done", async () => {
     const w = await world({ repos: ["web", "api"] });
@@ -408,7 +443,7 @@ describe("a private package and the company's package token", () => {
   });
   it("the words a repository says for a missing or a refused package token pass the redactor and the broker's strict row schema (a row with redacted words was refused whole, and the repository read \"not started\")", async () => {
     const longScopes = Array.from({ length: 8 }, (_, index) => `@${"s".repeat(60)}${String(index)}`);
-    for (const words of [MISSING_WORDS, REFUSED_WORDS, ROW_REFUSED_NOTE, packageKeyWords("missing", "npm.example.org", []), packageKeyWords("refused", "GitHub Packages", longScopes)]) { expect(redactText(words)).toBe(words); expect(words.length).toBeLessThanOrEqual(400); }
+    for (const words of [MISSING_WORDS, REFUSED_WORDS, ROW_REFUSED_NOTE, packageKeyWords("missing", "npm.example.org", []), packageKeyWords("refused", "GitHub Packages", longScopes)]) { expect(redactText(words)).toBe(words); expect(words.length).toBeLessThanOrEqual(300); }
     // The very row the run sends, parsed by the broker's schema.
     const w = await world({ exit: failing });
     await withNpmrc(w);

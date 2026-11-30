@@ -4,6 +4,7 @@
 // This package imports nothing of Code's.
 import { z } from "zod";
 import { EnvironmentCheckSchema, EnvironmentLineSchema, EnvironmentNoTestsSchema } from "./environment.js";
+import { PendingSchema, SESSION_PACKAGE_KEY_DETAILS, packageKeyWords, packageRegistryName } from "./package-key-words.js";
 
 /** How a repository's part of the run ended. */
 export const SESSION_OUTCOMES = ["ok", "limits", "needs_you", "failed"] as const;
@@ -66,28 +67,12 @@ export const SESSION_HEADLINES = {
   needsToken: (count: number) => `${count} ${count === 1 ? "needs" : "need"} a package token, so tasks can start now and will read and edit ${count === 1 ? "it" : "them"}, never test ${count === 1 ? "it" : "them"}.`,
 } as const;
 
-/** A package token a repository needs and the company has not given (`missing`) or the registry did not accept (`refused`). Fixed words: the registry's name and scope names are the only variable parts (PACKAGE-KEY-WIRING). */
-export const SESSION_PACKAGE_KEY_DETAILS = ["missing", "refused"] as const;
-const SCOPES_NAMED = 2;
-/** The registry's plain name for the words; any other host is named as it is. */
-export const packageRegistryName = (host: string | undefined): string => (host === "npm.pkg.github.com" ? "GitHub Packages" : host ?? "a private registry");
-export function packageKeyWords(detail: (typeof SESSION_PACKAGE_KEY_DETAILS)[number], registry: string, scopes: readonly string[]): string {
-  const named = scopes.length === 0 ? "private packages" : `${scopes.slice(0, SCOPES_NAMED).join(", ")}${scopes.length > SCOPES_NAMED ? ` and ${scopes.length - SCOPES_NAMED} more` : ""}`;
-  // Never "token:" (the redactor reads "token: <word>" as a credential and the broker would refuse the whole row): the registry follows "for".
-  return detail === "refused"
-    ? `The package token for ${named} (${registry}) was not accepted: it may be wrong, expired or too narrow. Check it at Admin, Connections, Private packages. Read and edit only until then.`
-    : `Read and edit only: needs a package token for ${named} (${registry}). Add one at Admin, Connections, Private packages.`;
-}
-
-const Ask = z.object({ kind: z.enum(SESSION_ASK_KINDS).catch("choice"), name: z.string().max(200).optional(), host: z.string().max(300).optional(), why: z.string().max(400).optional() }).passthrough();
+const Ask = z.object({
+  kind: z.enum(SESSION_ASK_KINDS).catch("choice"), name: z.string().max(200).optional(), host: z.string().max(300).optional(), why: z.string().max(400).optional(),
+  /** A package-token ask made by the run's own check: the npm scopes routed to the registry, and whether the token is missing, refused, or stored but not usable here. */
+  scopes: z.array(z.string().max(100)).max(8).optional().catch(undefined), detail: z.enum(SESSION_PACKAGE_KEY_DETAILS).optional().catch(undefined),
+}).passthrough();
 export type SessionAsk = z.infer<typeof Ask>;
-/**
- * A package-token ask carries two more members, served additively and NOT declared in the row's schema yet (the schema is tolerant: a client reads unknown members as they are; declaring them is a Code API minor bump, decided
- * with the next declared change): `scopes` (the npm scopes routed to the registry) and `detail` (`missing` or `refused`).
- */
-export interface PackageKeyAsk { scopes?: readonly string[] | undefined; detail?: (typeof SESSION_PACKAGE_KEY_DETAILS)[number] | undefined }
-const packageKeyOf = (ask: SessionAsk): PackageKeyAsk => ask as PackageKeyAsk;
-
 export const SessionReadinessSchema = z.object({ key: z.enum(SESSION_READINESS_KEYS).catch("not_started"), words: z.string(), detail: z.string() }).passthrough();
 export type SessionReadiness = z.infer<typeof SessionReadinessSchema>;
 
@@ -107,6 +92,8 @@ export const SessionRepoSchema = z.object({
   /** The earlier run this row was kept from (Continue): the repository was not run again. */
   carriedFrom: z.string().max(100).optional().catch(undefined),
   asks: z.array(Ask).default([]),
+  /** What the repository waits for (a package token), with the person's skip. Derived from the row; absent when nothing is pending. */
+  pending: z.array(PendingSchema).default([]),
   notes: z.array(z.string()).default([]),
   aiCents: z.number().int().min(0).default(0),
 }).passthrough();
@@ -115,9 +102,10 @@ export type SessionRepo = z.infer<typeof SessionRepoSchema>;
 export const SessionSummarySchema = z.object({
   ready: z.number().int().min(0), worksWithLimits: z.number().int().min(0), needsYou: z.number().int().min(0), failed: z.number().int().min(0), notStarted: z.number().int().min(0), gettingReady: z.number().int().min(0),
   total: z.number().int().min(0), headline: z.string(),
+  /** How many repositories wait only for a package token (read and edited, never tested). */
+  needsToken: z.number().int().min(0).optional().catch(undefined),
 }).passthrough();
-/** `needsToken` (how many repositories wait only for a package token) is served additively and is not declared in the schema yet (see PackageKeyAsk). */
-export type SessionSummary = z.infer<typeof SessionSummarySchema> & { needsToken?: number };
+export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 
 /** One repository's proof, in numbers and fixed words: what ran, what passed, and whether it was checked on a clean copy ("checked on a clean copy", never "fresh machine"). */
 export const SessionValidationSchema = z.object({
@@ -170,6 +158,8 @@ export type EnvironmentRunView = z.infer<typeof EnvironmentRunViewSchema>;
 export const EnvironmentSessionStartRequestSchema = z.object({
   requestId: z.string().uuid(), repos: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u)).min(1).max(32).optional(),
   continueOf: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u).optional(), note: z.string().min(1).max(500).optional(),
+  /** With `continueOf` and `repos`: run ONLY the named repositories (Try again for one repository). Every other repository of the earlier run is kept as its row stands, whatever its state. Without it `repos` means "these always run" and Continue still runs every other repository that is not finished. */
+  only: z.literal(true).optional(),
 }).strict();
 export type EnvironmentSessionStartRequest = z.infer<typeof EnvironmentSessionStartRequestSchema>;
 export const EnvironmentSessionStartedSchema = z.object({
@@ -179,6 +169,10 @@ export const EnvironmentSessionStartedSchema = z.object({
 }).passthrough();
 export type EnvironmentSessionStarted = z.infer<typeof EnvironmentSessionStartedSchema>;
 export const EnvironmentSessionStopRequestSchema = z.object({ requestId: z.string().uuid() }).strict();
+/** `POST .../environment/session/skip`: the person chose to go on without a package token for one repository (`skipped: true`) or took that back (`false`). Kept per project and repository, for the run whose row says the repository waits for a token: a later run's row replaces it. */
+export const EnvironmentSessionSkipRequestSchema = z.object({ repo: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u), skipped: z.boolean() }).strict();
+export type EnvironmentSessionSkipRequest = z.infer<typeof EnvironmentSessionSkipRequestSchema>;
+export const EnvironmentSessionSkippedSchema = z.object({ repo: z.string(), skipped: z.boolean() }).passthrough();
 
 /** The commands the run ran, in order (the read-only Terminal): redacted, each with the last 4 KiB of its output. */
 export const EnvironmentSessionJournalSchema = z.object({
@@ -243,7 +237,7 @@ function actionOf(repo: ReportRepo): z.infer<typeof SessionActionSchema> | undef
   const key = repo.readiness.key;
   if (key === "ready") return repo.change === "same_as_saved" ? undefined : act("save", SESSION_FIX_WORDS.save);
   const ask = repo.asks[0];
-  if (ask !== undefined) return act("ask", ask.kind === "token" && packageKeyOf(ask).detail !== undefined ? packageKeyWords(packageKeyOf(ask).detail!, packageRegistryName(ask.host), packageKeyOf(ask).scopes ?? []) : SESSION_ASK_WORDS[ask.kind]);
+  if (ask !== undefined) return act("ask", ask.kind === "token" && ask.detail !== undefined ? packageKeyWords(ask.detail, packageRegistryName(ask.host), ask.scopes ?? []) : SESSION_ASK_WORDS[ask.kind]);
   if (repo.reason === "needs_code_change") return act("code_change", SESSION_FIX_WORDS.code_change);
   if (repo.reason === "ai_not_set_up") return act("continue", SESSION_FIX_WORDS.ai);
   if (key === "not_started" || key === "getting_ready" || repo.reason === "run_budget_used") return act("continue", SESSION_FIX_WORDS.continue);
@@ -298,7 +292,7 @@ export const ENVIRONMENT_SESSION_EXAMPLE: EnvironmentRunView = {
   todos: [{ id: "scan", label: "Read each repository's own files and CI", state: "done" }, { id: "install:api", label: "Run the install lines of api", state: "done" }, { id: "verify:api", label: "Check api on a clean copy", state: "done" }, { id: "report", label: "Report what is ready", state: "done" }],
   repos: [{
     repo: "api", commit: "a".repeat(40), startedFrom: "scan", readiness: { key: "ready", words: SESSION_WORDS.ready.words, detail: SESSION_WORDS.ready.detail }, outcome: "ok", verified: true,
-    draft: { install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json" } }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "scan", detector: "node", file: "package.json" } }] }, asks: [], notes: [], aiCents: 0,
+    draft: { install: [{ text: "npm ci", source: { kind: "scan", detector: "node", file: "package-lock.json" } }], checks: [{ id: "unit", label: "Unit tests", text: "npm test", kind: "test", source: { kind: "scan", detector: "node", file: "package.json" } }] }, asks: [], pending: [], notes: [], aiCents: 0,
   }],
   promptLocations: [], summary: { ready: 1, worksWithLimits: 0, needsYou: 0, failed: 0, notStarted: 0, gettingReady: 0, total: 1, headline: SESSION_HEADLINES.all(1) },
   report: { headline: SESSION_HEADLINES.all(1), validation: [{ repo: "api", install: "passed", checks: { passed: 0, failed: 0, slow: 0, notRun: 1, total: 1 }, cleanCopy: "checked", sources: "2 found in the repository's files" }], actionRequired: [{ repo: "api", fix: "save", words: SESSION_FIX_WORDS.save }] },

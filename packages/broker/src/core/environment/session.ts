@@ -27,6 +27,7 @@ import { environmentRepositoriesOf, readEnvironment, type EnvironmentRead } from
 import { baseRecordOf, changeOf, earlierLinesOf, sourceOf, startLinesOf, type LineSource, type SourceBasis, type StartLines } from "./session-lines.js";
 import { earlierRowsOf, ownSpendOf, planCarry, type Carried } from "./session-carry.js";
 import { readLocations } from "./session-locations.js";
+import { pendingOf, readSkips } from "./session-skip.js";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
 
 /** The limits a session runs with: fixed numbers, not a setting. The run's AI total is `SESSION_BUDGET_CENTS.run` (the worker holds each repository to `repo`). */
@@ -111,10 +112,11 @@ export const cleanNote = (text: string): string => [...redactText(text).replace(
 interface RunPlan { descriptor: Pick<Descriptor, "repos"> & Partial<Pick<Descriptor, "continueOf" | "carried" | "earlierAiCents" | "note">>; carried: Carried[] }
 
 /** What the run covers and where each repository starts from: all code repositories (or the ones named) pinned at their heads; for a Continue, the ones the earlier run proved are kept and only the rest are run. */
-async function planRun(deps: EnvironmentSessionDeps, project: string, stored: unknown, body: { repos?: string[] | undefined; continueOf?: string | undefined; note?: string | undefined }, lastTaskId: string | undefined): Promise<RunPlan> {
+async function planRun(deps: EnvironmentSessionDeps, project: string, stored: unknown, body: { repos?: string[] | undefined; continueOf?: string | undefined; note?: string | undefined; only?: true | undefined }, lastTaskId: string | undefined): Promise<RunPlan> {
   const repositories = environmentRepositoriesOf(stored);
   const named = body.repos === undefined ? undefined : new Set(body.repos);
   if (repositories.length === 0 || (named !== undefined && (named.size === 0 || [...named].some((name) => !repositories.some((repository) => repository.name === name))))) throw agentXError("CONFIG_INVALID", "repos: name repositories of this project");
+  if (body.only === true && (named === undefined || body.continueOf === undefined)) throw agentXError("CONFIG_INVALID", "only: needs continueOf and the repositories to run in repos");
   const image = await deps.image?.();
   const note = noteOf(deps, body.note);
   const now = await standingOfRepositories(deps, project, repositories.filter((entry) => body.continueOf !== undefined || named === undefined || named.has(entry.name)));
@@ -122,9 +124,10 @@ async function planRun(deps: EnvironmentSessionDeps, project: string, stored: un
   if (body.continueOf === undefined) return { descriptor: { repos: [...now].map(([repo, entry]) => pinOf(repo, entry.head, entry.saved, undefined)), ...common }, carried: [] };
   const earlier = await lastRunOf(deps, project, body.continueOf, lastTaskId);
   const rows = await earlierRowsOf(deps.store, { orgId: deps.companyId, project, taskId: body.continueOf });
-  const carried = planCarry({ repositories: [...now].map(([repo, entry]) => ({ repo, head: entry.head, revision: entry.saved.revision?.revision ?? 0 })), earlier: { taskId: body.continueOf, rows }, forced: named ?? new Set(), image });
+  // `only` (Try again for named repositories): the named ones run, every other repository is kept as its row stands, whatever its state; one that cannot be kept (no row, or past the copy bounds) is left out of the run, never run.
+  const carried = planCarry({ repositories: [...now].map(([repo, entry]) => ({ repo, head: entry.head, revision: entry.saved.revision?.revision ?? 0 })), earlier: { taskId: body.continueOf, rows }, forced: named ?? new Set(), image, ...(body.only === true ? { keep: "any" as const } : {}) });
   const kept = new Set(carried.map((entry) => entry.repo));
-  const toRun = [...now].filter(([repo]) => !kept.has(repo));
+  const toRun = [...now].filter(([repo]) => (body.only === true ? named!.has(repo) : !kept.has(repo)));
   if (toRun.length === 0) throw agentXError("CONFIG_INVALID", NOTHING_TO_CONTINUE);
   return {
     carried,
@@ -240,7 +243,8 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
   const run = task.environmentRun;
   // The repositories kept from an earlier run come first (their copies are rows of this run), then the ones this run works on.
   const entries = [...(run.carried ?? []).map((entry) => ({ repo: entry.repo, commit: entry.commit, startedFrom: "scan" as const, carried: true })), ...run.repos.map((entry) => ({ ...entry, carried: false }))];
-  const repos: SessionRepo[] = entries.map((entry) => repoView(entry, rows.get(entry.repo), running));
+  const skips = await readSkips(deps.store, orgId, project).catch(() => new Map<string, string>());
+  const repos: SessionRepo[] = entries.map((entry) => repoView(entry, rows.get(entry.repo), running, pendingOf(rows.get(entry.repo) as Record<string, unknown> | undefined, id, skips)));
   const own = [...rows.values()].filter((row) => row.carriedFrom === undefined);
   const aiCents = own.reduce((sum, row) => sum + row.aiCents, 0);
   const todos = todosOf({ status: standing.status, repos: entries.map((entry) => ({ repo: entry.repo, hasRow: rows.has(entry.repo), fixed: !entry.carried && (rows.get(entry.repo)?.aiCents ?? 0) > 0, carried: entry.carried })) });
@@ -256,7 +260,7 @@ export async function readEnvironmentSession(deps: EnvironmentSessionDeps, proje
 const reportPart = (report: ReturnType<typeof reportOf>): { report?: NonNullable<ReturnType<typeof reportOf>> } => (report === undefined ? {} : { report });
 
 /** One repository of the run as the view shows it: its pin, its readiness and, once it has a row, the draft and what the row was made against. */
-function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean): SessionRepo {
+function repoView(entry: { repo: string; commit?: string | undefined; startedFrom: RepoPin["startedFrom"]; carried: boolean }, row: Row | undefined, running: boolean, pending: SessionRepo["pending"]): SessionRepo {
   return {
     repo: entry.repo, commit: entry.commit, startedFrom: row?.startedFrom ?? entry.startedFrom, readiness: repoReadiness({ row, running }),
     ...(row === undefined ? {} : {
@@ -264,7 +268,7 @@ function repoView(entry: { repo: string; commit?: string | undefined; startedFro
       draft: { install: row.install, checks: row.checks, ...(row.noAutomatedTests === undefined ? {} : { noAutomatedTests: row.noAutomatedTests }) },
       ...(row.baseRevision === undefined ? {} : { baseRevision: row.baseRevision }), ...(row.change === undefined ? {} : { change: row.change }), ...(row.carriedFrom === undefined ? {} : { carriedFrom: row.carriedFrom }),
     }),
-    asks: (row?.asks ?? []) as SessionRepo["asks"], notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
+    asks: (row?.asks ?? []) as SessionRepo["asks"], pending, notes: row?.notes ?? [], aiCents: row?.aiCents ?? 0,
   } as SessionRepo;
 }
 
@@ -309,12 +313,23 @@ const ReportedCheck = z.object({
 const unredacted = (text: string): boolean => redactText(text) === text;
 const ReportedAsk = z.object({
   kind: z.enum(SESSION_ASK_KINDS), name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,99}$/u).refine(unredacted).optional(), host: z.string().max(253).regex(/^[a-z0-9.-]+$/iu).optional(),
-  why: z.string().max(400).refine(unredacted).optional(),
-  /** A package-token ask made by the worker's own check (additive): the npm scopes routed to the registry, and whether a token is missing or the registry refused it. */
+  // A package-token ask (`detail` set) has its words rewritten from its members below, so the worker's `why` is read for its size only: one the redactor would change must not refuse the whole row.
+  why: z.string().max(400).optional(),
+  /** A package-token ask made by the worker's own check (additive): the npm scopes routed to the registry, and whether a token is missing, refused or stored but not usable here. */
   scopes: z.array(z.string().regex(/^@[a-z0-9][a-z0-9._-]{0,63}$/u)).max(8).optional(), detail: z.enum(SESSION_PACKAGE_KEY_DETAILS).optional(),
-}).strict();
-/** A package-token ask the worker's own check made says its words in the broker's table, never the worker's. */
-const askOf = (ask: RepoResultBody["asks"][number]): RepoResultBody["asks"][number] => (ask.kind === "token" && ask.detail !== undefined ? { ...ask, why: packageKeyWords(ask.detail, packageRegistryName(ask.host), ask.scopes ?? []) } : ask);
+}).strict().refine((ask) => ask.detail !== undefined || ask.why === undefined || unredacted(ask.why), "why: words the redactor would change");
+/**
+ * A package-token ask the worker's own check made says its words in the broker's table, never the worker's. A scope or host the redactor would change reads like a value: it is left out of the words and the members,
+ * so the row is stored (the asker's wrong guess never makes a repository read "could not record").
+ */
+export function askOf(ask: RepoResultBody["asks"][number]): RepoResultBody["asks"][number] {
+  if (ask.kind !== "token" || ask.detail === undefined) return ask;
+  const scopes = (ask.scopes ?? []).filter(unredacted);
+  const host = ask.host !== undefined && unredacted(ask.host) ? ask.host : undefined;
+  const { host: _host, scopes: _scopes, ...rest } = ask;
+  void _host; void _scopes;
+  return { ...rest, ...(host === undefined ? {} : { host }), scopes, why: packageKeyWords(ask.detail, packageRegistryName(host), scopes) };
+}
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),

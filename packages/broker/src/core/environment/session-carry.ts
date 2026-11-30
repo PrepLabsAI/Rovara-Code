@@ -30,6 +30,8 @@ export interface CarryInput {
   forced: ReadonlySet<string>;
   /** The image workers run on now. Undefined: not known, so nothing is kept (fail closed). */
   image: string | undefined;
+  /** `proved` (the default; Continue): a row is kept only when it was proved at the same commit, revision and image. `any` (Try again for the named repositories only): every repository not named is kept as its row stands, whatever its state; only one with no row is left out. */
+  keep?: "proved" | "any";
 }
 
 const keeps = (row: Record<string, unknown> | undefined, now: CarryInput["repositories"][number], image: string | undefined): row is Record<string, unknown> =>
@@ -42,12 +44,13 @@ export function planCarry(input: CarryInput): Carried[] {
   let bytes = 0;
   for (const now of input.repositories) {
     const row = input.earlier.rows.get(now.repo);
-    if (input.forced.has(now.repo) || !keeps(row, now, input.image) || carried.length >= CARRY_MAX_ROWS) continue;
+    const kept = input.keep === "any" ? row !== undefined : keeps(row, now, input.image);
+    if (input.forced.has(now.repo) || !kept || row === undefined || carried.length >= CARRY_MAX_ROWS) continue;
     const size = Buffer.byteLength(JSON.stringify(row), "utf8");
     if (bytes + size > CARRY_MAX_BYTES) continue;
     bytes += size;
     // A row kept before keeps its first run as its source: "Kept from the earlier run" always names where the proof was made.
-    carried.push({ repo: now.repo, commit: now.head, from: typeof row["carriedFrom"] === "string" ? row["carriedFrom"] : input.earlier.taskId, row });
+    carried.push({ repo: now.repo, commit: input.keep === "any" && typeof row["commit"] === "string" ? row["commit"] : now.head, from: typeof row["carriedFrom"] === "string" ? row["carriedFrom"] : input.earlier.taskId, row });
   }
   return carried;
 }
