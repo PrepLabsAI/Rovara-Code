@@ -15,6 +15,8 @@ import {
   submitWorkflowReview,
   recordExpectedWorkflowPullRequests,
   registerWorkflowPullRequest,
+  repositoriesNeedingPullRequest,
+  candidateRepositoryChanged,
   observeWorkflowPullRequest,
   WorkflowSnapshotSchema,
   WorkflowReviewReportSchema,
@@ -370,6 +372,61 @@ describe("native task workflow contracts", () => {
     expect(oneMerged).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
     const allMerged = observeWorkflowPullRequest(oneMerged, { repositoryId: "payments-ui", number: 12, candidateDigest: candidate.digest, state: "MERGED", source: "GITHUB_API", observedAt: "2026-10-05T12:07:00.000Z" }, "2026-10-05T12:07:00.000Z");
     expect(allMerged).toMatchObject({ stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
+  });
+
+  describe("repositories the task left as they were need no pull request", () => {
+    const base = (n: number) => String(n).repeat(40);
+    /** A candidate of `count` repositories where the first `changed` have new code and the rest are exactly their base commit. */
+    function readyWorkflow(count: number, changed: number) {
+      const candidate = createCandidateManifest(Array.from({ length: count }, (_, index) => ({
+        repositoryId: `repo-${String(index)}`, commitSha: index < changed ? "c".repeat(40) : base(index + 1), treeSha: String(index + 1).repeat(40), baseCommitSha: base(index + 1),
+      })));
+      const workflow = {
+        ...createWorkflowSnapshot({ taskId, ownerId, now: "2026-10-05T12:00:00.000Z" }),
+        stage: "PULL_REQUEST" as const, state: "READY" as const, candidate,
+        verification: { candidateDigest: candidate.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: "2026-10-05T12:01:00.000Z", results: [{ checkId: "unit", status: "PASS" as const }] },
+        reviews: ["CRITIC" as const, "SECURITY" as const].map((role, index) => ({ operationId: "11111111-1111-4111-8111-111111111111", candidateDigest: candidate.digest, role, provider: "scripted", version: "1", status: "PASS" as const, findings: [], readOnly: true as const, recordedAt: `2026-10-05T12:0${String(2 + index)}:00.000Z` })),
+      };
+      const open = (current: ReturnType<typeof registerWorkflowPullRequest>, index: number) => registerWorkflowPullRequest(current, {
+        repositoryId: `repo-${String(index)}`, number: 10 + index, url: `https://github.com/acme/repo-${String(index)}/pull/${String(10 + index)}`, headSha: "d".repeat(40), candidateDigest: candidate.digest, required: true,
+      }, "2026-10-05T12:04:00.000Z");
+      return { workflow, open, candidate };
+    }
+
+    it.each([2, 4])("waits for the merge after the one changed repository of %i has its pull request", (count) => {
+      const { workflow, open } = readyWorkflow(count, 1);
+      const done = open(workflow, 0);
+      expect(done).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+      expect(done.pullRequests).toHaveLength(1);
+      expect(WorkflowSnapshotSchema.safeParse(done).success).toBe(true);
+    });
+
+    it.each([2, 4])("waits for the merge of the one pull request in a %i-repository project", (count) => {
+      const { workflow, open } = readyWorkflow(count, 1);
+      const merged = observeWorkflowPullRequest(open(workflow, 0), { repositoryId: "repo-0", number: 10, candidateDigest: workflow.candidate.digest, state: "MERGED", source: "GITHUB_API", observedAt: "2026-10-05T12:06:00.000Z" }, "2026-10-05T12:06:00.000Z");
+      expect(merged).toMatchObject({ stage: "MERGED", state: "COMPLETE", outcome: "MERGED" });
+    });
+
+    it("still wants a pull request for each of two changed repositories", () => {
+      const { workflow, open } = readyWorkflow(4, 2);
+      const first = open(workflow, 0);
+      expect(first).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+      expect(open(first, 1)).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    });
+
+    it("handles a candidate that changed nothing as before: every repository wants its pull request", () => {
+      const { workflow, open, candidate } = readyWorkflow(2, 0);
+      expect(repositoriesNeedingPullRequest(candidate.repositories)).toHaveLength(2);
+      const first = open(workflow, 0);
+      expect(first).toMatchObject({ stage: "PULL_REQUEST", state: "READY" });
+      expect(open(first, 1)).toMatchObject({ stage: "WAIT_FOR_MERGE", state: "WAITING" });
+    });
+
+    it("counts a repository with no recorded base as changed", () => {
+      expect(candidateRepositoryChanged({ commitSha: "a".repeat(40) })).toBe(true);
+      expect(candidateRepositoryChanged({ commitSha: "a".repeat(40), baseCommitSha: "a".repeat(40) })).toBe(false);
+      expect(candidateRepositoryChanged({ commitSha: "a".repeat(40), baseCommitSha: "b".repeat(40) })).toBe(true);
+    });
   });
 
   it("rejects persisted PR-ready or merged stages without their required evidence", () => {

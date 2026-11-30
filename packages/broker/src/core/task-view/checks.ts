@@ -8,7 +8,7 @@
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
 import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, blockingFindings, failureCauseWords, findingAccepted, findingBlocks, notChangingReference, workflowSelectedChecks,
+  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, blockingFindings, failureCauseWords, findingAccepted, findingBlocks, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
   type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
@@ -114,7 +114,7 @@ function verifiedOf(workflow: WorkflowSnapshot): Verified {
   if (verification === undefined) return { kind: "none" };
   const digest = workflow.candidate?.digest;
   if (digest === undefined || verification.candidateDigest !== digest) return { kind: "stale", at: verification.recordedAt };
-  const repositories = workflow.candidate?.repositories ?? [];
+  const repositories = repositoriesNeedingPullRequest(workflow.candidate?.repositories ?? []);
   return { kind: "current", at: verification.recordedAt, commit: repositories.length === 1 ? repositories[0]?.commitSha : undefined };
 }
 

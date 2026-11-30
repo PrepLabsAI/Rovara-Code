@@ -9,7 +9,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // read again and one that is not the checked code is closed and recorded nowhere; a change request is always a draft, since a person merges. Required browser/API rounds bind the exact
 // committed head and re-read current authority at admission and callback. The spec gate, attribution trailers, build gates, and replace/revert are separate paths.
 import {
-  workingBranchName,
+  workingBranchName, repositoriesNeedingPullRequest,
   PullRequestResultSchema, WORKFLOW_AUTO_PUBLISH_FAILED_MESSAGE, agentXError, blockWorkflow, change, when, registerWorkflowPullRequest, unblockWorkflowPublication, workflowPublicationRetryable, workflowRequestId,
   type ChangeRequestRef, type CodeHost, type TransactItem, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -64,7 +64,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   const fence = await currentPublicationFence(deps, task);
   if (fence === undefined) return settled(deps, row, "STALE");
   if (deps.codeHosts === undefined) throw agentXError("CONFIG_INVALID", "no code host is set up, so there is nowhere to open the pull request");
-  const repository = [...candidate.repositories].sort((left, right) => left.repositoryId.localeCompare(right.repositoryId))
+  const repository = repositoriesNeedingPullRequest(candidate.repositories).sort((left, right) => left.repositoryId.localeCompare(right.repositoryId))
     .find((entry) => !(workflow.pullRequests ?? []).some((pullRequest) => pullRequest.repositoryId === entry.repositoryId));
   // Every repository has its pull request: an approved fix whose checks and reviews passed is pushed to them instead.
   if (repository === undefined) return startPullRequestUpdate(deps, row, { task, workspace });
