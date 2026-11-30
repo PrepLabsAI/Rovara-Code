@@ -6,7 +6,7 @@
 // The devcontainer CLI has no such file option (`--remote-env` only), so a command run in a project's own devcontainer still passes its variables that way: said in SECRETS-DONE.md.
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { mkdir, open, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
@@ -65,4 +65,24 @@ export function readExecEnvFile(path: string, parent: string = envParent()): Rec
   } catch {
     return undefined;
   }
+}
+
+/** An exec's env folder lives as long as the exec (the longest is a setup group, 45 minutes); one older than this was left by a worker that crashed. */
+export const LEFTOVER_ENV_FOLDER_AGE_MS = 2 * 60 * 60 * 1000;
+const ENV_FOLDER_NAME = /^agentx-exec-env-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/**
+ * At worker start: removes the env folders a crashed worker left behind (the twin of `removeLeftoverRegistryConfigs`). Only a folder named exactly like ours, a real directory (a link is never followed)
+ * owned by this user and older than LEFTOVER_ENV_FOLDER_AGE_MS goes, so an exec that is still running (another worker sharing the folder) keeps its file. Answers how many were removed.
+ */
+export async function removeLeftoverExecEnvFolders(parent: string = envParent(), now: number = Date.now()): Promise<number> {
+  let removed = 0;
+  for (const name of (await readdir(parent).catch(() => [] as string[])).filter((entry) => ENV_FOLDER_NAME.test(entry))) {
+    const path = join(parent, name);
+    const info = await lstat(path).catch(() => undefined);
+    const owner = process.getuid?.();
+    if (info === undefined || !info.isDirectory() || (owner !== undefined && info.uid !== owner) || now - info.mtimeMs < LEFTOVER_ENV_FOLDER_AGE_MS) continue;
+    await rm(path, { recursive: true, force: true }).then(() => { removed += 1; }, () => undefined);
+  }
+  return removed;
 }

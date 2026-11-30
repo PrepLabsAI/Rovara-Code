@@ -67,7 +67,7 @@ export interface ProjectSecretsInjection {
   values(): readonly string[];
   /** The leak a command's scan found, if one did (later commands do not run once it is set); the caller rethrows it, as for a registry token. */
   leak(): ProjectSecretLeakError | undefined;
-  /** One last search of the whole workspace (every file, not only the changed ones) once the sandbox is gone; throws the leak. Nothing to do when no value was fetched. */
+  /** One last search once the sandbox is gone, of every file changed since the first value was fetched (a value cannot be written before it exists); throws the leak. Nothing to do when no value was fetched, or when nothing ran since the last clean one. */
   finalCheck(rootPath: string): Promise<void>;
 }
 
@@ -80,7 +80,7 @@ export const projectSecretsOrNone = (given: ProjectSecretsInjection | undefined)
  * Once the values are fetched, EVERY later command of the preparation is held to the same rules, whether or not it names a secret (the shell session carries an `export` to the next line, and a daemon the line
  * started keeps the value): its output and its errors are redacted, its process carries the sweep marker, and after it the workspace is searched for the value (secret-line-guard.ts).
  */
-export function createProjectSecretsInjection(input: { names: readonly string[]; provider: ProjectSecretsProvider | undefined }): ProjectSecretsInjection {
+export function createProjectSecretsInjection(input: { names: readonly string[]; provider: ProjectSecretsProvider | undefined; /** Lower scan limits, for a test only. */ scanLimits?: NonNullable<Parameters<typeof workspaceHoldsToken>[0]["limits"]> }): ProjectSecretsInjection {
   let fetched: Promise<ProjectSecretsAnswer> | undefined;
   let redactor = createServiceRedactor([]);
   const seen = new Set<string>();
@@ -88,6 +88,8 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
   let leaked: ProjectSecretLeakError | undefined;
   let gitBaseline: Map<string, string> | undefined;
   let changedSince = 0;
+  let heldSince = 0;
+  let finalClean = false;
   const fetchOnce = (): Promise<ProjectSecretsAnswer> => {
     fetched ??= (async () => {
       if (input.provider === undefined || input.names.length === 0) throw new Error(PROJECT_SECRETS_UNAVAILABLE_WORDS);
@@ -111,7 +113,7 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
     const started = Date.now();
     try {
       if (gitBaseline !== undefined && gitStatesDiffer(gitBaseline, await gitStates(root))) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.history);
-      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: sinceMs, minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
+      if (await workspaceHoldsToken({ rootPath: root, skip: [], secrets: [...seen].flatMap((value) => [value, value.toUpperCase(), value.toLowerCase()]), issued: [], changedSinceMs: sinceMs, ...(input.scanLimits === undefined ? {} : { limits: input.scanLimits }), minLength: PROJECT_SECRET_VALUE_MIN })) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.file);
     } catch (error) {
       leaked ??= error instanceof ProjectSecretLeakError ? error : new ProjectSecretLeakError(SECRET_LEAK_WORDS.unfinished);
       throw leaked;
@@ -148,7 +150,9 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
         if (gitBaseline === undefined) {
           gitBaseline = await gitStates(resolve(rootPath));
           changedSince = Date.now() - 2_000;
+          heldSince = changedSince;
         }
+        finalClean = false;
         const { secretNames: _names, ...plain } = command;
         void _names;
         let outcome: { result: CommandResult } | { error: unknown };
@@ -159,6 +163,11 @@ export function createProjectSecretsInjection(input: { names: readonly string[];
     scrub: (text) => redactor.text(text),
     values: () => [...seen],
     leak: () => leaked,
-    finalCheck: async (rootPath) => { if (seen.size > 0) await scan(rootPath, 0); },
+    finalCheck: async (rootPath) => {
+      if (leaked !== undefined) throw leaked;
+      if (seen.size === 0 || finalClean) return;
+      await scan(rootPath, heldSince);
+      finalClean = true;
+    },
   };
 }

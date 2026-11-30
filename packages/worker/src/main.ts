@@ -11,6 +11,7 @@ import { createRepositoryCredentialProvider } from "./repository-credentials.js"
 import { createRegistryCredentialProvider } from "./registry-credentials.js";
 import { createProjectSecretsInjection, createProjectSecretsProvider, secretNamesOfCommands } from "./project-secrets.js";
 import { removeLeftoverRegistryConfigs } from "./registry-config.js";
+import { removeLeftoverExecEnvFolders } from "./exec-env-file.js";
 import { getReadyInstallOf, privateInstallOptionsFor, registryOptionsOf, rememberRegistryTokens, removeLeftoverPrivateInstall } from "./private-install.js";
 import { runTaskInvocation } from "./run-task.js";
 import { publishWorkspace } from "./publish.js";
@@ -73,6 +74,8 @@ process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 // N9: a preparation that crashed may have left a package registry's config (and its token) in the workspace; it is removed before any task runs.
 await removeLeftoverRegistryConfigs(rootPath).catch(() => 0);
+// SECRETS: the env files of an exec (a command's variables, project secrets among them) that a crashed worker left behind.
+await removeLeftoverExecEnvFolders().catch(() => 0);
 // R56: where a project without a devcontainer runs its commands comes from the environment (always the task sandbox on EC2),
 // so a bad AGENTX_TASK_SHELL, or a request for the local shell on EC2, stops the worker here, not on its first task.
 if (taskShellSelection().kind === "sandbox") {

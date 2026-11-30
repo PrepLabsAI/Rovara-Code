@@ -596,6 +596,8 @@ async function prepareWorkspaceOnce(options: PrepareWorkspaceOptions): Promise<P
     try { await registrySession?.dispose(); } catch (disposeError) { removalFailure = disposeError; }
     await savedEnv?.dispose();
     await sandbox?.dispose();
+    // SECRETS (round 3b): a failed preparation gets the same last search (no-op when the success path already made it): a leak taints the workspace like a registry token's.
+    removalFailure ??= await lateSecretLeak(secrets, canonicalRoot);
     if (removalFailure !== undefined) {
       await writeManifest(canonicalRoot, { ...manifest, complete: false, tainted: true, failure: removalFailure instanceof Error ? removalFailure.message : "the package registry config could not be removed" }).catch(() => undefined);
       // Deliberate: a token that could not be removed fails the preparation, whatever the body returned or threw.
@@ -621,6 +623,11 @@ function assertSetupLeftNoSecret(secrets: ProjectSecretsInjection, stateRemoved:
  */
 function assertNoSecretsWithDevcontainer(hasDevcontainer: boolean, setup: ReadonlyArray<Pick<ProjectCommand, "secretNames">>): void {
   if (hasDevcontainer && setup.some((step) => (step.secretNames?.length ?? 0) > 0)) throw new Error(PROJECT_SECRET_WORDS.devcontainer);
+}
+
+/** The last search for a project secret (project-secrets.ts `finalCheck`), as the error it found, if any. */
+async function lateSecretLeak(secrets: ProjectSecretsInjection, root: string): Promise<unknown> {
+  try { await secrets.finalCheck(root); return undefined; } catch (error) { return error; }
 }
 
 /** The leak a registry session or the project secrets' guard found, the registry's first. */

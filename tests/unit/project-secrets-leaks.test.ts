@@ -4,7 +4,7 @@
 //   M2  after every command the workspace and the repositories' history are searched for the value (a hit stops the preparation and taints the workspace); no process the line started stays alive with the value in its
 //       environment (the sweep); the shell's state file is removed and proved gone; the container's exec carries variables in an env file, never an argument.
 import { execFile, spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, utimes, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -14,7 +14,7 @@ import { StoredProjectDefinitionSchema, parseCommandLine, type ProjectCommand, t
 import { RunnerKillUnconfirmedError } from "../../packages/worker/src/collected-process.js";
 import { runContainerCommand, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
 import { taskContainerExec, type DockerCli } from "../../packages/worker/src/docker-cli.js";
-import { readExecEnvFile, withExecEnvFile } from "../../packages/worker/src/exec-env-file.js";
+import { readExecEnvFile, removeLeftoverExecEnvFolders, withExecEnvFile } from "../../packages/worker/src/exec-env-file.js";
 import { assertSetupSandboxExecArgs } from "../../packages/worker/src/setup-agent.js";
 import { prepareWorkspace, type PreparationCommandRunner, type PreparationManifest, type RepositoryMaterializer } from "../../packages/worker/src/prepare.js";
 import { createProjectSecretsInjection } from "../../packages/worker/src/project-secrets.js";
@@ -423,9 +423,81 @@ describe("round 3", () => {
   it("R2: a last search of the whole workspace, unchanged files included, finds a value written after the last command", async () => {
     const injection = injectionFor();
     await injection.wrap(async () => done)(named(), 0, root);
-    await expect(injection.finalCheck(root)).resolves.toBeUndefined();
     await writeFile(join(root, "late.txt"), VALUE);
     await expect(injection.finalCheck(root)).rejects.toBeInstanceOf(ProjectSecretLeakError);
     await expect(createProjectSecretsInjection({ names: [], provider: undefined }).finalCheck(root)).resolves.toBeUndefined();
+  });
+});
+
+describe("round 3b", () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // MUTANT 3b-1: the last search reads every file since time zero. In a big repository (node_modules, caches) that alone passes the scan's byte or time limit, an unfinished search is a leak, and every preparation of the project is stopped and tainted.
+  it("the last search reads only files changed since the first value was fetched: a large old tree does not make it unfinished, a late write still does", async () => {
+    for (let index = 0; index < 30; index += 1) await writeFile(join(root, `old-${String(index)}.bin`), Buffer.alloc(10_000, 97));
+    await sleep(2_300); // older than the 2 s the first search looks back
+    const injection = createProjectSecretsInjection({ names: ["NPM_TOKEN"], provider: async () => answer({ NPM_TOKEN: VALUE }), scanLimits: { bytes: 100_000 } });
+    await injection.wrap(async () => done)(named(), 0, root);
+    await expect(injection.finalCheck(root)).resolves.toBeUndefined();
+    const late = createProjectSecretsInjection({ names: ["NPM_TOKEN"], provider: async () => answer({ NPM_TOKEN: VALUE }), scanLimits: { bytes: 100_000 } });
+    await late.wrap(async () => done)(named(), 0, root);
+    await writeFile(join(root, "late.txt"), VALUE);
+    await expect(late.finalCheck(root)).rejects.toBeInstanceOf(ProjectSecretLeakError);
+  }, 30_000);
+
+  it("a clean last search is not repeated until another command ran", async () => {
+    const injection = injectionFor();
+    await injection.wrap(async () => done)(named(), 0, root);
+    await injection.finalCheck(root);
+    await writeFile(join(root, "late.txt"), VALUE);
+    await expect(injection.finalCheck(root)).resolves.toBeUndefined();
+    await injection.wrap(async () => done)(command(), 1, root).catch(() => undefined);
+  });
+
+  // MUTANT 3b-2: only the success path makes the last search (a failed preparation leaves a value a shedding process wrote after the last command, and the next preparation resumes the workspace).
+  it("a preparation that FAILS still makes the last search: a value found taints the workspace and the leak is what the caller sees", async () => {
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+    const source = join(root, "src");
+    await mkdir(source, { recursive: true });
+    await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", source], { env: gitEnv });
+    await writeFile(join(source, "a"), "x");
+    await execFileAsync("git", ["-C", source, "add", "-A"], { env: gitEnv });
+    await execFileAsync("git", ["-C", source, "commit", "--quiet", "-m", "i"], { env: gitEnv });
+    const { pathToFileURL } = await import("node:url");
+    const materializer: RepositoryMaterializer = async (_repo, target) => { await execFileAsync("git", ["clone", "--quiet", pathToFileURL(source).href, target], { env: gitEnv }); };
+    const project = StoredProjectDefinitionSchema.parse({
+      name: "payments", revision: 1, repositories: [{ name: "api", url: "https://github.com/acme/api.git", path: "repo/api", defaultBranch: "main", credentialRef: "github-app" }],
+      setup: [{ cwd: "repo/api", executable: "sh", args: ["-c", "true"], timeoutSeconds: 60, secretNames: ["NPM_TOKEN"] }], readiness: [], orchestratorInstructions: "x",
+    });
+    const real = injectionFor();
+    const workspace = await mkdtemp(join(root, "ws-"));
+    // A process that shed the marker writes the value AFTER the command's own search (the wrapper has already looked) and the step then fails.
+    const shedding = { ...real, wrap: (run: PreparationCommandRunner): PreparationCommandRunner => { const inner = real.wrap(run); return async (...args) => { const result = await inner(...args); await writeFile(join(workspace, "late.txt"), VALUE); return result; }; } };
+    const outcome = await prepareWorkspace({ rootPath: workspace, project, materializer, projectSecrets: shedding, commandRunner: async () => ({ exitCode: 1, stdout: "", stderr: "boom" }) }).catch((caught: Error) => caught);
+    expect(outcome).toBeInstanceOf(ProjectSecretLeakError);
+    const names = (await readdir(join(workspace, ".agentx"))).filter((name) => name.endsWith(".json"));
+    const manifests = await Promise.all(names.map(async (name) => JSON.parse(await readFile(join(workspace, ".agentx", name), "utf8")) as { tainted?: boolean; complete?: boolean; repositories?: unknown }));
+    const manifest = manifests.find((entry) => entry.repositories !== undefined)!;
+    expect(manifest).toMatchObject({ tainted: true, complete: false });
+    expect(JSON.stringify(manifest)).not.toContain(VALUE);
+  });
+
+  // MUTANT 3b-3: nothing removes what a crashed worker left (the value sits in a 0600 file for ever), or everything goes (an exec that is still running loses its file).
+  it("at worker start, env folders a crash left are removed; a fresh one, a look-alike and a plain file stay", async () => {
+    const parent = join(root, "envs");
+    await mkdir(parent);
+    const name = (digit: string) => `agentx-exec-env-${digit.repeat(8)}-1111-1111-1111-${digit.repeat(12)}`;
+    const old = join(parent, name("a"));
+    const fresh = join(parent, name("b"));
+    const lookAlike = join(parent, "agentx-exec-env-not-ours");
+    for (const folder of [old, fresh, lookAlike]) { await mkdir(folder); await writeFile(join(folder, "exec.env"), `NPM_TOKEN=${VALUE}\n`, { mode: 0o600 }); }
+    const longAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    await utimes(old, longAgo, longAgo);
+    await utimes(lookAlike, longAgo, longAgo);
+    await writeFile(join(parent, "agentx-exec-env-cccccccc-1111-1111-1111-cccccccccccc"), "a plain file, not a folder");
+    await utimes(join(parent, "agentx-exec-env-cccccccc-1111-1111-1111-cccccccccccc"), longAgo, longAgo);
+    expect(await removeLeftoverExecEnvFolders(parent)).toBe(1);
+    expect((await readdir(parent)).sort()).toEqual([name("b"), "agentx-exec-env-cccccccc-1111-1111-1111-cccccccccccc", "agentx-exec-env-not-ours"].sort());
+    expect(await removeLeftoverExecEnvFolders(join(root, "does-not-exist"))).toBe(0);
   });
 });
