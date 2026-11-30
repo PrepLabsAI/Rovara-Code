@@ -1,15 +1,13 @@
 // Task queue, slice Q0: pins of what a person gets today, before the queue is built (TASK-QUEUE-DESIGN.md sections 2.2 and 8).
-// Each test names a behaviour the queue slices rely on or must not break. Those that Q4 changes on purpose are marked, and Q4 turns them over.
+// Each test names a behaviour the queue slices rely on or must not break. (The pin that a merged task kept its slot was turned over by close-on-merge: tests/unit/task-queue-close-on-merge.test.ts.)
 import { describe, expect, it } from "vitest";
-import { MachineError, change, orgLimitKey } from "@agentx/contracts";
+import { MachineError, orgLimitKey } from "@agentx/contracts";
 import { chargeItems } from "../../packages/broker/src/core/task-flow/limits.js";
-import { chargeMarkerKey, developerCharge, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { chargeMarkerKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { readOperation, recordOperationResult } from "../../packages/broker/src/core/task-flow/results.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { DISPATCH_EXHAUSTED_ERROR } from "../../packages/broker/src/core/task-flow/dispatch.js";
-import { TASK_ID } from "../support/merge-world.js";
-import { OWNER_ID, ORG, host } from "../support/service-host.js";
 import { COMPANY, createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { seedPlain, TASK_ID as SEEDED_TASK, WORKSPACE_ID } from "../support/task-actions-world.js";
 
@@ -55,22 +53,6 @@ describe("open-task slots today", () => {
     expect(workspace.activeOperationId).toBeNull();
     expect(workspace.machine).toBeUndefined();
     expect(await h.store.get(chargeMarkerKey(task.charge, SEEDED_TASK))).toBeDefined();
-  });
-
-  // Q4 turns this over: a merged task closes itself and gives its slot back (tests/unit/task-queue-close-on-merge.test.ts). Until then only a person's Close frees it (OPEN-TASK-LIMITS.md 1.3).
-  it("a task completed by merge keeps its slot until a person closes it", async () => {
-    const w = await host();
-    const charge = developerCharge({ companyId: ORG, developerId: OWNER_ID });
-    await w.world.store.transact(chargeItems(charge, { member: 5, organization: 20 }, TASK_ID, "2026-11-09T10:00:00.000Z"));
-    await w.world.store.update({ key: taskKey(TASK_ID), ops: [change.set(["charge"], JSON.parse(JSON.stringify(charge)) as never)] });
-    const pr = w.world.prs[0]!;
-    expect(pr.model.merge(String(pr.number), { revision: pr.head, method: "squash" }).outcome).toBe("merged");
-    await w.tracking.sweep();
-    const task = (await readTask(w.h.deps, TASK_ID))!;
-    expect(task.workflow?.stage).toBe("MERGED");
-    expect(task.closedAt).toBeUndefined();
-    expect(await count(w.world.store, orgLimitKey(ORG))).toBe(1);
-    expect(await w.world.store.get(chargeMarkerKey(charge, TASK_ID))).toBeDefined();
   });
 });
 

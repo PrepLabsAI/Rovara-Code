@@ -59,17 +59,16 @@ describe("the task-end seam", () => {
     expect(w.ended).toHaveLength(1);
   });
 
-  it("a host that did not take the first call is told again by the next end, with the same event", async () => {
+  it("a host that did not take the first call is told again by the next end (the close the merge makes), with the same event", async () => {
     const w = await listening(1);
     mergeOnTheCodeHost(w);
     await w.tracking.sweep();
-    // The merge is recorded all the same: a host's failure never fails it.
+    // The merge is recorded all the same: a host's failure never fails it. The merged task then closes itself (task queue, close on merge): that second end is the one that tells the host again.
     expect((await readTask(w.h.deps, TASK_ID))!.workflow?.stage).toBe("MERGED");
-    expect(w.ended).toHaveLength(1);
-    expect((await w.world.store.get(taskEndKey(TASK_ID)))!["notifiedAt"]).toBeUndefined();
-    await close(w);
     expect(w.ended).toHaveLength(2);
     expect(w.ended[1]).toEqual(w.ended[0]);
+    expect((await w.world.store.get(taskEndKey(TASK_ID)))!["notifiedAt"]).toBeDefined();
+    // A person's Close afterwards changes nothing, and the host is not told a third time.
     await close(w);
     expect(w.ended).toHaveLength(2);
   });
