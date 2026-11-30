@@ -170,7 +170,7 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   }
   if (input.fullSuite === "failed") return done("failure", FULL_SUITE_WORDS.failed);
   if (input.ciMode === "sandbox_only") return done("neutral", "Checked in Rovara's sandbox only, by the project's choice");
-  if (input.ci === "unreadable") return done("neutral", "CI not readable (it does not block the merge)");
+  if (input.ci === "unreadable") return done("neutral", "CI not readable: Rovara won't merge until it can read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub");
   if (input.ci === "none") return done("neutral", "No CI (it does not block the merge)");
   if (input.fullSuite === "pending") return running("Draft checked; full suite running");
   if (input.fullSuite === "not_run") return done("neutral", "Full suite not run (it does not block the merge)");

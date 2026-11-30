@@ -433,7 +433,7 @@ export function feedbackFixedReply(commit: string): string {
  */
 export const CI_STATE_WORDS = {
   none: "No CI on this repository",
-  unreadable: "CI not readable: grant checks read, or set this project to 'do not read CI'",
+  unreadable: "CI not readable",
   /** TE-B5: the base branch requires a check that no app has reported on this head, so it can never pass: the repository's settings name a check nothing runs. */
   required_missing: "A required check has not reported",
 } as const;
@@ -597,8 +597,8 @@ export const MERGE_NOT_READY_MESSAGES = {
   draft: "The pull request is still a draft.",
   /** TE-B2: a draft that has no CI to wait for. The default mode keeps it a draft (nothing checked it); a project in sandbox_only has it marked ready. */
   draftNoCi: `${CI_STATE_WORDS.none}, so nothing checked this code. The pull request is still a draft: mark it ready on the code host when you are happy with it.`,
-  /** TE-B2: the checks could not be read for a whole wait. */
-  ciNotReadable: `${CI_STATE_WORDS.unreadable}.`,
+  /** TE-B2: the checks could not be read for a whole wait. Rovara always reads CI before merging (there is no setting to skip it), so the two ways out are a Checks grant on the GitHub app, or merging on GitHub. Cloud adds the link. */
+  ciNotReadable: "Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.",
   /** TE-B5: a required check has not reported. */
   requiredMissing: `${CI_STATE_WORDS.required_missing}: the base branch requires a check that nothing has run on this code. Add it, or ask an admin to take it off the branch's required list.`,
   notOpen: "The pull request isn't open.",

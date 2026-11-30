@@ -42,7 +42,8 @@ describe("mergeReadiness words for the new states", () => {
     expect(mergeReadiness(input(facts({ ci: "unreadable" })))).toEqual({ ready: false, message: M.ciNotReadable });
     expect(mergeReadiness(input(facts({ draft: true, ci: "unreadable" })))).toEqual({ ready: false, message: M.ciNotReadable });
     expect(M.draftNoCi).toContain(CI_STATE_WORDS.none);
-    expect(M.ciNotReadable).toContain("grant checks read, or set this project to 'do not read CI'");
+    expect(M.ciNotReadable).toBe("Rovara can't read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub.");
+    expect(M.ciNotReadable).not.toMatch(/do not read CI/iu);
   });
 });
 
