@@ -228,6 +228,17 @@ export function requiredChecksFromProtection(branch: unknown): RequiredCheck[] {
   return found;
 }
 
+/**
+ * True when the rules read says the repository has no rulesets to read, which is not a checks problem: a 404, or the 403 GitHub gives a private repository on a free plan
+ * ("Upgrade to GitHub Pro or make this repository public to enable this feature"). Any other refusal (a permission 403, a rate limit, a failure) is not this: the required checks stay unknown.
+ */
+export function rulesetsNotOffered(read: { status: number; body: unknown }): boolean {
+  if (read.status === 404) return true;
+  if (read.status !== 403) return false;
+  const message = typeof read.body === "object" && read.body !== null ? (read.body as { message?: unknown }).message : undefined;
+  return typeof message === "string" && /upgrade to github pro|make this repository public/iu.test(message);
+}
+
 /** The checks the rulesets that apply to the base branch require (`GET rules/branches/{branch}`, the `required_status_checks` rules). Throws when the body does not fit. */
 export function requiredChecksFromRules(rules: unknown): RequiredCheck[] {
   if (!Array.isArray(rules)) return fail("invalid rules list");
