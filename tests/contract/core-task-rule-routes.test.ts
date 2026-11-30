@@ -180,6 +180,17 @@ describe("the events timeline of a core task (the core's log and decisions)", ()
     for (const limit of ["0", "51", "x"]) expect((await h.dev(MAYA, "GET", `/v1/dev/tasks/${h.task.taskId}/events?limit=${limit}`)).body, limit).toEqual({ error: { code: "CONFIG_INVALID", message: "limit must be a whole number from 1 to 50" } });
   });
 
+  it("a decision with no reason of the person's own says Approved once, not \"Approved: Approved.\"", async () => {
+    const h = await ruleWorld();
+    await withHistory(h);
+    const deps = (await h.app.runtimeFor(FAKE_COMPANY)).flow.deps;
+    const record = (await deps.store.get(taskKey(h.task.taskId)))!;
+    const workflow = record["workflow"] as Record<string, unknown> & { decisions: Array<Record<string, unknown>> };
+    await deps.store.put({ item: { ...record, workflow: { ...workflow, decisions: [...workflow.decisions, { ...workflow.decisions[0]!, requestId: randomUUID(), reason: "Approved.", at: "2026-11-15T10:05:00.000Z" }] } } });
+    const events = ((await h.dev(MAYA, "GET", `/v1/dev/tasks/${h.task.taskId}/events`)).body as { events: Array<{ text: string }> }).events;
+    expect(events.map((event) => event.text).slice(-2)).toEqual(["Approved: Looks right.", "Approved"]);
+  });
+
   it("a reader the task is shared with reads them while still a project member; a member with no part and another company's caller read no such task", async () => {
     const h = await ruleWorld();
     await withHistory(h);

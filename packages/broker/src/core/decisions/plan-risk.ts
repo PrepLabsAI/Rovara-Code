@@ -11,7 +11,7 @@ import type { DecisionRisk, WorkflowSnapshot } from "@agentx/contracts";
 import { planHasSetupChanges } from "@agentx/contracts";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { raiseRisk } from "@agentx/contracts";
-import { pathsIn, planFiles, planText, planUntestedClaims } from "./plan-facts.js";
+import { pathsIn, planChangedFiles, planFiles, planText, planUntestedClaims, tidyFilePaths } from "./plan-facts.js";
 import { riskTierOf } from "./risk-tier.js";
 
 export interface PlanFacts {
@@ -36,6 +36,15 @@ export function planFactsOf(loaded: LoadedDocument | undefined, workflow?: Pick<
     return { files, untestedClaims: planUntestedClaims(loaded.plan), unread: files.length === 0, ...(planHasSetupChanges(loaded.plan) ? { setupChange: true as const } : {}) };
   }
   return { files: [...new Set([...pathsIn(loaded.markdown), ...designFiles(workflow)])], untestedClaims: 0, unread: true };
+}
+
+/**
+ * The files the card lists as "Files that change": the places the plan works in, without what it says stays as it is, without installed or generated folders, one path form (`planChangedFiles`).
+ * The tier does NOT read this: it reads `planFactsOf(...).files`, the wide reading, which can only raise it. A Markdown plan has no structure to read, so its named paths are tidied and listed as they are.
+ */
+export function planChangeFilesOf(loaded: LoadedDocument | undefined): string[] {
+  if (loaded === undefined) return [];
+  return loaded.format === "structured" ? planChangedFiles(loaded.plan) : tidyFilePaths(pathsIn(loaded.markdown));
 }
 
 /** The coding plan card's tier for these facts and the plan's expected cost (the high end), with no company lock (none is stored yet). */

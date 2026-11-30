@@ -38,6 +38,47 @@ export function planFiles(plan: PlanDocument): string[] {
   return cleaned([...claimPaths(plan.claims), ...workItemPaths(plan)]);
 }
 
+// ---- the files a plan changes (what the approval card lists as "Files that change")
+//
+// The plan document has no field that names the files it changes. What it does carry: `code` evidence (a file the planner READ, which may be changed or only cited as proof), the paths its ordered work items
+// and its claims name, and `notChanging` (what stays as it is). `planFiles` is the wide reading the risk tier uses (it only ever raises a tier). The card lists the narrow one: the same places, minus anything the
+// plan says stays as it is, minus folders nobody edits by hand, one path form, once each.
+
+/** Folders that are installed, built or generated: a plan cites them as proof, never as a change. */
+const NOT_EDITED = /(?:^|\/)(?:node_modules|\.git|\.venv|__pycache__|dist|coverage)(?:\/|$)/u;
+/** The address of a website the plan quotes (`docs.aws.amazon.com/iam/...html`), which the path reader takes for a file. */
+const WEB_ADDRESS = /^(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|aws|gov|edu)(?:\/|$)/iu;
+/** A sentence (or half of one, split at "but") that says a place stays as it is. Words only: a sentence that both changes one file and keeps another is read whole, and `notChanging` is what names the kept file then. */
+const STAYS = /\b(?:unchanged|not\s+(?:be\s+)?(?:change[ds]?|touch(?:ed)?|modif(?:y|ied)|edit(?:ed)?)|no\s+change|without\s+(?:chang|touch|modif|edit)\w*|untouched|leaves?\s+\S+\s+(?:as\s+is|alone)|as\s+is|stays?\s+(?:the\s+same|as)|read[- ]only|only\s+reads?)\b/iu;
+/** The workspace folder of a repository: `repo/<name>/`. */
+const REPO_FOLDER = /^repo\/([^/]+)\/(.+)$/u;
+
+const sentences = (text: string): string[] => text.split(/(?<=[.!?;])\s+|\n+|,?\s+but\s+/u);
+/** The paths a piece of the plan's text names in the sentences that do not say the place stays as it is. */
+const changedPathsIn = (text: string): string[] => sentences(text).flatMap((sentence) => (STAYS.test(sentence) ? [] : sentence.match(PATH_TOKEN) ?? []));
+
+/** One path form, once each: no `./`, no folders nobody edits, no website addresses; one repository's `repo/<name>/` folder dropped when it is the only one named; a path another one ends with (the same file named without its folders) dropped. */
+export function tidyFilePaths(values: readonly string[]): string[] {
+  const clean = cleaned(values).filter((path) => !NOT_EDITED.test(path) && !WEB_ADDRESS.test(path));
+  const names = new Set(clean.flatMap((path) => REPO_FOLDER.exec(path)?.[1] ?? []));
+  const plain = clean.map((path) => (names.size === 1 ? REPO_FOLDER.exec(path)?.[2] ?? path : path));
+  const unique = [...new Set(plain)];
+  return unique.filter((path) => !unique.some((other) => other !== path && other.endsWith(`/${path}`)));
+}
+
+/** The files a plan changes, for the card to list: where the plan says it works (claims, work items, the code it cites on a claim), without what its `notChanging` list names and without anything a sentence says stays as it is. */
+export function planChangedFiles(plan: PlanDocument): string[] {
+  const staying = cleaned(plan.notChanging.flatMap((entry) => entry.match(PATH_TOKEN) ?? []));
+  const claimTexts = (claims: readonly PlanClaim[]): string[] => claims.flatMap((claim) => [claim.text, ...claimTexts(claim.children ?? [])]);
+  const named = [
+    ...claimPaths(plan.claims),
+    ...claimTexts(plan.claims).flatMap(changedPathsIn),
+    ...(plan.workBreakdown?.items ?? []).flatMap((item) => changedPathsIn(`${item.title}. ${item.description}`)),
+  ];
+  const stays = (path: string): boolean => staying.some((kept) => path === kept || path.endsWith(`/${kept}`) || kept.endsWith(`/${path}`));
+  return tidyFilePaths(cleaned(named).filter((path) => !stays(path)));
+}
+
 /** Every bit of a plan's own text that may name a path: claims (and their children), risks, decisions and their options, and work items. */
 export function planText(plan: PlanDocument): string {
   const claims = (list: PlanDocument["claims"]): string[] => list.flatMap((claim) => [claim.text, ...(claim.children === undefined ? [] : claims(claim.children))]);
