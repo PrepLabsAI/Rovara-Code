@@ -51,6 +51,58 @@ const toolOk = (v: unknown): boolean => {
     && (t.parameters === undefined || t.parameters === null || record(t.parameters) !== undefined) && (t.strict === undefined || t.strict === null || typeof t.strict === "boolean");
 };
 
+/** State kept at OpenAI, and the input items. Undefined when allowed. */
+function inputRefusal(b: Record<string, unknown>, images: ImageTally): GuardFailure | undefined {
+  // State kept at OpenAI is refused (the stored default is switched off below, not refused: an absent `store` is the SDK's normal call).
+  if (b.store !== undefined && b.store !== false) return bad(PRODUCT_RESPONSES_REFUSED);
+  if (b.background !== undefined && b.background !== false) return bad(PRODUCT_RESPONSES_REFUSED);
+  if (typeof b.input === "string") { /* text only */ }
+  else if (!Array.isArray(b.input) || b.input.length === 0 || b.input.length > MAX_ITEMS || !b.input.every((item) => itemOk(item, images))) return bad(PRODUCT_RESPONSES_REFUSED);
+  return undefined;
+}
+/** Tools and tool choice: custom function tools only (hosted tools bill outside token prices). Undefined when allowed. */
+function toolsRefusal(b: Record<string, unknown>): GuardFailure | undefined {
+  if (b.tools !== undefined && (!Array.isArray(b.tools) || b.tools.length > 128 || !b.tools.every(toolOk))) return bad(PRODUCT_RESPONSES_REFUSED);
+  const choice = b.tool_choice;
+  if (choice !== undefined && !(typeof choice === "string" ? TOOL_CHOICES.has(choice) : record(choice)?.type === "function" && only(record(choice)!, ["type", "name"]) && typeof record(choice)!.name === "string")) return bad(PRODUCT_RESPONSES_REFUSED);
+  return undefined;
+}
+/** The plain settings (instructions, sampling, stream, reasoning, text format). False when any is out of shape. */
+function settingsOk(b: Record<string, unknown>): boolean {
+  if (b.instructions !== undefined && typeof b.instructions !== "string") return false;
+  for (const k of ["temperature", "top_p"]) if (b[k] !== undefined && (typeof b[k] !== "number" || !Number.isFinite(b[k]))) return false;
+  if (b.stream !== undefined && typeof b.stream !== "boolean") return false;
+  if (b.parallel_tool_calls !== undefined && typeof b.parallel_tool_calls !== "boolean") return false;
+  return reasoningAndTextOk(b);
+}
+/** The reasoning and text-format settings. */
+function reasoningAndTextOk(b: Record<string, unknown>): boolean {
+  if (b.reasoning !== undefined) { const r = record(b.reasoning); if (r === undefined || !only(r, ["effort", "summary"]) || (r.effort !== undefined && (typeof r.effort !== "string" || !EFFORTS.has(r.effort))) || (r.summary !== undefined && (typeof r.summary !== "string" || !SUMMARIES.has(r.summary)))) return false; }
+  return textFormatOk(b);
+}
+/** The text format and verbosity. */
+function textFormatOk(b: Record<string, unknown>): boolean {
+  if (b.text !== undefined) {
+    const t = record(b.text);
+    const f = record(t?.format);
+    if (t === undefined || !only(t, ["format", "verbosity"]) || (t.verbosity !== undefined && (typeof t.verbosity !== "string" || !VERBOSITY.has(t.verbosity))) || (t.format !== undefined && (f === undefined || typeof f.type !== "string" || !FORMATS.has(f.type)))) return false;
+  }
+  return true;
+}
+/** Every request field but the model and the output ceiling: undefined when all are allowed shapes, else the fixed refusal. */
+function fieldsRefusal(b: Record<string, unknown>, images: ImageTally): GuardFailure | undefined {
+  return inputRefusal(b, images) ?? toolsRefusal(b) ?? (settingsOk(b) ? undefined : bad());
+}
+/** The output ceiling: the model's own price row bounds the hold (no row, no price, no worst case); an asked value above it is refused. */
+function outputBound(b: Record<string, unknown> & { model: string }, modelLimits: ModelLimitsSource): number | GuardFailure {
+  const asked = b.max_output_tokens;
+  if (asked !== undefined && (!whole(asked) || asked < 1)) return bad();
+  let rowMax: unknown;
+  try { rowMax = modelLimits.maxOutputTokens("openai", b.model); } catch { rowMax = undefined; }
+  if (!whole(rowMax) || rowMax < 1) return bad(PRODUCT_MODEL_UNPRICED);
+  if (typeof asked === "number" && asked > rowMax) return bad();
+  return typeof asked === "number" ? asked : rowMax;
+}
 /** `POST /v1/product/openai/v1/responses`: the checked call. The upstream path is fixed; `store` is forced false. */
 export function guardOpenAiResponses(bytes: Buffer, headers: Readonly<Record<string, string | undefined>>, modelLimits: ModelLimitsSource): RouteCall | GuardFailure {
   if (bytes.length > MAX_BODY_BYTES) return tooLarge();
@@ -58,33 +110,11 @@ export function guardOpenAiResponses(bytes: Buffer, headers: Readonly<Record<str
   if (b === undefined) return bad();
   if (Object.keys(b).some((k) => !FIELDS.has(k))) return bad(PRODUCT_RESPONSES_REFUSED);
   if (typeof b.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u.test(b.model)) return bad();
-  // State kept at OpenAI is refused (the stored default is switched off below, not refused: an absent `store` is the SDK's normal call).
-  if (b.store !== undefined && b.store !== false) return bad(PRODUCT_RESPONSES_REFUSED);
-  if (b.background !== undefined && b.background !== false) return bad(PRODUCT_RESPONSES_REFUSED);
   const images = new ImageTally();
-  if (typeof b.input === "string") { /* text only */ }
-  else if (!Array.isArray(b.input) || b.input.length === 0 || b.input.length > MAX_ITEMS || !b.input.every((item) => itemOk(item, images))) return bad(PRODUCT_RESPONSES_REFUSED);
-  if (b.instructions !== undefined && typeof b.instructions !== "string") return bad();
-  for (const k of ["temperature", "top_p"]) if (b[k] !== undefined && (typeof b[k] !== "number" || !Number.isFinite(b[k]))) return bad();
-  if (b.stream !== undefined && typeof b.stream !== "boolean") return bad();
-  if (b.parallel_tool_calls !== undefined && typeof b.parallel_tool_calls !== "boolean") return bad();
-  if (b.tools !== undefined && (!Array.isArray(b.tools) || b.tools.length > 128 || !b.tools.every(toolOk))) return bad(PRODUCT_RESPONSES_REFUSED);
-  const choice = b.tool_choice;
-  if (choice !== undefined && !(typeof choice === "string" ? TOOL_CHOICES.has(choice) : record(choice)?.type === "function" && only(record(choice)!, ["type", "name"]) && typeof record(choice)!.name === "string")) return bad(PRODUCT_RESPONSES_REFUSED);
-  if (b.reasoning !== undefined) { const r = record(b.reasoning); if (r === undefined || !only(r, ["effort", "summary"]) || (r.effort !== undefined && (typeof r.effort !== "string" || !EFFORTS.has(r.effort))) || (r.summary !== undefined && (typeof r.summary !== "string" || !SUMMARIES.has(r.summary)))) return bad(); }
-  if (b.text !== undefined) {
-    const t = record(b.text);
-    const f = record(t?.format);
-    if (t === undefined || !only(t, ["format", "verbosity"]) || (t.verbosity !== undefined && (typeof t.verbosity !== "string" || !VERBOSITY.has(t.verbosity))) || (t.format !== undefined && (f === undefined || typeof f.type !== "string" || !FORMATS.has(f.type)))) return bad();
-  }
-  if (b.max_output_tokens !== undefined && (!whole(b.max_output_tokens) || b.max_output_tokens < 1)) return bad();
-  // Priced models only: the row's own output limit is the hold's bound, and no price means no worst case (fixed words, before any hold).
-  let rowMax: unknown;
-  try { rowMax = modelLimits.maxOutputTokens("openai", b.model); } catch { rowMax = undefined; }
-  if (!whole(rowMax) || rowMax < 1) return bad(PRODUCT_MODEL_UNPRICED);
-  const limit = rowMax;
-  if (typeof b.max_output_tokens === "number" && b.max_output_tokens > limit) return bad();
-  const maxTokens = typeof b.max_output_tokens === "number" ? b.max_output_tokens : limit;
+  const refusal = fieldsRefusal(b, images);
+  if (refusal !== undefined) return refusal;
+  const maxTokens = outputBound(b as Record<string, unknown> & { model: string }, modelLimits);
+  if (typeof maxTokens !== "number") return maxTokens;
   const { background: _background, ...rest } = b; void _background;
   let forwarded: Buffer;
   try { forwarded = Buffer.from(JSON.stringify({ ...rest, store: false, max_output_tokens: maxTokens })); } catch { return bad(); }

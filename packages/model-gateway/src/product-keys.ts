@@ -54,6 +54,11 @@ export const PRODUCT_RECEIPT_SECONDS = 86_400;
 const DAY_MS = 86_400_000;
 /** DEC 157: Rovara suggests $2 per task at connect time; the company ceiling, when set, caps every project. */
 export const PRODUCT_DEFAULT_CAPS: Readonly<ProductCaps> = Object.freeze({ taskMicros: 2_000_000, projectMonthMicros: 50_000_000 });
+/**
+ * App-test AI is its own cap (owner 2026-11-29); when a company sets no product ceiling (`ProductCeiling.companyMonthMicros`), its product company month is
+ * this fixed $50 (owner 2026-11-30), never the coding month and never unlimited. It still never exceeds the company backend's monthly cap (createProductCaps).
+ */
+export const PRODUCT_DEFAULT_COMPANY_MONTH_MICROS = 50_000_000;
 /** DEC 203: about 400 calls and $4 per eval stage run (product-eval.ts EVAL_DEFAULT_BUDGET repeats it). */
 export const PRODUCT_DEFAULT_EVAL_BUDGET: Readonly<EvalBudget> = Object.freeze({ calls: 400, costMicros: 4_000_000 });
 export const PRODUCT_SOURCE_ID = /^src_[a-z0-9]{1,32}$/u;

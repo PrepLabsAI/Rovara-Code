@@ -432,6 +432,10 @@ export function bodyFacts(body: Uint8Array): { model: string; streaming: boolean
 
 const MAX_WHOLE_ANSWER = 10 * 1024 * 1024;
 
+/** The marks openRouterRequest puts on every OpenRouter body: no fallback provider, and usage accounting (the reported cost the money core settles at). */
+function openRouterBodyChecked(body: Uint8Array): boolean {
+  try { const b = record(JSON.parse(Buffer.from(body).toString("utf8")) as unknown); return record(b?.provider)?.allow_fallbacks === false && record(b?.usage)?.include === true; } catch { return false; }
+}
 /** The Responses API path (OpenAI only; the product route, product-openai.ts). */
 export const OPENAI_RESPONSES_PATH = "/v1/responses";
 /** The paths a provider's transport will send to, by mode. A request names one of these or nothing is sent. */
@@ -448,15 +452,17 @@ const CHAT_PATHS: Readonly<Record<OpenAiAgentProvider, readonly string[]>> = Obj
  *                   response's reportedCostMicros is OpenRouter's cost.
  *   translate false (learning, answers, product): the provider's own bytes, untouched (passthroughAnswer); OpenRouter's reported cost is read on the way.
  */
-export function createChatTransport(provider: OpenAiAgentProvider, options: { translate: boolean }, request: typeof https.request = https.request): ProviderTransport {
+export function createChatTransport(provider: OpenAiAgentProvider, options: { translate: boolean; /** Also OpenAI's Responses path: only the product route asks for it (learning and answers never reach it). */ responses?: true }, request: typeof https.request = https.request): ProviderTransport {
   const upstream = OPENAI_AGENT_UPSTREAM[provider];
-  const paths = options.translate ? [upstream.path] : CHAT_PATHS[provider];
+  const paths = options.translate || options.responses !== true ? [upstream.path] : CHAT_PATHS[provider];
   return async (input) => {
     if (input.signal.aborted) throw new NotSentError();
     const path = input.path;
     if (path === undefined || !paths.includes(path)) throw new NotSentError();
     let facts: { model: string; streaming: boolean };
     try { facts = bodyFacts(input.body); } catch { throw new NotSentError(); }
+    // Defence in depth for bytes passed through to OpenRouter: only a body that went through openRouterRequest (no fallback provider, usage accounting) is ever sent.
+    if (provider === "openrouter" && !options.translate && !openRouterBodyChecked(input.body)) throw new NotSentError();
     return new Promise((resolve, reject) => {
       let connected = false;
       const fail = () => reject(connected ? new Error("provider unavailable") : new NotSentError());

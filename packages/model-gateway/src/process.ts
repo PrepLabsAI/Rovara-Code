@@ -570,7 +570,7 @@ function buildAgentAiDependencies(input: {
 
 /** The product route's OpenAI, OpenRouter and Anthropic transports: the fixed-host ones unless a test gives its own. Never the agent route's source. */
 function productChatTransports(given: ServeDependencies["productChatTransports"]): Required<NonNullable<ServeDependencies["productChatTransports"]>> {
-  return { openai: given?.openai ?? createChatTransport("openai", { translate: false }), openrouter: given?.openrouter ?? createChatTransport("openrouter", { translate: false }), anthropic: given?.anthropic ?? createAnthropicTransport() };
+  return { openai: given?.openai ?? createChatTransport("openai", { translate: false, responses: true }), openrouter: given?.openrouter ?? createChatTransport("openrouter", { translate: false }), anthropic: given?.anthropic ?? createAnthropicTransport() };
 }
 /** The gateway's copy of OpenRouter's model list: the one a test gives, else the one read from the prices table. */
 const openRouterCatalogOf = (deps: ServeDependencies, store: DynamoOpenRouterCatalogStore, now: () => number): Pick<OpenRouterCatalogSource, "reload"> & OpenRouterRows => deps.openRouterCatalog ?? new OpenRouterCatalogSource(store, { now });

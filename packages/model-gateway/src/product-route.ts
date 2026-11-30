@@ -8,7 +8,7 @@ import type { Meter, MeterItem } from "./meter.js";
 import type { ProviderTransport } from "./provider.js";
 import type { TaskClaims } from "./model-gateway-token.js";
 import { GeminiUsageCollector, guardGemini, parseGeminiPath } from "./product-gemini.js";
-import type { ProductProvider, ProductSourceResolution } from "./product-keys.js";
+import { PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider, type ProductSourceResolution } from "./product-keys.js";
 import { EVAL_HOLD_PATH, EVAL_RELEASE_PATH, EVAL_SCOPE_HEADER, EVAL_STAGE_SPENT, EvalEventSink, type EvalStage, type ProductEvalStages, type StageSettle } from "./product-eval.js";
 import type { GatewayRoute, GatewaySink, ProductControl, ProductRouteResolver, RouteCall, RouteRefusal } from "./server.js";
 import type { MediaPriceSource } from "./media-price.js";
@@ -21,7 +21,7 @@ import { parseBedrockConnect, type BedrockConnection } from "./bedrock-byo.js";
 import { BEDROCK_MODEL_ACCESS_WORDS, type BedrockSessionSource } from "./bedrock-byo-sessions.js";
 import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrockUsageKind, guardBedrockProduct, parseBedrockProductPath, PRODUCT_BEDROCK_FEATURE, PRODUCT_BEDROCK_MODEL_NOT_ENABLED, PRODUCT_BEDROCK_NOT_CONNECTED, PRODUCT_BEDROCK_QUOTA, PRODUCT_BEDROCK_REFUSED, PRODUCT_BEDROCK_THROTTLED, type BedrockFamily, type BedrockProductPath } from "./product-bedrock.js";
 import { NotSentError } from "./provider.js";
-import { mountedWires, PRODUCT_WIRES, productWireOf, type ProductWire, type ProductWireTransports } from "./product-wires.js";
+import { mountedWires, productWireOf, type ProductWire, type ProductWireTransports } from "./product-wires.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
 
 /** What the route needs from the product key store (ProductKeyStore implements it). */
@@ -87,7 +87,7 @@ export function productModelLimitsFrom(rows: { maxOutputTokens(provider: string,
 }
 /**
  * Product caps for a scope: the project's product caps (clamped by the product ceiling), with the product meter's OWN company month bounded
- * by the smaller of the company backend's monthly cap and the product ceiling. Used by the route and by the product meter's corrections.
+ * by the smaller of the company backend's monthly cap and the product ceiling (an unset ceiling is the fixed $50 default, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS). Used by the route and by the product meter's corrections.
  * Anything unreadable or a company with no monthly cap answers caps that validCaps refuses (503, nothing held or sent).
  * PRODUCT-AI S2 (owner 2026-11-29, supersedes DEC 228c for product spend): the company's coding month does NOT include app-test AI, so these caps carry
  * no `combinedCompanyMonth`: the product meter takes no row of the agent meter (Meter.combinedCompanyRow false).
@@ -98,7 +98,7 @@ export function createProductCaps(keys: ProductKeySource, companyCaps: CapsSourc
       const company = await companyCaps.capsFor(scope, signal);
       if (!validCaps(company) || company.companyMonth === undefined) return UNAVAILABLE_CAPS;
       const product = await keys.capsFor(scope.iss, scope.cid, scope.pid);
-      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, companyMonth: Math.min(company.companyMonth, product.companyMonthMicros ?? company.companyMonth) };
+      return { task: product.caps.taskMicros, projectMonth: product.caps.projectMonthMicros, companyMonth: Math.min(company.companyMonth, product.companyMonthMicros ?? PRODUCT_DEFAULT_COMPANY_MONTH_MICROS) };
     },
   };
 }
@@ -171,8 +171,11 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
   const vertexOn = options.vertex !== undefined && options.transports.vertex !== undefined;
   const bedrockOn = options.bedrock !== undefined;
   const wires = mountedWires(options.transports, options.openRouter);
-  /** The providers this route can serve for a project: ONE list drives "connected" (the eval stage hold), from the same mounts as the paths. */
-  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : []), ...[...new Set(PRODUCT_WIRES.filter((p) => wires.has(p.id)).map((p) => p.provider))]];
+  /**
+   * The providers an eval STAGE can run on: "connected" for the stage hold. The plain-token wires are left out until S3 gives them eval rows: their calls
+   * are 404 under a stage scope, so a project with only such a key must not open (and hold budget for) a stage nothing can use.
+   */
+  const served: readonly ProductProvider[] = ["gemini", ...(vertexOn ? ["vertex" as const] : []), ...(bedrockOn ? ["bedrock" as const] : [])];
   options.evalStages?.bind({
     meter: options.meter,
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },

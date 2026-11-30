@@ -386,7 +386,7 @@ describe("the Chat Completions transport", () => {
     const raw = [Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`), Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.001 } })}\n\n`), Buffer.from("data: [DONE]\n\n")];
     const https = fakeHttps(200, raw);
     const key = keyOf(cidA, provider);
-    const body = Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [{ role: "user", content: "x" }] }));
+    const body = Buffer.from(JSON.stringify({ model: MODEL, stream: true, messages: [{ role: "user", content: "x" }], provider: { allow_fallbacks: false }, usage: { include: true } }));
     const response = await createChatTransport(provider, { translate: false }, https.request)({ body, headers: { "content-type": "application/json", "x-extra": "dropped" }, key, signal: new AbortController().signal, path: OPENAI_AGENT_UPSTREAM[provider].path });
     expect(https.seen[0]!.options).toMatchObject({ hostname: OPENAI_AGENT_UPSTREAM[provider].host, port: 443, path: OPENAI_AGENT_UPSTREAM[provider].path, method: "POST", agent: false, rejectUnauthorized: true });
     expect(https.seen[0]!.options.headers).toEqual({ "content-type": "application/json", authorization: `Bearer ${key}`, "content-length": String(body.byteLength) });
@@ -398,8 +398,13 @@ describe("the Chat Completions transport", () => {
   it("the Responses path is OpenAI's alone, in pass-through mode alone; every provider refuses a path that is not its own", async () => {
     const https = fakeHttps(200, []);
     const input = { body: Buffer.from(JSON.stringify({ model: MODEL, input: "x" })), headers: {}, key: "x".repeat(20), signal: new AbortController().signal };
-    await createChatTransport("openai", { translate: false }, https.request)({ ...input, path: "/v1/responses" });
+    await createChatTransport("openai", { translate: false, responses: true }, https.request)({ ...input, path: "/v1/responses" });
     expect(https.seen[0]!.options).toMatchObject({ hostname: "api.openai.com", path: "/v1/responses" });
+    // Learning and answers (no `responses`) never reach it; nor does an OpenRouter body that did not go through openRouterRequest.
+    await expect(createChatTransport("openai", { translate: false }, https.request)({ ...input, path: "/v1/responses" })).rejects.toBeInstanceOf(NotSentError);
+    const chatBody = Buffer.from(JSON.stringify({ model: MODEL, messages: [] }));
+    await expect(createChatTransport("openrouter", { translate: false }, https.request)({ ...input, body: chatBody, path: "/api/v1/chat/completions" })).rejects.toBeInstanceOf(NotSentError);
+    await expect(createChatTransport("openrouter", { translate: false }, https.request)({ ...input, body: Buffer.from(JSON.stringify({ model: MODEL, messages: [], provider: { allow_fallbacks: true }, usage: { include: true } })), path: "/api/v1/chat/completions" })).rejects.toBeInstanceOf(NotSentError);
     for (const [provider, translate, path] of [["openai", true, "/v1/responses"], ["openrouter", false, "/v1/responses"], ["openrouter", false, "/v1/chat/completions"], ["openai", false, "/api/v1/chat/completions"], ["openai", false, "/v1/models"]] as const) {
       await expect(createChatTransport(provider, { translate }, https.request)({ ...input, path })).rejects.toBeInstanceOf(NotSentError);
     }
@@ -420,7 +425,7 @@ describe("the Chat Completions transport", () => {
     for (const [provider, guarded] of checked) {
       if (!guarded.ok) throw new Error(`guard refused: ${guarded.message}`);
       const https = fakeHttps(200, [Buffer.from("{}")]);
-      await createChatTransport(provider, { translate: false }, https.request)({ body: guarded.bytes, headers: guarded.headers, key: "x".repeat(20), signal: new AbortController().signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) });
+      await createChatTransport(provider, { translate: false, responses: true }, https.request)({ body: guarded.bytes, headers: guarded.headers, key: "x".repeat(20), signal: new AbortController().signal, ...(guarded.path === undefined ? {} : { path: guarded.path }) });
       expect(https.seen).toHaveLength(1);
       expect(https.seen[0]!.options).toMatchObject({ hostname: OPENAI_AGENT_UPSTREAM[provider].host, path: guarded.path });
     }

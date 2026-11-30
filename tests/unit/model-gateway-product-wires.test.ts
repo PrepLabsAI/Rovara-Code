@@ -5,10 +5,11 @@ import { caps as agentCaps, mint, now, scope as agentScope, sse } from "./model-
 import { change, cid, iss, maintainer, pid, productCall, productGateway, productScope, storeKit, PRODUCT_COMPANY_OWNER } from "./model-gateway-product-fixture.js";
 import { openRouterRows } from "./model-gateway-openrouter-rows.js";
 import { PRODUCT_KEY_REFUSED, PRODUCT_NOT_SET_UP, PRODUCT_PROVIDER_QUOTA, PRODUCT_PROVIDER_REFUSED, type ProductKeySource } from "../../packages/model-gateway/src/product-route.js";
+import { createProductCaps } from "../../packages/model-gateway/src/product-route.js";
 import type { CapsSource } from "../../packages/model-gateway/src/caps.js";
 import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
 import { PRODUCT_RESPONSES_REFUSED } from "../../packages/model-gateway/src/product-openai.js";
-import { LEARNING_OWNER, type ProductProvider } from "../../packages/model-gateway/src/product-keys.js";
+import { LEARNING_OWNER, PRODUCT_DEFAULT_COMPANY_MONTH_MICROS, type ProductProvider } from "../../packages/model-gateway/src/product-keys.js";
 import { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { passthroughAnswer } from "../../packages/model-gateway/src/chat-passthrough.js";
 import type { ProviderRequest, ProviderTransport } from "../../packages/model-gateway/src/provider.js";
@@ -385,6 +386,21 @@ describe("the product meter is its own cap", () => {
       expect(w.calls).toHaveLength(0);
       expect(untouched(await agent.read(agentScope))).toBe(true);
     }
+  });
+});
+
+describe("the product company month default (owner 2026-11-30)", () => {
+  const keysOf = (companyMonthMicros?: number) => ({ capsFor: async () => ({ caps: { taskMicros: 2_000_000, projectMonthMicros: 50_000_000 }, ...(companyMonthMicros === undefined ? {} : { companyMonthMicros }) }) }) as unknown as Parameters<typeof createProductCaps>[0];
+  const companyOf = (companyMonth: number) => ({ capsFor: async () => ({ task: 1, projectMonth: 1, companyMonth }) });
+  const companyMonthOf = async (keys: ReturnType<typeof keysOf>, month: number) => (await createProductCaps(keys, companyOf(month)).capsFor(productScope)).companyMonth;
+  it("an unset ceiling is a fixed $50, never the coding month; a set ceiling wins; a smaller coding month still wins", async () => {
+    expect(PRODUCT_DEFAULT_COMPANY_MONTH_MICROS).toBe(50_000_000);
+    expect(await companyMonthOf(keysOf(), 1_000_000_000)).toBe(50_000_000);
+    expect(await companyMonthOf(keysOf(200_000_000), 1_000_000_000)).toBe(200_000_000);
+    expect(await companyMonthOf(keysOf(200_000_000), 80_000_000)).toBe(80_000_000);
+    expect(await companyMonthOf(keysOf(), 30_000_000)).toBe(30_000_000);
+    // A company with no monthly cap at all is still no product call.
+    expect(await createProductCaps(keysOf(), { capsFor: async () => ({ task: 1, projectMonth: 1 }) }).capsFor(productScope)).toEqual({});
   });
 });
 
