@@ -272,13 +272,16 @@ export function egressJudge(policy: EgressPolicy, host: string, options: { restr
   if (!isPlainName(host)) return denied("not_a_name");
   // Cloud metadata in EVERY phase. The AI providers (model calls go through Rovara's own AI route, never straight out) and the company's own AI gateways: in the open phase always, in the restricted phase when RESTRICTED_BLOCKS_AI_PROVIDERS is on.
   if (covers(METADATA_NAME_BLOCK, host)) return denied("metadata");
-  if (policy.phase === "open" || (options.restrictedBlocksAi ?? RESTRICTED_BLOCKS_AI_PROVIDERS)) {
-    if (isAiProviderHost(host)) return denied("ai_provider");
-    if ((policy.blocked ?? []).includes(host)) return denied("company_gateway");
-  }
+  const aiRefusal = policy.phase === "open" || (options.restrictedBlocksAi ?? RESTRICTED_BLOCKS_AI_PROVIDERS) ? aiRefusalOf(policy, host) : undefined;
+  if (aiRefusal !== undefined) return denied(aiRefusal);
   if (policy.phase === "open") return { allowed: true, route: "doh", kind: "open" };
   if (covers(SANDBOX_REGISTRY_DENY, host)) return denied("registry");
   const exact = policy.hosts.includes(host);
   if (covers(SANDBOX_S3_DENY, host) && !exact) return denied("s3");
   return exact || projectCovers(policy.hosts, host) ? { allowed: true, route: "doh", kind: "project" } : { allowed: true, route: "host", kind: "base" };
+}
+
+function aiRefusalOf(policy: EgressPolicy, host: string): EgressRefusal | undefined {
+  if (isAiProviderHost(host)) return "ai_provider";
+  return (policy.blocked ?? []).includes(host) ? "company_gateway" : undefined;
 }
