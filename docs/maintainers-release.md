@@ -314,6 +314,39 @@ existing thread's non-disk settings, read going forward; a thread whose workspac
 to an older revision that carries `actionPolicy` keeps reading that revision, so reverting stays
 unsafe for it until that thread closes or the revision is otherwise no longer live.
 
+The task queue (`machine-queue`) has a rollback floor too. A run that waits in line for a machine has its dispatch
+message acknowledged; only the `machine-queue` job sends it again. Code without that job (a rollback, or a deploy where the
+broker and the dispatcher are not updated together) leaves such a run `ACCEPTED` with no message, and nothing ends it
+until its preparation watch at about 24 hours 50 minutes, or a person's Close. Before rolling the control plane back below
+the queue, drain it: set `drain` on the operator's capacity row (nothing new queues, and the pump grants every waiting run
+whatever the caps say), wait until the `machine-queue` job logs `waiting: 0` for every company, then confirm no wait row is
+left. Then deploy the broker and the dispatcher together.
+
+```sh
+export AWS_PROFILE=agentx-deployer AWS_REGION=us-east-1
+STATE_TABLE_NAME=$(aws cloudformation describe-stacks --stack-name AgentXControlPlane \
+  --query "Stacks[0].Outputs[?OutputKey=='StateTableName'].OutputValue" --output text)
+
+aws dynamodb update-item --table-name "$STATE_TABLE_NAME" \
+  --key '{"pk":{"S":"SETTINGS"},"sk":{"S":"MACHINE_CAPACITY"}}' \
+  --update-expression "SET #d = :t, #e = :e" \
+  --expression-attribute-names '{"#d":"drain","#e":"entityType"}' \
+  --expression-attribute-values '{":t":{"BOOL":true},":e":{"S":"MACHINE_CAPACITY"}}'
+
+aws dynamodb scan --table-name "$STATE_TABLE_NAME" --consistent-read \
+  --filter-expression "#et = :w" \
+  --expression-attribute-names '{"#et":"entityType"}' \
+  --expression-attribute-values '{":w":{"S":"MACHINE_WAIT"}}' \
+  --projection-expression "pk, sk"
+```
+
+The update writes the one operator row (it keeps an `installVcpu` already on it); the scan is read-only. Each item the scan
+returns is one run still in line: `pk` is `ORG#<company>#MACHINE_WAIT` and `sk` is `WAIT#<operation id>`. If the response
+carries a `LastEvaluatedKey`, repeat the scan with `--exclusive-start-key` set to it before treating an empty page as
+clean. Absent `drain` means the queue is on; remove it (or set it false) after the rollback is done or abandoned. After a
+rollback that skipped the drain, roll forward: the rows are still there, so the pump grants them, or ends them with the
+fixed words once they have waited 6 hours (24 hours for background work).
+
 Spec 014 phase 14c part 2 turns the action gate on. Operator notes:
 
 - In the Slack app's **Interactivity & Shortcuts** settings, turn Interactivity on and set the

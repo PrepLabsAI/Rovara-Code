@@ -2,14 +2,14 @@
 //
 // The reconcile comes first: it sets the counters right from what is true (a workspace whose machine is stopped, gone, or whose task closed holds no slot), so a leak anywhere is bounded to about a minute.
 // The pump then grants slots to waiting runs in the order `pickNext` gives, and sends each granted run's dispatch message again through the outbox in the grant's own transaction.
-import { DocumentStoreError, WORKFLOW_DISPATCH_DUE_INDEX, change, queryAll, when, type StoredDocument, type TransactItem } from "@agentx/contracts";
+import { DocumentStoreError, WORKFLOW_DISPATCH_DUE_INDEX, change, queryAll, queryIndexAll, when, type StoredDocument, type TransactItem } from "@agentx/contracts";
 import { readOperation, isTerminalStatus, recordOperationResult } from "../task-flow/results.js";
 import { readWorkspace } from "../task-flow/stage-machine.js";
 import type { DispatchMessage } from "../task-flow/accept.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchQueueName, iso, log } from "../task-flow/support.js";
 import {
-  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, companySlotsKey, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems,
+  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, companySlotsKey, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems, whileInLine,
   waitPartition, waitRowKey, waitRowOf, type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import { pickNext, type CompanyRoom, type Waiter } from "./pick-next.js";
@@ -34,6 +34,8 @@ export interface QueueReport {
   /** Runs that waited their whole time and were ended. */
   expired: number;
   waiting: number;
+  /** Steps of the pass that failed and were left to the next pass. */
+  failed: number;
 }
 
 const isStale = (workspace: Awaited<ReturnType<typeof readWorkspace>>, operation: Awaited<ReturnType<typeof readOperation>>): boolean =>
@@ -49,27 +51,50 @@ async function machineIsGone(deps: TaskFlowDeps, machineId: string): Promise<boo
   }
 }
 
-/** Gives back the slots whose workspace is closed, whose machine is stopped or gone, or whose grant nobody took up; then sets the company's counters from the markers that remain. */
+const markersOf = async (deps: TaskFlowDeps): Promise<SlotMarker[]> =>
+  (await queryAll(deps.store, { pk: slotPartition(deps.companyId), sk: { op: "beginsWith", prefix: SLOT_MARKER_PREFIX } })).map((item) => markerOf(item)).filter((entry): entry is SlotMarker => entry !== undefined);
+
+/** A counter attribute that holds `value` (an absent one holds 0). */
+const holds = (attribute: string, value: number) => (value === 0 ? when.or(when.notExists(attribute), when.eq(attribute, 0)) : when.eq(attribute, value));
+
+/**
+ * Gives back the slots whose workspace is closed, whose machine is stopped or gone, or whose grant nobody took up; then sets the company's counters from what is there. The order matters: this pass's own releases come first, then
+ * the counter is read, THEN the markers and the wait rows, and the counter is set conditioned on what was read first, so a take, a release, a join or a leave that lands in between changes the counter and fails the condition (the
+ * next pass sets it) instead of being counted out.
+ */
 export async function reconcileSlots(deps: TaskFlowDeps, report: QueueReport): Promise<void> {
   const now = Date.parse(iso(deps));
-  const items = await queryAll(deps.store, { pk: slotPartition(deps.companyId), sk: { op: "beginsWith", prefix: SLOT_MARKER_PREFIX } });
-  const kept: SlotMarker[] = [];
-  for (const marker of items.map((item) => markerOf(item)).filter((entry): entry is SlotMarker => entry !== undefined)) {
-    if (now - marker.seenAt < SLOT_GRACE_MS || !(await slotIsFree(deps, marker, now))) { kept.push(marker); continue; }
+  for (const marker of await markersOf(deps)) {
+    if (now - marker.seenAt < SLOT_GRACE_MS || !(await slotIsFree(deps, marker, now))) continue;
     // Fenced on the marker's own `seenAt`: a dispatch that used the slot since it was read keeps it.
     const released = await deps.store.transact(releaseItems(marker, { unusedSince: true })).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });
-    if (released?.applied === true) { report.reclaimed += 1; log(deps, { event: "machine_queue.reclaimed", workspaceId: marker.workspaceId }); } else kept.push(marker);
+    if (released?.applied === true) { report.reclaimed += 1; log(deps, { event: "machine_queue.reclaimed", workspaceId: marker.workspaceId }); }
   }
   const counter = await deps.store.get(companySlotsKey(deps.companyId));
+  const kept = await markersOf(deps);
+  const waiting = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).filter((item) => waitRowOf(item) !== undefined).length;
   const count = kept.length;
   const vcpu = kept.reduce((sum, marker) => sum + marker.vcpu, 0);
-  if (numberOf(counter?.["count"]) === count && numberOf(counter?.["vcpu"]) === vcpu) return;
-  // The counters drifted (a crash between steps, a hand edit): set them from the markers, and move the install's by the difference. A take or a release that raced this read fails its condition and the next pass sets it.
-  const applied = await deps.store.transact([
-    { kind: "update", key: companySlotsKey(deps.companyId), ops: [change.set("count", count), change.set("vcpu", vcpu), change.set("entityType", "MACHINE_SLOT_COUNT")], condition: counter === undefined ? when.absent() : when.and(when.eq("count", numberOf(counter["count"])), when.eq("vcpu", numberOf(counter["vcpu"]))) },
-    { kind: "update", key: INSTALL_SLOTS_KEY, ops: [change.add("vcpu", vcpu - numberOf(counter?.["vcpu"])), change.set("entityType", "MACHINE_SLOT_COUNT")] },
-  ]).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });
-  if (applied?.applied === true) { report.corrected += 1; log(deps, { event: "machine_queue.corrected", count, vcpu }); }
+  if (numberOf(counter?.["count"]) !== count || numberOf(counter?.["vcpu"]) !== vcpu || numberOf(counter?.["waiting"]) !== waiting) {
+    // The counters drifted (a crash between steps, a hand edit): set them from the markers and rows, and move the install's by the difference.
+    const applied = await deps.store.transact([
+      { kind: "update", key: companySlotsKey(deps.companyId), ops: [change.set("count", count), change.set("vcpu", vcpu), change.set("waiting", waiting), change.set("entityType", "MACHINE_SLOT_COUNT")],
+        condition: counter === undefined ? when.absent() : when.and(holds("count", numberOf(counter["count"])), holds("vcpu", numberOf(counter["vcpu"])), holds("waiting", numberOf(counter["waiting"]))) },
+      { kind: "update", key: INSTALL_SLOTS_KEY, ops: [change.add("vcpu", vcpu - numberOf(counter?.["vcpu"])), change.set("entityType", "MACHINE_SLOT_COUNT")] },
+    ]).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });
+    if (applied?.applied === true) { report.corrected += 1; log(deps, { event: "machine_queue.corrected", count, vcpu, waiting }); }
+  }
+  await reconcileBlocked(deps, report);
+}
+
+/** The install's count of runs held by its room is set from the install-wide index (the rows themselves), so a leave that raced a move cannot leave it above zero for good and turn every company's fast path off. */
+async function reconcileBlocked(deps: TaskFlowDeps, report: QueueReport): Promise<void> {
+  const install = await deps.store.get(INSTALL_SLOTS_KEY);
+  const rows = await queryIndexAll(deps.store, { index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: INSTALL_WAIT_PARTITION });
+  const blocked = rows.filter((item) => waitRowOf(item) !== undefined).length;
+  if (numberOf(install?.["blocked"]) === blocked) return;
+  const applied = await deps.store.update({ key: INSTALL_SLOTS_KEY, ops: [change.set("blocked", blocked), change.set("entityType", "MACHINE_SLOT_COUNT")], condition: install === undefined ? when.absent() : holds("blocked", numberOf(install["blocked"])) }).then((result) => result.applied, () => false);
+  if (applied) { report.corrected += 1; log(deps, { event: "machine_queue.blocked_corrected", blocked }); }
 }
 
 /** Whether nothing holds this workspace's slot any more. */
@@ -95,34 +120,69 @@ async function roomOf(deps: TaskFlowDeps, cap: number): Promise<CompanyRoom> {
 
 const waiterOf = (row: WaitRow): Waiter => ({ operationId: row.operationId, companyId: row.companyId, personId: row.personId, class: row.class, enqueuedAt: row.enqueuedAt, weight: row.vcpu });
 
-/** Takes a waiting run out of line when its task closed or moved on, or when it waited its whole time (which also ends the run, in words). */
+/**
+ * Takes a waiting run out of line when its task closed or moved on, or when it waited its whole time. A run that waited its whole time is ENDED FIRST, and leaves the line only once that end is written: an end that fails
+ * leaves the row for the next pass, never an ACCEPTED run with no row and no message. Throws on a fault; the caller counts it against that row alone.
+ */
 async function dropIfUnwanted(deps: TaskFlowDeps, row: WaitRow, now: number, report: QueueReport): Promise<boolean> {
   const workspace = await readWorkspace(deps, row.workspaceId);
   const operation = await readOperation(deps, row.workspaceId, row.operationId);
   const stale = isStale(workspace, operation);
   const expired = !stale && now - row.enqueuedAt >= MAX_WAIT_MS[row.class];
   if (!stale && !expired) return false;
-  if (!(await deps.store.transact(leaveItems(row)).then((result) => result.applied, () => false))) return true;
   if (expired && operation !== undefined) {
+    await recordOperationResult(deps, { workspaceId: row.workspaceId, operationId: row.operationId, fence: operation.fence, status: "FAILED", error: NO_MACHINE_IN_TIME });
     report.expired += 1;
     log(deps, { event: "machine_queue.expired", operationId: row.operationId });
-    await recordOperationResult(deps, { workspaceId: row.workspaceId, operationId: row.operationId, fence: operation.fence, status: "FAILED", error: NO_MACHINE_IN_TIME }).catch(() => undefined);
   } else report.dropped += 1;
+  await deps.store.transact(leaveItems(row));
   return true;
 }
 
-/** One pass: reconcile, then grant. Never throws for one run's trouble (a fault in one grant leaves the others to the next pass). */
+/** Runs one step of a pass on its own: a fault in it is logged and counted, and never stops the rest of the company's pass (the next pass tries again). */
+async function alone<T>(deps: TaskFlowDeps, report: QueueReport, step: string, work: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await work();
+  } catch (error) {
+    report.failed += 1;
+    log(deps, { event: "machine_queue.step_failed", step, error: error instanceof Error ? error.name : "unknown" });
+    return undefined;
+  }
+}
+
+/** The waiting runs that stay in line: the others (closed, moved on, expired) are dropped, each on its own. */
+async function liveRows(deps: TaskFlowDeps, rows: readonly WaitRow[], companyCap: number, now: number, report: QueueReport): Promise<WaitRow[]> {
+  const live: WaitRow[] = [];
+  for (const row of rows) {
+    const dropped = await alone(deps, report, "drop", () => dropIfUnwanted(deps, row, now, report));
+    if (dropped === false) live.push({ ...row, companyCap });
+  }
+  return live;
+}
+
+/** The operator's drain: every live run is granted whatever the caps say, in the order it asked. */
+async function drainLine(deps: TaskFlowDeps, live: readonly WaitRow[], companyCap: number, now: number, report: QueueReport): Promise<QueueReport> {
+  for (const row of [...live].sort((left, right) => left.enqueuedAt - right.enqueuedAt)) {
+    if (await alone(deps, report, "grant", () => grantSlot(deps, row, companyCap, undefined, now, true)) === true) report.granted += 1;
+  }
+  return report;
+}
+
+/**
+ * One pass: reconcile, then grant. A fault in one step, one waiting run or one grant is counted in `failed` and leaves the others to go on. With the operator's drain on (`SETTINGS/MACHINE_CAPACITY.drain`), every live run is granted
+ * whatever the caps say, in the order it asked, so the line empties before a rollback.
+ */
 export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport | { skipped: "no_capacity_seam" }> {
   if (deps.capacity === undefined) return { skipped: "no_capacity_seam" };
-  const report: QueueReport = { reclaimed: 0, corrected: 0, granted: 0, dropped: 0, expired: 0, waiting: 0 };
-  await reconcileSlots(deps, report);
+  const report: QueueReport = { reclaimed: 0, corrected: 0, granted: 0, dropped: 0, expired: 0, waiting: 0, failed: 0 };
+  await alone(deps, report, "reconcile", () => reconcileSlots(deps, report));
   const limits = await deps.capacity.limits();
   const now = Date.parse(iso(deps));
   const mine = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item: StoredDocument) => waitRowOf(item)).filter((entry): entry is WaitRow => entry !== undefined);
-  const live: WaitRow[] = [];
-  for (const row of mine) if (!(await dropIfUnwanted(deps, row, now, report))) live.push({ ...row, companyCap: limits.company });
+  const live = await liveRows(deps, mine, limits.company, now, report);
   report.waiting = live.length;
   if (live.length === 0) return report;
+  if (limits.drain === true) return drainLine(deps, live, limits.company, now, report);
   const installRow = await deps.store.get(INSTALL_SLOTS_KEY);
   const install = installCapOf(limits.installVcpu, installRow, now);
   // The other companies' runs the install's room keeps waiting: they take room ahead of this company's when their company uses a smaller share of its own cap.
@@ -133,9 +193,9 @@ export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport |
   const byId = new Map(live.map((row) => [row.operationId, row]));
   for (const grant of picked.grants) {
     const row = byId.get(grant.operationId);
-    if (row !== undefined && await grantSlot(deps, row, limits.company, install, now)) report.granted += 1;
+    if (row !== undefined && await alone(deps, report, "grant", () => grantSlot(deps, row, limits.company, install, now)) === true) report.granted += 1;
   }
-  await moveBlocked(deps, picked.blocked, byId);
+  await alone(deps, report, "move", () => moveBlocked(deps, picked.blocked, byId));
   return report;
 }
 
@@ -160,13 +220,13 @@ async function moveBlocked(deps: TaskFlowDeps, blocked: ReadonlyArray<{ waiter: 
 }
 
 /** The grant: counters, marker, the run's leave from line and its dispatch message, in one transaction. */
-async function grantSlot(deps: TaskFlowDeps, row: WaitRow, companyCap: number, install: ReturnType<typeof installCapOf>, now: number): Promise<boolean> {
+async function grantSlot(deps: TaskFlowDeps, row: WaitRow, companyCap: number, install: ReturnType<typeof installCapOf>, now: number, unlimited = false): Promise<boolean> {
   const marker: SlotMarker = { workspaceId: row.workspaceId, operationId: row.operationId, companyId: row.companyId, personId: row.personId, vcpu: row.vcpu, state: "granted", grantedAt: now, seenAt: now, waitedSince: row.enqueuedAt };
   const message: DispatchMessage = { v: 1, companyId: deps.companyId, workspaceId: row.workspaceId, operationId: row.operationId };
   const outboxId = `${row.operationId}:slot:${now}`;
   const steps: TransactItem[] = [
-    ...takeItems({ companyId: row.companyId, marker, companyCap, install }, { fast: false, fromWait: row }),
-    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: when.present() },
+    ...takeItems({ companyId: row.companyId, marker, companyCap, install }, { fast: false, fromWait: row, unlimited }),
+    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: whileInLine(row) },
     deps.outbox.stage({ id: outboxId, companyId: deps.companyId, queue: dispatchQueueName(deps), body: { ...message }, attributes: { kind: row.kind } }),
   ];
   const result = await deps.store.transact(steps).catch((error: unknown) => { if (error instanceof DocumentStoreError && error.code === "conflict") return undefined; throw error; });

@@ -128,15 +128,17 @@ export interface TakeInput {
  * The steps that give a workspace a slot: the company's counter and the install's rise and the marker is written once. `fast` is a start nobody queued ahead of: it also needs the company's line and the install's line
  * to be empty, so it never jumps ahead of a run that is waiting. The pump's grant does not (it chooses the order itself).
  */
-export function takeItems(input: TakeInput, options: { fast: boolean; fromWait?: Pick<WaitRow, "reason"> }): TransactItem[] {
+export function takeItems(input: TakeInput, options: { fast: boolean; fromWait?: Pick<WaitRow, "reason">; /** The operator's drain: the slot is counted but no cap is asked. */ unlimited?: boolean }): TransactItem[] {
   const { marker, companyId, install } = input;
-  const company = companySlotsKey(companyId);
+  const unlimited = options.unlimited === true;
   const fastCompany: Condition[] = options.fast ? [noWaiters("waiting")] : [];
   const fastInstall: Condition[] = options.fast ? [noWaiters("blocked")] : [];
   const left = options.fromWait;
+  const companyConditions = unlimited ? [] : [hasRoom(input.companyCap), ...fastCompany];
+  const installConditions = unlimited ? [] : [...(install === undefined ? [] : [installRoom(install, marker.vcpu)]), ...fastInstall];
   return [
-    { kind: "update", key: company, ops: [change.add("count", 1), change.add("vcpu", marker.vcpu), ...(left === undefined ? [] : [change.add("waiting", -1)]), change.set("entityType", "MACHINE_SLOT_COUNT")], condition: when.and(hasRoom(input.companyCap), ...fastCompany) },
-    { kind: "update", key: INSTALL_SLOTS_KEY, ops: [change.add("vcpu", marker.vcpu), ...(left !== undefined && installBound(left.reason) ? [change.add("blocked", -1)] : []), change.set("entityType", "MACHINE_SLOT_COUNT")], ...(install === undefined && !options.fast ? {} : { condition: when.and(...(install === undefined ? [] : [installRoom(install, marker.vcpu)]), ...fastInstall) }) },
+    { kind: "update", key: companySlotsKey(companyId), ops: [change.add("count", 1), change.add("vcpu", marker.vcpu), ...(left === undefined ? [] : [change.add("waiting", -1)]), change.set("entityType", "MACHINE_SLOT_COUNT")], ...(companyConditions.length === 0 ? {} : { condition: when.and(...companyConditions) }) },
+    { kind: "update", key: INSTALL_SLOTS_KEY, ops: [change.add("vcpu", marker.vcpu), ...(left !== undefined && installBound(left.reason) ? [change.add("blocked", -1)] : []), change.set("entityType", "MACHINE_SLOT_COUNT")], ...(installConditions.length === 0 ? {} : { condition: when.and(...installConditions) }) },
     { kind: "put", item: markerDocument(marker), condition: when.absent() },
   ];
 }
@@ -166,10 +168,13 @@ export function joinItems(row: WaitRow): TransactItem[] {
   ];
 }
 
+/** The row is still there AND still in the line it was read in: a pump pass that moved it to another line (changing the install's `blocked`) since makes a leave or a grant that read the old line fail, and it is tried again. */
+export const whileInLine = (row: Pick<WaitRow, "reason">): Condition => when.and(when.present(), when.eq("reason", row.reason));
+
 /** The steps that take a run out of line without a grant (it was closed, or its time ran out): the row must still be there. */
 export function leaveItems(row: WaitRow): TransactItem[] {
   return [
-    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: when.present() },
+    { kind: "delete", key: waitRowKey(row.companyId, row.operationId), condition: whileInLine(row) },
     { kind: "update", key: companySlotsKey(row.companyId), ops: [change.add("waiting", -1)] },
     ...(installBound(row.reason) ? [{ kind: "update" as const, key: INSTALL_SLOTS_KEY, ops: [change.add("blocked", -1)] }] : []),
   ];

@@ -20,7 +20,7 @@ import type { WaitClass, WaitReason } from "./pick-next.js";
 
 /** What the install says about machines. `company` is the most machines the company runs at once; `installVcpu` (when the operator set one) is the most vCPUs the install runs. Throws when unreadable: nothing is then granted, never more than should be. */
 export interface MachineCapacity {
-  limits(): Promise<{ company: number; installVcpu?: number }>;
+  limits(): Promise<{ company: number; installVcpu?: number; /** The operator's drain (a rollback is coming): nothing new queues and every waiting run is granted whatever the caps say. Absent: the queue is on. */ drain?: boolean }>;
 }
 
 /** Runs of these origins are system work: they wait behind a person's start (design 3.4). */
@@ -62,13 +62,13 @@ export async function requestSlot(deps: TaskFlowDeps, operation: OperationRecord
   const [companyRow, installRow] = await Promise.all([deps.store.get(companySlotsKey(company)), deps.store.get(INSTALL_SLOTS_KEY)]);
   const install = installCapOf(limits.installVcpu, installRow, now);
   const marker: SlotMarker = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, vcpu: MACHINE_VCPUS, state: "running", grantedAt: now, seenAt: now, waitedSince: options.waitedSince ?? now };
-  const taken = await deps.store.transact(takeItems({ companyId: company, marker, companyCap: limits.company, install }, { fast: true })).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
+  const taken = await deps.store.transact(takeItems({ companyId: company, marker, companyCap: limits.company, install }, { fast: true, unlimited: limits.drain === true })).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
   if (taken?.applied === true) {
     log(deps, { event: "machine_queue.granted", via: "fast", operationId: operation.id });
     return { kind: "held" };
   }
-  // A concurrent delivery of this very run took the slot first.
-  if (markerOf(await deps.store.get(slotMarkerKey(company, workspace.id))) !== undefined) return { kind: "held" };
+  // A concurrent delivery of this very run took the slot first. With the drain on nothing queues, whatever happened.
+  if (limits.drain === true || markerOf(await deps.store.get(slotMarkerKey(company, workspace.id))) !== undefined) return { kind: "held" };
   const reason = holdingReason(limits.company, companyRow, installRow, install);
   const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: options.waitedSince ?? now, reason, vcpu: MACHINE_VCPUS, kind: operation.kind, companyCap: limits.company };
   const joined = await deps.store.transact(joinItems(row)).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
