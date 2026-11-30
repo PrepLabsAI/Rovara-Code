@@ -16063,6 +16063,22 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
                     ],
                   ],
                 },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":cloudformation:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":stack/AgentXMachineImage/*",
+                    ],
+                  ],
+                },
               ],
               "Sid": "ReadReleaseStacks",
             },
@@ -18927,8 +18943,148 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
                     ],
                   ],
                 },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":cloudformation:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":stack/AgentXMachineImage/*",
+                    ],
+                  ],
+                },
               ],
               "Sid": "ReadReleaseStacks",
+            },
+            {
+              "Action": "imagebuilder:StartImagePipelineExecution",
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition",
+                    },
+                    ":imagebuilder:us-east-1:",
+                    {
+                      "Ref": "AWS::AccountId",
+                    },
+                    ":image-pipeline/agentx-production-worker-machine-image",
+                  ],
+                ],
+              },
+              "Sid": "StartMachineImageBake",
+            },
+            {
+              "Action": "imagebuilder:GetImage",
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition",
+                    },
+                    ":imagebuilder:us-east-1:",
+                    {
+                      "Ref": "AWS::AccountId",
+                    },
+                    ":image/agentx-production-worker-machine-image/*",
+                  ],
+                ],
+              },
+              "Sid": "ReadMachineImageBuilds",
+            },
+            {
+              "Action": "ec2:DescribeImages",
+              "Effect": "Allow",
+              "Resource": "*",
+              "Sid": "DescribeMachineImages",
+            },
+            {
+              "Action": [
+                "ec2:CreateTags",
+                "ec2:DeleteTags",
+              ],
+              "Condition": {
+                "ForAllValues:StringEquals": {
+                  "aws:TagKeys": [
+                    "rovara:image-key",
+                    "rovara:pinned",
+                  ],
+                },
+                "Null": {
+                  "aws:TagKeys": "false",
+                },
+                "StringEquals": {
+                  "aws:ResourceTag/rovara:purpose": "machine-image",
+                },
+              },
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition",
+                    },
+                    ":ec2:us-east-1::image/*",
+                  ],
+                ],
+              },
+              "Sid": "TagMachineImages",
+            },
+            {
+              "Action": [
+                "ssm:GetParameter",
+                "ssm:PutParameter",
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ssm:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":parameter/agentx/production/worker-qualified-ami-x86",
+                    ],
+                  ],
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ssm:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":parameter/agentx/production/machine-image-pending",
+                    ],
+                  ],
+                },
+              ],
+              "Sid": "PinMachineImage",
             },
             {
               "Action": [

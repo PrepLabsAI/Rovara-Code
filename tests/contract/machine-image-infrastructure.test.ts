@@ -79,7 +79,7 @@ describe("the machine image pipeline", () => {
     const [policy] = ofType("AWS::ImageBuilder::LifecyclePolicy");
     expect(policy).toBeDefined();
     expect(prop(policy!, "ResourceType")).toBe("AMI_IMAGE");
-    expect(prop<{ TagMap: Record<string, string> }>(policy!, "ResourceSelection").TagMap).toMatchObject({ "rovara:purpose": "machine-image" });
+    expect(prop<{ TagMap: Record<string, string> }>(policy!, "ResourceSelection").TagMap).toEqual({ "rovara:purpose": "machine-image" });
     expect(prop(policy!, "PolicyDetails")).toEqual([{
       Action: { Type: "DELETE", IncludeResources: { Amis: true, Snapshots: true } },
       Filter: { Type: "COUNT", Value: 3 },
@@ -141,6 +141,8 @@ describe("the release roles' rights for the machine image", () => {
     expect(byId("TagMachineImages").Condition).toEqual({
       StringEquals: { "aws:ResourceTag/rovara:purpose": "machine-image" },
       "ForAllValues:StringEquals": { "aws:TagKeys": ["rovara:image-key", "rovara:pinned"] },
+      // A DeleteTags with no --tags would pass ForAllValues (an empty key list): the request must name its keys.
+      Null: { "aws:TagKeys": "false" },
     });
     expect(JSON.stringify(byId("ReadReleaseStacks").Resource)).toContain("AgentXMachineImage");
   }, 240_000);

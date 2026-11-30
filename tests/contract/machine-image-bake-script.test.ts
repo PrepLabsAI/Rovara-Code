@@ -1,6 +1,6 @@
 // MACHINE-IMAGE: infra/machine-image.sh run against fake docker, aws and systemctl (no AWS, no root).
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -91,5 +91,43 @@ describe("machine-image.sh arguments", () => {
   it("refuses an unknown command and a wrong argument count", () => {
     expect(spawnSync("bash", [script, "bake"], { encoding: "utf8" }).status).not.toBe(0);
     expect(spawnSync("bash", [script, "frobnicate", "a", "b", "c"], { encoding: "utf8" }).status).not.toBe(0);
+  });
+});
+
+describe("machine-image.sh seed", () => {
+  const seedRun = (layout: (paths: { seed: string; root: string }) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), "machine-image-seed-"));
+    const seed = join(dir, "seed");
+    const root = join(dir, "vol", ".docker");
+    mkdirSync(seed, { recursive: true });
+    mkdirSync(join(dir, "vol"), { recursive: true });
+    writeFileSync(join(seed, ".complete"), "");
+    writeFileSync(join(seed, "image"), "layers");
+    layout({ seed, root });
+    const result = spawnSync("bash", [script, "seed", root], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ROVARA_SEED_DIR: seed, HOME: dir } });
+    return { result, root, dir };
+  };
+
+  it("starts a volume with no Docker store as a copy of the seed, and clears the temporary copies an earlier killed boot left", () => {
+    const { result, root, dir } = seedRun(({ root: r }) => { mkdirSync(`${r}.seed.AbC123`, { recursive: true }); writeFileSync(`${r}.seed.AbC123/partial`, "x"); mkdirSync(`${r}.seed.ZzZ999`); });
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, "image"), "utf8")).toBe("layers");
+    expect(existsSync(`${root}.seed.AbC123`)).toBe(false);
+    expect(existsSync(`${root}.seed.ZzZ999`)).toBe(false);
+    expect(readdirSync(join(dir, "vol")).sort()).toEqual([".docker"]);
+  });
+
+  it("seeds a clean volume when no temporary copy was left", () => {
+    const { result, root } = seedRun(() => undefined);
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, "image"), "utf8")).toBe("layers");
+  });
+
+  it("leaves a volume that already has a Docker store alone, and removes nothing beside it", () => {
+    const { result, root } = seedRun(({ root: r }) => { mkdirSync(join(r, "volumes"), { recursive: true }); writeFileSync(join(r, "volumes", "f"), "mine"); mkdirSync(`${r}.seed.OLD000`); });
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(root, "volumes", "f"), "utf8")).toBe("mine");
+    expect(existsSync(join(root, "image"))).toBe(false);
+    expect(existsSync(`${root}.seed.OLD000`)).toBe(true);
   });
 });

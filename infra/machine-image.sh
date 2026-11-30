@@ -94,10 +94,14 @@ verify() {
 bounded() { if command -v timeout >/dev/null 2>&1; then timeout 120 "$@"; else "$@"; fi; }
 
 # The copy goes into a temporary directory beside the data root and is renamed into place only when it is whole. The root itself is touched only when it does not exist (a volume that already
-# has anything in it, even without an image/ directory, is never copied into, replaced or removed); a failure removes the temporary directory and nothing else.
+# has anything in it, even without an image/ directory, is never copied into, replaced or removed); a failure removes the temporary directory and nothing else. Temporary directories an earlier,
+# killed boot left beside the root are removed before a new copy starts.
 seed() {
   local root=$1 t=$SECONDS tmp=""
   [[ -f $SEED/.complete && ! -e $root ]] || return 0
+  # A boot killed in the middle of a copy leaves its temporary directory (several GB) on the persistent volume: clear those first, so each such boot does not add another.
+  for tmp in "$root".seed.*; do if [[ -d $tmp && ! -L $tmp ]]; then rm -rf "${tmp:?}"; fi; done
+  tmp=""
   if mkdir -p "$(dirname "$root")" && tmp=$(mktemp -d "$root.seed.XXXXXX") && chmod 0755 "$tmp" \
     && bounded cp -a "$SEED/." "$tmp/" && [[ ! -e $root ]] && mv "$tmp" "$root"; then
     log "seeded Docker from the machine image in $((SECONDS - t))s"

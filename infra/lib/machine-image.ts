@@ -173,7 +173,7 @@ export class MachineImageStack extends Stack {
       tags,
     });
 
-    // Retention: Image Builder keeps the newest MACHINE_IMAGE_RETAIN_COUNT images of the pipeline and deletes older ones with their AMIs and snapshots, except an AMI the release has
+    // Retention: Image Builder keeps the newest MACHINE_IMAGE_RETAIN_COUNT images of each recipe version (COUNT counts per recipe version: a recipe change starts a new group, and an older group keeps up to that many until it is removed) and deletes older ones with their AMIs and snapshots, except an AMI the release has
     // tagged as the pin now (so a rollback pin on an old AMI is never deleted from under the launches). Its own role, so the release role never needs a delete right.
     const lifecycleRole = new iam.Role(this, "LifecycleRole", {
       assumedBy: new iam.ServicePrincipal("imagebuilder.amazonaws.com", { conditions: { StringEquals: { "aws:SourceAccount": this.account } } }),
@@ -185,7 +185,8 @@ export class MachineImageStack extends Stack {
       description: `Keep the newest ${MACHINE_IMAGE_RETAIN_COUNT} worker machine images and the pinned one`,
       executionRole: lifecycleRole.roleArn,
       resourceType: "AMI_IMAGE",
-      resourceSelection: { tagMap: tags },
+      // tagMap selects on ANY of its tags (OR), so it names only the purpose tag this stack puts on its own images: it never reaches another Image Builder image of the account.
+      resourceSelection: { tagMap: { [MACHINE_IMAGE_PURPOSE_TAG.key]: MACHINE_IMAGE_PURPOSE_TAG.value } },
       policyDetails: [{
         action: { type: "DELETE", includeResources: { amis: true, snapshots: true } },
         filter: { type: "COUNT", value: MACHINE_IMAGE_RETAIN_COUNT },

@@ -138,16 +138,30 @@ function pin(deps: MachineImageDeps, inputs: MachineImageInputs, ami: string, pr
 
 /** Settles the bake an earlier release started. Returns the AMI when it finished (already tagged with the key of the images it holds), or what is still going on. */
 function settlePending(deps: MachineImageDeps, inputs: MachineImageInputs, pending: Pending): { finished: string } | { running: Pending } | { ended: string } {
-  const view = readBuild(deps, inputs.region, pending.build);
+  const view = readSettledBuild(deps, inputs, pending);
   if (view.state === "running") return { running: pending };
   if (view.state === "ended") {
     writeSetting(deps, inputs, MACHINE_IMAGE_PENDING_SETTING, "none");
     return { ended: view.reason };
   }
-  assertUsable(deps, inputs.region, view.ami);
   tag(deps, inputs.region, view.ami, MACHINE_IMAGE_KEY_TAG, pending.key);
   writeSetting(deps, inputs, MACHINE_IMAGE_PENDING_SETTING, "none");
   return { finished: view.ami };
+}
+
+/**
+ * The recorded bake's state, with the AMI checked when it finished. A bake that cannot be read (its build was deleted by hand) or whose AMI is not usable can never settle, so the record is cleared and the error goes on:
+ * this release logs it and the next one starts a new bake instead of standing down for ever.
+ */
+function readSettledBuild(deps: MachineImageDeps, inputs: MachineImageInputs, pending: Pending): BuildView {
+  try {
+    const view = readBuild(deps, inputs.region, pending.build);
+    if (view.state === "available") assertUsable(deps, inputs.region, view.ami);
+    return view;
+  } catch (error) {
+    writeSetting(deps, inputs, MACHINE_IMAGE_PENDING_SETTING, "none");
+    throw error;
+  }
 }
 
 /** The pipeline stack's two outputs, or undefined when the stack is not deployed. */

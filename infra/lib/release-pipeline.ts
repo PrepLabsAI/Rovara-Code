@@ -513,6 +513,8 @@ export function machineImageReleaseStatements(scoped: (service: string, resource
       conditions: {
         StringEquals: { [`aws:ResourceTag/${MACHINE_IMAGE_PURPOSE_TAG.key}`]: MACHINE_IMAGE_PURPOSE_TAG.value },
         "ForAllValues:StringEquals": { "aws:TagKeys": [MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PINNED_TAG] },
+        // ForAllValues is true for an empty key list: a DeleteTags without --tags would strip every user tag, so a request must name its keys.
+        Null: { "aws:TagKeys": "false" },
       },
     }),
     // The pin, and the record of the bake that is still running (read before it is rewritten; nothing else is readable or writable here).

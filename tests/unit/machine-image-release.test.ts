@@ -179,6 +179,18 @@ describe("ensureMachineImage", () => {
     expect(h.logs.join("\n")).toContain("MACHINE-IMAGE-NOT-BAKED");
   });
 
+  it.each([
+    ["the build cannot be read (deleted by hand)", { pending: { key: earlierKey, build: build(1) }, builds: { [build(1)]: { status: undefined as never } } }, "has no status"],
+    ["the finished AMI is not usable", { pending: { key: earlierKey, build: build(1) }, builds: { [build(1)]: { status: "AVAILABLE", ami: NEW } }, amis: { [NEW]: { arch: "arm64" } } }, "not an available x86_64"],
+  ] as Array<[string, Scenario, string]>)("clears a recorded bake that can never settle when %s, so the next release starts a new one", async (_name, scenario, reason) => {
+    const h = harness(scenario);
+    const first = await ensureMachineImage(h.deps, inputs);
+    expect(first.status).toBe("not-baked");
+    expect((first as { reason: string }).reason).toContain(reason);
+    expect(h.settings.get(MACHINE_IMAGE_PENDING_SETTING)).toBe("none");
+    expect(await ensureMachineImage(h.deps, inputs)).toEqual({ status: "started", build: build(2) });
+  });
+
   it("never reports an error to the release even when an AWS call throws", async () => {
     const h = harness();
     h.deps.runner = { aws: () => { throw new Error("aws exited with status 254"); } };
