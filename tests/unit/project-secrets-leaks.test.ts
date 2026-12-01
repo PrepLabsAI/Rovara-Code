@@ -247,7 +247,10 @@ describe("M2: no process the line started keeps the value", () => {
     try { process.kill(pid, 0); } catch { return true; }
     try { return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "").startsWith("Z"); } catch { return true; }
   };
-  const sweep = (id: string, proc: string) => new Promise<number | null>((resolve) => { const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", id, proc], { stdio: "ignore" }); child.on("close", resolve); });
+  const sweep = (id: string, proc: string, seconds?: number, env?: NodeJS.ProcessEnv) => new Promise<number | null>((resolve) => {
+    const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", id, proc, ...(seconds === undefined ? [] : [String(seconds)])], { stdio: "ignore", ...(env === undefined ? {} : { env }) });
+    child.on("close", resolve);
+  });
 
   it("the sweep script kills the process that carries the marker, leaves one that does not, and ends 0 once none is left alive", async () => {
     const mine = await fakeProc(true, "id-mine");
@@ -290,6 +293,52 @@ describe("M2: no process the line started keeps the value", () => {
       await waitUntil(() => exited, 5_000);
       expect(exited).toBe(true);
     } finally { child.kill("SIGKILL"); }
+  }, 30_000);
+
+  // MUTANT M2j: an environ the sweep cannot open is skipped as "not a holder" (it fails open). A process of the sweep's own user whose environ cannot be read counts as still holding the value; the bound is shortened for the test.
+  // (As root every file is readable, and a different owner cannot be made without root: this test runs as an ordinary user, which is what CI and a laptop are.)
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a process of our own user whose environ cannot be opened is fail closed (exit 3); one that can be read and is clean is not", async () => {
+    const proc = join(root, "proc-unreadable");
+    await mkdir(join(proc, "4242421"), { recursive: true });
+    await writeFile(join(proc, "4242421", "environ"), "PATH=/usr/bin\0");
+    expect(await sweep("id-x", proc, 2)).toBe(0);
+    await chmod(join(proc, "4242421", "environ"), 0o000);
+    expect(await sweep("id-x", proc, 2)).toBe(3);
+  }, 30_000);
+
+  // A look reads every environ in one grep; the answer is the same as with the builtin reader the sweep falls back to when the image's grep has no -z (the probe at the top of the script). A grep that fails the probe stands in for that image.
+  it("with a grep that cannot do -z, the sweep still ends the marked process and leaves the other", async () => {
+    const shim = join(root, "shim");
+    await mkdir(shim, { recursive: true });
+    await writeFile(join(shim, "grep"), "#!/bin/sh\nexit 2\n");
+    await chmod(join(shim, "grep"), 0o755);
+    const env = { PATH: `${shim}:${process.env["PATH"] ?? ""}` };
+    const mine = await fakeProc(true, "id-fb");
+    const other = await fakeProc(false, "id-fb");
+    try {
+      expect(await sweep("id-fb", mine.proc, undefined, env)).toBe(0);
+      await waitUntil(() => !mine.alive(), 5_000);
+      expect(mine.alive()).toBe(false);
+      expect(other.alive()).toBe(true);
+    } finally { mine.stop(); other.stop(); }
+  }, 30_000);
+
+  // 300 processes with a few KB of environment each (a CI runner's own): one look is one grep, and the marked one among them is still the one that is ended.
+  it("among 300 processes with 8 KB environments, the marked one is ended and the rest are not touched", async () => {
+    const proc = join(root, "proc-many");
+    const big = "V=" + "x".repeat(8_000);
+    for (let i = 0; i < 300; i += 1) {
+      await mkdir(join(proc, String(5_000_000 + i)), { recursive: true });
+      await writeFile(join(proc, String(5_000_000 + i), "environ"), `PATH=/usr/bin\0${big}\0HOME=/root\0`);
+    }
+    const mine = await fakeProc(true, "id-many");
+    await mkdir(join(proc, String(mine.pid)), { recursive: true });
+    await writeFile(join(proc, String(mine.pid), "environ"), `PATH=/usr/bin\0${big}\0${SECRET_LINE_MARKER}=id-many\0HOME=/root\0`);
+    try {
+      expect(await sweep("id-many", proc)).toBe(0);
+      await waitUntil(() => !mine.alive(), 5_000);
+      expect(mine.alive()).toBe(false);
+    } finally { mine.stop(); }
   }, 30_000);
 
   // On a machine with a real /proc: a daemon the line really started is gone after it, the unmarked one is not.

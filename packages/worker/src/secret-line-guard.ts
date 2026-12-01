@@ -37,35 +37,60 @@ export const SWEEP_LEFT_EXIT = 3;
 export const SWEEP_LOOK_SECONDS = 10;
 
 /**
- * `bash -c <this> bash <id> [proc root]`. Every look reads `<proc root>/<pid>/environ` (default /proc) of every process except itself, and kills (SIGKILL) each one that is alive and holds `AGENTX_SECRET_LINE=<id>`.
- * The script ends 0 only after two looks in a row (0.1 s apart) found none alive. It kills in EVERY look, not once at the start: a process that was still starting when the first look ran (forked, or half way through
- * its exec, where its environment reads as empty for a moment) is not seen by that look, and a script that kills once and then only watches would wait for it to end by itself (and then fail the preparation).
- * Exit 0: none left (also when the container has no readable /proc: there is nothing to read). Exit 3: one is still alive after SWEEP_LOOK_SECONDS. The id is the only argument; no secret value is ever read or written here.
- * A look forks nothing (the environment is read with the `read` builtin, as CONTAINER_KILL_SCRIPT does in devcontainer.ts): a fork or two per process made one look take seconds on a busy host with a few hundred processes.
+ * `bash -c <this> bash <id> [proc root] [seconds]`. Every look reads `<proc root>/<pid>/environ` (default /proc) of every process except itself, and kills (SIGKILL) each one that is alive and holds `AGENTX_SECRET_LINE=<id>`.
+ * The script ends 0 only after two looks in a row (0.1 s apart) found none alive and none unreadable. It kills in EVERY look, not once at the start: a process that was still starting when the first look ran (forked, or half way
+ * through its exec, where its environment reads as empty for a moment) is not seen by that look, and a script that kills once and then only watches would wait for it to end by itself (and then fail the preparation).
+ * Exit 0: none left (also when the container has no /proc: there is nothing to read). Exit 3: one is still alive, or one cannot be read, after SWEEP_LOOK_SECONDS (a third argument sets another bound, for tests).
+ * The id is the only argument that names the marker; no secret value is ever read or written here.
+ *
+ * Cost of a look: ONE grep process reads every environ file in large blocks (`grep -lzxF`: the NUL-separated entries, whole-entry match; a fork or two per process, or the `read` builtin's one byte per read, made one
+ * look take seconds on a busy host with a few hundred processes and environments of several KB). Plus one open() per process, with builtins, for the check below. If the image's grep has no -z, a probe says so and the
+ * look reads each environ with the `read` builtin instead: slower, same answer.
+ *
+ * Which processes are read: those of the sweep's own user (the setup lines run as the container's remote user, and so does this sweep). A process of another user cannot hold the value unless a line made it (`sudo`, `su`,
+ * a daemon started by the container's own init): the value is given to the line's own process only, and a process that changes user, like one that strips the marker from its environment, is outside what a sweep that
+ * follows the marker can catch. Its /proc entry is owned by that user, so it is left alone. A process of OUR user whose environ cannot be opened (the open is refused, for example by a security module) is FAIL CLOSED: it counts as
+ * still holding the value, so the sweep ends 3 and the preparation stops; the agent, as the same user, may be able to read what the sweep cannot. (A process that dropped its privileges and is not dumpable has its
+ * /proc entry owned by root, so it is not ours by this test; the same-user agent cannot read it either.)
  */
 export const SWEEP_SCRIPT = String.raw`
 id=$1
 proc=\${2:-/proc}
+limit=\${3:-${SWEEP_LOOK_SECONDS}}
 me=$$
 want="${SECRET_LINE_MARKER}=$id"
-holders() {
-  local d p v
+export LC_ALL=C
+fast=0
+if printf 'A=1\0%s\0' "$want" | grep -qzxF -- "$want" 2>/dev/null && ! printf 'A=1\0%sX\0' "$want" | grep -qzxF -- "$want" 2>/dev/null; then fast=1; fi
+# One look: prints a pid for each holder that was alive (and has been sent KILL), and U for each process of ours whose environ cannot be opened.
+look() {
+  local d p line v
   for d in "$proc"/[0-9]*; do
-    [ -r "$d/environ" ] || continue
     p=\${d##*/}
     [ "$p" = "$me" ] && continue
-    { while IFS= read -r -d '' v || [ -n "$v" ]; do
-      if [ "$v" = "$want" ]; then printf '%s\n' "$p"; break; fi
-    done < "$d/environ"; } 2>/dev/null
+    if ! { : < "$d/environ"; } 2>/dev/null; then [ -O "$d" ] && echo U; fi
   done
+  if [ "$fast" = 1 ]; then
+    while IFS= read -r line; do
+      p=\${line%/environ}; p=\${p##*/}
+      [ "$p" = "$me" ] && continue
+      if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null; echo "$p"; fi
+    done < <(grep -lzxF -- "$want" "$proc"/[0-9]*/environ 2>/dev/null)
+  else
+    for d in "$proc"/[0-9]*; do
+      p=\${d##*/}
+      [ "$p" = "$me" ] && continue
+      { while IFS= read -r -d '' v || [ -n "$v" ]; do
+        if [ "$v" = "$want" ]; then if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null; echo "$p"; fi; break; fi
+      done < "$d/environ"; } 2>/dev/null
+    done
+  fi
 }
-end=$((SECONDS + ${SWEEP_LOOK_SECONDS}))
+end=$((SECONDS + limit))
 clean=0
 while [ "$SECONDS" -lt "$end" ]; do
   left=0
-  for p in $(holders); do
-    if kill -0 "$p" 2>/dev/null; then left=1; kill -KILL "$p" 2>/dev/null; fi
-  done
+  for p in $(look); do left=1; done
   if [ "$left" = 0 ]; then
     clean=$((clean + 1))
     [ "$clean" -ge 2 ] && exit 0
