@@ -1,6 +1,6 @@
 import { assertPushCarriesNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
-import { readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { lstat, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
   workingBranchName,
   AgentXError,
@@ -27,6 +27,8 @@ import type { PreparationManifest } from "./prepare.js";
 import type { DevcontainerCli } from "./devcontainer.js";
 
 const MAX_GIT_OUTPUT = 1_048_576;
+/** The most a regenerated lockfile may be (the bytes are read into the worker). */
+const MAX_LOCKFILE_BYTES = 64 * 1024 * 1024;
 type MaintainInvocation = Extract<WorkerInvocation, { kind: "maintain" }>;
 
 /**
@@ -82,9 +84,82 @@ async function conflictedMerge(input: {
   return "merged";
 }
 
+/** The bytes of the workspace's index as they are now: the worker's own git calls keep it, and a command that ran in the workspace must not have changed it. */
+async function indexSnapshot(repositoryPath: string): Promise<{ path: string; bytes: Buffer | undefined }> {
+  const gitDirectory = await withIsolatedRepository(repositoryPath, "read", {}, async (repository) => repository.layout.gitDirectory);
+  const path = join(gitDirectory, "index");
+  return { path, bytes: await readFile(path).catch(() => undefined) };
+}
+
+const sameBytes = (left: Buffer | undefined, right: Buffer | undefined): boolean => (left === undefined || right === undefined ? left === right : left.equals(right));
+
+/** What a merge of the head and the base gives before any project code runs: its tree (the conflicting files with their markers) and the head's mode of each listed file. Undefined: not a content conflict of the listed files alone. */
+async function mergeBeforeCommand(repositoryPath: string, head: string, base: string, listed: readonly string[]): Promise<{ tree: string; modes: Map<string, string> } | undefined> {
+  const options = { index: "none" as const, timeout: 120_000, maxBuffer: MAX_GIT_OUTPUT };
+  return withIsolatedRepository(repositoryPath, "write", { refs: false }, async (repository) => {
+    let output: string;
+    try {
+      output = await repository.text(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", head, base], options);
+    } catch (error) {
+      const printed = (error as { stdout?: unknown }).stdout;
+      if (typeof printed !== "string" || printed === "") return undefined;
+      output = printed;
+    }
+    const [tree = "", ...names] = output.split("\0");
+    const conflicted = names.filter((name) => name !== "");
+    if (!/^[a-f0-9]{40}$/u.test(tree) || conflicted.length !== listed.length || conflicted.some((name) => !listed.includes(name))) return undefined;
+    // A content conflict only: the file is in the head and in the base. A file one side deleted stays as that side left it (the fix round decides), never put back by regenerating it.
+    const modes = new Map<string, string>();
+    for (const [side, revision] of [["head", head], ["base", base]] as const) {
+      const entries = (await repository.text(["ls-tree", "-z", revision, "--", ...listed], options)).split("\0").filter((entry) => entry !== "");
+      if (entries.length !== listed.length) return undefined;
+      for (const entry of entries) {
+        const match = /^(\d{6}) blob [0-9a-f]+\t(.+)$/u.exec(entry);
+        if (match === null || (match[1] !== "100644" && match[1] !== "100755")) return undefined;
+        if (side === "head") modes.set(match[2]!, match[1]!);
+      }
+    }
+    return { tree, modes };
+  }).catch(() => undefined);
+}
+
 /**
- * PR-SYNC-3b: the conflicting files are all lockfiles the project listed (`payload.lockfiles`): each takes the head's version and its listed command (an argument list, no shell, run where the readiness checks run) brings it up to
- * date with the merged manifests; all of them succeeding finishes the merge. Anything else (a file that is not listed, a failed command) restores the conflict as the merge left it and says no.
+ * The commit of a merge finished by regenerating lockfiles: the merge's own tree (computed before any project code ran) with ONLY the listed files replaced by the bytes the commands left in the work tree. The index of the workspace
+ * is never read: project code ran in the workspace and could have rewritten it. Undefined unless the result differs from the merge's tree in the listed paths alone and the work tree holds no other change to a tracked file.
+ */
+async function commitOfRegeneratedMerge(input: { repositoryPath: string; head: string; base: string; tree: string; modes: ReadonlyMap<string, string>; listed: readonly string[] }): Promise<string | undefined> {
+  const options = { index: "none" as const, timeout: 120_000, maxBuffer: MAX_GIT_OUTPUT };
+  // Nothing but the listed files differs from the merge in the work tree (a changed other file is a failure, not something to leave out quietly). The index read here is the worker's (it was checked unchanged), used only to know which files are tracked.
+  const changed = await withIsolatedRepository(input.repositoryPath, "read", { refs: false, index: "work" }, async (repository) =>
+    (await repository.text(["diff", "--name-only", "-z", "--no-renames", input.tree], { ...options, index: "work" })).split("\0").filter((name) => name !== ""));
+  if (changed.some((name) => !input.listed.includes(name))) return undefined;
+  return withIsolatedRepository(input.repositoryPath, "write", { refs: false }, async (repository) => {
+    const workTree = repository.layout.workTree;
+    await repository.text(["read-tree", input.tree], options);
+    for (const path of input.listed) {
+      const file = join(workTree, ...path.split("/"));
+      const stats = await lstat(file).catch(() => undefined);
+      if (stats === undefined || !stats.isFile() || stats.size > MAX_LOCKFILE_BYTES) return undefined;
+      const blob = (await repository.text(["hash-object", "-w", "--stdin"], { ...options, input: await readFile(file) })).trim();
+      if (!/^[a-f0-9]{40}$/u.test(blob)) return undefined;
+      await repository.text(["update-index", "--add", "--cacheinfo", `${input.modes.get(path) ?? "100644"},${blob},${path}`], options);
+    }
+    const final = (await repository.text(["write-tree"], options)).trim();
+    const names = (await repository.text(["diff-tree", "-r", "--name-only", "-z", "--no-renames", input.tree, final], options)).split("\0").filter((name) => name !== "");
+    if (!/^[a-f0-9]{40}$/u.test(final) || names.some((name) => !input.listed.includes(name))) return undefined;
+    const merged = (await repository.text([
+      "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`, "commit-tree", final, "-p", input.head, "-p", input.base,
+      "-m", `Rovara: the base branch merged in, lockfiles regenerated (${input.listed.join(", ").slice(0, 200)})`,
+    ], options)).trim();
+    return /^[a-f0-9]{40}$/u.test(merged) ? merged : undefined;
+  }).catch(() => undefined);
+}
+
+/**
+ * PR-SYNC-3b: the conflicting files are all lockfiles the project listed (`payload.lockfiles`), each a content conflict (in the head and in the base): each takes the head's version and its listed command (an argument list, no shell, run
+ * where the readiness checks run) brings it up to date with the merged manifests; all of them succeeding finishes the merge. Project code runs in the workspace during that, so what is committed never comes from the workspace's index:
+ * it is the merge's own tree (computed first) plus the bytes of the listed files, and anything else changed (the index, another file) fails the regeneration. Anything else (a file that is not listed or was deleted on one side, a failed
+ * command, a change outside the listed files) restores the conflict as the merge left it and says no.
  */
 async function regenerateLockfiles(input: {
   rootPath: string; repositoryPath: string; repositoryRoot: string; invocation: MaintainInvocation; manifest: PreparationManifest;
@@ -92,8 +167,13 @@ async function regenerateLockfiles(input: {
 }): Promise<boolean> {
   const listed = new Map((input.invocation.payload.lockfiles ?? []).map((entry) => [entry.path, entry.argv] as const));
   if (listed.size === 0 || input.unmerged.some((path) => !listed.has(path))) return false;
+  const before = await indexSnapshot(input.repositoryPath).catch(() => undefined);
+  const merge = before === undefined ? undefined : await mergeBeforeCommand(input.repositoryPath, input.head, input.base, input.unmerged);
+  if (before === undefined || merge === undefined) return false;
   try {
     await git(input.repositoryPath, ["checkout", "--ours", "--", ...input.unmerged]);
+    // The worker's own git call may have refreshed the index: what the command must leave alone is the index as it is when the command starts.
+    const started = await indexSnapshot(input.repositoryPath);
     // One group of at most 15 minutes in all, however many files are listed.
     const timeoutSeconds = Math.max(60, Math.floor(900 / input.unmerged.length));
     const readiness = input.unmerged.map((path) => {
@@ -103,18 +183,18 @@ async function regenerateLockfiles(input: {
     const asRun = { ...input.invocation, payload: { ...input.invocation.payload, project: { ...input.invocation.payload.project, readiness } } } as MaintainInvocation;
     const results = await runReadinessChecks(input.rootPath, asRun, input.manifest, input.readinessOptions);
     if (results.length !== readiness.length || results.some((result) => result.outcome !== "passed")) throw new Error("a lockfile command did not succeed");
-    await git(input.repositoryPath, ["add", "--", ...input.unmerged]);
-    if ((await unmergedPaths(input.repositoryPath)).length > 0) throw new Error("the merge still has conflicts");
-    // The merge ran where no MERGE_HEAD is kept, so the merge commit is made as the conflicting one is: this tree, the head first and the base commit second.
-    const tree = (await git(input.repositoryPath, ["write-tree"])).trim();
-    const merged = (await git(input.repositoryPath, [
-      "-c", `user.name=${AGENTX_GIT_NAME}`, "-c", `user.email=${AGENTX_GIT_EMAIL}`, "commit-tree", tree, "-p", input.head, "-p", input.base, "-m", `Rovara: the base branch merged in, lockfiles regenerated (${input.unmerged.join(", ").slice(0, 200)})`,
-    ])).trim();
+    // The index is the worker's: a command that changed it is refused (and the index put back below).
+    if (!sameBytes((await indexSnapshot(input.repositoryPath)).bytes, started.bytes)) throw new Error("a lockfile command changed the index");
+    const merged = await commitOfRegeneratedMerge({ repositoryPath: input.repositoryPath, head: input.head, base: input.base, tree: merge.tree, modes: merge.modes, listed: input.unmerged });
+    if (merged === undefined) throw new Error("the regenerated merge differs from the merge in more than the listed files");
     await git(input.repositoryPath, ["checkout", "--force", "-B", input.invocation.payload.headBranch, merged]);
+    // What the commands created in the work tree goes too (the next append would otherwise capture it).
+    await git(input.repositoryPath, ["clean", "--force", "-d", "--quiet"]).catch(() => undefined);
     return true;
   } catch {
-    // Nothing was staged for the files (add comes last), so their conflict is rebuilt from the index. What the command left behind is removed first (a project's own command can write anywhere): edits to tracked files that
-    // are not part of the conflict, and files it created, so the fix round starts from the merge as it was and its candidate holds nothing of the command's.
+    // The index is put back as it was (the worker's own copy, never what project code left), what the command left behind is removed (edits to tracked files that are not part of the conflict, and files it created), and the
+    // conflict is rebuilt from the index, so the fix round starts from the merge as it was and its candidate holds nothing of the command's.
+    if (before.bytes !== undefined) await writeFile(before.path, before.bytes).catch(() => undefined);
     await git(input.repositoryPath, ["restore", "--worktree", "--ignore-unmerged", "--", "."]).catch(() => undefined);
     await git(input.repositoryPath, ["clean", "--force", "-d", "--quiet"]).catch(() => undefined);
     await git(input.repositoryPath, ["checkout", "--merge", "--", ...input.unmerged]).catch(() => undefined);

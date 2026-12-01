@@ -341,14 +341,15 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
 /**
  * PR-SYNC-3: the checks of a conflict fix failed (`blocked` is what the failure is blocked as). The failure is counted for the round (conflict-progress.ts); the second one makes the block the conflict stop (the same stage and
  * state as the failure, so an older release reads exactly what it always read: only the words differ; a Retry of it is refused in words, retry.ts), the first leaves `blocked` as it is for a person's Retry. Every other fix, a
- * round that changed nothing, and a history that could not be written leave `blocked` as it is.
+ * round that changed nothing leave `blocked` as it is; a failure that could not be counted gives the `unreadable` stop.
  */
 export async function conflictFixStop(deps: TaskFlowDeps, taskId: string, workflow: WorkflowSnapshot, failure: string, now: string, blocked: WorkflowSnapshot): Promise<WorkflowSnapshot> {
   if (workflow.fixSource !== "conflict" || failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing) return blocked;
   const run = await noteConflictFixFailed(deps.store, taskId);
-  if (run === undefined || failedChecksStop(run) === undefined) return blocked;
+  // A failure that cannot be counted fails CLOSED: no Retry is offered for a fix whose failures nothing counts (the unreadable words), as for the history of rounds.
+  if (run !== undefined && failedChecksStop(run) === undefined) return blocked;
   // The words name "the base branch": this block is written where the tracking item (and its base's name) is not at hand.
-  return { ...blocked, blockReason: branchConflictStopMessage("", "checks").slice(0, 500), updatedAt: now };
+  return { ...blocked, blockReason: branchConflictStopMessage("", run === undefined ? "unreadable" : "checks").slice(0, 500), updatedAt: now };
 }
 
 /** Browser testing: after a PASSED round's verdict is committed, the project's near-expiry test accounts are renewed. Best effort; it never changes a verdict. */

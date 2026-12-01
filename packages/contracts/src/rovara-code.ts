@@ -575,8 +575,8 @@ const ReviewerNameSchema = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(
 
 /**
  * PR-SYNC-3 (step 4, owner 2026-11-30): "Keep pull requests up to date", per project. `when_needed` (the default, and what a project with no value has): Rovara fixes conflicts and updates a branch before the merge.
- * `never`: "You update branches on GitHub. Rovara tells you when one conflicts." A person's "Update now" and a "Fix conflict" go-ahead still work. The saved value is left out for `when_needed`, so only a project
- * that chose `never` has the field (an older release reading its settings would refuse the unknown field: roll back only before a project has chosen it).
+ * `never`: "You update branches on GitHub. Rovara tells you when one conflicts." A person's "Update now" and a "Fix conflict" go-ahead still work. The value is stored BESIDE the code settings (an attribute of the same record, only
+ * for `never`), never inside `settings`: an older release reads `settings` with a strict schema and ignores the attribute. The only rollback effect is that an older release's save of the code settings drops the attribute.
  */
 export const KEEP_UP_TO_DATE_VALUES = ["when_needed", "never"] as const;
 export const KeepUpToDateSchema = z.enum(KEEP_UP_TO_DATE_VALUES);
@@ -604,7 +604,8 @@ const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh", "csh
 /** The built-in table, by file name: no install script runs, only the lock is brought up to date from the manifests. `yarn` is Yarn 2 and later; Yarn 1 has no such mode and falls back to the fix round. */
 export const LOCKFILE_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   "package-lock.json": ["npm", "install", "--package-lock-only", "--ignore-scripts"],
-  "pnpm-lock.yaml": ["pnpm", "install", "--lockfile-only", "--ignore-scripts"],
+  // `--ignore-pnpmfile`: the repository's `.pnpmfile.cjs` hooks would otherwise run (documented pnpm flag; a pnpm that does not know it fails, and the fix round takes the conflict).
+  "pnpm-lock.yaml": ["pnpm", "install", "--lockfile-only", "--ignore-scripts", "--ignore-pnpmfile"],
   "yarn.lock": ["yarn", "install", "--mode=update-lockfile", "--ignore-scripts"],
   // `--no-build`: uv would otherwise build source distributions (running their build backends) to read their metadata; a package that has none to read without one fails, and the fix round takes it.
   "uv.lock": ["uv", "lock", "--no-build"],

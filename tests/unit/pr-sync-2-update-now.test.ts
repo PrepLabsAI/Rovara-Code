@@ -423,6 +423,19 @@ describe("PR-SYNC-3: Rovara stops fixing a conflict on no progress", () => {
     expect(await conflictFixStop(w.h.deps, TASK_ID, fixing, WORKFLOW_BLOCK_REASONS.fixChangedNothing, now, blocked)).toBe(blocked);
   });
 
+  it("S2, fail closed: a failure of a conflict fix that cannot be counted (the history cannot be written) gives the unreadable stop at the same stage and state, so no Retry is offered for it", async () => {
+    const w = await world("conflict");
+    await conflictResult(w, ["src/a.ts"]);
+    const fixing = await w.workflow();
+    const blocked = { ...fixing, state: "BLOCKED" as const, blockReason: "the checks failed" };
+    const lost = { ...w.h.deps, store: wrapStore(w.h.deps.store, { update: async () => ({ applied: false }) }) };
+    const stopped = await conflictFixStop(lost, TASK_ID, fixing, "the checks failed", new Date(w.clock.ms).toISOString(), blocked);
+    expect(stopped).toMatchObject({ stage: fixing.stage, state: "BLOCKED", fixSource: "conflict", blockReason: branchConflictStopMessage("", "unreadable") });
+    expect(WorkflowSnapshotSchema.safeParse(stopped).success).toBe(true);
+    await w.world.setWorkflow({ ...stopped, stage: "VERIFY" });
+    await expect(retryBlockedStep(w.h.deps, TASK_ID)).rejects.toThrow(CONFLICT_FIX_STOPPED_RETRY);
+  });
+
   it("refuses a Retry of that block in words (no third paid try), and the card says the stop", async () => {
     const w = await world("conflict");
     await conflictResult(w, ["src/a.ts"]);

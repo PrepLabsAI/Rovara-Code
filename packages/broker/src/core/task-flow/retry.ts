@@ -25,7 +25,7 @@ export async function retryActorOf(deps: TaskFlowDeps, task: { taskId: string; d
 }
 
 /** PR-SYNC-3: a Retry of the block that says Rovara stopped fixing a conflict (its fix failed the project's checks twice, at the check step): refused in words, no third paid try. */
-export const CONFLICT_FIX_STOPPED_RETRY = "Rovara stopped fixing this conflict because its fix failed the project's checks twice. Resolve the conflict on GitHub, or close the task.";
+export const CONFLICT_FIX_STOPPED_RETRY = "Rovara stopped fixing this conflict (its fix failed the project's checks twice, or its failures could not be counted). Resolve the conflict on GitHub, or close the task.";
 export const NOTHING_TO_RETRY_STEP = "There is nothing to retry: the task is not blocked at a step Rovara can run again.";
 
 /**

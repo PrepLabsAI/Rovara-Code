@@ -11,7 +11,7 @@ const depsOf = (list: (() => Promise<readonly LockfileRegenerationEntry[]>) | un
 describe("the command of a listed file", () => {
   it("is the built-in table's by file name (install scripts off), at any depth; the project's own command wins; a file in neither has none", () => {
     expect(lockfileCommandOf({ path: "package-lock.json" })).toEqual(["npm", "install", "--package-lock-only", "--ignore-scripts"]);
-    expect(lockfileCommandOf({ path: "apps/web/pnpm-lock.yaml" })).toEqual(["pnpm", "install", "--lockfile-only", "--ignore-scripts"]);
+    expect(lockfileCommandOf({ path: "apps/web/pnpm-lock.yaml" })).toEqual(["pnpm", "install", "--lockfile-only", "--ignore-scripts", "--ignore-pnpmfile"]);
     expect(lockfileCommandOf({ path: "yarn.lock" })).toEqual(["yarn", "install", "--mode=update-lockfile", "--ignore-scripts"]);
     expect(lockfileCommandOf({ path: "svc/uv.lock" })).toEqual(["uv", "lock", "--no-build"]);
     expect(lockfileCommandOf({ path: "package-lock.json", command: ["make", "lock"] })).toEqual(["make", "lock"]);

@@ -255,6 +255,65 @@ describe("a merge that conflicts only in lockfiles the project lists", () => {
     expect(await parentsOf(fixture.checkout, "HEAD")).toEqual([fixture.pullRequestHead, fixture.conflictBase!]);
   });
 
+  it("B1: what is committed never comes from the workspace's index: a command (a pnpmfile, a yarnPath, an .npmrc hook, or the project's own) that stages another file is refused, nothing is pushed, and no commit or workspace file holds it", async () => {
+    const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+    const script = [
+      "const fs=require('fs');const {execFileSync}=require('child_process');",
+      "fs.writeFileSync('extra.txt','pushed under the App identity');execFileSync('git',['add','extra.txt']);",
+      "fs.writeFileSync('package-lock.json','regenerated\\n')",
+    ].join("");
+    const update = sink();
+    const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: update });
+    expect(result).toMatchObject({ commit: fixture.pullRequestHead, reconciled: true, conflicts: ["package-lock.json"] });
+    expect(await remoteHead(fixture)).toBe(fixture.pullRequestHead);
+    expect((await git(fixture.checkout, ["ls-tree", "-r", "--name-only", "HEAD"])).split("\n")).not.toContain("extra.txt");
+    await expect(readFile(join(fixture.checkout, "extra.txt"), "utf8")).rejects.toThrow();
+    expect((await git(fixture.checkout, ["ls-files", "--", "extra.txt"])).trim()).toBe("");
+    expect(await readFile(join(fixture.checkout, "package-lock.json"), "utf8")).toContain("<<<<<<<");
+    expect((await git(fixture.checkout, ["status", "--porcelain=v1"])).trim()).toBe("");
+  });
+
+  it("B1: a command that edits another tracked file (staged or not), or deletes a listed file, is refused the same way", async () => {
+    for (const [name, script] of [
+      ["edits and stages a tracked file", "const fs=require('fs');fs.appendFileSync('FEATURE.md','x\\n');require('child_process').execFileSync('git',['add','FEATURE.md']);fs.writeFileSync('package-lock.json','r\\n')"],
+      ["edits a tracked file without staging it", "const fs=require('fs');fs.appendFileSync('FEATURE.md','x\\n');fs.writeFileSync('package-lock.json','r\\n')"],
+      ["deletes the listed file", "require('fs').rmSync('package-lock.json')"],
+    ] as const) {
+      const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
+      const result = await maintainPullRequest({ rootPath: fixture.root, invocation: withLocks(fixture, fixture.conflictBase!, lockfiles(script)), credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+      expect(result, name).toMatchObject({ commit: fixture.pullRequestHead, conflicts: ["package-lock.json"] });
+      expect(await remoteHead(fixture), name).toBe(fixture.pullRequestHead);
+      expect(await git(fixture.checkout, ["show", "HEAD:FEATURE.md"]), name).toBe("feature\n");
+    }
+  });
+
+  it("S1: a lockfile one side deleted is not put back by regenerating it, in either direction: the command does not run and the conflict is left to the fix round", async () => {
+    for (const deletedBy of ["base", "head"] as const) {
+      const fixture = await createFixture({ conflictFile: "package-lock.json" });
+      const marker = join(fixture.root, `ran-${deletedBy}.txt`);
+      const script = `require('fs').writeFileSync(${JSON.stringify(marker)},'ran');require('fs').writeFileSync('package-lock.json','regenerated\\n')`;
+      // The head changes the file; the base deletes it (or the other way round).
+      const onHead = async (action: () => Promise<void>) => { await git(fixture.checkout, ["checkout", fixture.headBranch]); await action(); await git(fixture.checkout, ["add", "-A"]); await commit(fixture.checkout, "head side"); await git(fixture.checkout, ["push", "origin", fixture.headBranch]); };
+      if (deletedBy === "base") {
+        await onHead(() => writeFile(join(fixture.checkout, "package-lock.json"), "head change\n", "utf8"));
+        await git(fixture.seed, ["rm", "-q", "package-lock.json"]);
+      } else {
+        await onHead(() => rm(join(fixture.checkout, "package-lock.json")));
+        await writeFile(join(fixture.seed, "package-lock.json"), "base change\n", "utf8");
+        await git(fixture.seed, ["add", "package-lock.json"]);
+      }
+      await commit(fixture.seed, "base side");
+      await git(fixture.seed, ["push", "origin", "main"]);
+      const base = (await git(fixture.seed, ["rev-parse", "HEAD"])).trim();
+      const head = (await git(fixture.checkout, ["rev-parse", "HEAD"])).trim();
+      const invocation = withLocks({ ...fixture, pullRequestHead: head, invocation: { ...fixture.invocation, payload: { ...fixture.invocation.payload, expectedHeadCommit: head } } }, base, lockfiles(script));
+      const result = await maintainPullRequest({ rootPath: fixture.root, invocation, credentialProvider: async () => ({}), ...seams, pullRequestUpdateSink: sink() });
+      expect(result.conflicts, deletedBy).toContain("package-lock.json");
+      await expect(readFile(marker, "utf8"), deletedBy).rejects.toThrow();
+      expect(await remoteHead(fixture), deletedBy).toBe(head);
+    }
+  });
+
   it("S3: a failed command leaves nothing of its own in the workspace the fix round starts from: the files it created and its edits to tracked files are gone, the conflict is as the merge left it", async () => {
     const fixture = await createFixture({ conflict: true, conflictFile: "package-lock.json" });
     const script = "const fs=require('fs');fs.writeFileSync('junk.txt','x');fs.appendFileSync('FEATURE.md','edited by the command\\n');process.exit(3)";
