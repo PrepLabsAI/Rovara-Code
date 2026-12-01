@@ -105,8 +105,9 @@ describe("a merge of the base branch, as the workflow moves", () => {
 
 describe("the two stops, in the exact words", () => {
   it("says the branch still conflicts after the conflict rounds, naming the base, and that Rovara can't push workflow files", () => {
-    expect(CONFLICT_ROUNDS_MAX).toBe(2);
-    expect(branchConflictStopMessage("main")).toBe("The branch still conflicts with main after 2 tries. Resolve it on GitHub or close the task.");
+    // PR-SYNC-3: the rounds are a hidden backstop now; conflict fixes stop on no progress (pr-sync-3-conflict-progress.test.ts).
+    expect(CONFLICT_ROUNDS_MAX).toBe(6);
+    expect(branchConflictStopMessage("main")).toBe("The branch still conflicts with main after 6 tries. Resolve it on GitHub or close the task.");
     expect(BRANCH_WORKFLOW_FILES_MESSAGE).toBe("The base branch changed CI workflow files, which Rovara can't push. Update the branch on GitHub.");
     expect(isBranchSyncBlockReason(branchConflictStopMessage("develop"))).toBe(true);
     expect(isBranchSyncBlockReason(BRANCH_WORKFLOW_FILES_MESSAGE)).toBe(true);
@@ -128,7 +129,7 @@ describe("the two stops, in the exact words", () => {
     expect(text).not.toMatch(/[\n‮]/u);
     expect(text).not.toContain("A1b2C3d4E5f6");
     expect(text.length).toBeLessThanOrEqual(500);
-    expect(text.endsWith(" after 2 tries. Resolve it on GitHub or close the task.")).toBe(true);
+    expect(text.endsWith(" after 6 tries. Resolve it on GitHub or close the task.")).toBe(true);
   });
 });
 
@@ -503,7 +504,7 @@ describe("what a finished merge of the base is", () => {
   it("stops with the exact text when it conflicts after the conflict rounds, naming the pull request's base branch", () => {
     const used = syncing({ fixRounds: { ci: 0, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } }, "conflict");
     const outcome = plan({ workflow: used, baseBranch: "develop", result: result({ commit: HEAD_A, treeSha: undefined, reconciled: true, conflicts: ["a"] }), github: github({ headCommit: HEAD_A, parents: [BASE_OLD] }) });
-    expect(outcome).toMatchObject({ kind: "stopped", message: "The branch still conflicts with develop after 2 tries. Resolve it on GitHub or close the task." });
+    expect(outcome).toMatchObject({ kind: "stopped", message: "The branch still conflicts with develop after 6 tries. Resolve it on GitHub or close the task." });
     if (outcome.kind === "stopped") expect(outcome.workflow).toMatchObject({ state: "BLOCKED", blockReason: outcome.message });
   });
 

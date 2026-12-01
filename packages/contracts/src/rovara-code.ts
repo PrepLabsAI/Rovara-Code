@@ -40,7 +40,11 @@ export const DURATION_MIN_SAMPLES = 5;
 export const PARALLEL_PARTS_MAX = 3;
 
 export const CI_FIX_ROUNDS_MAX = 3;
-export const CONFLICT_ROUNDS_MAX = 2;
+/**
+ * A hidden backstop, not a rule (PR-SYNC-3): conflict fixes stop on no progress (core/branch-sync/conflict-progress.ts), never on a count. A task that reaches this many conflict rounds is a bug, and is logged as one.
+ * It was 2 before PR-SYNC-3 (the persisted `fixRounds.conflict` allows up to this number: an older release reading a task with 3 to 6 rounds would refuse its workflow, so roll back only before such a task exists).
+ */
+export const CONFLICT_ROUNDS_MAX = 6;
 export const FEEDBACK_AUTO_ROUNDS_MAX = 3;
 /** A hidden backstop, not a rule (PR-SYNC-1): the real limits are the quiet wait, the green base, the idle pause and the per-repository limit. A pull request that reaches it is a bug, and is logged as one. */
 export const BRANCH_SYNCS_PER_DAY_MAX = 10;
@@ -364,8 +368,17 @@ export function isCiFixRetryReason(reason: string | undefined): boolean {
 export const BRANCH_WORKFLOW_FILES_MESSAGE = "The base branch changed CI workflow files, which Rovara can't push. Update the branch on GitHub.";
 /** What the owner reads when the conflict rounds are used up and the branch still conflicts. */
 export const BRANCH_CONFLICT_STOP_PREFIX = "The branch still conflicts with ";
-export function branchConflictStopMessage(base: string): string {
-  return `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"} after ${String(CONFLICT_ROUNDS_MAX)} tries. Resolve it on GitHub or close the task.`;
+/** Why Rovara stopped fixing a conflict: the backstop of rounds was reached, the same files conflicted again after Rovara fixed them twice, or Rovara's fix failed the project's checks twice. */
+export type ConflictStopWhy = "rounds" | "same_files" | "checks";
+export function branchConflictStopMessage(base: string, why: ConflictStopWhy = "rounds", files: readonly string[] = []): string {
+  const name = `${BRANCH_CONFLICT_STOP_PREFIX}${ciCheckName(base) || "the base branch"}`;
+  const resolve = "Resolve it on GitHub or close the task.";
+  if (why === "same_files") {
+    const shown = files.slice(0, 3).map(ciCheckName).filter((file) => file !== "").join(", ");
+    return `${name} in the same files${shown === "" ? "" : ` (${shown})`} after Rovara fixed it twice. ${resolve}`;
+  }
+  if (why === "checks") return `${name}: Rovara's fix failed the project's checks twice. ${resolve}`;
+  return `${name} after ${String(CONFLICT_ROUNDS_MAX)} tries. ${resolve}`;
 }
 /**
  * What the owner reads when the branch conflicts and Rovara is set to suggest: the question and the button that answers it ("Fix conflict": Retry, pressed by a person, lets Rovara resolve it). The words before
@@ -375,6 +388,9 @@ export const BRANCH_CONFLICT_ASK_PREFIX = "This pull request conflicts with ";
 export const BRANCH_CONFLICT_ASK_LEGACY_PREFIX = "The branch conflicts with ";
 export function branchConflictAskMessage(base: string): string {
   return `${BRANCH_CONFLICT_ASK_PREFIX}${ciCheckName(base) || "the base branch"}. Fix it?`;
+}
+export function isBranchConflictStopReason(reason: string | undefined): boolean {
+  return reason !== undefined && reason.startsWith(BRANCH_CONFLICT_STOP_PREFIX);
 }
 export function isBranchConflictAskReason(reason: string | undefined): boolean {
   return reason !== undefined && (reason.startsWith(BRANCH_CONFLICT_ASK_PREFIX) || reason.startsWith(BRANCH_CONFLICT_ASK_LEGACY_PREFIX));

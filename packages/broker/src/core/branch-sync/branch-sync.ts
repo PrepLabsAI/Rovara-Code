@@ -7,6 +7,7 @@
 // - just before a person presses Merge (Task 19 asks for it).
 // PR-SYNC-1 (owner decisions 2026-11-30): beside "is a merge needed" sit the rules of sync-rules.ts that say "not now": only onto a base whose checks pass, a merge queue leaves a merely-behind branch alone, a pull request nobody
 // touched for 3 days is paused, a conflict waits for 15 quiet minutes on the base, at most 2 merges run in a repository; the day's count is only a hidden backstop (reaching it is logged as a bug).
+// PR-SYNC-3: conflict fixes stop on no progress (conflict-progress.ts: the same files a third time, a fix that fails the project's checks twice), not on a count; the 6 rounds of `CONFLICT_ROUNDS_MAX` are a hidden backstop.
 // A merge is pushed only to the task's own branch, on the head Rovara recorded (a person's push wins), by the existing maintain path. With the agent set to `suggest` Rovara changes nothing on its own, a merge
 // of the base included. This file holds the decisions, the plan of what a finished merge is, and the slots' deciders; the broker does the reads and the writes.
 import {
@@ -38,6 +39,7 @@ import {
 } from "@agentx/contracts";
 import { HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
 import { HOLD_LINES, baseWords } from "./branch-status.js";
+import { repeatedConflictStop, type ConflictRun } from "./conflict-progress.js";
 import { BOUNDED_HOLDS, SYNC_HOLD_MAX_MS, baseFactsOf, holdOnSync, isAsked, isIdle, runningSyncItem, type BaseFacts, type SyncHold } from "./sync-rules.js";
 import { createHash } from "node:crypto";
 
@@ -164,6 +166,8 @@ export function planBranchSyncOutcome(input: {
   recordedBranch: string;
   /** The agent is set to suggest now, and no person's go-ahead started this merge: a conflict is asked about, not resolved. */
   askFirst?: boolean | undefined;
+  /** PR-SYNC-3: the earlier conflict rounds of this pull request since a person last touched the task: a conflict in the same files a third time stops, with no paid round. */
+  conflictRuns?: readonly ConflictRun[] | undefined;
   now: string;
 }): BranchSyncOutcome {
   const { workflow, binding, github, result } = input;
@@ -194,10 +198,8 @@ export function planBranchSyncOutcome(input: {
 
   const headMoved = github !== undefined && github.headCommit !== binding.expectedHeadCommit;
   if (input.terminalStatus === "SUCCEEDED" && result?.conflicts !== undefined && !headMoved) {
-    if (workflowFixRoundsLeft(workflow, "conflict") === 0) {
-      const message = branchConflictStopMessage(input.baseBranch);
-      return { kind: "stopped", workflow: blockWorkflowBranchSync(workflow, { reason: message, now: input.now }), message };
-    }
+    const stop = conflictStopOf(workflow, input.baseBranch, input.conflictRuns, result.conflicts);
+    if (stop !== undefined) return { kind: "stopped", workflow: blockWorkflowBranchSync(workflow, { reason: stop, now: input.now }), message: stop };
     if (input.askFirst === true) {
       const message = branchConflictAskMessage(input.baseBranch);
       return { kind: "asked", workflow: blockWorkflowBranchSync(workflow, { reason: message, now: input.now }), message };
@@ -223,6 +225,13 @@ export function planBranchSyncOutcome(input: {
     return { kind: "unchanged", workflow: ended };
   }
   return unchanged();
+}
+
+/** Why a conflict is not fixed again, in words: the backstop of rounds, or the same files a third time (conflict-progress.ts). Undefined: go on. */
+function conflictStopOf(workflow: WorkflowSnapshot, base: string, runs: readonly ConflictRun[] | undefined, conflicts: readonly string[]): string | undefined {
+  if (workflowFixRoundsLeft(workflow, "conflict") === 0) return branchConflictStopMessage(base);
+  const repeat = repeatedConflictStop(runs ?? [], conflicts);
+  return repeat?.why === "same_files" ? branchConflictStopMessage(base, "same_files", repeat.files) : undefined;
 }
 
 // ---- what a conflict round is told
@@ -373,6 +382,11 @@ async function startOrHold(input: MergeActionInput, reason: BranchSyncReason): P
   return hold === undefined ? begin(input, reason) : holdNotice(input, reason, hold);
 }
 
+/** The stop of the conflict slot is the backstop of conflict rounds (the no-progress stops come from the outcome of a merge or a failed fix): reaching it is a bug, said as one. */
+function backstopBug(context: MergeActionContext, decision: string): void {
+  if (decision === "stop") context.log?.("branch_sync.backstop_reached", { bug: true, taskId: context.taskId, repositoryId: context.repositoryId, number: context.pullRequestNumber, reason: "conflict_rounds" });
+}
+
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
 export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
   const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now });
@@ -386,6 +400,7 @@ export async function conflictDecider(input: MergeActionInput): Promise<MergeAct
   const { context } = input;
   if (context === undefined) return undefined;
   const at = iso(input.now);
+  backstopBug(context, decision);
   const next = blockWorkflowBranchSync(input.workflow, { reason: decision === "ask" ? branchConflictAskMessage(input.item.baseBranch) : branchConflictStopMessage(input.item.baseBranch), now: at });
   return { slot: "conflict", workflow: next, steps: [], milestones: [{ milestone: milestone(context, at, next.blockReason ?? ""), n: next.revision }] };
 }

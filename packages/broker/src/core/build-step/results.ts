@@ -14,8 +14,9 @@ import {
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
   blockingFindings, change, secondReviewBlockFinding, type CandidateRepository, type TransactItem, type UpdateOp, type WorkflowSnapshot,
-  flakyHoldFactOf,
+  flakyHoldFactOf, WorkflowTransitionError, branchConflictStopMessage, stopWorkflowConflictFix,
 } from "@agentx/contracts";
+import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict-progress.js";
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { recordCatch, recordCodeChanged } from "../decisions/change-tier.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -327,12 +328,31 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       next = failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? blockWorkflow(workflow, failure, now)
         : blockWorkflow(verifying, failure, now, { ...(regressedChecks === undefined ? {} : { regressedChecks }), ...(failedE2ERound === undefined ? {} : { failedE2ERound }) });
     }
+    // PR-SYNC-3: a conflict fix that failed the project's checks the second time is given up (no third paid try).
+    next = await conflictFixStop(deps, task.taskId, workflow, failure, now, next);
   }
   // The rows the E2E verdict stands on ride in the same transaction: if any of them moved after it was judged, the verdict is not recorded.
   next = await withApplicationDisplay(deps, { ...task, workflow }, operation, next);
   await commitAndContinue(deps, task, next, now, undefined, [], e2eFences);
   // Browser testing: a passed browser check renews the project's near-expiry test accounts. After the verdict is committed (its fence reads those rows), best effort, and never part of the verdict.
   await renewAfterPassedRound(deps, { ...task, workflow }, passedRound);
+}
+
+/**
+ * PR-SYNC-3: the checks of a conflict fix failed (`blocked` is what the failure is blocked as). The failure is counted for the round (conflict-progress.ts); the second one gives the fix up (the task waits for the merge,
+ * blocked with the stop, no more paid tries), the first leaves `blocked` as it is for a person's Retry. Every other fix, a round that changed nothing, and a history that could not be written leave `blocked` as it is.
+ */
+export async function conflictFixStop(deps: TaskFlowDeps, taskId: string, workflow: WorkflowSnapshot, failure: string, now: string, blocked: WorkflowSnapshot): Promise<WorkflowSnapshot> {
+  if (workflow.fixSource !== "conflict" || failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing) return blocked;
+  const run = await noteConflictFixFailed(deps.store, taskId);
+  if (run === undefined || failedChecksStop(run) === undefined) return blocked;
+  try {
+    // The words name "the base branch": this block is written where the tracking item (and its base's name) is not at hand.
+    return stopWorkflowConflictFix(workflow, { reason: branchConflictStopMessage("", "checks"), now });
+  } catch (error) {
+    if (error instanceof WorkflowTransitionError) return blocked;
+    throw error;
+  }
 }
 
 /** Browser testing: after a PASSED round's verdict is committed, the project's near-expiry test accounts are renewed. Best effort; it never changes a verdict. */

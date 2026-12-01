@@ -2,7 +2,7 @@
 // One reader for the task page and for the session views (the sessions' "step" and status), so they cannot say different things. A name from CI or a worker is redacted and flattened to one line; no sentence here is
 // a worker's or a person's.
 import {
-  CI_FIX_ROUNDS_MAX, CI_STATE_WORDS, blockReasonSentence, CONFLICT_ROUNDS_MAX, WORKFLOW_BLOCK_REASONS, redactText, workflowFixRounds,
+  CI_FIX_ROUNDS_MAX, CI_STATE_WORDS, blockReasonSentence, WORKFLOW_BLOCK_REASONS, redactText, workflowFixRounds,
   type MergeTrackingItem, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { AttentionView } from "../../core/page-views.js";
@@ -103,7 +103,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     }
     const rounds = workflowFixRounds(workflow);
     if (workflow.fixSource === "ci" && workflow.state !== "BLOCKED") lines.push(`Rovara is fixing failing checks (round ${String(rounds.ci)} of ${String(CI_FIX_ROUNDS_MAX)}).`);
-    else if (workflow.fixSource === "conflict" && workflow.state !== "BLOCKED") lines.push(`Rovara is resolving a conflict with the base branch (round ${String(rounds.conflict)} of ${String(CONFLICT_ROUNDS_MAX)}).`);
+    else if (workflow.fixSource === "conflict" && workflow.state !== "BLOCKED") lines.push(`Rovara is resolving a conflict with the base branch (try ${String(rounds.conflict)}).`);
     for (const pullRequest of workflow.pullRequests ?? []) {
       const item = items.find((entry) => entry.repositoryId === pullRequest.repositoryId && entry.number === pullRequest.number);
       const record = await pullRequestRecordOf(deps, task.workspaceId, pullRequest.repositoryId, pullRequest.number);

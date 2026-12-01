@@ -12,13 +12,14 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 import {
   BASE_MERGED_NEEDS_YOU_MILESTONE, BASE_MERGED_RECHECKING_MILESTONE, PullRequestLifecycleResultSchema, WORKFLOW_BLOCK_REASONS, WORKFLOW_FIX_DROPS_BASE_CHANGES, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, agentXError, blockWorkflowPullRequestUpdate, change, endWorkflowBranchSync,
   WorkflowSnapshotSchema, nextWorkflowPullRequestUpdate, observeWorkflowPullRequestMergedWithFix, recordWorkflowBranchSync, recordWorkflowPullRequestUpdate, startWorkflowBranchSyncRun, startWorkflowPullRequestUpdate, when,
-  workflowRequestId, CONFLICT_ROUNDS_MAX, WorkflowTransitionError, holdWorkflowCandidateOnPullRequests,
+  workflowRequestId, WorkflowTransitionError, holdWorkflowCandidateOnPullRequests,
   type CodeHost, type TransactItem, type WorkflowPullRequestUpdateCause, type WorkflowSnapshot,
   COMMIT_ID_PATTERN,
 } from "@agentx/contracts";
 import { codeHostForRecord, providerOf } from "../../plugins/routing.js";
 import { branchSyncRequestId, planBranchSyncOutcome, type BranchSyncGithub } from "../branch-sync/branch-sync.js";
 import { noteConflictFiles } from "../branch-sync/branch-note.js";
+import { conflictRunsFor, noteConflictRound } from "../branch-sync/conflict-progress.js";
 import { linkedChangeRequestKey } from "../proof/revert/linked-change-requests.js";
 import { riskFromFiles } from "./changed-files.js";
 import { requireRepositoryKey } from "../merge/repository-key.js";
@@ -366,6 +367,8 @@ async function recordAppended(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 async function noteConflictOutcome(deps: TaskFlowDeps, taskId: string, kind: string, input: { repositoryId: string; number: number; head: string; paths: readonly string[] | undefined }): Promise<void> {
   if (input.paths === undefined || (kind !== "conflict" && kind !== "stopped" && kind !== "asked")) return;
   await noteConflictFiles(deps.store, taskId, { ...input, paths: input.paths });
+  // PR-SYNC-3: a round that begins is one more run in the pull request's history (a stop or an ask begins none).
+  await noteConflictRound(deps.store, taskId, kind, { ...input, paths: input.paths, at: deps.now?.().getTime() ?? Date.now() });
 }
 
 async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, operation: OperationRecord, ended: Ended): Promise<void> {
@@ -406,7 +409,9 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
   } catch (error) {
     if (parentsFailure !== undefined || (reported !== undefined && reported.commit !== binding.expectedHeadCommit)) throw error;
   }
+  // PR-SYNC-3: a conflict in the same files a third time, with no person's touch since the first of them, stops with no paid round: the earlier rounds of this pull request are read for it.
   const outcome = planBranchSyncOutcome({
+    ...await conflictRunsFor(deps.store, task.taskId, marker, reported?.conflicts),
     askFirst: false, workflow, binding: { repositoryId: marker.repositoryId, number: marker.number, baseCommit: binding.baseCommit, expectedHeadCommit: binding.expectedHeadCommit },
     terminalStatus: ended.status, terminalError: ended.error, result: reported, github, baseBranch: maintenance.baseBranch, recordedBranch: maintenance.headBranch, now,
   });
@@ -424,7 +429,7 @@ async function recordSynced(deps: TaskFlowDeps, task: TaskRecord, workflow: Work
     const round = outcome.workflow.fixRounds?.conflict ?? 1;
     committed = await commitWorkflow(deps, task, outcome.workflow, [
       dispatchRowItem(deps, task.taskId, outcome.workflow.revision, "IMPLEMENT", now),
-      ...milestone("fixing", `The branch conflicts with ${maintenance.baseBranch}, so Rovara is resolving it (try ${String(round)} of ${String(CONFLICT_ROUNDS_MAX)}).`, outcome.workflow.revision),
+      ...milestone("fixing", `The branch conflicts with ${maintenance.baseBranch}, so Rovara is resolving it (try ${String(round)}).`, outcome.workflow.revision),
     ]);
   } else {
     // A clean merge, on the host. It is a NEW CANDIDATE, not a trusted one (owner decision 67b): the host shows the right parents, but not what the merge's tree holds beyond them, so the checks and the

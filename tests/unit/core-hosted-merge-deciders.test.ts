@@ -1,6 +1,6 @@
 // Exercise hosted job composition: omitting either installer must leave its dispatch absent.
 import { afterEach, expect, it, vi } from "vitest";
-import { BRANCH_SYNCS_PER_DAY_MAX, CI_FIX_ROUNDS_MAX, agentSessionKey, change, mergeTrackingKey } from "@agentx/contracts";
+import { BRANCH_SYNCS_PER_DAY_MAX, CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, agentSessionKey, change, mergeTrackingKey } from "@agentx/contracts";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
 import { uninstallBranchSyncDeciders } from "../../packages/broker/src/core/branch-sync/branch-sync.js";
 import { readLatestCiEvidence, uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-fix.js";
@@ -77,7 +77,7 @@ it.each(["conflict", "behind"] as const)("hosted %s queues one sync and spends o
 
 it.each(["ci", "conflict"] as const)("hosted %s stops at its existing paid fix-round cap without dispatch", async (kind) => {
   const w = await world(kind);
-  const fixRounds = { ci: CI_FIX_ROUNDS_MAX, conflict: 2, feedbackAuto: 0 };
+  const fixRounds = { ci: CI_FIX_ROUNDS_MAX, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 };
   await w.world.setWorkflow({ fixRounds });
   await w.pass();
   expect((await w.world.task()).workflow).toMatchObject({ state: "BLOCKED", fixRounds });
@@ -166,7 +166,7 @@ it.each(["conflict", "behind"] as const)("serves hosted %s branch-sync state and
 it.each(["ci", "conflict"] as const)("hosted %s stop emits a person message and uses the existing inbox writer once", async (kind) => {
   const w = await world(kind);
   await w.refresh(); // Prime a summary, as the hosted projector does before CI finishes.
-  await w.world.setWorkflow({ fixRounds: { ci: 3, conflict: 2, feedbackAuto: 0 } });
+  await w.world.setWorkflow({ fixRounds: { ci: 3, conflict: CONFLICT_ROUNDS_MAX, feedbackAuto: 0 } });
   await w.pass();
   const workflow = (await w.world.task()).workflow;
   expect(workflowMessage({ taskId: TASK_ID, workflow })?.text).toContain(workflow.blockReason);

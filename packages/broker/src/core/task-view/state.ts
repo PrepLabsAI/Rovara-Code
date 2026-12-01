@@ -4,7 +4,7 @@
 // Every word comes from the words table (`@agentx/contracts` `task-words.ts`). "Failed" and "Blocked" are never a pill: a blocked step is a decision (a person may retry) or Stopped (nobody can: the budget or the run limit);
 // any round the facts do not name is `working`, never a guess.
 import {
-  CI_FIX_ROUNDS_MAX, CONFLICT_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, PHASES, REASON_WORDS, STATUS_LINES, STEPS, WORKFLOW_BLOCK_REASONS, isRunLimitBlockReason, roundWords, workflowFixRounds,
+  CI_FIX_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, PHASES, REASON_WORDS, STATUS_LINES, STEPS, WORKFLOW_BLOCK_REASONS, isRunLimitBlockReason, roundWords, workflowFixRounds,
   type PhaseKey, type PillKey, type RoleKey, type StepRow, type StepStateKey, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { GrowthOwed } from "../merge/grown-owed.js";
@@ -88,7 +88,7 @@ function fixOf(facts: StandingFacts): string | undefined {
     const rounds = workflowFixRounds(workflow);
     switch (workflow.fixSource) {
       case "ci": return roundWords(REASON_WORDS.fixCi, Math.max(1, rounds.ci), CI_FIX_ROUNDS_MAX);
-      case "conflict": return roundWords(REASON_WORDS.fixConflict, Math.max(1, rounds.conflict), CONFLICT_ROUNDS_MAX);
+      case "conflict": return `${REASON_WORDS.fixConflict} (try ${String(Math.max(1, rounds.conflict))})`;
       case "feedback": return rounds.feedbackAuto > 0 ? roundWords(REASON_WORDS.fixFeedback, rounds.feedbackAuto, FEEDBACK_AUTO_ROUNDS_MAX) : REASON_WORDS.fixFeedback;
     }
   }
