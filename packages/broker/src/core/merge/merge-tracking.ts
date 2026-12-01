@@ -974,7 +974,7 @@ async function trackOne(
     // PR-SYNC-1: what the branch-sync rules need beyond the item (lazy readers; nothing for a branch that is neither behind nor conflicted).
     const { context: syncFacts, settle: settleBranchNote } = await branchSyncFacts({
       store: deps.store, orgId: task.orgId, taskId: task.taskId, repositoryKey, repository: { url }, branch: deciding.branch, baseBranch: deciding.baseBranch, codeHost, scope, budget, reviews: status.reviews, now,
-      head: status.headRevision, repositoryId: pullRequest.repositoryId, number: pullRequest.number, behindBy: status.behindBy, behindRequired: status.mergeableState === "behind",
+      head: status.headRevision, repositoryId: pullRequest.repositoryId, number: pullRequest.number, behindBy: status.behindBy, behindRequired: status.mergeableState === "behind", keepUpToDate: settings.keepUpToDate,
     });
     const decision = await nextMergeAction(deciding, task.workflow, bound.autonomy, now, {
       ...(ciWaitsFor.length === 0 ? {} : { ciWaitsFor }),

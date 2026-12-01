@@ -1,7 +1,8 @@
 // #1702, #1703: a project's merge rules, read and tightened by the signed-in person (`rovara login`).
 //   rovara project merge-rules <project>                         GET /v1/dev/client/projects/{project}/code-settings (any person who may use the project)
 //   rovara project merge-rules set <project> [--merge-method ..] PUT /v1/dev/client/projects/{project}/code-settings (project or company admin; revision-checked)
-// Loosening (turning self-approval on, removing a required reviewer) is never offered here; the server takes those only from the Rovara website.
+// Loosening (turning self-approval on, removing a required reviewer, letting Rovara update branches again after "never") is never offered here; the server takes those only from the Rovara website.
+// PR-SYNC-3 step 4: "Keep pull requests up to date" is shown, and `--keep-up-to-date never` tightens it (Rovara no longer updates branches on its own; "Update now" and a conflict go-ahead still work).
 // A change prints before -> after on stderr and asks first, unless --yes. A refusal is printed in the server's own words.
 import { randomUUID } from "node:crypto";
 import {
@@ -45,6 +46,8 @@ async function readMergeRules(deps: DeveloperSessionDeps, env: string | undefine
 
 const reviewersText = (reviewers: readonly string[]) => (reviewers.length === 0 ? "none" : reviewers.map(terminalSafe).join(", "));
 const selfApprovalText = (allow: boolean) => (allow ? "yes" : "no");
+/** A value a newer server sent that this CLI does not know reads as "unknown" (the forward reader), and is said so. */
+const keepUpToDateText = (value: string | undefined) => (value === "never" ? "never (you update branches on GitHub)" : value === undefined || value === "when_needed" ? "when needed" : "not known to this CLI (upgrade it)");
 
 function rulesLines(heading: string, settings: ReadCodeSettings): string[] {
   return [
@@ -52,6 +55,7 @@ function rulesLines(heading: string, settings: ReadCodeSettings): string[] {
     `  Merge method: ${settings.mergeMethod}`,
     `  Code reviewers: ${reviewersText(settings.codeReviewers)}`,
     `  Self-approval: ${selfApprovalText(settings.allowSelfApproval)}`,
+    `  Keep pull requests up to date: ${keepUpToDateText(settings.keepUpToDate)}`,
   ];
 }
 
@@ -65,12 +69,14 @@ export interface MergeRulesSetOptions {
   mergeMethod?: string;
   addReviewer?: readonly string[];
   selfApproval?: string;
+  keepUpToDate?: string;
 }
 
 export interface MergeRulesChange {
   mergeMethod?: CodeSettings["mergeMethod"];
   addReviewers: string[];
   selfApprovalOff: boolean;
+  keepUpToDateNever: boolean;
 }
 
 function parseMergeMethod(typed: string | undefined): CodeSettings["mergeMethod"] | undefined {
@@ -90,6 +96,14 @@ function parseSelfApprovalOff(typed: string | undefined): boolean {
     throw agentXError("CONFIG_INVALID", "--self-approval only accepts off; turning self-approval on can only be done on the Rovara website");
   }
   throw agentXError("CONFIG_INVALID", "--self-approval must be off (turning self-approval on can only be done on the Rovara website)");
+}
+
+function parseKeepUpToDateNever(typed: string | undefined): boolean {
+  if (typed === undefined) return false;
+  const value = typed.trim().toLowerCase().replaceAll("-", "_");
+  if (value === "never") return true;
+  if (value === "when_needed") throw agentXError("CONFIG_INVALID", "--keep-up-to-date only accepts never; letting Rovara update branches again can only be done on the Rovara website");
+  throw agentXError("CONFIG_INVALID", "--keep-up-to-date must be never (letting Rovara update branches again can only be done on the Rovara website)");
 }
 
 function parseAddedReviewers(typed: readonly string[] | undefined): string[] {
@@ -117,13 +131,14 @@ export function parseMergeRulesChange(options: MergeRulesSetOptions): MergeRules
   const mergeMethod = parseMergeMethod(options.mergeMethod);
   const selfApprovalOff = parseSelfApprovalOff(options.selfApproval);
   const addReviewers = parseAddedReviewers(options.addReviewer);
-  if (mergeMethod === undefined && addReviewers.length === 0 && !selfApprovalOff) {
-    throw agentXError("CONFIG_INVALID", "give at least one change: --merge-method <squash|merge>, --add-reviewer <name>, or --self-approval off");
+  const keepUpToDateNever = parseKeepUpToDateNever(options.keepUpToDate);
+  if (mergeMethod === undefined && addReviewers.length === 0 && !selfApprovalOff && !keepUpToDateNever) {
+    throw agentXError("CONFIG_INVALID", "give at least one change: --merge-method <squash|merge>, --add-reviewer <name>, --self-approval off, or --keep-up-to-date never");
   }
-  return { ...(mergeMethod === undefined ? {} : { mergeMethod }), addReviewers, selfApprovalOff };
+  return { ...(mergeMethod === undefined ? {} : { mergeMethod }), addReviewers, selfApprovalOff, keepUpToDateNever };
 }
 
-type MergeRulesPatch = Partial<Pick<CodeSettings, "mergeMethod" | "codeReviewers" | "allowSelfApproval">>;
+type MergeRulesPatch = Partial<Pick<CodeSettings, "mergeMethod" | "codeReviewers" | "allowSelfApproval" | "keepUpToDate">>;
 
 function planMergeRulesPatch(project: string, current: ReadCodeSettings, change: MergeRulesChange): { patch: MergeRulesPatch; diffLines: string[] } {
   const existing = new Set(current.codeReviewers.map((name) => name.toLowerCase()));
@@ -149,6 +164,10 @@ function planMergeRulesPatch(project: string, current: ReadCodeSettings, change:
   if (change.selfApprovalOff && current.allowSelfApproval) {
     patch.allowSelfApproval = false;
     diffLines.push(`  Self-approval: ${selfApprovalText(current.allowSelfApproval)} -> no`);
+  }
+  if (change.keepUpToDateNever && current.keepUpToDate !== "never") {
+    patch.keepUpToDate = "never";
+    diffLines.push(`  Keep pull requests up to date: ${keepUpToDateText(current.keepUpToDate)} -> ${keepUpToDateText("never")}`);
   }
   return { patch, diffLines };
 }
@@ -200,6 +219,7 @@ export function registerProjectMergeRulesCommands(program: Command, context: Pro
     .option("--merge-method <method>", "how pull requests merge: squash or merge")
     .option("--add-reviewer <name>", "add a required GitHub reviewer (username or org/team; may be repeated; removing a reviewer can only be done on the Rovara website)", collect, [])
     .option("--self-approval <off>", "turn self-approval off (turning self-approval on can only be done on the Rovara website)")
+    .option("--keep-up-to-date <never>", "stop Rovara updating pull request branches on its own: you update them on GitHub (it still tells you about conflicts; letting it update branches again can only be done on the Rovara website)")
     .option("--yes", "make the change without asking", false)
     .action(async (typedProject: string, options: MergeRulesSetOptions & { yes: boolean }, command: Command) => {
       const name = projectName(typedProject);

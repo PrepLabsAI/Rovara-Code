@@ -258,6 +258,9 @@ export function conflictFixPrompt(input: { paths: readonly string[]; notes: stri
 
 const iso = (time: number): string => new Date(time).toISOString();
 
+/** The autonomy the two slots decide under: "Keep pull requests up to date: never" makes them ask first, as "suggest" does (a person's ask or go-ahead still works, and so does the Merge press that finds the branch behind). */
+const autonomyOfSlot = (input: MergeActionInput): Autonomy => (input.context?.keepUpToDate === "never" ? "suggest" : input.autonomy);
+
 function milestone(context: MergeActionContext, at: string, text: string): CodeMilestone {
   return {
     kind: "stuck", orgId: context.orgId, taskId: context.taskId, ...(context.sessionId === undefined ? {} : { sessionId: context.sessionId }), at, text: text.slice(0, 500),
@@ -389,7 +392,7 @@ function backstopBug(context: MergeActionContext, decision: string): void {
 
 /** The conflict slot: a merge is tried on a conflicted branch; with the conflict rounds used up the task stops and a person is told. */
 export async function conflictDecider(input: MergeActionInput): Promise<MergeActionRequest | undefined> {
-  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: input.autonomy, now: input.now });
+  const decision = decideConflict({ item: input.item, workflow: input.workflow, autonomy: autonomyOfSlot(input), now: input.now });
   if (decision !== "sync") input.context?.noteHold?.(undefined);
   if (decision === "none") {
     // The day's count reads "none" for a used-up day too: that is the backstop, and it is said.
@@ -413,7 +416,7 @@ export async function syncDecider(input: MergeActionInput): Promise<MergeActionR
   const asked = isAsked(input.context?.syncAskedAt, input.now);
   const decision = decideBranchSync({ item: input.item, behindRequired: input.context?.behindRequired === true, now: input.now, asked });
   // With the agent set to suggest Rovara changes nothing on its own; a person's Merge press that found the branch behind (or their "Update now") is their go-ahead for this update.
-  if (input.autonomy === "suggest" && !asked) { input.context?.noteHold?.(undefined); return undefined; }
+  if (autonomyOfSlot(input) === "suggest" && !asked) { input.context?.noteHold?.(undefined); return undefined; }
   if (decision === "none") {
     input.context?.noteHold?.(undefined);
     if (input.item.branch === "behind" && input.context?.behindRequired === true && input.item.review === "approved" && input.item.approval !== undefined && syncsToday(input.item.syncs, input.now) >= BRANCH_SYNCS_PER_DAY_MAX) await holdOf(input, "behind");

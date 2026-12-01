@@ -98,6 +98,21 @@ describe("a task whose changes need browser or API checks (decision 70(c))", () 
   });
 });
 
+describe("PR-SYNC-3 step 4: keep pull requests up to date, never", () => {
+  it("makes both slots ask first, as suggest does: no sync on its own, a conflict is asked about, and a person's ask or go-ahead still goes on", async () => {
+    const never = { keepUpToDate: "never" as const };
+    expect(await syncDecider(input({ ctx: never })), "a behind branch with an approval, left alone").toBeUndefined();
+    expect((await syncDecider(input({ ctx: { ...never, syncAskedAt: NOW - 60_000 } })))?.dispatch, "a person's ask").toMatchObject({ kind: "SYNC" });
+    const asked = (await conflictDecider(input({ itemOverrides: { branch: "conflicted", review: "requested", approval: undefined }, ctx: never })))!;
+    expect(asked.workflow).toMatchObject({ state: "BLOCKED", blockReason: branchConflictAskMessage("main") });
+    expect(asked.dispatch).toBeUndefined();
+    const approved = await conflictDecider(input({ itemOverrides: { branch: "conflicted", review: "requested", approval: undefined }, ctx: never, workflow: waiting({ conflictApproved: [HEAD_A] }) }));
+    expect(approved?.dispatch).toMatchObject({ kind: "SYNC" });
+    // Without the setting the same inputs sync on their own.
+    expect((await syncDecider(input()))?.dispatch).toMatchObject({ kind: "SYNC" });
+  });
+});
+
 describe("the conflict slot", () => {
   const conflicted = { branch: "conflicted" as const, review: "requested" as const, approval: undefined };
 

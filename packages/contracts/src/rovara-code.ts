@@ -569,11 +569,23 @@ export type MergeTrackingItem = z.infer<typeof MergeTrackingItemSchema>;
 
 const ReviewerNameSchema = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9_.-]{1,100})?$/);
 
+/**
+ * PR-SYNC-3 (step 4, owner 2026-11-30): "Keep pull requests up to date", per project. `when_needed` (the default, and what a project with no value has): Rovara fixes conflicts and updates a branch before the merge.
+ * `never`: "You update branches on GitHub. Rovara tells you when one conflicts." A person's "Update now" and a "Fix conflict" go-ahead still work. The saved value is left out for `when_needed`, so only a project
+ * that chose `never` has the field (an older release reading its settings would refuse the unknown field: roll back only before a project has chosen it).
+ */
+export const KEEP_UP_TO_DATE_VALUES = ["when_needed", "never"] as const;
+export const KeepUpToDateSchema = z.enum(KEEP_UP_TO_DATE_VALUES);
+export type KeepUpToDate = z.infer<typeof KeepUpToDateSchema>;
+/** The setting of a project's code settings, with the default for a project that has none saved. */
+export const keepUpToDateOf = (settings: { keepUpToDate?: KeepUpToDate | undefined }): KeepUpToDate => settings.keepUpToDate ?? "when_needed";
+
 export const CodeSettingsSchema = z
   .object({
     allowSelfApproval: z.boolean(),
     mergeMethod: z.enum(["squash", "merge"]),
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX),
+    keepUpToDate: KeepUpToDateSchema.optional(),
     revision: CountSchema,
   })
   .strict();
@@ -592,6 +604,7 @@ export const CodeSettingsBodySchema = z
     allowSelfApproval: z.boolean().optional(),
     mergeMethod: z.enum(["squash", "merge"]).optional(),
     codeReviewers: z.array(ReviewerNameSchema).max(CODE_REVIEWERS_MAX).refine((names) => new Set(names.map((name) => name.toLowerCase())).size === names.length, "names the same reviewer twice").optional(),
+    keepUpToDate: KeepUpToDateSchema.optional(),
   })
   .strict();
 export type CodeSettingsBody = z.infer<typeof CodeSettingsBodySchema>;

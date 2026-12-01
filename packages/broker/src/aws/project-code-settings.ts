@@ -15,13 +15,13 @@
 //   - A stale revision is refused with Code's fixed words; the body is validated at runtime (strict); refusals never echo what was sent.
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import {
-  CODE_SETTINGS_STALE_MESSAGE, ON_THE_WEBSITE_MESSAGE, CodeSettingsBodySchema, CodeSettingsSchema, DEFAULT_CODE_SETTINGS, agentXError, type CodeSettings, type OrgId,
+  CODE_SETTINGS_STALE_MESSAGE, ON_THE_WEBSITE_MESSAGE, CodeSettingsBodySchema, CodeSettingsSchema, DEFAULT_CODE_SETTINGS, agentXError, keepUpToDateOf, type CodeSettings, type OrgId,
 } from "@agentx/contracts";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import { requireNamedCompany } from "./company-layout.js";
 
 export const NOT_A_PROJECT_ADMIN = "only the project's administrators or a company administrator can change its merge rules";
-export const CODE_SETTINGS_BODY = "send a requestId, the revision you read, and only allowSelfApproval, mergeMethod or codeReviewers";
+export const CODE_SETTINGS_BODY = "send a requestId, the revision you read, and only allowSelfApproval, mergeMethod, codeReviewers or keepUpToDate";
 export const CODE_SETTINGS_UNREADABLE = "the project's merge rules could not be read";
 
 /** One record per company and project; the company is in the key (an org id, or the implicit company: never a '#'), so two companies' same-named projects never share it. */
@@ -57,9 +57,10 @@ export function companyCodeSettingsReader(store: Store, companyId: string): Code
   } };
 }
 
-/** Whether `next` is looser than `current`: self-approval turned on, or a required reviewer taken off. */
+/** Whether `next` is looser than `current`: self-approval turned on, a required reviewer taken off, or Rovara allowed to update branches again after a project chose "never" (more automatic work on its own). */
 export function loosens(current: CodeSettings, next: Omit<CodeSettings, "revision">): boolean {
   if (!current.allowSelfApproval && next.allowSelfApproval) return true;
+  if (keepUpToDateOf(current) === "never" && keepUpToDateOf(next) !== "never") return true;
   const kept = new Set(next.codeReviewers.map((name) => name.toLowerCase()));
   return current.codeReviewers.some((name) => !kept.has(name.toLowerCase()));
 }
@@ -79,6 +80,8 @@ export async function putCodeSettings(store: Store & { now: () => number; log(en
     allowSelfApproval: body.data.allowSelfApproval ?? current.allowSelfApproval,
     mergeMethod: body.data.mergeMethod ?? current.mergeMethod,
     codeReviewers: body.data.codeReviewers ?? current.codeReviewers,
+    // The default is not stored: only a project that chose "never" carries the field.
+    ...(keepUpToDateOf({ keepUpToDate: body.data.keepUpToDate ?? current.keepUpToDate }) === "never" ? { keepUpToDate: "never" as const } : {}),
   };
   // Owner DEC 254zzz91: LOOSENING a rule is made only from the Rovara website's own client (never the CLI's or an AI tool's token); tightening and the merge method are not.
   if (loosens(current, next) && input.webApp !== true) throw agentXError("FORBIDDEN", ON_THE_WEBSITE_MESSAGE);

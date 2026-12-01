@@ -13,7 +13,8 @@ import { uninstallCiFixDecider } from "../../packages/broker/src/core/ci-fix/ci-
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { soleOwnerPeople } from "../../packages/broker/src/core/merge/people.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
-import { mergeTrackingKey } from "@agentx/contracts";
+import { DEFAULT_CODE_SETTINGS, mergeTrackingKey } from "@agentx/contracts";
+import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
 import { taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { recordMaintained } from "../../packages/broker/src/core/build-step/maintain.js";
@@ -26,7 +27,7 @@ afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.res
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 
-async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest"; behindBy?: number; idleDays?: number; scopeUnreadable?: boolean } = {}) {
+async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest"; behindBy?: number; idleDays?: number; scopeUnreadable?: boolean; keepUpToDate?: "never" } = {}) {
   const w = await host();
   const pr = w.world.prs[0]!;
   const workspace = workspaceKey(ORG, "ws-1");
@@ -40,7 +41,7 @@ async function world(kind: "behind" | "conflict", options: { autonomy?: "suggest
     ...await status(...args), mergeableState: kind === "behind" ? "behind" : "conflicted", ...(kind === "behind" ? { behindBy: options.behindBy ?? 4 } : {}),
   }));
   w.registry.register("metering", "test", { record: async () => ({ cost: null, source: "unknown" as const }), price: async () => null });
-  const jobs = createHostedBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, repository: w.world.host.repository, people: soleOwnerPeople, ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms) });
+  const jobs = createHostedBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, repository: w.world.host.repository, people: soleOwnerPeople, ...(options.keepUpToDate === undefined ? {} : { settings: fixedCodeSettings({ ...DEFAULT_CODE_SETTINGS, allowSelfApproval: true, keepUpToDate: options.keepUpToDate }) }), ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms) });
   const trackingRow = () => w.h.store.get(recoveryRowKey(TASK_ID));
   // Nobody has touched the pull request for that long (set before the first pass, which would otherwise start the clock now).
   if (options.idleDays !== undefined) await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("humanAt", w.clock.ms - options.idleDays * DAY)] });
@@ -422,6 +423,35 @@ async function conflictFixStopTwice(w: Awaited<ReturnType<typeof world>>, fixing
   const stopped = await conflictFixStop(w.h.deps, TASK_ID, fixing, "the checks failed", now, blocked);
   return stopped === blocked ? undefined : stopped;
 }
+
+// PR-SYNC-3 step 4 (shares this file's hosted world): "Keep pull requests up to date: never" is the project's choice that Rovara does not update branches on its own.
+describe("PR-SYNC-3 step 4: keep pull requests up to date, never", () => {
+  it("leaves a behind branch alone, says the project updates branches by hand, and still syncs at once on Update now", async () => {
+    const w = await world("behind", { keepUpToDate: "never" });
+    await w.pass();
+    expect((await w.workflow()).branchSync, "never: nothing on its own, even with an approval counted").toBeUndefined();
+    expect(await w.lineOf()).toMatchObject({ kind: "behind", text: "4 commits behind main. You update branches on GitHub; Rovara won't update it on its own. Updating may need a new approval.", updateNow: true });
+    expect((await w.update()).status).toBe(200);
+    await w.pass();
+    expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });
+  });
+
+  it("asks before fixing a conflict, in words that say the project updates by hand, and the go-ahead starts the fix", async () => {
+    const w = await world("conflict", { keepUpToDate: "never" });
+    await w.pass();
+    expect(await w.workflow()).toMatchObject({ state: "BLOCKED", blockReason: "This pull request conflicts with main. Fix it?" });
+    expect(await w.lineOf()).toMatchObject({ kind: "conflict_go_ahead", text: "Conflicts with main. You update branches on GitHub, so Rovara waits for your go-ahead to fix it. Updating will need a new approval.", updateNow: true });
+    expect((await w.update()).status).toBe(200);
+    await w.pass();
+    expect((await w.workflow()).branchSync).toMatchObject({ reason: "conflict", approved: true });
+  });
+
+  it("a project that did not choose it (the default) updates a behind branch on its own, as before", async () => {
+    const w = await world("behind");
+    await w.pass();
+    expect((await w.workflow()).branchSync).toMatchObject({ reason: "behind" });
+  });
+});
 
 // Each pass moves the clock past the tracking row's wait.
 void MINUTE;
