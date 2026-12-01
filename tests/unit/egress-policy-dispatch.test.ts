@@ -156,6 +156,21 @@ describe("the company's own model gateway hosts (round 2, F4b)", () => {
     expect(policyOf(none.prepare)).toEqual({ phase: "open", hosts: [] });
   });
 
+  it("AI-STORES V3-4 round 4: the reader is asked for the invocation's own project, once per invocation, and a task of that project carries the project's address as blocked", async () => {
+    const asked: string[] = [];
+    const h = createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async (project: string) => { asked.push(project); return [GATEWAY_HOST]; } }) });
+    const task = await ordinaryTask(h);
+    expect(policyOf(task.task)).toEqual({ phase: "restricted", hosts: [], blocked: [GATEWAY_HOST] });
+    expect(asked.length).toBeGreaterThan(0);
+    expect(new Set(asked)).toEqual(new Set([definition.name]));
+  });
+  it("AI-STORES V3-4 round 4: a project that allows its own AI address does not lift the block (the name is refused by the gateway in every phase)", async () => {
+    const h = createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async () => [GATEWAY_HOST] }) });
+    const own: ProjectDefinition = { ...definition, network: { ...(definition.network ?? {}), allowedDomains: [GATEWAY_HOST] } };
+    const task = await ordinaryTask(h, own);
+    const policy = policyOf(task.task) as { blocked?: string[] };
+    expect(policy.blocked).toEqual([GATEWAY_HOST]);
+  });
   it("a reader that fails makes the Get ready invocation restricted (base list only), never open without the block", async () => {
     const h = createHarness({ machines: { features }, extra: () => ({ companyModelGatewayHosts: async () => { throw new Error("store down"); } }) });
     const ready = await session(h);

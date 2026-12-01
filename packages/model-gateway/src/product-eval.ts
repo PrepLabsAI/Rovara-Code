@@ -1,7 +1,7 @@
 // The product route's whole-stage eval hold (Code #683 EvalModelAccess; DEC 165, 203, 228c). Code's final-check eval holds the
 // WHOLE estimate of a stage before its first call, runs the stage's calls under that one hold, and releases it once:
 //
-//   POST /v1/product/eval/hold     {grant, calls, costMicros}                 -> {scope, calls, costMicros, expiresAt}
+//   POST /v1/product/eval/hold     {grant, calls, costMicros}                 -> {scope, calls, costMicros, expiresAt, answerScan}
 //   POST /v1/product/gemini/...    (x-rovara-eval-scope: <scope>)             -> an event stream: one head, chunks, one settle
 //   POST /v1/product/eval/release  {scope, calls, costMicros, unknown}        -> {released}
 //
@@ -42,6 +42,8 @@ export const EVAL_SCOPE_HEADER = "x-rovara-eval-scope";
 export const EVAL_HOLD_PATH = "/v1/product/eval/hold";
 export const EVAL_RELEASE_PATH = "/v1/product/eval/release";
 /** PRODUCT-AI S3 (round 2): what this task has spent on the product meter so far (the plain-token and Bedrock calls that carry no stage scope), so the worker can stop a stage at its approved dollars. */
+/** The rows whose answers this gateway scans for the customer's own address, as the hold answer says. */
+export const ANSWER_SCAN_ROWS: readonly string[] = Object.freeze(["endpoint"]);
 export const EVAL_SPENT_PATH = "/v1/product/eval/spent";
 export const EVAL_HOLD_REFUSED = "the eval budget could not be held";
 export const EVAL_STAGE_SPENT = "the eval stage's held budget is used up";
@@ -424,7 +426,8 @@ export class ProductEvalStages {
       try { if ((await this.#store.get(stage)) === undefined) { await context.meter.settle(reserved.reservation, 0); await freeSlot(); } } catch { /* The open-hold sweep closes it at its whole estimate. */ }
       return UNAVAILABLE;
     }
-    return { status: 200, body: { scope: id, calls, costMicros, expiresAt: deadline } };
+    // `answerScan`: the rows whose answers this gateway scans for the customer's own address (AI-STORES V3-4). A worker sends an endpoint call in a stage only when the gateway says so (an older gateway serves the route without the scan).
+    return { status: 200, body: { scope: id, calls, costMicros, expiresAt: deadline, answerScan: ANSWER_SCAN_ROWS } };
   }
 
   async release(claims: TaskClaims, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> {

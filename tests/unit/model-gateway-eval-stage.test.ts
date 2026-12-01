@@ -74,7 +74,7 @@ describe("eval stage hold: one atomic hold of the whole stage", () => {
     const k = await evalKit();
     const r = await hold(k.g.deps);
     expect(r.sink.status).toBe(200);
-    expect(r.json).toEqual({ scope: expect.stringMatching(/^[0-9a-f-]{36}$/u) as unknown, calls: 10, costMicros: 100_000, expiresAt: now + EVAL_STAGE_MS });
+    expect(r.json).toEqual({ scope: expect.stringMatching(/^[0-9a-f-]{36}$/u) as unknown, calls: 10, costMicros: 100_000, expiresAt: now + EVAL_STAGE_MS, answerScan: ["endpoint"] });
     expect(await projectRow(k)).toMatchObject({ reservedMicros: 100_000, spentMicros: 0 });
     expect(await combinedRow(k)).toMatchObject({ reservedMicros: 100_000, spentMicros: 0 });
     expect(k.g.productCalls).toHaveLength(0);

@@ -1,3 +1,4 @@
+import { createEndpointHostsHandler, ENDPOINT_HOSTS_PATH, ENDPOINT_HOSTS_TOKEN_KIND } from "./endpoint-hosts.js";
 import { createRateQuoteHandler, RATE_QUOTE_PATH, RATE_QUOTE_TOKEN_KIND } from "./rate-quote.js";
 import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -731,6 +732,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, TASK_ENDED_TOKEN_KIND),
     ended: endedTasks, log: (line) => log({ ...line }), now,
   });
+  const endpointHosts = endpointHostsService(built.hostKeys, config, deps, now);
   const exactServices = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>([
     [COMPANY_INSTRUCTIONS_PATH, companyInstructions], [TASK_ENDED_PATH, taskEnded], [EVAL_CAP_PATH, evalCap], ...(companyRecords === undefined ? [] : [[COMPANY_RECORDS_PATH, companyRecords] as const]),
   ]);
@@ -748,7 +750,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
       : UPKEEP_CAP_READ_PATH.test(req.url ?? "") ? upkeepCapRead
       : RUN_CHARGES_PATH.test(path ?? "") ? runCharges
       : evalAuthority !== undefined && path === EVAL_AUTHORITY_PATH ? evalAuthority
-      : exactServices.get(path ?? "");
+      : serviceAt(exactServices, endpointHosts, path ?? "");
     const running = (service !== undefined ? service(req, res) : handler(req, res)).catch(() => { if (!res.headersSent) refuse(res); else res.destroy(); });
     inFlight.add(running); void running.finally(() => inFlight.delete(running));
   });
@@ -880,7 +882,7 @@ const READ_ONLY_FINGERPRINT: ProductKeyFingerprinter = async () => { throw new E
  * Gemini over HTTPS with media prices) and the learning route (the company's own account from the same key store, its own meter
  * combined the same way). Nothing is built for settings that are absent.
  */
-function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { db: Dynamo; credentials: CredentialSource; now: () => number; prices: SnapshotPriceSource; caps: CapsSource; openRouter: OpenRouterRows }): { product?: NonNullable<ServeDependencies["product"]>; learning?: NonNullable<ServeDependencies["learning"]>; answers?: NonNullable<ServeDependencies["answers"]>; vertex?: VertexTokens; verifier?: MacVerifier; agentKeys?: LearningKeySource; byo?: { agent: ByoBedrock; service?: ReturnType<typeof createBedrockServiceHandlers> } } {
+function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { db: Dynamo; credentials: CredentialSource; now: () => number; prices: SnapshotPriceSource; caps: CapsSource; openRouter: OpenRouterRows }): { product?: NonNullable<ServeDependencies["product"]>; learning?: NonNullable<ServeDependencies["learning"]>; answers?: NonNullable<ServeDependencies["answers"]>; vertex?: VertexTokens; verifier?: MacVerifier; agentKeys?: LearningKeySource; hostKeys?: ProductKeyStore; byo?: { agent: ByoBedrock; service?: ReturnType<typeof createBedrockServiceHandlers> } } {
   const p = config.product;
   const wantsAgentKeys = config.agentKeys === "company" && deps.agentKeys === undefined;
   const wantsByo = config.bedrockByo !== undefined && deps.byoBedrock === undefined;
@@ -942,7 +944,24 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
     };
   }
   return {
+    hostKeys: store,
     ...(byo === undefined ? {} : { byo }), ...(product === undefined ? {} : { product }), ...(learning === undefined ? {} : { learning }), ...(answers === undefined ? {} : { answers }), ...(vertexTokens === undefined ? {} : { vertex: vertexTokens }), ...(verifier === undefined ? {} : { verifier }), ...(agentKeys === undefined ? {} : { agentKeys }) };
+}
+
+/** The service handler of an exact path, else the endpoint hosts read's (a pattern path). */
+function serviceAt<H>(exact: ReadonlyMap<string, H>, hosts: (path: string) => H | undefined, path: string): H | undefined {
+  return exact.get(path) ?? hosts(path);
+}
+/**
+ * AI-STORES V3-4 round 4: Code's broker reads the host names of a project's own address and the company's Coding AI address (endpoint-hosts.ts), to refuse them to the project's sandboxes, signed with the task key. Names only.
+ * Answers the handler for a request path that is its own, or undefined.
+ */
+function endpointHostsService(keys: ProductKeyStore | undefined, config: ServeConfig, deps: ServeDependencies, now: () => number): (path: string) => ReturnType<typeof createEndpointHostsHandler> | undefined {
+  if (keys === undefined) return () => undefined;
+  const handler = createEndpointHostsHandler({
+    verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, ENDPOINT_HOSTS_TOKEN_KIND), keys, now,
+  });
+  return (path) => (ENDPOINT_HOSTS_PATH.test(path) ? handler : undefined);
 }
 
 export interface PriceFetchDependencies { env?: GatewayEnv; log?: GatewayLog; credentials?: CredentialSource; db?: Dynamo; fetch?: typeof fetch; now?: () => number }

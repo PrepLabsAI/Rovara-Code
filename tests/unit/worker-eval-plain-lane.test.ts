@@ -35,7 +35,7 @@ type Answer = (sent: Sent, index: number) => Response | Promise<Response>;
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const OK = (): Response => json({ id: "x", choices: [] });
 /** A gateway: the stage hold and release, the Gemini route (one NDJSON answer) and the plain-token routes. Records every request. */
-function gateway(plain: Answer = OK, options: { /** What the task has settled on the product meter, read before each unscoped call. */ spent?: (calls: number) => Response | number } = {}) {
+function gateway(plain: Answer = OK, options: { /** What the task has settled on the product meter, read before each unscoped call. */ spent?: (calls: number) => Response | number; /** An older gateway: its hold answer does not say it scans the endpoint's answers. */ noScan?: boolean } = {}) {
   const sent: Sent[] = []; let calls = 0; let open = 0; let peak = 0;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -44,7 +44,7 @@ function gateway(plain: Answer = OK, options: { /** What the task has settled on
     const body = init?.body instanceof Uint8Array ? init.body : typeof init?.body === "string" ? enc.encode(init.body) : new Uint8Array(0);
     const s: Sent = { url, path: new URL(url).pathname, headers, body, signal: init?.signal ?? undefined };
     sent.push(s);
-    if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1 }); }
+    if (s.path === "/v1/product/eval/hold") { const asked = JSON.parse(new TextDecoder().decode(body)) as { calls: number; costMicros: number }; return json({ scope: SCOPE, calls: asked.calls, costMicros: asked.costMicros, expiresAt: 1, ...(options.noScan === true ? {} : { answerScan: ["endpoint"] }) }); }
     if (s.path === "/v1/product/eval/release") return json({ released: 0 });
     if (s.path === "/v1/product/eval/spent") { const answer = (options.spent ?? (() => 0))(calls); return typeof answer === "number" ? json({ costMicros: answer }) : answer; }
     if (/^\/v1\/product\/(?:openai|openrouter|anthropic|endpoint)\//u.test(s.path)) { open++; peak = Math.max(peak, open); try { return await plain(s, calls++); } finally { open--; } }
@@ -153,6 +153,34 @@ describe("AI-STORES V3-4: the project's own address is a lane of its own", () =>
     expect(pin(frameOf("openai"))).toBe(false);
     expect(pin(frameOf("endpoint", { path: "/v1/responses" }))).toBe(false);
     expect(pin(frameOf("endpoint", { body: enc.encode(JSON.stringify({ model: "another-model" })) }))).toBe(false);
+  });
+});
+
+describe("AI-STORES V3-4 round 4: an older gateway does not scan the endpoint's answers, so no endpoint call is sent to it", () => {
+  it("a hold answer without answerScan: the endpoint row is refused with fixed words before any request and the stage stops; the other rows still go", async () => {
+    const g = gateway(OK, { noScan: true });
+    const hold = await holdOf(g);
+    const refused = await events(hold, frameOf("endpoint"));
+    expect(settleOf(refused)).toMatchObject({ class: "refused", refusal: "not_allowed", costMicros: 0 });
+    expect(g.plainSent()).toEqual([]);
+    expect(settleOf(await events(hold, frameOf("openai"))).class).toBe("cap");
+    const other = await holdOf(g);
+    expect(settleOf(await events(other, frameOf("openai"))).class).toBe("ok");
+    expect(g.plainSent().map((s) => s.path)).toEqual(["/v1/product/openai/v1/chat/completions"]);
+  });
+  it("a hold answer that lists the endpoint (a gateway with the scan) sends it", async () => {
+    const g = gateway(); const hold = await holdOf(g);
+    expect(settleOf(await events(hold, frameOf("endpoint"))).class).toBe("ok");
+    expect(g.plainSent().map((s) => s.path)).toEqual(["/v1/product/endpoint/v1/chat/completions"]);
+  });
+  it("an answerScan that is not a list naming the endpoint (a number, a string, another row) is no scan", async () => {
+    for (const bad of [1, "endpoint", ["openai"], {}, null]) {
+      const g = gateway(OK, { noScan: true });
+      const inner = g.fetchImpl;
+      const wrapped = (async (input: string | URL | Request, init?: RequestInit) => { const res = await inner(input, init); const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url; return url.endsWith("/v1/product/eval/hold") ? json({ ...(await res.json() as object), answerScan: bad }) : res; }) as typeof fetch;
+      const hold = await createEvalGatewayAccess(GATEWAY, async () => TASK_TOKEN, { fetch: wrapped }).hold({ grant, calls: 5, costMicros: 500 });
+      expect(settleOf(await events(hold!, frameOf("endpoint"))).class, JSON.stringify(bad)).toBe("refused");
+    }
   });
 });
 

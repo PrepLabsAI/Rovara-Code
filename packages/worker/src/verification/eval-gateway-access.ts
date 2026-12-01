@@ -70,6 +70,8 @@ const GEMINI_PATH = /^\/(?:v1|v1beta)\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:
  */
 const VERTEX_PATH = /^\/(?:v1|v1beta1)\/projects\/(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20})\/locations\/(?:global|[a-z]{2,15}-[a-z]{2,15}[0-9]{1,2})\/publishers\/google\/models\/[a-z0-9][a-z0-9.-]{0,95}:(?:generateContent|streamGenerateContent)$/u;
 /** The shape of a Bedrock product call's path (RF-5). Only the shape decides the route; the product egress checks the model id, the operation and the headers again before anything leaves. */
+/** An unscoped product lane: the egress, the wire its refusals are written in and the row it serves. */
+interface Lane { readonly egress: ModelEgress; readonly wire: ModelEgressFamily; readonly row: string }
 const BEDROCK_PATH = /^\/model\/[^/]+\/(?:converse|converse-stream|invoke|invoke-with-response-stream)$/u;
 const QUERIES: readonly string[] = ["", "alt=sse"];
 /** The only frame headers that leave: the body's type and what the client accepts. Credentials, cookies and `x-rovara-*` never do. */
@@ -174,11 +176,11 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
   // PRODUCT-AI S3: the plain-token rows (OpenAI, OpenRouter, Anthropic) go the same way: one egress per row (its own paths, queries and gateway path from the product family table), no scope header, one call at a time.
   const plainEgress = new Map(PRODUCT_PLAIN_ROWS.map((row) => [row as string, createProductGatewayEgress({ gatewayUrl: base, family: row, tokenSource, fetch: transport })] as const));
   /** The unscoped lane a frame takes, or undefined for the stage's own route. A plain-token row's frames are named by their ROW (OpenAI and OpenRouter share their paths); Bedrock's by the path's own shape (RF-5). */
-  const laneOf = (frame: unknown): { readonly egress: ModelEgress; readonly wire: ModelEgressFamily } | undefined => {
+  const laneOf = (frame: unknown): Lane | undefined => {
     const row = rec(frame)?.["row"];
     const plain = productPlainOf(row) === undefined ? undefined : plainEgress.get(row as string);
-    if (plain !== undefined) return { egress: plain, wire: productFamilyOf(row)?.wire ?? "gemini" };
-    return BEDROCK_PATH.test(String(rec(frame)?.["path"])) ? { egress: bedrockEgress, wire: "bedrock" } : undefined;
+    if (plain !== undefined) return { egress: plain, wire: productFamilyOf(row)?.wire ?? "gemini", row: row as string };
+    return BEDROCK_PATH.test(String(rec(frame)?.["path"])) ? { egress: bedrockEgress, wire: "bedrock", row: "bedrock" } : undefined;
   };
   const controlTimeoutMs = positive(options.controlTimeoutMs, EVAL_GATEWAY_CONTROL_TIMEOUT_MS);
   const streamLimit = positive(options.streamBytes, EVAL_GATEWAY_STREAM_BYTES);
@@ -225,11 +227,11 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
         await release(scope, { calls: 0, costMicros: 0, unknown: false });
         return undefined;
       }
-      return stageHold(scope, calls, costMicros);
+      return stageHold(scope, calls, costMicros, Array.isArray(answer.answerScan) && answer.answerScan.includes("endpoint"));
     },
   };
 
-  function stageHold(scope: string, heldCalls: number, heldCost: number): EvalModelHold {
+  function stageHold(scope: string, heldCalls: number, heldCost: number, endpointScanned: boolean): EvalModelHold {
     const handle = Object.freeze({}) as unknown as ModelEgressScope;
     let forwarded = 0; let known = 0; let unknown = false; let stopped = false; let released = false; let open = 0;
     // PRODUCT-AI S3 round 3 (M1): the stage's own (scoped) calls are charged by the stage's hold, so a lost cost there keeps the whole hold (`unknown`). An unscoped lane call (Bedrock, the plain-token rows) is charged by the gateway
@@ -251,8 +253,10 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
     const closed = (): boolean => released || stopped || unknown || known >= heldCost;
     const canSend = async (): Promise<boolean> => !closed() && await fitsApprovedDollars() && !closed();
     /** One unscoped product call (Bedrock, OpenAI, OpenRouter, Anthropic), outside the stage's hold. The same second lines as a Gemini call (released, stopped, held count used), checked again AFTER waiting for the previous call and after the dollar read (a queued call never goes out behind a lost cost or a release), the same unknown-cost rule (no settle: unknown), and a non-ok or overrun settle stops the stage. */
-    async function* laneCall(lane: { readonly egress: ModelEgress; readonly wire: ModelEgressFamily }, input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
+    async function* laneCall(lane: Lane, input: ModelEgressFrame, signal: AbortSignal | undefined): AsyncGenerator<ModelEgressEvent> {
       if (closed() || forwarded >= heldCalls) { yield* ownRefusal("cap", lane.wire); return; }
+      // AI-STORES V3-4: an answer from the customer's own address is scanned for that address only by a gateway that says so in its hold answer; an older one serves the route without the scan, so nothing is sent (and the stage stops).
+      if (lane.row === "endpoint" && !endpointScanned) { stopped = true; yield* ownRefusal("not_allowed", lane.wire); return; }
       forwarded++; laneUsed = true;
       let delivered = false;
       const before = laneTurn;

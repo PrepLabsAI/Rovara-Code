@@ -220,10 +220,9 @@ function judge(host) {
   const policy = currentPolicy();
   // Cloud metadata in EVERY phase; the AI providers (model calls go through Rovara's own AI route) and the company's own AI gateways in the open phase, and in the restricted phase once RESTRICTED_BLOCKS_AI is on.
   if (listCovers(METADATA_NAMES, host)) return denied("metadata");
-  if (policy.phase === "open" || RESTRICTED_BLOCKS_AI) {
-    if (listCovers(OPEN_BLOCKED, host)) return denied("ai_provider");
-    if (policy.blocked.has(host)) return denied("company_gateway");
-  }
+  // The company's own AI gateways (a project's own address, the company's own endpoint) are refused by name in EVERY phase: the restricted phase lets any other name through to the host's resolver.
+  if ((policy.phase === "open" || RESTRICTED_BLOCKS_AI) && listCovers(OPEN_BLOCKED, host)) return denied("ai_provider");
+  if (policy.blocked.has(host)) return denied("company_gateway");
   if (policy.phase === "open") return { allowed: true, route: "gate", kind: "open" };
   if (listCovers(SANDBOX_DENIED, host)) return denied("registry");
   const exact = policy.exact.has(host);
@@ -525,7 +524,7 @@ function chainBlocked(names) {
   const ai = policy.phase === "open" || RESTRICTED_BLOCKS_AI;
   for (let n = 0; n < names.length; n++) {
     if (listCovers(METADATA_NAMES, names[n])) return "metadata_name";
-    if (ai && (listCovers(OPEN_BLOCKED, names[n]) || policy.blocked.has(names[n]))) return "blocked_name";
+    if ((ai && listCovers(OPEN_BLOCKED, names[n])) || policy.blocked.has(names[n])) return "blocked_name";
   }
   return undefined;
 }

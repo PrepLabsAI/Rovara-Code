@@ -161,6 +161,9 @@ export const ENDPOINT_RESOLVES_PER_PROJECT = 4;
 export const ENDPOINT_RESOLVES_PER_PROCESS_APP = 32;
 export const productResolveLimiter = new EndpointResolveLimiter(ENDPOINT_RESOLVES_PER_PROJECT, ENDPOINT_RESOLVES_PER_PROCESS_APP);
 
+/** Whether a response's `content-encoding` header names anything but no encoding (absent, empty or `identity`). */
+export const encodedAnswer = (header: string | string[] | undefined): boolean => (Array.isArray(header) ? header.join(",") : header ?? "").split(",").some((token) => !["", "identity"].includes(token.trim().toLowerCase()));
+
 export type EndpointRefusal = "address" | "busy";
 export interface EndpointTransportOptions {
   resolve?: EndpointResolver; request?: typeof https.request;
@@ -199,12 +202,14 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
         call = request({
           hostname: target.hostname, ...(target.literal ? {} : { servername: target.hostname }), lookup: pinnedLookup(pinned.address, pinned.family),
           port: 443, path: target.path, method: "POST", agent: false, rejectUnauthorized: true,
-          headers: { "content-type": "application/json", authorization: `Bearer ${input.key}`, "content-length": String(input.body.byteLength) },
+          headers: { "content-type": "application/json", authorization: `Bearer ${input.key}`, "accept-encoding": "identity", "content-length": String(input.body.byteLength) },
         }, (response) => {
           const status = response.statusCode ?? 0;
           const cancel = () => response.destroy();
           const raw = response as AsyncIterable<Uint8Array>;
           if (status < 200 || status >= 300) { done({ status, body: raw, cancel }); return; }
+          // An answer in any encoding (gzip, deflate, br, zstd) cannot be scanned for the address or the key: it is refused as a failed call, never read or passed on.
+          if (encodedAnswer(response.headers?.["content-encoding"])) { response.destroy(); reject(new Error("provider unavailable")); return; }
           done(options.translate === false ? passthroughAnswer("openai", facts, status, raw, cancel) : translatedAnswer("endpoint", facts, status, raw, cancel));
         });
       } catch { reject(new NotSentError()); return; }

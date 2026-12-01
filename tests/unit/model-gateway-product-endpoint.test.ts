@@ -12,7 +12,7 @@ import { handleGateway } from "../../packages/model-gateway/src/server.js";
 import { PRODUCT_NOT_SET_UP, PRODUCT_KEY_REFUSED, type ProductRouteOptions } from "../../packages/model-gateway/src/product-route.js";
 import { PRODUCT_MODEL_UNPRICED } from "../../packages/model-gateway/src/guard.js";
 import { ENDPOINT_ADDRESS_REFUSED } from "../../packages/model-gateway/src/endpoint-guard.js";
-import { createEndpointTransport, createProductEndpointTransport, EndpointResolveLimiter, processResolveLimiter, productResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
+import { createEndpointTransport, createProductEndpointTransport, encodedAnswer, EndpointResolveLimiter, processResolveLimiter, productResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
 import { NotSentError, type ProviderRequest } from "../../packages/model-gateway/src/provider.js";
 beforeAll(denyNetwork);
 
@@ -317,5 +317,39 @@ describe("AI-STORES V3-4 round 2: an answer never carries the project's own addr
   it("another project's own address in the answer is not this call's business: only this connection's address is scanned (no false cut for other hosts)", async () => {
     const { sink } = await call(() => chunks(json({ note: "docs at https://docs.other-site.org/v1" })));
     expect(sink.status).toBe(200); expect(sink.text()).toContain("other-site.org");
+  });
+});
+
+describe("AI-STORES V3-4 round 4: an encoded answer cannot be scanned, so it is refused (the real transport)", () => {
+  const sendWith = async (headers: Record<string, string | string[]> | undefined) => {
+    const requests: Array<{ headers?: Record<string, string> }> = []; let destroyed = 0;
+    const fakeRequest = ((options: { headers: Record<string, string> }, onResponse: (r: unknown) => void) => {
+      requests.push(options);
+      const call = new EventEmitter() as EventEmitter & { end(b: unknown): void; destroy(): void };
+      call.end = () => { const response = Object.assign(answer({ prompt_tokens: 7, completion_tokens: 3 }), { statusCode: 200, ...(headers === undefined ? {} : { headers }), destroy: () => { destroyed++; } }); queueMicrotask(() => onResponse(response)); };
+      call.destroy = () => undefined;
+      return call;
+    }) as never;
+    const kit = storeKit();
+    await kit.store.connect({ ...change(pid, 0, admin), sourceId: "src_endpoint", provider: "endpoint", key: text([TYPED]) });
+    const g = await productGateway({ kit, connect: false, endpoint: { transport: (target, onRefused, company) => createEndpointTransport(target, { onRefused, company, translate: false, resolve: async () => [{ address: "93.184.216.34", family: 4 }], request: fakeRequest }) } });
+    const sink = await productCall(g.deps, PRODUCT_ENDPOINT_PATH, body("team/claude-x"));
+    return { sink, requests, destroyed, g };
+  };
+  it("the request asks for no encoding", async () => {
+    const { requests } = await sendWith(undefined);
+    expect(requests[0]!.headers!["accept-encoding"]).toBe("identity");
+  });
+  it.each([["gzip"], ["deflate"], ["br"], ["zstd"], ["GZIP"], ["identity, gzip"], ["x-unknown"]])("a 200 answer in content-encoding %s is a failed call: nothing of it is passed on and the connection is closed", async (encoding) => {
+    const { sink, destroyed } = await sendWith({ "content-encoding": encoding });
+    expect(sink.status).not.toBe(200); expect(sink.text()).not.toContain("hi"); expect(destroyed).toBeGreaterThan(0);
+  });
+  it.each([[undefined], [{}], [{ "content-encoding": "identity" }], [{ "content-encoding": "" }], [{ "content-encoding": " Identity " }]])("an answer with no encoding (%j) is served as before", async (headers) => {
+    const { sink } = await sendWith(headers);
+    expect(sink.status, sink.text()).toBe(200);
+  });
+  it("encodedAnswer reads a header value, a list of them and an absent one", () => {
+    expect(encodedAnswer(undefined)).toBe(false); expect(encodedAnswer("identity")).toBe(false); expect(encodedAnswer(["identity", ""])).toBe(false);
+    expect(encodedAnswer("gzip")).toBe(true); expect(encodedAnswer(["identity", "br"])).toBe(true); expect(encodedAnswer("identity,deflate")).toBe(true);
   });
 });
