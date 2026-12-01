@@ -450,10 +450,38 @@ describe("the host route asks the host's resolvers with the program's own DNS cl
     await slow;
   });
 
-  it("an address in hostResolvers must be a plain IPv4 address that is not loopback (a running gateway; only a library test names a port)", async () => {
-    const source = EGRESS_GATEWAY_SOURCE;
-    expect(source).toContain('IPV4.test(entry) && entry.indexOf("127.") !== 0) return { address: entry, port: 53 }');
-    expect(source).toContain("if (QUIET && entry && typeof entry === \"object\"");
+  // Review of #1782, finding 7: the IPv4 and loopback rules, by behaviour. A string entry is a plain IPv4 address on port 53, and any 127.x address is dropped (a container's loopback is no resolver). An entry that survives is asked, never getaddrinfo.
+  it("review 7: every 127.x entry is dropped, so with nothing left the host route is getaddrinfo", async () => {
+    const asked = hostResolver({ "pypi.org": ["151.101.0.223"] });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: ["127.0.0.1", "127.8.8.8", "127.0.0.53"] }));
+    expect(await rcodeOf(udp, "pypi.org")).toBe(0);
+    expect(asked).toEqual(["pypi.org"]);
+  });
+
+  it("review 7: a plain non-loopback IPv4 entry is kept and asked (on port 53), and getaddrinfo is not used even when it does not answer", async () => {
+    const asked = hostResolver({ "pypi.org": ["151.101.0.223"] });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    // TEST-NET-1: nothing answers, so the name is refused within the client's wait; a dropped entry would have sent the name to getaddrinfo (asked above) and answered it.
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: ["127.0.0.1", "192.0.2.53"] }));
+    const reply = await new Promise<Buffer | undefined>((resolve) => {
+      const socket = createSocket("udp4");
+      const timer = setTimeout(() => { socket.close(); resolve(undefined); }, 6000);
+      socket.on("message", (message) => { clearTimeout(timer); socket.close(); resolve(message); });
+      socket.send(query("pypi.org"), udp, "127.0.0.1");
+    });
+    expect(reply).toBeDefined();
+    expect(rcode(reply!)).toBe(3);
+    expect(asked).toEqual([]);
+  });
+
+  it("review 7: the object form of an entry (its own port) is honoured only when the program is loaded as a library", () => {
+    // Behaviour of the production path cannot be started here (it binds 53, 80 and 443); the one line that decides it is checked.
+    expect(EGRESS_GATEWAY_SOURCE).toContain("if (QUIET && entry && typeof entry === \"object\"");
   });
 });
 

@@ -3,7 +3,7 @@
 // is tests/linux/worker-sandbox-egress.test.ts, which CI runs.
 import { spawnSync } from "node:child_process";
 import { EGRESS_REFUSED_PORTS } from "../../packages/contracts/src/egress-policy.js";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -18,7 +18,7 @@ const WORKER_IMAGE = `111122223333.dkr.ecr.us-west-2.amazonaws.com/agentx-stagin
 interface Host { proxyReply: string | null; dir: string; daemon: string; firewall: string; envFile: string; calls: string; rules: string; rules6: string; units: string; restore: string; resolv: string; state: string; failure: string }
 interface Options {
   failIsolationSet?: boolean; failIsolationVerify?: boolean; failIpv6?: boolean; failRuleInsert?: boolean; noMetadataBlock?: boolean; failInnerCreate?: boolean; failOuterCreate?: boolean; emptyProgram?: boolean; fewNames?: boolean; badName?: boolean; fewS3?: boolean; badS3?: boolean;
-  failCreate?: boolean; failConnect?: boolean; failStart?: boolean; ghostNetworks?: boolean; failProbe?: boolean; innerNotInternal?: boolean; innerExistsRight?: boolean; innerIccOn?: boolean;
+  failCreate?: boolean; failConnect?: boolean; failStart?: boolean; ghostNetworks?: boolean; failProbe?: boolean; resolvText?: string; allowFileBefore?: boolean; innerNotInternal?: boolean; innerExistsRight?: boolean; innerIccOn?: boolean;
   // L4-NETG2: the Docker daemon's name server, the container firewall script, and the old agentx-task bridge.
   otherDaemonDns?: boolean; failDockerRestart?: boolean; failFirewall?: boolean; dockerNotReady?: boolean; staleTaskNetwork?: boolean; taskNetworkHeld?: boolean; loopbackResolver?: boolean; dnsAlreadySet?: boolean; daemonText?: string; emptyDaemonJson?: boolean; notJsonDaemon?: boolean; noResolvers?: boolean; noAgentxDir?: boolean; installFailsForAgentx?: boolean; proxyDead?: boolean; proxyOpen?: boolean; noRegion?: boolean;
   // EGRESS-BOOT-RACE: a Docker that is slow to answer after its restart (the first N `docker info` probes fail), a DOCKER-USER chain that appears late (the first N probes fail), `systemctl restart docker.service` that fails N times and then works.
@@ -39,7 +39,8 @@ function host(options: Options = {}): Host {
   writeFileSync(h.envFile, options.noRegion === true ? "AGENTX_SANDBOX_IMAGE=x\n" : "AWS_REGION=us-west-2\nAGENTX_SANDBOX_IMAGE=x\n");
   writeFileSync(h.rules, options.noMetadataBlock === true ? "" : "DOCKER-USER -d 169.254.169.254/32 -j DROP\n");
   writeFileSync(h.rules6, "");
-  writeFileSync(h.resolv, options.noResolvers === true ? "nameserver 127.0.0.53\n" : `${options.loopbackResolver === true ? "nameserver 127.0.0.53\n" : ""}nameserver 10.42.0.2\nnameserver 169.254.169.253\n`);
+  if (options.allowFileBefore === true) { mkdirSync(join(dir, "egress-allow")); writeFileSync(join(dir, "egress-allow", "egress-policy.json"), '{"phase":"open"}'); }
+  writeFileSync(h.resolv, options.resolvText !== undefined ? options.resolvText : options.noResolvers === true ? "nameserver 127.0.0.53\n" : `${options.loopbackResolver === true ? "nameserver 127.0.0.53\n" : ""}nameserver 10.42.0.2\nnameserver 169.254.169.253\n`);
   writeFileSync(h.daemon, options.daemonText !== undefined ? options.daemonText : options.emptyDaemonJson === true ? "{}\n" : options.notJsonDaemon === true ? "[]\n" : options.otherDaemonDns === true ? '{"dns": ["8.8.8.8"], "data-root": "/x"}\n' : options.dnsAlreadySet === true ? '{"dns": ["172.28.250.2"], "data-root": "/x"}\n' : DAEMON_BEFORE);
   writeFileSync(h.firewall, `#!/bin/bash\necho "firewall run" >>"${h.calls}"\necho "setup isolation: ready" >&2\n${options.failFirewall === true ? `echo "${options.firewallSays ?? "iptables: No chain/target/match by that name."}" >&2\nexit 1` : "exit 0"}\n`);
   chmodSync(h.firewall, 0o755);
@@ -115,6 +116,7 @@ case "$1" in
       *" --network rovara-snet "*)
         source=""; for arg; do case "$arg" in type=bind,src=*,dst=/etc/resolv.conf,readonly) source=\${arg#type=bind,src=}; source=\${source%,dst=/etc/resolv.conf,readonly} ;; esac; done
         [[ -n "$source" ]] && cp "$source" "$S/probe-resolv.conf" || exit 1
+        [[ -e "$S/probe.fail" ]] && exit 1
         ${options.failProbe === true ? "exit 1" : "exit 0"} ;;
       *) exit 1 ;;
     esac ;;
@@ -681,6 +683,49 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     writeFileSync(join(h.state, "nets", "rovara-snet"), "bridge|true|true|rvs0|false|true|172.28.250.0/24 ");
     const ran = spawnSync("bash", [h.restore], { encoding: "utf8", env: { PATH: `${join(h.dir, "bin")}:${process.env.PATH ?? ""}` } });
     expect(ran.status, ran.stderr).not.toBe(0);
+  });
+
+  // Review of #1782, finding 4: a restricted-path break after a reboot or a Docker restart was silent, because only the boot ran the probe.
+  it("the restore script runs the boot probe again from the same worker image and FAILS (so the worker does not start) when it does not pass", () => {
+    const h = host();
+    expect(runStage(h).status).toBe(0);
+    const restore = readFileSync(h.restore, "utf8");
+    expect(spawnSync("bash", ["-n"], { input: restore, encoding: "utf8" }).status).toBe(0);
+    const env = { PATH: `${join(h.dir, "bin")}:${process.env.PATH ?? ""}` };
+    const run = () => spawnSync("bash", ["-c", restore], { encoding: "utf8", env });
+    const probes = () => calls(h).filter((line) => line.startsWith("docker run") && line.includes("--network rovara-snet"));
+    const atBoot = probes().length;
+    expect(atBoot).toBe(1);
+    expect(run().status).toBe(0);
+    const again = probes();
+    expect(again).toHaveLength(atBoot + 1);
+    expect(again[again.length - 1]).toContain(` ${WORKER_IMAGE} -e `);
+    expect(again[again.length - 1]).toContain("--entrypoint /usr/local/bin/node");
+    // The probe's program is the boot's, byte for byte, and the unit is given time for it.
+    expect(readFileSync(h.restore, "utf8")).toContain("registry.npmjs.org");
+    expect(readFileSync(join(h.units, "rovara-sandbox-egress.service"), "utf8")).toContain("TimeoutStartSec=180");
+    // The restricted path is broken after the restart: the unit fails.
+    writeFileSync(join(h.state, "probe.fail"), "");
+    expect(run().status).not.toBe(0);
+    expect(probes().length).toBe(atBoot + 2);
+    // The probe never leaves its file behind.
+    expect(readdirSync(join(h.dir, "egress-allow")).filter((entry) => entry.startsWith("probe-"))).toEqual([]);
+  });
+
+  it("takes an old egress policy file away before the boot probe, as the restore unit does", () => {
+    const h = host({ allowFileBefore: true });
+    expect(runStage(h).status).toBe(0);
+    expect(existsSync(join(h.dir, "egress-allow", "egress-policy.json"))).toBe(false);
+  });
+
+  // Review of #1782, finding 6: `sort -u` asked the resolvers in text order, so a 169.254.169.253 entry came before a 172.x VPC resolver.
+  it("asks the host's resolvers in the order resolv.conf lists them, each once, in the gateway's --dns, its config and the worker's file", () => {
+    const h = host({ resolvText: "nameserver 172.31.0.2\nnameserver 169.254.169.253\nnameserver 172.31.0.2\nnameserver 10.0.0.2\n" });
+    expect(runStage(h).status).toBe(0);
+    const create = calls(h).find((line) => line.startsWith("docker create"))!;
+    expect(create).toContain("--dns 172.31.0.2 --dns 169.254.169.253 --dns 10.0.0.2 --user");
+    expect((JSON.parse(/ROVARA_GW_CONFIG=(\{.*?\}\}) --entrypoint/u.exec(create)![1]!) as { hostResolvers: string[] }).hostResolvers).toEqual(["172.31.0.2", "169.254.169.253", "10.0.0.2"]);
+    expect(readFileSync(join(h.dir, "agentx", "worker-dns"), "utf8")).toBe("172.31.0.2\n169.254.169.253\n10.0.0.2\n");
   });
 
   it("the restore script puts the walls back after a reboot or a Docker restart, starts the gateway if it is down, and FAILS (so the worker does not start) when it cannot", () => {

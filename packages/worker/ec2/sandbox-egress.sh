@@ -57,8 +57,8 @@ readonly SE_PROXY_PEER=172.28.251.1
 readonly SE_DROPIN_DIR=/etc/systemd/system/docker.service.d
 readonly SE_DROPIN=$SE_DROPIN_DIR/30-rovara-build-proxy.conf
 
-# The host's own resolvers, one per line (the VPC resolver; systemd-resolved's loopback stub is no use inside a container).
-se_host_resolvers() { awk '$1=="nameserver"&&$2~/^[0-9.]+$/&&$2!~/^127\./{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null | sort -u || true; }
+# The host's own resolvers, one per line (the VPC resolver; systemd-resolved's loopback stub is no use inside a container), in the order the files list them (the first is asked first: review of #1782, finding 6), each once.
+se_host_resolvers() { awk '$1=="nameserver"&&$2~/^[0-9.]+$/&&$2!~/^127\./&&!seen[$2]++{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null || true; }
 # The worker container runs on the HOST network, so the daemon's default name server (the gateway) would be its only one, and the host has no route to it: the worker's launcher (boot.sh) gives it `--dns` for each line of this file.
 se_worker_dns() {
   local resolvers
@@ -439,6 +439,10 @@ se_proxy_probe() {
 se_install_restore_unit() {
   { printf 'readonly SE_GATEWAY=%s SE_INNER_NET=%s SE_OUTER_NET=%s SE_INNER_IP=%s\n' "$SE_GATEWAY" "$SE_INNER_NET" "$SE_OUTER_NET" "$SE_INNER_IP"
     declare -f se_rule se_task_bridge se_walls se_gateway_running se_daemon_dns_is se_dropin_is se_allow_dir se_network_is se_port_isolation se_container_port_index se_restore_ports
+    # The boot probe again after a reboot or a Docker restart (review of #1782, finding 4): the same function, text and image as at boot; boot.sh's try_seconds is not here, so the cap is the probe's own 60 s.
+    declare -f se_probe
+    printf 'try_seconds() { printf "%%s\\n" "$1"; }\nreadonly SE_NODE=%s AGENTX_WORKER_IMAGE=%q\n' "$SE_NODE" "${AGENTX_WORKER_IMAGE}"
+    printf 'readonly SE_PROBE=%q\n' "$SE_PROBE"
     printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s SE_OPEN_RESOLVERS="%s" SE_REFUSED_PORTS="%s"\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN" "$SE_OPEN_RESOLVERS" "$SE_REFUSED_PORTS"
     printf 'SE_DROPIN_WANT=%q\n' "$SE_DROPIN_WANT"
     printf 'se_daemon_dns_is || exit 1\n'
@@ -449,7 +453,7 @@ se_install_restore_unit() {
     # After a reboot or a Docker restart nothing runs yet: the egress policy file is taken away (a missing file reads as restricted), so an open lease an earlier worker left never carries over (round 2, F2).
     printf 'se_walls || exit 1\nse_allow_dir || exit 1\nrm -f "$SE_ALLOW_FILE" || exit 1\n'
     printf 'se_gateway_running || { docker start "$SE_GATEWAY" >/dev/null 2>&1; sleep 3; }\n'
-    printf 'se_gateway_running || exit 1\nse_restore_ports || exit 1\n'
+    printf 'se_gateway_running || exit 1\nse_restore_ports || exit 1\nse_probe || exit 1\n'
   } >"$SE_RESTORE" || return 1
   chmod 0700 "$SE_RESTORE" || return 1
   cat >"/etc/systemd/system/$SE_UNIT" <<UNIT || return 1
@@ -462,6 +466,7 @@ Before=$WORKER_UNIT
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash $SE_RESTORE
+TimeoutStartSec=180
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -488,6 +493,8 @@ sandbox_egress_main() {
   BOOT_STEP="check the sandbox egress gateway"
   se_gateway_running || fail "the sandbox egress gateway is not running on its two networks"
   se_restore_ports || fail "could not set and verify sandbox bridge port isolation"
+  # No open lease an earlier run left may colour the probe (the restore unit takes the file away first, too).
+  rm -f "$SE_ALLOW_FILE" || fail "could not take away an old egress policy file before the gateway checks"
   se_probe || fail "the sandbox egress gateway did not pass its checks (two allowed names, one behind a CDN alias, must resolve through it, a registry name must be refused and a raw address unreachable from a sandbox; the probe line above says which failed)"
   BOOT_STEP="check the Docker daemon proxy"
   se_proxy_probe || fail "the sandbox egress gateway's daemon proxy did not answer, or did not refuse a raw address, an S3 bucket and a port other than 443"
