@@ -209,7 +209,7 @@ describe("a task with two pull requests: a task-wide block belongs to one of the
     expect(w.audited).toEqual([]);
     // The line that IS about the conflict starts the Retry.
     expect((await w.update()).status).toBe(200);
-    expect(await w.workflow()).toMatchObject({ state: "WAITING", conflictApproved: expect.any(Array) });
+    expect(await w.workflow()).toMatchObject({ state: "WAITING", conflictApproved: [w.pr.head] });
   });
 
   it("two presses at once on the go-ahead start one Retry: the second finds nothing left to do and is not turned into a standing ask", async () => {
@@ -229,7 +229,7 @@ describe("Update now: a refusal for the money, and the same ask again", () => {
     const before = await w.workflow();
     const refused = await w.update();
     expect(refused.status).toBe(402);
-    expect(refused.body.error.code).toBe("BUDGET_EXCEEDED");
+    expect((refused.body as { error: { code: string } }).error.code).toBe("BUDGET_EXCEEDED");
     expect(await w.workflow()).toEqual(before);
   });
 
