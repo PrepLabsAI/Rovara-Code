@@ -93,6 +93,21 @@ async function indexSnapshot(repositoryPath: string): Promise<{ path: string; by
 
 const sameBytes = (left: Buffer | undefined, right: Buffer | undefined): boolean => (left === undefined || right === undefined ? left === right : left.equals(right));
 
+/** The head's mode of each listed file, when every one is a content conflict: a plain file in the head and in the base. A file one side deleted stays as that side left it (the fix round decides), never put back by regenerating it. */
+async function contentConflictModes(repository: { text(args: readonly string[], options: { index: "none"; timeout: number; maxBuffer: number }): Promise<string> }, head: string, base: string, listed: readonly string[], options: { index: "none"; timeout: number; maxBuffer: number }): Promise<Map<string, string> | undefined> {
+  const modes = new Map<string, string>();
+  for (const [side, revision] of [["head", head], ["base", base]] as const) {
+    const entries = (await repository.text(["ls-tree", "-z", revision, "--", ...listed], options)).split("\0").filter((entry) => entry !== "");
+    if (entries.length !== listed.length) return undefined;
+    for (const entry of entries) {
+      const match = /^(100644|100755) blob [0-9a-f]+\t(.+)$/u.exec(entry);
+      if (match === null) return undefined;
+      if (side === "head") modes.set(match[2] ?? "", match[1] ?? "");
+    }
+  }
+  return modes;
+}
+
 /** What a merge of the head and the base gives before any project code runs: its tree (the conflicting files with their markers) and the head's mode of each listed file. Undefined: not a content conflict of the listed files alone. */
 async function mergeBeforeCommand(repositoryPath: string, head: string, base: string, listed: readonly string[]): Promise<{ tree: string; modes: Map<string, string> } | undefined> {
   const options = { index: "none" as const, timeout: 120_000, maxBuffer: MAX_GIT_OUTPUT };
@@ -108,17 +123,8 @@ async function mergeBeforeCommand(repositoryPath: string, head: string, base: st
     const [tree = "", ...names] = output.split("\0");
     const conflicted = names.filter((name) => name !== "");
     if (!/^[a-f0-9]{40}$/u.test(tree) || conflicted.length !== listed.length || conflicted.some((name) => !listed.includes(name))) return undefined;
-    // A content conflict only: the file is in the head and in the base. A file one side deleted stays as that side left it (the fix round decides), never put back by regenerating it.
-    const modes = new Map<string, string>();
-    for (const [side, revision] of [["head", head], ["base", base]] as const) {
-      const entries = (await repository.text(["ls-tree", "-z", revision, "--", ...listed], options)).split("\0").filter((entry) => entry !== "");
-      if (entries.length !== listed.length) return undefined;
-      for (const entry of entries) {
-        const match = /^(\d{6}) blob [0-9a-f]+\t(.+)$/u.exec(entry);
-        if (match === null || (match[1] !== "100644" && match[1] !== "100755")) return undefined;
-        if (side === "head") modes.set(match[2]!, match[1]!);
-      }
-    }
+    const modes = await contentConflictModes(repository, head, base, listed, options);
+    if (modes === undefined) return undefined;
     return { tree, modes };
   }).catch(() => undefined);
 }
