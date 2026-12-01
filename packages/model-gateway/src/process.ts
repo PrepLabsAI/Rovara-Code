@@ -11,7 +11,7 @@ import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
 import { createChatTransport } from "./agent-openai.js";
 import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
-import { createEndpointTransport, createProductEndpointTransport, parseEndpointConnect } from "./endpoint-source.js";
+import { createEndpointTransport, createProductEndpointTransport, getEndpointJson, parseEndpointConnect, productResolveLimiter } from "./endpoint-source.js";
 import { createGeminiTransport } from "./product-gemini.js";
 import { createVertexTransport } from "./product-vertex.js";
 import { runCorrections, runExpirySweep } from "./correction.js";
@@ -30,7 +30,7 @@ import { storedEvalApprovals, storedEvalBudget } from "./eval-approvals.js";
 import { storedLearningKeys } from "./learning-keys.js";
 import { createTokenHttp, VertexTokens, type TokenHttp } from "./product-vertex-token.js";
 import { ProductKeyStore } from "./product-keys.js";
-import { createProductRoutes, productModelLimitsFrom } from "./product-route.js";
+import { createProductRoutes, productModelLimitsFrom, type ProductRouteOptions } from "./product-route.js";
 import { kmsProductKeyService, ProductKeySealer, type KmsLike, type ProductKeyFingerprinter } from "./product-seal.js";
 import { createSignedTokenVerifier } from "./token.js";
 import { createEvalAuthorityHandler, EVAL_AUTHORITY_PATH, EVAL_AUTHORITY_TOKEN_KIND } from "./eval-authority.js";
@@ -404,6 +404,8 @@ export interface ServeDependencies {
   endpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string) => ProviderTransport;
   /** AI-STORES V3-3: the same for a PROJECT's own OpenAI-compatible address (default: createEndpointTransport with the answer passed through). Never the agent route's. */
   productEndpointTransport?: (target: EndpointTarget, onRefused: (reason: "address" | "busy") => void, company: string, project: string) => ProviderTransport;
+  /** GATEWAY-PRICING-1: one read (GET) of a fixed path of a project's own address (default: endpoint-source.ts getEndpointJson, through the same address guard); the model list is read with it. */
+  productEndpointRead?: EndpointRead;
   now?: () => number; host?: string; port?: number; /** false: no listener (tests drive the server's request event). */ listen?: boolean; drainMs?: number; maintenanceMs?: number;
 }
 export interface RunningGateway { server: Server; port: number; draining(): boolean; drain(): Promise<void>; maintain(): Promise<void> }
@@ -576,6 +578,9 @@ function buildAgentAiDependencies(input: {
 function productChatTransports(given: ServeDependencies["productChatTransports"]): Required<NonNullable<ServeDependencies["productChatTransports"]>> {
   return { openai: given?.openai ?? createChatTransport("openai", { translate: false, responses: true }), openrouter: given?.openrouter ?? createChatTransport("openrouter", { translate: false }), anthropic: given?.anthropic ?? createAnthropicTransport() };
 }
+/** GATEWAY-PRICING-1: one read (GET) of a fixed path of a project's own address, through the address guard, counted on that project's own resolve limiter (never the coding one). */
+type EndpointRead = NonNullable<NonNullable<ProductRouteOptions["endpoint"]>["read"]>;
+const productEndpointReader = (given: EndpointRead | undefined): EndpointRead => given ?? ((target, path, key, company, project, signal) => getEndpointJson(target, path, key, signal, { limiter: productResolveLimiter, company: JSON.stringify([company, project]) }));
 /** AI-STORES V3-3: a project's own OpenAI-compatible address: the endpoint transport with the answer passed through, unless a test gives its own. Never the agent route's (that one translates). */
 function productEndpointTransport(given: ServeDependencies["productEndpointTransport"]): NonNullable<ServeDependencies["productEndpointTransport"]> {
   return given ?? ((target, onRefused, company, project) => createProductEndpointTransport(target, { onRefused, company, project }));
@@ -917,7 +922,7 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
       ...(vertex === undefined ? {} : { vertex: { tokens: vertex } }),
       // Slice 2: the project's own role, or the company's it links to, through the same sessions as the agents' (the fixed Bedrock transport).
       ...(bedrockSessions === undefined ? {} : { bedrock: { sessions: bedrockSessions, transport: (region: string, credentials: CredentialSource) => deps.bedrockProductTransport?.(region, credentials) ?? createBedrockProductTransport({ region, credentials, now }) } }),
-      endpoint: { transport: productEndpointTransport(deps.productEndpointTransport) },
+      endpoint: { transport: productEndpointTransport(deps.productEndpointTransport), read: productEndpointReader(deps.productEndpointRead) },
       overrun: new DynamoProductOverrunTasks(db, p.markers, now), companyCaps: caps, evalStages,
     });
     product = { routes, meter: productMeter, caps: routes.caps };
