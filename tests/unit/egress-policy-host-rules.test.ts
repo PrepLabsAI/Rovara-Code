@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { AI_PROVIDER_BLOCK, EGRESS_OPEN_BLOCK, isAiProviderHost, isOpenBlockedName } from "@agentx/contracts";
 import { checkAddress } from "../../packages/broker/src/core/addresses/host-rules.js";
-import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/setup-agent/host-refusal.js";
+import { SETUP_HOST_REFUSAL_WORDS } from "../../packages/broker/src/core/environment/host-refusal.js";
 
 /** A name that one entry of the list covers: a label that ends in `*` becomes `<prefix>x`, any other `*` label becomes `x`. */
 const instance = (entry: string): string => entry.split(".").map((label) => (label === "*" ? "x" : label.endsWith("*") ? `${label.slice(0, -1)}x` : label)).join(".");
