@@ -34,11 +34,14 @@ readonly SE_OUTER_BRIDGE=rvx0
 readonly SE_OUTER_SUBNET=172.28.251.0/24
 readonly SE_OUTER_IP=172.28.251.2
 readonly SE_NODE=/usr/local/bin/node
-# Where the worker (never a sandbox: no sandbox mounts this folder, and it is not under the workspace) publishes the exact S3 hosts the project's allowed websites lifted from the sandbox S3 deny, at every prepare. Owned by the worker's user,
-# read-only in the gateway. On the root volume, so a stop and start keeps it; the restore unit makes the folder again before the gateway starts. A missing or unreadable file means no lift (the S3 stays denied).
+# Where the worker (never a sandbox: no sandbox mounts this folder, and it is not under the workspace) publishes the machine's egress policy (NETWORK-B slice 2: phase open or restricted, and the project's own addresses, which include the exact S3 hosts lifted from the sandbox S3 deny) at the start of every invocation that runs code and withdraws it at the end. Owned by the worker's user,
+# read-only in the gateway. On the root volume, so a stop and start keeps it; the restore unit makes the folder again before the gateway starts. A missing or unreadable file means restricted with no project addresses (the S3 stays denied).
 readonly SE_ALLOW_DIR=/var/lib/rovara-egress
-readonly SE_ALLOW_FILE=/var/lib/rovara-egress/project-allow.json
+readonly SE_ALLOW_FILE=/var/lib/rovara-egress/egress-policy.json
 readonly SE_PROGRAM_BYTES_MIN=20000
+# The open-phase resolver (round 3, owner 2026-11-30): the two addresses of the Route 53 Resolver inbound endpoint in the separate resolver VPC (infra/lib/open-phase-resolver.ts; contracts egress-policy.ts EGRESS_RESOLVER_ADDRESSES, pinned by a test).
+# The gateway asks them for names the VPC DNS firewall refuses; the wall below lets the gateway's outer bridge send DNS to exactly these two addresses and to no other private address.
+readonly SE_OPEN_RESOLVERS="10.43.0.10 10.43.0.74"
 
 readonly SE_FIREWALL=/usr/local/libexec/rovara-container-firewall
 readonly SE_DAEMON_JSON=/etc/docker/daemon.json
@@ -237,7 +240,7 @@ se_walls() {
   for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8; do
     se_rule iptables DOCKER-USER -i rvx+ -d "$range" -j DROP || return 1
   done
-  for resolver in $(awk '$1=="nameserver"&&$2~/^[0-9.]+$/{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null); do
+  for resolver in $(awk '$1=="nameserver"&&$2~/^[0-9.]+$/{print $2}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null) $SE_OPEN_RESOLVERS; do
     for proto in udp tcp; do se_rule iptables DOCKER-USER -i rvx+ -d "$resolver" -p "$proto" --dport 53 -j RETURN || return 1; done
   done
   se_rule iptables INPUT -i rvx+ -j DROP || return 1
@@ -342,17 +345,17 @@ se_name_list() {
   ((count >= min)) || return 1
   printf '%s' "$list"
 }
-# The gateway's configuration: host mode, its two networks, the hard deny list (registries), the S3 deny list (lifted host by host from the project file) and where that file is.
+# The gateway's configuration: host mode, its two networks, the hard deny list (registries), the S3 deny list (lifted host by host from the policy file) and where that file is. The open block list and the DoH resolvers are in the program text itself.
 se_config() {
   local hard soft
   hard=$(se_denied_names | se_name_list 10) || return 1
   soft=$(se_denied_s3_names | se_name_list 10) || return 1
-  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"projectAllowFile":"%s","proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
+  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"policyFile":"%s","proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
 }
 # The folder for the project file: the worker's user owns it (the worker container writes it), nothing else can.
 se_allow_dir() { install -d -o 1000 -g 1000 -m 0700 "$SE_ALLOW_DIR"; }
 
-# The gateway container: no capability (it binds 53, 80 and 443 only because the namespace's unprivileged port start is 53), read-only, bounded, no forwarding, restarted by Docker if it dies. Created on the outer network, joined to the
+# The gateway container: no capability (it binds 53, 80, 443 and the common other ports that answer with words, 21 and up, only because the namespace's unprivileged port start is 21; round 2), read-only, bounded, no forwarding, restarted by Docker if it dies. Created on the outer network, joined to the
 # inner one at a fixed address, then started (so the program finds both its addresses).
 se_gateway() {
   local program config resolver dns=()
@@ -367,7 +370,7 @@ se_gateway() {
   docker create --name "$SE_GATEWAY" --label rovara.sandbox-egress=gateway --restart unless-stopped \
     --network "$SE_OUTER_NET" --ip "$SE_OUTER_IP" "${dns[@]}" --user 1000:1000 --volume "$SE_ALLOW_DIR:$SE_ALLOW_DIR:ro" \
     --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-    --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv4.ip_unprivileged_port_start=53 --pids-limit 512 --memory 512m \
+    --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv4.ip_unprivileged_port_start=21 --pids-limit 512 --memory 512m \
     --env "ROVARA_GW_CONFIG=$config" --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$program" >/dev/null || return 1
   docker network connect --ip "$SE_INNER_IP" "$SE_INNER_NET" "$SE_GATEWAY" || return 1
   docker start "$SE_GATEWAY" >/dev/null
@@ -429,14 +432,15 @@ se_proxy_probe() {
 se_install_restore_unit() {
   { printf 'readonly SE_GATEWAY=%s SE_INNER_NET=%s SE_OUTER_NET=%s SE_INNER_IP=%s\n' "$SE_GATEWAY" "$SE_INNER_NET" "$SE_OUTER_NET" "$SE_INNER_IP"
     declare -f se_rule se_task_bridge se_walls se_gateway_running se_daemon_dns_is se_dropin_is se_allow_dir se_network_is se_port_isolation se_container_port_index se_restore_ports
-    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_DROPIN=%s\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_DROPIN"
+    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s SE_OPEN_RESOLVERS="%s"\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN" "$SE_OPEN_RESOLVERS"
     printf 'SE_DROPIN_WANT=%q\n' "$SE_DROPIN_WANT"
     printf 'se_daemon_dns_is || exit 1\n'
     printf 'se_dropin_is || exit 1\n'
     printf 'readonly SE_INNER_BRIDGE=%s SE_INNER_SUBNET=%s SE_OUTER_BRIDGE=%s SE_OUTER_SUBNET=%s\n' "$SE_INNER_BRIDGE" "$SE_INNER_SUBNET" "$SE_OUTER_BRIDGE" "$SE_OUTER_SUBNET"
     printf 'se_network_is "$SE_INNER_NET" true true "$SE_INNER_BRIDGE" "$SE_INNER_SUBNET" || exit 1\n'
     printf 'se_network_is "$SE_OUTER_NET" false "" "$SE_OUTER_BRIDGE" "$SE_OUTER_SUBNET" || exit 1\n'
-    printf 'se_walls || exit 1\nse_allow_dir || exit 1\n'
+    # After a reboot or a Docker restart nothing runs yet: the egress policy file is taken away (a missing file reads as restricted), so an open lease an earlier worker left never carries over (round 2, F2).
+    printf 'se_walls || exit 1\nse_allow_dir || exit 1\nrm -f "$SE_ALLOW_FILE" || exit 1\n'
     printf 'se_gateway_running || { docker start "$SE_GATEWAY" >/dev/null 2>&1; sleep 3; }\n'
     printf 'se_gateway_running || exit 1\nse_restore_ports || exit 1\n'
   } >"$SE_RESTORE" || return 1

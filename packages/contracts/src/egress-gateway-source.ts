@@ -1,6 +1,10 @@
 // Port lane L4b: the egress gateway of one local worker. Lane L4-NETG: the same program also runs on each EC2 worker host ("host" mode, below), started by packages/worker/ec2/sandbox-egress.sh.
 // This is the program that runs inside the helper container (`node -e`), kept as text so the broker needs no build step for it and
 // tests can run the very same text. It uses only Node built-ins. Edit it here; there is no other copy.
+import { EGRESS_RESOLVER_ADDRESSES, EGRESS_PORT_WORDS, EGRESS_REFUSAL_WORDS, EGRESS_REFUSED_PORTS, EGRESS_OPEN_BLOCK, EGRESS_OPEN_MAX_MS, EGRESS_POLICY_BLOCKED_MAX, EGRESS_POLICY_FILE_MAX_BYTES, EGRESS_POLICY_HOSTS_MAX, METADATA_ADDRESS_BLOCK, METADATA_NAME_BLOCK, RESTRICTED_BLOCKS_AI_PROVIDERS } from "./egress-policy.js";
+
+// NETWORK-B slice 2: the constants below are written into the program text from egress-policy.ts, so the program and the typed reference (`egressJudge`) can never disagree about the block list, the open ceiling or the resolvers.
+// A test runs both over one corpus. Nothing in the program text may use a backtick or a dollar-brace of its own.
 export const EGRESS_GATEWAY_SOURCE = String.raw`"use strict";
 // Rovara local egress gateway (lane L4b). One per worker. Runs in a container on three Docker networks:
 //   worker network   (internal): the worker. Name server, web forwarder, callback relay.
@@ -15,6 +19,11 @@ export const EGRESS_GATEWAY_SOURCE = String.raw`"use strict";
 // the host's own network), no callback relay and no published port. There is no static allow list either: a name is allowed when (1) it is a plain public-style name, (2) it is NOT on the sandbox deny list (the push-capable
 // registries, config.sandboxDenied) and (3) the host's own resolver (the VPC resolver, behind the DNS firewall) answers it with public addresses. So a name the DNS firewall blocks is NXDOMAIN to the sandbox too, and the registries
 // the host itself pulls from stay refused to the sandbox. Anything not said exactly "host" is the laptop mode, so a mistyped mode never opens the list.
+//
+// PER-INVOCATION POLICY (host mode, NETWORK-B slice 2, config.policyFile): the worker writes ONE small file before any agent command of an invocation runs and takes it back when it ends; this program reads it on EVERY decision (no cache window) and
+// reads anything it cannot trust (missing, a link, too big, not JSON, wrong shape, an open policy past its notAfter) as "restricted, no project hosts". For a SANDBOX: phase "open" (Get ready) allows every plain public name except the open block list
+// (cloud metadata, AI providers) and is looked up by this program's own resolver path (the open-phase resolver: a Route 53 Resolver inbound endpoint outside the VPC DNS firewall); phase "restricted" is the rules above PLUS the project's own hosts (exact, or "*.base" for subdomains only), also looked up by the upstream, because the
+// VPC resolver would refuse them. A tunnel opened under "open" or for a project host is cut within half a second of the policy no longer allowing it. The worker role and the daemon proxy are not touched by the policy.
 //
 // DAEMON PROXY (config.proxy, host mode only, lane L4-NETG3): the Docker daemon's OWN fetches while it builds an image ('ADD <url>', the base image of a 'FROM', a dev container feature) run on the host, outside the walled build containers. On
 // a gateway-mode worker the daemon is given this proxy (HTTP_PROXY / HTTPS_PROXY in its systemd unit). It listens on the EXTERNAL address only and answers only the host's own address on that network (config.proxy.peer), so no sandbox or build
@@ -34,18 +43,30 @@ const ALLOWED = (config.allowed || []).map(function (entry) { return String(entr
 const SANDBOX_DENIED = (config.sandboxDenied || []).map(function (entry) { return String(entry).toLowerCase(); });
 // EC2 host mode (see the header): the allow decision is the host resolver's answer, and the deny list is the only static rule.
 const HOST_MODE = config.mode === "host";
-// Host mode, lane L4-NETG follow-up: the S3 names are denied to the sandbox side too, but, unlike the registries, a project can lift ONE exact S3 host at a time. The lift is a file the worker (not a sandbox: no sandbox mounts its folder)
-// writes from the project's allowed websites; it is read at most once a second, only exact plain names are taken, and any problem with it is an empty list (the S3 stays denied).
+// Host mode, lane L4-NETG follow-up: the S3 names are denied to the sandbox side too, but, unlike the registries, a project can lift ONE exact S3 host at a time: by naming that exact host in the policy file below.
 const SANDBOX_DENIED_S3 = HOST_MODE ? (config.sandboxDeniedS3 || []).map(function (entry) { return String(entry).toLowerCase(); }) : [];
-const PROJECT_ALLOW_FILE = HOST_MODE && typeof config.projectAllowFile === "string" ? config.projectAllowFile : "";
-const PROJECT_ALLOW_MAX_HOSTS = 50;
-const PROJECT_ALLOW_MAX_BYTES = 16384;
-const projectAllow = { checkedAt: 0, mtimeMs: -1, size: -1, ino: -1, hosts: new Set() };
+// NETWORK-B slice 2: the per-invocation policy file (see the header). The worker, not a sandbox, writes it into a folder no sandbox mounts.
+const POLICY_FILE = HOST_MODE && typeof config.policyFile === "string" ? config.policyFile : "";
+const POLICY_MAX_HOSTS = ${EGRESS_POLICY_HOSTS_MAX};
+const POLICY_MAX_BYTES = ${EGRESS_POLICY_FILE_MAX_BYTES};
+const POLICY_MAX_BLOCKED = ${EGRESS_POLICY_BLOCKED_MAX};
+const OPEN_MAX_MS = ${EGRESS_OPEN_MAX_MS};
+const DEFAULT_OPEN_BLOCKED = ${JSON.stringify(EGRESS_OPEN_BLOCK)};
+const DEFAULT_METADATA_NAMES = ${JSON.stringify(METADATA_NAME_BLOCK)};
+const METADATA_ADDRESSES = ${JSON.stringify(METADATA_ADDRESS_BLOCK)};
+const DEFAULT_RESOLVERS = ${JSON.stringify(EGRESS_RESOLVER_ADDRESSES.map((address) => ({ address: address, port: 53 })))};
+const REFUSAL_WORDS = ${JSON.stringify(EGRESS_REFUSAL_WORDS)};
+const PORT_WORDS = ${JSON.stringify(EGRESS_PORT_WORDS)};
+const DEFAULT_RESTRICTED_BLOCKS_AI = ${JSON.stringify(RESTRICTED_BLOCKS_AI_PROVIDERS)};
+const DEFAULT_REFUSED_PORTS = ${JSON.stringify(EGRESS_REFUSED_PORTS)};
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const stats = { dnsAllowed: 0, dnsRefused: 0, webAllowed: 0, webRefused: 0 };
 
-// ---- logging: refusals only, at most 40 lines a minute, names cleaned (a name is repository-controlled text)
-const QUIET = process.env.ROVARA_GW_LIBRARY === "1"; // loaded as a library by the tests: say nothing
+// ---- logging (round 3, S1). Each class of line has its own budget per minute, so a flood of one cannot hide another: ordinary lines 40, refusals 200, cloud metadata refusals 100 (never suppressed by the rest), allowed destinations 600.
+// A budget that ran out says how many lines it dropped (one "log_dropped" line when its minute ends). Names are cleaned (a name is repository-controlled text); a line never carries a path, a URL, a header or a body.
+const QUIET = process.env.ROVARA_GW_LIBRARY === "1"; // loaded as a library by the tests: say nothing, unless a test asks for the lines (ROVARA_GW_TEST_LOG=1: they are kept in testLines)
+const TEST_LOG = QUIET && process.env.ROVARA_GW_TEST_LOG === "1";
+const testLines = [];
 // Library mode only: the tests open the 443 and 80 forwarders on a port of their own (0 for any free one). A running gateway always uses 443 and 80.
 const TLS_PORT = QUIET && process.env.ROVARA_GW_TLS_PORT !== undefined ? Number(process.env.ROVARA_GW_TLS_PORT) : 443;
 const PLAIN_PORT = QUIET && process.env.ROVARA_GW_PLAIN_PORT !== undefined ? Number(process.env.ROVARA_GW_PLAIN_PORT) : 80;
@@ -53,16 +74,67 @@ const PROXY = HOST_MODE && config.proxy && typeof config.proxy === "object" && t
 const PROXY_PORT = QUIET && process.env.ROVARA_GW_PROXY_PORT !== undefined ? Number(process.env.ROVARA_GW_PROXY_PORT) : PROXY ? Number(PROXY.port) : 0;
 const TEST_ADDRESSES = QUIET ? process.env.ROVARA_GW_TEST_ADDRESSES : undefined;
 const DNS_PORT = QUIET && process.env.ROVARA_GW_DNS_PORT !== undefined ? Number(process.env.ROVARA_GW_DNS_PORT) : 53;
-let logged = 0;
-let logWindow = Date.now();
-function log(event, fields) {
-  if (QUIET) return;
+// The open block list and the resolvers are the program's own (written in from egress-policy.ts); only a test, in library mode, may name others.
+// Whether the restricted phase refuses the AI providers too (the one setting, RESTRICTED_BLOCKS_AI_PROVIDERS in egress-policy.ts); a library test may name the other state.
+const RESTRICTED_BLOCKS_AI = QUIET && typeof config.restrictedBlocksAi === "boolean" ? config.restrictedBlocksAi : DEFAULT_RESTRICTED_BLOCKS_AI;
+const METADATA_NAMES = HOST_MODE ? DEFAULT_METADATA_NAMES : [];
+const OPEN_BLOCKED = HOST_MODE ? (QUIET && Array.isArray(config.openBlocked) ? config.openBlocked : DEFAULT_OPEN_BLOCKED).map(function (entry) { return String(entry).toLowerCase(); }) : [];
+// The other ports that answer with words (see EGRESS_REFUSED_PORTS). A library test names its own (an unprivileged port); with none named a library load binds none.
+const REFUSED_PORTS = HOST_MODE ? (QUIET ? (process.env.ROVARA_GW_REFUSED_PORTS === undefined ? [] : JSON.parse(process.env.ROVARA_GW_REFUSED_PORTS)) : DEFAULT_REFUSED_PORTS) : [];
+// A library load never asks the real endpoint: with no resolver named by the test it asks none (and falls back to the host's resolver, as a gateway whose endpoint cannot be reached does).
+const RESOLVERS = HOST_MODE ? (QUIET ? (Array.isArray(config.resolvers) ? config.resolvers : []) : DEFAULT_RESOLVERS) : [];
+const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600 };
+const LOG_WINDOW_MS = 60000;
+const logState = {};
+function emitLine(line) {
+  if (TEST_LOG) testLines.push(line);
+  else process.stdout.write(JSON.stringify(line) + "\n");
+}
+function log(event, fields, budget) {
+  if (QUIET && !TEST_LOG) return;
+  const name = budget || "ordinary";
   const now = Date.now();
-  if (now - logWindow > 60000) { logWindow = now; logged = 0; }
-  if (++logged > 40) return;
+  const state = logState[name] || (logState[name] = { start: now, count: 0, dropped: 0 });
+  if (now - state.start > LOG_WINDOW_MS) {
+    if (state.dropped > 0) emitLine({ component: "egress-gateway", event: "log_dropped", budget: name, dropped: state.dropped });
+    state.start = now;
+    state.count = 0;
+    state.dropped = 0;
+  }
+  if (state.count >= LOG_BUDGETS[name]) { state.dropped += 1; return; }
+  state.count += 1;
   const line = Object.assign({ component: "egress-gateway", event: event }, fields || {});
   if (typeof line.host === "string") line.host = line.host.replace(/[^a-z0-9.*-]/gi, "?").slice(0, 100);
-  process.stdout.write(JSON.stringify(line) + "\n");
+  emitLine(line);
+}
+// A budget that ran out in a quiet minute still reports what it dropped (called once a minute by a running gateway).
+function flushDropped() {
+  const now = Date.now();
+  Object.keys(logState).forEach(function (name) {
+    const state = logState[name];
+    if (now - state.start > LOG_WINDOW_MS && state.dropped > 0) {
+      emitLine({ component: "egress-gateway", event: "log_dropped", budget: name, dropped: state.dropped });
+      state.start = now;
+      state.count = 0;
+      state.dropped = 0;
+    }
+  });
+}
+// The refusal budget a reason belongs to: cloud metadata has its own.
+function refusalBudget(reason) { return reason === "metadata" ? "metadata" : "refused"; }
+// Every destination a sandbox is let through to in the open phase (and every project host), once per host, port and phase for ten minutes: host, port, phase, nothing else. A Get ready run's contacted sites can be listed from these lines afterwards.
+const ALLOWED_REPEAT_MS = 600000;
+const allowedSeen = new Map();
+function noteAllowed(host, port, verdict) {
+  if (!HOST_MODE || verdict === undefined || (verdict.kind !== "open" && verdict.kind !== "project")) return;
+  const phase = verdict.kind === "open" ? "open" : "restricted";
+  const key = host + "|" + String(port) + "|" + phase;
+  const now = Date.now();
+  const last = allowedSeen.get(key);
+  if (last !== undefined && now - last < ALLOWED_REPEAT_MS) return;
+  if (allowedSeen.size >= 4000) allowedSeen.clear();
+  allowedSeen.set(key, now);
+  log("allowed", { host: host, port: port, phase: phase, kind: verdict.kind }, "allowed");
 }
 
 // ---- names and the allow-list
@@ -104,43 +176,68 @@ function listCovers(list, host) {
   }
   return false;
 }
-function projectAllowedHosts() {
-  if (PROJECT_ALLOW_FILE === "") return projectAllow.hosts;
-  const now = Date.now();
-  if (now - projectAllow.checkedAt < 1000) return projectAllow.hosts;
-  projectAllow.checkedAt = now;
-  let hosts = new Set();
+// ---- the per-invocation policy (host mode, NETWORK-B slice 2): read on every decision, closed on any doubt
+function policyOf(phase, hosts, blocked) {
+  return { phase: phase, hosts: hosts, blocked: new Set(blocked || []), exact: new Set(hosts.filter(function (entry) { return entry.indexOf("*") === -1; })), wild: hosts.filter(function (entry) { return entry.indexOf("*.") === 0; }) };
+}
+const RESTRICTED = policyOf("restricted", []);
+// A host of the policy: exact, lower-case, a plain name, or "*." and a plain name (subdomains only). No other "*", no address, no odd character.
+function policyHost(entry) {
+  if (typeof entry !== "string" || entry !== entry.toLowerCase()) return false;
+  const base = entry.indexOf("*.") === 0 ? entry.slice(2) : entry;
+  return base.indexOf("*") === -1 && validName(base);
+}
+function parsePolicy(text, now) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (error) { return RESTRICTED; }
+  if (parsed === null || typeof parsed !== "object" || parsed.version !== 1 || !Array.isArray(parsed.hosts)) return RESTRICTED;
+  const hosts = [];
+  for (let i = 0; i < parsed.hosts.length && hosts.length < POLICY_MAX_HOSTS; i++) if (policyHost(parsed.hosts[i]) && hosts.indexOf(parsed.hosts[i]) === -1) hosts.push(parsed.hosts[i]);
+  // The company's own model gateway hosts the open phase may not reach: plain, lower-case names only.
+  const blocked = [];
+  if (Array.isArray(parsed.blocked)) for (let i = 0; i < parsed.blocked.length && blocked.length < POLICY_MAX_BLOCKED; i++) if (typeof parsed.blocked[i] === "string" && parsed.blocked[i] === parsed.blocked[i].toLowerCase() && validName(parsed.blocked[i])) blocked.push(parsed.blocked[i]);
+  if (parsed.phase !== "open") return policyOf("restricted", hosts, blocked);
+  // An open policy is good only until its notAfter, and never further away than the ceiling (a dead worker, a clock fault, a hand-written file cannot hold a machine open).
+  const notAfter = parsed.notAfter;
+  return typeof notAfter === "number" && isFinite(notAfter) && notAfter > now && notAfter <= now + OPEN_MAX_MS + 60000 ? policyOf("open", hosts, blocked) : policyOf("restricted", hosts, blocked);
+}
+function currentPolicy() {
+  if (POLICY_FILE === "") return RESTRICTED;
   try {
     const fs = require("fs");
-    const info = fs.lstatSync(PROJECT_ALLOW_FILE);
-    if (!info.isFile() || info.size > PROJECT_ALLOW_MAX_BYTES) throw new Error("not a small plain file");
-    if (info.mtimeMs === projectAllow.mtimeMs && info.size === projectAllow.size && info.ino === projectAllow.ino) return projectAllow.hosts;
-    projectAllow.mtimeMs = info.mtimeMs;
-    projectAllow.size = info.size;
-    projectAllow.ino = info.ino;
-    const parsed = JSON.parse(fs.readFileSync(PROJECT_ALLOW_FILE, "utf8"));
-    const list = parsed && Array.isArray(parsed.hosts) ? parsed.hosts : [];
-    for (let i = 0; i < list.length && hosts.size < PROJECT_ALLOW_MAX_HOSTS; i++) {
-      const entry = list[i];
-      // Exact, lower-case, plain names only: no wildcard, no address, no odd character.
-      if (typeof entry === "string" && entry === entry.toLowerCase() && entry.indexOf("*") === -1 && validName(entry)) hosts.add(entry);
-    }
+    const info = fs.lstatSync(POLICY_FILE);
+    if (!info.isFile() || info.size > POLICY_MAX_BYTES) return RESTRICTED;
+    return parsePolicy(fs.readFileSync(POLICY_FILE, "utf8"), Date.now());
   } catch (error) {
-    hosts = new Set();
-    projectAllow.mtimeMs = -1;
-    projectAllow.size = -1;
-    projectAllow.ino = -1;
+    return RESTRICTED;
   }
-  projectAllow.hosts = hosts;
-  return hosts;
+}
+const DENIED = { allowed: false };
+function denied(reason) { return { allowed: false, reason: reason }; }
+// What a SANDBOX may reach by name, before any lookup (the typed reference is egressJudge in egress-policy.ts). "route" says who looks the name up: the host's resolver (the base list) or this program's own upstream.
+function judge(host) {
+  if (!validName(host)) return denied("not_a_name");
+  const policy = currentPolicy();
+  // Cloud metadata in EVERY phase; the AI providers (model calls go through Rovara's own AI route) and the company's own AI gateways in the open phase, and in the restricted phase once RESTRICTED_BLOCKS_AI is on.
+  if (listCovers(METADATA_NAMES, host)) return denied("metadata");
+  if (policy.phase === "open" || RESTRICTED_BLOCKS_AI) {
+    if (listCovers(OPEN_BLOCKED, host)) return denied("ai_provider");
+    if (policy.blocked.has(host)) return denied("company_gateway");
+  }
+  if (policy.phase === "open") return { allowed: true, route: "gate", kind: "open" };
+  if (listCovers(SANDBOX_DENIED, host)) return denied("registry");
+  const exact = policy.exact.has(host);
+  // The S3 names: denied to a sandbox unless the project lifted exactly this host. The hard (registry) deny above is never lifted, and a wildcard never lifts S3.
+  if (listCovers(SANDBOX_DENIED_S3, host) && !exact) return denied("s3");
+  if (exact || policy.wild.some(function (entry) { return host.length > entry.length - 1 && host.slice(host.length - (entry.length - 1)) === entry.slice(1); })) return { allowed: true, route: "gate", kind: "project" };
+  return { allowed: true, route: "host", kind: "base" };
 }
 function hostAllowed(host, role) {
   if (!validName(host)) return false;
-  // Fail closed: only a caller that says exactly "worker" is exempt from the sandbox deny, so a missing or odd role is a sandbox.
+  // Host mode, a sandbox: the policy decides. Fail closed: only a caller that says exactly "worker" is exempt, so a missing or odd role is a sandbox.
+  if (HOST_MODE && role !== "worker") return judge(host).allowed;
   if (role !== "worker" && listCovers(SANDBOX_DENIED, host)) return false;
-  // The S3 names: denied to a sandbox unless the project lifted exactly this host. The hard (registry) deny above is never lifted.
-  if (HOST_MODE && role !== "worker" && listCovers(SANDBOX_DENIED_S3, host) && !projectAllowedHosts().has(host)) return false;
-  // Host mode: no static list; the caller (the name server, the forwarders) asks the host resolver next (resolvePublic), and a name it does not answer with public addresses is refused there.
+  // Host mode (the worker): no static list; the caller (the name server, the forwarders) asks the host resolver next (resolvePublic), and a name it does not answer with public addresses is refused there.
   if (HOST_MODE) return true;
   for (let i = 0; i < ALLOWED.length; i++) {
     const entry = ALLOWED[i];
@@ -150,6 +247,14 @@ function hostAllowed(host, role) {
     } else if (host === entry) return true;
   }
   return false;
+}
+// One judgement per decision (the forwarders use it so the policy cannot change between the check and the lookup): the verdict of judge for a sandbox in host mode, hostAllowed's answer for every other role and mode.
+function decide(host, role) {
+  if (HOST_MODE && role !== "worker") return judge(host);
+  return hostAllowed(host, role) ? { allowed: true, route: "host", kind: "base" } : DENIED;
+}
+function routeOf(host, role) {
+  return decide(host, role).route || "host";
 }
 
 // ---- addresses
@@ -243,7 +348,7 @@ function answerFor(message, localIp, role, resolutionFailed) {
       answers = 1;
     }
   }
-  if (rcode === 3) log("dns_refused", { host: question.name });
+  if (rcode === 3) { const refusal = HOST_MODE && role !== "worker" ? judge(question.name).reason : undefined; log("dns_refused", { host: question.name, ...(refusal === undefined ? {} : { reason: refusal }) }, refusalBudget(refusal)); }
   header.writeUInt16BE(0x8000 | (question.opcode << 11) | (question.recursion ? 0x0100 : 0) | 0x0080 | rcode, 2);
   header.writeUInt16BE(1, 4);
   header.writeUInt16BE(answers, 6);
@@ -258,7 +363,7 @@ async function answerChecked(message, localIp, role) {
   if (question === undefined) return undefined;
   let failed = false;
   if (question.opcode === 0 && hostAllowed(question.name, role)) {
-    try { await resolvePublic(question.name); } catch (error) { failed = true; }
+    try { await resolvePublic(question.name, routeOf(question.name, role)); } catch (error) { failed = true; }
   }
   return answerFor(message, localIp, role, failed);
 }
@@ -304,19 +409,191 @@ function startNameServer(ip, cidr, role) {
 let open = 0;
 // Host mode only: the name server judges a name and the forwarder connects to it a moment later, so a good answer is kept for 5 seconds (a refusal is never kept).
 const recent = new Map();
-async function resolvePublic(host) {
-  if (HOST_MODE) {
-    const kept = recent.get(host);
-    if (kept !== undefined && Date.now() - kept.at < 5000) return kept.addresses;
+// A name that must never be connected to, whatever answered it: cloud metadata addresses in any spelling, and anything not a public IPv4 address.
+function blockedAddress(ip) {
+  const text = String(ip).toLowerCase();
+  if (METADATA_ADDRESSES.indexOf(text) !== -1) return true;
+  const mapped = /^::ffff:([0-9.]+)$/.exec(text);
+  if (mapped !== null) return blockedAddress(mapped[1]);
+  return !publicAddress(text);
+}
+// ---- the open-phase resolver (host mode): this program's own path for names the VPC DNS firewall refuses (a project's hosts, the open phase): plain DNS to the two inbound-endpoint addresses of the separate resolver VPC (egress-policy.ts), which is not behind the firewall.
+function dnsQuery(name) {
+  const id = require("crypto").randomBytes(2);
+  const head = Buffer.alloc(12);
+  id.copy(head, 0);
+  head.writeUInt16BE(0x0100, 2);
+  head.writeUInt16BE(1, 4);
+  const labels = name.split(".").map(function (label) { return Buffer.concat([Buffer.from([label.length]), Buffer.from(label, "latin1")]); });
+  const tail = Buffer.alloc(4);
+  tail.writeUInt16BE(1, 0);
+  tail.writeUInt16BE(1, 2);
+  return { id: id, message: Buffer.concat([head, Buffer.concat(labels), Buffer.from([0]), tail]) };
+}
+function dnsName(message, start) {
+  const labels = [];
+  let position = start;
+  let next = -1;
+  let hops = 0;
+  for (;;) {
+    if (position >= message.length) throw new Error("bad_answer");
+    const length = message[position];
+    if (length === 0) { if (next === -1) next = position + 1; break; }
+    if ((length & 0xc0) === 0xc0) {
+      if (position + 1 >= message.length || ++hops > 16) throw new Error("bad_answer");
+      if (next === -1) next = position + 2;
+      position = ((length & 0x3f) << 8) | message[position + 1];
+      continue;
+    }
+    if (length > 63 || position + 1 + length > message.length || labels.length > 127) throw new Error("bad_answer");
+    labels.push(message.toString("latin1", position + 1, position + 1 + length).toLowerCase());
+    position += 1 + length;
   }
-  const found = await dns.promises.lookup(host, { all: true, family: 4 });
-  if (found.length === 0) throw new Error("unresolved");
-  // One bad answer is enough to refuse the name: a name that points into a private range is not a public site.
-  for (let i = 0; i < found.length; i++) if (!publicAddress(found[i].address)) throw new Error("private_address");
-  const addresses = found.map(function (entry) { return entry.address; });
+  return { name: labels.join("."), next: next };
+}
+// The A answers of a reply, following only the CNAME chain that starts at the name asked, and every name on that chain.
+function parseDnsAnswer(message, id, host) {
+  if (message.length < 12 || message[0] !== id[0] || message[1] !== id[1]) throw new Error("bad_answer");
+  const flags = message.readUInt16BE(2);
+  if ((flags & 0x8000) === 0) throw new Error("bad_answer");
+  if ((flags & 0xf) === 3) throw new Error("nxdomain");
+  if ((flags & 0xf) !== 0) throw new Error("upstream");
+  let position = 12;
+  for (let i = message.readUInt16BE(4); i > 0; i--) position = dnsName(message, position).next + 4;
+  const records = [];
+  for (let i = message.readUInt16BE(6); i > 0; i--) {
+    const owner = dnsName(message, position);
+    position = owner.next;
+    if (position + 10 > message.length) throw new Error("bad_answer");
+    const type = message.readUInt16BE(position);
+    const size = message.readUInt16BE(position + 8);
+    const data = position + 10;
+    position = data + size;
+    if (position > message.length) throw new Error("bad_answer");
+    if (type === 1 && size === 4) records.push({ owner: owner.name, type: 1, address: message[data] + "." + message[data + 1] + "." + message[data + 2] + "." + message[data + 3] });
+    else if (type === 5) records.push({ owner: owner.name, type: 5, target: dnsName(message, data).name });
+  }
+  const names = [host];
+  let current = host;
+  for (let hop = 0; hop < 8; hop++) {
+    const alias = records.filter(function (record) { return record.type === 5 && record.owner === current; })[0];
+    if (alias === undefined) break;
+    current = alias.target;
+    names.push(current);
+  }
+  const final = current;
+  return { addresses: records.filter(function (record) { return record.type === 1 && record.owner === final; }).map(function (record) { return record.address; }), names: names };
+}
+// One question to one resolver: plain DNS over UDP (three seconds, then the next resolver), and over TCP when the answer is truncated. The reply must come from that resolver's own address and port.
+function dnsAsk(server, message) {
+  return new Promise(function (resolve, reject) {
+    const socket = dgram.createSocket("udp4");
+    const timer = setTimeout(function () { socket.close(); reject(new Error("unreachable")); }, 3000);
+    socket.on("error", function () { clearTimeout(timer); try { socket.close(); } catch (error) { /* already closed */ } reject(new Error("unreachable")); });
+    socket.on("message", function (reply, remote) {
+      if (remote.address !== server.address || remote.port !== server.port) return;
+      clearTimeout(timer);
+      socket.close();
+      if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
+      else resolve(reply);
+    });
+    socket.send(message, server.port, server.address, function (error) { if (error) { clearTimeout(timer); socket.close(); reject(new Error("unreachable")); } });
+  });
+}
+function dnsAskTcp(server, message) {
+  return new Promise(function (resolve, reject) {
+    const socket = net.connect({ host: server.address, port: server.port, family: 4 });
+    let held = Buffer.alloc(0);
+    const fail = function () { socket.destroy(); reject(new Error("unreachable")); };
+    socket.setTimeout(5000, fail);
+    socket.on("error", fail);
+    socket.on("connect", function () {
+      const framed = Buffer.alloc(2);
+      framed.writeUInt16BE(message.length, 0);
+      socket.write(Buffer.concat([framed, message]));
+    });
+    socket.on("data", function (chunk) {
+      held = Buffer.concat([held, chunk]);
+      if (held.length > 65537) return fail();
+      if (held.length >= 2 && held.length >= 2 + held.readUInt16BE(0)) { socket.destroy(); resolve(Buffer.from(held.subarray(2, 2 + held.readUInt16BE(0)))); }
+    });
+  });
+}
+// A name on a chain of aliases that is refused under the policy in force NOW: cloud metadata always; the AI providers and the company's own gateways in the open phase, and in the restricted phase once that is on (an alias for such a name is that name).
+function chainBlocked(names) {
+  const policy = currentPolicy();
+  const ai = policy.phase === "open" || RESTRICTED_BLOCKS_AI;
+  for (let n = 0; n < names.length; n++) {
+    if (listCovers(METADATA_NAMES, names[n])) return "metadata_name";
+    if (ai && (listCovers(OPEN_BLOCKED, names[n]) || policy.blocked.has(names[n]))) return "blocked_name";
+  }
+  return undefined;
+}
+// Why a lookup failed, as the reason a refusal is logged and worded under (round 4, N4b): a name or an address that is cloud metadata is the metadata budget's, whichever way it was reached.
+function refusalReason(error) {
+  const message = error && error.message;
+  if (message === "metadata_address" || message === "metadata_name") return "metadata";
+  if (message === "private_address" || message === "blocked_name") return message;
+  return "upstream";
+}
+// The open-phase resolver that cannot be answered at all (not set up yet, or down) is skipped for a minute after a full round of silence, so a lookup does not wait six seconds each time before it falls back to the host's resolver.
+let resolversDownUntil = 0;
+async function resolveGate(host) {
+  let failure = new Error("upstream");
+  if (Date.now() < resolversDownUntil) throw new Error("unreachable");
+  let silent = 0;
+  for (let i = 0; i < RESOLVERS.length; i++) {
+    const query = dnsQuery(host);
+    let answer;
+    try { answer = parseDnsAnswer(await dnsAsk(RESOLVERS[i], query.message), query.id, host); } catch (error) {
+      // The name does not exist: no other resolver will say otherwise. Anything else (no route, a bad certificate, a timeout) tries the next one.
+      if (error && error.message === "nxdomain") throw error;
+      if (error && error.message === "unreachable") silent += 1;
+      failure = error;
+      continue;
+    }
+    const chain = chainBlocked(answer.names);
+    if (chain !== undefined) throw new Error(chain);
+    if (answer.addresses.length === 0) throw new Error("unresolved");
+    resolversDownUntil = 0;
+    return { addresses: answer.addresses, names: answer.names };
+  }
+  if (silent === RESOLVERS.length) resolversDownUntil = Date.now() + 60000;
+  throw failure;
+}
+// Where the name is looked up: "gate" (the open-phase resolver, then the host's resolver when that cannot be reached) or "host" (the host's resolver, the VPC DNS firewall's base list). Either way an answer that is not entirely public addresses, or
+// names a metadata address, refuses the name.
+async function resolvePublic(host, route) {
+  const key = (route === "gate" ? "d:" : "h:") + host;
+  if (HOST_MODE) {
+    const kept = recent.get(key);
+    if (kept !== undefined && Date.now() - kept.at < 5000) {
+      // A kept answer is checked again against the policy in force now (round 3, S2): the chain of names it came through may be refused in this phase though it was not in the one it was kept in.
+      const kept_chain = chainBlocked(kept.names);
+      if (kept_chain !== undefined) throw new Error(kept_chain);
+      return kept.addresses;
+    }
+  }
+  let addresses;
+  let names = [host];
+  if (route === "gate" && RESOLVERS.length > 0) {
+    try { const found = await resolveGate(host); addresses = found.addresses; names = found.names; } catch (error) {
+      if (error && (error.message === "blocked_name" || error.message === "metadata_name" || error.message === "nxdomain")) throw error;
+    }
+  }
+  if (addresses === undefined) {
+    const found = await dns.promises.lookup(host, { all: true, family: 4 });
+    if (found.length === 0) throw new Error("unresolved");
+    addresses = found.map(function (entry) { return entry.address; });
+  }
+  // One bad answer is enough to refuse the name: a name that points into a private range, or at cloud metadata, is not a public site.
+  for (let i = 0; i < addresses.length; i++) {
+    if (METADATA_ADDRESSES.indexOf(String(addresses[i]).toLowerCase()) !== -1) throw new Error("metadata_address");
+    if (blockedAddress(addresses[i])) throw new Error("private_address");
+  }
   if (HOST_MODE) {
     if (recent.size > 512) recent.clear();
-    recent.set(host, { at: Date.now(), addresses: addresses });
+    recent.set(key, { at: Date.now(), addresses: addresses, names: names });
   }
   return addresses;
 }
@@ -328,15 +605,40 @@ function connectOne(address, port) {
     socket.once("error", function (error) { clearTimeout(timer); reject(error); });
   });
 }
-async function connectPublic(host, port) {
-  const addresses = await resolvePublic(host);
+async function connectPublic(host, port, route) {
+  const addresses = await resolvePublic(host, route);
   let failure = new Error("unreachable");
   for (let i = 0; i < addresses.length; i++) {
     try { return await connectOne(addresses[i], port); } catch (error) { failure = error; }
   }
   throw failure;
 }
-function tie(left, right) {
+// Sandbox tunnels that the policy allowed only because of the open phase or a project host: re-judged twice a second while any is live, and cut when the policy no longer allows them (a download started in Get ready does not outlive the switch).
+const live = new Set();
+let sweeper;
+function sweep() {
+  if (live.size === 0) { clearInterval(sweeper); sweeper = undefined; return; }
+  live.forEach(function (entry) {
+    const verdict = judge(entry.host);
+    if (!verdict.allowed || verdict.kind === "base") { live.delete(entry); entry.left.destroy(); entry.right.destroy(); }
+  });
+}
+// A connection that was judged, looked up and dialled while the policy changed (round 2, F1): judged again just before the first byte goes out, with the rule the sweep uses. A name that is no longer allowed, or that was let in only
+// by the open phase or a project host and is now only the base list's, goes nowhere.
+function stillAllowed(host, kind) {
+  const verdict = judge(host);
+  return verdict.allowed && !(verdict.kind === "base" && kind !== "base");
+}
+function track(left, right, meta) {
+  if (meta === undefined || meta.kind === "base") return;
+  const entry = { left: left, right: right, host: meta.host };
+  live.add(entry);
+  const done = function () { live.delete(entry); };
+  left.once("close", done);
+  right.once("close", done);
+  if (sweeper === undefined) { sweeper = setInterval(sweep, 500); if (sweeper.unref) sweeper.unref(); }
+}
+function tie(left, right, meta) {
   const end = function () { left.destroy(); right.destroy(); };
   left.on("error", end);
   right.on("error", end);
@@ -344,6 +646,7 @@ function tie(left, right) {
   right.on("close", end);
   left.setTimeout(LIMITS.idleMs, end);
   right.setTimeout(LIMITS.idleMs, end);
+  track(left, right, meta);
   left.pipe(right);
   right.pipe(left);
 }
@@ -409,7 +712,7 @@ function startTlsForwarder(ip, cidr, role) {
       decided = true;
       clearTimeout(timer);
       stats.webRefused += 1;
-      log("refused", { port: 443, reason: reason, host: host });
+      log("refused", { port: 443, reason: reason, host: host }, refusalBudget(reason));
       client.destroy();
     };
     client.on("data", function onData(chunk) {
@@ -418,19 +721,29 @@ function startTlsForwarder(ip, cidr, role) {
       const parsed = serverNameOf(held);
       if (parsed.more) return held.length > 16389 ? refuse("bad_record") : undefined;
       if (parsed.error) return refuse(parsed.error);
-      if (!hostAllowed(parsed.name, role)) return refuse("not_allowed", parsed.name);
+      const verdict = decide(parsed.name, role);
+      if (!verdict.allowed) return refuse(verdict.reason || "not_allowed", parsed.name);
       decided = true;
       clearTimeout(timer);
       client.pause();
       client.removeListener("data", onData);
-      connectPublic(parsed.name, 443).then(function (upstream) {
+      connectPublic(parsed.name, 443, verdict.route).then(function (upstream) {
+        if (HOST_MODE && role !== "worker" && !stillAllowed(parsed.name, verdict.kind)) {
+          stats.webRefused += 1;
+          log("refused", { port: 443, reason: "policy_changed", host: parsed.name }, "refused");
+          upstream.destroy();
+          client.destroy();
+          return;
+        }
         stats.webAllowed += 1;
+        noteAllowed(parsed.name, 443, role !== "worker" ? verdict : undefined);
         upstream.write(held);
-        tie(client, upstream);
+        tie(client, upstream, { host: parsed.name, kind: verdict.kind });
         client.resume();
       }, function (error) {
         stats.webRefused += 1;
-        log("refused", { port: 443, reason: error.message === "private_address" ? "private_address" : "upstream", host: parsed.name });
+        const why = refusalReason(error);
+        log("refused", { port: 443, reason: why, host: parsed.name }, refusalBudget(why));
         client.destroy();
       });
     });
@@ -445,19 +758,22 @@ function startPlainForwarder(ip, cidr, role) {
   const server = http.createServer({ maxHeaderSize: 16384 }, function (request, response) {
     const refuse = function (status, reason, host) {
       stats.webRefused += 1;
-      log("refused", { port: 80, reason: reason, host: host });
+      log("refused", { port: 80, reason: reason, host: host }, refusalBudget(reason));
       response.writeHead(status, { "content-type": "text/plain", connection: "close" });
-      response.end("not allowed\n");
+      response.end((REFUSAL_WORDS[reason] || "Blocked by Rovara: this address is not allowed.") + "\n");
     };
     if (!peerIn(request.socket.remoteAddress, cidr)) return request.socket.destroy();
     const hosts = request.headersDistinct && request.headersDistinct.host;
     if (!hosts || hosts.length !== 1) return refuse(400, "bad_host");
     const host = hosts[0].toLowerCase().replace(/:80$/, "").replace(/\.$/, "");
-    if (!hostAllowed(host, role)) return refuse(403, "not_allowed", host);
+    const verdict = decide(host, role);
+    if (!verdict.allowed) return refuse(403, verdict.reason || "not_allowed", host);
     if (typeof request.url !== "string" || request.url.charAt(0) !== "/") return refuse(400, "bad_target", host);
     if (request.headers.upgrade !== undefined) return refuse(400, "upgrade", host);
-    resolvePublic(host).then(function (addresses) {
+    resolvePublic(host, verdict.route).then(function (addresses) {
+      if (HOST_MODE && role !== "worker" && !stillAllowed(host, verdict.kind)) return refuse(403, "policy_changed", host);
       stats.webAllowed += 1;
+      noteAllowed(host, 80, role !== "worker" ? verdict : undefined);
       const headers = Object.assign({}, request.headers);
       delete headers.connection;
       delete headers["proxy-connection"];
@@ -468,9 +784,10 @@ function startPlainForwarder(ip, cidr, role) {
       });
       upstream.setTimeout(LIMITS.idleMs, function () { upstream.destroy(); });
       upstream.on("error", function () { if (!response.headersSent) response.writeHead(502); response.end(); });
+      track(request.socket, upstream, { host: host, kind: verdict.kind });
       request.pipe(upstream);
     }, function (error) {
-      refuse(403, error.message === "private_address" ? "private_address" : "upstream", host);
+      refuse(403, refusalReason(error), host);
     });
   });
   server.headersTimeout = 10000;
@@ -502,14 +819,14 @@ function startDaemonProxy(ip) {
   const peer = PROXY.peer;
   const refuseSocket = function (socket, status, reason, host) {
     stats.webRefused += 1;
-    log("proxy_refused", { reason: reason, host: host });
+    log("proxy_refused", { reason: reason, host: host }, "refused");
     socket.end("HTTP/1.1 " + status + " " + (status === 403 ? "Forbidden" : "Bad Request") + "\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
   };
   const server = http.createServer({ maxHeaderSize: 16384 }, function (request, response) {
     if (!peerIn(request.socket.remoteAddress, peer)) return request.socket.destroy();
     const refuse = function (status, reason, host) {
       stats.webRefused += 1;
-      log("proxy_refused", { reason: reason, host: host });
+      log("proxy_refused", { reason: reason, host: host }, "refused");
       response.writeHead(status, { "content-type": "text/plain", connection: "close" });
       response.end("not allowed\n");
     };
@@ -520,7 +837,7 @@ function startDaemonProxy(ip) {
     const host = target.hostname.toLowerCase().replace(/\.$/, "");
     if (!proxyAllowed(host)) return refuse(403, "not_allowed", host);
     if (request.headers.upgrade !== undefined) return refuse(400, "upgrade", host);
-    resolvePublic(host).then(function (addresses) {
+    resolvePublic(host, "host").then(function (addresses) {
       stats.webAllowed += 1;
       const headers = Object.assign({}, request.headers);
       ["connection", "proxy-connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding"].forEach(function (name) { delete headers[name]; });
@@ -533,7 +850,7 @@ function startDaemonProxy(ip) {
       upstream.on("error", function () { if (!response.headersSent) response.writeHead(502); response.end(); });
       upstream.end();
     }, function (error) {
-      refuse(403, error.message === "private_address" ? "private_address" : "upstream", host);
+      refuse(403, refusalReason(error), host);
     });
   });
   server.on("connect", function (request, socket, head) {
@@ -547,13 +864,13 @@ function startDaemonProxy(ip) {
     if (!proxyAllowed(host)) return refuseSocket(socket, 403, "not_allowed", host);
     open += 1;
     socket.on("close", function () { open -= 1; });
-    connectPublic(host, 443).then(function (upstream) {
+    connectPublic(host, 443, "host").then(function (upstream) {
       stats.webAllowed += 1;
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head && head.length > 0) upstream.write(head);
       tie(socket, upstream);
     }, function (error) {
-      refuseSocket(socket, 403, error.message === "private_address" ? "private_address" : "upstream", host);
+      refuseSocket(socket, 403, refusalReason(error), host);
     });
   });
   server.headersTimeout = 10000;
@@ -670,9 +987,24 @@ function startIngress(ip) {
   server.listen(config.ingress.port, ip);
 }
 
-// What one network's role gets: its name server and its TLS and plain forwarders, all judged for that role.
+// The other ports a client commonly dials (ssh, databases, mail): nothing is forwarded, and a connection is answered with one line of words and closed, so the client says why instead of hanging. Sandbox network only.
+function startRefusedPorts(ip, cidr) {
+  return REFUSED_PORTS.map(function (port) {
+    const server = net.createServer(function (socket) {
+      socket.on("error", function () {});
+      if (!peerIn(socket.remoteAddress, cidr)) return socket.destroy();
+      stats.webRefused += 1;
+      log("refused", { port: port, reason: "port" }, "refused");
+      socket.end(PORT_WORDS + "\r\n");
+    });
+    server.on("error", function (error) { log("listen_error", { port: port, reason: error.code }); });
+    server.listen(port, ip);
+    return server;
+  });
+}
+// What one network's role gets: its name server and its TLS and plain forwarders, all judged for that role (a sandbox also gets the words for the other ports).
 function startNetwork(role, ip, cidr) {
-  return { role: role, dns: startNameServer(ip, cidr, role), tls: startTlsForwarder(ip, cidr, role), plain: startPlainForwarder(ip, cidr, role) };
+  return { role: role, dns: startNameServer(ip, cidr, role), tls: startTlsForwarder(ip, cidr, role), plain: startPlainForwarder(ip, cidr, role), refused: HOST_MODE ? startRefusedPorts(ip, cidr) : [] };
 }
 function main() {
   const addresses = localAddresses();
@@ -688,6 +1020,8 @@ function main() {
     if (PROXY !== undefined) addresses.external.forEach(function (ip) { hosted.push({ role: "daemon-proxy", proxy: startDaemonProxy(ip) }); });
     if (QUIET) return hosted;
     process.on("uncaughtException", function (error) { log("error", { reason: String(error && error.code) }); });
+    const flusher = setInterval(flushDropped, LOG_WINDOW_MS);
+    if (flusher.unref) flusher.unref();
     process.on("SIGTERM", function () { process.exit(0); });
     process.stdout.write(JSON.stringify({ component: "egress-gateway", event: "ready", mode: "host", sandbox: addresses.sandbox }) + "\n");
     return hosted;
@@ -708,7 +1042,7 @@ function main() {
 }
 
 if (process.env.ROVARA_GW_LIBRARY === "1") {
-  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, projectAllowedHosts: projectAllowedHosts, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
+  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, testLines: testLines, logNow: log, flushDropped: flushDropped, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
 } else {
   main();
 }

@@ -1,0 +1,36 @@
+// NETWORK-B slice 2 (owner decision 2026-11-30): NO shared DNS union sync. The install-wide Route 53 Resolver DNS firewall is one resolver for every project, company and Lambda of the VPC, so it must not be widened for one project.
+// The per-machine gate (the egress gateway on each worker host) resolves a project's names itself.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { EGRESS_RESOLVER_ADDRESSES } from "../../packages/contracts/src/egress-policy.js";
+
+const root = new URL("../../", import.meta.url);
+const text = (path: string): string => readFileSync(new URL(path, root), "utf8");
+
+describe("the per-machine gate never touches the shared DNS firewall (the guard for the address store is project-addresses-no-firewall-write.test.ts)", () => {
+  it("the policy, the gateway program and the worker keeper import nothing of the firewall's CDK or the broker's project list store", () => {
+    for (const path of ["packages/contracts/src/egress-policy.ts", "packages/contracts/src/egress-gateway-source.ts", "packages/worker/src/sandbox-egress-policy.ts"]) {
+      expect(text(path), path).not.toMatch(/agent-dns-firewall|aws-cdk-lib|route53resolver|ProjectAllowListId/u);
+    }
+  });
+});
+
+describe("the gate resolves open-phase names through the install's own AWS resolver path, two fixed addresses, nothing third-party", () => {
+  it("the addresses are fixed in the contract, in the program text, in the host wall and in the CDK; the program has no outside resolver and no HTTPS client", () => {
+    expect(EGRESS_RESOLVER_ADDRESSES).toEqual(["10.43.0.10", "10.43.0.74"]);
+    const program = text("packages/contracts/src/egress-gateway-source.ts");
+    expect(program).toContain("const DEFAULT_RESOLVERS = ${JSON.stringify(EGRESS_RESOLVER_ADDRESSES.map((address) => ({ address: address, port: 53 })))};");
+    // The test-only override exists in library mode and nowhere else.
+    expect(program).toContain("QUIET ? (Array.isArray(config.resolvers) ? config.resolvers : []) : DEFAULT_RESOLVERS");
+    expect(program).toContain("QUIET && Array.isArray(config.openBlocked) ? config.openBlocked : DEFAULT_OPEN_BLOCKED");
+    expect(program).not.toMatch(/require\("https"\)|rejectUnauthorized|cloudflare|quad9|1\.1\.1\.1|9\.9\.9\.9/u);
+    expect(text("packages/worker/ec2/sandbox-egress.sh")).toContain(`readonly SE_OPEN_RESOLVERS="${EGRESS_RESOLVER_ADDRESSES.join(" ")}"`);
+  });
+
+  it("the worker security group already allows TCP 443 to anywhere; the DNS egress to the two resolver addresses is added by the CDK only where the foundation property is set", () => {
+    expect(text("infra/lib/ec2-workers.ts")).toMatch(/443/u);
+    expect(text("infra/lib/ec2-workers.ts")).toContain("if (props.openPhaseResolver === true) {");
+    expect(text("infra/lib/production-foundation.ts")).toContain("addOpenPhaseResolver(this, props.openPhaseResolver, {");
+    expect(text("infra/lib/open-phase-resolver.ts")).toContain("if (openPhaseResolver === true) new OpenPhaseResolver(scope, \"OpenPhaseResolver\", props);");
+  });
+});
