@@ -50,7 +50,13 @@ export interface GrowthOwed {
   next: string;
   /** The task's spending limit is what stopped them. */
   cap?: true;
+  /** The reviews could not run on this version and are asked again by themselves: the words say so and why (the state stays `reviewing`: nobody has to act yet). */
+  couldNotRun?: true;
 }
+
+/** The step line of a task that owes these reviews (the session list and the attention card): running, could not run (asked again by itself), or needs a person. */
+export const growthStepOf = (owed: Pick<GrowthOwed, "level" | "state" | "couldNotRun">): string =>
+  owed.couldNotRun === true ? `The ${owed.level} reviews could not run; trying again` : owed.state === "reviewing" ? `Running the ${owed.level} reviews` : `The ${owed.level} reviews need you`;
 
 const attemptsOn = (checks: readonly FlowQuickCheck[], head: string | undefined): FlowQuickCheck[] =>
   head === undefined ? [] : checks.filter((check) => /^(?:check )?review level=/u.test(check.detail ?? "") && (check.detail ?? "").includes(` head=${head}`));
@@ -89,5 +95,13 @@ function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): 
   if (kinds.every((kind) => kind === "cap")) return capStuck(level, capLimitOf(detail), stuck);
   const outage = kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "cap");
   const runs = Number(/\bruns=(\d+)/u.exec(detail)?.[1] ?? "1");
-  return outage && runs < REVIEW_RUNS_MAX ? reviewing : stuck(GROWTH_WORDS.couldNotRun(level), GROWTH_WORDS.nextRetry);
+  const why = whyOf(kinds, detail);
+  if (outage && runs < REVIEW_RUNS_MAX) return { ...reviewing, words: GROWTH_WORDS.retrying(level, why), reason: GROWTH_WORDS.retryingReason(level), next: GROWTH_WORDS.nextTryingAgain, couldNotRun: true };
+  return stuck(GROWTH_WORDS.couldNotRun(level, outage ? why : undefined), GROWTH_WORDS.nextRetry);
+}
+
+/** Why a review did not run, in the person's words: where the pass stopped (`why=<phase>`), else what the reviewer's failure kind says. */
+function whyOf(kinds: readonly string[], detail: string): string {
+  const phase = /\bwhy=([a-z_]+)/u.exec(detail)?.[1];
+  return GROWTH_WORDS.why[phase ?? (kinds.includes("refused") ? "refused" : "reviewer")] ?? GROWTH_WORDS.why["reviewer"]!;
 }

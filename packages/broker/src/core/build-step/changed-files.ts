@@ -103,7 +103,12 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const pullRequests = workflow.pullRequests ?? [];
   if (pullRequests.length === 0 || pullRequests.some((entry) => entry.candidateDigest !== candidate.digest || (entry.state !== "OPEN" && entry.state !== "UNKNOWN"))) return "not_applicable";
   const location = await workspaceKeys(deps, task.workspaceId);
-  if ((await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest))) !== undefined) return "already";
+  const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
+  if (kept !== undefined) {
+    // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
+    await retryDescriptions(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest });
+    return "already";
+  }
   const project = await deps.projects.revision(task.project, task.startingRevision);
   const all: ChangedFilesRead["files"][number][] = [];
   // The change tier is read from the same list the host gave: the files with the host's own patch text.
@@ -164,16 +169,36 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
     condition: when.and(when.eq(["workflow", "revision"], workflow.revision), when.notExists("closedAt"), flowIs(workflow.flow)),
   });
   if (!written.applied) return "unavailable";
-  await deps.store.put({ item: { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt: iso(deps), files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never } });
+  const verifiedRow = { ...verifiedFilesKey(location.workspaceKey, candidate.digest), entityType: "VERIFIED_FILES", candidateDigest: candidate.digest, complete, verifiedAt: iso(deps), files: JSON.parse(JSON.stringify(all.slice(0, VERIFIED_FILES_KEPT_MAX))) as never };
+  await deps.store.put({ item: verifiedRow });
   // The description says what changed, read from the host. A description a person edited is left as they left it.
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+  const { failed } = await updateDescriptions(deps, task, { workflow: judged.risk === undefined ? workflow : { ...workflow, risk: judged.risk }, inputs, hosts, read, location, beforeRequest });
+  // The ones that failed are kept on the row and asked again by a later pass (the row says the list and the risk are done; only the words are owed).
+  if (failed.length > 0) await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("descriptionPending", failed), change.set("descriptionTries", 0)], condition: when.present() }).catch(() => undefined);
+  return "verified";
+}
+
+/** The most times a description that could not be written is asked again (a code host that keeps refusing is not asked for ever). */
+export const DESCRIPTION_TRIES_MAX = 5;
+
+interface DescriptionTarget { host: CodeHost; url: string; number: number; repositoryId: string; url_: string }
+
+/** The names of an error that is the pass's own allowance running out (it says nothing about the host): not counted as a try of a description. */
+const PASS_STOP_NAMES: ReadonlySet<string> = new Set(["GithubBudgetExhaustedError", "AbortError"]);
+
+/** Brings each listed pull request's description up to date (only one nobody edited since Rovara wrote it). Returns the numbers whose update FAILED (not those left alone because a person edited them), and whether a failure was the pass's own allowance. */
+async function updateDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; inputs: DescriptionInputs; hosts: readonly DescriptionTarget[]; read: ChangedFilesRead; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<{ failed: number[]; allowanceOnly: boolean }> {
+  const { workflow, inputs, hosts, read, location, beforeRequest } = input;
+  const failed: number[] = [];
+  let allowanceOnly = true;
   for (const entry of hosts) {
     try {
       // Each repository's description names the lessons that repository's readers may read.
       const lessonsUsed = await lessonsUsedOf(deps, task, entry.repositoryId);
       // MR3b and MR4: the order lines are about the whole task; each description adds the words about its own repository's CI.
       const mergeOrderLines = await deps.mergeOrderLines?.(task, entry.repositoryId).catch(() => []) ?? [];
-      const body = workflowPullRequestBody(task, judged.risk === undefined ? workflow : { ...workflow, risk: judged.risk }, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
+      const body = workflowPullRequestBody(task, workflow, inputs.plan?.text, undefined, descriptionContextOf(inputs, { changedFiles: read, mergeOrderLines, lessonsUsed }));
       const record = await pullRequestRecordOf(deps, task.workspaceId, entry.repositoryId, entry.number);
       const ref = changeRequestRef(entry.url, entry.number);
       beforeRequest?.();
@@ -184,10 +209,35 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
       await entry.host.updateChangeRequest({ repository: { url: entry.url }, id: String(entry.number), url: entry.url_ }, { body }, { orgId: deps.companyId });
       await deps.store.update({ key: pullRequestRecordKey(location.workspaceKey, entry.repositoryId, entry.number), ops: [change.set("body", body), change.set("updatedAt", iso(deps))], condition: when.present() });
     } catch (error) {
+      failed.push(entry.number);
+      allowanceOnly &&= error instanceof Error && PASS_STOP_NAMES.has(error.name);
       log(deps, { event: "build_step.description_not_updated", taskId: task.taskId, number: entry.number, error: error instanceof Error ? error.name : "unknown" });
     }
   }
-  return "verified";
+  return { failed, allowanceOnly: failed.length > 0 && allowanceOnly };
+}
+
+/** The descriptions a verified task still owes (the numbers its row keeps): asked again with the pass's allowance, at most `DESCRIPTION_TRIES_MAX` times. Never throws but for a code host's rate limit. */
+async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }): Promise<void> {
+  const { workflow, candidate, kept, location, beforeRequest } = input;
+  const pending = Array.isArray(kept["descriptionPending"]) ? (kept["descriptionPending"] as unknown[]).filter((value): value is number => typeof value === "number") : [];
+  const tries = typeof kept["descriptionTries"] === "number" ? kept["descriptionTries"] : 0;
+  if (pending.length === 0 || tries >= DESCRIPTION_TRIES_MAX || deps.codeHosts === undefined) return;
+  try {
+    const project = await deps.projects.revision(task.project, task.startingRevision);
+    const hosts: DescriptionTarget[] = [];
+    for (const pullRequest of (workflow.pullRequests ?? []).filter((entry) => pending.includes(entry.number))) {
+      const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
+      if (definition !== undefined) hosts.push({ host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
+    }
+    const files = Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [];
+    const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+    const { failed, allowanceOnly } = await updateDescriptions(deps, task, { workflow, inputs, hosts, read: { files, complete: kept["complete"] === true }, location, beforeRequest });
+    await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("descriptionPending", failed), change.set("descriptionTries", allowanceOnly ? tries : tries + 1)], condition: when.present() }).catch(() => undefined);
+  } catch (error) {
+    if (hostRateLimitRetryAt(error) !== undefined) throw error;
+    log(deps, { event: "build_step.description_retry_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
 }
 
 /** What a description of the task's code is built from that does not depend on the repository: the plan, the proof, the second review, the Linear key, who accepted what, the browser lines. Read once for a task's code. */

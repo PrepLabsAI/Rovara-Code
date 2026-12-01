@@ -7,7 +7,7 @@ import {
 } from "@agentx/contracts";
 import type { AttentionView } from "../../core/page-views.js";
 import { readyToMerge, type ProjectCiMode } from "../../core/merge/merge-tracking.js";
-import { growthOwedOf } from "../../core/merge/grown-owed.js";
+import { growthOwedOf, growthStepOf } from "../../core/merge/grown-owed.js";
 import { readMergeTracking } from "../../core/merge/store.js";
 import { proofHoldLine, type ProofHoldReason } from "@agentx/contracts";
 import { readProofHold } from "../../core/merge/proof-hold.js";
@@ -125,7 +125,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING") {
       lines.push(growth !== undefined ? growth.words : ready ? "Ready to merge. Rovara never merges by itself: a person merges it on the code host." : "Rovara is watching it. It is not ready to merge yet.");
       if (growth !== undefined) {
-        step = growth.state === "reviewing" ? `Running the ${growth.level} reviews` : `The ${growth.level} reviews need you`;
+        step = growthStepOf(growth);
         display = { state: growth.state === "reviewing" ? "checking" : "needs_you", reason: growth.reason, next: growth.next };
       } else if (heldReasons !== undefined && !ready) {
         const why = proofHoldLine(heldReasons).replace(/^Held as a draft: /u, "").replace(/\.$/u, "");

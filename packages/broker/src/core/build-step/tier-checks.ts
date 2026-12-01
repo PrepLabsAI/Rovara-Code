@@ -34,6 +34,7 @@ import { textReaderOf } from "./plan-input.js";
 import { pathsIn, planFiles } from "../decisions/plan-facts.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
+import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
 import { checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
 import { createHash } from "node:crypto";
 
@@ -164,12 +165,15 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
   const call = deps.tierReviewCall;
   const scope: HostScope = { orgId: deps.companyId };
   const at = iso(deps);
+  // Where a thrown pass stopped (and what the reviews are owed on, once known): its log line and the person's card say so.
+  const where: TierWhere = { phase: "start", level: lighter ? undefined : owedLevel };
   try {
+    where.phase = "read_host";
     const project = await deps.projects.revision(task.project, task.startingRevision);
     const targets: Array<TierReadTarget & { headSha: string; baseBranch?: string }> = [];
     for (const entry of open) {
       const definition = project?.definition.repositories.find((repository) => repository.name === entry.repositoryId);
-      if (definition === undefined) return "unavailable";
+      if (definition === undefined) return logTierStop(deps, task, where, { kind: "no_repository", message: "the project's saved version does not name the pull request's repository" });
       const host = codeHostForRecord(deps.codeHosts!, definition);
       beforeRequest?.();
       const remote = await host.getChangeRequest(changeRequestRef(definition.url, entry.number), scope);
@@ -182,7 +186,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     const promptLocations = promptLocationsOf(project?.definition.promptLocations);
     const bound = boundCommits(targets.map((target) => ({ repositoryId: target.repositoryId, headSha: target.headSha, baseCommitSha: workflow.reviewBase?.find((base) => base.repositoryId === target.repositoryId)?.baseCommitSha })));
     const head = bound.headSha;
-    if (head === undefined) return "unavailable";
+    if (head === undefined) return logTierStop(deps, task, where, { kind: "no_head", message: "the pull requests' heads are not commit ids a tier can be bound to" });
+    where.head = head;
+    where.phase = "read_changes";
     // A task that ran its whole plan owes nothing more once the higher level's reviews are on the record for this head.
     if (!lighter && owedLevel !== undefined && tierReviewRecorded(workflow.flow, owedLevel, head)) return "not_owed";
     // The gate's own read of the change at the pinned heads, once: the reviewer is given exactly its patch (the form `readReviewInput` gives), and the tier reads the head facts the same read returned.
@@ -197,6 +203,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     const needsTier = flow?.tier?.headSha !== head || flow.tier.source === "estimate" || outageElsewhere;
     // Versions pushed between two passes (a credential added in one push and taken out in the next leaves a clean final diff): each is scanned on its own diff, and a flagged one, or one that could not be scanned, makes the
     // head risky (only up, so it stays). Walked only when this head is tiered here: a head already tiered keeps what its tier recorded (its walk's reasons are on that tier), and nothing is read again.
+    where.phase = "read_commits";
     const unseen = needsTier ? await unseenCommits(targets, seenHeadsOf(workflow), scope, beforeRequest, baseCommitsOf(workflow)) : undefined;
     const headTierOf = (): ChangeTier => {
       const own = tierFromDiff(read.diff, { ...bound, at, head: read.head, ...(promptLocations.length === 0 ? {} : { promptLocations }) });
@@ -207,7 +214,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     for (const target of targets) {
       beforeRequest?.();
       const again = await target.host.getChangeRequest(changeRequestRef(target.repositoryUrl, target.number), scope);
-      if (again.state === "open" && again.headRevision !== target.headSha) return "unavailable";
+      if (again.state === "open" && again.headRevision !== target.headSha) return logTierStop(deps, task, where, { kind: "head_moved", message: "the pull request's head moved while it was being read" });
     }
     const planned: TierLevel = planningLevelOf(flow) ?? "small";
     const withTier = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {
@@ -233,6 +240,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       return tierRank(recorded.tier.level) > tierRank(planned) ? recordGrowth(recorded.flow, planned, recorded.tier.level, at) : recorded.flow;
     };
     // The plan's own files: a code file the plan (or the request and Understand) did not name is at least standard; in a change planned as documents only, it is risky (and so asks the scope question).
+    where.phase = "read_plan";
     const plannedFiles = await plannedPathsOf(deps, workflow, task.requestText);
     const firstEstimate = [...(flow?.tierHistory ?? []), ...(flow?.tier === undefined ? [] : [flow.tier])].find((tier) => tier.source === "estimate");
     const docsPlan = firstEstimate !== undefined && firstEstimate.kinds.length > 0 && firstEstimate.kinds.every((kind) => kind === "docs");
@@ -248,7 +256,9 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // The lighter flow's other checks (the docs total, the plan's files) are its own; a task that ran its whole plan has only its tier kept up to date for this head.
     const tierOf = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => (lighter ? withPlanScope(withDocsTotal(withTier(current))) : withTier(current));
     let draft = tierOf(flow);
+    where.phase = "choose_model";
     const checking = await checkingModelOf(deps, task.workspaceId);
+    where.phase = "floor";
     // Every reviewer call is counted against the task's spend when the install meters it; a refusal is an unavailable reviewer (fail closed).
     const meterFor = (purpose: TierReviewPurpose) => (deps.tierReviewMeter === undefined ? undefined : (prompt?: string) => deps.tierReviewMeter!({ taskId: task.taskId, purpose, model: checking.model, promptChars: input.patchText.length, ...(prompt === undefined ? {} : { prompt }) }));
     // The floor: a small change is put to the one strongest-available reviewer once per head and patch. Without a reviewer wired, nothing is asked and the gate keeps refusing.
@@ -286,6 +296,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     let grown: { level: TierLevel; result: GrownReviewResult } | undefined;
     const level = draft?.tier?.level;
     const grew = level !== undefined && (tierRank(level) > tierRank(planned) || draft?.grewAfterBuild !== undefined);
+    noteLevel(where, level, grew);
+    where.phase = "reviews";
     // A review that could not run (an outage, nothing found) is run again on a later pass, once the reviewer is back: it gave no answer, so running it again cannot shop for one. One that ran is not.
     // At most `REVIEW_RUNS_MAX` runs on one head, each a while after the one before (10, 20, 40 minutes...); then only Retry or a new push runs it again.
     const attempted = level !== undefined && reviewAttempted(draft, level, head, Date.parse(at));
@@ -313,6 +325,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       // Only reviews that ran, both, at the grown level, on this head, with nothing to fix, are recorded as the review of that tier.
       return passed ? recordTierReview(noted, { level: grown.level, headSha: head, findings: grown.result.findings, mustFix: grown.result.mustFix, at }) : noted;
     };
+    where.phase = "write";
     const headTier = headTierOf();
     const earlierQuestion = await readScopeQuestion(deps, task.taskId);
     let scoped: ReturnType<typeof planScopeQuestion> = { asked: false };
@@ -342,7 +355,8 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
         current = again.workflow;
       }
     }
-    if (!written) return "unavailable";
+    if (!written) return logTierStop(deps, task, where, { kind: "record_busy", message: "the task's record kept changing under the write (or the task closed)" });
+    where.phase = "notice";
     // A small change that grew to risky: the scope question (from the head's own deterministic reasons), the banner on the pull request, and the notice, once per question.
     if (finalFlow !== undefined && scoped.question !== undefined) await scopeNotice(deps, task, { flow: finalFlow, question: scoped.question, asked: scoped.asked, at, targets });
     // The person is told what grew, once per head and level (the review's own record says whether it passed).
@@ -351,7 +365,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     return "checked";
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
-    log(deps, { event: "tier_checks.unavailable", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    await noteTierUnavailable(deps, task, where, error);
     return "unavailable";
   }
 }

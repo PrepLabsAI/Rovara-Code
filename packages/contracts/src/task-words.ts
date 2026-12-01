@@ -180,7 +180,26 @@ export const GROWTH_WORDS = {
   /** They ran and found something that must be fixed. */
   foundProblems: (level: string): string => `This change grew to ${level}, and the ${level} reviews found things that must be fixed before it can merge.`,
   /** They could not run (no reviewer, an answer that could not be read, a change too large to put to them). */
-  couldNotRun: (level: string): string => `This change grew to ${level}, and Rovara could not run the ${level} reviews on this version, so it can't merge yet.`,
+  couldNotRun: (level: string, why?: string): string => `This change grew to ${level}, and Rovara could not run the ${level} reviews on this version${why === undefined ? "" : `: ${why}`}, so it can't merge yet.`,
+  /** A pass of the reviews could not run (it stopped with an error, or the reviewer did not answer) and is asked again by itself: the true state, with the reason, never "is running". */
+  retrying: (level: string, why: string): string => `This change grew to ${level}, and Rovara couldn't run the ${level} reviews: ${why}. It tries again by itself.`,
+  retryingReason: (level: string): string => `Rovara couldn't run the ${level} reviews and tries again`,
+  nextTryingAgain: "Rovara tries again by itself and tells you when the reviews are done. Sending the change back to coding also starts new reviews.",
+  /** Why a pass of the reviews could not run, by where it stopped (one fixed phrase each; the error's own words are in the log, never on the card). */
+  why: {
+    start: "an unexpected error stopped the pass",
+    read_host: "the code host did not answer",
+    read_changes: "the changed files could not be read from the code host",
+    read_commits: "the pushed commits could not be read from the code host",
+    read_plan: "the approved plan could not be read",
+    choose_model: "no checking model could be chosen",
+    floor: "the reviewer did not answer the first questions",
+    reviews: "the reviews stopped with an error",
+    write: "the result could not be saved",
+    notice: "the result could not be told to you",
+    reviewer: "the reviewer did not answer",
+    refused: "no model fits the checking stage",
+  } as Readonly<Record<string, string>>,
   /**
    * A spending limit, or a spend that could not be read, stopped them. Each cause has its own sentence, so the person knows who can lift it: the task's own limit (the default), its project's per-task limit, the company's limit
    * for the day, a spend Rovara could not read, a task with no room left, a task whose room is less than the reviews could cost.

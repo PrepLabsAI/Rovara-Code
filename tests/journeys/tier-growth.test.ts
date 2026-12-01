@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { GROWTH_WORDS, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
+import { tierReviewTask } from "../../packages/broker/src/core/build-step/tier-review-calls.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { standingFactsOf } from "../../packages/broker/src/core/task-view/index.js";
 import { stateOf as standingStateOf } from "../../packages/broker/src/core/task-view/state.js";
@@ -19,7 +21,7 @@ import { criticAnswer, decide, fixUntilPush, landPush, reviewRound } from "./har
 import { clean, planUntilCard, startTask } from "./harness/task.js";
 
 let world: JourneyWorld | undefined;
-afterEach(async () => { vi.unstubAllGlobals(); await world?.close(); world = undefined; });
+afterEach(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); await world?.close(); world = undefined; });
 
 /** A plan that names one file the way the estimate reads it (a cited code range: the claim's text alone names nothing, and an estimate with no file named is already "standard"): the repository's manifest. Estimate: small. */
 const SMALL_PLAN = planAnswer(
@@ -87,6 +89,9 @@ async function standingOf(w: JourneyWorld, taskId: string) {
   return { pill: state.pill, state: state.status.state, reason: state.status.reason, next: state.status.next };
 }
 const IN_REVIEW = (level: string) => ({ pill: "in_review", state: "checking", reason: GROWTH_WORDS.runningReason(level), next: GROWTH_WORDS.nextRunning });
+/** A pass of the reviews that could not run (the reviewer was down) and is asked again by itself: the card says it could not run, and why, never "is running" (beta 2026-12-01). */
+const WHY_DOWN = GROWTH_WORDS.why["reviewer"]!;
+const RETRYING = (level: string, why: string = WHY_DOWN) => ({ words: GROWTH_WORDS.retrying(level, why), standing: { pill: "in_review", state: "checking", reason: GROWTH_WORDS.retryingReason(level), next: GROWTH_WORDS.nextTryingAgain } });
 const NEEDS_YOU = (words: string, next: string = GROWTH_WORDS.nextNeedsYou) => ({ pill: "decision", state: "needs_you", reason: words, next });
 const owedSummary = (level: string, state: "checking" | "needs_you") => ({ status: "waiting", step: state === "checking" ? `Running the ${level} reviews` : `The ${level} reviews need you`, state });
 
@@ -169,14 +174,15 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     // Paid as the task's own call: the gateway's agent route, a task token for the review step, the task's payer, the one model.
     expect(reviewer.calls.every((call) => call.step === "tier_review" && call.kind === "tier_review" && (call.ceiling ?? 0) > 0 && call.payer !== undefined && call.models?.length === 1), "through the hosted wiring, as a tier_review grant with a ceiling").toBe(true);
     // WHILE they run: In review with the reason, the view is not ready, the press says the same words, nothing merged, and the session says what runs.
-    const words = GROWTH_WORDS.running("standard");
+    const words = RETRYING("standard").words;
     const pressed = await press(w, taskId);
     expect(pressed.view, "the view the person presses from").toEqual({ mayMerge: true, ready: false, message: words, risk: "low" });
     expect({ status: pressed.status, body: pressed.body }, "the press").toEqual({ status: 409, body: REFUSED(words) });
     expect(pullRequest.draft.state).toBe("open");
-    expect(await standingOf(w, taskId)).toEqual(IN_REVIEW("standard"));
+    expect(await standingOf(w, taskId)).toEqual(RETRYING("standard").standing);
     expect(await stateOf(w, taskId)).toEqual(OWNER_STATE);
-    expect(await whatTheOwnerSees(w, taskId), "no 'Ready to merge'").toEqual({ summary: { status: "waiting", step: "Running the standard reviews", state: "checking", next: GROWTH_WORDS.nextRunning }, cards: [] });
+    await w.runJobs();
+    expect(await whatTheOwnerSees(w, taskId), "no 'Ready to merge'").toEqual({ summary: { status: "waiting", step: "The standard reviews could not run; trying again", state: "checking", next: GROWTH_WORDS.nextTryingAgain }, cards: [] });
     // The reviewer is back: the next pass runs both reviews on this head and records the tier review.
     reviewer.mode = "ok";
     reviewer.calls.length = 0;
@@ -210,11 +216,11 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(flow.grewAfterBuild && { from: flow.grewAfterBuild.from, to: flow.grewAfterBuild.to }, "the higher growth is recorded").toEqual({ from: "small", to: "risky" });
     // The old head's standard review is on the record and is no help: the new head owes the risky reviews.
     expect(tierReviews(flow).map((check) => check.detail), "only the old head has a review").toEqual(first);
-    const words = GROWTH_WORDS.running("risky");
+    const words = RETRYING("risky").words;
     const refused = await press(w, taskId);
     expect(refused.view, "not ready on the new head").toEqual({ mayMerge: true, ready: false, message: words, risk: "medium" });
     expect({ status: refused.status, body: refused.body }).toEqual({ status: 409, body: REFUSED(words) });
-    expect(await standingOf(w, taskId)).toEqual(IN_REVIEW("risky"));
+    expect(await standingOf(w, taskId)).toEqual(RETRYING("risky").standing);
     expect(reviewer.calls.every((call) => call.level === "risky")).toBe(true);
     reviewer.mode = "ok";
     reviewer.calls.length = 0;
@@ -339,8 +345,8 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const reviewer = installReviewer(w);
     reviewer.mode = "old";
     const { taskId, pullRequest } = await build(w, FILES(4));
-    for (let pass = 0; pass < 3 && (await viewOf(w, taskId)).message !== GROWTH_WORDS.couldNotRun("standard"); pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
-    const words = GROWTH_WORDS.couldNotRun("standard");
+    for (let pass = 0; pass < 3 && (await viewOf(w, taskId)).message !== GROWTH_WORDS.couldNotRun("standard", WHY_DOWN); pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    const words = GROWTH_WORDS.couldNotRun("standard", WHY_DOWN);
     const pressed = await press(w, taskId);
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
     expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRetry));
@@ -365,6 +371,71 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextNoReviewer));
     expect(tierReviews(await flowOf(w, taskId))).toEqual([]);
     expect(pullRequest.draft.state).toBe("open");
+    w.proof.assertAllCore();
+  }, 300_000);
+
+  it("BETA 2026-12-01: a pass that THROWS (the host cannot list the changed files) logs its kind, where it stopped and the error's words; the card says the reviews could not run and why (not 'is running'); the next pass runs them", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    expect(tierReviews(await flowOf(w, taskId)).length, "the first head was reviewed").toBe(1);
+    // The host cannot list the new head's changed files for the tier pass (a plain Error, as the beta's pass threw).
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called back with the instance's own `this`
+    const realFiles = FakeCodeHost.prototype.changedFiles;
+    let down = false;
+    vi.spyOn(FakeCodeHost.prototype, "changedFiles").mockImplementation(async function (this: FakeCodeHost, ...args: Parameters<typeof realFiles>) {
+      // Only the tier pass finds the host down (it runs inside the reviews' own task scope); the push, merge tracking and the description read it as always.
+      if (down && tierReviewTask.getStore() !== undefined) throw new Error("the host could not list the changed files");
+      return realFiles.apply(this, args);
+    });
+    reviewer.calls.length = 0;
+    // The push itself lands; only the passes that follow find the host down.
+    w.harness.world.host.model.addDiscussionComment(pullRequest.draft.id, "priya", "Please add one more file.");
+    const card = await reviewRound(w, taskId, criticAnswer("file0.ts"));
+    expect((await decide(w, taskId, card, "APPROVE")).status).toBe(200);
+    const landed = await landPush(w, await fixUntilPush(w, FILES(5)));
+    expect({ update: landed.update.status, result: landed.result.status }, "the core takes the push").toEqual({ update: 200, result: 200 });
+    down = true;
+    approveHead(w, pullRequest, landed.commit, "12");
+    await w.runJobs();
+    for (let pass = 0; pass < 4 && !w.coreLogs.some((line) => line["event"] === "tier_checks.unavailable"); pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    const unavailable = w.coreLogs.filter((line) => line["event"] === "tier_checks.unavailable");
+    expect(unavailable.length, "the pass logged why it could not run").toBeGreaterThan(0);
+    expect(unavailable[0], "its kind, where it stopped and the words (not the bare name)").toMatchObject({ taskId, error: "Error", kind: "error", phase: "read_changes", message: "the host could not list the changed files" });
+    expect(reviewer.calls, "no model was asked: the pass stopped before").toEqual([]);
+    const words = RETRYING("standard", GROWTH_WORDS.why["read_changes"]);
+    const view = await press(w, taskId);
+    expect(view.view, "the card says it could not run, and why").toEqual({ mayMerge: true, ready: false, message: words.words, risk: "low" });
+    expect(view.view.message, "never 'is running'").not.toBe(GROWTH_WORDS.running("standard"));
+    expect(await standingOf(w, taskId)).toEqual(words.standing);
+    expect((await flowOf(w, taskId)).quickChecks?.some((check) => (check.detail ?? "").includes(`review level=standard head=${landed.commit} 0 findings, 0 must be fixed; did not run (unavailable); runs=1; why=read_changes`)), "recorded on the head").toBe(true);
+    // The host answers again: the next pass runs both reviews on this head and the change can merge.
+    down = false;
+    for (let pass = 0; pass < 4 && !tierReviews(await flowOf(w, taskId)).some((check) => (check.detail ?? "").includes(landed.commit)); pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose).sort()).toEqual(["code_review", "security_review"]);
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 400_000);
+
+  it("BETA 2026-12-01: a description update that failed on the pass's request allowance is asked again by a later pass (it used to be logged once and never retried)", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    installReviewer(w);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called back with the instance's own `this`
+    const real = FakeCodeHost.prototype.updateChangeRequest;
+    let calls = 0;
+    const update = vi.spyOn(FakeCodeHost.prototype, "updateChangeRequest").mockImplementation(async function (this: FakeCodeHost, ...args: Parameters<typeof real>) {
+      // The publication's own call is not the one that fails: the first update that carries the checks-and-reviews block (the verified description) is.
+      if (String(args[1].body).includes("rovara:checks-and-reviews")) calls += 1;
+      if (calls === 1 && String(args[1].body).includes("rovara:checks-and-reviews")) { const stop = new Error("the sweep used its request allowance"); stop.name = "GithubBudgetExhaustedError"; throw stop; }
+      return real.apply(this, args);
+    });
+    const { pullRequest } = await build(w, FILES(1));
+    update.mockRestore();
+    expect(w.coreLogs.filter((line) => line["event"] === "build_step.description_not_updated" && line["error"] === "GithubBudgetExhaustedError").length, "the first update stopped on the allowance").toBe(1);
+    expect(calls, "and a later pass asked again").toBeGreaterThanOrEqual(2);
+    expect(pullRequest.draft.body, "the description was written on the retry").toContain("rovara:checks-and-reviews");
     w.proof.assertAllCore();
   }, 300_000);
 });
