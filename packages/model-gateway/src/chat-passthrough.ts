@@ -8,15 +8,22 @@
 import { record } from "./model-gateway-token.js";
 import { MAX_RESPONSE_BYTES, type ProviderResponse } from "./provider.js";
 import { parseReportedCost, reportedCostFloor } from "./reported-cost.js";
+import { gatewayCostMicros } from "./gateway-cost.js";
 import type { OpenAiAgentProvider } from "./agent-openai.js";
 
 const MAX_EVENT = 4 * 1024 * 1024;
+
+/** How a `usage` object's cost is read: the complete figure (undefined when the provider's own rules do not read it) and the known floor. */
+export interface UsageCostReader { complete(usage: unknown): number | undefined; floor(usage: unknown): number | undefined }
+const OPENROUTER_COST: UsageCostReader = { complete: (usage) => parseReportedCost("openrouter", usage), floor: reportedCostFloor };
+/** GATEWAY-PRICING-1: a project's own gateway (LiteLLM): `usage.cost` in dollars, read strictly (gateway-cost.ts); a figure it reads is the whole figure. */
+export const GATEWAY_USAGE_COST: UsageCostReader = { complete: (usage) => gatewayCostMicros(record(usage)?.cost), floor: (usage) => gatewayCostMicros(record(usage)?.cost) };
 
 export class ChatCostTap {
   #pending = ""; #data: string[] = []; #eventBytes = 0; #total = 0; #whole: Buffer[] = [];
   #broken = false; #finished = false; #cost: number | undefined; #complete = false; #regressed = false; #last = false;
   readonly #decoder = new TextDecoder("utf-8");
-  constructor(private readonly streaming: boolean) {}
+  constructor(private readonly streaming: boolean, private readonly reader: UsageCostReader = OPENROUTER_COST) {}
   get cost(): number | undefined { return this.#cost; }
   get complete(): boolean { return this.#complete && !this.#broken; }
   get final(): boolean { return this.complete && this.#last; }
@@ -53,8 +60,8 @@ export class ChatCostTap {
   }
   #read(usage: unknown, whole: boolean, afterFinish: boolean): void {
     if (usage === undefined || usage === null) return;
-    const complete = parseReportedCost("openrouter", usage);
-    const amount = complete ?? reportedCostFloor(usage);
+    const complete = this.reader.complete(usage);
+    const amount = complete ?? this.reader.floor(usage);
     if (this.#cost !== undefined && (amount === undefined || amount < this.#cost)) this.#regressed = true;
     if (amount !== undefined) this.#cost = Math.max(this.#cost ?? 0, amount);
     this.#complete = complete !== undefined && !this.#regressed;
@@ -84,8 +91,24 @@ export class ChatCostTap {
   }
 }
 
-/** A 2xx answer of `provider` passed through unchanged. OpenRouter's reported cost is read on the way (the tap); OpenAI's needs nothing. */
-export function passthroughAnswer(provider: OpenAiAgentProvider, facts: { streaming: boolean }, status: number, raw: AsyncIterable<Uint8Array>, cancel: () => void): ProviderResponse {
+/**
+ * A 2xx answer of `provider` passed through unchanged. OpenRouter's reported cost is read on the way (the tap); OpenAI's needs nothing.
+ * `gateway` (a project's own OpenAI-compatible gateway, GATEWAY-PRICING-1): its `usage.cost` is read on the way too, and the larger of that and the cost header (`headerCostMicros`,
+ * read from the answer's head by the transport) is the call's reported cost.
+ */
+export function passthroughAnswer(provider: OpenAiAgentProvider, facts: { streaming: boolean }, status: number, raw: AsyncIterable<Uint8Array>, cancel: () => void, gateway?: { headerCostMicros?: number }): ProviderResponse {
+  if (gateway !== undefined) {
+    const tap = new ChatCostTap(facts.streaming, GATEWAY_USAGE_COST);
+    const header = gateway.headerCostMicros;
+    const cost = (): number | undefined => (tap.cost === undefined ? header : header === undefined ? tap.cost : Math.max(header, tap.cost));
+    return {
+      status, cancel, reportedCostMicros: cost, reportedCostComplete: () => cost() !== undefined, reportedCostFinal: () => cost() !== undefined,
+      body: (async function* () {
+        for await (const chunk of raw) { tap.push(chunk); yield chunk; }
+        tap.finish();
+      })(),
+    };
+  }
   if (provider !== "openrouter") return { status, body: raw, cancel };
   const tap = new ChatCostTap(facts.streaming);
   return {

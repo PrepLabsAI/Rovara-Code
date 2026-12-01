@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { assertSetupSandboxRunArgs } from "../../packages/worker/src/sandbox-shell.js";
 import {
-  INSTALL_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installEnvironment, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installRepositoryKey,
+  INSTALL_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installEnvironment, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installNameServers, installRepositoryKey,
   type InstallContainerInput,
 } from "../../packages/worker/src/private-install-container.js";
 import { taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
@@ -134,6 +134,40 @@ describe("assertInstallContainerArgs refuses anything that is not the install co
   it("memory and cpu limits are checked by shape", () => {
     refuses(withExtra("--memory", "100000000000000000"), input);
     refuses(replaced("--cpus", "all"), input);
+  });
+});
+
+// INFRA-BETA-1130: in gateway mode the Docker daemon's default name server is the egress gateway, which an rvb* bridge cannot reach (the boot wall drops private ranges there except the VPC resolvers' port 53). An install
+// container with no `--dns` resolved nothing: beta's private installs failed with failed_network after their timeouts (527 s for one Get ready). The worker now gives it the host's own name servers.
+describe("the install container's name servers", () => {
+  it("carries --dns for each host name server it is given, and passes its own check", () => {
+    const input = base({ dns: ["10.42.0.2"] });
+    const args = installContainerArgs(input);
+    expect(flag(args, "--dns")).toEqual(["10.42.0.2"]);
+    expect(() => assertInstallContainerArgs(args, input)).not.toThrow();
+  });
+
+  it("carries none when it is given none (bridge mode: Docker's default, as before)", () => {
+    expect(flag(installContainerArgs(base()), "--dns")).toEqual([]);
+    expect(flag(installContainerArgs(base({ dns: [] })), "--dns")).toEqual([]);
+  });
+
+  it("refuses a name server that is not the one asked for, a missing or an extra one, and a loopback or non-address value", () => {
+    const input = base({ dns: ["10.42.0.2"] });
+    const good = installContainerArgs(input);
+    refuses(good.map((entry, index) => (good[index - 1] === "--dns" ? "10.42.0.3" : entry)), input);
+    refuses(installContainerArgs(base()), input);
+    refuses([...good.slice(0, 1), "--dns", "10.42.0.9", ...good.slice(1)], input);
+    for (const bad of ["127.0.0.53", "gateway.example", "172.28.250.2;x"]) {
+      const odd = base({ dns: [bad] });
+      refuses(installContainerArgs(odd), odd);
+    }
+  });
+
+  it("reads the host's name servers from resolv.conf: IPv4, not loopback, in order, once", () => {
+    expect(installNameServers("# generated\nsearch ec2.internal\nnameserver 10.42.0.2\nnameserver 127.0.0.53\nnameserver fd00::2\nnameserver 10.42.0.2\n options edns0\n")).toEqual(["10.42.0.2"]);
+    expect(installNameServers("nameserver 127.0.0.53\n")).toEqual([]);
+    expect(installNameServers("")).toEqual([]);
   });
 });
 

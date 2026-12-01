@@ -64,7 +64,7 @@ function settleEarly(input: { reportedCostMicros?: number; failedWithReportedCos
   const reported = input.reportedCostMicros;
   return input.failedWithReportedCost === true && whole(reported) && reported > 0 && reported <= input.reservationMicros ? { actualMicros: reported, estimated: false, status: "final", reason: "reported_cost" } : undefined;
 }
-export function settleChargeAmount(input: { reportedCostMicros?: number; retainMissingUsage?: boolean; failedWithReportedCost?: boolean; usage?: TokenUsage; price: ResolvedPrice; reservationMicros: number; unpriced?: "free" | "unknown" }): { actualMicros: number; estimated: boolean; status: "final" | "estimated" | "awaiting_usage"; reason: "rated_usage" | "reported_cost" | "derived_rate" | "missing_usage"; usage?: TokenUsage; priceUnknown?: true; reportedZero?: true } {
+export function settleChargeAmount(input: { reportedCostMicros?: number; /** A project's own gateway (GATEWAY-PRICING-1): its reported cost is only a floor, so it never lowers an unknown (estimated) price below tokens x rate. */ reportedFloor?: boolean; retainMissingUsage?: boolean; failedWithReportedCost?: boolean; usage?: TokenUsage; price: ResolvedPrice; reservationMicros: number; unpriced?: "free" | "unknown" }): { actualMicros: number; estimated: boolean; status: "final" | "estimated" | "awaiting_usage"; reason: "rated_usage" | "reported_cost" | "derived_rate" | "missing_usage"; usage?: TokenUsage; priceUnknown?: true; reportedZero?: true } {
   const early = settleEarly(input);
   if (early !== undefined) return early;
   if (input.retainMissingUsage) {
@@ -85,7 +85,7 @@ export function settleChargeAmount(input: { reportedCostMicros?: number; retainM
   if (!mediaPriced(input.usage, input.price)) return { actualMicros: Math.max(input.reservationMicros, 1, usageCost(input.usage, input.price, "cautious")), estimated: true, status: "estimated", reason: "derived_rate", usage: { ...input.usage } };
   const tokenCost = Math.max(1, usageCost(input.usage, input.price));
   if (whole(input.reportedCostMicros) && input.reportedCostMicros > 0) {
-    if ((!input.price.knownTokenPrice && input.price.estimated && !input.price.operatorReview) || input.reportedCostMicros >= tokenCost) return { actualMicros: input.reportedCostMicros, estimated: false, status: "final", reason: "reported_cost" };
+    if ((input.reportedFloor !== true && !input.price.knownTokenPrice && input.price.estimated && !input.price.operatorReview) || input.reportedCostMicros >= tokenCost) return { actualMicros: input.reportedCostMicros, estimated: false, status: "final", reason: "reported_cost" };
   }
   const estimated = usageEstimated(input.price, input.usage) || mediaEstimated(input.usage, input.price);
   return { actualMicros: tokenCost, estimated, status: estimated ? "estimated" : "final", reason: estimated ? "derived_rate" : "rated_usage", ...(estimated ? { usage: { ...input.usage } } : {}) };

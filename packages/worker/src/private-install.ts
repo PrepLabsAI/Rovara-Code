@@ -8,7 +8,7 @@
 //
 // A per-repository outcome (an unaccepted token, a refused manager) is RECORDED in the manifest (`privateInstall`), never thrown. Only the fail-closed cases throw `RegistryTokenLeakError` and taint the workspace: a token found
 // where the agent can read it, a file or container that cannot be removed, a scan that cannot finish, a repository's tracked files or history that changed.
-import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { REGISTRY_TOKEN_MIN_LENGTH, agentXError, isPrivateRegistryHost, scrubRegistrySecrets, type PrepareRegistry, type RegistryCredential } from "@agentx/contracts";
@@ -18,7 +18,7 @@ import {
   type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection,
 } from "./private-install-plan.js";
 import {
-  INSTALL_LABEL, INSTALL_WORKSPACE_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installRepositoryKey,
+  INSTALL_LABEL, INSTALL_WORKSPACE_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installNameServers, installRepositoryKey,
   type InstallContainerInput,
 } from "./private-install-container.js";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS, PACKAGE_CACHE_MARKER } from "./package-cache.js";
@@ -64,6 +64,8 @@ export interface PrivateInstallOptions {
   assertTmpfs?: (root: string) => Promise<void>;
   hostCpus?: number;
   hostMemoryBytes?: number;
+  /** INFRA-BETA-1130: the install container's name servers; default the worker's own /etc/resolv.conf (in gateway mode the host's VPC resolver, which boot.sh gives the worker container as `--dns`). */
+  nameServers?: readonly string[];
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   log?: (event: Record<string, unknown>) => void;
@@ -195,6 +197,12 @@ interface RunState {
   workspace: string;
   deadline: number;
   sleep: (ms: number) => Promise<void>;
+  nameServers: readonly string[];
+}
+
+/** The worker's own name servers (its /etc/resolv.conf); none when it cannot be read (the container then keeps Docker's default, as before). */
+async function workerNameServers(): Promise<string[]> {
+  return installNameServers(await readFile("/etc/resolv.conf", "utf8").catch(() => ""));
 }
 
 const call = (docker: DockerCli, args: string[]) => docker.run(args, { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch((error: unknown) => ({ exitCode: -1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }));
@@ -231,6 +239,7 @@ async function runJob(state: RunState, job: InstallJob, directory: InstallDirect
   const input: InstallContainerInput = {
     operationId: ctx.options.operationId, repository: job.repo, workspace: state.workspace, image: ctx.options.image!, rootPath: ctx.root, repositoryDirectory: job.directory, manager: job.manager, secretsDirectory: directory.directory,
     ...(job.keptNpmrc === undefined ? {} : { derivedNpmrc: true }), ...(job.blankYarnrc === true ? { blankYarnrc: true } : {}), hostCpus: ctx.options.hostCpus ?? availableParallelism(), hostMemoryBytes: ctx.options.hostMemoryBytes ?? totalmem(),
+    dns: state.nameServers,
   };
   const args = installContainerArgs(input);
   assertInstallContainerArgs(args, input);
@@ -323,7 +332,10 @@ async function installAll(ctx: Context, jobs: readonly InstallJob[]): Promise<Pr
   await recordIssuedTokens(ctx.root, [fetched.token]);
   const startedAt = ctx.now();
   const before = await gitStates(ctx.root);
-  const state: RunState = { ctx, token: fetched.token, workspace, deadline: startedAt + STEP_INSTALL_MS, sleep: options.sleep ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms); })) };
+  const state: RunState = {
+    ctx, token: fetched.token, workspace, deadline: startedAt + STEP_INSTALL_MS, sleep: options.sleep ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms); })),
+    nameServers: options.nameServers ?? await workerNameServers(),
+  };
   const scopes = [...new Set([...ctx.companyScopes, ...jobs.flatMap((job) => job.githubScopes)])];
   const results = await executeJobs(state, jobs, scopes);
   await assertRepositoriesUntouched(ctx.root, jobs, before);

@@ -18,13 +18,18 @@ const CATALOG_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/u;
 export const ENDPOINT_CONNECTION_MAX_BYTES = 16 * 1024;
 
 /**
- * AI-STORES V3-3: what a registered model is priced by, exactly one of: the catalog model it stands for (its row's price and limits), or a price
- * the admin typed (micros of a dollar per million input and output tokens). No price, no call: a model with neither is not a model.
+ * What a registered model is priced by (GATEWAY-PRICING-1, on AI-STORES V3-3): a price the admin typed (micros of a dollar per million input and output tokens), the catalog model it stands for (its
+ * row's price and limits), or neither (a PROJECT's model only): the gateway's own price list and Rovara's catalog are then matched by the model's exact folded name at call time, and a model neither knows
+ * runs at the cautious rate (never refused, never $0). `confirm` is an admin's explicit statement, with who and when: `free` (this model costs nothing here, e.g. self-hosted: only then may it count as free)
+ * and `discount` (the gateway's lower price is real: only then may it be used below Rovara's list price).
  */
 export interface EndpointTypedPrice { inputMicrosPerMTok: number; outputMicrosPerMTok: number }
-export interface CatalogEndpointModel { name: string; catalog: { provider: string; modelId: string }; price?: undefined }
-export interface TypedEndpointModel { name: string; price: EndpointTypedPrice; catalog?: undefined }
-export type EndpointModel = CatalogEndpointModel | TypedEndpointModel;
+export interface EndpointConfirmation { by: string; at: number }
+export interface EndpointModelConfirm { free?: EndpointConfirmation; discount?: EndpointConfirmation }
+export interface CatalogEndpointModel { name: string; catalog: { provider: string; modelId: string }; price?: undefined; confirm?: EndpointModelConfirm }
+export interface TypedEndpointModel { name: string; price: EndpointTypedPrice; catalog?: undefined; confirm?: EndpointModelConfirm }
+export interface NamedEndpointModel { name: string; catalog?: undefined; price?: undefined; confirm?: EndpointModelConfirm }
+export type EndpointModel = CatalogEndpointModel | TypedEndpointModel | NamedEndpointModel;
 export interface EndpointConnection { scheme: "openai_compatible"; baseUrl: string; key: string; models: EndpointModel[] }
 /** What the Coding AI endpoint holds (catalog-priced only: its agent route has no typed-price path). */
 export interface CatalogEndpointConnection extends EndpointConnection { models: CatalogEndpointModel[] }
@@ -34,27 +39,54 @@ const typedPriceOf = (value: unknown): EndpointTypedPrice | undefined => {
   if (p === undefined || Object.keys(p).length !== 2 || !validRate(p.inputMicrosPerMTok) || !validRate(p.outputMicrosPerMTok)) return undefined;
   return { inputMicrosPerMTok: p.inputMicrosPerMTok, outputMicrosPerMTok: p.outputMicrosPerMTok };
 };
-/** Catalog providers whose receipts, meter slot and overrun stop belong to the project's own Bedrock or OpenRouter source (source-stop.ts receiptCustomerSource). */
-const CUSTOMER_SOURCE_CATALOGS: ReadonlySet<string> = new Set(["bedrock", "openrouter"]);
-/** One registered model: its name and exactly one of a catalog model or (project only) a typed price. A project's catalog model is never Bedrock's or OpenRouter's. */
-function modelOf(each: unknown, project: boolean): EndpointModel | undefined {
-  const m = record(each);
-  if (m === undefined || Object.keys(m).length !== 2 || typeof m.name !== "string" || !OPENAI_AGENT_MODEL.test(m.name)) return undefined;
-  if (m.price !== undefined) {
-    const price = project ? typedPriceOf(m.price) : undefined;
-    return price === undefined || m.catalog !== undefined ? undefined : { name: m.name, price };
-  }
-  const catalog = record(m.catalog);
+const WHO = /^[\x21-\x7e]{1,128}$/u;
+const confirmationOf = (value: unknown): EndpointConfirmation | undefined => {
+  const c = record(value);
+  if (c === undefined || Object.keys(c).length !== 2 || typeof c.by !== "string" || !WHO.test(c.by) || typeof c.at !== "number" || !Number.isSafeInteger(c.at) || c.at < 1) return undefined;
+  return { by: c.by, at: c.at };
+};
+/** A model's `confirm`: only `free` and/or `discount`, each exactly {by, at}. false: not that shape. */
+function confirmOf(value: unknown): EndpointModelConfirm | undefined | false {
+  if (value === undefined) return undefined;
+  const c = record(value);
+  if (c === undefined || Object.keys(c).length < 1 || Object.keys(c).some((k) => k !== "free" && k !== "discount")) return false;
+  const free = c.free === undefined ? undefined : confirmationOf(c.free);
+  const discount = c.discount === undefined ? undefined : confirmationOf(c.discount);
+  if ((c.free !== undefined && free === undefined) || (c.discount !== undefined && discount === undefined)) return false;
+  return { ...(free === undefined ? {} : { free }), ...(discount === undefined ? {} : { discount }) };
+}
+const KEPT_MODEL_KEYS: ReadonlySet<string> = new Set(["name", "catalog", "price", "confirm"]);
+/** The catalog pointer of a model: exactly {provider, modelId}, each in its shape. */
+function catalogOf(value: unknown): { provider: string; modelId: string } | undefined {
+  const catalog = record(value);
   if (catalog === undefined || Object.keys(catalog).length !== 2) return undefined;
   if (typeof catalog.provider !== "string" || !CATALOG_PROVIDER.test(catalog.provider) || typeof catalog.modelId !== "string" || !CATALOG_MODEL.test(catalog.modelId)) return undefined;
-  // A catalog provider that names a customer source (Bedrock, OpenRouter) would put the call on that source's receipts, in-flight slot and stop: a project types a price instead.
-  if (project && CUSTOMER_SOURCE_CATALOGS.has(catalog.provider)) return undefined;
-  return { name: m.name, catalog: { provider: catalog.provider, modelId: catalog.modelId } };
+  return { provider: catalog.provider, modelId: catalog.modelId };
+}
+/** The shape a model must have before its price source is read: a known name, only known keys, and the Coding AI endpoint's exactly {name, catalog}. */
+function modelShapeOk(m: Record<string, unknown>, project: boolean): m is Record<string, unknown> & { name: string } {
+  if (typeof m.name !== "string" || !OPENAI_AGENT_MODEL.test(m.name) || Object.keys(m).some((k) => !KEPT_MODEL_KEYS.has(k)) || (m.catalog !== undefined && m.price !== undefined)) return false;
+  return project || (m.catalog !== undefined && Object.keys(m).length === 2);
+}
+/**
+ * One registered model: its name and at most one of a catalog model or (project only) a typed price; a project model may also have neither, and (project only) a `confirm`.
+ * The Coding AI endpoint (project false) keeps exactly {name, catalog}.
+ */
+function modelOf(each: unknown, project: boolean): EndpointModel | undefined {
+  const m = record(each);
+  if (m === undefined || !modelShapeOk(m, project)) return undefined;
+  const confirm = confirmOf(m.confirm);
+  if (confirm === false) return undefined;
+  const extra = confirm === undefined ? {} : { confirm };
+  if (m.price !== undefined) { const price = typedPriceOf(m.price); return price === undefined ? undefined : { name: m.name, price, ...extra }; }
+  if (m.catalog === undefined) return { name: m.name, ...extra };
+  const catalog = catalogOf(m.catalog);
+  return catalog === undefined ? undefined : { name: m.name, catalog, ...extra };
 }
 /**
  * The sealed text of a connection, or undefined when it is not exactly that shape (the store refuses it as invalid). `project` false (the Coding AI
- * endpoint: its agent route prices by catalog only) refuses a model that carries a typed price. `project` true (a project's own address) refuses a
- * catalog model of Bedrock or OpenRouter (their calls would count on that source's receipts, slot and stop: type a price instead).
+ * endpoint: its agent route prices by catalog only) refuses a model that carries a typed price, no price at all, or a confirm. `project` true (a project's own address) accepts a catalog model
+ * of any provider, Bedrock and OpenRouter included: its calls are always receipted as `endpoint` (the catalog row is only a price).
  */
 export function parseEndpointConnect(text: unknown, options: { project: false }): CatalogEndpointConnection | undefined;
 export function parseEndpointConnect(text: unknown, options?: { project?: boolean }): EndpointConnection | undefined;
@@ -77,5 +109,7 @@ export function parseEndpointConnect(text: unknown, options: { project?: boolean
 }
 
 export function serializeEndpointConnection(c: EndpointConnection): string {
-  return JSON.stringify({ scheme: c.scheme, baseUrl: c.baseUrl, key: c.key, models: c.models.map((m) => m.price === undefined ? { name: m.name, catalog: { provider: m.catalog.provider, modelId: m.catalog.modelId } } : { name: m.name, price: { inputMicrosPerMTok: m.price.inputMicrosPerMTok, outputMicrosPerMTok: m.price.outputMicrosPerMTok } }) });
+  const confirmText = (m: EndpointModel) => m.confirm === undefined ? {} : { confirm: { ...(m.confirm.free === undefined ? {} : { free: { by: m.confirm.free.by, at: m.confirm.free.at } }), ...(m.confirm.discount === undefined ? {} : { discount: { by: m.confirm.discount.by, at: m.confirm.discount.at } }) } };
+  const modelText = (m: EndpointModel) => m.price !== undefined ? { name: m.name, price: { inputMicrosPerMTok: m.price.inputMicrosPerMTok, outputMicrosPerMTok: m.price.outputMicrosPerMTok } } : m.catalog !== undefined ? { name: m.name, catalog: { provider: m.catalog.provider, modelId: m.catalog.modelId } } : { name: m.name };
+  return JSON.stringify({ scheme: c.scheme, baseUrl: c.baseUrl, key: c.key, models: c.models.map((m) => ({ ...modelText(m), ...confirmText(m) })) });
 }

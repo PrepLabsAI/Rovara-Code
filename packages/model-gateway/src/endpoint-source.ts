@@ -9,6 +9,7 @@ import https from "node:https";
 import type { ClientRequest } from "node:http";
 import { bodyFacts, translatedAnswer } from "./agent-openai.js";
 import { passthroughAnswer } from "./chat-passthrough.js";
+import { GATEWAY_STREAM_COST_REQUEST_HEADER, gatewayCostFromHeaders } from "./gateway-cost.js";
 import { checkedAddress, ENDPOINT_RESOLVE_MS, pinnedLookup, type EndpointResolver, type EndpointTarget } from "./endpoint-guard.js";
 import { NotSentError, type ProviderTransport } from "./provider.js";
 // The sealed connection's shape and parser live in the shared client package (the key store writes them); re-exported so the gateway's importers stay as they are.
@@ -132,7 +133,8 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
         call = request({
           hostname: target.hostname, ...(target.literal ? {} : { servername: target.hostname }), lookup: pinnedLookup(pinned.address, pinned.family),
           port: 443, path: target.path, method: "POST", agent: false, rejectUnauthorized: true,
-          headers: { "content-type": "application/json", authorization: `Bearer ${input.key}`, "accept-encoding": "identity", "content-length": String(input.body.byteLength) },
+          // A project's own gateway (translate:false) is asked to put a streamed call's cost into its last usage chunk (GATEWAY-PRICING-1); the agent route's endpoint is sent nothing extra.
+          headers: { "content-type": "application/json", authorization: `Bearer ${input.key}`, "accept-encoding": "identity", "content-length": String(input.body.byteLength), ...(options.translate === false ? { [GATEWAY_STREAM_COST_REQUEST_HEADER]: "true" } : {}) },
         }, (response) => {
           const status = response.statusCode ?? 0;
           const cancel = () => response.destroy();
@@ -140,7 +142,8 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
           if (status < 200 || status >= 300) { done({ status, body: raw, cancel }); return; }
           // An answer in any encoding (gzip, deflate, br, zstd) cannot be scanned for the address or the key: it is refused as a failed call, never read or passed on.
           if (encodedAnswer(response.headers?.["content-encoding"])) { response.destroy(); reject(new Error("provider unavailable")); return; }
-          done(options.translate === false ? passthroughAnswer("openai", facts, status, raw, cancel) : translatedAnswer("endpoint", facts, status, raw, cancel));
+          const headerCostMicros = options.translate === false ? gatewayCostFromHeaders(response.headers) : undefined;
+          done(options.translate === false ? passthroughAnswer("openai", facts, status, raw, cancel, headerCostMicros === undefined ? {} : { headerCostMicros }) : translatedAnswer("endpoint", facts, status, raw, cancel));
         });
       } catch { reject(new NotSentError()); return; }
       const abort = () => { call.destroy(); fail(); };
@@ -158,4 +161,60 @@ export function createEndpointTransport(target: EndpointTarget, options: Endpoin
 export function createProductEndpointTransport(target: EndpointTarget, options: Omit<EndpointTransportOptions, "company" | "translate"> & { company: string; project: string }): ProviderTransport {
   const { company, project, ...rest } = options;
   return createEndpointTransport(target, { limiter: productResolveLimiter, ...rest, company: JSON.stringify([company, project]), translate: false });
+}
+
+/** The most a gateway's model list answer may be (bytes), and the time one read may take. A larger or slower answer is no list. */
+export const ENDPOINT_GET_MAX_BYTES = 1024 * 1024;
+export const ENDPOINT_GET_TIMEOUT_MS = 5_000;
+export interface EndpointGetOptions { resolve?: EndpointResolver; request?: typeof https.request; limiter?: EndpointResolveLimiter; company?: string; maxBytes?: number; timeoutMs?: number }
+/**
+ * GATEWAY-PRICING-1 (slice 4): ONE read (GET) of a fixed path on the project's own gateway, through the same address guard as a call: the name resolved now and every address checked, the socket pinned
+ * to the checked address, TLS verified, port 443, no redirect, no encoded answer, the key only as a bearer token, name resolutions counted on the project's limiter. The answer is capped in bytes and
+ * time and must be JSON. Anything else (a refused address, a busy limiter, a non-2xx status, a 3xx, an encoded or oversize or slow answer, text that is not JSON) is `undefined`: never an error, never read further.
+ * `path` is chosen by the caller from fixed names (endpoint-prices.ts), never from an answer.
+ */
+export async function getEndpointJson(target: EndpointTarget, path: string, key: string, signal: AbortSignal, options: EndpointGetOptions = {}): Promise<unknown> {
+  const resolve = options.resolve ?? systemResolver;
+  const request = options.request ?? https.request;
+  const maxBytes = options.maxBytes ?? ENDPOINT_GET_MAX_BYTES;
+  if (signal.aborted || !/^\/[A-Za-z0-9._~/-]{1,256}$/u.test(path) || path.includes("..") || path.includes("//")) return undefined;
+  const release = (options.limiter ?? processResolveLimiter).take(options.company ?? "");
+  if (release === undefined) return undefined;
+  let pinned: Awaited<ReturnType<typeof checkedAddress>>;
+  try { pinned = await checkedAddress({ ...target, path }, resolve, signal); } finally { release(); }
+  if (pinned === undefined || signal.aborted) return undefined;
+  return new Promise<unknown>((done) => {
+    let finished = false;
+    let call: ClientRequest | undefined;
+    const timer = setTimeout(() => finish(undefined), options.timeoutMs ?? ENDPOINT_GET_TIMEOUT_MS);
+    const abort = () => finish(undefined);
+    function finish(value: unknown): void {
+      if (finished) return; finished = true;
+      clearTimeout(timer); signal.removeEventListener("abort", abort);
+      try { call?.destroy(); } catch { /* already closed */ }
+      done(value);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      call = request({
+        hostname: target.hostname, ...(target.literal ? {} : { servername: target.hostname }), lookup: pinnedLookup(pinned.address, pinned.family),
+        port: 443, path, method: "GET", agent: false, rejectUnauthorized: true,
+        headers: { accept: "application/json", authorization: `Bearer ${key}`, "accept-encoding": "identity" },
+      }, (response) => {
+        const status = response.statusCode ?? 0;
+        if (status < 200 || status >= 300 || encodedAnswer(response.headers?.["content-encoding"])) { finish(undefined); return; }
+        const chunks: Buffer[] = []; let size = 0;
+        response.on("data", (chunk: Buffer | string) => {
+          const piece = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+          size += piece.byteLength;
+          if (size > maxBytes) { finish(undefined); return; }
+          chunks.push(piece);
+        });
+        response.once("error", () => finish(undefined));
+        response.once("end", () => { try { finish(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown); } catch { finish(undefined); } });
+      });
+    } catch { finish(undefined); return; }
+    call.once("error", () => finish(undefined));
+    try { call.end(); } catch { finish(undefined); }
+  });
 }
