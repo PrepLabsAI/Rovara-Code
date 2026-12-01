@@ -1,7 +1,7 @@
 // GATEWAY-PRICING-1 (slices 2-4): the ONE price ladder of a project's own OpenAI-compatible gateway call, and the read of the gateway's own price list that feeds it.
 //
 // What a model costs is worked out by Rovara, never typed first:
-//   1. the admin's typed price, if one was typed (still checked: a $0 or near-zero typed price counts as unknown until the admin confirmed "free");
+//   1. the admin's typed price, if one was typed (kept as typed, even near zero: an admin typed it);
 //   2. else the larger, per component, of the GATEWAY's price list (LiteLLM /v1/model/info) and Rovara's catalog row for the same model (exact folded identity, any provider, the dearest
 //      match; the catalog model the admin pointed at, if they did). A gateway price BELOW the catalog price is shown, not used, unless the admin confirmed a discount;
 //   3. else whichever of the two is known;
@@ -14,7 +14,8 @@ import { OPENAI_AGENT_MODEL } from "@preplabsai/rovara-gateway-client/endpoint-c
 import { record } from "./model-gateway-token.js";
 import { FLAT_CEILING_MICROS_PER_MTOK } from "./price-constants.js";
 import { rateMicros } from "./price-classify.js";
-import { dearerPrice, resolvePrice, typedResolvedPrice, UnknownPriceSource, validRate, type PriceSource, type ResolvedPrice } from "./price.js";
+import { resolvePrice, typedResolvedPrice, UnknownPriceSource, validRate, type PriceSource, type ResolvedPrice } from "./price.js";
+import { maxEffectivePrice } from "./price-tiers.js";
 
 /** Below this (micros per million tokens, input AND output) a price is "free or near-free" and is never taken without the admin's explicit confirm. $0.001 per million. */
 export const NEAR_FREE_MICROS_PER_MTOK = 1_000;
@@ -141,6 +142,11 @@ const staleOf = (entry: { good?: GatewayModels; goodAt?: number }, at: number): 
 export interface EndpointPricing { name: string; typed?: EndpointTypedPrice; catalog?: { provider: string; modelId: string }; confirm?: EndpointModelConfirm; gateway?: GatewayModelRow }
 export type EndpointPriceSource = "typed" | "gateway" | "catalog" | "gateway_and_catalog" | "confirmed_free" | "unknown";
 const nearFree = (input: number | undefined, output: number | undefined): boolean => (input ?? 0) < NEAR_FREE_MICROS_PER_MTOK && (output ?? 0) < NEAR_FREE_MICROS_PER_MTOK;
+/** Two known prices: the larger per component. A floor-known row (estimated, but with a known token price) is a price too: it is compared, never replaced by the other. Estimated if either is. */
+function dearestKnown(a: ResolvedPrice, b: ResolvedPrice): ResolvedPrice {
+  const version = a.priceVersion ?? b.priceVersion;
+  return { ...maxEffectivePrice(a, b), estimated: a.estimated || b.estimated, knownTokenPrice: true, ...(version === undefined ? {} : { priceVersion: version }) };
+}
 const known = (p: ResolvedPrice): boolean => p.operatorReview !== true && (p.estimated === false || p.knownTokenPrice === true);
 /** The name the gateway says a model stands for, without its `provider/` prefix (`bedrock/anthropic.claude-...` -> `anthropic.claude-...`). */
 const underlyingName = (value: string | undefined): string | undefined => value === undefined ? undefined : value.slice(value.indexOf("/") + 1);
@@ -154,7 +160,7 @@ async function catalogPrice(prices: PriceSource, ceiling: number | undefined, in
     let price: ResolvedPrice;
     try { price = await resolvePrice(prices, provider, model, ceiling, signal, "chat"); } catch { continue; }
     if (!known(price)) continue;
-    best = best === undefined ? price : dearerPrice(best, price);
+    best = best === undefined ? price : dearestKnown(best, price);
   }
   return best;
 }
@@ -167,13 +173,14 @@ const confirmedFree = (): ResolvedPrice => typedResolvedPrice({ inputMicrosPerMT
 export async function resolveEndpointPrice(prices: PriceSource | undefined, ceiling: number | undefined, input: EndpointPricing, signal?: AbortSignal): Promise<{ price: ResolvedPrice; source: EndpointPriceSource }> {
   const source = prices ?? UnknownPriceSource;
   const free = input.confirm?.free !== undefined;
-  if (input.typed !== undefined && (!nearFree(input.typed.inputMicrosPerMTok, input.typed.outputMicrosPerMTok) || free)) return { price: typedResolvedPrice(input.typed), source: "typed" };
+  // A typed price was typed by an admin: it is kept as is, even a near-zero one (the old 1-micro workaround), until the confirm screen exists (round 3). Only a price the GATEWAY lists is never taken at near zero.
+  if (input.typed !== undefined) return { price: typedResolvedPrice(input.typed), source: "typed" };
   // The admin said, with their name and the time, that this model costs nothing here (self-hosted): the one way a model counts as free. The gateway's reported cost still counts when it is larger.
   if (free) return { price: confirmedFree(), source: "confirmed_free" };
   const g = input.gateway;
   const gatewayOffer = g?.input !== undefined && g.output !== undefined && g.input > 0 && g.output > 0 && !nearFree(g.input, g.output) ? typedResolvedPrice({ inputMicrosPerMTok: g.input, outputMicrosPerMTok: g.output }) : undefined;
   const catalog = await catalogPrice(source, ceiling, input, signal);
-  if (catalog !== undefined && gatewayOffer !== undefined) return { price: input.confirm?.discount !== undefined ? gatewayOffer : dearerPrice(catalog, gatewayOffer), source: "gateway_and_catalog" };
+  if (catalog !== undefined && gatewayOffer !== undefined) return { price: input.confirm?.discount !== undefined ? gatewayOffer : dearestKnown(catalog, gatewayOffer), source: "gateway_and_catalog" };
   if (catalog !== undefined) return { price: catalog, source: "catalog" };
   if (gatewayOffer !== undefined) return { price: gatewayOffer, source: "gateway" };
   return { price: unknownPrice(ceiling), source: "unknown" };

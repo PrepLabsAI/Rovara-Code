@@ -9,8 +9,8 @@ import { whole } from "./model-gateway-token.js";
 export const GATEWAY_STREAM_COST_REQUEST_HEADER = "x-litellm-include-cost-in-streaming-usage";
 /** The response header LiteLLM puts the call's cost in (US dollars). */
 export const GATEWAY_COST_RESPONSE_HEADER = "x-litellm-response-cost";
-/** The most one call's reported cost may count as: a larger figure is counted as exactly this (never ignored: a gateway cannot hide a big call, and cannot fake an enormous one). $1000. */
-export const GATEWAY_COST_MAX_MICROS = 1_000_000_000;
+/** Only an overflow guard of the parser ($1,000,000): a larger figure reads as exactly this. The real bound of a call's reported cost is derived from the call itself (server.ts boundedGatewayCost). */
+export const GATEWAY_COST_MAX_MICROS = 1_000_000_000_000;
 const DECIMAL = /^(?:\d{1,12})(?:\.\d{1,24})?(?:e[+-]?\d{1,2})?$/iu;
 
 /** US dollars as a plain decimal (a string like "0.000123" or "1.2e-05", or a finite number) to whole micro-dollars rounded UP, or undefined when it is not one or is zero. */
@@ -26,8 +26,19 @@ export function gatewayCostMicros(value: unknown): number | undefined {
   return whole(capped) && capped > 0 ? capped : undefined;
 }
 
-/** The cost header of a 2xx answer (a repeated header is read as its first value), or undefined. */
+/** The cost header of a 2xx answer (a repeated or comma-joined header is read as its first value), or undefined. */
 export function gatewayCostFromHeaders(headers: Readonly<Record<string, string | string[] | undefined>> | undefined): number | undefined {
   const raw = headers?.[GATEWAY_COST_RESPONSE_HEADER];
-  return gatewayCostMicros(Array.isArray(raw) ? raw[0] : raw);
+  return gatewayCostMicros((Array.isArray(raw) ? raw[0] : raw)?.split(",")[0]);
+}
+
+/** A reported cost may be at most this many times the call's own worst case (its hold, or its tokens at the cautious rate); a larger figure counts as exactly that bound, and is logged. */
+export const GATEWAY_COST_SAFETY_FACTOR = 4;
+/**
+ * The bound of one call's reported cost, derived from the call: the larger of its hold (the worst case at the model's own rate) and the tokens the answer reported at the cautious flat rate, times the safety factor.
+ * `usageTokens` is every token the answer reported (0 when it reported none).
+ */
+export function gatewayCostBound(reservationMicros: number, usageTokens: number, cautiousMicrosPerMTok: number): number {
+  const byTokens = Math.ceil((usageTokens * cautiousMicrosPerMTok) / 1_000_000);
+  return Math.min(GATEWAY_COST_MAX_MICROS, GATEWAY_COST_SAFETY_FACTOR * Math.max(reservationMicros, byTokens, 1));
 }

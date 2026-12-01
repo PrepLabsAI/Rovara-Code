@@ -27,7 +27,9 @@ import { LEARNING_PATH_PREFIX, LEARNING_STEP, type LearningKeySource, type Learn
 import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
 import { usageEstimated } from "./price-tiers.js";
-import { dearerPrice, resolvePrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
+import { dearerPrice, resolvePrice, UnknownPriceSource, validRate, type PriceKind, type PriceSource } from "./price.js";
+import { FLAT_CEILING_MICROS_PER_MTOK } from "./price-constants.js";
+import { gatewayCostBound } from "./gateway-cost.js";
 import { resolveEndpointPrice, type EndpointPricing } from "./endpoint-prices.js";
 import { AnswerScanner, addressEchoNeedles } from "./answer-scan.js";
 import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BYTES, NotSentError, type ProviderKeys, type ProviderResponse, type ProviderTransport } from "./provider.js";
@@ -65,7 +67,7 @@ const REFUSAL_CODE = /^[a-z0-9_]{1,64}$/u;
 /** A refusal code as it is logged: a fixed lower-case word, or "other" for anything else (a code never carries provider text). */
 export const logCode = (code: string): string => REFUSAL_CODE.test(code) ? code : "other";
 const PAYER = /^[a-z0-9_]{1,32}$/u;
-export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
+export type GatewayLogEvent = { event: "customer_source_over_reservation"; source: "bedrock_byo" | "openrouter"; company: string; costMicros: number; heldMicros: number; overageMicros: number } | { event: "openrouter_over_reservation"; costMicros: number; holdMicros: number; sourceId: string; failed?: true } | { event: "settled"; estimated: boolean; costMicros: number; appliedMaxOutputTokens: number; route?: "product" | "learning" | "answers" } | { event: "overrun_busy"; company: string } | { event: "gateway_cost_clamped"; reportedMicros: number; boundMicros: number } | { event: "agent_source"; company: string; source: string; via: string } | RefusedLog | { event: "provider_error"; reason?: ProviderErrorReason } | { event: "settle_failed" | "price_operator_review" | "product_key_refused" | "product_over_reservation" };
 export interface GatewayDependencies {
   /** DEC 328: production always supplies the live install setting. Own sources never read it. */
   rovaraAiSetting?: { enabled(): Promise<boolean> };
@@ -642,6 +644,26 @@ const readsReportedCost = (charge: unknown, route: GatewayRoute): boolean => cha
 const keepsHoldWithoutUsage = (claims: TaskClaims | undefined, route: GatewayRoute, usage: TokenUsage | undefined): boolean => (claims?.runPrice !== undefined || route.reportedFloor === true) && (!validUsage(usage) || !hasUsage(usage));
 /** The settle input that says a project's own gateway's reported cost is only a floor. */
 const reportedFloorOf = (route: GatewayRoute): { reportedFloor?: true } => route.reportedFloor === true ? { reportedFloor: true } : {};
+/**
+ * A project's own gateway's reported cost, bounded by the call itself (gateway-cost.ts gatewayCostBound): above the bound it counts as exactly the bound and the clamp is logged. Other routes, and no cost, pass through.
+ */
+function boundedGatewayCost(route: GatewayRoute, reported: number | undefined, usage: TokenUsage | undefined, reservationMicros: number, ceiling: number | undefined, log: (event: GatewayLogEvent) => void): number | undefined {
+  if (route.reportedFloor !== true || reported === undefined) return reported;
+  const tokens = validUsage(usage) ? usage.input + usage.output + usage.cacheRead + usage.cacheWrite : 0;
+  const bound = gatewayCostBound(reservationMicros, tokens, validRate(ceiling) ? ceiling : FLAT_CEILING_MICROS_PER_MTOK);
+  if (reported <= bound) return reported;
+  log({ event: "gateway_cost_clamped", reportedMicros: reported, boundMicros: bound });
+  return bound;
+}
+/**
+ * A call cut after the gateway had reported its cost (client left, deadline, task end) counts the larger of that cost and the estimate of what was used so far. Above the hold the estimate path is given up
+ * (undefined): the settle then keeps max(hold, reported). Other routes pass through.
+ */
+export function failedWithGatewayCost(route: GatewayRoute, failed: number | undefined, reported: number | undefined, reservationMicros: number): number | undefined {
+  if (route.reportedFloor !== true || failed === undefined || reported === undefined) return failed;
+  const known = Math.max(failed, reported);
+  return known > reservationMicros ? undefined : known;
+}
 /** A project's own gateway has no price row to correct an estimate against (estimatedReceipt): nothing is recorded as a pending estimate for it. */
 const pendingEstimate = (route: GatewayRoute, record: EstimatedSettlement | undefined): EstimatedSettlement | undefined => route.reportedFloor === true ? undefined : record;
 /** The OpenRouter hold of one call: its estimate and the price it settles at, or the status to refuse with (no admitted row, or a request the row cannot hold). A free or unknown-price model has no worst case: it is held at ONE micro (an override, not a max with the token estimate) and settled at what OpenRouter reports. */
@@ -775,6 +797,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         if (!routerCostKnown) { try { routerCostKnown = settlementReported !== undefined && provider?.reportedCostComplete?.() !== false; } catch { routerCostKnown = false; } }
         if (routerCostKnown) { try { const known = usage.finish(); if (known !== undefined && validUsage(known) && hasUsage(known)) settlementUsage = known; } catch { /* Unreadable usage is no usage: the estimate of use below. */ } }
       }
+      settlementReported = boundedGatewayCost(route, settlementReported, settlementUsage, reservedMicros, deps.cautiousCeiling, log);
       // Tokens cannot release OpenRouter request/cache fees, but remain evidence of an above-hold debit.
       let retainMissingUsage = keepsHoldWithoutUsage(callClaims, route, settlementUsage);
       if (route.provider === "openrouter") {
@@ -798,6 +821,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
         const measured = usage?.actualInputTokens?.(); const progress = streamProgress();
         failedMicros = cutCallMicros({ ownBedrock: route.settlesFailedCalls === true, ...failure, inputBytes: failureInput.bytes, fixedInputTokens: failureInput.fixedTokens, media: failureInput.media, ...(measured === undefined ? {} : { inputTokens: measured }), outputBytes: failure.phase === "after_output" ? Math.max(progress?.outputBytes ?? 0, progress === undefined || !streamed ? received : 0) : 0, ...(progress === undefined ? { outputBytesPerToken: FAILED_CALL_RECEIVED_BYTES_PER_TOKEN } : {}), reasoningUnseen: failureInput.reasoningUnseen, wholeAnswer: !streamed && provider !== undefined, price: settlementPrice, plainInput: failureInput.plainInput, reservationMicros: reservedMicros });
       }
+      failedMicros = failedWithGatewayCost(route, failedMicros, settlementReported, reservedMicros);
       if (failedMicros !== undefined) {
         cost = failedMicros; estimated = failedMicros > 0;
         if (failedMicros > 0 && settlementPrice !== undefined && settlementModel !== undefined) estimateRecord = { provider: route.provider, model: settlementModel, kind: settlementKind, settledAt: now(), priceVersion: settlementPrice.priceVersion ?? 0 };

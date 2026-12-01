@@ -6,7 +6,7 @@
 // GATEWAY-PRICING-1: a model's price is worked out by the ladder in endpoint-prices.ts (the admin's typed price; else the larger of the gateway's own price list and Rovara's catalog row; else the cautious rate),
 // so no registered model is refused for want of a price, and the receipt's provider is always `endpoint` (a catalog row is only a price lookup).
 import type { GuardFailure, ModelLimitsSource } from "./guard.js";
-import { guardOpenAi } from "./learning-openai.js";
+import { guardOpenAi, OPENAI_DEFAULT_MAX_OUTPUT_TOKENS } from "./learning-openai.js";
 import type { EndpointConnection, EndpointModel } from "./endpoint-source.js";
 import type { EndpointTarget } from "./endpoint-guard.js";
 import { servedKey, type EndpointPricing, type GatewayModels } from "./endpoint-prices.js";
@@ -28,7 +28,8 @@ export function guardEndpointProduct(bytes: Buffer, headers: Readonly<Record<str
     const model = connection.models.find((m) => m.name === name);
     let catalog: unknown;
     if (model?.catalog !== undefined) { try { catalog = modelLimits.maxOutputTokens(model.catalog.provider, model.catalog.modelId); } catch { catalog = undefined; } }
-    const own = models?.get(servedKey(name))?.maxOutputTokens;
+    // The gateway can only LOWER the limit: never above the catalog row's, and never above the default ceiling when there is no catalog row.
+    const listed = models?.get(servedKey(name))?.maxOutputTokens; const own = listed === undefined ? undefined : Math.min(listed, OPENAI_DEFAULT_MAX_OUTPUT_TOKENS);
     const all = [catalog, own].filter((n): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 1);
     return all.length === 0 ? undefined : Math.min(...all);
   };

@@ -192,10 +192,20 @@ describe("the price ladder", () => {
     const r = await ladder({ name: "m", gateway: rowOf(0, 0) }, catalogOf({ "openai:m": [2_000_000, 8_000_000] }));
     expect(r.source).toBe("catalog"); expect(r.price.inputMicrosPerMTok).toBe(2_000_000);
   });
-  it("a near-zero TYPED price is the same: unknown until the admin confirms free", async () => {
+  it("a TYPED price is kept as typed, even a near-zero one: an admin typed it (the old 1-micro workaround keeps working until the confirm screen exists)", async () => {
     const typed = { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 };
-    expect((await ladder({ name: "m", typed })).source).toBe("unknown");
+    const r = await ladder({ name: "m", typed });
+    expect(r.source).toBe("typed"); expect(r.price).toMatchObject({ inputMicrosPerMTok: 1, outputMicrosPerMTok: 1, estimated: false });
     expect((await ladder({ name: "m", typed, confirm: { free: CONFIRM } })).source).toBe("typed");
+  });
+  it("a floor-known catalog row (estimated, but with a known token price) is NOT replaced by a cheaper gateway price; a dearer gateway component still wins", async () => {
+    const floor: PriceSource = { priceFor: () => undefined, floorFor: () => ({ inputMicrosPerMTok: 2_000_000, outputMicrosPerMTok: 8_000_000 }) };
+    const cheaper = await resolveEndpointPrice(floor, undefined, { name: "m", gateway: rowOf(500_000, 1_000_000) });
+    expect(cheaper.price).toMatchObject({ inputMicrosPerMTok: 2_000_000, outputMicrosPerMTok: 8_000_000 });
+    const mixed = await resolveEndpointPrice(floor, undefined, { name: "m", gateway: rowOf(3_000_000, 1_000_000) });
+    expect(mixed.price).toMatchObject({ inputMicrosPerMTok: 3_000_000, outputMicrosPerMTok: 8_000_000 });
+    const discounted = await resolveEndpointPrice(floor, undefined, { name: "m", gateway: rowOf(500_000, 1_000_000), confirm: { discount: CONFIRM } });
+    expect(discounted.price).toMatchObject({ inputMicrosPerMTok: 500_000, outputMicrosPerMTok: 1_000_000 });
   });
   it("confirmed free: the smallest price a price can be, known; it is never free without the confirm", async () => {
     const r = await ladder({ name: "m", gateway: rowOf(0, 0), confirm: { free: CONFIRM } });

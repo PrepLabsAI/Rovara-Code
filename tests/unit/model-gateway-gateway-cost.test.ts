@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
-import { GATEWAY_COST_MAX_MICROS, GATEWAY_STREAM_COST_REQUEST_HEADER, gatewayCostFromHeaders, gatewayCostMicros } from "../../packages/model-gateway/src/gateway-cost.js";
+import { GATEWAY_COST_MAX_MICROS, GATEWAY_STREAM_COST_REQUEST_HEADER, gatewayCostBound, gatewayCostFromHeaders, gatewayCostMicros } from "../../packages/model-gateway/src/gateway-cost.js";
 import { passthroughAnswer } from "../../packages/model-gateway/src/chat-passthrough.js";
 import { createEndpointTransport, getEndpointJson, EndpointResolveLimiter } from "../../packages/model-gateway/src/endpoint-source.js";
 import { endpointTarget } from "../../packages/model-gateway/src/endpoint-guard.js";
@@ -16,14 +16,21 @@ describe("gatewayCostMicros: plain decimal dollars, strictly, rounded up to a mi
   it.each([
     [""], ["abc"], ["0x10"], ["-1"], [-0.5], [0], ["0"], ["0.0"], [Number.NaN], [Number.POSITIVE_INFINITY], ["Infinity"], ["NaN"], ["1,5"], ["$1"], ["1e999"], [undefined], [null], [{}], [[]], [true], ["1".repeat(40)], ["0.1 0.2"],
   ])("%j is no cost", (value) => { expect(gatewayCostMicros(value)).toBeUndefined(); });
-  it("a figure above $1000 counts as exactly $1000 (never ignored, never huge)", () => {
-    expect(gatewayCostMicros("5000")).toBe(GATEWAY_COST_MAX_MICROS);
+  it("the parser only guards overflow: a figure above $1,000,000 reads as exactly that; the real bound is derived from the call (gatewayCostBound)", () => {
+    expect(gatewayCostMicros("5000")).toBe(5_000_000_000);
     expect(gatewayCostMicros(1e9)).toBe(GATEWAY_COST_MAX_MICROS);
     expect(gatewayCostMicros("1e12")).toBe(GATEWAY_COST_MAX_MICROS);
+  });
+  it("the bound of a call's reported cost is 4 x the larger of its hold and its tokens at the cautious rate, never zero", () => {
+    expect(gatewayCostBound(1_000, 0, 100_000_000)).toBe(4_000);
+    expect(gatewayCostBound(1_000, 1_000_000, 100_000_000)).toBe(400_000_000);
+    expect(gatewayCostBound(0, 0, 100_000_000)).toBe(4);
+    expect(gatewayCostBound(Number.MAX_SAFE_INTEGER, 5, 1)).toBeLessThanOrEqual(GATEWAY_COST_MAX_MICROS);
   });
   it("reads the header of an answer (first value of a repeated header), never another header", () => {
     expect(gatewayCostFromHeaders({ "x-litellm-response-cost": "0.00031" })).toBe(310);
     expect(gatewayCostFromHeaders({ "x-litellm-response-cost": ["0.0002", "9"] })).toBe(200);
+    expect(gatewayCostFromHeaders({ "x-litellm-response-cost": "0.0001, 0.9" })).toBe(100);
     expect(gatewayCostFromHeaders({ "x-litellm-response-cost": "garbage" })).toBeUndefined();
     expect(gatewayCostFromHeaders({ "x-other-cost": "5" })).toBeUndefined();
     expect(gatewayCostFromHeaders(undefined)).toBeUndefined();

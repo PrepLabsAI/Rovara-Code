@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { claims } from "./model-gateway-fixture.js";
+import { claims, MemorySink, mint } from "./model-gateway-fixture.js";
+import { failedWithGatewayCost, handleGateway } from "../../packages/model-gateway/src/server.js";
 import { admin, change, cid, iss, pid, productCall, productGateway, productScope, storeKit } from "./model-gateway-product-fixture.js";
 import type { InMemoryMeter } from "../../packages/model-gateway/src/meter.js";
 import { PRODUCT_ENDPOINT_PATH } from "../../packages/model-gateway/src/product-endpoint.js";
@@ -45,11 +46,11 @@ const TYPED = { name: "team/typed", price: { inputMicrosPerMTok: 3_000_000, outp
 
 describe("slice 1: the gateway's reported cost is a floor under tokens x rate", () => {
   it("a reported cost above tokens x rate is what is charged (the typed price alone would have under-counted)", async () => {
-    const w = await world({ models: [TYPED], reply: () => ({ status: 200, body: answer(), reportedCostMicros: () => 9_000 }) });
+    const w = await world({ models: [TYPED], reply: () => ({ status: 200, body: answer(), reportedCostMicros: () => 5_000 }) });
     expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team/typed"))).status).toBe(200);
-    expect(await taskSpent(w.g.productMeter)).toBe(9_000);
+    expect(await taskSpent(w.g.productMeter)).toBe(5_000);
     const [receipt] = await w.receipts();
-    expect(receipt).toMatchObject({ amountMicros: { state: "available", value: 9_000 }, providerCostMicros: { state: "available", value: 9_000 }, model: { provider: "endpoint", modelId: "team/typed" } });
+    expect(receipt).toMatchObject({ amountMicros: { state: "available", value: 5_000 }, providerCostMicros: { state: "available", value: 5_000 }, model: { provider: "endpoint", modelId: "team/typed" } });
   });
   it("a reported cost BELOW tokens x rate never lowers it", async () => {
     const w = await world({ models: [TYPED], reply: () => ({ status: 200, body: answer(), reportedCostMicros: () => 10 }) });
@@ -159,12 +160,10 @@ describe("slice 3: an unknown price runs at the cautious rate, one call at a tim
     const confirmed = await world({ models: [{ name: "free-llama", confirm: { free: CONFIRM } }], list }); await confirmed.warm();
     await productCall(confirmed.g.deps, PRODUCT_ENDPOINT_PATH, body("free-llama")); expect(await taskSpent(confirmed.g.productMeter)).toBe(1);
   });
-  it("a near-zero TYPED price (the old 1-micro price) is the cautious rate unless confirmed free", async () => {
+  it("a near-zero TYPED price (the old 1-micro workaround) is kept as typed: an admin typed it", async () => {
     const tiny = { name: "tiny", price: { inputMicrosPerMTok: 1, outputMicrosPerMTok: 1 } };
-    const unconfirmed = await world({ models: [tiny] });
-    await productCall(unconfirmed.g.deps, PRODUCT_ENDPOINT_PATH, body("tiny")); expect(await taskSpent(unconfirmed.g.productMeter)).toBe(1_500);
-    const confirmed = await world({ models: [{ ...tiny, confirm: { free: CONFIRM } }] });
-    await productCall(confirmed.g.deps, PRODUCT_ENDPOINT_PATH, body("tiny")); expect(await taskSpent(confirmed.g.productMeter)).toBe(1);
+    const w = await world({ models: [tiny] });
+    await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("tiny")); expect(await taskSpent(w.g.productMeter)).toBe(1);
   });
   it("a confirmed-free model still counts what the gateway says the call cost", async () => {
     const w = await world({ models: [{ name: "free-llama", confirm: { free: CONFIRM } }], reply: () => ({ status: 200, body: answer(), reportedCostMicros: () => 333 }) });
@@ -203,5 +202,48 @@ describe("round 2: no call ever waits for the gateway's model list (stale-while-
     for (let i = 0; i < 20; i++) await new Promise<void>((r) => { setImmediate(r); });
     expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("mystery"))).status).toBe(200);
     expect(w.reads.length).toBe(asked);
+  });
+});
+
+describe("round 3: the pre-review's fixes", () => {
+  it("a reported cost is bounded by the call itself: 4 x its hold; above that it counts as the bound and is logged", async () => {
+    const w = await world({ models: [TYPED], reply: () => ({ status: 200, body: answer(), reportedCostMicros: () => 900_000_000 }) });
+    await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("team/typed"));
+    // hold = 100 output tokens at $15/M + the prompt, a few thousand micros: the bound is 4 x that, far below the $900 claimed.
+    const spent = await taskSpent(w.g.productMeter);
+    expect(spent).toBeGreaterThan(105); expect(spent).toBeLessThan(100_000);
+    expect(w.g.logs).toContainEqual(expect.objectContaining({ event: "gateway_cost_clamped", reportedMicros: 900_000_000 }));
+  });
+  it("a call WE cut (the client left) after the gateway reported its cost counts that cost: the larger of it and the estimate of what was used, never less", async () => {
+    // One text frame, then the stream stays open; the gateway's cost (read from its last usage chunk) is known when the client leaves.
+    const open = (async function* () {
+      yield Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`);
+      await new Promise(() => undefined);
+    })();
+    // gpt-4o is on the "does not reason" list, so a cut call is priced by the estimate of use (an unlisted model keeps its hold).
+    const w = await world({ models: [{ name: "gpt-4o", price: TYPED.price }], reply: () => ({ status: 200, body: open, reportedCostMicros: () => 3_000 }) });
+    const controller = new AbortController(); const sink = new MemorySink();
+    const bytes = Buffer.from(JSON.stringify(body("gpt-4o", { stream: true })));
+    const done = handleGateway(w.g.deps, { method: "POST", url: PRODUCT_ENDPOINT_PATH, headers: { "content-type": "application/json", "x-api-key": mint() }, body: (async function* () { yield bytes; })(), signal: controller.signal }, sink);
+    await vi.waitFor(() => expect(w.calls).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 60));
+    controller.abort(); await done;
+    // The hold of this call is ~1,900 micros; the reported 3,000 (within 4 x the hold) is counted, not the hold.
+    expect(await taskSpent(w.g.productMeter)).toBe(3_000);
+    expect((await w.receipts())[0]).toMatchObject({ status: "estimated", amountMicros: { value: 3_000 } });
+  });
+  it("failedWithGatewayCost (the cut-call estimate path): the larger of the estimate and the reported cost while it fits the hold; above the hold the estimate path is given up so the settle keeps max(hold, reported); other routes untouched", () => {
+    const gw = { reportedFloor: true } as never; const other = {} as never;
+    expect(failedWithGatewayCost(gw, 100, 700, 1_000)).toBe(700); expect(failedWithGatewayCost(gw, 800, 700, 1_000)).toBe(800);
+    expect(failedWithGatewayCost(gw, 100, 2_000, 1_000)).toBeUndefined();
+    expect(failedWithGatewayCost(gw, 100, undefined, 1_000)).toBe(100); expect(failedWithGatewayCost(gw, undefined, 700, 1_000)).toBeUndefined();
+    expect(failedWithGatewayCost(other, 100, 700, 1_000)).toBe(100);
+  });
+  it("a gateway's own max_output_tokens can only LOWER the limit: a huge one never raises the default ceiling", async () => {
+    const w = await world({ models: [{ name: "big" }], list: () => ({ data: [{ model_name: "big", model_info: { input_cost_per_token: usd(1), output_cost_per_token: usd(1), max_output_tokens: 9_000_000_000_000 } }] }) }); await w.warm();
+    // a request for more than the default ceiling (32768) is refused, whatever the list says
+    expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("big", { max_tokens: 100_000 }))).status).toBe(400);
+    expect(w.calls).toHaveLength(0);
+    expect((await productCall(w.g.deps, PRODUCT_ENDPOINT_PATH, body("big", { max_tokens: 32_768 }))).status).toBe(200);
   });
 });
