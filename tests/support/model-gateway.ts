@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { TaskTokenClaims } from "@agentx/contracts";
 import type { TokenSigner, PublicSigningJwk } from "../../packages/broker/src/developer/tokens.js";
 
-export const vector = JSON.parse(readFileSync(new URL("../../contracts/shared/model-gateway-token.v1.json", import.meta.url), "utf8")) as { testVector: { claims: TaskTokenClaims }; claims: Array<{ name: string; required: boolean }> };
+export const vector = JSON.parse(readFileSync(new URL("../../packages/gateway-client/contracts/model-gateway-token.v1.json", import.meta.url), "utf8")) as { testVector: { claims: TaskTokenClaims }; claims: Array<{ name: string; required: boolean }> };
 export const claimVector = () => structuredClone(vector.testVector.claims);
 export const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 export function signingWorld() {

@@ -1,4 +1,4 @@
-// TC-1, binding ADDENDUM-1. Mirrored by contracts/shared/model-gateway-token.v1.json.
+// TC-1, binding ADDENDUM-1. The claim list and test vector are in contracts/model-gateway-token.v1.json (this package's own file).
 export const TASK_TOKEN_TYPE = "rovara-task+jwt";
 export const TASK_TOKEN_AUDIENCE = "rovara-model-gateway";
 export const TASK_TOKEN_ALGORITHM = "RS256";

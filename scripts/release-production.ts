@@ -15,6 +15,7 @@ import {
   parseReleaseArgs,
   profileArgs,
   runTests,
+  smokeTestExecutor,
   stackExists,
   stackOutput,
   stackParameter,
@@ -53,6 +54,9 @@ const DNS_FIREWALL_CONTEXT_KEY = "agentxDnsFirewall";
 const EGRESS_ALLOW_DOMAINS_CONTEXT_KEY = "agentxEgressAllowDomains";
 const DNS_FIREWALL_MODE_OUTPUT = "DnsFirewallMode";
 const EGRESS_ALLOW_DOMAINS_OUTPUT = "EgressAllowDomains";
+// INFRA-BETA-1130: the legacy install's recorded open phase (infra/lib/open-phase-resolver.ts; tests/contract/release-open-phase.test.ts keeps the names in step), replayed the same way.
+const OPEN_PHASE_CONTEXT_KEY = "agentxOpenPhase";
+const OPEN_PHASE_OUTPUT = "OpenPhase";
 // CODE-PUBLIC-URL: --require-public-api-address refuses a release that has no address stack to take the permanent address from; --confirm-public-api-url-change names the issuer change a first or changed address is.
 const PRODUCTION_FLAGS = ["--reuse-unchanged-worker", "--require-existing-foundation", "--create-slack-orchestrator", "--require-public-api-address", "--confirm-public-api-url-change"];
 // CANARY-SESSION (arch ruling 2026-11-25): the beta canary's session function is placed by hand, in beta only. Not imported from packages/ or infra (this script loads before the build):
@@ -89,6 +93,32 @@ export const WORKER_IMAGE_INPUTS = [
   "packages/slack-service/package.json",
   "packages/aws-adapters/package.json",
   "packages/testing/package.json",
+  "infra/package.json",
+] as const;
+
+// Every path that environments/e2e-executor/Dockerfile copies into the browser executor image, plus the build files.
+export const EXECUTOR_IMAGE_INPUTS = [
+  "environments/e2e-executor/Dockerfile",
+  ".dockerignore",
+  "package.json",
+  "package-lock.json",
+  "tsconfig.json",
+  "tsconfig.base.json",
+  "packages/code-api",
+  "packages/contracts",
+  "packages/verifier",
+  "upstream/e2e-0.20.0.tgz",
+  "packages/model-runtime/package.json",
+  "packages/environment/package.json",
+  "packages/gateway/package.json",
+  "packages/mcp/package.json",
+  "packages/worker/package.json",
+  "packages/cli/package.json",
+  "packages/orchestrator/package.json",
+  "packages/broker/package.json",
+  "packages/aws-adapters/package.json",
+  "packages/testing/package.json",
+  "packages/slack-service/package.json",
   "infra/package.json",
 ] as const;
 
@@ -342,6 +372,41 @@ export function reusableImage(runner: Runner, options: ReleaseOptions, image: De
   return deployedImage;
 }
 
+/**
+ * INFRA-BETA-1130: the browser executor image of an install that has one. Until now no release built it: beta's ExecutorImageUri was pushed by hand once (an arm64-only index), so its
+ * x86 workers could not pull it ("optional executor image unavailable") and the machine image bake refused it. An install whose ExecutorImageUri is absent or `none` (production) gets nothing
+ * and keeps its value; any other install gets the executor built for IMAGE_PLATFORM from this commit, smoke-tested and pushed like the worker (buildAndPushImage refuses another platform
+ * before anything is pushed), or the deployed one reused when its inputs are unchanged AND the registry says it is IMAGE_PLATFORM (an arm-only index is never reused).
+ */
+export async function releaseExecutorImage(
+  runner: Runner,
+  options: ReleaseOptions & { reuseUnchangedWorker: boolean },
+  repositoryUri: string,
+  revision: string,
+  runtime: StackDescription | undefined,
+): Promise<string | undefined> {
+  const deployed = runtime === undefined ? undefined : stackParameter(runtime, "ExecutorImageUri");
+  if (deployed === undefined || deployed === "" || deployed === "none") return undefined;
+  const image = (options.reuseUnchangedWorker
+    ? reusableImage(runner, options, { label: "executor", stack: RUNTIME_STACK, parameter: "ExecutorImageUri", repository: options.repository, repositoryUri, inputs: EXECUTOR_IMAGE_INPUTS })
+    : undefined)
+    ?? await buildAndPushImage(runner, options, {
+      repository: options.repository,
+      repositoryUri,
+      dockerfile: "environments/e2e-executor/Dockerfile",
+      localName: "agentx-executor",
+      smokeTest: smokeTestExecutor,
+    }, revision);
+  assertDigestImage(image, repositoryUri);
+  verifyRepositoryImage(runner, options, image);
+  return image;
+}
+
+/** The runtime deploy's executor parameter: only when this release built or reused one (absent, `cdk deploy` keeps the deployed value, `none` in production). */
+function executorImageArguments(executorImage: string | undefined): string[] {
+  return executorImage === undefined ? [] : ["--parameters", `${RUNTIME_STACK}:ExecutorImageUri=${executorImage}`];
+}
+
 export async function releaseProduction(
   options: ProductionReleaseOptions,
 ): Promise<ProductionReleaseManifest | undefined> {
@@ -353,6 +418,7 @@ export async function releaseProduction(
       options.reuseUnchangedWorker
         ? "3. Reuse the deployed worker digest when no worker image input changed; otherwise build, smoke-test and push a linux/amd64 worker."
         : "3. Build, smoke-test and push a linux/amd64 worker by immutable digest.",
+      "3b. Where the runtime has a browser executor image (ExecutorImageUri not none), reuse it when its inputs are unchanged and it is linux/amd64; otherwise build, smoke-test and push a linux/amd64 executor.",
       options.requireExistingFoundation
         ? "4. Refuse to continue unless the protected VPC/EBS capacity foundation already exists."
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
@@ -406,6 +472,8 @@ export async function releaseProduction(
   const existingSettings = stackExists(runner, options.region, RUNTIME_STACK)
     ? describeStack(runner, options.region, RUNTIME_STACK)
     : undefined;
+  // After the build: the executor's smoke test runs the verifier's built output.
+  const executorImage = await releaseExecutorImage(runner, options, repositoryUri, revision, existingSettings);
   const modelProvider = process.env.AGENTX_MODEL_PROVIDER
     ?? (existingSettings ? stackParameter(existingSettings, "ModelProvider") : undefined);
   const modelId = process.env.AGENTX_MODEL_ID
@@ -446,6 +514,7 @@ export async function releaseProduction(
     ...profileArgs(options.profile),
     "--parameters",
     `${RUNTIME_STACK}:WorkerImageUri=${workerImage}`,
+    ...executorImageArguments(executorImage),
     "--parameters",
     `${RUNTIME_STACK}:ModelProvider=${modelProvider}`,
     "--parameters",
@@ -629,7 +698,13 @@ export function foundationFirewallContext(foundation: StackDescription): string[
   }
   if (mode !== "off" && mode !== "watch" && mode !== "block") throw new Error(`${FOUNDATION_STACK} output ${DNS_FIREWALL_MODE_OUTPUT} must be off, watch or block`);
   const domains = output(EGRESS_ALLOW_DOMAINS_OUTPUT);
-  return ["-c", `${DNS_FIREWALL_CONTEXT_KEY}=${mode}`, ...(domains ? ["-c", `${EGRESS_ALLOW_DOMAINS_CONTEXT_KEY}=${domains}`] : [])];
+  const openPhase = output(OPEN_PHASE_OUTPUT);
+  if (openPhase !== undefined && openPhase !== "enabled") throw new Error(`${FOUNDATION_STACK} output ${OPEN_PHASE_OUTPUT} must be enabled or absent`);
+  return [
+    "-c", `${DNS_FIREWALL_CONTEXT_KEY}=${mode}`,
+    ...(domains ? ["-c", `${EGRESS_ALLOW_DOMAINS_CONTEXT_KEY}=${domains}`] : []),
+    ...(openPhase === undefined ? [] : ["-c", `${OPEN_PHASE_CONTEXT_KEY}=${openPhase}`]),
+  ];
 }
 
 function assertFoundationHasNoPendingChanges(runner: Runner, options: ReleaseOptions, firewallContext: readonly string[]): void {

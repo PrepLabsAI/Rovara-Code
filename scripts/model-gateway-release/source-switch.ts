@@ -1,6 +1,6 @@
 // First-switch gate (#1478 phase 2, #1578): when the live gateway stack has no DeployedCodeSha output yet
 // (last deployed from Cloud), the first change set made from Code's CDK app must change no resource at all.
-// Templates must be equal outside Outputs; Outputs may differ only by dropping DeployedCloudSha and adding DeployedCodeSha.
+// Templates must be equal outside Outputs; Outputs may differ only by dropping DeployedCloudSha and adding DeployedCodeSha (and GatewayClientVersion, which the same stamp writes beside it).
 import { canonicalJson } from "./hash.js";
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -8,6 +8,8 @@ const SHA40 = /^[0-9a-f]{40}$/u;
 
 export const DROPPED_OUTPUTS: readonly string[] = ["DeployedCloudSha"];
 export const ADDED_OUTPUT = "DeployedCodeSha";
+/** Written by the same stamp (infra/lib/model-gateway-deployed-sha.ts); its value is a package version, so nothing more is checked than that it is the only other new output. */
+export const ALSO_ADDED_OUTPUT = "GatewayClientVersion";
 
 const same = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonicalJson(b);
 const list = (names: readonly string[]): string => `${names.slice(0, 8).join(", ")}${names.length > 8 ? `, and ${names.length - 8} more` : ""}`;
@@ -47,10 +49,10 @@ export function judgeGatewaySwitch(live: unknown, next: unknown, codeSha: string
   const before = isObject(live.Outputs) ? live.Outputs : {};
   const after = isObject(next.Outputs) ? next.Outputs : {};
   const strayRemoved = Object.keys(before).filter((key) => !(key in after) && !DROPPED_OUTPUTS.includes(key));
-  const strayAdded = Object.keys(after).filter((key) => !(key in before) && key !== ADDED_OUTPUT);
+  const strayAdded = Object.keys(after).filter((key) => !(key in before) && key !== ADDED_OUTPUT && key !== ALSO_ADDED_OUTPUT);
   const changed = Object.keys(before).filter((key) => key in after && !same(before[key], after[key]));
   if (strayRemoved.length > 0) failures.push(`the change drops the output(s) ${list(strayRemoved)}: only ${DROPPED_OUTPUTS.join(", ")} may go`);
-  if (strayAdded.length > 0) failures.push(`the change adds the output(s) ${list(strayAdded)}: only ${ADDED_OUTPUT} may be new`);
+  if (strayAdded.length > 0) failures.push(`the change adds the output(s) ${list(strayAdded)}: only ${ADDED_OUTPUT} and ${ALSO_ADDED_OUTPUT} may be new`);
   if (changed.length > 0) failures.push(`the change alters the output(s) ${list(changed)}`);
   const recorded = isObject(after[ADDED_OUTPUT]) ? after[ADDED_OUTPUT].Value : undefined;
   if (typeof recorded !== "string" || !SHA40.test(recorded)) {
