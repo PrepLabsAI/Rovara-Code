@@ -10,6 +10,7 @@
 import {
   WORKFLOW_BLOCK_REASONS,
   agentXError,
+  errorMessageOf,
   isRunLimitBlockReason,
   redactText,
   spendUnreadableWords,
@@ -111,7 +112,8 @@ export async function admitRound(deps: TaskFlowDeps, options: TaskActionsOptions
     idempotencyKey: `${OWNER_ROUND_ADMISSION_ACTION}:${task.taskId}:${input.requestId}:${newId(deps)}`, action: OWNER_ROUND_ADMISSION_ACTION, actor: caller.principal, projectName: task.project,
     subject: { type: "task", id: task.taskId },
   });
-  if ("refusal" in admitted) throw admitted.refusal;
+  // Asked before the round writes anything: whatever admission refused, nothing was written.
+  if ("refusal" in admitted) throw agentXError(admitted.refusal.code, errorMessageOf(admitted.refusal), { ...admitted.refusal.detail, writes: "none" });
   // A reservation nobody settles would hold the allowance until it expires: the round's own money is held by the machine start and the model proxy.
   await releaseAdmission(deps, admitted.reservationId);
 }

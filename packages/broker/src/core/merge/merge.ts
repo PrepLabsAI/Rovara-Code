@@ -184,7 +184,8 @@ function approvalMessage(reason: ApprovalRefusal, repository: string, input: Pic
 
 /** What a no-CI pull request waiting for Rovara's own checks says: the reviews a grown change owes when there are any (they are why it still waits), else the general promise. */
 type NoCiWords = { draft: string; pending: string };
-const noCiWordsOf = (owedWords: string | undefined): NoCiWords => ({ draft: owedWords ?? M.draftNoCi, pending: owedWords ?? M.noCi });
+const MARK_READY_YOURSELF = "You can also mark it ready on GitHub.";
+const noCiWordsOf = (owedWords: string | undefined): NoCiWords => ({ draft: owedWords === undefined ? M.draftNoCi : `${owedWords} ${MARK_READY_YOURSELF}`, pending: owedWords ?? M.noCi });
 
 /** What the pull request's CI state refuses, in the merge's words: unreadable checks, a required check that never reported, a draft (no CI at all says so), checks that have not passed (no CI at all says so). */
 function checksRefusal(pr: MergePullRequestFacts, requirePassingCi: boolean, own: OwnChecks, noCi: NoCiWords): string | undefined {

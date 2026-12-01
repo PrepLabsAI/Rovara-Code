@@ -1,6 +1,6 @@
 // Task actions (owner decision 198): the owner's moves on a task already running that Code did not have, as one service over the task flow's deps. The laptop's routes (`local/app/routes.ts`) and Cloud's call the
 // same functions, so a task of the shared engine can offer them. Each answers the task's view. Refusals precede writes; a confirmed send-back/findings move whose view fails answers COMMITTED_REFRESH_NEEDED.
-import { errorMessageOf } from "@agentx/contracts";
+import { errorMessageOf, redactText } from "@agentx/contracts";
 import { reviewTaskOnRequest } from "./manual-review.js";
 import { continueTask } from "./continue.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
@@ -21,7 +21,7 @@ async function logRefusal<T>(deps: TaskFlowDeps, action: string, taskId: string,
   } catch (error) {
     const refusal = error as { code?: unknown; statusCode?: unknown; detail?: { reason?: unknown; writes?: unknown }; message?: unknown };
     if (typeof refusal?.code === "string" && typeof refusal.statusCode === "number" && typeof refusal.message === "string") {
-      try { log(deps, { event: `task_actions.${action}_refused`, taskId, code: refusal.code, status: refusal.statusCode, ...(typeof refusal.detail?.reason === "string" ? { reason: refusal.detail.reason } : {}), ...(typeof refusal.detail?.writes === "string" ? { writes: refusal.detail.writes } : {}), words: errorMessageOf({ code: refusal.code, message: refusal.message }).slice(0, 200) }); } catch { /* a log never changes the refusal */ }
+      try { log(deps, { event: `task_actions.${action}_refused`, taskId, code: refusal.code, status: refusal.statusCode, ...(typeof refusal.detail?.reason === "string" ? { reason: refusal.detail.reason } : {}), ...(typeof refusal.detail?.writes === "string" ? { writes: refusal.detail.writes } : {}), words: redactText(errorMessageOf({ code: refusal.code, message: refusal.message })).slice(0, 200) }); } catch { /* a log never changes the refusal */ }
     }
     throw error;
   }

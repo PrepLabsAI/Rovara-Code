@@ -188,8 +188,8 @@ export const GROWTH_WORDS = {
   cap: (level: string, limit: "task" | "project" | "day" | "spend_unknown" | "no_room" | "room_short" = "task"): string => {
     if (limit === "day") return `This change grew to ${level}, and the company's spending limit for today stopped the ${level} reviews. They run once the day's limit resets or is raised.`;
     if (limit === "project") return `This change grew to ${level}, and the project's per-task spending limit stopped the ${level} reviews. They run once the project's limit is raised.`;
-    if (limit === "spend_unknown") return `This change grew to ${level}, and Rovara could not read what this task has spent, so it did not run the ${level} reviews. It looks again by itself.`;
-    if (limit === "no_room") return `This change grew to ${level}, and this task has no spending room left for the ${level} reviews. They run once the limit is raised.`;
+    if (limit === "spend_unknown") return `This change grew to ${level}, and Rovara could not work out what has been spent, so it did not run the ${level} reviews. It looks again by itself.`;
+    if (limit === "no_room") return `This change grew to ${level}, and this task has no spending room left for the ${level} reviews, or Rovara could not read how much is left. They run once the limit is raised or the spend can be read.`;
     if (limit === "room_short") return `This change grew to ${level}, and what is left of the task's spending limit is less than the ${level} reviews could cost. They run once the limit is raised.`;
     return `This change grew to ${level}, and the task's spending limit stopped the ${level} reviews. They run once the limit is raised or the allowance changes.`;
   },

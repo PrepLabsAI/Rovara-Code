@@ -27,8 +27,7 @@ const REFUSAL_CODES: Readonly<Record<string, AgentXErrorCode>> = {
 };
 
 /**
- * The hosted adapter's own money refusals (`hosted-modules.ts`): the task's cap, its project's per-task cap, the company's day cap, and a spend that cannot be read. They are money, so they answer 402 with the stable reason
- * and `writes: none` (the refusal comes before anything is written), the same shape the owner round's own cap check uses. They used to fall through to FORBIDDEN (403), which a person reads as "you may not", and a client
+ * The hosted adapter's own money refusals (`hosted-modules.ts`): the task's cap, its project's per-task cap, the company's day cap, and a spend that cannot be read. They are money, so they answer 402 with the stable reason; the owner round, which asks before it writes, adds `writes: none`. They used to fall through to FORBIDDEN (403), which a person reads as "you may not", and a client
  * (Cloud's card) cannot tell from a lost grant (beta 2026-11-30: a refused Send back read as a 403 and said nothing).
  */
 const MONEY_REFUSALS: Readonly<Record<string, { code: AgentXErrorCode; reason: "over_limit" | "unavailable" }>> = {
@@ -42,7 +41,7 @@ const MONEY_REFUSALS: Readonly<Record<string, { code: AgentXErrorCode; reason: "
 export function admissionRefusal(decision: Refused): AgentXError {
   const key = decision.code.toLowerCase();
   const money = MONEY_REFUSALS[key];
-  if (money !== undefined) return agentXError(money.code, decision.message, { reason: money.reason, writes: "none" });
+  if (money !== undefined) return agentXError(money.code, decision.message, { reason: money.reason });
   return agentXError(REFUSAL_CODES[key] ?? "FORBIDDEN", decision.message);
 }
 
