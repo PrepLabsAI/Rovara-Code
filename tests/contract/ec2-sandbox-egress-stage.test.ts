@@ -210,6 +210,8 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     expect(installed).toContain("INPUT -i rvs+ -j DROP");
     expect(installed).toContain("INPUT -i rvx+ -j DROP");
     for (const range of ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8"]) expect(installed).toContain(`DOCKER-USER -i rvx+ -d ${range} -j DROP`);
+    // INFRA-BETA-1130: port 80 out only through the gateway: the helper and test-service bridges lose it, on top of their own rules.
+    for (const bridge of ["rvb+", "rvi+"]) expect(installed).toContain(`DOCKER-USER -i ${bridge} -p tcp --dport 80 -j DROP`);
     const opened = installed.filter((rule) => rule.endsWith("-j RETURN"));
     expect(opened.sort()).toEqual([
       "DOCKER-USER -i rvx+ -d 10.42.0.2 -p tcp --dport 53 -j RETURN", "DOCKER-USER -i rvx+ -d 10.42.0.2 -p udp --dport 53 -j RETURN",
