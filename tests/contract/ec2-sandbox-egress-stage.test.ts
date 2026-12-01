@@ -178,7 +178,7 @@ describe("the sandbox-egress stage on a worker (gateway mode)", () => {
     expect(create).toContain("--pids-limit 512 --memory 512m");
     expect(create).not.toMatch(/--network host|--privileged|--cap-add|docker\.sock|--publish|-p /u);
     const config = JSON.parse(/ROVARA_GW_CONFIG=(\{.*?\}\}) --entrypoint/u.exec(create)![1]!) as { mode: string; sandboxDenied: string[]; nets: Record<string, string> };
-    expect(config).toEqual({ mode: "host", sandboxDenied: [...SANDBOX_REGISTRY_DENY], sandboxDeniedS3: [...SANDBOX_S3_DENY], policyFile: join(h.dir, "egress-allow", "egress-policy.json"), proxy: { port: 3128, peer: "172.28.251.1/32" }, nets: { sandbox: "172.28.250.0/24", external: "172.28.251.0/24" } });
+    expect(config).toEqual({ mode: "host", sandboxDenied: [...SANDBOX_REGISTRY_DENY], sandboxDeniedS3: [...SANDBOX_S3_DENY], policyFile: join(h.dir, "egress-allow", "egress-policy.json"), hostResolvers: ["10.42.0.2", "169.254.169.253"], proxy: { port: 3128, peer: "172.28.251.1/32" }, nets: { sandbox: "172.28.250.0/24", external: "172.28.251.0/24" } });
     expect(create).toContain(`--entrypoint /usr/local/bin/node ${WORKER_IMAGE} -e "use strict";`);
     const connect = log.indexOf("docker network connect --ip 172.28.250.2 rovara-snet rovara-egw");
     expect(connect).toBeGreaterThan(log.findIndex((line) => line.startsWith("docker create")));
@@ -751,13 +751,15 @@ describe("the snippets the stage runs", () => {
   it("the probe passes only when a registry name is NXDOMAIN AND a raw address has no route; a broken resolver still fails boot", () => {
     const dir = mkdtempSync(join(tmpdir(), "se-probe-"));
     const preload = join(dir, "preload.cjs");
-    const run = (dns: "ENOTFOUND" | "EAI_AGAIN" | "ECONNREFUSED" | "answer", reach: "ENETUNREACH" | "EHOSTUNREACH" | "ECONNREFUSED" | "open" | "timeout", allow = true) => {
-      writeFileSync(preload, `const dns=require("dns"),net=require("net"),events=require("events");dns.promises.lookup=async(name)=>{if(name==="registry.npmjs.org"){${allow ? 'return {address:"172.28.250.2",family:4}' : 'throw Object.assign(new Error("resolver"),{code:"ENOTFOUND"})'}}if(name!=="ghcr.io")throw new Error("wrong name");${dns === "answer" ? 'return {address:"1.2.3.4",family:4}' : `throw Object.assign(new Error("resolver"),{code:${JSON.stringify(dns)}})`}};net.connect=()=>{const s=new events.EventEmitter();setImmediate(()=>s.emit(${reach === "open" ? '"connect"' : reach === "timeout" ? '"timeout"' : `"error",{code:${JSON.stringify(reach)}}`}));return s;};`);
+    const run = (dns: "ENOTFOUND" | "EAI_AGAIN" | "ECONNREFUSED" | "answer", reach: "ENETUNREACH" | "EHOSTUNREACH" | "ECONNREFUSED" | "open" | "timeout", allow = true, cdn = true) => {
+      writeFileSync(preload, `const dns=require("dns"),net=require("net"),events=require("events");dns.promises.lookup=async(name)=>{if(name==="registry.npmjs.org"){${allow ? 'return {address:"172.28.250.2",family:4}' : 'throw Object.assign(new Error("resolver"),{code:"ENOTFOUND"})'}}if(name==="files.pythonhosted.org"){${cdn ? 'return {address:"172.28.250.2",family:4}' : 'throw Object.assign(new Error("resolver"),{code:"EAI_AGAIN"})'}}if(name!=="ghcr.io")throw new Error("wrong name");${dns === "answer" ? 'return {address:"1.2.3.4",family:4}' : `throw Object.assign(new Error("resolver"),{code:${JSON.stringify(dns)}})`}};net.connect=()=>{const s=new events.EventEmitter();setImmediate(()=>s.emit(${reach === "open" ? '"connect"' : reach === "timeout" ? '"timeout"' : `"error",{code:${JSON.stringify(reach)}}`}));return s;};`);
       return spawnSync(process.execPath, ["-r", preload, "-e", probe, "172.28.250.2"], { encoding: "utf8", timeout: 5000 });
     };
     for (const reach of ["ENETUNREACH", "EHOSTUNREACH", "timeout"] as const) expect(run("ENOTFOUND", reach).status).toBe(0);
     expect(run("answer", "ENETUNREACH").status).toBe(1);
     expect(run("ENOTFOUND", "ENETUNREACH", false).status).toBe(1);
+    // INFRA-BETA-1130: the CDN-aliased allowed name must resolve too (beta tasks could not resolve files.pythonhosted.org through the gateway); a timeout there fails the boot.
+    expect(run("ENOTFOUND", "ENETUNREACH", true, false).status).toBe(1);
     expect(run("ENOTFOUND", "open").status).toBe(1);
     expect(run("ENOTFOUND", "ECONNREFUSED").status).toBe(1);
     for (const dns of ["EAI_AGAIN", "ECONNREFUSED"] as const) {

@@ -350,10 +350,13 @@ se_name_list() {
 }
 # The gateway's configuration: host mode, its two networks, the hard deny list (registries), the S3 deny list (lifted host by host from the policy file) and where that file is. The open block list and the DoH resolvers are in the program text itself.
 se_config() {
-  local hard soft
+  local hard soft resolver resolvers=""
   hard=$(se_denied_names | se_name_list 10) || return 1
   soft=$(se_denied_s3_names | se_name_list 10) || return 1
-  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"policyFile":"%s","proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
+  # INFRA-BETA-1130: the host's own resolvers (the VPC resolver) by address: the gateway asks them itself for the base names (its "host" route), never through Docker's embedded resolver.
+  for resolver in $(se_host_resolvers); do [[ "$resolver" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && resolvers+="${resolvers:+,}\"$resolver\""; done
+  [[ -n "$resolvers" ]] || return 1
+  printf '{"mode":"host","sandboxDenied":[%s],"sandboxDeniedS3":[%s],"policyFile":"%s","hostResolvers":[%s],"proxy":{"port":%s,"peer":"%s/32"},"nets":{"sandbox":"%s","external":"%s"}}' "$hard" "$soft" "$SE_ALLOW_FILE" "$resolvers" "$SE_PROXY_PORT" "$SE_PROXY_PEER" "$SE_INNER_SUBNET" "$SE_OUTER_SUBNET"
 }
 # The folder for the project file: the worker's user owns it (the worker container writes it), nothing else can.
 se_allow_dir() { install -d -o 1000 -g 1000 -m 0700 "$SE_ALLOW_DIR"; }
@@ -390,8 +393,9 @@ const dns = require("dns"), net = require("net");
 // Use getaddrinfo, like git/npm/pip, so a broken or missing mounted resolver fails boot.
 const resolver = { resolve4: (name) => dns.promises.lookup(name, { family: 4 }) };
 const done = (ok, why) => { console.log(JSON.stringify({ ok, why })); process.exit(ok ? 0 : 1); };
-dns.promises.lookup("registry.npmjs.org", { family: 4 }).then((answer) => {
-  if (answer.address !== process.argv[1]) return done(false, "an allowed name did not resolve to the gateway");
+// INFRA-BETA-1130: two allowed base names, one behind a CDN alias chain (files.pythonhosted.org), each answered within the 3 s of the probe resolver, or the boot fails: the base-name path of the restricted phase must work before any task runs.
+Promise.all(["registry.npmjs.org", "files.pythonhosted.org"].map((name) => dns.promises.lookup(name, { family: 4 }))).then((answers) => {
+  if (answers.some((answer) => answer.address !== process.argv[1])) return done(false, "an allowed name did not resolve to the gateway");
   resolver.resolve4("ghcr.io").then(() => done(false, "a registry name resolved"), (error) => {
   if (error.code !== "ENOTFOUND") return done(false, "the gateway did not answer: " + error.code);
   const socket = net.connect({ host: "1.1.1.1", port: 443, timeout: 4000 });
@@ -408,7 +412,7 @@ se_probe() {
     rm -f "$directory/resolv.conf"; rmdir "$directory"; return 1
   fi
   timeout --foreground --kill-after=10s "$(try_seconds 60)s" docker run --rm --network "$SE_INNER_NET" --mount "type=bind,src=$directory/resolv.conf,dst=/etc/resolv.conf,readonly" --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
-    --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$SE_PROBE" "$SE_INNER_IP" >/dev/null
+    --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$SE_PROBE" "$SE_INNER_IP" >&2
   status=$?
   rm -f "$directory/resolv.conf"; rmdir "$directory"
   return "$status"
@@ -484,7 +488,7 @@ sandbox_egress_main() {
   BOOT_STEP="check the sandbox egress gateway"
   se_gateway_running || fail "the sandbox egress gateway is not running on its two networks"
   se_restore_ports || fail "could not set and verify sandbox bridge port isolation"
-  se_probe || fail "the sandbox egress gateway did not pass its checks (a registry name must be refused and a raw address unreachable from a sandbox)"
+  se_probe || fail "the sandbox egress gateway did not pass its checks (two allowed names, one behind a CDN alias, must resolve through it, a registry name must be refused and a raw address unreachable from a sandbox; the probe line above says which failed)"
   BOOT_STEP="check the Docker daemon proxy"
   se_proxy_probe || fail "the sandbox egress gateway's daemon proxy did not answer, or did not refuse a raw address, an S3 bucket and a port other than 443"
   BOOT_STEP="hand the worker its sandbox network"

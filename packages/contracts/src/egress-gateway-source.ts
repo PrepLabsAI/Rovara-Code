@@ -37,7 +37,7 @@ const dns = require("dns");
 const os = require("os");
 
 const config = JSON.parse(process.env.ROVARA_GW_CONFIG || "{}");
-const LIMITS = Object.assign({ maxConnections: 1024, idleMs: 600000, connectMs: 15000, helloMs: 10000, maxBodyBytes: 16777216 }, config.limits || {});
+const LIMITS = Object.assign({ maxConnections: 1024, idleMs: 600000, connectMs: 15000, helloMs: 10000, maxBodyBytes: 16777216, refusedMax: 64, refusedIdleMs: 5000, lookupsMax: 256 }, config.limits || {});
 const ALLOWED = (config.allowed || []).map(function (entry) { return String(entry).toLowerCase(); });
 // Names the SANDBOX network may not reach even when they are on the list (the model hosts: a product's model call goes through the model bridge with the user's own key, never straight out). The worker's network ignores it.
 const SANDBOX_DENIED = (config.sandboxDenied || []).map(function (entry) { return String(entry).toLowerCase(); });
@@ -83,7 +83,16 @@ const OPEN_BLOCKED = HOST_MODE ? (QUIET && Array.isArray(config.openBlocked) ? c
 const REFUSED_PORTS = HOST_MODE ? (QUIET ? (process.env.ROVARA_GW_REFUSED_PORTS === undefined ? [] : JSON.parse(process.env.ROVARA_GW_REFUSED_PORTS)) : DEFAULT_REFUSED_PORTS) : [];
 // A library load never asks the real endpoint: with no resolver named by the test it asks none (and falls back to the host's resolver, as a gateway whose endpoint cannot be reached does).
 const RESOLVERS = HOST_MODE ? (QUIET ? (Array.isArray(config.resolvers) ? config.resolvers : []) : DEFAULT_RESOLVERS) : [];
-const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600 };
+// INFRA-BETA-1130: the host's own resolvers (the VPC resolver behind the DNS firewall), by address, from the stage's configuration. The "host" route asks them with this program's own DNS client, as the open phase asks its
+// resolvers: getaddrinfo inside this container goes through Docker's embedded resolver, which on beta never forwarded (every base name of a restricted task timed out, and the sandbox saw "temporary failure"). Port 53 always; a library
+// test may give an object with its own port. None configured (an older stage): getaddrinfo, as before.
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+const HOST_RESOLVERS = HOST_MODE && Array.isArray(config.hostResolvers) ? config.hostResolvers.map(function (entry) {
+  if (typeof entry === "string" && IPV4.test(entry) && entry.indexOf("127.") !== 0) return { address: entry, port: 53 };
+  if (QUIET && entry && typeof entry === "object" && typeof entry.address === "string" && typeof entry.port === "number") return { address: entry.address, port: entry.port };
+  return undefined;
+}).filter(function (entry) { return entry !== undefined; }) : [];
+const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600, cap: 5 };
 const LOG_WINDOW_MS = 60000;
 const logState = {};
 function emitLine(line) {
@@ -356,13 +365,26 @@ function answerFor(message, localIp, role, resolutionFailed) {
   return Buffer.concat([header, echoed, body]);
 }
 // Host mode asks the host resolver first: a name it cannot answer with public addresses (the DNS firewall's NXDOMAIN, a private address, a timeout) is NXDOMAIN here, so the sandbox sees the same list the host's resolver enforces.
+// INFRA-BETA-1130 (review 2): at most LIMITS.lookupsMax upstream lookups at once (each holds a socket for up to a few seconds); past it a question is answered SERVFAIL at once, so a flood of names cannot use up the gateway.
+let lookupsInFlight = 0;
+function serverFailure(message, question) {
+  const header = Buffer.from(message.subarray(0, 12));
+  header.writeUInt16BE(0x8000 | (question.opcode << 11) | (question.recursion ? 0x0100 : 0) | 0x0080 | 2, 2);
+  header.writeUInt16BE(1, 4);
+  header.writeUInt16BE(0, 6);
+  header.writeUInt16BE(0, 8);
+  header.writeUInt16BE(0, 10);
+  return Buffer.concat([header, message.subarray(12, question.end)]);
+}
 async function answerChecked(message, localIp, role) {
   if (!HOST_MODE) return answerFor(message, localIp, role);
   const question = parseQuestion(message);
   if (question === undefined) return undefined;
   let failed = false;
   if (question.opcode === 0 && hostAllowed(question.name, role)) {
-    try { await resolvePublic(question.name, routeOf(question.name, role)); } catch (error) { failed = true; }
+    if (lookupsInFlight >= LIMITS.lookupsMax) { log("dns_busy", { host: question.name }, "cap"); return serverFailure(message, question); }
+    lookupsInFlight += 1;
+    try { await resolvePublic(question.name, routeOf(question.name, role)); } catch (error) { failed = true; } finally { lookupsInFlight -= 1; }
   }
   return answerFor(message, localIp, role, failed);
 }
@@ -370,8 +392,10 @@ function startNameServer(ip, cidr, role) {
   const udp = dgram.createSocket("udp4");
   udp.on("message", function (message, remote) {
     if (!peerIn(remote.address, cidr)) return;
+    // An answer that is ready after the server was closed (a slow upstream lookup; a test's cleanup) is dropped: send throws on a closed socket, and that must never become an unhandled rejection.
     answerChecked(message, ip, role).then(function (reply) {
-      if (reply !== undefined) udp.send(reply, remote.port, remote.address);
+      if (reply === undefined) return;
+      try { udp.send(reply, remote.port, remote.address, function () {}); } catch (error) { /* closed */ }
     }, function () {});
   });
   udp.on("error", function (error) { log("dns_error", { reason: error.code }); });
@@ -484,19 +508,33 @@ function parseDnsAnswer(message, id, host) {
   return { addresses: records.filter(function (record) { return record.type === 1 && record.owner === final; }).map(function (record) { return record.address; }), names: names };
 }
 // One question to one resolver: plain DNS over UDP (three seconds, then the next resolver), and over TCP when the answer is truncated. The reply must come from that resolver's own address and port.
-function dnsAsk(server, message) {
+function dnsAsk(server, message, timeoutMs) {
+  // INFRA-BETA-1130 (CI): settled once. The timer, an error, a late send callback and a late answer may race; every path goes through finish(), which closes the socket at most once and never throws, and anything
+  // after that is ignored (a close on a closed socket used to throw ERR_SOCKET_DGRAM_NOT_RUNNING, uncaught, which would end the gateway).
   return new Promise(function (resolve, reject) {
     const socket = dgram.createSocket("udp4");
-    const timer = setTimeout(function () { socket.close(); reject(new Error("unreachable")); }, 3000);
-    socket.on("error", function () { clearTimeout(timer); try { socket.close(); } catch (error) { /* already closed */ } reject(new Error("unreachable")); });
-    socket.on("message", function (reply, remote) {
-      if (remote.address !== server.address || remote.port !== server.port) return;
+    let settled = false;
+    let timer;
+    const finish = function (error, reply) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      socket.close();
-      if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
+      try { socket.close(); } catch (closeError) { /* already closed */ }
+      if (error) reject(error);
+      else if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
       else resolve(reply);
+    };
+    timer = setTimeout(function () { finish(new Error("unreachable")); }, timeoutMs === undefined ? 3000 : timeoutMs);
+    socket.on("error", function () { finish(new Error("unreachable")); });
+    socket.on("message", function (reply, remote) {
+      if (settled || remote.address !== server.address || remote.port !== server.port) return;
+      finish(undefined, reply);
     });
-    socket.send(message, server.port, server.address, function (error) { if (error) { clearTimeout(timer); socket.close(); reject(new Error("unreachable")); } });
+    try {
+      socket.send(message, server.port, server.address, function (error) { if (error) finish(new Error("unreachable")); });
+    } catch (error) {
+      finish(new Error("unreachable"));
+    }
   });
 }
 function dnsAskTcp(server, message) {
@@ -538,13 +576,17 @@ function refusalReason(error) {
 // The open-phase resolver that cannot be answered at all (not set up yet, or down) is skipped for a minute after a full round of silence, so a lookup does not wait six seconds each time before it falls back to the host's resolver.
 let resolversDownUntil = 0;
 async function resolveGate(host) {
-  let failure = new Error("upstream");
   if (Date.now() < resolversDownUntil) throw new Error("unreachable");
+  return resolveWith(RESOLVERS, host, true);
+}
+// One name, asked of each server in turn with this program's own DNS client. gate: a full round of silence skips these servers for a minute (the open-phase resolver may not be set up).
+async function resolveWith(servers, host, gate) {
+  let failure = new Error("upstream");
   let silent = 0;
-  for (let i = 0; i < RESOLVERS.length; i++) {
+  for (let i = 0; i < servers.length; i++) {
     const query = dnsQuery(host);
     let answer;
-    try { answer = parseDnsAnswer(await dnsAsk(RESOLVERS[i], query.message), query.id, host); } catch (error) {
+    try { answer = parseDnsAnswer(await dnsAsk(servers[i], query.message), query.id, host); } catch (error) {
       // The name does not exist: no other resolver will say otherwise. Anything else (no route, a bad certificate, a timeout) tries the next one.
       if (error && error.message === "nxdomain") throw error;
       if (error && error.message === "unreachable") silent += 1;
@@ -554,10 +596,10 @@ async function resolveGate(host) {
     const chain = chainBlocked(answer.names);
     if (chain !== undefined) throw new Error(chain);
     if (answer.addresses.length === 0) throw new Error("unresolved");
-    resolversDownUntil = 0;
+    if (gate) resolversDownUntil = 0;
     return { addresses: answer.addresses, names: answer.names };
   }
-  if (silent === RESOLVERS.length) resolversDownUntil = Date.now() + 60000;
+  if (gate && silent === servers.length) resolversDownUntil = Date.now() + 60000;
   throw failure;
 }
 // Where the name is looked up: "gate" (the open-phase resolver, then the host's resolver when that cannot be reached) or "host" (the host's resolver, the VPC DNS firewall's base list). Either way an answer that is not entirely public addresses, or
@@ -579,6 +621,12 @@ async function resolvePublic(host, route) {
     try { const found = await resolveGate(host); addresses = found.addresses; names = found.names; } catch (error) {
       if (error && (error.message === "blocked_name" || error.message === "metadata_name" || error.message === "nxdomain")) throw error;
     }
+  }
+  if (addresses === undefined && HOST_RESOLVERS.length > 0) {
+    // The host route (and the open phase's fallback): the VPC resolver, asked directly. Its NXDOMAIN is the DNS firewall's refusal; silence is a failure, never a wait on getaddrinfo.
+    const found = await resolveWith(HOST_RESOLVERS, host, false);
+    addresses = found.addresses;
+    names = found.names;
   }
   if (addresses === undefined) {
     const found = await dns.promises.lookup(host, { all: true, family: 4 });
@@ -987,11 +1035,20 @@ function startIngress(ip) {
 }
 
 // The other ports a client commonly dials (ssh, databases, mail): nothing is forwarded, and a connection is answered with one line of words and closed, so the client says why instead of hanging. Sandbox network only.
+// INFRA-BETA-1130: bounded. At most LIMITS.refusedMax of these connections are open at once over all the ports (past it a new one is closed at once, no words, logged under its own small budget so a flood cannot hide
+// other refusals), and each is closed LIMITS.refusedIdleMs after it was accepted, whatever the client sends or does not send.
+let refusedOpen = 0;
 function startRefusedPorts(ip, cidr) {
   return REFUSED_PORTS.map(function (port) {
     const server = net.createServer(function (socket) {
       socket.on("error", function () {});
       if (!peerIn(socket.remoteAddress, cidr)) return socket.destroy();
+      if (refusedOpen >= LIMITS.refusedMax) { log("refused", { port: port, reason: "port_cap" }, "cap"); return socket.destroy(); }
+      refusedOpen += 1;
+      // An absolute deadline from accept (review: an idle limit is reset by every byte, so a trickling client could hold a slot): whatever the client sends is read and dropped, and the socket is gone at the deadline.
+      const deadline = setTimeout(function () { socket.destroy(); }, LIMITS.refusedIdleMs);
+      socket.once("close", function () { clearTimeout(deadline); refusedOpen -= 1; });
+      socket.on("data", function () {});
       stats.webRefused += 1;
       log("refused", { port: port, reason: "port" }, "refused");
       socket.end(PORT_WORDS + "\r\n");
@@ -1041,7 +1098,7 @@ function main() {
 }
 
 if (process.env.ROVARA_GW_LIBRARY === "1") {
-  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, testLines: testLines, logNow: log, flushDropped: flushDropped, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
+  module.exports = { callbackRoute: callbackRoute, startCallbackRelay: startCallbackRelay, hostAllowed: hostAllowed, startTlsForwarder: startTlsForwarder, startPlainForwarder: startPlainForwarder, startDaemonProxy: startDaemonProxy, proxyAllowed: proxyAllowed, s3Host: s3Host, main: main, validName: validName, publicAddress: publicAddress, patternCovers: patternCovers, judge: judge, currentPolicy: currentPolicy, testLines: testLines, logNow: log, flushDropped: flushDropped, parseDnsAnswer: parseDnsAnswer, dnsQuery: dnsQuery, dnsAsk: dnsAsk, resolvePublic: resolvePublic, blockedAddress: blockedAddress, sweep: sweep, serverNameOf: serverNameOf, answerFor: answerFor, peerIn: peerIn, parseQuestion: parseQuestion, inCidr: inCidr, stats: stats };
 } else {
   main();
 }
