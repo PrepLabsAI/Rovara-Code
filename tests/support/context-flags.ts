@@ -14,7 +14,7 @@ export const GATE_FLAGS_ON: Readonly<Record<string, string>> = {
 };
 /** Keys that only carry a value (a name, a region, a setting, a number) or select another app mode: they gate no role of the environment's stacks, so the census leaves them at their default. */
 export const VALUE_KEYS: readonly string[] = [
-  "agentxEnv", "agentxRegion", "agentxDeploymentMode", "agentxIdentity", "agentxSynthesizer", "agentx:autoRequalifyHourUtc", "agentxDnsFirewall", "agentxEgressAllowDomains",
+  "agentxEnv", "agentxRegion", "agentxDeploymentMode", "agentxIdentity", "agentxSynthesizer", "agentx:autoRequalifyHourUtc", "agentxDnsFirewall", "agentxEgressAllowDomains", "agentxOpenPhase",
   "CoreModelGatewayHost", "agentxReleasePipeline", "agentxReleaseBranch",
   // The address stack (infra/lib/api-address.ts) is opted into by naming its domain; it declares no role (a topic policy and an alarm only), so the census has nothing to cover in it.
   "agentxApiAddress",

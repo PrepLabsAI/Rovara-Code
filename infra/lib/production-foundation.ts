@@ -16,7 +16,7 @@ import { NAT_EGRESS_ADDRESSES_OUTPUT } from "@agentx/contracts";
 import { declarePublicApiUrl, publicApiHostEntry } from "./public-api-url.js";
 import { AgentDnsFirewall, DNS_FIREWALL_CONTEXT_KEY, DNS_FIREWALL_MODE_OUTPUT, EGRESS_ALLOW_DOMAINS_CONTEXT_KEY, EGRESS_ALLOW_DOMAINS_OUTPUT, dnsFirewallMode, installAgentAllowDomains, parseExtraAllowDomains } from "./agent-dns-firewall.js";
 import { EgressAlarms, alertsTopicFromName } from "./egress-alarms.js";
-import { addOpenPhaseResolver, assertOpenPhaseResolverHasFirewall } from "./open-phase-resolver.js";
+import { addOpenPhaseResolver, recordOpenPhaseOutput, assertOpenPhaseResolverHasFirewall } from "./open-phase-resolver.js";
 import { Ec2WorkerFoundation } from "./ec2-workers.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 
@@ -52,6 +52,8 @@ export interface ProductionFoundationStackProps extends StackProps {
    * settings lints allow neither for a new flag; switching it on for an environment is one line in app.ts together with its install row, which is the owner's infra go (nothing is deployed by this slice).
    */
   openPhaseResolver?: boolean;
+  /** INFRA-BETA-1130: the legacy install records the open phase it was deployed with (output OPEN_PHASE_OUTPUT), so a release synthesizes the same (open-phase-resolver.ts). */
+  recordOpenPhase?: boolean;
 }
 
 export function defaultProductionAvailabilityZoneIds(
@@ -264,6 +266,7 @@ export class ProductionFoundationStack extends Stack {
         workerSecurityGroupId: workers.workerSecurityGroup.attrGroupId,
         availabilityZoneIds: configuration.availabilityZoneIds,
       });
+      recordOpenPhaseOutput(this, props.recordOpenPhase, naming.env === undefined);
       // The project list's id, for whatever keeps the approved project domains on it (the template never owns its contents).
       new CfnOutput(this, "ProjectAllowListId", { value: dnsFirewall.projectAllowListId });
       new EgressAlarms(this, "EgressAlarms", {

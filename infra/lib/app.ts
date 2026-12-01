@@ -20,6 +20,7 @@ import { maybeApiAddressStack } from "./api-address.js";
 import { BetaDomainStack } from "./beta-domain.js";
 import { BetaReleaseAccessStack } from "./beta-release-access.js";
 import { maybeMachineImageStack } from "./machine-image.js";
+import { OPEN_PHASE_CONTEXT_KEY, controlPlaneOpenPhaseProps, foundationOpenPhaseProps, openPhaseFromContext } from "./open-phase-resolver.js";
 import { WorkerSettingsStack } from "./worker-settings.js";
 import { maybeModelGateway } from "./model-gateway-app.js";
 import { ModelGatewayStack } from "./model-gateway.js";
@@ -126,9 +127,12 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
       env: { region },
     });
   }
+  // INFRA-BETA-1130: the legacy install's recorded open-phase switch (open-phase-resolver.ts): the resolver in the foundation and the gateway in the control plane; absent, both templates are unchanged.
+  const openPhase = openPhaseFromContext(app.node.tryGetContext(OPEN_PHASE_CONTEXT_KEY), naming.env === undefined);
   const controlPlaneStack = new ControlPlaneStack(app, "AgentXControlPlane", {
     description: "AgentX authenticated control plane and durable dispatch foundation",
     naming,
+    ...controlPlaneOpenPhaseProps(openPhase),
     ...(naming.env === undefined ? {} : { stackName: naming.stackName("control-plane") }),
   });
   const foundationStack = new ProductionFoundationStack(app, "AgentXProductionFoundation", {
@@ -137,6 +141,7 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
     env: { region: deploymentRegion ?? "us-east-1" },
     terminationProtection: true,
     naming,
+    ...foundationOpenPhaseProps(openPhase),
     ...(naming.env === undefined ? {} : { stackName: naming.stackName("foundation") }),
   });
   // The identity stack is new with named environments; the legacy deployment brings its own OIDC
