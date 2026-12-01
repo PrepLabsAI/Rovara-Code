@@ -304,6 +304,21 @@ describe("M2: no process the line started keeps the value", () => {
     expect(await sweep("id-x", proc, 2)).toBe(0);
     await chmod(join(proc, "4242421", "environ"), 0o000);
     expect(await sweep("id-x", proc, 2)).toBe(3);
+    // The sweep says why it gave up, with the process's name, state and user and never an environment.
+    const said = await new Promise<string>((resolve) => {
+      const child = spawn("bash", ["-c", SWEEP_SCRIPT, "bash", "id-x", proc, "1"], { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
+      child.on("close", () => { resolve(out); });
+    });
+    expect(said).toContain("sweep gave up: own-user process whose environ cannot be opened");
+    expect(said).toContain("unreadable: pid=4242421");
+    expect(said).not.toContain("PATH=");
+    // And the leak error carries it.
+    const exec: ContainerExec = async () => ({ exitCode: 3, stdout: said, stderr: "" });
+    const leak = await sweepSecretProcesses(exec, "id-x").then(() => undefined, (caught: ProjectSecretLeakError) => caught);
+    expect(leak?.message).toBe(SECRET_LEAK_WORDS.process);
+    expect(leak?.diagnostic).toContain("own-user process whose environ cannot be opened");
   }, 30_000);
 
   // A look reads every environ in one grep; the answer is the same as with the builtin reader the sweep falls back to when the image's grep has no -z (the probe at the top of the script). A grep that fails the probe stands in for that image.
@@ -432,7 +447,9 @@ describe("M2: no process the line started keeps the value", () => {
     const bystander = spawn("sleep", ["60"], { env: { PATH: process.env["PATH"] ?? "" }, stdio: "ignore" });
     try {
       const line = parseCommandLine(`bash -c 'setsid sleep 60 >/dev/null 2>&1 & echo $! > ${pidFile}'`, ".", 30);
-      const result = await runContainerCommand(exec, root, { ...line, env: { [SECRET_LINE_MARKER]: "linux-id", NPM_TOKEN: VALUE } });
+      const result = await runContainerCommand(exec, root, { ...line, env: { [SECRET_LINE_MARKER]: "linux-id", NPM_TOKEN: VALUE } }).catch((caught: Error & { diagnostic?: string }) => {
+        throw new Error(`${caught.message}\n--- why the sweep gave up ---\n${caught.diagnostic ?? "(no diagnostic)"}`, { cause: caught });
+      });
       expect(result.exitCode).toBe(0);
       const pid = Number((await readFile(pidFile, "utf8")).trim());
       // The sweep has already proved no holder is alive when it returns. What is awaited here is the kernel and the daemon's new parent (the reaper) finishing the end of the process: the wait is for that event, with a bound.

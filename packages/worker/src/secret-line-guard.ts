@@ -24,9 +24,12 @@ export const SECRET_LEAK_WORDS = {
 
 /** A project secret was left where the agent can read it. A kind of registry leak: the preparation stops and the workspace is tainted (prepare.ts), with these words. */
 export class ProjectSecretLeakError extends RegistryTokenLeakError {
-  constructor(message: string = SECRET_LEAK_WORDS.file) {
+  /** For whoever reads a log or a test failure, never for a person: why the sweep gave up (pids, process names, states, users; no environment, no value). Bounded. */
+  readonly diagnostic?: string;
+  constructor(message: string = SECRET_LEAK_WORDS.file, diagnostic?: string) {
     super(message);
     this.name = "ProjectSecretLeakError";
+    if (diagnostic !== undefined && diagnostic !== "") this.diagnostic = diagnostic.slice(0, 4_000);
   }
 }
 
@@ -77,14 +80,14 @@ holder_now() {
 strike() {
   if holder_now "$1" && kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null; echo "$1"; fi
 }
-# One look: prints a pid for each holder that was alive (and has been sent KILL), and U for each process of ours whose environ cannot be opened.
+# One look: prints a pid for each holder that was alive (and has been sent KILL), and U:<pid> for each process of ours whose environ cannot be opened.
 look() {
   local d p f line out rc bad errs
   local -a ok=()
   for d in "$proc"/[0-9]*; do
     p=\${d##*/}
     [ "$p" = "$me" ] && continue
-    if { : < "$d/environ"; } 2>/dev/null; then ok[\${#ok[@]}]="$d/environ"; elif [ -O "$d" ]; then echo U; fi
+    if { : < "$d/environ"; } 2>/dev/null; then ok[\${#ok[@]}]="$d/environ"; elif [ -O "$d" ]; then echo "U:$p"; fi
   done
   if [ "$fast" = 1 ] && [ "\${#ok[@]}" -gt 0 ]; then
     out=$(grep -lzxF -- "$want" "\${ok[@]}" 2>&1); rc=$?
@@ -107,7 +110,7 @@ look() {
             "$proc"/[0-9]*/environ)
               errs=$((errs + 1)); d=\${f%/environ}; p=\${d##*/}
               if [ -d "$d" ]; then
-                if { : < "$f"; } 2>/dev/null; then strike "$p"; elif [ -O "$d" ]; then echo U; fi
+                if { : < "$f"; } 2>/dev/null; then strike "$p"; elif [ -O "$d" ]; then echo "U:$p"; fi
               fi;;
             *) bad=1;;
           esac;;
@@ -122,11 +125,53 @@ look() {
     strike "\${p##*/}"
   done
 }
+# Why the sweep gave up, for whoever reads the error (pids, names, states and users of processes; never an environment, never a value).
+describe() {
+  local p=$1 st
+  st=$(grep -E '^(Name|State|PPid|Uid|NSpid):' "$proc/$p/status" 2>/dev/null | tr '\n\t' '  ')
+  echo "pid=$p $st wchan=$(cat "$proc/$p/wchan" 2>/dev/null)"
+}
+giveup() {
+  local reason p d t0 t1 ms
+  if [ -n "$lastU" ]; then reason="own-user process whose environ cannot be opened"
+  elif [ -n "$lastH" ]; then reason="holder still alive after KILL"
+  else reason="no holder and none unreadable in the last look: the looks were too slow (or not enough clean looks fitted)"; fi
+  echo "sweep gave up: $reason; looks=$looks seconds=$((SECONDS - start)) grep-look=$fast clean-in-a-row=$clean"
+  for p in $lastH; do echo "holder: $(describe "$p")"; done
+  for p in $lastU; do echo "unreadable: $(describe "$p")"; done
+  echo "seen as holder in some look:\${seenH:- none}; seen unreadable in some look:\${seenU:- none}"
+  if [ -z "$lastU" ] && [ -z "$lastH" ]; then
+    for d in "$proc"/[0-9]*; do
+      [ "$SECONDS" -gt $((end + 8)) ] && break
+      p=\${d##*/}
+      t0=$(date +%s%N 2>/dev/null)
+      timeout 3 cat "$d/environ" > /dev/null 2>&1
+      t1=$(date +%s%N 2>/dev/null)
+      ms=$(( (t1 - t0) / 1000000 ))
+      [ "$ms" -ge 200 ] 2>/dev/null && echo "slow read (\${ms} ms): $(describe "$p")"
+    done
+  fi
+}
+start=$SECONDS
 end=$((SECONDS + limit))
 clean=0
+looks=0
+lastU=""
+lastH=""
+seenU=""
+seenH=""
 while [ "$SECONDS" -lt "$end" ]; do
   left=0
-  for p in $(look); do left=1; done
+  looks=$((looks + 1))
+  lastU=""
+  lastH=""
+  for p in $(look); do
+    left=1
+    case "$p" in
+      U:*) lastU="$lastU \${p#U:}"; case "$seenU" in *" \${p#U:} "*) ;; *) seenU="$seenU \${p#U:} ";; esac;;
+      *) lastH="$lastH $p"; case "$seenH" in *" $p "*) ;; *) seenH="$seenH $p ";; esac;;
+    esac
+  done
   if [ "$left" = 0 ]; then
     clean=$((clean + 1))
     [ "$clean" -ge 2 ] && exit 0
@@ -135,6 +180,7 @@ while [ "$SECONDS" -lt "$end" ]; do
   fi
   sleep 0.1 2>/dev/null || sleep 1
 done
+giveup
 exit ${SWEEP_LEFT_EXIT}
 `.replaceAll("\\${", "${");
 
@@ -146,10 +192,10 @@ export async function sweepSecretProcesses(exec: ContainerExec, id: string, proc
   let result: Awaited<ReturnType<ContainerExec>>;
   try {
     result = await exec(["bash", "-c", SWEEP_SCRIPT, "bash", id, ...(procRoot === undefined ? [] : [procRoot])], { timeoutMs: SWEEP_TIMEOUT_MS });
-  } catch {
-    throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process);
+  } catch (caught) {
+    throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process, `the sweep could not run: ${caught instanceof Error ? caught.name : "not an error"}`);
   }
-  if (result.exitCode !== 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process);
+  if (result.exitCode !== 0) throw new ProjectSecretLeakError(SECRET_LEAK_WORDS.process, `exit ${String(result.exitCode)}; ${result.stdout.trim()}`);
 }
 
 /** The sweep, for a command that carried the marker (`id` is its value); a command with no marker has nothing to sweep. */
