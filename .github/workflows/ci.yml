@@ -268,6 +268,16 @@ jobs:
           path: ${{ runner.temp }}/build-output.tgz
           retention-days: 1
           if-no-files-found: error
+      # The shared gateway client package (packages/gateway-client) as one tarball with its sha256, for every commit this job builds. The settings service
+      # vendors the tarball of a Code commit and its CI rebuilds it from a public clone at that commit and compares the bytes (packages/gateway-client/README.md).
+      - name: Pack the gateway client
+        run: npm run gateway-client:pack -- --out "$RUNNER_TEMP/gateway-client" --code-sha "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gateway-client
+          path: ${{ runner.temp }}/gateway-client
+          retention-days: 30
+          if-no-files-found: error
 
   # Vitest hands each shard a share of the test files balanced by their recorded run time (tests/support/duration-sequencer.ts, tests/.timings/vitest-durations.json).
   # The shard list comes from the plan: 8 for a FULL run or a change to something shared, 2 for an ordinary pull request.

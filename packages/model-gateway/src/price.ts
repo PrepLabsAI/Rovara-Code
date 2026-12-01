@@ -1,6 +1,7 @@
 import { record, whole } from "./model-gateway-token.js";
 import { RATE_KEYS, CONTEXT_THRESHOLDS, copyRates, maxEffectivePrice, type RateKey } from "./price-tiers.js";
 import { PRICE_MAX } from "./price-constants.js";
+import { validRate } from "@preplabsai/rovara-gateway-client/price-limits";
 import type { MediaRates } from "./media-price.js";
 export interface TokenRates { inputMicrosPerMTok: number; outputMicrosPerMTok: number; cacheReadMicrosPerMTok?: number; cacheWrite5mMicrosPerMTok?: number; cacheWrite1hMicrosPerMTok?: number; cacheWriteMicrosPerMTok?: number }
 export interface Price extends TokenRates {
@@ -24,7 +25,7 @@ export interface PriceSource {
   dearestKnown?(provider: string): number | undefined | Promise<number | undefined>;
 }
 export const UnknownPriceSource: PriceSource = { priceFor: () => undefined };
-export const validRate = (v: unknown, max = PRICE_MAX): v is number => whole(v) && v > 0 && v <= max;
+export { validRate };
 export function validPrice(v: unknown, max = PRICE_MAX): v is Price {
   const p = record(v);
   return p !== undefined && validDerived(p.derived) && validDerived(p.uncertain) && p.estimated !== true && (p.operatorReview === undefined || p.operatorReview === true) && validRate(p.inputMicrosPerMTok, max) && validRate(p.outputMicrosPerMTok, max) && RATE_KEYS.slice(2).every((k) => p[k] === undefined || (whole(p[k]) && p[k] <= max && (k !== "cacheWriteMicrosPerMTok" || p[k] > 0))) && (p.longContext === undefined || (Array.isArray(p.longContext) && p.longContext.length <= CONTEXT_THRESHOLDS.length && p.longContext.every((t: unknown, i: number, all: unknown[]) => {

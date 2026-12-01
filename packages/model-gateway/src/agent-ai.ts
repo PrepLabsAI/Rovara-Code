@@ -229,21 +229,8 @@ export const ROVARA_AI_US_CONVERSE_MODELS = [
   "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
   // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
 ].join(",");
-/**
- * DEC 243: Rovara's AI offers every Claude model Bedrock has in the account, each engine model name (Code's model catalog) on its
- * `us.` system inference profile (US cross-Region routing; data stays in the US). Deployed with `-c rovaraModelGatewayRovaraAi=on`.
- * Every one is priced by the AWS price list's Bedrock rows (normalised to the same name) and limited by its Anthropic row.
- * Haiku 4.5 and Haiku 5.5 work at once; Sonnet 5.5, Opus 5.5 and Fable 5.2 need the account's one-time Marketplace enable first
- * (until then a call is refused, free, as ROVARA_AI_MODEL_NOT_ENABLED).
- */
-export const ROVARA_AI_US_MODELS = [
-  "claude-haiku-4-5=us.anthropic.claude-haiku-4-5-20251001-v1:0",
-  "claude-haiku-4-5-20251001=us.anthropic.claude-haiku-4-5-20251001-v1:0",
-  "claude-haiku-5-5=us.anthropic.claude-haiku-5-5",
-  "claude-sonnet-5-5=us.anthropic.claude-sonnet-5-5",
-  "claude-opus-5-5=us.anthropic.claude-opus-5-5",
-  "claude-fable-5-2=us.anthropic.claude-fable-5-2",
-].join(",");
+// The list itself is in the shared client package (the settings screens read it too); re-exported for the gateway's importers.
+export { ROVARA_AI_US_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 export const ROVARA_AI_MODELS_MAX = 24;
 export const ROVARA_AI_EXEMPT_MAX = 10;
 

@@ -2,8 +2,9 @@
 export const CAUTION_FACTOR = 1.5;
 /** R3a fallback, only when there are no usable known provider rates. */
 export const FLAT_CEILING_MICROS_PER_MTOK = 100_000_000;
-/** Two-rate money seam accepts at most $1,000 per million tokens. */
-export const PRICE_MAX = 1_000_000_000;
+// PRICE_MAX (the most a rate may be) is defined in the shared client package; re-exported here for the price code.
+import { PRICE_MAX } from "@preplabsai/rovara-gateway-client/price-limits";
+export { PRICE_MAX };
 /** Daily prices, hourly retry, and three-day stale alarm (alarm wiring is a later lane). */
 export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const RETRY_MS = 60 * 60 * 1000;

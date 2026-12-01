@@ -21,12 +21,14 @@ const DIGEST_PIN = /^FROM public\.ecr\.aws\/docker\/library\/node:22\.\d+\.\d+-b
 function fakeTree(name: string): string {
   const tree = join(scratch, name);
   for (const file of listContextFiles(root)) {
-    if (file.startsWith("packages/model-gateway/src/")) continue;
+    if (file.startsWith("packages/model-gateway/src/") || file.startsWith("packages/gateway-client/src/")) continue;
     mkdirSync(join(tree, file, ".."), { recursive: true });
     cpSync(join(root, file), join(tree, file));
   }
   mkdirSync(join(tree, "packages/model-gateway/src"), { recursive: true });
   writeFileSync(join(tree, "packages/model-gateway/src/index.ts"), "export const x = 1;\n");
+  mkdirSync(join(tree, "packages/gateway-client/src"), { recursive: true });
+  writeFileSync(join(tree, "packages/gateway-client/src/product-keys.ts"), "export const y = 1;\n");
   return tree;
 }
 
@@ -36,7 +38,7 @@ describe("the model gateway image context", () => {
     expect(files.length).toBeLessThanOrEqual(MAX_CONTEXT_FILES);
     expect(new Set(files).size).toBe(files.length);
     for (const file of files) {
-      const allowed = file === "tsconfig.base.json" || file === GATEWAY_IMAGE_DOCKERFILE || file.startsWith("environments/model-gateway/toolchain/") || file === "packages/model-gateway/package.json" || file === "packages/model-gateway/tsconfig.json" || (file.startsWith("packages/model-gateway/src/") && file.endsWith(".ts") && !file.endsWith(".test.ts"));
+      const allowed = file === "tsconfig.base.json" || file === GATEWAY_IMAGE_DOCKERFILE || file.startsWith("environments/model-gateway/toolchain/") || file === "packages/model-gateway/package.json" || file === "packages/model-gateway/tsconfig.json" || file === "packages/gateway-client/package.json" || file === "packages/gateway-client/tsconfig.json" || ((file.startsWith("packages/model-gateway/src/") || file.startsWith("packages/gateway-client/src/")) && file.endsWith(".ts") && !file.endsWith(".test.ts"));
       expect(allowed, file).toBe(true);
       expect(file).not.toMatch(/(^|\/)(\.env|node_modules|dist)(\/|$)|\.tsbuildinfo$|\.pem$|\.key$/u);
     }
@@ -80,6 +82,10 @@ describe("the model gateway image context", () => {
     symlinkSync("/etc/hosts", join(linked, "packages/model-gateway/src/link.ts"));
     expect(() => listContextFiles(linked)).toThrow(/symbolic link/u);
 
+    const clientLinked = fakeTree("client-linked");
+    symlinkSync("/etc/hosts", join(clientLinked, "packages/gateway-client/src/link.ts"));
+    expect(() => listContextFiles(clientLinked)).toThrow(/symbolic link/u);
+
     const stray = fakeTree("stray");
     writeFileSync(join(stray, "packages/model-gateway/src/.env"), "KEY=value\n");
     expect(() => listContextFiles(stray)).toThrow(/not TypeScript/u);
@@ -107,9 +113,13 @@ describe("the model gateway image context", () => {
     mkdirSync(join(out, "node_modules/@types"), { recursive: true });
     symlinkSync(join(root, "node_modules/@types/node"), join(out, "node_modules/@types/node"));
     symlinkSync(join(root, "node_modules/undici-types"), join(out, "node_modules/undici-types"));
+    // The Dockerfile links the shared client package where npm would put a workspace package; the context holds its source, built first as the gateway's project reference.
+    mkdirSync(join(out, "node_modules/@preplabsai"), { recursive: true });
+    symlinkSync("../../packages/gateway-client", join(out, "node_modules/@preplabsai/rovara-gateway-client"));
     const second = spawnSync(process.execPath, [tsc, "-b", "packages/model-gateway", "--pretty", "false"], { cwd: out, encoding: "utf8" });
     expect(second.status, second.stdout + second.stderr).toBe(0);
     expect(existsSync(join(out, "packages/model-gateway/dist/index.js"))).toBe(true);
+    expect(existsSync(join(out, "packages/gateway-client/dist/product-keys.js"))).toBe(true);
     // The process entry the Dockerfile's CMD and `test -f` name is real, and compiles to exactly that path.
     expect(entryPresent(root)).toBe(true);
     expect(existsSync(join(out, GATEWAY_IMAGE_ENTRY))).toBe(true);
@@ -158,13 +168,22 @@ describe("the model gateway Dockerfile", () => {
 
   it("copies only the gateway package output and holds no secret, key or build argument", () => {
     const copies = instructions.filter((line) => line.startsWith("COPY "));
-    for (const line of copies) expect(line, line).toMatch(/environments\/model-gateway\/toolchain|tsconfig\.base\.json|packages\/model-gateway|--from=build \/build\/packages\/model-gateway/u);
+    for (const line of copies) expect(line, line).toMatch(/environments\/model-gateway\/toolchain|tsconfig\.base\.json|packages\/(model-gateway|gateway-client)|--from=build \/build\/packages\/(model-gateway|gateway-client)/u);
     expect(instructions.some((line) => line.startsWith("ARG "))).toBe(false);
     expect(instructions.some((line) => line.startsWith("ADD "))).toBe(false);
     const environment = instructions.filter((line) => /^ENV |^\s+\w+=/u.test(line)).join("\n");
     expect(environment).not.toMatch(/KEY|SECRET|TOKEN|PASSWORD|ANTHROPIC/iu);
     expect(dockerfile).not.toMatch(/sk-ant-|AKIA[0-9A-Z]{16}|-----BEGIN|--mount=type=secret|\.npmrc/u);
     expect(dockerfile).not.toMatch(/node_modules\/\.bin\/tsc -b packages\/(?!model-gateway)/u);
+  });
+
+  it("builds the shared client package with the gateway and gives the image's Node the package where its lookup finds it", () => {
+    const text = instructions.join("\n");
+    expect(text).toContain("COPY packages/gateway-client packages/gateway-client");
+    expect(text).toContain("ln -s ../../packages/gateway-client node_modules/@preplabsai/rovara-gateway-client");
+    expect(text).toContain("test -f packages/gateway-client/dist/product-keys.js");
+    expect(text).toContain("COPY --from=build /build/packages/gateway-client/package.json ./node_modules/@preplabsai/rovara-gateway-client/package.json");
+    expect(text).toContain("COPY --from=build /build/packages/gateway-client/dist ./node_modules/@preplabsai/rovara-gateway-client/dist");
   });
 
   it("builds the entry in the build stage and fails the build without it", () => {

@@ -4,10 +4,9 @@
 // other companies' connects need. The service call is signed with a KMS-style MAC; here an HMAC stands in for KMS.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import {
-  answerBedrockCheck, BEDROCK_CHECK_COMPANY_PER_MINUTE, BEDROCK_CHECK_PATH, gatewayBedrockCheck, SERVICE_CALL_AT_HEADER, SERVICE_CALL_MAC_HEADER, serviceCallMessage,
-  type BedrockServiceOptions, type MacSigner, type MacVerifier,
-} from "../../packages/model-gateway/src/service-call.js";
+import { answerBedrockCheck, BEDROCK_CHECK_COMPANY_PER_MINUTE, type BedrockServiceOptions } from "../../packages/model-gateway/src/service-call.js";
+import { gatewayBedrockCheck } from "@preplabsai/rovara-gateway-client/service-call-client";
+import { BEDROCK_CHECK_PATH, SERVICE_CALL_AT_HEADER, SERVICE_CALL_MAC_HEADER, serviceCallMessage, type MacSigner, type MacVerifier } from "@preplabsai/rovara-gateway-client/service-call-wire";
 import { bedrockConnectionIds, type BedrockConnection } from "../../packages/model-gateway/src/bedrock-byo.js";
 
 const ISS = "https://code.example.test/v1/auth";

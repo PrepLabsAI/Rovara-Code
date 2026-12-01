@@ -19,6 +19,7 @@ import type { ClientRequest } from "node:http";
 import { signRequest, type AwsCredentials, type CredentialSource } from "./aws.js";
 import { COMPANY, whole } from "./model-gateway-token.js";
 import type { ProductKeyRow } from "./product-seal.js";
+import type { ProbeResult } from "@preplabsai/rovara-gateway-client/probe-results";
 import { GOOGLE_TOKEN_URI, type VertexCredential } from "./product-vertex-credential.js";
 
 export const VERTEX_TOKEN_MARGIN_MS = 5 * 60_000;
@@ -67,7 +68,7 @@ export function createTokenHttp(request?: typeof https.request): TokenHttp {
 }
 
 export type MintResult = { ok: true; token: string; expiresAt: number } | { ok: false; reason: "refused" | "unavailable" };
-export type ProbeResult = "ok" | "too_open" | "refused" | "unavailable";
+export type { ProbeResult };
 /** What the route needs (VertexTokens implements it). */
 export interface VertexTokenSource {
   token(row: ProductKeyRow, credential: VertexCredential, signal?: AbortSignal): Promise<MintResult>;

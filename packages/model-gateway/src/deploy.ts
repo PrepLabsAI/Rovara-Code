@@ -137,7 +137,7 @@ export const GATEWAY_PORT = 8080;
  * Only the markers table expires rows (the per-company in-flight marker, ADDENDUM-3 item 3, and the ended-task list); the
  * meter (spend, holds) and the ledger (per-call records, the estimated-call ledger) are kept with no expiry (DEC 222).
  */
-export const GATEWAY_COMPANY_KEY_PREFIX = "CO#";
+export { GATEWAY_COMPANY_KEY_PREFIX } from "@preplabsai/rovara-gateway-client/dynamo-product-keys";
 export const GATEWAY_TABLE_KEYS = { partitionKey: "pk", sortKey: "sk" } as const;
 export const GATEWAY_MARKERS_TTL_ATTRIBUTE = "expiresAt";
 
