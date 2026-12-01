@@ -409,7 +409,7 @@ se_probe() {
     rm -f "$directory/resolv.conf"; rmdir "$directory"; return 1
   fi
   timeout --foreground --kill-after=10s "$(try_seconds 60)s" docker run --rm --network "$SE_INNER_NET" --mount "type=bind,src=$directory/resolv.conf,dst=/etc/resolv.conf,readonly" --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
-    --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$SE_PROBE" "$SE_INNER_IP" >/dev/null
+    --entrypoint "$SE_NODE" "$AGENTX_WORKER_IMAGE" -e "$SE_PROBE" "$SE_INNER_IP" >&2
   status=$?
   rm -f "$directory/resolv.conf"; rmdir "$directory"
   return "$status"
@@ -485,7 +485,7 @@ sandbox_egress_main() {
   BOOT_STEP="check the sandbox egress gateway"
   se_gateway_running || fail "the sandbox egress gateway is not running on its two networks"
   se_restore_ports || fail "could not set and verify sandbox bridge port isolation"
-  se_probe || fail "the sandbox egress gateway did not pass its checks (a registry name must be refused and a raw address unreachable from a sandbox)"
+  se_probe || fail "the sandbox egress gateway did not pass its checks (two allowed names, one behind a CDN alias, must resolve through it, a registry name must be refused and a raw address unreachable from a sandbox; the probe line above says which failed)"
   BOOT_STEP="check the Docker daemon proxy"
   se_proxy_probe || fail "the sandbox egress gateway's daemon proxy did not answer, or did not refuse a raw address, an S3 bucket and a port other than 443"
   BOOT_STEP="hand the worker its sandbox network"

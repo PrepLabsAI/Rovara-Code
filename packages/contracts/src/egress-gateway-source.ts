@@ -37,7 +37,7 @@ const dns = require("dns");
 const os = require("os");
 
 const config = JSON.parse(process.env.ROVARA_GW_CONFIG || "{}");
-const LIMITS = Object.assign({ maxConnections: 1024, idleMs: 600000, connectMs: 15000, helloMs: 10000, maxBodyBytes: 16777216, refusedMax: 64, refusedIdleMs: 5000 }, config.limits || {});
+const LIMITS = Object.assign({ maxConnections: 1024, idleMs: 600000, connectMs: 15000, helloMs: 10000, maxBodyBytes: 16777216, refusedMax: 64, refusedIdleMs: 5000, lookupsMax: 256 }, config.limits || {});
 const ALLOWED = (config.allowed || []).map(function (entry) { return String(entry).toLowerCase(); });
 // Names the SANDBOX network may not reach even when they are on the list (the model hosts: a product's model call goes through the model bridge with the user's own key, never straight out). The worker's network ignores it.
 const SANDBOX_DENIED = (config.sandboxDenied || []).map(function (entry) { return String(entry).toLowerCase(); });
@@ -92,7 +92,7 @@ const HOST_RESOLVERS = HOST_MODE && Array.isArray(config.hostResolvers) ? config
   if (QUIET && entry && typeof entry === "object" && typeof entry.address === "string" && typeof entry.port === "number") return { address: entry.address, port: entry.port };
   return undefined;
 }).filter(function (entry) { return entry !== undefined; }) : [];
-const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600 };
+const LOG_BUDGETS = { ordinary: 40, refused: 200, metadata: 100, allowed: 600, cap: 5 };
 const LOG_WINDOW_MS = 60000;
 const logState = {};
 function emitLine(line) {
@@ -365,13 +365,26 @@ function answerFor(message, localIp, role, resolutionFailed) {
   return Buffer.concat([header, echoed, body]);
 }
 // Host mode asks the host resolver first: a name it cannot answer with public addresses (the DNS firewall's NXDOMAIN, a private address, a timeout) is NXDOMAIN here, so the sandbox sees the same list the host's resolver enforces.
+// INFRA-BETA-1130 (review 2): at most LIMITS.lookupsMax upstream lookups at once (each holds a socket for up to a few seconds); past it a question is answered SERVFAIL at once, so a flood of names cannot use up the gateway.
+let lookupsInFlight = 0;
+function serverFailure(message, question) {
+  const header = Buffer.from(message.subarray(0, 12));
+  header.writeUInt16BE(0x8000 | (question.opcode << 11) | (question.recursion ? 0x0100 : 0) | 0x0080 | 2, 2);
+  header.writeUInt16BE(1, 4);
+  header.writeUInt16BE(0, 6);
+  header.writeUInt16BE(0, 8);
+  header.writeUInt16BE(0, 10);
+  return Buffer.concat([header, message.subarray(12, question.end)]);
+}
 async function answerChecked(message, localIp, role) {
   if (!HOST_MODE) return answerFor(message, localIp, role);
   const question = parseQuestion(message);
   if (question === undefined) return undefined;
   let failed = false;
   if (question.opcode === 0 && hostAllowed(question.name, role)) {
-    try { await resolvePublic(question.name, routeOf(question.name, role)); } catch (error) { failed = true; }
+    if (lookupsInFlight >= LIMITS.lookupsMax) { log("dns_busy", { host: question.name }, "cap"); return serverFailure(message, question); }
+    lookupsInFlight += 1;
+    try { await resolvePublic(question.name, routeOf(question.name, role)); } catch (error) { failed = true; } finally { lookupsInFlight -= 1; }
   }
   return answerFor(message, localIp, role, failed);
 }
@@ -1006,18 +1019,20 @@ function startIngress(ip) {
 }
 
 // The other ports a client commonly dials (ssh, databases, mail): nothing is forwarded, and a connection is answered with one line of words and closed, so the client says why instead of hanging. Sandbox network only.
-// INFRA-BETA-1130: bounded. At most LIMITS.refusedMax of these connections are open at once over all the ports (past it a new one is closed at once, no words), and each is closed for good LIMITS.refusedIdleMs after the words
-// (a client that never closes its side cannot hold a socket).
+// INFRA-BETA-1130: bounded. At most LIMITS.refusedMax of these connections are open at once over all the ports (past it a new one is closed at once, no words, logged under its own small budget so a flood cannot hide
+// other refusals), and each is closed LIMITS.refusedIdleMs after it was accepted, whatever the client sends or does not send.
 let refusedOpen = 0;
 function startRefusedPorts(ip, cidr) {
   return REFUSED_PORTS.map(function (port) {
     const server = net.createServer(function (socket) {
       socket.on("error", function () {});
       if (!peerIn(socket.remoteAddress, cidr)) return socket.destroy();
-      if (refusedOpen >= LIMITS.refusedMax) { log("refused", { port: port, reason: "port_cap" }, "refused"); return socket.destroy(); }
+      if (refusedOpen >= LIMITS.refusedMax) { log("refused", { port: port, reason: "port_cap" }, "cap"); return socket.destroy(); }
       refusedOpen += 1;
-      socket.once("close", function () { refusedOpen -= 1; });
-      socket.setTimeout(LIMITS.refusedIdleMs, function () { socket.destroy(); });
+      // An absolute deadline from accept (review: an idle limit is reset by every byte, so a trickling client could hold a slot): whatever the client sends is read and dropped, and the socket is gone at the deadline.
+      const deadline = setTimeout(function () { socket.destroy(); }, LIMITS.refusedIdleMs);
+      socket.once("close", function () { clearTimeout(deadline); refusedOpen -= 1; });
+      socket.on("data", function () {});
       stats.webRefused += 1;
       log("refused", { port: port, reason: "port" }, "refused");
       socket.end(PORT_WORDS + "\r\n");

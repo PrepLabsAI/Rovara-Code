@@ -412,6 +412,43 @@ describe("the host route asks the host's resolvers with the program's own DNS cl
     expect(vpc.asked).toEqual(["pypi.org"]);
   });
 
+  it("review 7: through the host resolvers, an alias to a metadata name and an answer in a private range are refused", async () => {
+    hostResolver({});
+    const vpc = await vpcResolver({ "meta-alias.example.com": { cname: "metadata.google.internal" }, "metadata.google.internal": { a: ["169.254.169.254"] }, "inside.example.com": { a: ["10.42.7.7"] } });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: [{ address: vpc.address, port: vpc.port }] }));
+    expect(await rcodeOf(udp, "meta-alias.example.com")).toBe(3);
+    expect(await rcodeOf(udp, "inside.example.com")).toBe(3);
+  });
+
+  it("review 7: a running gateway keeps only plain, non-loopback IPv4 entries of hostResolvers (behaviour, not text)", async () => {
+    // Library mode honours the object form; the string form is what a running gateway gets. Loopback and non-addresses are dropped: with none left, the host route is getaddrinfo (asked here).
+    const asked = hostResolver({ "pypi.org": ["151.101.0.223"] });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: ["127.0.0.53", "not-an-address", "10.1.2.3.4"] }));
+    expect(await rcodeOf(udp, "pypi.org")).toBe(0);
+    expect(asked).toEqual(["pypi.org"]);
+  });
+
+  it("review 2: past the cap of upstream lookups in flight, a question is answered SERVFAIL at once", async () => {
+    hostResolver({});
+    const vpc = await vpcResolver({}, true);
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, { phase: "restricted", hosts: [] });
+    const { udp } = await startHost(baseConfig(file, { hostResolvers: [{ address: vpc.address, port: vpc.port }], limits: { lookupsMax: 1 } }));
+    const slow = ask(udp, query("first.example.com"));
+    await settle(50);
+    const busy = await ask(udp, query("second.example.com"));
+    expect(busy).toBeDefined();
+    expect(rcode(busy!)).toBe(2);
+    await slow;
+  });
+
   it("an address in hostResolvers must be a plain IPv4 address that is not loopback (a running gateway; only a library test names a port)", async () => {
     const source = EGRESS_GATEWAY_SOURCE;
     expect(source).toContain('IPV4.test(entry) && entry.indexOf("127.") !== 0) return { address: entry, port: 53 }');
@@ -700,6 +737,33 @@ describe("AI providers are refused in every phase, with a reason (owner Q2), and
     // After the idle limit the gateway has closed its side of the two held ones, so the cap is free again although the clients never closed.
     await settle(700);
     expect(await words()).toContain("Blocked by Rovara");
+  });
+
+  it("review 1: the close is an absolute deadline from accept: a client that keeps sending bytes is still closed, and the cap frees", async () => {
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const free = await new Promise<number>((resolve) => { const probe = createNetServer().listen(0, "127.0.0.1", () => { const port = (probe.address() as AddressInfo).port; probe.close(() => { resolve(port); }); }); });
+    const gateway = await load(baseConfig(file, { limits: { refusedMax: 1, refusedIdleMs: 300 } }), { ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }), ROVARA_GW_REFUSED_PORTS: JSON.stringify([free]) });
+    const started = gateway.main() as Array<Started & { refused: Server[] }>;
+    cleanup.push(async () => { const one = started[0]!; one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); for (const server of one.refused) server.close(); });
+    const opened = Date.now();
+    const closedAfter = await new Promise<number>((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: free, allowHalfOpen: true });
+      const trickle = setInterval(() => { if (!socket.destroyed) socket.write("x"); }, 100);
+      socket.on("error", () => undefined);
+      socket.on("close", () => { clearInterval(trickle); resolve(Date.now() - opened); });
+      setTimeout(() => { clearInterval(trickle); socket.destroy(); }, 3000).unref();
+    });
+    expect(closedAfter).toBeLessThan(1500);
+    const next = await new Promise<string>((resolve) => {
+      const socket = netConnect({ host: "127.0.0.1", port: free });
+      let got = "";
+      socket.on("data", (chunk) => { got += chunk.toString("latin1"); });
+      socket.on("error", () => undefined);
+      socket.on("close", () => { resolve(got); });
+    });
+    expect(next).toContain("Blocked by Rovara");
   });
 });
 
