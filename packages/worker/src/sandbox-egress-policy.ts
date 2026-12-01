@@ -83,7 +83,11 @@ export class EgressPolicyKeeper {
   private readonly onDiagnostic: (event: string) => void;
   private readonly timer: { start(run: () => void, milliseconds: number): () => void };
   private stopHeartbeat: (() => void) | undefined;
-  private readonly owners = new Map<string, readonly string[]>();
+  /** The operation ids of the invocations running now (a container labelled with one of them is the run's own). The workspace id is NOT here: a sandbox of an earlier invocation of this workspace carries it too (round 4, N1). */
+  private readonly owners = new Map<string, string>();
+  /** Containers the Get ready session itself made (seen while it was open, even after an invocation ended), so a dev container made by its first invocation is still its own in its second (round 4, N2). Cleared by any restricted invocation and by another workspace. */
+  private readonly knownOwn = new Set<string>();
+  private sessionWorkspace: string | undefined;
   /** When the machine first wanted to be open (an open invocation began): what the guard measures "created before" against; cleared when no open invocation runs. */
   private intentSince: number | undefined;
   private readonly sandboxMembers: () => Promise<readonly SandboxMember[]>;
@@ -149,11 +153,27 @@ export class EgressPolicyKeeper {
   private async foreignOnSandboxNetwork(): Promise<boolean> {
     let members: readonly SandboxMember[];
     try { members = await this.sandboxMembers(); } catch { this.onDiagnostic("egress.policy.sandbox_network_unreadable"); return true; }
-    const since = this.intentSince ?? this.now();
-    const ids = [...this.owners.values()].flat();
-    const foreign = members.filter((member) => member.name !== EGRESS_GATEWAY_CONTAINER && !(member.task !== "" && ids.some((id) => member.task.includes(id))) && !(member.createdMs !== undefined && member.createdMs >= since));
+    const foreign = members.filter((member) => !this.isOwn(member));
     if (foreign.length > 0) this.onDiagnostic("egress.policy.open_refused_foreign_container");
+    else members.forEach((member) => { if (member.name !== EGRESS_GATEWAY_CONTAINER) this.knownOwn.add(member.id); });
     return foreign.length > 0;
+  }
+
+  /**
+   * Whether a container on the sandbox network is the Get ready run's own: the gateway; one the session already made (`knownOwn`); one labelled with the operation id of an invocation that is running (the workspace id does not count: an earlier
+   * invocation's sandbox carries it); or one created after the machine first wanted to open. A label on a container made before that moment proves nothing, so a label is checked together with the creation time when there is one.
+   */
+  private isOwn(member: SandboxMember): boolean {
+    if (member.name === EGRESS_GATEWAY_CONTAINER || this.knownOwn.has(member.id)) return true;
+    const since = this.intentSince ?? this.now();
+    const created = member.createdMs !== undefined && member.createdMs >= since;
+    const labelled = member.task !== "" && [...this.owners.keys()].some((operation) => member.task.includes(operation));
+    return created || (labelled && member.createdMs === undefined);
+  }
+
+  /** At the end of an open invocation: the containers that are its own now are remembered for the session's next invocation (N2). Best effort: a Docker answer that does not come only means the next invocation starts without them. */
+  private async rememberOwn(): Promise<void> {
+    try { for (const member of await this.sandboxMembers()) if (this.isOwn(member) && member.name !== EGRESS_GATEWAY_CONTAINER) this.knownOwn.add(member.id); } catch { /* the guard of the next invocation decides on what it sees */ }
   }
 
   /**
@@ -176,7 +196,17 @@ export class EgressPolicyKeeper {
     if (!this.enabled || !POLICY_KINDS.has(invocation.kind)) return async () => undefined;
     const id = invocation.operationId;
     this.active.set(id, egressPolicyOf(invocation));
-    this.owners.set(id, invocation.workspaceId === undefined ? [id] : [id, invocation.workspaceId]);
+    this.owners.set(id, id);
+    const mine = this.active.get(id)!;
+    if (mine.phase === "open") {
+      // Another workspace's Get ready starts from nothing. (Same workspace: the session goes on.)
+      if (this.sessionWorkspace !== invocation.workspaceId) this.knownOwn.clear();
+      this.sessionWorkspace = invocation.workspaceId;
+    } else {
+      // A restricted invocation may leave anything on the network: nothing is remembered across it.
+      this.knownOwn.clear();
+      this.sessionWorkspace = undefined;
+    }
     try {
       await this.apply();
     } catch {
@@ -186,6 +216,7 @@ export class EgressPolicyKeeper {
       throw agentXError("RUNTIME_UNAVAILABLE", EGRESS_POLICY_WRITE_FAILED);
     }
     return async () => {
+      if (this.active.get(id)?.phase === "open") await this.rememberOwn();
       this.owners.delete(id);
       if (!this.active.delete(id)) return;
       await this.apply().catch(() => { this.onDiagnostic("egress.policy.release_failed"); });
@@ -197,6 +228,8 @@ export class EgressPolicyKeeper {
     if (!this.enabled) return "skipped";
     this.active.clear();
     this.owners.clear();
+    this.knownOwn.clear();
+    this.sessionWorkspace = undefined;
     try {
       await this.apply();
       return "reset";

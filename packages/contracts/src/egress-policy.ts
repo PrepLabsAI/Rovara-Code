@@ -235,7 +235,7 @@ export function projectCovers(hosts: readonly string[], host: string): boolean {
 }
 
 /** Why a name is refused to a sandbox: fixed words, never the repository's or the person's text. The gateway shows them where it can speak (an HTTP refusal body on port 80, the text a refused port answers with) and logs the code everywhere. */
-export const EGRESS_REFUSALS = ["not_a_name", "metadata", "ai_provider", "company_gateway", "registry", "s3"] as const;
+export const EGRESS_REFUSALS = ["not_a_name", "metadata", "ai_provider", "company_gateway", "registry", "s3", "private_address", "blocked_name", "upstream"] as const;
 export type EgressRefusal = (typeof EGRESS_REFUSALS)[number];
 export const EGRESS_REFUSAL_WORDS: Record<EgressRefusal, string> = {
   not_a_name: "Blocked by Rovara: this is not a web address Rovara can reach.",
@@ -244,6 +244,9 @@ export const EGRESS_REFUSAL_WORDS: Record<EgressRefusal, string> = {
   company_gateway: "Blocked by Rovara: the company's own AI gateway cannot be reached from this machine. Model calls go through Rovara's own AI route.",
   registry: "Blocked by Rovara: image registries cannot be reached from this machine.",
   s3: "Blocked by Rovara: this storage address is not on the project's allowed addresses.",
+  private_address: "Blocked by Rovara: this name points at a private or reserved address.",
+  blocked_name: "Blocked by Rovara: this name is an alias for an address that cannot be reached from this machine.",
+  upstream: "Blocked by Rovara: this name could not be looked up.",
 };
 /** Only web traffic (80 and 443) is forwarded in any phase. The gateway also LISTENS on these common other ports of its sandbox address and answers a connection with EGRESS_PORT_WORDS and a close, so a client that dials one says why instead of hanging. */
 export const EGRESS_REFUSED_PORTS: readonly number[] = [21, 22, 23, 25, 110, 143, 465, 587, 993, 995, 1433, 3306, 5432, 5672, 6379, 8080, 8443, 9092, 9200, 11211, 27017];

@@ -724,3 +724,54 @@ describe("the open phase's destinations are logged, and a flood of one kind of l
     expect(gateway.testLines.filter((line) => line["event"] === "log_dropped").map((line) => line["dropped"])).toEqual([50, 5]);
   });
 });
+
+describe("round 4 (N4): a metadata hit is logged under the metadata budget whichever way it was reached, and a resolver that is not there is skipped for a minute", () => {
+  function helloFor(servername: string): Promise<Buffer> {
+    return new Promise((resolve) => {
+      const server = createNetServer((socket) => { socket.once("data", (data) => { resolve(data); socket.destroy(); server.close(); }); }).listen(0, "127.0.0.1", () => {
+        const client = tlsConnect({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, rejectUnauthorized: false, servername });
+        client.on("error", () => undefined);
+      });
+    });
+  }
+  it("a name that resolves to a metadata address, an alias for a metadata name and an alias for an AI host are refused with their own reasons; only the first two are the metadata budget's", async () => {
+    hostResolver({});
+    await openResolver({
+      "via-address.example.com": { a: ["169.254.169.254"] },
+      "via-alias.example.com": { cname: "metadata.google.internal" },
+      "metadata.google.internal": { a: ["198.51.101.50"] },
+      "via-ai.example.com": { cname: "api.openai.com" },
+      "api.openai.com": { a: ["104.18.1.1"] },
+      "to-private.example.com": { a: ["10.1.2.3"] },
+    });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const gateway = await load(baseConfig(file), { ROVARA_GW_TEST_LOG: "1", ROVARA_GW_TEST_ADDRESSES: JSON.stringify({ worker: [], sandbox: ["127.0.0.1"], external: ["10.9.9.2"] }) });
+    const started = gateway.main();
+    const one = started[0]!;
+    cleanup.push(async () => { one.dns.udp.close(); one.dns.tcp.close(); one.tls.close(); one.plain.close(); });
+    const tls = await new Promise<number>((resolve) => { const done = (): void => resolve((one.tls.address() as AddressInfo).port); if (one.tls.listening) done(); else one.tls.once("listening", done); });
+    for (const name of ["via-address.example.com", "via-alias.example.com", "via-ai.example.com", "to-private.example.com"]) {
+      const hello = await helloFor(name);
+      await new Promise<void>((resolve) => { const socket = netConnect({ host: "127.0.0.1", port: tls }, () => socket.write(hello)); socket.on("error", () => undefined); socket.on("close", () => { resolve(); }); setTimeout(() => { socket.destroy(); resolve(); }, 1500); });
+    }
+    const reasons = Object.fromEntries(gateway.testLines.filter((line) => line["event"] === "refused").map((line) => [String(line["host"]), String(line["reason"])]));
+    expect(reasons).toEqual({ "via-address.example.com": "metadata", "via-alias.example.com": "metadata", "via-ai.example.com": "blocked_name", "to-private.example.com": "private_address" });
+  });
+
+  it("a resolver that never answers costs one wait, then the lookup goes straight to the host's resolver for a minute", async () => {
+    const free = await new Promise<number>((resolve) => { const probe = createSocket("udp4"); probe.bind(0, "127.0.0.1", () => { const port = probe.address().port; probe.close(() => { resolve(port); }); }); });
+    hostResolver({ "a.example.com": ["93.184.216.34"], "b.example.com": ["93.184.216.35"] });
+    const directory = await folder();
+    const file = join(directory, "egress-policy.json");
+    writePolicy(file, OPEN);
+    const gateway = await load(baseConfig(file, { resolvers: [{ address: "127.0.0.1", port: free }] }));
+    const started = Date.now();
+    expect(await gateway.resolvePublic("a.example.com", "gate")).toEqual(["93.184.216.34"]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2500);
+    const second = Date.now();
+    expect(await gateway.resolvePublic("b.example.com", "gate")).toEqual(["93.184.216.35"]);
+    expect(Date.now() - second).toBeLessThan(500);
+  }, 15000);
+});

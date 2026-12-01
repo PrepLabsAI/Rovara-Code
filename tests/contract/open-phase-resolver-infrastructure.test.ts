@@ -70,13 +70,19 @@ describe.each([["a named environment", "named"], ["the legacy install, with its 
     expect(ips).toEqual([...EGRESS_RESOLVER_ADDRESSES]);
   });
 
-  it("takes DNS (53, UDP and TCP) only from the workers' subnets, and from nothing else", () => {
+  it("takes DNS (53, UDP and TCP) only from the worker SECURITY GROUP (not from subnets), and from nothing else", () => {
     const groups = ofType(resources, "AWS::EC2::SecurityGroup").filter(([, resource]) => String(resource.Properties.GroupName).includes("open-phase-resolver"));
     expect(groups.length).toBe(1);
-    const ingress = groups[0]![1].Properties.SecurityGroupIngress as Array<Record<string, unknown>>;
-    expect(ingress.every((rule) => rule.FromPort === 53 && rule.ToPort === 53 && ["udp", "tcp"].includes(String(rule.IpProtocol)))).toBe(true);
-    expect([...new Set(ingress.map((rule) => rule.CidrIp))].sort()).toEqual(["10.42.128.0/20", "10.42.144.0/20"]);
-    expect(ingress.length).toBe(4);
+    const [groupId, group] = groups[0]!;
+    expect(group.Properties.SecurityGroupIngress).toBeUndefined();
+    const ingress = ofType(resources, "AWS::EC2::SecurityGroupIngress").filter(([, resource]) => JSON.stringify(resource.Properties.GroupId).includes(groupId)).map(([, resource]) => resource.Properties);
+    expect(ingress.map((rule) => `${String(rule.IpProtocol)} ${String(rule.FromPort)}-${String(rule.ToPort)}`).sort()).toEqual(["tcp 53-53", "udp 53-53"]);
+    for (const rule of ingress) {
+      expect(rule.CidrIp).toBeUndefined();
+      expect(JSON.stringify(rule.SourceSecurityGroupId)).toContain("WorkerSecurityGroup");
+    }
+    // Added after the peering exists.
+    for (const [, resource] of ofType(resources, "AWS::EC2::SecurityGroupIngress")) if (JSON.stringify(resource.Properties.GroupId).includes(groupId)) expect(JSON.stringify((resource as { DependsOn?: unknown }).DependsOn)).toContain("Peering");
   });
 
   it("has NO DNS firewall association on the resolver VPC (that is the point), and leaves the install's firewall association as it was", () => {
@@ -108,18 +114,47 @@ describe("the workers' side", () => {
     expect(egressRules(foundationOf("named", false)).filter((rule) => cidrOf(rule.CidrIp).startsWith("10.43."))).toEqual([]);
   });
 
-  it("no other security group of the foundation has an egress rule that reaches the resolver VPC, and the one rule group association is still the install's own", () => {
+  /** Whether an IPv4 CIDR contains an address. */
+  const covers = (cidr: string, address: string): boolean => {
+    const [base, bits] = cidr.split("/");
+    if (base === undefined || bits === undefined) return false;
+    const number = (text: string): number => text.split(".").reduce((total, part) => total * 256 + Number(part), 0);
+    const size = 2 ** (32 - Number(bits));
+    return Math.floor(number(base) / size) === Math.floor(number(address) / size);
+  };
+  /** An egress rule that could carry DNS to a resolver address: its range covers the address and its ports and protocol include 53 (all protocols, or udp/tcp ranges around 53). */
+  const reachesResolver = (rule: Record<string, unknown>): boolean => {
+    const cidr = cidrOf(rule.CidrIp);
+    if (cidr === "" || !EGRESS_RESOLVER_ADDRESSES.some((address) => covers(cidr, address))) return false;
+    const protocol = String(rule.IpProtocol);
+    if (protocol === "-1") return true;
+    return ["tcp", "udp", "6", "17"].includes(protocol) && Number(rule.FromPort ?? 0) <= 53 && Number(rule.ToPort ?? 65535) >= 53;
+  };
+
+  it("no security group of the foundation has an egress rule that could carry DNS to the resolver addresses, except the worker group's own four /32 rules (a wide rule, even 0.0.0.0/0 on every port, is caught)", () => {
     const resources = foundationOf("named", true);
+    const offenders: string[] = [];
     for (const [id, resource] of ofType(resources, "AWS::EC2::SecurityGroup")) {
-      const egress = (resource.Properties.SecurityGroupEgress ?? []) as Array<Record<string, unknown>>;
-      for (const rule of egress) expect(cidrOf(rule.CidrIp), id).not.toMatch(/^10\.43\./u);
+      for (const rule of (resource.Properties.SecurityGroupEgress ?? []) as Array<Record<string, unknown>>) if (reachesResolver(rule)) offenders.push(`${id} ${JSON.stringify(rule)}`);
     }
     for (const [id, resource] of ofType(resources, "AWS::EC2::SecurityGroupEgress")) {
-      if (cidrOf(resource.Properties.CidrIp).startsWith("10.43.")) expect(JSON.stringify(resource.Properties.GroupId), id).toContain("WorkerSecurityGroup");
+      if (!reachesResolver(resource.Properties)) continue;
+      const own = JSON.stringify(resource.Properties.GroupId).includes("WorkerSecurityGroup") && cidrOf(resource.Properties.CidrIp).endsWith("/32");
+      if (!own) offenders.push(`${id} ${JSON.stringify(resource.Properties)}`);
     }
+    expect(offenders).toEqual([]);
   });
 
-  it("the control plane stack, with the property set on the foundation, has no rule toward the resolver VPC either (the property is the foundation's alone)", () => {
+  it("the detector itself catches a wide rule: all traffic to anywhere, TCP/UDP ranges around 53, and the resolver VPC range", () => {
+    for (const rule of [{ CidrIp: "0.0.0.0/0", IpProtocol: "-1" }, { CidrIp: "10.0.0.0/8", IpProtocol: "udp", FromPort: 0, ToPort: 65535 }, { CidrIp: "10.43.0.0/24", IpProtocol: "tcp", FromPort: 53, ToPort: 53 }]) expect(reachesResolver(rule)).toBe(true);
+    for (const rule of [{ CidrIp: "0.0.0.0/0", IpProtocol: "tcp", FromPort: 443, ToPort: 443 }, { CidrIp: "10.42.0.0/16", IpProtocol: "-1" }, { CidrIp: "10.43.0.200/32", IpProtocol: "udp", FromPort: 53, ToPort: 53 }]) expect(reachesResolver(rule)).toBe(false);
+  });
+
+  it("refuses the property where the install has no DNS firewall (the legacy install by default): it would add only the workers' DNS rules and no resolver", () => {
+    expect(() => new ProductionFoundationStack(new App(), "NoFirewall", { deploymentRegion: "us-east-1", openPhaseResolver: true })).toThrow(/needs the DNS firewall/u);
+  });
+
+  it("the other stacks of the app (built without the property) have no rule toward the resolver VPC, and none can get one: only the foundation knows the property", () => {
     for (const stack of buildAgentXApp({}).node.children.filter((child): child is Stack => Stack.isStack(child) && !/foundation/iu.test(child.stackName))) expect(JSON.stringify(Template.fromStack(stack).toJSON().Resources)).not.toContain("10.43.");
   });
 });

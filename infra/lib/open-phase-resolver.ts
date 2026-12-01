@@ -10,7 +10,8 @@ export interface OpenPhaseResolverProps {
   workerVpcId: string;
   workerVpcCidr: string;
   workerRouteTableIds: readonly string[];
-  workerSubnetCidrs: readonly string[];
+  /** The workers' security group (same stack): the only source the endpoint's security group admits. */
+  workerSecurityGroupId: string;
   availabilityZoneIds: readonly string[];
 }
 
@@ -21,7 +22,7 @@ export interface OpenPhaseResolverProps {
  * (and a list that is changed per project would widen every project, which the owner ruled out). A query that goes to an IP address instead of the VPC's Resolver is not seen by it. So:
  *   - a SEPARATE small VPC (10.43.0.0/24), peered with the install's VPC, with NO firewall rule group association: its Resolver answers any public name;
  *   - a Route 53 Resolver INBOUND endpoint in it, with two fixed addresses (one per zone) that the gateway container asks directly (contracts EGRESS_RESOLVER_ADDRESSES);
- *   - routes both ways over the peering, nothing else routed; the endpoint's security group takes DNS (53, UDP and TCP) only from the workers' subnets; the workers' security group gets the matching egress (ec2-workers.ts, same stack property), and nothing
+ *   - routes both ways over the peering, nothing else routed; the endpoint's security group takes DNS (53, UDP and TCP) only from the workers' security group; the workers' security group gets the matching egress (ec2-workers.ts, same stack property), and nothing
  *     else in the install's VPC has an egress rule to these addresses (a test pins that);
  *   - every query the endpoint answers is written to /agentx/<env>/open-phase-dns (30 days): the names a Get ready run asked for are in the logs.
  * The install's own Resolver and its firewall are NOT touched: the sandbox's restricted lookups, the Lambdas and the Fargate tasks resolve exactly as before. A sandbox cannot reach the endpoint at all (it only reaches the gateway).
@@ -60,14 +61,22 @@ export class OpenPhaseResolver extends Construct {
     new ec2.CfnRoute(this, "ReturnRoute", { routeTableId: routeTable.ref, destinationCidrBlock: props.workerVpcCidr, vpcPeeringConnectionId: peering.ref });
     props.workerRouteTableIds.forEach((routeTableId, index) => new ec2.CfnRoute(this, `WorkerRoute${String(index + 1)}`, { routeTableId, destinationCidrBlock: EGRESS_RESOLVER_VPC_CIDR, vpcPeeringConnectionId: peering.ref }));
 
+    // Only the workers' security group may send DNS here (round 4, N3): the rule names the group, not the subnets, so a Lambda, a Fargate task or any future group in the same subnets is not admitted whatever its own egress says.
+    // The rule is added after the peering is active (a security group in a peered VPC can be named in a rule only then). [unverified until a beta deploy]
     this.securityGroup = new ec2.CfnSecurityGroup(this, "SecurityGroup", {
-      groupDescription: "AgentX open-phase resolver: DNS from the worker subnets only",
+      groupDescription: "AgentX open-phase resolver: DNS from the worker security group only",
       groupName: `agentx-${props.env}-open-phase-resolver`,
       vpcId: this.vpc.ref,
-      securityGroupIngress: props.workerSubnetCidrs.flatMap((cidr) => (["udp", "tcp"] as const).map((protocol) => ({
-        ipProtocol: protocol, fromPort: 53, toPort: 53, cidrIp: cidr, description: `DNS from the worker subnet ${cidr}`,
-      }))),
       tags: props.tags(`agentx-${props.env}-open-phase-resolver`),
+    });
+    (["udp", "tcp"] as const).forEach((protocol) => {
+      const rule = new ec2.CfnSecurityGroupIngress(this, `WorkersDns${protocol.toUpperCase()}`, {
+        groupId: this.securityGroup.attrGroupId,
+        ipProtocol: protocol, fromPort: 53, toPort: 53,
+        sourceSecurityGroupId: props.workerSecurityGroupId,
+        description: `DNS (${protocol}) from the worker security group`,
+      });
+      rule.addDependency(peering);
     });
 
     this.endpoint = new resolver.CfnResolverEndpoint(this, "InboundEndpoint", {

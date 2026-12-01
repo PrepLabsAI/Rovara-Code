@@ -488,8 +488,8 @@ function parseDnsAnswer(message, id, host) {
 function dnsAsk(server, message) {
   return new Promise(function (resolve, reject) {
     const socket = dgram.createSocket("udp4");
-    const timer = setTimeout(function () { socket.close(); reject(new Error("upstream")); }, 3000);
-    socket.on("error", function () { clearTimeout(timer); try { socket.close(); } catch (error) { /* already closed */ } reject(new Error("upstream")); });
+    const timer = setTimeout(function () { socket.close(); reject(new Error("unreachable")); }, 3000);
+    socket.on("error", function () { clearTimeout(timer); try { socket.close(); } catch (error) { /* already closed */ } reject(new Error("unreachable")); });
     socket.on("message", function (reply, remote) {
       if (remote.address !== server.address || remote.port !== server.port) return;
       clearTimeout(timer);
@@ -497,14 +497,14 @@ function dnsAsk(server, message) {
       if (reply.length >= 4 && (reply.readUInt16BE(2) & 0x0200) !== 0) dnsAskTcp(server, message).then(resolve, reject);
       else resolve(reply);
     });
-    socket.send(message, server.port, server.address, function (error) { if (error) { clearTimeout(timer); socket.close(); reject(new Error("upstream")); } });
+    socket.send(message, server.port, server.address, function (error) { if (error) { clearTimeout(timer); socket.close(); reject(new Error("unreachable")); } });
   });
 }
 function dnsAskTcp(server, message) {
   return new Promise(function (resolve, reject) {
     const socket = net.connect({ host: server.address, port: server.port, family: 4 });
     let held = Buffer.alloc(0);
-    const fail = function () { socket.destroy(); reject(new Error("upstream")); };
+    const fail = function () { socket.destroy(); reject(new Error("unreachable")); };
     socket.setTimeout(5000, fail);
     socket.on("error", fail);
     socket.on("connect", function () {
@@ -524,26 +524,41 @@ function chainBlocked(names) {
   const policy = currentPolicy();
   const ai = policy.phase === "open" || RESTRICTED_BLOCKS_AI;
   for (let n = 0; n < names.length; n++) {
-    if (listCovers(METADATA_NAMES, names[n])) return true;
-    if (ai && (listCovers(OPEN_BLOCKED, names[n]) || policy.blocked.has(names[n]))) return true;
+    if (listCovers(METADATA_NAMES, names[n])) return "metadata_name";
+    if (ai && (listCovers(OPEN_BLOCKED, names[n]) || policy.blocked.has(names[n]))) return "blocked_name";
   }
-  return false;
+  return undefined;
 }
+// Why a lookup failed, as the reason a refusal is logged and worded under (round 4, N4b): a name or an address that is cloud metadata is the metadata budget's, whichever way it was reached.
+function refusalReason(error) {
+  const message = error && error.message;
+  if (message === "metadata_address" || message === "metadata_name") return "metadata";
+  if (message === "private_address" || message === "blocked_name") return message;
+  return "upstream";
+}
+// The open-phase resolver that cannot be answered at all (not set up yet, or down) is skipped for a minute after a full round of silence, so a lookup does not wait six seconds each time before it falls back to the host's resolver.
+let resolversDownUntil = 0;
 async function resolveGate(host) {
   let failure = new Error("upstream");
+  if (Date.now() < resolversDownUntil) throw new Error("unreachable");
+  let silent = 0;
   for (let i = 0; i < RESOLVERS.length; i++) {
     const query = dnsQuery(host);
     let answer;
     try { answer = parseDnsAnswer(await dnsAsk(RESOLVERS[i], query.message), query.id, host); } catch (error) {
       // The name does not exist: no other resolver will say otherwise. Anything else (no route, a bad certificate, a timeout) tries the next one.
       if (error && error.message === "nxdomain") throw error;
+      if (error && error.message === "unreachable") silent += 1;
       failure = error;
       continue;
     }
-    if (chainBlocked(answer.names)) throw new Error("blocked_name");
+    const chain = chainBlocked(answer.names);
+    if (chain !== undefined) throw new Error(chain);
     if (answer.addresses.length === 0) throw new Error("unresolved");
+    resolversDownUntil = 0;
     return { addresses: answer.addresses, names: answer.names };
   }
+  if (silent === RESOLVERS.length) resolversDownUntil = Date.now() + 60000;
   throw failure;
 }
 // Where the name is looked up: "gate" (the open-phase resolver, then the host's resolver when that cannot be reached) or "host" (the host's resolver, the VPC DNS firewall's base list). Either way an answer that is not entirely public addresses, or
@@ -554,7 +569,8 @@ async function resolvePublic(host, route) {
     const kept = recent.get(key);
     if (kept !== undefined && Date.now() - kept.at < 5000) {
       // A kept answer is checked again against the policy in force now (round 3, S2): the chain of names it came through may be refused in this phase though it was not in the one it was kept in.
-      if (chainBlocked(kept.names)) throw new Error("blocked_name");
+      const kept_chain = chainBlocked(kept.names);
+      if (kept_chain !== undefined) throw new Error(kept_chain);
       return kept.addresses;
     }
   }
@@ -562,7 +578,7 @@ async function resolvePublic(host, route) {
   let names = [host];
   if (route === "gate" && RESOLVERS.length > 0) {
     try { const found = await resolveGate(host); addresses = found.addresses; names = found.names; } catch (error) {
-      if (error && (error.message === "blocked_name" || error.message === "nxdomain")) throw error;
+      if (error && (error.message === "blocked_name" || error.message === "metadata_name" || error.message === "nxdomain")) throw error;
     }
   }
   if (addresses === undefined) {
@@ -571,7 +587,10 @@ async function resolvePublic(host, route) {
     addresses = found.map(function (entry) { return entry.address; });
   }
   // One bad answer is enough to refuse the name: a name that points into a private range, or at cloud metadata, is not a public site.
-  for (let i = 0; i < addresses.length; i++) if (blockedAddress(addresses[i])) throw new Error("private_address");
+  for (let i = 0; i < addresses.length; i++) {
+    if (METADATA_ADDRESSES.indexOf(String(addresses[i]).toLowerCase()) !== -1) throw new Error("metadata_address");
+    if (blockedAddress(addresses[i])) throw new Error("private_address");
+  }
   if (HOST_MODE) {
     if (recent.size > 512) recent.clear();
     recent.set(key, { at: Date.now(), addresses: addresses, names: names });
@@ -723,7 +742,8 @@ function startTlsForwarder(ip, cidr, role) {
         client.resume();
       }, function (error) {
         stats.webRefused += 1;
-        log("refused", { port: 443, reason: error.message === "private_address" ? "private_address" : "upstream", host: parsed.name }, "refused");
+        const why = refusalReason(error);
+        log("refused", { port: 443, reason: why, host: parsed.name }, refusalBudget(why));
         client.destroy();
       });
     });
@@ -767,7 +787,7 @@ function startPlainForwarder(ip, cidr, role) {
       track(request.socket, upstream, { host: host, kind: verdict.kind });
       request.pipe(upstream);
     }, function (error) {
-      refuse(403, error.message === "private_address" || error.message === "blocked_name" ? "private_address" : "upstream", host);
+      refuse(403, refusalReason(error), host);
     });
   });
   server.headersTimeout = 10000;
@@ -830,7 +850,7 @@ function startDaemonProxy(ip) {
       upstream.on("error", function () { if (!response.headersSent) response.writeHead(502); response.end(); });
       upstream.end();
     }, function (error) {
-      refuse(403, error.message === "private_address" ? "private_address" : "upstream", host);
+      refuse(403, refusalReason(error), host);
     });
   });
   server.on("connect", function (request, socket, head) {
@@ -850,7 +870,7 @@ function startDaemonProxy(ip) {
       if (head && head.length > 0) upstream.write(head);
       tie(socket, upstream);
     }, function (error) {
-      refuseSocket(socket, 403, error.message === "private_address" ? "private_address" : "upstream", host);
+      refuseSocket(socket, 403, refusalReason(error), host);
     });
   });
   server.headersTimeout = 10000;

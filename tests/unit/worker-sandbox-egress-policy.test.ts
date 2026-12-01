@@ -284,12 +284,46 @@ describe("the open phase refuses to open while a container that is not the Get r
     await end();
   });
 
-  it("the gateway, a sandbox labelled with the run's own operation or workspace id, and a container the run created after it began do not count", async () => {
-    const members = { current: [member(EGRESS_GATEWAY_CONTAINER, "", NOW - 9_999_999), member("agentx-task-x", id(1), NOW - 5000), member("agentx-task-prepare", WORKSPACE, NOW - 5000), member("devcontainer-new", "", NOW + 1000)] as SandboxMember[] | Error };
+  it("the gateway, a sandbox labelled with a running operation (and not older than the run), and a container the run created after it began do not count", async () => {
+    const members = { current: [member(EGRESS_GATEWAY_CONTAINER, "", NOW - 9_999_999), member("agentx-task-x", id(1), undefined), member("agentx-task-y", id(1), NOW + 500), member("devcontainer-new", "", NOW + 1000)] as SandboxMember[] | Error };
     const h = await guarded(members);
     const end = await h.keeper.begin(ready(1));
     expect((await h.policy()).phase).toBe("open");
     await end();
+  });
+
+  it("N1: a sandbox of an earlier invocation of the SAME workspace (it carries the workspace id) is a leftover, and so is an old container that claims a running operation id", async () => {
+    for (const leftover of [member("agentx-task-prepare-old", WORKSPACE, NOW - 5000), member("devcontainer-spoof", id(1), NOW - 5000)]) {
+      const h = await guarded({ current: [leftover] as SandboxMember[] | Error });
+      const end = await h.keeper.begin(ready(1));
+      expect((await h.policy()).phase, leftover.name).toBe("restricted");
+      await end();
+    }
+    // The run's own prepare sandbox, created after it began, carries the workspace id too and is fine.
+    const own = await guarded({ current: [member("agentx-task-prepare-new", WORKSPACE, NOW + 200)] as SandboxMember[] | Error });
+    const end = await own.keeper.begin(ready(1));
+    expect((await own.policy()).phase).toBe("open");
+    await end();
+  });
+
+  it("N2: a dev container the session's first invocation made is the session's own in its second invocation, and not after a restricted invocation or in another workspace", async () => {
+    const dev = member("devcontainer-session", "", NOW + 1000);
+    const run = async (restrictedBetween: boolean, workspace: string): Promise<string> => {
+      const members = { current: [] as SandboxMember[] | Error };
+      const h = await guarded(members);
+      const first = await h.keeper.begin(ready(1));
+      members.current = [dev]; // made by the first invocation, after it began
+      await first(); // its end remembers what is its own, before its records go
+      if (restrictedBetween) await (await h.keeper.begin(invocation("task", 5, RESTRICTED)))();
+      h.clock.now = NOW + 120_000;
+      const second = await h.keeper.begin({ ...invocation("task", 2, { phase: "open", hosts: [] }), workspaceId: workspace });
+      const phase = (await h.policy()).phase;
+      await second();
+      return phase;
+    };
+    expect(await run(false, WORKSPACE)).toBe("open");
+    expect(await run(true, WORKSPACE)).toBe("restricted");
+    expect(await run(false, "22222222-2222-4222-8222-222222222222")).toBe("restricted");
   });
 
   it("is checked at every renewal: a foreign container that appears closes the machine, and when it is gone the next renewal opens it again", async () => {

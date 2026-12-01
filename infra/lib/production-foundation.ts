@@ -86,6 +86,11 @@ export class ProductionFoundationStack extends Stack {
   constructor(scope: Construct, id: string, props: ProductionFoundationStackProps) {
     super(scope, id, props);
     const naming = props.naming ?? legacyNaming();
+    // N4a (round 4): the open-phase resolver sits beside the DNS firewall; an install without one (the legacy install by default) has nothing to bypass, and switching it on would add only the workers' DNS egress and no resolver.
+    const firewallMode = dnsFirewallMode(this.node.tryGetContext(DNS_FIREWALL_CONTEXT_KEY), (props.naming ?? legacyNaming()).env === undefined);
+    if (props.openPhaseResolver === true && firewallMode === "off") {
+      throw new Error("openPhaseResolver needs the DNS firewall: the legacy install must also set agentxDnsFirewall to watch or block");
+    }
     const configuration = validateProductionFoundationConfiguration({
       region: props.deploymentRegion,
       availabilityZoneIds:
@@ -219,7 +224,7 @@ export class ProductionFoundationStack extends Stack {
     });
 
     // EC2 worker launch template, role and security groups.
-    new Ec2WorkerFoundation(this, "Ec2Workers", {
+    const workers = new Ec2WorkerFoundation(this, "Ec2Workers", {
       naming,
       vpcId: vpc.ref,
       privateSubnets,
@@ -231,7 +236,6 @@ export class ProductionFoundationStack extends Stack {
     // The machines in the VPC resolve only an allowlist, and unusual egress raises an alarm. A named environment always has it (block by default). The legacy production install
     // gets it only when asked (`-c agentxDnsFirewall=watch|block`, owner 2026-11-20); absent, its template stays as it is. It then uses its own names (agentx-production-*,
     // /agentx/production/dns-firewall) and its existing operator alerts topic.
-    const firewallMode = dnsFirewallMode(this.node.tryGetContext(DNS_FIREWALL_CONTEXT_KEY), naming.env === undefined);
     if (firewallMode !== "off") {
       const firewallEnv = naming.env ?? naming.environmentTagValue;
       // CODE-PUBLIC-URL (rev 9.2): the install's permanent public address is one exact name on the base list while the foundation's PublicApiUrl (the same value as the control plane's) is set.
@@ -260,7 +264,7 @@ export class ProductionFoundationStack extends Stack {
           workerVpcId: vpc.ref,
           workerVpcCidr: AGENTX_PRODUCTION_VPC_CIDR,
           workerRouteTableIds: privateRouteTables.map((routeTable) => routeTable.ref),
-          workerSubnetCidrs: privateCidrs,
+          workerSecurityGroupId: workers.workerSecurityGroup.attrGroupId,
           availabilityZoneIds: configuration.availabilityZoneIds,
         });
       }
