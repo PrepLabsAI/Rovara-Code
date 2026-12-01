@@ -42,6 +42,9 @@ readonly SE_PROGRAM_BYTES_MIN=20000
 # The open-phase resolver (round 3, owner 2026-11-30): the two addresses of the Route 53 Resolver inbound endpoint in the separate resolver VPC (infra/lib/open-phase-resolver.ts; contracts egress-policy.ts EGRESS_RESOLVER_ADDRESSES, pinned by a test).
 # The gateway asks them for names the VPC DNS firewall refuses; the wall below lets the gateway's outer bridge send DNS to exactly these two addresses and to no other private address.
 readonly SE_OPEN_RESOLVERS="10.43.0.10 10.43.0.74"
+# INFRA-BETA-1130: the other ports the gateway answers with words (contracts EGRESS_REFUSED_PORTS; tests/contract/egress-gate-stays-per-machine.test.ts keeps them in step). The sandbox must reach the gateway on them, or the
+# words never arrive and a client just hangs (beta: `github.com:22` from a sandbox gave nothing for 10 s).
+readonly SE_REFUSED_PORTS="21 22 23 25 110 143 465 587 993 995 1433 3306 5432 5672 6379 8080 8443 9092 9200 11211 27017"
 
 readonly SE_FIREWALL=/usr/local/libexec/rovara-container-firewall
 readonly SE_DAEMON_JSON=/etc/docker/daemon.json
@@ -233,7 +236,7 @@ se_walls() {
   # Docker's ICC-off bridge rule blocks same-bridge IPv4 forwarding. Keep only the
   # sandbox services that the gateway provides, and only replies from it.
   for proto in udp tcp; do se_rule iptables DOCKER-USER -i rvs+ -o rvs+ -d "$SE_INNER_IP/32" -p "$proto" --dport 53 -j ACCEPT || return 1; done
-  for port in 80 443; do se_rule iptables DOCKER-USER -i rvs+ -o rvs+ -d "$SE_INNER_IP/32" -p tcp --dport "$port" -j ACCEPT || return 1; done
+  for port in 80 443 $SE_REFUSED_PORTS; do se_rule iptables DOCKER-USER -i rvs+ -o rvs+ -d "$SE_INNER_IP/32" -p tcp --dport "$port" -j ACCEPT || return 1; done
   se_rule iptables DOCKER-USER -i rvs+ -o rvs+ -s "$SE_INNER_IP/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
   se_rule iptables DOCKER-USER -i rvs+ ! -o rvs+ -j DROP || return 1
   se_rule iptables INPUT -i rvs+ -j DROP || return 1
@@ -432,7 +435,7 @@ se_proxy_probe() {
 se_install_restore_unit() {
   { printf 'readonly SE_GATEWAY=%s SE_INNER_NET=%s SE_OUTER_NET=%s SE_INNER_IP=%s\n' "$SE_GATEWAY" "$SE_INNER_NET" "$SE_OUTER_NET" "$SE_INNER_IP"
     declare -f se_rule se_task_bridge se_walls se_gateway_running se_daemon_dns_is se_dropin_is se_allow_dir se_network_is se_port_isolation se_container_port_index se_restore_ports
-    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s SE_OPEN_RESOLVERS="%s"\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN" "$SE_OPEN_RESOLVERS"
+    printf 'readonly SE_DAEMON_JSON=%s SE_TASK_NETWORK=%s SE_ALLOW_DIR=%s SE_ALLOW_FILE=%s SE_DROPIN=%s SE_OPEN_RESOLVERS="%s" SE_REFUSED_PORTS="%s"\n' "$SE_DAEMON_JSON" "$SE_TASK_NETWORK" "$SE_ALLOW_DIR" "$SE_ALLOW_FILE" "$SE_DROPIN" "$SE_OPEN_RESOLVERS" "$SE_REFUSED_PORTS"
     printf 'SE_DROPIN_WANT=%q\n' "$SE_DROPIN_WANT"
     printf 'se_daemon_dns_is || exit 1\n'
     printf 'se_dropin_is || exit 1\n'
