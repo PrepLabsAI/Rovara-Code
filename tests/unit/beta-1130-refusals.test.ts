@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { GROWTH_WORDS, MERGE_NOT_READY_MESSAGES as M } from "../../packages/contracts/src/index.js";
 import { admissionRefusal } from "../../packages/broker/src/core/task-flow/admission.js";
 import { createTaskActions } from "../../packages/broker/src/core/task-flow/task-actions.js";
+import { growthOwedOf } from "../../packages/broker/src/core/merge/grown-owed.js";
 import { hostedTierReview } from "../../packages/broker/src/core-host/hosted-tier-review.js";
 import { COMPANY_DAY_CAP_REACHED, PROJECT_TASK_CAP_REACHED, SPEND_UNKNOWN, TASK_CAP_REACHED } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { mergeReadiness, type MergePullRequestFacts, type ReadinessInput } from "../../packages/broker/src/core/merge/merge.js";
@@ -58,11 +59,11 @@ describe("the hosted tier review says why it refused", () => {
   const MODEL = "claude-sonnet-4-6";
   const signer = signingWorld().signer;
   const price = { ...runPriceFor(MODEL), companyId: COMPANY };
-  function wired(input: { admit?: boolean; room?: number; status?: number }) {
+  function wired(input: { admit?: boolean | "project"; room?: number; status?: number }) {
     const lines: Array<Record<string, unknown>> = [];
     const task = { pk: "TASK#t1", sk: "TASK", taskId: "t1", companyId: COMPANY, project: "demo", workflow: { stage: "WAIT_FOR_MERGE" } };
     const flow = { store: { get: async () => task, query: async () => ({ items: [] }), put: async () => undefined, delete: async () => undefined }, companyId: COMPANY, log: (entry: Record<string, unknown>) => { lines.push(entry); },
-      admission: { admit: async () => (input.admit === false ? { allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED } : { allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
+      admission: { admit: async () => (input.admit === false ? { allowed: false, code: "company_day_cap", message: COMPANY_DAY_CAP_REACHED } : input.admit === "project" ? { allowed: false, code: "project_task_cap", message: PROJECT_TASK_CAP_REACHED } : { allowed: true }) }, modelAccess: { route: async () => ({ alias: MODEL }) } };
     const fetchStub = (async () => Response.json({ runPrice: { ...price, expiresAt: Date.now() + 300_000 } })) as unknown as typeof fetch;
     const built = hostedTierReview({ env: { ROVARA_CORE_MODEL_GATEWAY_URL: "https://gateway.example", ROVARA_CORE_AGENT_MODEL: MODEL }, taskTokens: () => ({ signer, issuer: "https://api.example/v1/auth" }), flow: flow as never, companyId: COMPANY, now: () => new Date(),
       taskRoomUsd: async () => input.room ?? 5, booking: { bookUsageReport: async () => true }, fetch: fetchStub })!;
@@ -71,8 +72,12 @@ describe("the hosted tier review says why it refused", () => {
   const ask = (meter: ReturnType<typeof wired>["meter"]) => meter({ taskId: "t1", purpose: "code_review", model: undefined, promptChars: 1_000 });
   it("logs which admission code stopped the run (the company's day, not the task's)", async () => {
     const world = wired({ admit: false });
-    expect(await ask(world.meter)).toBe(false);
+    expect(await ask(world.meter), "the company's day limit has its own answer").toBe("day_cap");
     expect(world.lines).toContainEqual(expect.objectContaining({ event: "tier_review.meter_refused", taskId: "t1", reason: "run_not_admitted", admission: "company_day_cap" }));
+  });
+  it("answers project_cap for the project's per-task limit, and false (the task's own) for no room", async () => {
+    expect(await ask(wired({ admit: "project" }).meter)).toBe("project_cap");
+    expect(await ask(wired({ room: 0 }).meter)).toBe(false);
   });
   it("logs no room, and a call whose worst case does not fit in what is left", async () => {
     const none = wired({ room: 0 });
@@ -109,5 +114,31 @@ describe("a no-CI pull request held by the reviews a grown change owes says so",
   it("leaves every other refusal alone (a draft with CI, a new head, failing checks)", () => {
     expect(mergeReadiness(input(facts({ draft: true, ci: "passing" }), { growthOwedWords: owed }))).toEqual({ ready: false, message: M.draft });
     expect(mergeReadiness(input(facts({ ci: "failing" }), { growthOwedWords: owed })).ready).toBe(false);
+  });
+});
+
+describe("the card says whose spending limit stopped the reviews", () => {
+  it("has its own sentence and next step for the task, the project and the company's day", () => {
+    const words = [GROWTH_WORDS.cap("standard"), GROWTH_WORDS.cap("standard", "project"), GROWTH_WORDS.cap("standard", "day")];
+    expect(new Set(words).size).toBe(3);
+    expect(words[0]).toContain("task's spending limit");
+    expect(words[1]).toContain("project's per-task spending limit");
+    expect(words[2]).toContain("company's spending limit for today");
+    for (const sentence of words) { expect(sentence.length).toBeLessThanOrEqual(200); expect(sentence).not.toMatch(/\d/u); }
+    expect(new Set([GROWTH_WORDS.nextRaiseLimit, GROWTH_WORDS.nextRaiseProjectLimit, GROWTH_WORDS.nextDayLimit]).size).toBe(3);
+  });
+  const head = "a".repeat(40);
+  const items = [{ repositoryId: "web", number: 1, headSha: head, state: "open" as const }];
+  const flowWith = (failure: string) => ({ flow: { rulesVersion: 1, tier: { level: "standard", kinds: [], source: "diff", reasons: [], at: "2026-11-30T20:00:00.000Z", headSha: head }, grewAfterBuild: { from: "small", to: "standard", at: "2026-11-30T20:00:00.000Z" },
+    quickChecks: [{ kind: "code_config", outcome: "failed", at: "2026-11-30T20:00:00.000Z", detail: `check review level=standard head=${head} 0 findings, 0 must be fixed; did not run (${failure}); runs=0` }] } }) as never;
+  it.each([
+    ["cap", GROWTH_WORDS.cap("standard"), GROWTH_WORDS.nextRaiseLimit],
+    ["cap_project", GROWTH_WORDS.cap("standard", "project"), GROWTH_WORDS.nextRaiseProjectLimit],
+    ["cap_day", GROWTH_WORDS.cap("standard", "day"), GROWTH_WORDS.nextDayLimit],
+  ])("a review stopped by %s reads in those words, and is still a limit stop (needs you, cap)", (failure, expected, next) => {
+    expect(growthOwedOf(flowWith(failure), items)).toMatchObject({ state: "needs_you", cap: true, words: expected, next });
+  });
+  it("a review that could not run is not a limit stop, even beside one", () => {
+    expect(growthOwedOf(flowWith("unavailable, cap_day"), items)).toMatchObject({ state: "reviewing" });
   });
 });

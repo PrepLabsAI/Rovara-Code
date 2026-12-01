@@ -172,16 +172,16 @@ export function hostedTierReview(options: HostedTierReviewOptions): { call: Tier
   /** A log line never changes an answer: a flow whose log cannot be written (no company) still refuses and fails as it did. */
   const note = (entry: Record<string, unknown>): void => { try { log(flow, entry); } catch { /* the answer stands */ } };
   /** Why the meter said no (one fixed word, with the task): the reviews' "cap" failure is one word for several causes, and the log is where they are told apart (beta 2026-11-30: a standard-level review that never ran, every pass). */
-  const refused = (taskId: string, reason: "run_not_admitted" | "no_room" | "worst_case_over_room", extra: Record<string, unknown> = {}): false => {
+  const refused = (taskId: string, reason: "run_not_admitted" | "no_room" | "worst_case_over_room", extra: Record<string, unknown> = {}, answer: false | "day_cap" | "project_cap" = false): false | "day_cap" | "project_cap" => {
     note({ event: "tier_review.meter_refused", taskId, reason, ...extra });
-    return false;
+    return answer;
   };
   const meter: TierReviewMeter = async ({ taskId, model, promptChars, prompt }) => {
     try {
       const task = await openTask(taskId);
       if (task === undefined || !(await bookPending(taskId))) return "unavailable";
       const verdict = await flow.admission.admit({ companyId, action: RUN_START_ACTION, idempotencyKey: `tier-review:${taskId}:${randomUUID()}`, projectName: task.project, subject: { type: "task", id: taskId } });
-      if (!verdict.allowed) return refused(taskId, "run_not_admitted", { admission: verdict.code });
+      if (!verdict.allowed) return refused(taskId, "run_not_admitted", { admission: verdict.code }, verdict.code === "company_day_cap" ? "day_cap" : verdict.code === "project_task_cap" ? "project_cap" : false);
       const room = await options.taskRoomUsd({ taskId, companyId, project: task.project });
       if (!(room > 0)) return refused(taskId, "no_room");
       const alias = await modelOf(model);

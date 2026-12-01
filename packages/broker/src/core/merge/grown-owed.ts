@@ -17,6 +17,11 @@ export const reviewAttempt = (level: TierLevel, head: string): string => `review
 /** What a review attempt that did not run says it was stopped by: `did not run (unavailable, cap)`. */
 export const failureKindsOf = (detail: string): string[] => /did not run \(([^)]*)\)/u.exec(detail)?.[1]?.split(", ") ?? [];
 
+/** A failure kind of a review stopped by a spending limit: `cap` (the task's own), `cap_project` (its project's per-task limit), `cap_day` (the company's limit for the day). */
+export const isCapKind = (kind: string | undefined): boolean => kind === "cap" || kind === "cap_project" || kind === "cap_day";
+/** Whether every kind a failure names is a spending limit (`unavailable, cap_day` is not: a review that could not run is not the limit). */
+export const allCapKinds = (failure: string | undefined): boolean => failure !== undefined && failure.split(", ").every(isCapKind);
+
 /** The pull requests that are still open, as the facts this reader needs of each. */
 export type OpenHead = Pick<MergeTrackingItem, "repositoryId" | "number" | "headSha">;
 
@@ -60,6 +65,13 @@ export function growthOwedOf(workflow: WorkflowSnapshot | undefined, items: Read
   return latest === undefined ? reviewing : afterAttempt(level, latest.detail ?? "", reviewing);
 }
 
+/** The words of a review stopped by a limit: the company's day first (it stops everything today), then the project's, then the task's own. */
+function capStuck(level: TierLevel, kinds: readonly string[], stuck: (words: string, next?: string, extra?: { cap?: true }) => GrowthOwed): GrowthOwed {
+  if (kinds.includes("cap_day")) return stuck(GROWTH_WORDS.cap(level, "day"), GROWTH_WORDS.nextDayLimit, { cap: true });
+  if (kinds.includes("cap_project")) return stuck(GROWTH_WORDS.cap(level, "project"), GROWTH_WORDS.nextRaiseProjectLimit, { cap: true });
+  return stuck(GROWTH_WORDS.cap(level), GROWTH_WORDS.nextRaiseLimit, { cap: true });
+}
+
 /** What the latest attempt on this head says: problems found, the limit, a review that cannot run, or an outage that is run again. */
 function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): GrowthOwed {
   const stuck = (words: string, next: string = GROWTH_WORDS.nextNeedsYou, extra: { cap?: true } = {}): GrowthOwed => ({ level, state: "needs_you", words, reason: words, next, ...extra });
@@ -69,8 +81,8 @@ function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): 
   if (kinds.length === 0) return reviewing;
   if (kinds.includes("unsupported")) return stuck(GROWTH_WORDS.unsupported(level), GROWTH_WORDS.nextUnsupported);
   if (kinds.includes("no_reviewer")) return stuck(GROWTH_WORDS.noReviewer(level), GROWTH_WORDS.nextNoReviewer);
-  if (kinds.every((kind) => kind === "cap")) return stuck(GROWTH_WORDS.cap(level), GROWTH_WORDS.nextRaiseLimit, { cap: true });
-  const outage = kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "cap");
+  if (kinds.every(isCapKind)) return capStuck(level, kinds, stuck);
+  const outage = kinds.every((kind) => kind === "unavailable" || kind === "refused" || isCapKind(kind));
   const runs = Number(/\bruns=(\d+)/u.exec(detail)?.[1] ?? "1");
   return outage && runs < REVIEW_RUNS_MAX ? reviewing : stuck(GROWTH_WORDS.couldNotRun(level), GROWTH_WORDS.nextRetry);
 }

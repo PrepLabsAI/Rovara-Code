@@ -100,9 +100,13 @@ const BUSY = new Set<string>(["WORKSPACE_BUSY", "WORKSPACE_NOT_READY", "STALE_FE
 /** Owner decision 4 (P6): input the control plane refuses. */
 const INVALID = new Set<string>(["CONFIG_INVALID", "IDEMPOTENCY_CONFLICT"]);
 
+/** The refusals of a spent budget (HTTP 402): the task's, the project's, the company's. Each is the broker's own words and a next step for whoever runs the install, never an outage to try again. */
+const BUDGET_CODES = new Set<string>(["BUDGET_EXCEEDED", "ORG_BUDGET_EXCEEDED", "PROJECT_BUDGET_EXCEEDED"]);
+const isBudgetCode = (code: string | undefined): boolean => code !== undefined && BUDGET_CODES.has(code);
+
 /** True when a control-plane error code is an answer to show, not an outage to try again. */
 export function isMeaningfulCode(code: string | undefined): boolean {
-  return code !== undefined && (PASSED_THROUGH.has(code) || code === "NOT_AVAILABLE_HERE" || code === "BUDGET_EXCEEDED" || BUSY.has(code) || INVALID.has(code) || code === "AUTH_REQUIRED");
+  return code !== undefined && (PASSED_THROUGH.has(code) || code === "NOT_AVAILABLE_HERE" || isBudgetCode(code) || BUSY.has(code) || INVALID.has(code) || code === "AUTH_REQUIRED");
 }
 
 /**
@@ -136,7 +140,7 @@ export function toolErrorFromResponse(status: number, value: unknown, signInComm
   const message = plainText(error?.message, `AgentX answered HTTP ${status}`, secrets);
   if (status === 401 || code === "AUTH_REQUIRED") return new ToolError("SIGN_IN_REQUIRED", message, `run ${signInCommand}`);
   // Refused before any work started: the broker's own words are the answer, and so is its next step.
-  if (code === "BUDGET_EXCEEDED") return new ToolError("BUDGET_REACHED", message, message.startsWith(TASK_BUDGET_EXCEEDED_PREFIX) ? TASK_BUDGET_STEP : OTHER_BUDGET_STEP);
+  if (isBudgetCode(code)) return new ToolError("BUDGET_REACHED", message, message.startsWith(TASK_BUDGET_EXCEEDED_PREFIX) ? TASK_BUDGET_STEP : OTHER_BUDGET_STEP);
   if (code === "TOO_MANY_REQUESTS") return new ToolError("RATE_LIMITED", message);
   // By the broker's code, never by its words. An older client does not know the code and falls through to the 4xx answer below, as before.
   if (code === "NOT_AVAILABLE_HERE") return new ToolError("NOT_ON_THIS_INSTALL", message);

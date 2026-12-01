@@ -16,7 +16,7 @@ import {
 } from "../decisions/change-tier.js";
 import { floorOwed, reviewTextOf, withoutTierReviews } from "../decisions/tier-floor-state.js";
 import { applyReviewerFloor, recordReviewerFloor, type ReviewerFloorResult } from "../decisions/tier-reviewer.js";
-import { REVIEW_RUNS_MAX, failureKindsOf, owedLevelOf, reviewAttempt } from "../merge/grown-owed.js";
+import { REVIEW_RUNS_MAX, allCapKinds, failureKindsOf, isCapKind, owedLevelOf, reviewAttempt } from "../merge/grown-owed.js";
 import { baseCommitsOf, boundCommits, readTierInput, seenHeadsOf, unseenCommits, type TierReadTarget, type UnseenCommitsRead } from "../merge/change-tier-read.js";
 import { changeRequestRef } from "../merge/host-port.js";
 import { inertLine } from "../proof/inert-text.js";
@@ -303,7 +303,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
       if (!passed) {
         const earlier = ownQuickChecks(current).find((check) => check.detail?.includes(reviewAttempt(grown.level, head)) === true && isOutageEntry(check));
         // The task's spending limit is not a run of the reviewer: it does not use up the runs (the review is asked again once the limit lets it through).
-        const runs = (earlier === undefined ? 0 : runsOf(earlier)) + (grown.result.failure === "cap" ? 0 : 1);
+        const runs = (earlier === undefined ? 0 : runsOf(earlier)) + (allCapKinds(grown.result.failure) ? 0 : 1);
         const noted = withQuickChecks(current, [...rolePassEntries(current, grown.result, grown.level, head, at), quickCheckEntry({ kind: "code_config", outcome: "failed", at,
           detail: `${reviewAttempt(grown.level, head)} ${String(grown.result.findings)} findings, ${String(grown.result.mustFix)} must be fixed${grown.result.completed ? "" : `; did not run (${grown.result.failure ?? "unknown"}); runs=${String(runs)}`}` })]);
         return withoutTierReviews(noted, head);
@@ -410,7 +410,7 @@ const owesNothing = (deps: TaskFlowDeps, task: TaskRecord, lighter: boolean, owe
 /** Whether the grown review of this level on the head the record holds was stopped by the task's spending limit and its fixed wait has not passed. */
 function capWaiting(flow: WorkflowFlow | undefined, level: TierLevel | undefined, nowMs: number): boolean {
   const head = flow?.tier?.headSha;
-  return head !== undefined && level !== undefined && ownQuickChecks(flow).some((check) => check.detail?.includes(reviewAttempt(level, head)) === true && isOutageEntry(check) && failureKindsOf(check.detail).every((kind) => kind === "cap") && nowMs - Date.parse(check.at) < REVIEW_RERUN_WAIT_MS);
+  return head !== undefined && level !== undefined && ownQuickChecks(flow).some((check) => check.detail?.includes(reviewAttempt(level, head)) === true && isOutageEntry(check) && failureKindsOf(check.detail).every(isCapKind) && nowMs - Date.parse(check.at) < REVIEW_RERUN_WAIT_MS);
 }
 
 const rolePassDetail = (level: TierLevel, head: string, role: string) => `review-role level=${level} head=${head} role=${role} passed`;
@@ -437,16 +437,19 @@ function reviewAttempted(flow: WorkflowFlow | undefined, level: TierLevel, head:
     if (check.detail?.includes(reviewAttempt(level, head)) !== true) return false;
     if (!isOutageEntry(check)) return true;
     const runs = runsOf(check);
-    const capOnly = failureKindsOf(check.detail ?? "").every((kind) => kind === "cap");
+    const capOnly = failureKindsOf(check.detail ?? "").every(isCapKind);
     // A spending-limit stop is asked again after the one fixed wait (it never grows with the runs: nothing was run), an outage after a wait that doubles.
     return (!capOnly && runs >= REVIEW_RUNS_MAX) || nowMs - Date.parse(check.at) < REVIEW_RERUN_WAIT_MS * (capOnly ? 1 : 2 ** Math.min(runs - 1, 5));
   });
 }
 
+/** Whose spending limit stopped the reviews, for the person's status line: the company's day, the project's per-task limit, or the task's own. */
+const whoseLimit = (failure: string | undefined): string => failure?.includes("cap_day") === true ? "The company's spending limit for today" : failure?.includes("cap_project") === true ? "The project's per-task spending limit" : "The task's spending limit";
+
 /** What the grown reviews found, in one sentence for the person. */
 function growthOutcome(level: TierLevel, result: GrownReviewResult): string {
   if (result.completed) return result.mustFix === 0 ? `The ${level} reviews ran on the current version and found nothing that must be fixed.` : `The ${level} reviews found ${String(result.mustFix)} things that must be fixed before it can merge.`;
-  return result.failure === "cap" ? `The task's spending limit stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
+  return allCapKinds(result.failure) ? `${whoseLimit(result.failure)} stopped the ${level} reviews, so it can't be merged until they have run.` : `The ${level} reviews could not run, so it can't be merged until a new version is reviewed.`;
 }
 
 /** The person is told what grew and what the reviews found, once per head and level (a status line of the session). Best effort. */
@@ -462,7 +465,7 @@ async function growthNotice(deps: TaskFlowDeps, task: TaskRecord, input: { tier:
 function isOutageEntry(check: FlowQuickCheck): boolean {
   const detail = check.detail ?? "";
   const kinds = failureKindsOf(detail);
-  return check.outcome === "failed" && /\breview level=/u.test(detail) && kinds.length > 0 && kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "cap") && /\b0 must be fixed/u.test(detail);
+  return check.outcome === "failed" && /\breview level=/u.test(detail) && kinds.length > 0 && kinds.every((kind) => kind === "unavailable" || kind === "refused" || isCapKind(kind)) && /\b0 must be fixed/u.test(detail);
 }
 
 /** A failed check of this head that blocks it: every failed own entry except an outage of a review (which is run again). */

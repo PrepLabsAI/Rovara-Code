@@ -181,8 +181,12 @@ export const GROWTH_WORDS = {
   foundProblems: (level: string): string => `This change grew to ${level}, and the ${level} reviews found things that must be fixed before it can merge.`,
   /** They could not run (no reviewer, an answer that could not be read, a change too large to put to them). */
   couldNotRun: (level: string): string => `This change grew to ${level}, and Rovara could not run the ${level} reviews on this version, so it can't merge yet.`,
-  /** The task's spending limit stopped them. */
-  cap: (level: string): string => `This change grew to ${level}, and the task's spending limit stopped the ${level} reviews. They run once the limit is raised or the allowance changes.`,
+  /** A spending limit stopped them: the task's own (the default), its project's per-task limit, or the company's limit for the day. Each says whose limit it was, so the person knows who can lift it. */
+  cap: (level: string, limit: "task" | "project" | "day" = "task"): string => limit === "day"
+    ? `This change grew to ${level}, and the company's spending limit for today stopped the ${level} reviews. They run once the day's limit resets or is raised.`
+    : limit === "project"
+      ? `This change grew to ${level}, and the project's per-task spending limit stopped the ${level} reviews. They run once the project's limit is raised.`
+      : `This change grew to ${level}, and the task's spending limit stopped the ${level} reviews. They run once the limit is raised or the allowance changes.`,
   /** The change is smaller now but grew earlier: a change never goes back down a level, so the higher reviews are owed on this version. */
   earlier: (level: string): string => `This change grew to ${level} earlier, so it needs the ${level} reviews on this version before it can merge.`,
   /** This install has no reviewer to run them (no model gateway wired): sending the change back cannot help. */
@@ -196,6 +200,10 @@ export const GROWTH_WORDS = {
   nextRetry: "Retry the reviews, send the change back to coding for a new version, or close the task.",
   nextUnsupported: "Choose another model for the checking steps, then retry the reviews, or close the task.",
   nextRaiseLimit: "Raise the task's spending limit, or close the task.",
+  /** The project's per-task limit stopped them: a project admin, or a company owner or admin, raises it in the project's settings. */
+  nextRaiseProjectLimit: "Ask a project admin to raise the project's per-task limit, or close the task.",
+  /** The company's limit for the day stopped them: it resets by itself, or an owner raises it. */
+  nextDayLimit: "Wait for the company's daily limit to reset, or ask an owner to raise it, or close the task.",
   nextNoReviewer: "Merge it on the code host after your own review, or close the task.",
 } as const;
 
