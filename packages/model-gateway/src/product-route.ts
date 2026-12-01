@@ -23,6 +23,7 @@ import { BedrockUsage, bedrockFailureKind, bedrockFamily, bedrockMarker, bedrock
 import { NotSentError } from "./provider.js";
 import { mountedWires, productWireOf, PRODUCT_WIRES, type ProductWire, type ProductWireTransports } from "./product-wires.js";
 import type { OpenRouterRows } from "./openrouter-policy.js";
+import { addressEchoNeedles } from "./answer-scan.js";
 import { endpointTarget, type EndpointTarget } from "./endpoint-guard.js";
 import { parseEndpointConnect, type EndpointConnection, type EndpointModel } from "./endpoint-source.js";
 import { OpenAiUsageCollector } from "./learning-openai.js";
@@ -489,7 +490,7 @@ function endpointRoute(options: ProductRouteOptions, mounted: NonNullable<Produc
     usage: () => new OpenAiUsageCollector("openai"),
     failureBody: true,
     // The sandbox must never learn the project's address: an answer that carries its host or base URL (a model-info field, an error text the address put in a 200) is cut like a key echo.
-    answerEcho: () => (state === undefined ? [] : [state.connection.baseUrl, state.connection.baseUrl.replace(/\/+$/u, ""), state.target.hostname, `https://${state.target.hostname}`]),
+    answerEcho: () => (state === undefined ? [] : addressEchoNeedles(state.connection.baseUrl, state.target.hostname)),
     // The address's own refusals (its DNS answered an address the guard refuses, or too many resolutions at once): nothing was sent, in fixed words that never repeat the address.
     notSent: () => state?.refused === "address" ? ENDPOINT_REFUSED : state?.refused === "busy" ? ENDPOINT_BUSY : undefined,
     providerFailure(status, body) {

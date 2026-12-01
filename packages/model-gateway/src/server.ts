@@ -28,7 +28,8 @@ import { ANSWERS_PATH_PREFIX, ANSWERS_STEP } from "./answers-route.js";
 import { isUpkeepCall, upkeepRefusal, withUpkeepCap, type UpkeepLimits } from "./upkeep-cap.js";
 import { usageEstimated } from "./price-tiers.js";
 import { dearerPrice, resolvePrice, typedResolvedPrice, UnknownPriceSource, type PriceKind, type PriceSource } from "./price.js";
-import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BYTES, NotSentError, SecretScanner, type ProviderKeys, type ProviderResponse, type ProviderTransport } from "./provider.js";
+import { AnswerScanner, addressEchoNeedles } from "./answer-scan.js";
+import { AnswerBrokeError, CALL_HARD_CEILING_MS, callDurationMs, MAX_RESPONSE_BYTES, NotSentError, type ProviderKeys, type ProviderResponse, type ProviderTransport } from "./provider.js";
 import { AUTH_ERROR, TASK_TOKEN_SECONDS, consumeReviewerGrant, type TaskClaims, type TaskTokenVerifier } from "./token.js";
 import { closeReviewSession, REVIEW_SESSION_CLOSE_GRACE_MS, REVIEW_SESSION_SECONDS, type ReviewerGrantStore } from "./reviewer-grants.js";
 import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
@@ -555,6 +556,8 @@ function companyKeyAgentRoute(deps: GatewayDependencies, keys: LearningKeySource
       if (key === undefined) { notSent = AGENT_KEY_MISSING; return ""; }
       return key;
     },
+    // The company's own address is never written into an answer (the agent reads what comes back): its base URL and host are scanned for like a key.
+    answerEcho: () => (endpoint === undefined ? [] : addressEchoNeedles(endpoint.connection.baseUrl, endpoint.target.hostname)),
     // The endpoint's DNS answered an address the guard refuses: nothing was sent, in fixed words.
     notSent: () => endpoint?.refused === "address" ? ENDPOINT_REFUSED : endpoint?.refused === "busy" ? ENDPOINT_BUSY : notSent,
     providerFailure: (status, body) => {
@@ -1106,7 +1109,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       if (!failure.charged) { cost = 0; estimated = false; notSentState = true; }
       if (route.product && (provider.status === 401 || provider.status === 403)) log({ event: "product_key_refused" });
       await respond(failure.refusal.status, failure.refusal.code, failure.refusal.message, failure.refusal.headers); return; }
-    const scanner = SecretScanner.forAnswer(key, token, route);
+    const scanner = AnswerScanner.forAnswer(key, token, route, guarded.streaming);
     usage = route.usage();
     const output: Uint8Array[] = []; let total = 0;
     const stream = provider.body[Symbol.asyncIterator]();

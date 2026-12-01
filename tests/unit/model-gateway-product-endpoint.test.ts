@@ -291,6 +291,23 @@ describe("AI-STORES V3-4 round 2: an answer never carries the project's own addr
     const { sink } = await call(() => chunks(whole.slice(0, at), whole.slice(at, at + 3), whole.slice(at + 3), "data: [DONE]\n\n"), { stream: true });
     expect(sink.text()).not.toContain(HOST); expect(sink.text()).not.toContain("example.com"); expect(sink.text()).not.toContain("llm.exa");
   });
+  it("round 3: a mixed-case address, and the address in base64 at each alignment, in a 200 answer is cut", async () => {
+    for (const echo of ["via Https://LLM.Example.com/v1", "via lLm.eXaMpLe.CoM", ...[0, 1, 2].map((pad) => Buffer.concat([Buffer.alloc(pad, 0x41), Buffer.from(HOST)]).toString("base64"))]) {
+      const { sink } = await call(() => chunks(json({ note: echo })));
+      expect(sink.text().toLowerCase(), echo).not.toContain("example"); expect(sink.text(), echo).not.toContain(echo);
+    }
+  });
+  it("round 3: an address split across SSE delta events (each frame a separate piece of text) is cut, and no part of it was written", async () => {
+    const delta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
+    const { sink } = await call(() => chunks(delta("it is at llm.exam"), delta("ple.com"), delta(" ".repeat(150)), "data: [DONE]\n\n"), { stream: true });
+    expect(sink.text()).not.toContain("llm.exam"); expect(sink.text()).not.toContain("ple.com");
+  });
+  it("round 3: a clean stream of delta events arrives whole and in order", async () => {
+    const delta = (t: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
+    const frames = [delta("hello "), delta("there"), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`, "data: [DONE]\n\n"];
+    const { sink } = await call(() => chunks(...frames), { stream: true });
+    expect(sink.status).toBe(200); expect(sink.text()).toBe(frames.join(""));
+  });
   it("a clean answer still passes whole, and the key is still cut as before", async () => {
     const clean = await call(() => chunks(json({ note: "fine" })));
     expect(clean.sink.status).toBe(200); expect(JSON.parse(clean.sink.text())).toMatchObject({ note: "fine" });
