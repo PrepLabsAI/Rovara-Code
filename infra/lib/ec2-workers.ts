@@ -83,7 +83,7 @@ export class Ec2WorkerFoundation extends Construct {
       // through the gateway, which judges the name by the same rules on 80 as on 443 (restricted: the DNS firewall's lists; open: everything but the block list).
       new ec2.CfnSecurityGroupEgress(this, "OpenPhaseHttpEgress", {
         groupId: this.workerSecurityGroup.attrGroupId, ipProtocol: "tcp", fromPort: 80, toPort: 80, cidrIp: "0.0.0.0/0",
-        description: "HTTP (80) for the egress gateway: the sandbox's plain web addresses, judged by the gateway",
+        description: "HTTP (80) for the egress gateway: the sandbox plain web addresses, judged by the gateway",
       });
     }
     // The dispatcher (#84) posts signed invocations; the session manager's Lambdas (#83, #85, #86) probe /ping.
